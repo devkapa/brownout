@@ -165,6 +165,10 @@ pub struct PartitionBuild {
     /// point 5), so it is nonlinear. Such a partition is never `ClosedForm`;
     /// with no counted capacitor it is `Static` and iterated.
     pub holds_junction: Vec<bool>,
+    /// Per partition: whether it holds a device kernel (D-K 1.3), so it is
+    /// nonlinear: `Static` and iterated with no counted capacitor, stepped
+    /// beside one.
+    pub holds_kernel: Vec<bool>,
     /// The hub rail, when the program has one (README, Rails point 1).
     pub rail: Option<RailTopology>,
     /// node -> whether its boundary value can change after load: the rail
@@ -621,6 +625,21 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         }
     }
 
+    // D-K 1.3: a device kernel classifies as a junction does (nonlinear: a
+    // capacitor-free partition is Static and iterated, one beside a single
+    // capacitor is stepped), and a kernel with charges as a capacitor does,
+    // so its partition steps whatever its capacitor count.
+    let mut holds_kernel = vec![false; partitions.len()];
+    for device in program.devices.iter().filter(|d| devices::kernel::is_kernel_kind(d.kind)) {
+        if let Some((p, _)) = device.pins.iter().find_map(|pin| local_index[pin.node]) {
+            holds_kernel[p] = true;
+            must_step[p] = true;
+            if devices::kernel::is_dynamic_kind(device.kind) {
+                state_device[p] = true;
+            }
+        }
+    }
+
     let force_stepped = program.options.force_stepped;
     let mut kinds_by_partition: Vec<PartitionKind> = capacitor_count
         .into_iter()
@@ -849,6 +868,29 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         _ => vec![false; partitions.len()],
     };
 
+    // N1 solves a device kernel in a Static partition off the hub rail, or
+    // across fixed nodes that hold still; the stepped, closed-form and hub
+    // stamps are N2's (D-K section 4), so until then such a board declines.
+    for device in program.devices.iter().filter(|d| devices::kernel::is_kernel_kind(d.kind)) {
+        let part = device.pins.iter().find_map(|pin| local_index[pin.node]).map(|(p, _)| p);
+        let on_rail = |p: usize| match rail {
+            Some(t) if t.exact => partitions[p].contains(&t.rail) || reads[p].binary_search(&t.rail).is_ok(),
+            Some(_) => hub[p],
+            None => false,
+        };
+        let moving = |node: usize| live[node] || ramp_node[node];
+        let declined = match part {
+            Some(p) => kinds_by_partition[p] != PartitionKind::Static || on_rail(p),
+            None => device.pins.iter().any(|pin| moving(pin.node)),
+        };
+        if declined {
+            return Err(BoError::unsupported_topology(format!(
+                "device kernel (component {}) in a stepped, closed-form or hub partition, or across moving fixed nodes: not yet solved (D-K N2)",
+                device.component_index
+            )));
+        }
+    }
+
     // W1c step 2b (this worker's own scope, README's "Kernel semantics: the
     // digital core (W1c)" contract point 2's stamping half): an IC driver or
     // floating pull landing in a non-`Static` partition used to be declined
@@ -866,6 +908,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         kinds: kinds_by_partition,
         multi_capacitor_partitions,
         holds_junction,
+        holds_kernel,
         rail,
         live,
         ramp_node,

@@ -61,6 +61,8 @@ mod cc_exit_tests;
 #[cfg(test)]
 mod led_tests;
 #[cfg(test)]
+mod kernel_tests;
+#[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
 mod overload_tests;
@@ -1456,6 +1458,12 @@ pub(crate) struct DynShape {
     /// owns it (W1e). Never non-empty for a `ClosedForm` partition
     /// (`closed_form::ClosedFormSolver::build` asserts it).
     pub junctions: Vec<DynJunction>,
+    /// Every device kernel whose free pins are in this partition (D-K 1.7):
+    /// `None` on every partition without one, so a shape with none carries
+    /// a pointer and nothing else. N1 places them; `partition::build` still
+    /// declines a kernel in a dynamic or hub partition until N2 stamps them
+    /// there, so a stepped, closed-form or hub shape never holds one yet.
+    pub kernels: Option<Box<crate::devices::kernel::KernelSet>>,
 }
 
 /// Resolves `node` against partition `p_idx`: its local index when free in
@@ -1545,6 +1553,9 @@ pub(crate) enum Placement {
     /// A thermistor (W1h H4c): its body temperature a `Stepped` partition's
     /// state, its ambient a live param.
     Thermistor,
+    /// A device kernel (D-K 1.2, `devices::kernel`): placed whole into the
+    /// partition holding its free pins, stamped through its law.
+    Kernel,
 }
 
 /// The [`Placement`] of `kind`, `None` for a kind the reader parses but no
@@ -1568,6 +1579,7 @@ pub(crate) fn placement(kind: u32) -> Option<Placement> {
         kinds::SECTION_ANCHOR | kinds::RATING | kinds::THERMAL => Some(Placement::Record),
         kinds::INDUCTOR | kinds::COUPLED_INDUCTOR => Some(Placement::Inductive),
         kinds::THERMISTOR => Some(Placement::Thermistor),
+        kind if devices::kernel::is_kernel_kind(kind) => Some(Placement::Kernel),
         _ => None,
     }
 }
@@ -1717,11 +1729,23 @@ pub(crate) fn compile_dyn_shape(p_idx: usize, nodes: &[usize], local_index: &[Op
             }
             // An IC is stamped by `stamp_ics_into_dyn`, a source fixes its node
             // or is the hub, a record has no pins; an unrouted kind is
-            // `placement`'s `None` (its doc comment).
-            Some(Placement::Ic | Placement::Source | Placement::Record) | None => {}
+            // `placement`'s `None` (its doc comment). Kernels are placed in
+            // one pass below.
+            Some(Placement::Ic | Placement::Source | Placement::Record | Placement::Kernel) | None => {}
         }
     }
-    DynShape { nodes: nodes.to_vec(), n: nodes.len(), stamped, capacitors, inductors, coupled, thermistors, junctions }
+    let kernels = place_kernels(p_idx, local_index, fixed, program);
+    DynShape { nodes: nodes.to_vec(), n: nodes.len(), stamped, capacitors, inductors, coupled, thermistors, junctions, kernels }
+}
+
+/// Every kernel device whose free pins are in partition `p_idx` (the union
+/// puts them all in one), resolved against it; `None` when there is none.
+pub(crate) fn place_kernels(p_idx: usize, local_index: &[Option<(usize, usize)>], fixed: &[Option<f64>], program: &Program) -> Option<Box<devices::kernel::KernelSet>> {
+    devices::kernel::place_all(
+        program,
+        |device| device.pins.iter().any(|pin| matches!(local_index[pin.node], Some((pp, _)) if pp == p_idx)),
+        |node| resolve_pin(node, p_idx, local_index, fixed),
+    )
 }
 
 /// pec3.mjs's `stampH`/`stamp2` two-terminal companion stamp: the branch
@@ -3175,6 +3199,11 @@ pub struct PartitionedSolver {
     /// or none: folded into [`Self::recompute_source_currents`]'s KCL (LEDs
     /// point 12).
     junctions: crate::shared::Shared<[led::Junction]>,
+    /// Every device kernel, program-wide, placed against the published
+    /// array: its terminal currents in [`Self::recompute_source_currents`]'s
+    /// KCL, its `elementI` in the device pass (D-K 1.3). Empty, and free,
+    /// on a board with none.
+    kernels: crate::devices::kernel::KernelSet,
     /// Every LED-family device, for the device pass
     /// ([`Self::publish_led_devices`]).
     led_devices: crate::shared::Shared<[LedDevice]>,
@@ -3686,7 +3715,7 @@ impl PartitionedSolver {
                 }
                 // Junctions, ICs and sources have their own lists below; a
                 // record or an unrouted kind (`placement`) carries no current.
-                Some(Placement::Junctions | Placement::Ic | Placement::Source | Placement::Record) | None => {}
+                Some(Placement::Junctions | Placement::Ic | Placement::Source | Placement::Record | Placement::Kernel) | None => {}
             }
         }
 
@@ -3774,6 +3803,8 @@ impl PartitionedSolver {
         derived_devices.extend(ics.iter().filter(|(_, ic)| digital::is_ne555(ic.kind)).map(|(d, _)| *d));
         derived_devices.extend(led_devices.iter().map(|e| e.device_index));
         derived_devices.extend(array_devices.iter().map(|e| e.device_index));
+        let kernels = devices::kernel::place_all(program, |_| true, |node| DynPin { local: None, node }).map_or_else(devices::kernel::KernelSet::default, |set| *set);
+        derived_devices.extend(kernels.devices());
         derived_devices.extend(thevenin.iter().map(|&(d, _, _): &(usize, usize, f64)| d));
         let watch_dependents = build_watch_dependents(&ics, &local_index, &partition_kinds);
         let partition_total = partition_kinds.len();
@@ -3805,6 +3836,7 @@ impl PartitionedSolver {
             largest_partition,
             multi_capacitor_linear_partitions: multi_capacitor_partitions as f64,
             junctions: junctions.into(),
+            kernels,
             led_devices: led_devices.into(),
             array_devices: array_devices.into(),
             channels: vec![0.0; channel_slot_count],
@@ -4678,6 +4710,8 @@ impl PartitionedSolver {
             leaving[j.anode] += i;
             leaving[j.cathode] -= i;
         }
+        // D-K 1.3: every device kernel's terminal currents.
+        self.kernels.add_leaving(&self.voltages, leaving);
         for (pos, (device_index, ic)) in self.ics.iter().enumerate() {
             let power = digital::power::ic_power_held(ic, self.voltages[ic.vcc.node], self.voltages[ic.gnd.node], self.power_hold(*device_index));
             if !power.powered {
@@ -4948,6 +4982,7 @@ impl PartitionedSolver {
         self.publish_ne555_currents(&mut currents, &drivers);
         self.publish_led_devices(&mut currents, &mut channels);
         self.publish_array_devices(&mut currents, &mut channels);
+        self.kernels.publish_element_currents(&self.voltages, &mut currents);
         for &(d, r, sign) in &self.thevenin {
             currents[d] = sign * currents[r];
         }
@@ -7766,6 +7801,7 @@ impl crate::snapshot::HeapBytes for DynShape {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.coupled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.thermistors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.kernels, w); }
         n
     }
 }
@@ -7782,6 +7818,7 @@ impl crate::snapshot::HeapBytes for Placement {
             Placement::Record => 0,
             Placement::Inductive => 0,
             Placement::Thermistor => 0,
+            Placement::Kernel => 0,
         }
     }
 }
@@ -7954,6 +7991,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.largest_partition, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.multi_capacitor_linear_partitions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.kernels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.array_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.channels, w); }
