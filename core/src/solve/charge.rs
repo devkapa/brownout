@@ -859,6 +859,17 @@ impl PartitionedSolver {
                 }
             }
         }
+        // D-K 1.3: each device kernel's terminal currents, as
+        // `recompute_source_currents` adds them (a terminal on the datum,
+        // node 0, feeds no source).
+        self.kernels.for_each_device_currents(v, |pins, currents| {
+            let owner = self.owner_of(pins[0].node, pins[1 % pins.len()].node);
+            if pins.iter().any(|p| rel[p.node]) && include(owner, pins.iter().any(|p| on(p.node))) {
+                for (p, &i) in pins.iter().zip(currents) {
+                    add(p.node, 0, i);
+                }
+            }
+        });
         src.rel = rel;
     }
 

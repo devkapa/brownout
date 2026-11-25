@@ -28,6 +28,8 @@
 #![cfg_attr(not(test), allow(dead_code, unused_variables, unused_mut))]
 
 use crate::program::Device;
+#[cfg(test)]
+use crate::shared::Shared;
 use crate::solve::{pin_voltage, Bnd, DynPin};
 
 /// Terminals of one device: its pins plus its internal unknowns (an
@@ -154,6 +156,12 @@ impl<K: DeviceKernel> Placed<K> {
 
     /// The terminal voltages at the iterate `x` (local unknowns) and the
     /// live boundary.
+    /// Its terminal count (pins and internal unknowns).
+    #[inline]
+    pub(crate) fn t(&self) -> usize {
+        K::T
+    }
+
     #[inline]
     fn voltages(&self, x: &[f64], bnd: &Bnd) -> [f64; MAX_T] {
         let mut v = [0.0; MAX_T];
@@ -218,6 +226,28 @@ impl<K: DeviceKernel> Placed<K> {
     pub(crate) fn element_current(&self, voltages: &[f64]) -> f64 {
         let (v, e) = self.eval_global(voltages);
         self.k.element_current(&v[..K::T], &e)
+    }
+
+    /// Its kind's Newton limiting (D-K 1.2) on one iterate: the terminal
+    /// voltages at `new` and at `old`, the kind's `limit`, and every local
+    /// terminal it moved written back into `new`. Returns whether it moved
+    /// one. A terminal on a boundary or past `new` (a rail column) is read,
+    /// never written.
+    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd) -> bool {
+        let mut v_new = self.voltages(new, bnd);
+        let v_old = self.voltages(old, bnd);
+        let before = v_new;
+        self.k.limit(&mut v_new[..K::T], &v_old[..K::T]);
+        let mut moved = false;
+        for t in 0..K::T {
+            if v_new[t].to_bits() != before[t].to_bits() {
+                if let Some(l) = bnd.local(&self.pins[t]).filter(|&l| l < new.len()) {
+                    new[l] = v_new[t];
+                    moved = true;
+                }
+            }
+        }
+        moved
     }
 
     /// Every terminal's node and current at the published voltages, for the
@@ -288,6 +318,10 @@ pub(crate) enum KernelFamily {
     TestDiode,
     #[cfg(test)]
     TestVccs,
+    #[cfg(test)]
+    TestExp,
+    #[cfg(test)]
+    TestCharge,
 }
 
 impl Clone for KernelFamily {
@@ -305,14 +339,20 @@ impl crate::snapshot::HeapBytes for KernelFamily {
 }
 
 /// Every placed kernel device of one scope (a partition, or a solver's KCL
-/// list), one `Vec` per family. With no family compiled in (a build with no
-/// kernel kind, today's release) it is empty and costs nothing.
+/// list), one shared slice per family: the placement is immutable once
+/// built, so a snapshot or a fork clones a pointer per family (N1V item 4),
+/// as `junctions` does. With no family compiled in (a build with no kernel
+/// kind, today's release) it is empty and costs nothing.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KernelSet {
     #[cfg(test)]
-    pub test_diodes: Vec<Placed<TestDiode>>,
+    pub test_diodes: Shared<[Placed<TestDiode>]>,
     #[cfg(test)]
-    pub test_vccs: Vec<Placed<TestVccs>>,
+    pub test_vccs: Shared<[Placed<TestVccs>]>,
+    #[cfg(test)]
+    pub test_exp: Shared<[Placed<TestExpDiode>]>,
+    #[cfg(test)]
+    pub test_charges: Shared<[Placed<TestCharge>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -325,6 +365,8 @@ macro_rules! for_each_kernel {
         {
             for $p in _set.test_diodes.iter() $body
             for $p in _set.test_vccs.iter() $body
+            for $p in _set.test_exp.iter() $body
+            for $p in _set.test_charges.iter() $body
         }
     }};
 }
@@ -340,6 +382,10 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_DIODE_KIND => Some(KernelFamily::TestDiode),
         #[cfg(test)]
         TEST_VCCS_KIND => Some(KernelFamily::TestVccs),
+        #[cfg(test)]
+        TEST_EXP_KIND => Some(KernelFamily::TestExp),
+        #[cfg(test)]
+        TEST_CHARGE_KIND => Some(KernelFamily::TestCharge),
         _ => None,
     }
 }
@@ -358,6 +404,10 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestDiode) => TestDiode::DYNAMIC,
         #[cfg(test)]
         Some(KernelFamily::TestVccs) => TestVccs::DYNAMIC,
+        #[cfg(test)]
+        Some(KernelFamily::TestExp) => TestExpDiode::DYNAMIC,
+        #[cfg(test)]
+        Some(KernelFamily::TestCharge) => TestCharge::DYNAMIC,
         None => false,
     }
 }
@@ -368,19 +418,6 @@ impl KernelSet {
         let mut empty = true;
         for_each_kernel!(self, _p => { empty = false; });
         empty
-    }
-
-    /// Places device `d` (a kernel kind) with its pins resolved by
-    /// `resolve`.
-    #[allow(unused_variables)]
-    pub(crate) fn place(&mut self, d: usize, device: &Device, resolve: &impl Fn(usize) -> DynPin) {
-        match family_of(device.kind) {
-            #[cfg(test)]
-            Some(KernelFamily::TestDiode) => self.test_diodes.push(Placed::new(d, device, TestDiode::from_params(&device.params), resolve)),
-            #[cfg(test)]
-            Some(KernelFamily::TestVccs) => self.test_vccs.push(Placed::new(d, device, TestVccs::from_params(&device.params), resolve)),
-            None => {}
-        }
     }
 
     /// Every placed device as `(family, index in its Vec, its pins' nodes)`,
@@ -397,6 +434,12 @@ impl KernelSet {
             for (i, p) in self.test_vccs.iter().enumerate() {
                 out.push((KernelFamily::TestVccs, i as u32, p.pins[..TestVccs::T].iter().map(|q| q.node).collect()));
             }
+            for (i, p) in self.test_exp.iter().enumerate() {
+                out.push((KernelFamily::TestExp, i as u32, p.pins[..TestExpDiode::T].iter().map(|q| q.node).collect()));
+            }
+            for (i, p) in self.test_charges.iter().enumerate() {
+                out.push((KernelFamily::TestCharge, i as u32, p.pins[..TestCharge::T].iter().map(|q| q.node).collect()));
+            }
         }
         out
     }
@@ -410,6 +453,10 @@ impl KernelSet {
             KernelFamily::TestDiode => self.test_diodes[index as usize].terminal_current(t, voltages),
             #[cfg(test)]
             KernelFamily::TestVccs => self.test_vccs[index as usize].terminal_current(t, voltages),
+            #[cfg(test)]
+            KernelFamily::TestExp => self.test_exp[index as usize].terminal_current(t, voltages),
+            #[cfg(test)]
+            KernelFamily::TestCharge => self.test_charges[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -417,6 +464,48 @@ impl KernelSet {
     /// partition).
     pub(crate) fn stamp(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
         for_each_kernel!(self, p => { p.stamp(size, a, b, x, bnd); });
+    }
+
+    /// Every terminal's pin and current at a partition iterate `x` (resolved
+    /// through `bnd` as the stamp's are): a hub residual summed element by
+    /// element (`hub_residual_exact`).
+    pub(crate) fn for_each_terminal_at(&self, x: &[f64], bnd: &Bnd, mut f: impl FnMut(&DynPin, f64)) {
+        for_each_kernel!(self, p => {
+            let v = p.voltages(x, bnd);
+            let mut e = Eval::ZERO;
+            p.k.eval(&v[..p.t()], &p.state, p.regime, Want::CURRENT, &mut e);
+            for t in 0..p.t() {
+                f(&p.pins[t], e.i[t]);
+            }
+        });
+    }
+
+    /// Every terminal's pin, in family then placement order.
+    pub(crate) fn pins(&self) -> Vec<DynPin> {
+        #[allow(unused_mut)]
+        let mut out = Vec::new();
+        for_each_kernel!(self, p => { out.extend_from_slice(&p.pins[..p.t()]); });
+        out
+    }
+
+    /// Each device's terminal nodes and currents at the published voltages
+    /// (a set placed globally), one call per device: a walk that filters by
+    /// device (the charge's source terms).
+    pub(crate) fn for_each_device_currents(&self, voltages: &[f64], mut f: impl FnMut(&[DynPin], &[f64])) {
+        for_each_kernel!(self, p => {
+            let (_, e) = p.eval_global(voltages);
+            f(&p.pins[..p.t()], &e.i[..p.t()]);
+        });
+    }
+
+    /// Every device's Newton limiting on one iterate, in family then
+    /// placement order (N1V item 2): `new` the solved iterate, `old` the one
+    /// it was solved about, both resolved through `bnd` as the stamp's are.
+    /// Returns whether any device moved it.
+    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd) -> bool {
+        let mut moved = false;
+        for_each_kernel!(self, p => { moved |= p.limit(new, old, bnd); });
+        moved
     }
 
     /// Adds every terminal current at the published voltages to `leaving`
@@ -447,12 +536,38 @@ impl KernelSet {
 /// Places every kernel device of `program` that `owns` (by its device) with
 /// pins resolved by `resolve`; `None` when there is none.
 pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device) -> bool, resolve: impl Fn(usize) -> DynPin) -> Option<Box<KernelSet>> {
-    let mut set = KernelSet::default();
+    #[derive(Default)]
+    struct Vecs {
+        #[cfg(test)]
+        test_diodes: Vec<Placed<TestDiode>>,
+        #[cfg(test)]
+        test_vccs: Vec<Placed<TestVccs>>,
+        #[cfg(test)]
+        test_exp: Vec<Placed<TestExpDiode>>,
+        #[cfg(test)]
+        test_charges: Vec<Placed<TestCharge>>,
+    }
+    #[allow(unused_mut)]
+    let mut v = Vecs::default();
     for (d, device) in program.devices.iter().enumerate() {
         if is_kernel_kind(device.kind) && owns(device) {
-            set.place(d, device, &resolve);
+            match family_of(device.kind) {
+                #[cfg(test)]
+                Some(KernelFamily::TestDiode) => v.test_diodes.push(Placed::new(d, device, TestDiode::from_params(&device.params), &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestVccs) => v.test_vccs.push(Placed::new(d, device, TestVccs::from_params(&device.params), &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestExp) => v.test_exp.push(Placed::new(d, device, TestExpDiode::from_params(&device.params), &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestCharge) => v.test_charges.push(Placed::new(d, device, TestCharge::from_params(&device.params), &resolve)),
+                None => {}
+            }
         }
     }
+    #[cfg(test)]
+    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into() };
+    #[cfg(not(test))]
+    let set = KernelSet::default();
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -464,6 +579,119 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
 pub(crate) const TEST_DIODE_KIND: u32 = 0xFFFF_0D10;
 #[cfg(test)]
 pub(crate) const TEST_VCCS_KIND: u32 = 0xFFFF_0CC5;
+/// N2's test kinds: a bare-exponential diode (no tangent, so its law
+/// overflows past about 18 V unless `limit` holds the iterate) and a
+/// two-terminal charge (a capacitor's `q = C v`, `DYNAMIC`).
+#[cfg(test)]
+pub(crate) const TEST_EXP_KIND: u32 = 0xFFFF_0E1D;
+#[cfg(test)]
+pub(crate) const TEST_CHARGE_KIND: u32 = 0xFFFF_0C4A;
+
+/// SPICE3's `pnjlim`: a junction voltage's step past `vcrit` taken on the
+/// logarithm of the current, so `exp(v / vt)` grows at most by about `e`
+/// per iterate.
+#[cfg(test)]
+pub(crate) fn pnjlim(vnew: f64, vold: f64, vt: f64, vcrit: f64) -> f64 {
+    if vnew > vcrit && (vnew - vold).abs() > 2.0 * vt {
+        if vold > 0.0 {
+            let arg = 1.0 + (vnew - vold) / vt;
+            if arg > 0.0 { vold + vt * arg.ln() } else { vcrit }
+        } else {
+            vt * (vnew / vt).ln()
+        }
+    } else {
+        vnew
+    }
+}
+
+/// `i = Is (exp(vd / vt) - 1) + GMIN vd`, no tangent: params `[vt, is,
+/// limiting]`, `limiting = 0` turning `limit` off (the test's control).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TestExpDiode {
+    pub vt: f64,
+    pub is: f64,
+    pub limiting: bool,
+}
+
+#[cfg(test)]
+impl TestExpDiode {
+    fn from_params(p: &[f64]) -> Self {
+        TestExpDiode { vt: p[0], is: p[1], limiting: p[2] != 0.0 }
+    }
+}
+
+#[cfg(test)]
+impl DeviceKernel for TestExpDiode {
+    const PINS: usize = 2;
+    const INTERNAL: usize = 0;
+    const DYNAMIC: bool = false;
+    const REGIMES: u8 = 1;
+    type State = ();
+    fn eval(&self, v: &[f64], _st: &(), _regime: u8, want: Want, out: &mut Eval) {
+        use crate::devices::led::GMIN_D;
+        let vd = v[0] - v[1];
+        let e = (vd / self.vt).exp();
+        let i = self.is * (e - 1.0) + GMIN_D * vd;
+        out.i[0] = i;
+        out.i[1] = -i;
+        if want.jacobian {
+            let g = self.is * e / self.vt + GMIN_D;
+            out.g[0][0] = g;
+            out.g[0][1] = -g;
+            out.g[1][0] = -g;
+            out.g[1][1] = g;
+        }
+    }
+    fn limit(&self, new: &mut [f64], old: &[f64]) {
+        if !self.limiting {
+            return;
+        }
+        let vcrit = self.vt * (self.vt / (std::f64::consts::SQRT_2 * self.is)).ln();
+        let vd = pnjlim(new[0] - new[1], old[0] - old[1], self.vt, vcrit);
+        new[0] = new[1] + vd;
+    }
+    fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
+        self.is * (((v[0] - v[1]) / self.vt).exp() - 1.0)
+    }
+}
+
+/// A capacitor as a kernel: `q = C (v0 - v1)`, params `[c]`. `DYNAMIC`, so
+/// its partition steps; its charge is not integrated yet (the decline).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TestCharge {
+    pub c: f64,
+}
+
+#[cfg(test)]
+impl TestCharge {
+    fn from_params(p: &[f64]) -> Self {
+        TestCharge { c: p[0] }
+    }
+}
+
+#[cfg(test)]
+impl DeviceKernel for TestCharge {
+    const PINS: usize = 2;
+    const INTERNAL: usize = 0;
+    const DYNAMIC: bool = true;
+    const REGIMES: u8 = 1;
+    type State = ();
+    fn eval(&self, v: &[f64], _st: &(), _regime: u8, want: Want, out: &mut Eval) {
+        if want.charge {
+            out.q[0] = self.c * (v[0] - v[1]);
+            out.q[1] = -out.q[0];
+            out.c[0][0] = self.c;
+            out.c[0][1] = -self.c;
+            out.c[1][0] = -self.c;
+            out.c[1][1] = self.c;
+        }
+    }
+    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
+        e.i[0]
+    }
+}
 
 /// A two-terminal junction (anode, cathode) with an LED's law: params
 /// `[vtn, is, vsat]` (`led::JunctionLaw`). The current into the anode is
@@ -631,6 +859,30 @@ impl crate::snapshot::HeapBytes for KernelSet {
         let mut n = 0;
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_diodes, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_vccs, w); }
+        #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_exp, w); }
+        #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_charges, w); }
+        n
+    }
+}
+
+#[cfg(test)]
+impl crate::snapshot::HeapBytes for TestExpDiode {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.is, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.limiting, w); }
+        n
+    }
+}
+
+#[cfg(test)]
+impl crate::snapshot::HeapBytes for TestCharge {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         n
     }
 }

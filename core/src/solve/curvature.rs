@@ -1111,7 +1111,10 @@ pub(crate) fn segment_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f6
 #[allow(clippy::too_many_arguments)]
 fn hub_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcRail) -> Option<Bound> {
     let n = shape.n;
-    if n == 0 {
+    // D-K 1.6 / R120 question 9: a device kernel has no per-family bound
+    // yet, so its partition takes the narrowest band (re-solves at every
+    // rail move) until its `curvature` lands one.
+    if n == 0 || shape.kernels.is_some() {
         return None;
     }
     let size = n + 1;
@@ -1323,11 +1326,12 @@ fn hub_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd
     let on_rail = |p: &crate::solve::DynPin| bnd.local(p) == Some(n);
     let device_on_rail = shape.stamped.iter().zip(&stamps).any(|(st, cs)| cs.iter().any(|c| on_rail(&st.pins[c.pin_a]) || on_rail(&st.pins[c.pin_b])))
         || shape.junctions.iter().any(|j| on_rail(&j.anode) || on_rail(&j.cathode))
+        || shape.kernels.is_some()
         || shape.capacitors.iter().any(|c| c.pins.iter().any(on_rail))
         || shape.inductors.iter().any(|l| l.pins.iter().any(on_rail))
         || shape.coupled.iter().any(|m| m.pins.iter().any(on_rail));
     let ic_on_rail = ic.touches_rail;
-    let conducts = stamps.iter().any(|cs| !cs.is_empty()) || !shape.junctions.is_empty() || !shape.capacitors.is_empty() || !shape.inductors.is_empty() || !shape.coupled.is_empty();
+    let conducts = stamps.iter().any(|cs| !cs.is_empty()) || shape.nonlinear() || !shape.capacitors.is_empty() || !shape.inductors.is_empty() || !shape.coupled.is_empty();
     let draw_rule = if !device_on_rail && !ic_on_rail {
         DrawRule::Zero
     } else if !conducts && !ic.sinks {
@@ -1846,7 +1850,10 @@ pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64
 #[allow(clippy::too_many_arguments)]
 fn supply_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply) -> Option<SupplyBound> {
     let n = shape.n;
-    if n == 0 {
+    // D-K 1.6 / R120 question 9: a device kernel has no per-family bound
+    // yet, so its partition takes the narrowest band (re-solves at every
+    // rail move) until its `curvature` lands one.
+    if n == 0 || shape.kernels.is_some() {
         return None;
     }
     let size = n + 1;

@@ -161,6 +161,58 @@ where
     }
 }
 
+/// [`solve_keeping_factors_on`] with per-iterate Newton limiting (D-K 1.2,
+/// a device kernel's `limit`): `limit(new, old)` may pull each solved iterate
+/// back toward the one it came from before the convergence test, and an
+/// iterate it moved never passes (SPICE's rule: a limited step is not a
+/// converged one). A separate body, so a partition without a kernel keeps
+/// the loop it always ran.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_limited_on<F, L>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, mut stamp: F, mut limit: L) -> Result<(NewtonResult, lu::LuFactorization), String>
+where
+    F: FnMut(&[f64], &mut [f64], &mut [f64]),
+    L: FnMut(&mut [f64], &[f64]) -> bool,
+{
+    debug_assert!(n <= size);
+    debug_assert_eq!(x_init.len(), size);
+    let (forced_unconverged, polish) = test_overrides(linear, polish);
+    #[cfg(test)]
+    if !linear {
+        hooks::record_initial_guess(x_init);
+    }
+    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { NEWTON_MAX };
+    let mut x = x_init.to_vec();
+    let mut iterations = 0u32;
+    loop {
+        iterations += 1;
+        let (mut solved, factors) = iterate(size, &x, hub, &mut stamp)?;
+        let limited = !linear && limit(&mut solved, &x);
+        let mut converged = !forced_unconverged && !limited;
+        for k in 0..n {
+            let (new, old) = (solved[k], x[k]);
+            if (new - old).abs() > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
+                converged = false;
+            }
+        }
+        x = solved;
+        if linear {
+            return Ok((NewtonResult { x, iterations, converged: true }, factors));
+        }
+        if converged {
+            if polish {
+                iterations += 1;
+                let (mut polished, polish_factors) = iterate(size, &x, hub, &mut stamp)?;
+                limit(&mut polished, &x);
+                return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
+            }
+            return Ok((NewtonResult { x, iterations, converged: true }, factors));
+        }
+        if iterations >= max_iterations {
+            return Ok((NewtonResult { x, iterations, converged: false }, factors));
+        }
+    }
+}
+
 /// How many iterations a solve forced unconverged by the test hook runs
 /// before giving up: enough to be a real iteration, few enough that a test
 /// that forces every solve to fail stays fast.

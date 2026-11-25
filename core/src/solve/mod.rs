@@ -1460,10 +1460,19 @@ pub(crate) struct DynShape {
     pub junctions: Vec<DynJunction>,
     /// Every device kernel whose free pins are in this partition (D-K 1.7):
     /// `None` on every partition without one, so a shape with none carries
-    /// a pointer and nothing else. N1 places them; `partition::build` still
-    /// declines a kernel in a dynamic or hub partition until N2 stamps them
-    /// there, so a stepped, closed-form or hub shape never holds one yet.
+    /// a pointer and nothing else. Placed by N1, stamped in static, stepped
+    /// and hub partitions since N2 (`stamp_shape_kernels`); a kernel makes
+    /// its partition step or iterate, so a `ClosedForm` shape never holds one.
     pub kernels: Option<Box<crate::devices::kernel::KernelSet>>,
+}
+
+impl DynShape {
+    /// Whether its stamp depends on the iterate through a junction or a
+    /// device kernel (its partition is iterated, its hub response curved).
+    #[inline]
+    pub(crate) fn nonlinear(&self) -> bool {
+        !self.junctions.is_empty() || self.kernels.is_some()
+    }
 }
 
 /// Resolves `node` against partition `p_idx`: its local index when free in
@@ -1510,6 +1519,24 @@ pub(crate) fn place_junction(j: &led::Junction, p_idx: usize, local_index: &[Opt
 /// local solution vector) into `a`/`b`: conductance `gd + GMIN_D` and Norton
 /// offset `id - gd * vPrev`, so the branch current anode to cathode is `g *
 /// (vA - vK) + ieq` (LEDs point 2, `stamp_two_terminal`'s convention).
+/// A dynamic shape's device kernels stamped about `x` (D-K 1.4), beside
+/// [`stamp_junctions`] at every site that stamps a shape: a terminal local to
+/// the partition, on the rail column (`bnd`'s `ext`, unknown `shape.n` of a
+/// residual stamp) or on the boundary resolves as every stamp's pins do. A
+/// shape without a kernel tests one `Option` and stamps nothing (N1V item
+/// 5); the walk itself is kept out of line.
+#[inline]
+pub(crate) fn stamp_shape_kernels(shape: &DynShape, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
+    if let Some(set) = &shape.kernels {
+        stamp_kernel_set(set, size, a, b, x, bnd);
+    }
+}
+
+#[inline(never)]
+fn stamp_kernel_set(set: &devices::kernel::KernelSet, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
+    set.stamp(size, a, b, x, bnd);
+}
+
 pub(crate) fn stamp_junctions(junctions: &[DynJunction], size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
     for j in junctions {
         let v_prev = pin_voltage(&j.anode, x, bnd) - pin_voltage(&j.cathode, x, bnd);

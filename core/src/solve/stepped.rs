@@ -1145,7 +1145,7 @@ fn solve_step_noting(
         if slopes && (linear || !ic_ctx.free_supply || h > H_MIN * 1.01) {
             break;
         }
-        let (r, factors) = newton::solve_keeping_factors_on(n, n, x_from, linear, polish, exact.map(|e| e.local), |x, a, b| {
+        let stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
             if let (false, Some((gated, flips))) = (slopes, noting.as_mut()) {
                 for (k, &(d, ic)) in gated.iter().enumerate() {
                     let v = |node: usize| match ic_ctx.node_owner.get(&node) {
@@ -1171,8 +1171,13 @@ fn solve_step_noting(
             if let Some(e) = exact {
                 e.apply(n, a, b);
             }
-        })
-        .map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+        };
+        // N1V item 2: a kernel's `limit` between iterates.
+        let solved = match &shape.kernels {
+            Some(set) => newton::solve_limited_on(n, n, x_from, linear, polish, exact.map(|e| e.local), stamp, |new, old| set.limit(new, old, &bnd)),
+            None => newton::solve_keeping_factors_on(n, n, x_from, linear, polish, exact.map(|e| e.local), stamp),
+        };
+        let (r, factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
         // Counted before the verdict: a rejected step's iterations were run.
         *newton_iters += r.iterations as u64;
         if linear || r.converged {
@@ -2075,6 +2080,7 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
     stamp_state_devices(shape, live_params, step.0, vc_from, step.1, step.2, size, &mut a, &mut b, bnd);
     stamp_ics_into_dyn(size, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x);
     stamp_junctions(&shape.junctions, size, &mut a, &mut b, x, bnd);
+    crate::solve::stamp_shape_kernels(shape, size, &mut a, &mut b, x, bnd);
     if let Some(e) = exact {
         e.apply(size, &mut a, &mut b);
     }
@@ -2157,6 +2163,7 @@ fn stamp_step(
     stamp_state_devices(shape, live_params, h, vc_from, i_prev, method, size, a, b, bnd);
     stamp_ics_into_dyn(size, a, b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x);
     stamp_junctions(&shape.junctions, size, a, b, x, bnd);
+    crate::solve::stamp_shape_kernels(shape, size, a, b, x, bnd);
 }
 
 /// The rail's capacitor cluster in a partition: the local nodes the rail
@@ -2248,6 +2255,7 @@ impl ChargeBalance {
         stamp_state_devices(shape, live_params, h, vc_from, &no_history, Method::Be, size, &mut a, &mut b, bnd);
         stamp_ics_into_dyn(size, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, z);
         stamp_junctions(&shape.junctions, size, &mut a, &mut b, z, bnd);
+        crate::solve::stamp_shape_kernels(shape, size, &mut a, &mut b, z, bnd);
         row.copy_from_slice(&a[n * size..(n + 1) * size]);
         let mut rhs = b[n];
         for &l in &self.nodes {
@@ -3070,7 +3078,7 @@ struct StepSens {
 impl Partition {
     /// Whether the stamp depends on the iterate (`IcStampCtx::iterated`).
     fn iterated(&self) -> bool {
-        self.holds_free_ic_supply || !self.shape.junctions.is_empty()
+        self.holds_free_ic_supply || self.shape.nonlinear()
     }
 
     /// Whether a step solving it on a CC rail (`cc`, the rail one of the
@@ -3906,6 +3914,8 @@ impl SteppedSolver {
             self.charge_on[*p] = true;
             let shape = &part.shape;
             let pins = shape.stamped.iter().flat_map(|s| s.pins.iter()).chain(shape.capacitors.iter().flat_map(|c| c.pins.iter())).chain(shape.junctions.iter().flat_map(|j| [&j.anode, &j.cathode]));
+            let kernel_pins = shape.kernels.as_ref().map(|k| k.pins()).unwrap_or_default();
+            let pins = pins.chain(kernel_pins.iter());
             let mut reads: Vec<usize> = pins.filter(|pin| pin.local.is_none()).map(|pin| pin.node).chain(extra.iter().copied()).filter(|n| !shape.nodes.contains(n)).collect();
             reads.sort_unstable();
             reads.dedup();
@@ -6428,7 +6438,7 @@ impl SteppedSolver {
                 // published, and 172 tpl 5's LED a few at each toggle: both
                 // runs moved, neither back-driven); there the decline is the
                 // commit's, at the next committed step.
-                let linear = part.shape.junctions.is_empty() && gated.is_empty();
+                let linear = !part.shape.nonlinear() && gated.is_empty();
                 let sink_row = exact.filter(|e| linear && e.partition == p_idx && matches!(e.kind, crate::solve::ExactKind::Row { psu: true, .. }));
                 let t_s = part.t;
                 let sink_past = |h_s: f64, st: &StepResult| -> f64 {
@@ -7144,7 +7154,7 @@ const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
 /// an LC mode (a crystal's, Q of 1e4 to 1e5) would grow under it; its step
 /// stays the plain trapezoid, whose amplification on the imaginary axis is 1.
 fn linear_trap_ok(shape: &DynShape, ic_ctx: &IcStampCtx) -> bool {
-    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && shape.junctions.is_empty() && ic_ctx.rail.is_none()
+    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && !shape.nonlinear() && ic_ctx.rail.is_none()
 }
 
 #[cfg(test)]
@@ -7200,7 +7210,7 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
     let n = shape.n;
     // A junction's slope, a free supply's R_out and a CC rail's unknown are not
     // conductances of the matrix stamped here: no bound.
-    if n == 0 || shape.capacitors.is_empty() || !shape.junctions.is_empty() || ic_ctx.iterated || ic_ctx.free_supply || ic_ctx.cc.is_some() {
+    if n == 0 || shape.capacitors.is_empty() || shape.nonlinear() || ic_ctx.iterated || ic_ctx.free_supply || ic_ctx.cc.is_some() {
         return None;
     }
     // A winding's modes are not the capacitors' alone (an LC pair's are

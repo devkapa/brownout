@@ -622,7 +622,7 @@ pub struct StaticPartitionSolver {
     /// for the `Static` partitions holding one, ascending: empty on a board
     /// with none, so a partition solve tests one length and runs the
     /// `NoKernels` body (R120).
-    part_kernels: Vec<(u32, Box<KernelSet>)>,
+    part_kernels: crate::shared::Shared<[(u32, KernelSet)]>,
     /// Every device kernel this solver owns the current of (in a `Static`
     /// partition, or with every pin fixed), placed against the published
     /// array: the source KCL's `Term::Kernel` terms.
@@ -889,11 +889,11 @@ impl StaticPartitionSolver {
         // D-K 1.3: a kernel in a `Static` partition is placed against it for
         // the Newton stamp; one with every pin fixed belongs to none, but its
         // current is real. `partition::build` declines every other placement.
-        let mut part_kernels: Vec<(u32, Box<KernelSet>)> = Vec::new();
+        let mut part_kernels: Vec<(u32, KernelSet)> = Vec::new();
         for (p, kind) in partition_kinds.iter().enumerate() {
             if *kind == PartitionKind::Static {
                 if let Some(set) = crate::solve::place_kernels(p, &local_index, &fixed, program) {
-                    part_kernels.push((p as u32, set));
+                    part_kernels.push((p as u32, *set));
                 }
             }
         }
@@ -1098,7 +1098,7 @@ impl StaticPartitionSolver {
                 let shape = compile_dyn_shape(p, &partitions[p], &local_index, &fixed, program);
                 let node_owner: HashMap<usize, (usize, usize)> = partitions[p].iter().enumerate().map(|(l, &node)| (node, (p, l))).collect();
                 let touch_ics: Vec<(usize, digital::IcRecord)> = part_ics[p].iter().map(|&k| ics[k as usize].clone()).collect();
-                let nonlinear = holds_free_ic_supply[p] || !partition_junctions[p].is_empty() || rail_ic[p];
+                let nonlinear = holds_free_ic_supply[p] || !partition_junctions[p].is_empty() || shape.kernels.is_some() || rail_ic[p];
                 hubs[p] = Some(Box::new(StaticHub { shape, node_owner, touch_ics, nonlinear, solve: None }));
             }
         }
@@ -1162,7 +1162,7 @@ impl StaticPartitionSolver {
             cold_start: vec![false; partitions_len],
             junctions: partition_junctions.into(),
             kcl_junctions: kcl_junctions.into(),
-            part_kernels,
+            part_kernels: part_kernels.into(),
             kcl_kernels,
             newton_iterations: 0,
             node_to_ic_readers: node_to_ic_readers.into(),
@@ -2282,7 +2282,7 @@ impl StaticPartitionSolver {
         if self.part_kernels.is_empty() {
             return None;
         }
-        self.part_kernels.iter().find(|(p, _)| *p as usize == p_idx).map(|(_, set)| &**set)
+        self.part_kernels.iter().find(|(p, _)| *p as usize == p_idx).map(|(_, set)| set)
     }
 
     /// The solve for an iterated partition (a free IC supply node, W1c point
@@ -2467,6 +2467,7 @@ impl StaticPartitionSolver {
                 stamp_linear_base(&hub.shape, size, &mut a, &mut b, &self.switch_params, &bnd);
                 stamp_ics_into_dyn(size, &mut a, &mut b, now, drivers, &hub.touch_ics, &hub.node_owner, &bnd, p, &z);
                 stamp_junctions(&hub.shape.junctions, size, &mut a, &mut b, &z, &bnd);
+                crate::solve::stamp_shape_kernels(&hub.shape, size, &mut a, &mut b, &z, &bnd);
                 let extra = crate::solve::ic_supply_terms(now, drivers, &hub.touch_ics, &hub.node_owner, &bnd, p, &z).extra_jacobian(&z, n);
                 let r = row * size;
                 let f = (0..size).map(|j| a[r + j] * z[j]).sum::<f64>() - b[row];
@@ -3072,7 +3073,7 @@ impl StaticPartitionSolver {
             let mut stamp_error: Option<String> = None;
             let mut noted = if slopes { None } else { flips.as_deref_mut() };
             let hub = self.exact.filter(|e| e.partition == p_idx).map(|e| e.local);
-            let result = newton::solve_keeping_factors_on(size, size, &x0, false, polish, hub, |x, a, b| {
+            let stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
                 if stamp_error.is_some() {
                     return;
                 }
@@ -3089,7 +3090,16 @@ impl StaticPartitionSolver {
                     stamp_error = Some(e);
                 }
                 self.apply_pin(p_idx, size, a, b);
-            });
+            };
+            // N1V item 2: a kernel partition limits each iterate through its
+            // kinds' `limit`; every other one runs the loop it always ran.
+            let result = if M::ON {
+                let set = self.kernels_in(p_idx).expect("a kernel partition");
+                let bnd = Bnd::new(&self.voltages);
+                newton::solve_limited_on(size, size, &x0, false, polish, hub, stamp, |new, old| set.limit(new, old, &bnd))
+            } else {
+                newton::solve_keeping_factors_on(size, size, &x0, false, polish, hub, stamp)
+            };
             if let Some(e) = stamp_error {
                 return Err(first_err.unwrap_or(e));
             }
@@ -3406,6 +3416,7 @@ impl StaticPartitionSolver {
         stamp_linear_base(&hub.shape, n + 1, a, b, &self.switch_params, &bnd);
         stamp_ics_into_dyn(n + 1, a, b, now, drivers, &hub.touch_ics, &hub.node_owner, &bnd, p, z);
         stamp_junctions(&hub.shape.junctions, n + 1, a, b, z, &bnd);
+        crate::solve::stamp_shape_kernels(&hub.shape, n + 1, a, b, z, &bnd);
         self.apply_pin(p, n + 1, a, b);
     }
 
@@ -3646,6 +3657,11 @@ impl StaticPartitionSolver {
             // voltage's rounding through its slope.
             let (g, _) = j.law.companion(v);
             branch(&j.anode, &j.cathode, i, ulps * (i.abs() + g * (j.law.vtn + v.abs())));
+        }
+        // Each device kernel's terminal currents, each into its own row.
+        if let Some(set) = &hub.shape.kernels {
+            let datum = DynPin { local: None, node: 0 };
+            set.for_each_terminal_at(z, &bnd, |pin, i| branch(pin, &datum, i, ulps * i.abs()));
         }
         for (l, &zl) in z.iter().enumerate().take(n) {
             let i = NODE_RSHUNT_G * zl;
@@ -3894,7 +3910,7 @@ impl StaticPartitionSolver {
                 return Ok(solve);
             }
         }
-        let iterated = free_supply || !self.junctions[p].is_empty();
+        let iterated = free_supply || !self.junctions[p].is_empty() || self.kernels_in(p).is_some();
         // An iterated partition is curved (`HubIc::Rail` or `Supply`), whose
         // sensitivity solves its own exact Jacobian, not through `factors`,
         // so they need not follow the polish. A free IC supply's polish is
