@@ -40,6 +40,7 @@
 
 pub mod battery;
 pub mod ics;
+pub(crate) mod kernel;
 pub mod led;
 pub mod passives;
 pub mod seg7;
@@ -128,6 +129,9 @@ pub fn union_rule(kind: u32) -> Option<Union> {
         // but coupled through `M` (the 2x2 companion), so all four free pins
         // solve together: `Whole`, not `galvanicGroups`.
         kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH | kinds::POTENTIOMETER | kinds::TRIMMER | kinds::PUSH_DPDT | kinds::COUPLED_INDUCTOR => Some(Union::Whole),
+        // A device kernel's free pins solve together (D-K 1.3). A dual part
+        // (an lm358) will union per channel group, with its own rule.
+        kind if kernel::is_kernel_kind(kind) => Some(Union::Whole),
         _ => None,
     }
 }

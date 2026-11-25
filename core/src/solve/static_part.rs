@@ -57,6 +57,7 @@ use crate::digital;
 use crate::drivers::Driver;
 use crate::error::BoError;
 use crate::events::{DeviceId, Mode, PartitionId};
+use crate::devices::kernel::{KernelFamily, KernelMode, KernelSet, NoKernels, WithKernels};
 use crate::kinds;
 use crate::lu;
 use crate::partition::{self, PartitionKind, ResolvedSource};
@@ -163,13 +164,16 @@ fn stamp_element_current(stamp: &StaticStamp, voltages: &[f64]) -> f64 {
 /// order the whole-circuit walk has always added them: every contact of every
 /// resistor and then every switch (a contact adds to its `u` end and then
 /// subtracts from its `w` end), then every stamped junction (anode, then
-/// cathode), then the node's shunt. The sum is folded from `0.0` in that
+/// cathode), then every device kernel's terminal, then the node's shunt. The sum is folded from `0.0` in that
 /// order, so it is bit-identical to the whole-circuit array walk it replaces.
 #[derive(Debug, Clone, Copy)]
 enum Term {
     /// `stamp` indexes resistors then switches as one list.
     Contact { stamp: u32, contact: u32, plus: bool },
     Junction { junction: u32, plus: bool },
+    /// Terminal `terminal` of device `index` of `family` in `kcl_kernels`
+    /// (D-K 1.3), after the junctions and before the shunt.
+    Kernel { family: KernelFamily, index: u32, terminal: u8 },
     Shunt,
 }
 
@@ -614,6 +618,15 @@ pub struct StaticPartitionSolver {
     /// `Static` partition and those across two fixed nodes (which belong to
     /// none). Folded into `Self::recompute_currents`'s source KCL.
     kcl_junctions: crate::shared::Shared<[led::Junction]>,
+    /// partition index -> its device kernels resolved against it (D-K 1.3),
+    /// for the `Static` partitions holding one, ascending: empty on a board
+    /// with none, so a partition solve tests one length and runs the
+    /// `NoKernels` body (R120).
+    part_kernels: Vec<(u32, Box<KernelSet>)>,
+    /// Every device kernel this solver owns the current of (in a `Static`
+    /// partition, or with every pin fixed), placed against the published
+    /// array: the source KCL's `Term::Kernel` terms.
+    kcl_kernels: KernelSet,
     /// Contract stat 11's static half: every iteration of every iterated
     /// partition, the polish and any failed attempt's included. Not rolled
     /// back, like every stat.
@@ -873,6 +886,24 @@ impl StaticPartitionSolver {
             }
         }
 
+        // D-K 1.3: a kernel in a `Static` partition is placed against it for
+        // the Newton stamp; one with every pin fixed belongs to none, but its
+        // current is real. `partition::build` declines every other placement.
+        let mut part_kernels: Vec<(u32, Box<KernelSet>)> = Vec::new();
+        for (p, kind) in partition_kinds.iter().enumerate() {
+            if *kind == PartitionKind::Static {
+                if let Some(set) = crate::solve::place_kernels(p, &local_index, &fixed, program) {
+                    part_kernels.push((p as u32, set));
+                }
+            }
+        }
+        let kcl_kernels = crate::devices::kernel::place_all(
+            program,
+            |device| device.pins.iter().find_map(|pin| local_index[pin.node]).is_none_or(|(p, _)| partition_kinds[p] == PartitionKind::Static),
+            |node| DynPin { local: None, node },
+        )
+        .map_or_else(KernelSet::default, |set| *set);
+
         let mut matrix_base: Vec<Vec<f64>> = partitions.iter().map(|p| vec![0.0; p.len() * p.len()]).collect();
         let mut rhs_base: Vec<Vec<f64>> = partitions.iter().map(|p| vec![0.0; p.len()]).collect();
 
@@ -953,7 +984,7 @@ impl StaticPartitionSolver {
                 // A linear device a dynamic partition owns is that solver's;
                 // junctions, ICs, sources and records have their own paths;
                 // an unrouted kind is `placement`'s `None`.
-                Some(crate::solve::Placement::Linear(_) | crate::solve::Placement::Capacitor | crate::solve::Placement::Junctions | crate::solve::Placement::Ic | crate::solve::Placement::Source | crate::solve::Placement::Record | crate::solve::Placement::Inductive | crate::solve::Placement::Thermistor) | None => {}
+                Some(crate::solve::Placement::Linear(_) | crate::solve::Placement::Capacitor | crate::solve::Placement::Junctions | crate::solve::Placement::Ic | crate::solve::Placement::Source | crate::solve::Placement::Record | crate::solve::Placement::Inductive | crate::solve::Placement::Thermistor | crate::solve::Placement::Kernel) | None => {}
             }
         }
 
@@ -1028,6 +1059,13 @@ impl StaticPartitionSolver {
                     }
                     if j.cathode == child {
                         terms.push(Term::Junction { junction: ji as u32, plus: false });
+                    }
+                }
+                for (family, index, nodes) in kcl_kernels.terminals() {
+                    for (t, &node) in nodes.iter().enumerate() {
+                        if node == child {
+                            terms.push(Term::Kernel { family, index, terminal: t as u8 });
+                        }
                     }
                 }
                 if child >= 1 {
@@ -1124,6 +1162,8 @@ impl StaticPartitionSolver {
             cold_start: vec![false; partitions_len],
             junctions: partition_junctions.into(),
             kcl_junctions: kcl_junctions.into(),
+            part_kernels,
+            kcl_kernels,
             newton_iterations: 0,
             node_to_ic_readers: node_to_ic_readers.into(),
             part_drivers: (vec![Vec::new(); partitions_len]).into(),
@@ -2214,7 +2254,7 @@ impl StaticPartitionSolver {
     /// latest iterate with one Newton loop; this is that loop restricted to
     /// one partition (LEDs points 9 and 11).
     #[allow(clippy::too_many_arguments)]
-    fn stamp_iterate(&self, p_idx: usize, size: usize, a: &mut [f64], b: &mut [f64], now: f64, drivers: &[Driver], x: &[f64], slopes: bool) -> Result<(), String> {
+    fn stamp_iterate<M: KernelMode>(&self, p_idx: usize, size: usize, a: &mut [f64], b: &mut [f64], now: f64, drivers: &[Driver], x: &[f64], slopes: bool) -> Result<(), String> {
         a.copy_from_slice(&self.matrix_base[p_idx]);
         b.copy_from_slice(&self.rhs_base[p_idx]);
         self.stamp_live_rhs(p_idx, b);
@@ -2226,8 +2266,23 @@ impl StaticPartitionSolver {
             self.stamp_ics_into::<false>(p_idx, size, a, b, now, drivers, x);
         }
         stamp_junctions(&self.junctions[p_idx], size, a, b, x, &Bnd::new(&self.voltages));
+        if M::ON {
+            if let Some(set) = self.kernels_in(p_idx) {
+                set.stamp(size, a, b, x, &Bnd::new(&self.voltages));
+            }
+        }
         self.apply_exact(p_idx, size, a, b);
         Ok(())
+    }
+
+    /// Partition `p_idx`'s device kernels, `None` when it holds none (every
+    /// partition of a board without one, at the cost of a length test).
+    #[inline]
+    fn kernels_in(&self, p_idx: usize) -> Option<&KernelSet> {
+        if self.part_kernels.is_empty() {
+            return None;
+        }
+        self.part_kernels.iter().find(|(p, _)| *p as usize == p_idx).map(|(_, set)| &**set)
     }
 
     /// The solve for an iterated partition (a free IC supply node, W1c point
@@ -2421,7 +2476,11 @@ impl StaticPartitionSolver {
             }
             None => {
                 let (mut a, mut b) = (vec![0.0; n * n], vec![0.0; n]);
-                self.stamp_iterate(p, n, &mut a, &mut b, now, drivers, x, false)?;
+                if self.kernels_in(p).is_some() {
+                    self.stamp_iterate::<WithKernels>(p, n, &mut a, &mut b, now, drivers, x, false)?;
+                } else {
+                    self.stamp_iterate::<NoKernels>(p, n, &mut a, &mut b, now, drivers, x, false)?;
+                }
                 let gross = (0..n).map(|j| (a[row * n + j] * x[j]).abs()).sum::<f64>() + b[row].abs();
                 Ok(((0..n).map(|j| a[row * n + j] * x[j]).sum::<f64>() - b[row], 0.0, gross))
             }
@@ -2969,11 +3028,27 @@ impl StaticPartitionSolver {
     /// One Newton solve of an iterated partition from its published
     /// voltages, noting each of `gated`'s verdicts at every iterate in
     /// `flips` when given.
-    fn newton_in(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], mut flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+    fn newton_in(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+        if self.kernels_in(p_idx).is_some() {
+            return self.newton_in_kernels(p_idx, now, drivers, gated, flips);
+        }
+        self.newton_in_m::<NoKernels>(p_idx, now, drivers, gated, flips)
+    }
+
+    /// [`Self::newton_in`] for a partition holding a device kernel, kept out
+    /// of line so the `NoKernels` body compiles as before (D-K section 6).
+    #[inline(never)]
+    fn newton_in_kernels(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+        self.newton_in_m::<WithKernels>(p_idx, now, drivers, gated, flips)
+    }
+
+    /// [`Self::newton_in`]'s body, stamping kernels when `M` says so. A
+    /// kernel partition is polished once, as a junction one is (D-K 1.3).
+    fn newton_in_m<M: KernelMode>(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], mut flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
         let size = self.partitions[p_idx].len();
         let cold = std::mem::take(&mut self.cold_start[p_idx]);
         let x0: Vec<f64> = self.partitions[p_idx].iter().map(|&n| if cold { 0.0 } else { self.voltages[n] }).collect();
-        let polish = !self.junctions[p_idx].is_empty();
+        let polish = M::ON || !self.junctions[p_idx].is_empty();
         // Classic's loop restamps each IC stamp at the iterate's supply, its
         // slope in that supply left out. Where that does not converge, the
         // solve runs once more from the same start with the slopes in the
@@ -3008,7 +3083,7 @@ impl StaticPartitionSolver {
                         flips.note(k, digital::power::verdict(ic, self.read_node(ic.vcc.node, p_idx, x), self.read_node(ic.gnd.node, p_idx, x), hold));
                     }
                 }
-                if let Err(e) = self.stamp_iterate(p_idx, size, a, b, now, drivers, x, slopes) {
+                if let Err(e) = self.stamp_iterate::<M>(p_idx, size, a, b, now, drivers, x, slopes) {
                     a.fill(0.0);
                     b.fill(0.0);
                     stamp_error = Some(e);
@@ -3911,6 +3986,12 @@ impl StaticPartitionSolver {
                 // `self.voltages`.
                 let x = self.own_or_iterated(p_idx, now, drivers)?;
                 self.publish_partition(p_idx, &x, changed);
+            } else if self.kernels_in(p_idx).is_some() {
+                // A device kernel's partition skips the solution cache (N1):
+                // its key holds no kernel law yet, which a state or regime
+                // (package G) would move. Iterated and polished every solve.
+                let x = self.iterated_solve(p_idx, now, drivers)?;
+                self.publish_partition(p_idx, &x, changed);
             } else {
                 let mut key_hash = None;
                 let mut used_cache = false;
@@ -4193,6 +4274,9 @@ impl StaticPartitionSolver {
                         let i = self.memo_junction_current(junction as usize);
                         leaving = if plus { leaving + i } else { leaving - i };
                     }
+                    Term::Kernel { family, index, terminal } => {
+                        leaving += self.kcl_kernels.terminal_current(family, index, terminal as usize, &self.voltages);
+                    }
                     Term::Shunt => {
                         leaving += NODE_RSHUNT_G * self.voltages[self.resolved[k].child_node];
                     }
@@ -4257,6 +4341,9 @@ impl StaticPartitionSolver {
             leaving[j.anode] += i;
             leaving[j.cathode] -= i;
         }
+
+        // Every device kernel's terminal currents (D-K 1.3).
+        self.kcl_kernels.add_leaving(&self.voltages, &mut leaving);
 
         // Shunt current, every node but the datum (contract, point 2).
         for (node, v) in self.voltages.iter().enumerate().skip(1) {
@@ -4992,6 +5079,7 @@ impl crate::snapshot::HeapBytes for Term {
         match self {
             Term::Contact { stamp, contact, plus } => crate::snapshot::HeapBytes::heap_bytes(stamp, w) + crate::snapshot::HeapBytes::heap_bytes(contact, w) + crate::snapshot::HeapBytes::heap_bytes(plus, w),
             Term::Junction { junction, plus } => crate::snapshot::HeapBytes::heap_bytes(junction, w) + crate::snapshot::HeapBytes::heap_bytes(plus, w),
+            Term::Kernel { family, index, terminal } => crate::snapshot::HeapBytes::heap_bytes(family, w) + crate::snapshot::HeapBytes::heap_bytes(index, w) + crate::snapshot::HeapBytes::heap_bytes(terminal, w),
             Term::Shunt => 0,
         }
     }
@@ -5129,6 +5217,8 @@ impl crate::snapshot::HeapBytes for StaticPartitionSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cold_start, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_junctions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.part_kernels, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_kernels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.newton_iterations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_to_ic_readers, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.part_drivers, w); }
