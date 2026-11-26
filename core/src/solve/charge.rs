@@ -333,14 +333,18 @@ impl PartitionedSolver {
             } else {
                 kcl.map(|k| self.kcl_devices[k].nodes.clone())
             };
-            let dynamic = nodes.as_ref().and_then(|ns| ns.iter().find_map(|&n| self.dyn_part_of(n))).or_else(|| dyn_device.get(&d).copied());
+            // N7 item 1: a device kernel's current is read off its
+            // terminals (and, in a stepped partition, its charge currents at
+            // each point): it charges with its free terminals' partition.
+            let kernel_nodes = if nodes.is_none() { self.kernels.device_nodes(d) } else { None };
+            let dynamic = nodes.as_ref().or(kernel_nodes.as_ref()).and_then(|ns| ns.iter().find_map(|&n| self.dyn_part_of(n))).or_else(|| dyn_device.get(&d).copied());
             let on_line = |n: usize| rail == Some(n) || self.static_solver.hub_node_line(n).is_some();
             let class = if is_source(d) {
                 ChargeClass::Source
             } else if let Some(k) = self.fixed_pair_capacitors.iter().position(|c| c.device_index == d) {
                 ChargeClass::FixedCap(k as u32)
             } else if let Some(p) = dynamic {
-                reads.entry(p).or_default().extend(nodes.iter().flatten());
+                reads.entry(p).or_default().extend(nodes.iter().chain(kernel_nodes.iter()).flatten());
                 ChargeClass::Part(p as u32)
             } else if let Some(ns) = nodes.as_ref().filter(|ns| ns.iter().all(|&n| self.local_index[n].is_none())) {
                 line_nodes.extend(ns.iter().copied());
@@ -787,7 +791,11 @@ impl PartitionedSolver {
     /// the partition they sit in (`None`: between fixed nodes), the
     /// capacitors' currents from `cap`.
     #[allow(clippy::too_many_arguments)]
-    fn charge_leaving(&self, src: &mut SourceTerms, bucket: usize, v: &[f64], cap: &dyn Fn(usize) -> f64, include: &dyn Fn(Option<usize>, bool) -> bool, line: &[bool], t: f64, w: f64, drivers: &[Driver]) {
+    /// A dynamic device kernel's terminal currents carry its charge
+    /// currents `kq(device)` (N7 item 1: a stepped point's; `None` where it
+    /// has none, a kernel with every pin fixed and none moving, the only
+    /// charged kernel outside a stepped partition).
+    fn charge_leaving(&self, src: &mut SourceTerms, bucket: usize, v: &[f64], cap: &dyn Fn(usize) -> f64, kq: &dyn Fn(usize) -> Option<[f64; crate::devices::kernel::MAX_T]>, include: &dyn Fn(Option<usize>, bool) -> bool, line: &[bool], t: f64, w: f64, drivers: &[Driver]) {
         let rel = std::mem::take(&mut src.rel);
         // Whether a term follows the hub rail: one of its nodes is the rail
         // or on a static hub partition's line in it.
@@ -870,7 +878,7 @@ impl PartitionedSolver {
         // D-K 1.3: each device kernel's terminal currents, as
         // `recompute_source_currents` adds them (a terminal on the datum,
         // node 0, feeds no source).
-        self.kernels.for_each_device_currents(v, |pins, currents| {
+        self.kernels.for_each_device_currents(v, kq, |pins, currents| {
             // N2V item 3: the partition of whichever terminal is free, at
             // any pin count (two free terminals share one partition).
             let owner = pins.iter().find_map(|p| self.local_index[p.node]).map(|(p, _)| p);
@@ -1340,7 +1348,7 @@ impl PartitionedSolver {
             let carried = st.carrier.is_some();
             let here = |o: Option<usize>, line: bool| !(carried && line) && o.is_none_or(|p| kinds[p] == PartitionKind::Static || published.contains(&p));
             let cap_i = |d: usize| sc[d];
-            self.charge_leaving(&mut src, lq.unwrap_or(bucket), &v, &cap_i, &here, &st.line_flag, mid, dt, &drivers);
+            self.charge_leaving(&mut src, lq.unwrap_or(bucket), &v, &cap_i, &|_| None, &here, &st.line_flag, mid, dt, &drivers);
             st.src = Some(src);
         }
         st.published = published;
@@ -1371,6 +1379,10 @@ impl PartitionedSolver {
             let p = step.p;
             let Some(shape) = self.stepped.shape_of(p) else { continue };
             let reads = self.stepped.charge_reads(p);
+            // N7 item 1: the partition's device kernels, and each dynamic
+            // one's charge slots, published at each point with that point's
+            // charge currents.
+            let kernels = shape.kernels.as_ref().map(|set| (set.devices(), set.charge_devices(), crate::solve::stepped::kernel_charge_slot(shape)));
             let mut w = step.weights();
             if step.ends_only {
                 // Planned before the charge was armed: its end over the part
@@ -1397,6 +1409,18 @@ impl PartitionedSolver {
                     sc[c.device_index] = i[j] + c.leak_g * (va - vb);
                 }
                 publish_stamped_currents(shape, &v, &self.live_params, &mut sc);
+                let kq = |d: usize| {
+                    let (_, charged, k0) = kernels.as_ref()?;
+                    let (_, range) = charged.iter().find(|(e, _)| *e == d)?;
+                    let mut out = [0.0; crate::devices::kernel::MAX_T];
+                    for (t, s) in range.clone().enumerate() {
+                        out[t] = i[k0 + s];
+                    }
+                    Some(out)
+                };
+                if let Some((devices, _, _)) = kernels.as_ref() {
+                    self.kernels.publish_element_currents_where(&v, &mut sc, &kq, &|d| devices.contains(&d));
+                }
                 // The partition carrying the rail: the rail's static lines at
                 // this point's rail, its capacitors at their companion's
                 // current, and what follows them weighed here too.
@@ -1445,7 +1469,7 @@ impl PartitionedSolver {
                     let cap_i = |d: usize| sc[d];
                     // A floating pull at the step's start: the step stamped
                     // it there (a bucket edge is an instant, which cuts it).
-                    self.charge_leaving(s, bucket, &v, &cap_i, &own, &st.line_flag, step.t0, wk, &drivers);
+                    self.charge_leaving(s, bucket, &v, &cap_i, &kq, &own, &st.line_flag, step.t0, wk, &drivers);
                 }
                 Self::charge_restore(&mut saved, &mut v);
             }

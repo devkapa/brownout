@@ -711,12 +711,38 @@ impl KernelSet {
     }
 
     /// Each device's terminal nodes and currents at the published voltages
-    /// (a set placed globally), one call per device: a walk that filters by
-    /// device (the charge's source terms).
-    pub(crate) fn for_each_device_currents(&self, voltages: &[f64], mut f: impl FnMut(&[DynPin], &[f64])) {
+    /// (a set placed globally), one call per device, a dynamic device's
+    /// charge currents `charge(device)` added (N7 item 1; `None`: its
+    /// memoryless currents alone): a walk that filters by device (the
+    /// charge's source terms).
+    pub(crate) fn for_each_device_currents(&self, voltages: &[f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>, mut f: impl FnMut(&[DynPin], &[f64])) {
         for_each_kernel!(self, p => {
-            let (_, e) = p.eval_global(voltages);
+            let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+            let (_, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
             f(&p.pins[..p.t()], &e.i[..p.t()]);
+        });
+    }
+
+    /// Device `device`'s terminal nodes, `None` when it is not in the set.
+    pub(crate) fn device_nodes(&self, device: usize) -> Option<Vec<usize>> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device {
+                out = Some(p.pins[..p.t()].iter().map(|q| q.node).collect());
+            }
+        });
+        out
+    }
+
+    /// [`Self::publish_element_currents_charged`] of the devices `keep`
+    /// takes (by device index) alone.
+    pub(crate) fn publish_element_currents_where(&self, voltages: &[f64], currents: &mut [f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>, keep: &dyn Fn(usize) -> bool) {
+        for_each_kernel!(self, p => {
+            if keep(p.device as usize) {
+                let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+                let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                currents[p.device as usize] = p.k.element_current(&v[..p.t()], &e);
+            }
         });
     }
 

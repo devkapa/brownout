@@ -1107,3 +1107,92 @@ fn n6_a_carried_kernel_whose_params_were_edited_holds_its_voltages_as_an_edited_
     let apart = (vk - vc).abs();
     assert!((wk - wc).abs() <= apart + 1e-6 && (ik - ic).abs() <= apart / 1e3 + 1e-9, "as the edited capacitor: {wk} {ik:e} against {wc} {ic:e}");
 }
+
+// ---- N7 ---------------------------------------------------------------------
+
+/// The charge sums of `p` armed on `devices` through `steps` (a take after
+/// each) and the engine at the end.
+fn kernel_charge(p: &Program, devices: &[u32], steps: &[f64]) -> (Engine, Vec<f64>) {
+    let mut e = Engine::load(p).expect("loads");
+    e.charge_arm(devices).expect("arms");
+    let mut q: Vec<f64> = vec![0.0; devices.len()];
+    for &s in steps {
+        e.advance(s).expect("advances");
+        let b = e.take_charge().to_vec();
+        for (k, x) in q.iter_mut().enumerate() {
+            *x += b[2 + k];
+        }
+    }
+    (e, q)
+}
+
+const N7_STEPS: [f64; 7] = [0.37e-3, 1e-3, 1.5e-3, 2.05e-3, 1.0 / 60.0 * 0.2, 4e-3, 5e-3];
+
+#[test]
+fn n7_a_charged_kernels_light_mean_and_its_sources_charge_carry_its_charge_current() {
+    // N7 item 1 (N5 item 8): a stepped partition's charge is its
+    // integrator's quadrature over each step's points; a kernel's published
+    // current there carries its charge current, but the charge read a stale
+    // published value for the kernel (no per-point `elementI`) and walked
+    // the kernel's terminals in a source's KCL without it. Each arrangement
+    // against the capacitor twin (stepped as the kernel is): the kernel's
+    // own charge is `C dV` of its own run, a source's is the KCL of what
+    // leaves its node, and both are the twin's to how far the runs part.
+    let c = 1e-6;
+    // (what, board builder (kernel?), the kernel's device, its terminals, a source's device and node)
+    type Build = fn(bool, f64) -> Program;
+    let boards: [(&str, Build, usize, (usize, usize)); 3] = [
+        ("source --C-- a --1k-- gnd", |k, c| program(3, vec![source(0, 1, 0, 5.0), if k { kernel_cap(1, 1, 2, c) } else { capacitor(1, 1, 2, c) }, resistor(2, 2, 0, 1e3)]), 1, (1, 2)),
+        ("source --1k-- a --C-- gnd", |k, c| program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), if k { kernel_cap(2, 2, 0, c) } else { capacitor(2, 2, 0, c) }]), 2, (2, 0)),
+        ("cell rail --C-- a --1k-- gnd", |k, c| program(3, vec![battery(0, 1, 0, 5.0, 0.5), if k { kernel_cap(1, 1, 2, c) } else { capacitor(1, 1, 2, c) }, resistor(2, 2, 0, 1e3)]), 1, (1, 2)),
+    ];
+    for integration in [0u8, 1] {
+        for (what, build, kd, (ka, kb)) in boards {
+            let (mut k, mut t) = (build(true, c), build(false, c));
+            k.options.integration = integration;
+            t.options.integration = integration;
+            t.options.force_stepped = true;
+            let all = [0, 1, 2];
+            let (ek, qk) = kernel_charge(&k, &all, &N7_STEPS);
+            let (et, qt) = kernel_charge(&t, &all, &N7_STEPS);
+            let (vk, vt) = (ek.voltages(), et.voltages());
+            let (dk, dt) = (vk[ka] - vk[kb], vt[ka] - vt[kb]);
+            println!("N7 item 1 {what} (integration {integration}): kernel q {qk:?} dv {dk}; twin q {qt:?} dv {dt}");
+            // The kernel's own charge: C dV of its run, as the twin's is of
+            // its own. On the rail the published rail at a take is the hub's,
+            // not the stepped partition's (the twin is 1e-8 off it there too):
+            // the twin alone.
+            if ka != 1 || !what.starts_with("cell") {
+                close_rel(&format!("{what}: the kernel's charge"), qk[kd], c * dk, 1e-9);
+                close_rel(&format!("{what}: the twin's charge"), qt[kd], c * dt, 1e-9);
+            }
+            // Every device's charge the twin's, to how far the runs part.
+            let apart = c * (dk - dt).abs() + 1e-3 * (vk[2] - vt[2]).abs() * 5e-3;
+            for d in 0..3 {
+                assert!((qk[d] - qt[d]).abs() <= 2.0 * apart + 1e-9 * qt[d].abs() + 1e-15, "{what}: device {d}'s charge {:e} against the twin's {:e} (runs part by {apart:e})", qk[d], qt[d]);
+            }
+        }
+    }
+}
+
+fn close_rel(what: &str, got: f64, want: f64, rel: f64) {
+    assert!((got - want).abs() <= rel * want.abs() + 1e-18, "{what}: {got:e} against {want:e}");
+}
+
+#[test]
+fn n7_a_charged_kernel_with_every_pin_fixed_charges_nothing_as_its_capacitor_twin() {
+    // N7 item 1, the static walk (`kcl_kernels`): a charged kernel reaches
+    // it only with every pin fixed, and none of them moving (else DIRECT
+    // declines, `n3_direct_declines_on_a_live_and_on_a_ramped_source`), so
+    // its charge current is zero, as an esr-free capacitor's across fixed
+    // nodes. The source's charge is the twin's: the resistor and the shunt.
+    let board = |k: bool| program(2, vec![source(0, 1, 0, 5.0), if k { kernel_cap(1, 1, 0, 1e-6) } else { capacitor(1, 1, 0, 1e-6) }, resistor(2, 1, 0, 1e3)]);
+    let (_, qk) = kernel_charge(&board(true), &[0, 1, 2], &N7_STEPS);
+    let (_, qt) = kernel_charge(&board(false), &[0, 1, 2], &N7_STEPS);
+    println!("N7 item 1 every pin fixed: kernel {qk:?} twin {qt:?}");
+    assert_eq!(qk[1], 0.0, "the kernel carries no charge");
+    for d in 0..3 {
+        close_rel(&format!("device {d}"), qk[d], qt[d], 1e-12);
+    }
+}
+
