@@ -1013,3 +1013,56 @@ fn n6_a_kernel_charge_in_a_loop_of_held_branches_keeps_its_seed_and_the_capacito
         assert!((jump - twin_jump).abs() <= 1e-6, "{what}: the reload moves the pair by {jump:e}, the twin by {twin_jump:e}");
     }
 }
+
+/// A bench supply in constant current (20 mA, 50 V) into its rail (node 1),
+/// `rail --10-- a --100-- gnd`, with `charges` on the rail's cluster: each a
+/// catalog capacitor, or a kernel capacitor where it says so and `kernel`
+/// (the twin: every one a catalog capacitor, stepped as the kernel's is).
+fn cc_rail_board(charges: &[(usize, usize, f64, bool)], kernel: bool) -> Program {
+    let mut d = vec![
+        Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+        resistor(1, 1, 2, 10.0),
+        resistor(2, 2, 0, 100.0),
+    ];
+    for (k, &(a, b, c, as_kernel)) in charges.iter().enumerate() {
+        d.push(if kernel && as_kernel { kernel_cap(3 + k, a, b, c) } else { capacitor(3 + k, a, b, c) });
+    }
+    let mut p = program(3, d);
+    p.options.force_stepped = !kernel;
+    p
+}
+
+#[test]
+fn n6_kernel_charges_on_a_cc_rails_cluster_balance_as_the_capacitor_twin() {
+    // N6 item 2 (N5 item 4's hub half): a hub seed on a CC rail reads the
+    // rail's row by charge balance (`ChargeBalance`), the cluster the rail
+    // reaches through capacitors with their companions cancelled. A kernel
+    // charge there kept its `C / SEED_H` companion in the row, and a cluster
+    // of kernel charges alone got no balance. Against the capacitor twin: a
+    // kernel 1 uF from the rail to `a` alone, and beside 10 uF on the rail,
+    // at each host cadence and through a carried reload.
+    let clusters: [&[(usize, usize, f64, bool)]; 2] = [&[(1, 2, 1e-6, true)], &[(1, 0, 10e-6, false), (1, 2, 1e-6, true)]];
+    for charges in clusters {
+        let (k, c) = (cc_rail_board(charges, true), cc_rail_board(charges, false));
+        let mut worst = (0.0, 0.0);
+        for host in HOST_CADENCES {
+            let ((a, _), (b, _)) = (run_trace(&k, host, 2e-3), run_trace(&c, host, 2e-3));
+            assert_within_w0(&format!("{} charge(s), host {host:e}", charges.len()), &a, &b, 0.02585, &mut worst);
+        }
+        // The reload's seed (the supply back in CV until the settle decides,
+        // as the twin's): every other device's reading the twin's to what
+        // the two runs left apart (their steps part). Before, the kernel-only
+        // cluster's 100 ohm read 4e-7 off with its runs 2e-13 apart.
+        // The kernel's own reading is its branch at the seed's `x`, which a
+        // 1 ps step has moved by `i SEED_H / C` (here 5e-7 V; a capacitor's
+        // holds its charge exactly): 1e-6 of it.
+        let (kr, ks) = carried_reload(&k, 1e-3);
+        let (cr, cs) = carried_reload(&c, 1e-3);
+        println!("N6 item 2 {} charge(s): worst W0 shares {worst:?}; seed {ks:?} twin {cs:?}", charges.len());
+        for (d, (x, y)) in ks.iter().zip(&cs).enumerate() {
+            let own = d == 3 + charges.len() - 1;
+            let tol = if own { 1e-6 * y.abs() } else { 10.0 * (kr[d] - cr[d]).abs() + 1e-12 * y.abs() };
+            assert!((x - y).abs() <= tol, "{} charge(s): device {d}'s seed {x:e} against the twin's {y:e}", charges.len());
+        }
+    }
+}

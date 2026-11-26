@@ -770,6 +770,21 @@ impl KernelSet {
         });
     }
 
+    /// [`Self::stamp_charges`] of the devices `keep` takes (by device
+    /// index), the others' slots skipped.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stamp_charges_where(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], keep: &dyn Fn(usize) -> bool) {
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                if keep(p.device as usize) {
+                    p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                }
+                s += p.t();
+            }
+        });
+    }
+
     /// Every charge slot's charge and charge current at the solved `x`.
     pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
         let mut s = 0;

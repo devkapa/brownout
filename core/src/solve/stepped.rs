@@ -1876,7 +1876,13 @@ fn take_cc_step(
     let size = n + 1;
     let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at).with_ext(cc.rail, n).hold_power_at(cc.u0);
     let linear = !ic_ctx.iterated;
-    let balance = (cc.seed && !cv).then(|| rail_capacitors(shape, &bnd)).flatten().map(|(caps, nodes)| ChargeBalance { caps, nodes });
+    let balance = (cc.seed && !cv)
+        .then(|| {
+            let mut x = x_from[..n].to_vec();
+            x.push(cc.u0);
+            rail_capacitors(shape, &bnd, &x)
+        })
+        .flatten();
     let cap = cc.cap.filter(|_| !cv);
     let solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
         let mut z0: Vec<f64> = x_from[..n].to_vec();
@@ -2433,16 +2439,35 @@ fn stamp_step(
 /// when no capacitor has a pin on the rail, or when one in the cluster has
 /// its other pin off the partition (a capacitor to a fixed node: no KCL there
 /// to read its current from).
-fn rail_capacitors(shape: &DynShape, bnd: &Bnd) -> Option<(Vec<usize>, Vec<usize>)> {
+///
+/// A dynamic kernel's charge is a capacitor network (N6 item 2): its
+/// branches at `x` (`KernelSet::charge_branches`, the rail at `x[shape.n]`)
+/// grow the cluster as capacitors do, and a kernel with any branch in it is
+/// the cluster's whole (every branch in it, none to a fixed node or the
+/// absolute datum, else `None`), its companion cancelled with theirs. A
+/// charge that is no capacitor network is not walked (its companion stays).
+fn rail_capacitors(shape: &DynShape, bnd: &Bnd, x: &[f64]) -> Option<ChargeBalance> {
     let n = shape.n;
     // Local index, the rail as `n`, or `None` for a fixed node.
     let end = |pin: &DynPin| bnd.local(pin);
+    // Each kernel charge branch's two ends (`None` for a fixed node or the
+    // datum) and its device.
+    let mut kernel_branches: Vec<(Option<usize>, Option<usize>, usize)> = Vec::new();
+    if let Some(set) = shape.kernels.as_ref().filter(|s| s.charge_slots() > 0) {
+        if let Some(branches) = set.charge_branches(x, bnd) {
+            let devices = set.charge_devices();
+            for br in branches {
+                let device = devices.iter().find(|(_, r)| r.contains(&br.t)).map(|(d, _)| *d).expect("a charge slot's device");
+                kernel_branches.push((end(&br.pin_t), br.pin_u.as_ref().and_then(end), device));
+            }
+        }
+    }
     let mut cluster = vec![false; n + 1];
     cluster[n] = true;
     loop {
         let mut grew = false;
-        for cap in &shape.capacitors {
-            let (a, b) = (end(&cap.pins[0]), end(&cap.pins[1]));
+        let ends = shape.capacitors.iter().map(|cap| (end(&cap.pins[0]), end(&cap.pins[1]))).chain(kernel_branches.iter().map(|&(a, b, _)| (a, b)));
+        for (a, b) in ends {
             for (this, other) in [(a, b), (b, a)] {
                 if this.is_some_and(|l| cluster[l]) {
                     match other {
@@ -2461,11 +2486,17 @@ fn rail_capacitors(shape: &DynShape, bnd: &Bnd) -> Option<(Vec<usize>, Vec<usize
         }
     }
     let caps: Vec<usize> = shape.capacitors.iter().enumerate().filter(|(_, c)| end(&c.pins[0]).is_some_and(|l| cluster[l])).map(|(i, _)| i).collect();
-    if caps.is_empty() {
+    let inside = |e: Option<usize>| e.is_some_and(|l| cluster[l]);
+    let mut kernels: Vec<usize> = kernel_branches.iter().filter(|&&(a, b, _)| inside(a) || inside(b)).map(|&(_, _, d)| d).collect();
+    kernels.dedup();
+    if kernel_branches.iter().any(|&(a, b, d)| kernels.contains(&d) && !(inside(a) && inside(b))) {
+        return None;
+    }
+    if caps.is_empty() && kernels.is_empty() {
         return None;
     }
     let nodes = (0..n).filter(|&l| cluster[l]).collect();
-    Some((caps, nodes))
+    Some(ChargeBalance { caps, nodes, kernels })
 }
 
 /// A hub seed's draw by charge balance (README, Rails point 4, R28), and on
@@ -2488,6 +2519,8 @@ fn rail_capacitors(shape: &DynShape, bnd: &Bnd) -> Option<(Vec<usize>, Vec<usize
 struct ChargeBalance {
     caps: Vec<usize>,
     nodes: Vec<usize>,
+    /// The dynamic kernels whose charge is in the cluster (N6 item 2).
+    kernels: Vec<usize>,
 }
 
 impl ChargeBalance {
@@ -2517,9 +2550,9 @@ impl ChargeBalance {
         stamp_ics_into_dyn(size, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, z);
         stamp_junctions(&shape.junctions, size, &mut a, &mut b, z, bnd);
         crate::solve::stamp_shape_kernels(shape, size, &mut a, &mut b, z, bnd);
-        // A kernel's charge is a capacitor's, but none is in the rail's
-        // cluster (that walk reads `shape.capacitors`): its companion stays.
-        stamp_kernel_charges(shape, h, vc_from, &no_history, Method::Be, size, &mut a, &mut b, z, bnd);
+        // A kernel's charge is a capacitor's: one in the cluster cancels as
+        // the capacitors' do, any other's companion stays (N6 item 2).
+        stamp_kernel_charges_where(shape, h, vc_from, &no_history, Method::Be, size, &mut a, &mut b, z, bnd, &|d| !self.kernels.contains(&d));
         row.copy_from_slice(&a[n * size..(n + 1) * size]);
         let mut rhs = b[n];
         for &l in &self.nodes {
@@ -2811,6 +2844,19 @@ fn stamp_kernel_charges(shape: &DynShape, h: f64, vc_from: &[f64], i_prev: &[f64
     if let Some(set) = &shape.kernels {
         stamp_kernel_charges_of(shape, set, h, vc_from, i_prev, method, size, a, b, x, bnd);
     }
+}
+
+/// [`stamp_kernel_charges`] of the dynamic kernels `keep` takes (by device).
+#[allow(clippy::too_many_arguments)]
+fn stamp_kernel_charges_where(shape: &DynShape, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, keep: &dyn Fn(usize) -> bool) {
+    let Some(set) = &shape.kernels else { return };
+    let k0 = kernel_charge_slot(shape);
+    let nq = set.charge_slots();
+    if nq == 0 {
+        return;
+    }
+    let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
+    set.stamp_charges_where(size, a, b, x, bnd, alpha, &hist, keep);
 }
 
 #[inline(never)]
@@ -5560,9 +5606,9 @@ impl SteppedSolver {
                     // 5.2e-7 A over the row's draw, the loop's rail 1.4 uV
                     // under the seed's for 50 passes).
                     sens.i = cc.dl - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
-                } else if let Some((caps, nodes)) = rail_capacitors(&part.shape, &bnd) {
+                } else if let Some(balance) = rail_capacitors(&part.shape, &bnd, &x.iter().copied().chain(std::iter::once(u)).collect::<Vec<f64>>()) {
                     let z: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
-                    sens.i = ChargeBalance { caps, nodes }.draw(&part.shape, live_params, SEED_H, &vc_from, &ic_ctx, &bnd, &z);
+                    sens.i = balance.draw(&part.shape, live_params, SEED_H, &vc_from, &ic_ctx, &bnd, &z);
                 }
                 self.sensitivities += 1;
                 self.hub_updates.push((p_idx, Contrib { active: true, i: sens.i, g: sens.g, u_p: u, b: None }));
