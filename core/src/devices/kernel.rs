@@ -134,6 +134,14 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn linear(&self) -> bool {
         false
     }
+    /// Its charge's capacitance `c` is constant (`q` linear in the terminal
+    /// voltages). The hub's junction band (`junction_law`) drops a charge's
+    /// companion as a linear branch, so a kind with a junction law and a
+    /// charge that is not constant is refused that band (N5 item 7): it keeps
+    /// `NARROWEST_BAND`.
+    fn constant_charge(&self) -> bool {
+        false
+    }
     /// Classic's `elementI` for the kind, from the terminal voltages and an
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
@@ -816,7 +824,7 @@ impl KernelSet {
         let mut all = true;
         for_each_kernel!(self, p => {
             match p.k.junction_law() {
-                Some(law) if p.t() == 2 => out.push(crate::solve::DynJunction { anode: p.pins[0], cathode: p.pins[1], law }),
+                Some(law) if p.t() == 2 && (!p.dynamic() || p.k.constant_charge()) => out.push(crate::solve::DynJunction { anode: p.pins[0], cathode: p.pins[1], law }),
                 _ => all = false,
             }
         });
@@ -1041,8 +1049,13 @@ impl DeviceKernel for TestExpDiode {
         }
         true
     }
+    /// The bare exponential up to where `exp` would overflow, its tangent
+    /// past that (N5 item 7): `vsat = INFINITY` read `inf * 0 = NaN` in
+    /// `JunctionLaw::current`'s tangent term once `exp` overflowed. Beyond
+    /// 700 `vt` (about 18 V) the kind's own law is no current a board
+    /// carries; the band's `f'' <= f' / vt` holds on the tangent too.
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
-        Some(crate::devices::led::JunctionLaw { vtn: self.vt, is: self.is, vsat: f64::INFINITY })
+        Some(crate::devices::led::JunctionLaw { vtn: self.vt, is: self.is, vsat: 700.0 * self.vt })
     }
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
         self.is * (((v[0] - v[1]) / self.vt).exp() - 1.0)
@@ -1059,13 +1072,16 @@ impl DeviceKernel for TestExpDiode {
 pub(crate) struct TestCharge {
     pub c: f64,
     pub law: Option<crate::devices::led::JunctionLaw>,
+    /// N5 item 7: `q = c v + c1 v^2` (a voltage-dependent capacitance
+    /// `c + 2 c1 v`), the fifth param; 0 for the plain capacitance.
+    pub c1: f64,
 }
 
 #[cfg(test)]
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
         let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
-        TestCharge { c: p[0], law }
+        TestCharge { c: p[0], law, c1: p.get(4).copied().unwrap_or(0.0) }
     }
 }
 
@@ -1092,20 +1108,25 @@ impl DeviceKernel for TestCharge {
             }
         }
         if want.charge {
-            out.q[0] = self.c * vd;
+            let c = self.c + 2.0 * self.c1 * vd;
+            out.q[0] = self.c * vd + self.c1 * vd * vd;
             out.q[1] = -out.q[0];
-            out.c[0][0] = self.c;
-            out.c[0][1] = -self.c;
-            out.c[1][0] = -self.c;
-            out.c[1][1] = self.c;
+            out.c[0][0] = c;
+            out.c[0][1] = -c;
+            out.c[1][0] = -c;
+            out.c[1][1] = c;
         }
     }
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
         self.law
     }
-    /// A bare capacitor is linear; with a junction law it is not.
+    /// A bare constant capacitor is linear; with a junction law or `c1` it
+    /// is not.
     fn linear(&self) -> bool {
-        self.law.is_none()
+        self.law.is_none() && self.c1 == 0.0
+    }
+    fn constant_charge(&self) -> bool {
+        self.c1 == 0.0
     }
     /// The terminal current into pin 0, the charge current included (the
     /// published `e` carries it): a capacitor's series current, a diode's
@@ -1411,6 +1432,7 @@ impl crate::snapshot::HeapBytes for TestCharge {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c1, w); }
         n
     }
 }

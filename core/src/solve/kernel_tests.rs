@@ -929,3 +929,28 @@ fn n5_a_two_state_solve_refuses_a_charged_kernels_state_in_every_build() {
     assert!(crate::solve::stepped::capacitor_state_only(&crate::solve::compile_dyn_shape(part, &pb.partitions[part], &pb.local_index, &pb.fixed, &rc)).is_ok());
     println!("N5 item 6: debug_assertions {}", cfg!(debug_assertions));
 }
+
+#[test]
+fn n5_a_junction_band_needs_a_constant_charge_and_a_finite_law() {
+    // N5 item 7: the hub's junction band drops a charged kernel's
+    // companion as a linear branch, true for a constant capacitance only: a
+    // kind with a junction law and a voltage-dependent charge keeps the
+    // narrowest band (no junction view). And TestExpDiode's law, past where
+    // `exp` overflows, is finite (it was `inf * 0 = NaN`).
+    let led = sturdy_led(2, 2, 0);
+    let set_of = |d: Device| {
+        let p = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), d]);
+        crate::devices::kernel::place_all(&p, |_| true, |node| crate::solve::DynPin { local: None, node }).expect("a kernel")
+    };
+    let constant = charged_diode(&led, 2, 1e-7);
+    assert!(set_of(constant.clone()).as_junctions().is_some(), "a constant junction capacitance keeps the junction band");
+    let mut varying = constant;
+    varying.params.push(1e-8);
+    assert!(set_of(varying).as_junctions().is_none(), "a voltage-dependent charge is refused the junction band");
+    let exp = set_of(exp_diode(2, 2, 0, true));
+    let law = exp.as_junctions().expect("junction-shaped")[0].law;
+    for v in [0.5, 18.0, 40.0, 1e3] {
+        let (i, s) = (law.current(v), crate::solve::curvature::slope(&law, v));
+        assert!(i.is_finite() && s.is_finite(), "at {v} V: current {i}, slope {s}");
+    }
+}
