@@ -17,7 +17,7 @@ use crate::devices::led;
 use crate::engine::Engine;
 use crate::error::ERR_UNSUPPORTED_TOPOLOGY;
 use crate::kinds::{self, battery_param};
-use crate::partition::{PartitionKind, KERNEL_DECLINE_CHARGE, KERNEL_DECLINE_DIRECT, KERNEL_DECLINE_SLIDING};
+use crate::partition::{PartitionKind, KERNEL_DECLINE_DIRECT, KERNEL_DECLINE_SLIDING};
 use crate::program::{Device, Options, PinRecord, Program};
 use crate::solve::static_part::NODE_RSHUNT_G;
 
@@ -357,9 +357,9 @@ fn declines_with(p: &Program, tag: &str) {
 #[test]
 fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
     let led = red_led(2, 2, 0);
-    // 1. A kernel with charges, in a stepped partition or alone.
+    // 1. A kernel with charges: integrated since N4 (item 2), so it loads.
     let charge = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-6], blob: vec![] };
-    declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), charge]), KERNEL_DECLINE_CHARGE);
+    assert!(Engine::load(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), charge])).is_ok());
     // 2. A kernel in the partition of a free IC supply node (the 74LS04's
     // vcc through 10 ohm; the diode on that node).
     let ls04 = {
@@ -593,4 +593,187 @@ fn n4_a_junction_shaped_kernel_on_a_ramping_cc_rail_takes_the_junctions_band() {
     }
     assert_eq!(b.stat(14), a.stat(14), "the same rail solves");
     assert!(b.stat(14) < 1e4, "a bounded band: {} rail solves", b.stat(14));
+}
+
+// ---- N4 item 2: kernels with charges ---------------------------------------
+
+/// The charged test diode: the LED's law (`kernel_diode_like`) with a
+/// junction capacitance `cj` across it.
+fn charged_diode(led: &Device, ci: usize, cj: f64) -> Device {
+    let k = kernel_diode_like(led, ci);
+    let mut params = vec![cj];
+    params.extend(&k.params);
+    Device { kind: TEST_CHARGE_KIND, params, ..k }
+}
+
+/// `5 V --r-- a --D||cj-- gnd` from an uncharged junction by RK4 at
+/// `dt`: the anode, and the diode's elementI (its GMIN-free law plus the
+/// charge current), at each of `stops`.
+fn rk4_charged_diode(law: crate::devices::led::JunctionLaw, r: f64, cj: f64, stops: &[f64]) -> Vec<(f64, f64)> {
+    let (gs, gmin) = (NODE_RSHUNT_G, led::GMIN_D);
+    let f = |v: f64| ((5.0 - v) / r - gs * v - gmin * v - law.current(v)) / cj;
+    let dt: f64 = 1e-9;
+    let (mut t, mut v) = (0.0f64, 0.0f64);
+    let mut out = Vec::new();
+    for &stop in stops {
+        while t < stop {
+            let h = dt.min(stop - t);
+            let k1 = f(v);
+            let k2 = f(v + 0.5 * h * k1);
+            let k3 = f(v + 0.5 * h * k2);
+            let k4 = f(v + h * k3);
+            v += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            t += h;
+        }
+        out.push((v, (5.0 - v) / r - gs * v - gmin * v));
+    }
+    out
+}
+
+#[test]
+fn n4_a_charged_kernel_diode_tracks_an_rk4_truth_at_six_cadences_with_and_without_extrapolation() {
+    // `5 V --1k-- a --D||100 nF-- gnd`: the junction charges through the
+    // knee (tau = 100 us) over 1 ms. The kernel's charge is integrated on
+    // the capacitor's companions (TR-BDF2 and BE, the error norm), and its
+    // charge current published in its elementI. Every stop of every host
+    // cadence is held to W0 against RK4 at 1 ns, the extrapolation on (the
+    // default) and off.
+    let led = sturdy_led(2, 2, 0);
+    let law = led::junctions(0, &led, Options::default().ambient_c)[0].law;
+    let (r, cj) = (1e3, 1e-7);
+    let p = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, r), charged_diode(&led, 2, cj)]);
+    let pb = crate::partition::build(&p).unwrap();
+    let (part, _) = pb.local_index[2].expect("the anode is free");
+    assert_eq!(pb.kinds[part], PartitionKind::Stepped, "a charged kernel's partition steps");
+    let mut worst = (0.0f64, 0.0f64);
+    for extrap_off in [false, true] {
+        crate::solve::stepped::NO_EXTRAP.with(|c| c.set(extrap_off));
+        for host in HOST_CADENCES {
+            let (trace, steps) = run_trace(&p, host, 1e-3);
+            assert!(steps > 0.0, "host {host:e}: stepped");
+            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+            let truth = rk4_charged_diode(law, r, cj, &stops);
+            for ((t, v, i), (tv, ti)) in trace.iter().zip(&truth) {
+                let w0 = 1e-4 + 1e-3 * tv.abs();
+                worst.0 = worst.0.max((v[2] - tv).abs() / w0);
+                assert!((v[2] - tv).abs() <= w0, "extrap off {extrap_off}, host {host:e}, t {t:e}: anode {} vs RK4 {tv}", v[2]);
+                let carried = (crate::solve::curvature::slope(&law, *tv) + 1.0 / r) * w0;
+                let wi = 1e-6 + 1e-3 * ti.abs() + carried;
+                worst.1 = worst.1.max((i[2] - ti).abs() / wi);
+                assert!((i[2] - ti).abs() <= wi, "extrap off {extrap_off}, host {host:e}, t {t:e}: diode {} vs RK4 {ti}", i[2]);
+                // The source's KCL carries the charge current: it supplies
+                // the resistor's current.
+                assert!((i[0] + i[1]).abs() <= 1e-9 + 1e-6 * i[1].abs(), "t {t:e}: source {} vs resistor {}", i[0], i[1]);
+            }
+        }
+    }
+    crate::solve::stepped::NO_EXTRAP.with(|c| c.set(false));
+    println!("N4 charged diode vs RK4, worst (voltage, current) share of W0: {worst:?}");
+}
+
+#[test]
+fn n4_a_capacitor_kernel_equals_the_capacitor_at_six_cadences() {
+    // The pure charge kernel (`q = C v`) against a catalog capacitor on the
+    // same RC: the same companions, so the same numbers to W0 (both against
+    // the closed form too).
+    let mk = |kernel: bool| {
+        let c = if kernel { Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-6], blob: vec![] } } else { capacitor(2, 2, 0, 1e-6) };
+        program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), c])
+    };
+    for host in HOST_CADENCES {
+        let ((a, _), (b, _)) = (run_trace(&mk(false), host, 5e-3), run_trace(&mk(true), host, 5e-3));
+        let tau = 1e3 * 1e-6;
+        for (sa, sb) in a.iter().zip(&b) {
+            let closed = 5.0 * (1.0 - (-sb.0 / tau).exp());
+            let w0 = 1e-4 + 1e-3 * closed;
+            // A host stopping at events stops at each board's own.
+            let same_stop = sa.0 == sb.0;
+            assert!((sb.1[2] - closed).abs() <= w0 && (!same_stop || (sb.1[2] - sa.1[2]).abs() <= w0), "host {host:e} t {:e}: kernel {} capacitor {} closed {closed}", sb.0, sb.1[2], sa.1[2]);
+            let ic = (5.0 - closed) / 1e3;
+            assert!((sb.2[2] - ic).abs() <= 1e-6 + 1e-3 * ic.abs() + w0 / 1e3, "host {host:e} t {:e}: kernel current {} vs {ic}", sb.0, sb.2[2]);
+        }
+    }
+}
+
+fn charged_board() -> (Program, f64) {
+    let led = sturdy_led(2, 2, 0);
+    (program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), charged_diode(&led, 2, 1e-7)]), 1e-7)
+}
+
+#[test]
+fn n4_a_kernels_charge_survives_a_snapshot_and_a_reload_by_its_carry_record() {
+    let (p, cj) = charged_board();
+    let mut e = Engine::load(&p).expect("loads");
+    e.advance(3e-5).expect("advances");
+    // The snapshot (the fork) holds the charge state: both run on to the
+    // same bits.
+    let mut f = e.snapshot();
+    e.advance(2e-4).expect("advances");
+    f.advance(2e-4).expect("the fork advances");
+    assert_eq!(e.voltages().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), f.voltages().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    assert_eq!(e.currents().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), f.currents().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    // The carry: the kernel's charge record, `[q_anode, q_cathode]`.
+    let carry = e.carry_take().expect("a carry").to_vec();
+    let recs = crate::carry::records(&carry).unwrap();
+    let r = recs.iter().find(|r| r.family == crate::carry::FAMILY_KERNEL_CHARGE).expect("the kernel's charge record");
+    assert_eq!((r.device, r.version, r.values.len()), (2, crate::carry::VERSION, 2));
+    let v_a = e.voltages()[2];
+    assert!((r.values[0] - cj * v_a).abs() <= 1e-9 * cj * v_a.abs().max(1.0) + 1e-18, "q = cj v: {} vs {}", r.values[0], cj * v_a);
+    // Reloaded with it, the junction starts charged where the run left it
+    // (a cold load starts at 0 V).
+    let mut warm = p.clone();
+    warm.carry = carry.clone();
+    let mut w = Engine::load(&warm).expect("the carried program loads");
+    w.advance(1e-9).expect("advances");
+    assert!((w.voltages()[2] - v_a).abs() <= 1e-4 + 1e-3 * v_a, "carried anode {} vs {v_a}", w.voltages()[2]);
+    let mut cold = Engine::load(&p).expect("loads");
+    cold.advance(1e-9).expect("advances");
+    assert!(cold.voltages()[2] < 1e-3, "a cold load starts uncharged: {}", cold.voltages()[2]);
+}
+
+#[test]
+fn n4_a_core_refuses_a_carry_record_type_it_does_not_know() {
+    // Ruling R164: a record type (family) this core does not know is
+    // refused, so a later core's state is never dropped silently; a known
+    // family at a later layout version still reads as none.
+    let (mut p, _) = charged_board();
+    crate::carry::push(&mut p.carry, 2, 12, &[1.0, 2.0]);
+    let err = Engine::load(&p).err().expect("refused");
+    assert!(err.message.contains("refused"), "{}", err.message);
+    let (mut p, _) = charged_board();
+    p.carry = vec![2.0, crate::carry::FAMILY_KERNEL_CHARGE as f64, (crate::carry::VERSION + 1) as f64, 2.0, 1e-7, -1e-7];
+    assert!(Engine::load(&p).is_ok(), "a later version of a known family reads as none");
+    // The kernel record only on a charged kernel, one charge per terminal.
+    let (mut p, _) = charged_board();
+    crate::carry::push(&mut p.carry, 1, crate::carry::FAMILY_KERNEL_CHARGE, &[1e-7, -1e-7]);
+    assert!(Engine::load(&p).is_err(), "on a resistor");
+    let (mut p, _) = charged_board();
+    crate::carry::push(&mut p.carry, 2, crate::carry::FAMILY_KERNEL_CHARGE, &[1e-7]);
+    assert!(Engine::load(&p).is_err(), "one charge for two terminals");
+}
+
+#[test]
+fn n4_a_charged_kernel_beside_a_chip_whose_supply_moves_declines_sliding() {
+    // The two-state paths assume capacitor-only state: a charged kernel
+    // beside a sliding chip stays behind the SLIDING decline (not the
+    // winding's free-supply one).
+    use crate::kinds::ic_param;
+    let led = red_led(2, 2, 0);
+    let mut pins = vec![pin(2), pin(0)];
+    pins.extend((0..12).map(|_| pin(0)));
+    let mut params = vec![0.0; ic_param::COUNT];
+    params[ic_param::VCC_MIN] = 4.75;
+    params[ic_param::VCC_MAX] = 5.25;
+    params[ic_param::FAM_FLAGS] = kinds::FAM_TTL as f64;
+    params[ic_param::VIL_FIXED] = 1.0;
+    params[ic_param::VIL] = 0.8;
+    params[ic_param::VIH_FIXED] = 1.0;
+    params[ic_param::VIH] = 2.0;
+    params[ic_param::NOMINAL] = 5.0;
+    params[ic_param::IO_MAX] = 0.008;
+    params[ic_param::DELAY] = 20e-9;
+    let mut blob = vec![0.0];
+    blob.extend((0..12).map(|i| if i % 2 == 0 { kinds::PIN_FLOATING_INPUT as f64 } else { 0.0 }));
+    let ls04 = Device { kind: kinds::IC_74LS04, component_index: 3, pins, params, blob };
+    declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), charged_diode(&led, 2, 1e-7), ls04]), KERNEL_DECLINE_SLIDING);
 }

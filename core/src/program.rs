@@ -1725,10 +1725,14 @@ mod tests {
         let block = [2.0, 1.0, 1.0, 1.0, 12.0];
         let p = Program::parse(&build_v4(3.0, &rc(), &block)).expect("a capacitor's voltage");
         assert_eq!(p.carry, block.to_vec());
-        // A family or version this core does not know reads as none, and a
-        // longer record's tail is a later layout's.
-        let p = Program::parse(&build_v4(3.0, &rc(), &[0.0, 99.0, 1.0, 2.0, 1.0, 2.0, 2.0, 1.0, 7.0, 1.0, 7.0, 2.0, 1.0, 1.0, 2.0, 12.0, 0.0])).expect("unknown family, v7, and a long record");
-        assert_eq!(p.carry.len(), 17);
+        // A version of a known family this core does not know reads as
+        // none, and a longer record's tail is a later layout's.
+        let p = Program::parse(&build_v4(3.0, &rc(), &[2.0, 1.0, 7.0, 1.0, 7.0, 2.0, 1.0, 1.0, 2.0, 12.0, 0.0])).expect("v7, and a long record");
+        assert_eq!(p.carry.len(), 11);
+        // A record type (family) it does not know is refused (ruling R164,
+        // N4): a later core's state is never dropped silently.
+        let err = Program::parse(&build_v4(3.0, &rc(), &[0.0, 99.0, 1.0, 2.0, 1.0, 2.0])).unwrap_err();
+        assert!(err.message.contains("refused"), "{}", err.message);
     }
 
     #[test]

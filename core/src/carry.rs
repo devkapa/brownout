@@ -53,6 +53,14 @@ pub const FAMILY_COUPLED: u32 = 9;
 /// (classic carries `thermalTemps` by id).
 pub const FAMILY_THERMISTOR: u32 = 10;
 
+/// A device kernel with charges (N4 item 2, ruling R164): `[q_t x T]`, each
+/// terminal's charge in its kind's terminal order, at the engine's time
+/// (its charge current is the seed solve's, as a capacitor's is). The
+/// first record type that a core not knowing it refuses (`validate`)
+/// instead of reading as none: a kernel part carried by an older host
+/// whose core cannot seed its charge must not load cold as if it had none.
+pub const FAMILY_KERNEL_CHARGE: u32 = 11;
+
 /// Every family's current layout version.
 pub const VERSION: u32 = 1;
 
@@ -282,6 +290,7 @@ fn min_len(family: u32) -> Option<usize> {
         FAMILY_INDUCTOR => 1,
         FAMILY_COUPLED => 2,
         FAMILY_THERMISTOR => 1,
+        FAMILY_KERNEL_CHARGE => 1,
         _ => return None,
     })
 }
@@ -297,11 +306,19 @@ pub fn known(r: &Record) -> bool {
 /// its layout's length, with values in range, and at most one per device and
 /// family (latches excepted: a device may have several). A malformed block
 /// is a malformed program, so nothing is seeded from it.
+///
+/// A record type (family) this core does not know is refused, not read as
+/// none (ruling R164, from [`FAMILY_KERNEL_CHARGE`] on): a later core's
+/// record carries state this one would silently drop. A known family's
+/// unknown version still reads as none (its layout only grows).
 pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(), String> {
     use crate::kinds;
     let mut seen = std::collections::BTreeSet::new();
     for r in records(block)? {
         let d = devices.get(r.device).ok_or_else(|| format!("carry: device {} is out of range for {} device(s)", r.device, devices.len()))?;
+        if min_len(r.family).is_none() {
+            return Err(format!("carry: device {}'s record type (family {}) is not one this core knows: refused", r.device, r.family));
+        }
         if !known(&r) {
             continue;
         }
@@ -330,6 +347,7 @@ pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(),
             FAMILY_INDUCTOR => d.kind == kinds::INDUCTOR && v[0].is_finite(),
             FAMILY_COUPLED => d.kind == kinds::COUPLED_INDUCTOR && v[0].is_finite() && v[1].is_finite(),
             FAMILY_THERMISTOR => d.kind == kinds::THERMISTOR && v[0].is_finite(),
+            FAMILY_KERNEL_CHARGE => crate::devices::kernel::is_dynamic_kind(d.kind) && v.len() == d.pins.len() && v.iter().all(|x| x.is_finite()),
             FAMILY_SLOW => {
                 use slow::*;
                 let units = if d.kind == kinds::RESISTOR_ARRAY { crate::devices::ARRAY_CHANNEL_PINS.len() } else { 1 };

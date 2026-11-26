@@ -334,7 +334,6 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// excluded.
 /// The three device-kernel placements N2 still declines, as the decline's
 /// message names them (`build`).
-pub(crate) const KERNEL_DECLINE_CHARGE: &str = "a kernel with charges is not integrated yet (D-K G/O)";
 pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
 pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a kernel with every pin fixed and one moving is a direct rail device, not yet built";
 
@@ -635,14 +634,16 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // capacitor-free partition is Static and iterated, one beside a single
     // capacitor is stepped), and a kernel with charges as a capacitor does,
     // so its partition steps whatever its capacitor count.
+    // A charged one (N4 item 2) steps as a capacitor's partition does, not
+    // as a winding's (`state_device`, whose two-state decline is not its:
+    // the SLIDING decline below keeps it out of the two-state paths).
     let mut holds_kernel = vec![false; partitions.len()];
+    let mut charged_kernel = vec![false; partitions.len()];
     for device in program.devices.iter().filter(|d| devices::kernel::is_kernel_kind(d.kind)) {
         if let Some((p, _)) = device.pins.iter().find_map(|pin| local_index[pin.node]) {
             holds_kernel[p] = true;
             must_step[p] = true;
-            if devices::kernel::is_dynamic_kind(device.kind) {
-                state_device[p] = true;
-            }
+            charged_kernel[p] |= devices::kernel::is_dynamic_kind(device.kind);
         }
     }
 
@@ -652,7 +653,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         .map(classify)
         .enumerate()
         .map(|(p, kind)| {
-            if state_device[p] || (kind == PartitionKind::ClosedForm && (force_stepped || must_step[p])) {
+            if state_device[p] || charged_kernel[p] || (kind == PartitionKind::ClosedForm && (force_stepped || must_step[p])) {
                 PartitionKind::Stepped
             } else {
                 kind
@@ -908,9 +909,10 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     }
     for device in program.devices.iter().filter(|d| devices::kernel::is_kernel_kind(d.kind)) {
         let part = device.pins.iter().find_map(|pin| local_index[pin.node]).map(|(p, _)| p);
-        let declined = if devices::kernel::is_dynamic_kind(device.kind) {
-            Some(KERNEL_DECLINE_CHARGE)
-        } else {
+        // N4 item 2: a kernel with charges steps as a capacitor does; the
+        // two-state paths (which assume capacitor-only state) stay behind
+        // the SLIDING decline below.
+        let declined = {
             match part {
                 Some(p) => {
                     debug_assert_ne!(kinds_by_partition[p], PartitionKind::ClosedForm, "a kernel's partition steps or iterates");

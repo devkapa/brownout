@@ -185,6 +185,12 @@ impl<K: DeviceKernel> Placed<K> {
         K::T
     }
 
+    /// Whether its kind has charges.
+    #[inline]
+    pub(crate) fn dynamic(&self) -> bool {
+        K::DYNAMIC
+    }
+
     #[inline]
     fn voltages(&self, x: &[f64], bnd: &Bnd) -> [f64; MAX_T] {
         let mut v = [0.0; MAX_T];
@@ -283,6 +289,54 @@ impl<K: DeviceKernel> Placed<K> {
             }
         }
         true
+    }
+
+    /// The charge companion's stamp about the iterate `x` (N4 item 2): each
+    /// terminal's charge current `i_q = alpha q + hist` and its Jacobian
+    /// `alpha C`, rows as [`Self::stamp`] assembles them (the stamp's own
+    /// `i` and `g` are not repeated: the two superpose). `hist` the
+    /// device's per-terminal history (`be_hist`, `trap_hist`, a BDF2
+    /// stage's).
+    pub(crate) fn stamp_charge(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+        let v = self.voltages(x, bnd);
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        for k in 0..K::T {
+            let Some(lk) = bnd.local(&self.pins[k]) else { continue };
+            let mut rhs = alpha * e.q[k] + hist[k];
+            for l in 0..K::T {
+                if let Some(ll) = bnd.local(&self.pins[l]) {
+                    let g = alpha * e.c[k][l];
+                    a[lk * size + ll] += g;
+                    rhs -= g * v[l];
+                }
+            }
+            b[lk] -= rhs;
+        }
+    }
+
+    /// Each terminal's charge at the solved `x` into `q`, and its charge
+    /// current `alpha q + hist` into `i`.
+    pub(crate) fn charge_end(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+        let v = self.voltages(x, bnd);
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        for k in 0..K::T {
+            q[k] = e.q[k];
+            i[k] = alpha * e.q[k] + hist[k];
+        }
+    }
+
+    /// The evaluation at the published voltages with the committed charge
+    /// currents `iq` (one per terminal) added to its terminal currents.
+    fn eval_global_with(&self, voltages: &[f64], iq: Option<&[f64]>) -> ([f64; MAX_T], Eval) {
+        let (v, mut e) = self.eval_global(voltages);
+        if let Some(iq) = iq {
+            for k in 0..K::T {
+                e.i[k] += iq[k];
+            }
+        }
+        (v, e)
     }
 
     /// Every terminal's node and current at the published voltages, for the
@@ -573,6 +627,80 @@ impl KernelSet {
         });
     }
 
+    /// How many charge slots the set's dynamic devices take in a stepped
+    /// partition's state (N4 item 2): one per terminal of each, in family
+    /// then placement order.
+    pub(crate) fn charge_slots(&self) -> usize {
+        let mut n = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                n += p.t();
+            }
+        });
+        n
+    }
+
+    /// Stamps every dynamic device's charge companion about `x`: slot `s`'s
+    /// history `hist[s]`, every slot's `alpha`.
+    pub(crate) fn stamp_charges(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                s += p.t();
+            }
+        });
+    }
+
+    /// Every charge slot's charge and charge current at the solved `x`.
+    pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                let t = p.t();
+                p.charge_end(x, bnd, alpha, &hist[s..s + t], &mut q[s..s + t], &mut i[s..s + t]);
+                s += t;
+            }
+        });
+    }
+
+    /// Every dynamic device's index and its slots' range, in slot order.
+    pub(crate) fn charge_devices(&self) -> Vec<(usize, std::ops::Range<usize>)> {
+        #[allow(unused_mut)]
+        let mut out = Vec::new();
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                out.push((p.device as usize, s..s + p.t()));
+                s += p.t();
+            }
+        });
+        out
+    }
+
+    /// [`Self::add_leaving`] with each dynamic device's committed charge
+    /// currents (`charge(device)`, one per terminal) added: a set placed
+    /// globally, the source KCL.
+    pub(crate) fn add_leaving_charged(&self, voltages: &[f64], leaving: &mut [f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>) {
+        for_each_kernel!(self, p => {
+            let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+            let (_, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+            for t in 0..p.t() {
+                leaving[p.pins[t].node] += e.i[t];
+            }
+        });
+    }
+
+    /// [`Self::publish_element_currents`] with the committed charge currents
+    /// in each dynamic device's `elementI`.
+    pub(crate) fn publish_element_currents_charged(&self, voltages: &[f64], currents: &mut [f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>) {
+        for_each_kernel!(self, p => {
+            let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+            let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+            currents[p.device as usize] = p.k.element_current(&v[..p.t()], &e);
+        });
+    }
+
     /// Every device as a junction (`DeviceKernel::junction_law`), in family
     /// then placement order, for the hub's band; `None` where any device is
     /// not junction-shaped.
@@ -771,18 +899,23 @@ impl DeviceKernel for TestExpDiode {
     }
 }
 
-/// A capacitor as a kernel: `q = C (v0 - v1)`, params `[c]`. `DYNAMIC`, so
-/// its partition steps; its charge is not integrated yet (the decline).
+/// A capacitor as a kernel: `q = C (v0 - v1)`, params `[c]`; with `[c, vtn,
+/// is, vsat]` a junction diode (`led::JunctionLaw`, GMIN included as the
+/// companion's) with that junction capacitance across it (N4 item 2's
+/// charged diode). `DYNAMIC`, so its partition steps and integrates its
+/// charge.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TestCharge {
     pub c: f64,
+    pub law: Option<crate::devices::led::JunctionLaw>,
 }
 
 #[cfg(test)]
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
-        TestCharge { c: p[0] }
+        let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
+        TestCharge { c: p[0], law }
     }
 }
 
@@ -794,8 +927,22 @@ impl DeviceKernel for TestCharge {
     const REGIMES: u8 = 1;
     type State = ();
     fn eval(&self, v: &[f64], _st: &(), _regime: u8, want: Want, out: &mut Eval) {
+        let vd = v[0] - v[1];
+        if let Some(law) = self.law {
+            use crate::devices::led::GMIN_D;
+            let i = law.current(vd) + GMIN_D * vd;
+            out.i[0] = i;
+            out.i[1] = -i;
+            if want.jacobian {
+                let (g, _) = law.companion(vd);
+                out.g[0][0] = g;
+                out.g[0][1] = -g;
+                out.g[1][0] = -g;
+                out.g[1][1] = g;
+            }
+        }
         if want.charge {
-            out.q[0] = self.c * (v[0] - v[1]);
+            out.q[0] = self.c * vd;
             out.q[1] = -out.q[0];
             out.c[0][0] = self.c;
             out.c[0][1] = -self.c;
@@ -803,8 +950,17 @@ impl DeviceKernel for TestCharge {
             out.c[1][1] = self.c;
         }
     }
-    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
-        e.i[0]
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
+        self.law
+    }
+    /// The terminal current into pin 0, the charge current included (the
+    /// published `e` carries it): a capacitor's series current, a diode's
+    /// GMIN-free law plus that.
+    fn element_current(&self, v: &[f64], e: &Eval) -> f64 {
+        match self.law {
+            Some(_) => e.i[0] - crate::devices::led::GMIN_D * (v[0] - v[1]),
+            None => e.i[0],
+        }
     }
 }
 
@@ -1028,6 +1184,7 @@ impl crate::snapshot::HeapBytes for TestCharge {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
         n
     }
 }
