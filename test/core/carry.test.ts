@@ -484,6 +484,20 @@ describe("P0-MAG: a thermistor's body temperature carries as classic's load() ca
     expect(mapCarry(records, from, source(heater("th", "resistor")))).toEqual([]);
   });
 
+  it("maps a device kernel's charges (family 11) by id onto the same kind only, every terminal's charge kept (N5 item 2)", () => {
+    // No kernel kind is user-visible yet: the thermistor stands in for one,
+    // as the map gates by id and kind only. Before N5 the family was not in
+    // the KNOWN set, so a kernel loaded cold on every reload.
+    expect(CARRY_FAMILY.kernelCharge).toBe(11);
+    const from = source(heater());
+    const records = [rec(deviceOf(from, "th"), CARRY_FAMILY.kernelCharge, [1e-7, -2e-7, 1e-7])];
+    const same = source(heater());
+    expect(mapCarry(records, from, same)).toEqual([rec(deviceOf(same, "th"), CARRY_FAMILY.kernelCharge, [1e-7, -2e-7, 1e-7])]);
+    expect(mapCarry(records, from, source(heater("th2")))).toEqual([]);
+    expect(mapCarry(records, from, source(heater("th", "resistor")))).toEqual([]);
+    expect(mapCarry([{ ...records[0]!, version: CARRY_VERSION + 1 }], from, same)).toEqual([]);
+  });
+
   it("load() carries the body onto the edited circuit; coldLoad() starts it at the ambient", () => {
     const core = new CoreEngine();
     const gate = new Set([...CORE_IMPLEMENTED_KINDS]);

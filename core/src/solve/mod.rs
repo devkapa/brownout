@@ -1473,6 +1473,16 @@ impl DynShape {
     pub(crate) fn nonlinear(&self) -> bool {
         !self.junctions.is_empty() || self.kernels.is_some()
     }
+
+    /// Whether its stamp is nonlinear in the iterate, so a step iterates
+    /// (N5 item 1): a junction, or a kernel whose kind is not linear
+    /// ([`crate::devices::kernel::DeviceKernel::linear`]). A partition of
+    /// linear kernels steps as the devices they stand for: one solve, the
+    /// trapezoid extrapolated.
+    #[inline]
+    pub(crate) fn iterates(&self) -> bool {
+        !self.junctions.is_empty() || self.kernels.as_ref().is_some_and(|k| !k.linear())
+    }
 }
 
 /// Resolves `node` against partition `p_idx`: its local index when free in

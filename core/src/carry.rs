@@ -347,7 +347,13 @@ pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(),
             FAMILY_INDUCTOR => d.kind == kinds::INDUCTOR && v[0].is_finite(),
             FAMILY_COUPLED => d.kind == kinds::COUPLED_INDUCTOR && v[0].is_finite() && v[1].is_finite(),
             FAMILY_THERMISTOR => d.kind == kinds::THERMISTOR && v[0].is_finite(),
-            FAMILY_KERNEL_CHARGE => crate::devices::kernel::is_dynamic_kind(d.kind) && v.len() == d.pins.len() && v.iter().all(|x| x.is_finite()),
+            // One charge per terminal, pins then internal unknowns, as the
+            // writer emits them (`DeviceKernel::T`); a longer tail is a later
+            // layout's, as every family's (N5 item 3).
+            FAMILY_KERNEL_CHARGE => {
+                let t = crate::devices::kernel::terminal_count(d.kind).unwrap_or(usize::MAX);
+                crate::devices::kernel::is_dynamic_kind(d.kind) && v.len() >= t && v[..t].iter().all(|x| x.is_finite())
+            }
             FAMILY_SLOW => {
                 use slow::*;
                 let units = if d.kind == kinds::RESISTOR_ARRAY { crate::devices::ARRAY_CHANNEL_PINS.len() } else { 1 };

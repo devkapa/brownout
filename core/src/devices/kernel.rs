@@ -126,6 +126,14 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
         None
     }
+    /// Its current and charge are linear in the terminal voltages (`g` and
+    /// `c` constant: a VCCS, a capacitor): a partition whose kernels are all
+    /// linear is a linear network, stepped as the devices it stands for are
+    /// (one solve a step, the trapezoid extrapolated, N5 item 1). `false`:
+    /// the partition iterates, as a junction's does.
+    fn linear(&self) -> bool {
+        false
+    }
     /// Classic's `elementI` for the kind, from the terminal voltages and an
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
@@ -189,6 +197,40 @@ impl<K: DeviceKernel> Placed<K> {
     #[inline]
     pub(crate) fn dynamic(&self) -> bool {
         K::DYNAMIC
+    }
+
+    /// Each pairwise capacitance of its (linear) charge, `(local, local, C)`
+    /// with `None` a terminal on a non-free node, pushed to `out`: `c[t][u] =
+    /// -C` between two terminals, a row's sum a capacitance to a fixed node.
+    /// `false` where the matrix is not a capacitor network's (asymmetric, or
+    /// a negative capacitance), which no rate bound covers.
+    fn charge_caps(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(Option<usize>, Option<usize>, f64, f64)>) -> bool {
+        let v = self.voltages(x, bnd);
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        for t in 0..K::T {
+            let scale: f64 = e.c[t][..K::T].iter().map(|c| c.abs()).sum();
+            let mut row = 0.0;
+            for u in 0..K::T {
+                row += e.c[t][u];
+                if u > t {
+                    let (c, d) = (e.c[t][u], e.c[u][t]);
+                    if !c.is_finite() || (c - d).abs() > 1e-12 * (c.abs() + d.abs()) || c > 0.0 {
+                        return false;
+                    }
+                    if c != 0.0 {
+                        out.push((bnd.local(&self.pins[t]), bnd.local(&self.pins[u]), -c, 0.0));
+                    }
+                }
+            }
+            if row.abs() > 1e-12 * scale {
+                if row < 0.0 {
+                    return false;
+                }
+                out.push((bnd.local(&self.pins[t]), None, row, 0.0));
+            }
+        }
+        true
     }
 
     #[inline]
@@ -411,6 +453,8 @@ pub(crate) enum KernelFamily {
     TestExp,
     #[cfg(test)]
     TestCharge,
+    #[cfg(test)]
+    TestPole,
 }
 
 impl Clone for KernelFamily {
@@ -442,6 +486,8 @@ pub(crate) struct KernelSet {
     pub test_exp: Shared<[Placed<TestExpDiode>]>,
     #[cfg(test)]
     pub test_charges: Shared<[Placed<TestCharge>]>,
+    #[cfg(test)]
+    pub test_poles: Shared<[Placed<TestPole>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -456,6 +502,7 @@ macro_rules! for_each_kernel {
             for $p in _set.test_vccs.iter() $body
             for $p in _set.test_exp.iter() $body
             for $p in _set.test_charges.iter() $body
+            for $p in _set.test_poles.iter() $body
         }
     }};
 }
@@ -475,6 +522,8 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_EXP_KIND => Some(KernelFamily::TestExp),
         #[cfg(test)]
         TEST_CHARGE_KIND => Some(KernelFamily::TestCharge),
+        #[cfg(test)]
+        TEST_POLE_KIND => Some(KernelFamily::TestPole),
         _ => None,
     }
 }
@@ -497,7 +546,27 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestExp) => TestExpDiode::DYNAMIC,
         #[cfg(test)]
         Some(KernelFamily::TestCharge) => TestCharge::DYNAMIC,
+        #[cfg(test)]
+        Some(KernelFamily::TestPole) => TestPole::DYNAMIC,
         None => false,
+    }
+}
+
+/// The terminal count (`DeviceKernel::T`: pins, then internal unknowns) of
+/// `kind`'s kernel, `None` for every other kind: the length of its charge
+/// carry record (N5 item 3), which the writer emits one per terminal.
+pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
+    match family_of(kind)? {
+        #[cfg(test)]
+        KernelFamily::TestDiode => Some(TestDiode::T),
+        #[cfg(test)]
+        KernelFamily::TestVccs => Some(TestVccs::T),
+        #[cfg(test)]
+        KernelFamily::TestExp => Some(TestExpDiode::T),
+        #[cfg(test)]
+        KernelFamily::TestCharge => Some(TestCharge::T),
+        #[cfg(test)]
+        KernelFamily::TestPole => Some(TestPole::T),
     }
 }
 
@@ -529,6 +598,9 @@ impl KernelSet {
             for (i, p) in self.test_charges.iter().enumerate() {
                 out.push((KernelFamily::TestCharge, i as u32, p.pins[..TestCharge::T].iter().map(|q| q.node).collect()));
             }
+            for (i, p) in self.test_poles.iter().enumerate() {
+                out.push((KernelFamily::TestPole, i as u32, p.pins[..TestPole::T].iter().map(|q| q.node).collect()));
+            }
         }
         out
     }
@@ -546,6 +618,8 @@ impl KernelSet {
             KernelFamily::TestExp => self.test_exp[index as usize].terminal_current(t, voltages),
             #[cfg(test)]
             KernelFamily::TestCharge => self.test_charges[index as usize].terminal_current(t, voltages),
+            #[cfg(test)]
+            KernelFamily::TestPole => self.test_poles[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -716,6 +790,26 @@ impl KernelSet {
         all.then_some(out)
     }
 
+    /// Whether every device's kind is linear ([`DeviceKernel::linear`]).
+    pub(crate) fn linear(&self) -> bool {
+        let mut all = true;
+        for_each_kernel!(self, p => { all &= p.k.linear(); });
+        all
+    }
+
+    /// Every dynamic device's charge as pairwise capacitances about `x`
+    /// (`Placed::charge_caps`), for a linear set's rate bound; `false` where
+    /// one is not a capacitor network.
+    pub(crate) fn charge_caps(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(Option<usize>, Option<usize>, f64, f64)>) -> bool {
+        let mut ok = true;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                ok &= p.charge_caps(x, bnd, out);
+            }
+        });
+        ok
+    }
+
     /// Every device index in the set.
     pub(crate) fn devices(&self) -> Vec<usize> {
         #[allow(unused_mut)]
@@ -738,6 +832,8 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_exp: Vec<Placed<TestExpDiode>>,
         #[cfg(test)]
         test_charges: Vec<Placed<TestCharge>>,
+        #[cfg(test)]
+        test_poles: Vec<Placed<TestPole>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -752,12 +848,14 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestExp) => v.test_exp.push(Placed::new(d, device, TestExpDiode::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestCharge) => v.test_charges.push(Placed::new(d, device, TestCharge::from_params(&device.params), &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestPole) => v.test_poles.push(Placed::new(d, device, TestPole::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into() };
+    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into() };
     #[cfg(not(test))]
     let set = KernelSet::default();
     (!set.is_empty()).then(|| Box::new(set))
@@ -778,6 +876,10 @@ pub(crate) const TEST_VCCS_KIND: u32 = 0xFFFF_0CC5;
 pub(crate) const TEST_EXP_KIND: u32 = 0xFFFF_0E1D;
 #[cfg(test)]
 pub(crate) const TEST_CHARGE_KIND: u32 = 0xFFFF_0C4A;
+/// N5's: a kind with an internal unknown (`TestPole`), for the charge
+/// record's layout (pins then internal terminals).
+#[cfg(test)]
+pub(crate) const TEST_POLE_KIND: u32 = 0xFFFF_0901;
 
 /// SPICE3's `pnjlim`: a junction voltage's step past `vcrit` taken on the
 /// logarithm of the current, so `exp(v / vt)` grows at most by about `e`
@@ -953,6 +1055,10 @@ impl DeviceKernel for TestCharge {
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
         self.law
     }
+    /// A bare capacitor is linear; with a junction law it is not.
+    fn linear(&self) -> bool {
+        self.law.is_none()
+    }
     /// The terminal current into pin 0, the charge current included (the
     /// published `e` carries it): a capacitor's series current, a diode's
     /// GMIN-free law plus that.
@@ -961,6 +1067,60 @@ impl DeviceKernel for TestCharge {
             Some(_) => e.i[0] - crate::devices::led::GMIN_D * (v[0] - v[1]),
             None => e.i[0],
         }
+    }
+}
+
+/// A one-pole low-pass with its pole as an internal unknown (D-K 1.5's
+/// op-amp pole, reduced): pins `in`, `ref`, internal `p`; `g (v_in - v_p)`
+/// flows from `in` into `p`, whose charge `C (v_p - v_ref)` it charges.
+/// Params `[g, c]`. N5 item 3: its charge record is three terminals long,
+/// two pins and one internal. Placing it waits for internal unknowns
+/// (`Placed::new` asserts `INTERNAL == 0`).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TestPole {
+    pub g: f64,
+    pub c: f64,
+}
+
+#[cfg(test)]
+impl TestPole {
+    fn from_params(p: &[f64]) -> Self {
+        TestPole { g: p[0], c: p[1] }
+    }
+}
+
+#[cfg(test)]
+impl DeviceKernel for TestPole {
+    const PINS: usize = 2;
+    const INTERNAL: usize = 1;
+    const DYNAMIC: bool = true;
+    const REGIMES: u8 = 1;
+    type State = ();
+    fn eval(&self, v: &[f64], _st: &(), _regime: u8, want: Want, out: &mut Eval) {
+        let i = self.g * (v[0] - v[2]);
+        out.i[0] = i;
+        out.i[2] = -i;
+        if want.jacobian {
+            out.g[0][0] = self.g;
+            out.g[0][2] = -self.g;
+            out.g[2][0] = -self.g;
+            out.g[2][2] = self.g;
+        }
+        if want.charge {
+            out.q[2] = self.c * (v[2] - v[1]);
+            out.q[1] = -out.q[2];
+            out.c[2][2] = self.c;
+            out.c[2][1] = -self.c;
+            out.c[1][2] = -self.c;
+            out.c[1][1] = self.c;
+        }
+    }
+    fn linear(&self) -> bool {
+        true
+    }
+    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
+        e.i[0]
     }
 }
 
@@ -1047,6 +1207,10 @@ impl DeviceKernel for TestVccs {
             out.g[2][0] = -self.gm;
             out.g[2][2] = self.gm;
         }
+    }
+
+    fn linear(&self) -> bool {
+        true
     }
 
     fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {

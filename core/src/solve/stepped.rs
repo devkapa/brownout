@@ -3192,7 +3192,7 @@ struct StepSens {
 impl Partition {
     /// Whether the stamp depends on the iterate (`IcStampCtx::iterated`).
     fn iterated(&self) -> bool {
-        self.holds_free_ic_supply || self.shape.nonlinear()
+        self.holds_free_ic_supply || self.shape.iterates()
     }
 
     /// Whether a step solving it on a CC rail (`cc`, the rail one of the
@@ -3914,11 +3914,6 @@ impl SteppedSolver {
         }
     }
 
-    /// W2c's seed of a winding (P0-MAG), at load before the first solve: an
-    /// inductor's current `[i]` or a coupled inductor's pair `[i1, i2]`, which
-    /// the seed then holds as each winding's current (a current source at
-    /// `SEED_H`, as a capacitor's charge holds its voltage). Whether this
-    /// solver holds the winding.
     /// N4 item 2: each dynamic kernel's charges (`carry::FAMILY_KERNEL_CHARGE`).
     pub(crate) fn carry_kernel_charges(&self, out: &mut Vec<(usize, u32, Vec<f64>)>) {
         for part in self.partitions.values().filter(|p| !p.parked) {
@@ -3943,6 +3938,11 @@ impl SteppedSolver {
         found
     }
 
+    /// W2c's seed of a winding (P0-MAG), at load before the first solve: an
+    /// inductor's current `[i]` or a coupled inductor's pair `[i1, i2]`, which
+    /// the seed then holds as each winding's current (a current source at
+    /// `SEED_H`, as a capacitor's charge holds its voltage). Whether this
+    /// solver holds the winding.
     pub(crate) fn seed_winding(&mut self, device: usize, values: &[f64]) -> bool {
         let mut found = false;
         for part in self.partitions.values_mut() {
@@ -4119,7 +4119,8 @@ impl SteppedSolver {
         let steady = !part.hub && self.ramps.is_none();
         // One capacitor and no other state (P0-MAG: a winding is a second
         // state, and the nodes are no longer affine in the one voltage).
-        let affine = steady && part.shape.capacitors.len() == 1 && !holds_state_devices(&part.shape) && !part.iterated();
+        // A linear kernel's charge is a state too (N5 item 1).
+        let affine = steady && part.shape.capacitors.len() == 1 && !holds_state_devices(&part.shape) && state_slots(&part.shape) == 1 && !part.iterated();
         let sens = part.sens.as_ref().map(|s| (s.s.clone(), s.u_p));
         DenseSeg { p, t0: part.t, x0: part.x.clone(), vc0: part.vc.clone(), i0: part.i_prev.clone(), knots, solved, steady, affine, sens, pre_arm }
     }
@@ -7323,7 +7324,7 @@ const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
 /// an LC mode (a crystal's, Q of 1e4 to 1e5) would grow under it; its step
 /// stays the plain trapezoid, whose amplification on the imaginary axis is 1.
 fn linear_trap_ok(shape: &DynShape, ic_ctx: &IcStampCtx) -> bool {
-    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && !shape.nonlinear() && ic_ctx.rail.is_none()
+    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && !shape.iterates() && ic_ctx.rail.is_none()
 }
 
 #[cfg(test)]
@@ -7379,7 +7380,11 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
     let n = shape.n;
     // A junction's slope, a free supply's R_out and a CC rail's unknown are not
     // conductances of the matrix stamped here: no bound.
-    if n == 0 || shape.capacitors.is_empty() || shape.nonlinear() || ic_ctx.iterated || ic_ctx.free_supply || ic_ctx.cc.is_some() {
+    // A linear kernel is a conductance and a capacitance like any other
+    // (N5 item 1): its `g` is stamped below and its charge read as
+    // capacitors; a nonlinear one's slope is not a conductance of this matrix.
+    let kernel_charges = state_slots(shape) > kernel_charge_slot(shape);
+    if n == 0 || (shape.capacitors.is_empty() && !kernel_charges) || shape.iterates() || ic_ctx.iterated || ic_ctx.free_supply || ic_ctx.cc.is_some() {
         return None;
     }
     // A winding's modes are not the capacitors' alone (an LC pair's are
@@ -7396,7 +7401,13 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
     let mut b = vec![0.0; n];
     stamp_linear_base(shape, n, &mut a, &mut b, live_params, bnd);
     stamp_ics_into_dyn(n, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x0);
-    let caps: Vec<(Option<usize>, Option<usize>, f64, f64)> = shape.capacitors.iter().map(|cap| (bnd.local(&cap.pins[0]), bnd.local(&cap.pins[1]), cap.c, cap.esr)).collect();
+    let mut caps: Vec<(Option<usize>, Option<usize>, f64, f64)> = shape.capacitors.iter().map(|cap| (bnd.local(&cap.pins[0]), bnd.local(&cap.pins[1]), cap.c, cap.esr)).collect();
+    if let Some(set) = &shape.kernels {
+        crate::solve::stamp_shape_kernels(shape, n, &mut a, &mut b, x0, bnd);
+        if !set.charge_caps(x0, bnd, &mut caps) {
+            return None;
+        }
+    }
     rate_from_matrix(&a, n, &caps)
 }
 
