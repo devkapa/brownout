@@ -461,14 +461,12 @@ impl DenseSeg {
                 }
                 let s = (t - ta) / tau;
                 let (s2, s3) = (s * s, s * s * s);
-                let nc = shape.capacitors.len();
                 return (0..vca.len())
                     .map(|j| {
                         // A winding's slot (P0-MAG) is linear: its slope is not `i / C`.
-                        if !k.hermite || j >= nc {
+                        let Some(c) = k.hermite.then(|| hermite_divisor(shape, j)).flatten() else {
                             return vca[j] + (k.vc[j] - vca[j]) * s;
-                        }
-                        let c = shape.capacitors[j].c;
+                        };
                         (2.0 * s3 - 3.0 * s2 + 1.0) * vca[j] + (s3 - 2.0 * s2 + s) * tau * ia[j] / c + (-2.0 * s3 + 3.0 * s2) * k.vc[j] + (s3 - s2) * tau * k.i[j] / c
                     })
                     .collect();
@@ -514,10 +512,11 @@ impl DenseSeg {
                     return linear;
                 }
                 // Cubic Hermite on a capacitor's voltage, its slope i / C at
-                // each end.
+                // each end, or on a kernel's charge, its slope its charge
+                // current (N6 item 5).
                 let (s2, s3) = (s * s, s * s * s);
                 let hermite = |j: usize| {
-                    let c = shape.capacitors[j].c;
+                    let c = hermite_divisor(shape, j).unwrap_or(f64::INFINITY);
                     (2.0 * s3 - 3.0 * s2 + 1.0) * vca[j] + (s3 - 2.0 * s2 + s) * tau * ia[j] / c + (-2.0 * s3 + 3.0 * s2) * k.vc[j] + (s3 - s2) * tau * k.i[j] / c
                 };
                 // The node from the charges where that is cheap: a plate of
@@ -526,17 +525,20 @@ impl DenseSeg {
                 // a linear partition with one capacitor is an affine map of
                 // its voltage, which the two ends fix. Otherwise linear in
                 // time (an iterated partition's other nodes are solved).
-                if let Some((j, sign)) = plate {
-                    return xa[l] + sign * (hermite(j) - vca[j]);
+                if let Some((j, scale)) = plate {
+                    return xa[l] + scale * (hermite(j) - vca[j]);
                 }
                 if !self.affine {
                     return linear;
                 }
-                let dv = k.vc[0] - vca[0];
-                if !(dv.abs() > 1e-12 * (1.0 + vca[0].abs())) {
+                // The one state: the capacitor's voltage, or a linear
+                // two-terminal kernel's first charge (N6 item 5).
+                let j = if shape.capacitors.is_empty() { kernel_charge_slot(shape) } else { 0 };
+                let dv = k.vc[j] - vca[j];
+                if !(dv.abs() > 1e-12 * (1.0 + vca[j].abs())) {
                     return linear;
                 }
-                return xa[l] + (k.x[l] - xa[l]) * (hermite(0) - vca[0]) / dv;
+                return xa[l] + (k.x[l] - xa[l]) * (hermite(j) - vca[j]) / dv;
             }
             (ta, xa, vca, ia) = (k.t, &k.x, &k.vc, &k.i);
         }
@@ -550,14 +552,39 @@ impl DenseSeg {
 thread_local! { pub(crate) static FAIL_DENSE_SOLVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 /// Local node `l` as a plate of a capacitor with no ESR whose other plate is
-/// a fixed node: that capacitor, and `1` or `-1` as the node is its first
-/// or second plate.
+/// a fixed node: that capacitor's state slot, and `1` or `-1` as the node is
+/// its first or second plate (the node moves by that times its voltage).
+/// Else (N6 item 5) a free terminal of a linear charged kernel whose charge
+/// couples it to fixed nodes alone: its charge slot and `1 / c_tt`.
 fn plate_of(shape: &DynShape, l: usize) -> Option<(usize, f64)> {
-    shape.capacitors.iter().enumerate().find_map(|(j, cap)| match (cap.esr == 0.0, cap.pins[0].local, cap.pins[1].local) {
-        (true, Some(a), None) if a == l => Some((j, 1.0)),
-        (true, None, Some(b)) if b == l => Some((j, -1.0)),
-        _ => None,
-    })
+    shape
+        .capacitors
+        .iter()
+        .enumerate()
+        .find_map(|(j, cap)| match (cap.esr == 0.0, cap.pins[0].local, cap.pins[1].local) {
+            (true, Some(a), None) if a == l => Some((j, 1.0)),
+            (true, None, Some(b)) if b == l => Some((j, -1.0)),
+            _ => None,
+        })
+        .or_else(|| {
+            let (slot, c) = shape.kernels.as_ref()?.linear_plate(l)?;
+            Some((kernel_charge_slot(shape) + slot, 1.0 / c))
+        })
+}
+
+/// What a state slot's current is divided by for its Hermite slope: a
+/// capacitor's `C` (`dv/dt = i / C`), a kernel charge's `1` (its charge
+/// current is `dq/dt`), `None` for a winding's or a thermistor's slot
+/// (linear).
+#[inline]
+fn hermite_divisor(shape: &DynShape, j: usize) -> Option<f64> {
+    if j < shape.capacitors.len() {
+        Some(shape.capacitors[j].c)
+    } else if j >= kernel_charge_slot(shape) {
+        Some(1.0)
+    } else {
+        None
+    }
 }
 
 /// A bench PSU in CC with no rail capacitor, as the stepped hub partitions
@@ -4386,7 +4413,14 @@ impl SteppedSolver {
         // One capacitor and no other state (P0-MAG: a winding is a second
         // state, and the nodes are no longer affine in the one voltage).
         // A linear kernel's charge is a state too (N5 item 1).
-        let affine = steady && part.shape.capacitors.len() == 1 && !holds_state_devices(&part.shape) && state_slots(&part.shape) == 1 && !part.iterated();
+        // N6 item 5: one linear two-terminal kernel charge and nothing else is
+        // that state too (its two charges one, `q_1 = -q_0`).
+        let one_state = match part.shape.capacitors.len() {
+            1 => !holds_state_devices(&part.shape) && state_slots(&part.shape) == 1,
+            0 => kernel_charge_slot(&part.shape) == 0 && part.shape.kernels.as_ref().is_some_and(|k| k.one_linear_pair()),
+            _ => false,
+        };
+        let affine = steady && one_state && !part.iterated();
         let sens = part.sens.as_ref().map(|s| (s.s.clone(), s.u_p));
         DenseSeg { p, t0: part.t, x0: part.x.clone(), vc0: part.vc.clone(), i0: part.i_prev.clone(), knots, solved, steady, affine, sens, pre_arm }
     }

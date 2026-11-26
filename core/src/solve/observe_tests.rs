@@ -707,3 +707,45 @@ fn a_step_planned_before_arming_samples_by_its_capacitors_hermite() {
 /// planned before arming (README, "Acquisition"): measured 3.40 W0 (the
 /// LED's cathode at turn-on, linear across a TR-BDF2 step).
 const CATHODE_BOUND: f64 = 3.5;
+
+#[test]
+fn n6_a_linear_charged_kernel_samples_mid_step_as_the_capacitor_twin() {
+    // N6 item 5: a partition of linear kernels steps as the capacitor it
+    // stands for (N5 item 1), but its samples between commits read linear in
+    // time: the Hermite, the plate and the one-state affine map read only
+    // `shape.capacitors`. A kernel capacitor on the RC's node (a plate: its
+    // other pin fixed) and between two free nodes (the one state, affine)
+    // samples as the catalog capacitor's twin, to the twins' own distance at
+    // the commits (their companions round apart).
+    use crate::devices::kernel::TEST_CHARGE_KIND;
+    let charge = |kernel: bool, ci: usize, a: usize, b: usize| if kernel { dev(TEST_CHARGE_KIND, ci, a, b, vec![1e-6]) } else { dev(kinds::CAPACITOR, ci, a, b, vec![1e-6, 0.0, 0.0]) };
+    let plate = |kernel: bool| program(3, vec![dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]), dev(kinds::RESISTOR, 1, 1, 2, vec![1000.0]), charge(kernel, 2, 2, 0)]);
+    let series = |kernel: bool| program(4, vec![dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]), dev(kinds::RESISTOR, 1, 1, 2, vec![1000.0]), charge(kernel, 2, 2, 3), dev(kinds::RESISTOR, 3, 3, 0, vec![1000.0])]);
+    for (what, mk, nodes) in [("plate", &plate as &dyn Fn(bool) -> Program, vec![2u32]), ("series", &series, vec![2u32, 3])] {
+        let (k, c) = (dense(&stepped(mk(true), false), &nodes, 1e-5, &STEPS), dense(&stepped(mk(false), false), &nodes, 1e-5, &STEPS));
+        assert_eq!(k.t, c.t, "{what}: the same grid");
+        // The series pair steps apart from its twin (its step sizes part);
+        // there both read against the closed form, `2.5 e^(-t / 2 ms)` across
+        // each 1k (the shunts move it by 1e-9).
+        let truth = |j: usize, t: f64| {
+            let e = 2.5 * (-t / 2e-3).exp();
+            if j == 0 { 5.0 - e } else { e }
+        };
+        for j in 0..nodes.len() {
+            let samples = k.v[j].iter().zip(&c.v[j]).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max);
+            let off = |d: &Dense| d.t.iter().zip(&d.v[j]).map(|(&t, v)| (v - truth(j, t)).abs()).fold(0.0f64, f64::max);
+            if what == "plate" {
+                let (kk, ck): (Vec<_>, Vec<_>) = (k.knots[j].iter().flatten().collect(), c.knots[j].iter().flatten().collect());
+                let apart = kk.iter().zip(&ck).find(|(a, b)| (a.0 - b.0).abs() > 1e-9 * a.0.abs());
+                assert!(kk.len() == ck.len() && apart.is_none(), "{what}: the same commits: {apart:?}");
+                let at_knots = kk.iter().zip(&ck).map(|(a, b)| (a.1 - b.1).abs()).fold(0.0f64, f64::max);
+                println!("N6 item 5 {what} node {}: worst sample apart {samples:e}, at the commits {at_knots:e}", nodes[j]);
+                assert!(samples <= 4.0 * at_knots + 1e-12, "{what} node {}: samples {samples:e} apart against {at_knots:e} at the commits", nodes[j]);
+            } else {
+                let (ko, co) = (off(&k), off(&c));
+                println!("N6 item 5 {what} node {}: worst against the closed form {ko:e}, the twin's {co:e} (samples apart {samples:e})", nodes[j]);
+                assert!(ko <= 2.0 * co + 1e-9, "{what} node {}: the kernel's samples {ko:e} off against the twin's {co:e}", nodes[j]);
+            }
+        }
+    }
+}
