@@ -887,7 +887,7 @@ struct IcStampCtx<'a> {
 
 /// Why a step's solve produced no result.
 #[derive(Debug)]
-enum StepError {
+pub(crate) enum StepError {
     /// The iteration hit its cap without passing (README, LEDs point 8): the
     /// caller rejects the step and retries it smaller, or ends a refinement,
     /// or fails where there is no smaller step to try.
@@ -1200,8 +1200,9 @@ fn solve_step_noting(
         let (va, vb) = (pin_voltage(&cap.pins[0], &x, &bnd), pin_voltage(&cap.pins[1], &x, &bnd));
         i_new[idx] = crate::solve::branch_current(contrib.conductance, contrib.injection, va, vb);
     }
+    let mut kq = None;
     if h == SEED_H {
-        seed_branch_currents(shape, live_params, ic_ctx, &bnd, exact.as_ref(), n, &x, vc_from, (h, i_prev, method), &mut i_new);
+        kq = seed_branch_currents(shape, live_params, ic_ctx, &bnd, exact.as_ref(), n, &x, vc_from, (h, i_prev, method), &mut i_new);
     } else if h < H_MIN && !ic_ctx.keep_lu && sliver_noise(shape, h, &x, vc_from) > SLIVER_NOISE_A && fastest_rate_bound(shape, live_params, ic_ctx, &bnd, x_from).is_some_and(|rate| rate * h <= SLIVER_RATE_STEP_MAX) {
         // A step far below the floor (a host stop a few femtoseconds after
         // the last commit) reads each capacitor's current as `C dv / h` of
@@ -1224,8 +1225,11 @@ fn solve_step_noting(
         // non-hub partition's floor halves (5 ns) read from the charges moved
         // cold 149/5's currents by 0.6 A.
         let charged: Vec<bool> = vc_from[..nc].iter().map(|&v| v != 0.0).collect();
-        if charged.iter().any(|&c| c) {
-            branch_currents(shape, live_params, ic_ctx, &bnd, exact.as_ref(), n, &x, vc_from, (h, i_prev, method), &charged, &mut i_new);
+        let kernels_charged = vc_from[kernel_charge_slot(shape)..].iter().any(|&q| q != 0.0);
+        if charged.iter().any(|&c| c) || kernels_charged {
+            let mut q = kernels_charged.then(Vec::new);
+            branch_currents(shape, live_params, ic_ctx, &bnd, exact.as_ref(), n, &x, vc_from, (h, i_prev, method), &charged, &mut i_new, q.as_mut());
+            kq = q.filter(|q| !q.is_empty());
         }
     }
     for (idx, cap) in shape.capacitors.iter().enumerate() {
@@ -1236,6 +1240,7 @@ fn solve_step_noting(
         };
     }
     state_device_ends(shape, live_params, h, vc_from, i_prev, method, &x, &bnd, &mut vc, &mut i_new);
+    place_kernel_branch_currents(shape, kq, &mut i_new);
     Ok(StepResult { x, vc, i: i_new, lu: ic_ctx.keep_lu.then_some(factors), u: None, rail_q: None, stage: None, two: None, own: None, rail_gain: None, fine_end: None })
 }
 
@@ -1271,6 +1276,18 @@ fn two_state_of(shape: &DynShape, ic_ctx: &IcStampCtx) -> Option<(usize, f64)> {
         }
     }
     found
+}
+
+/// The two-state paths' precondition (R103 (b), R113 (3)): every state slot
+/// is a capacitor's. A winding, a thermistor or a kernel's charge is
+/// declined before a chip may slide (`partition::build`, the SLIDING
+/// decline); a partition that reached a two-state solve with one anyway is
+/// refused here, in every build, as that decline (N5 item 6).
+pub(crate) fn capacitor_state_only(shape: &DynShape) -> Result<(), StepError> {
+    if state_slots(shape) == shape.capacitors.len() {
+        return Ok(());
+    }
+    Err(StepError::Failed(format!("stepped: {} (a state other than a capacitor's in a two-state solve)", crate::partition::KERNEL_DECLINE_SLIDING)))
 }
 
 /// Ruling R113 (3): a chip whose supply node this stepped partition holds
@@ -1556,9 +1573,11 @@ fn solve_own_two_state(
     let (x_on, x_off) = (z[..n].to_vec(), z[n..2 * n].to_vec());
     let x: Vec<f64> = x_on.iter().zip(&x_off).map(|(&a, &b)| mix(a, b)).collect();
     let bnd = bnd_on;
-    // `partition::build` declines a winding or a thermistor in a partition
-    // holding an IC's free supply, so the joint system carries capacitors only.
-    debug_assert_eq!(state_slots(shape), shape.capacitors.len(), "no inductive or thermal state beside a sliding chip's supply");
+    // `partition::build` declines a winding, a thermistor or a charged kernel
+    // in a partition holding an IC's free supply, so the joint system carries
+    // capacitors only; held in release too (N5 item 6), where the joint
+    // system would drop such a state silently.
+    capacitor_state_only(shape)?;
     let mut vc = vec![0.0; shape.capacitors.len()];
     let mut i_new = vec![0.0; shape.capacitors.len()];
     let xz: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
@@ -1938,9 +1957,7 @@ fn take_cc_step(
         let (va, vb) = (pin_voltage(&cap.pins[0], &z, &bnd), pin_voltage(&cap.pins[1], &z, &bnd));
         i_new[idx] = crate::solve::branch_current(contrib.conductance, contrib.injection, va, vb);
     }
-    if cc.seed {
-        seed_branch_currents(shape, live_params, ic_ctx, &bnd, None, size, &z, vc_from, (h, i_prev, method), &mut i_new);
-    }
+    let kq = if cc.seed { seed_branch_currents(shape, live_params, ic_ctx, &bnd, None, size, &z, vc_from, (h, i_prev, method), &mut i_new) } else { None };
     for (idx, cap) in shape.capacitors.iter().enumerate() {
         let i = i_new[idx];
         vc[idx] = match method {
@@ -1949,6 +1966,7 @@ fn take_cc_step(
         };
     }
     state_device_ends(shape, live_params, h, vc_from, i_prev, method, &z, &bnd, &mut vc, &mut i_new);
+    place_kernel_branch_currents(shape, kq, &mut i_new);
     // The sensitivity solves through the partition's own matrix at the rail
     // it ended on: the node block of the last iteration's, restamped at the
     // solution (the rail's row and column are the step's, not the
@@ -2091,14 +2109,32 @@ fn tie_rail_loops(shape: &DynShape, x: &[f64], vc: &mut [f64], rail: usize, v_ra
 /// capacitor with a charge: at `vc = 0` (every cold load) the companion's
 /// current has no cancellation, and is kept bit for bit. A singular system
 /// (a loop of esr-free capacitors) keeps the companion's.
+///
+/// A dynamic kernel's charge companion is `alpha (q(v) - q_prev)` at
+/// `alpha = 1 / SEED_H`, the same magnification (N5 item 4): with a carried
+/// charge, its charge network is solved as branches too, and the currents
+/// come back (one per kernel charge slot) for the caller to put in place of
+/// the companion's once `state_device_ends` has written those.
 #[allow(clippy::too_many_arguments)]
-fn seed_branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, bnd: &Bnd, exact: Option<&crate::solve::ExactStamp>, size: usize, x: &[f64], vc_from: &[f64], step: StateStep, i: &mut [f64]) {
+fn seed_branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, bnd: &Bnd, exact: Option<&crate::solve::ExactStamp>, size: usize, x: &[f64], vc_from: &[f64], step: StateStep, i: &mut [f64]) -> Option<Vec<f64>> {
     let caps = &vc_from[..shape.capacitors.len()];
-    if caps.iter().all(|&v| v == 0.0) {
-        return;
+    let kernels_charged = vc_from[kernel_charge_slot(shape)..].iter().any(|&q| q != 0.0);
+    if caps.iter().all(|&v| v == 0.0) && !kernels_charged {
+        return None;
     }
     let charged: Vec<bool> = caps.iter().map(|&v| v != 0.0).collect();
-    branch_currents(shape, live_params, ic_ctx, bnd, exact, size, x, vc_from, step, &charged, i);
+    let mut kq = kernels_charged.then(Vec::new);
+    branch_currents(shape, live_params, ic_ctx, bnd, exact, size, x, vc_from, step, &charged, i, kq.as_mut());
+    kq.filter(|q| !q.is_empty())
+}
+
+/// Puts the kernel charge currents a branch solve read
+/// ([`seed_branch_currents`]) in place of the companion's.
+fn place_kernel_branch_currents(shape: &DynShape, kq: Option<Vec<f64>>, i: &mut [f64]) {
+    if let Some(kq) = kq {
+        let k0 = kernel_charge_slot(shape);
+        i[k0..k0 + kq.len()].copy_from_slice(&kq);
+    }
 }
 
 /// The step a state device's stamp is taken over in [`branch_currents`]: `h`,
@@ -2111,16 +2147,27 @@ type StateStep<'a> = (f64, &'a [f64], Method);
 /// its charge `vc` in series with its esr, its current an unknown of the
 /// solve, the rest of the network linearised at `x`. Only the capacitors
 /// `which` names take the solve's current; a singular system keeps `i`.
+/// With `kq`, each dynamic kernel's charge network is a set of branches
+/// too, each holding the voltage it has at `x` (`KernelSet::charge_branches`),
+/// in place of its companion, and `kq` gets one current per kernel charge
+/// slot (left empty where a charge is not a capacitor network, or the solve
+/// is singular).
 #[allow(clippy::too_many_arguments)]
-fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, bnd: &Bnd, exact: Option<&crate::solve::ExactStamp>, size: usize, x: &[f64], vc_from: &[f64], step: StateStep, which: &[bool], i: &mut [f64]) {
+fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, bnd: &Bnd, exact: Option<&crate::solve::ExactStamp>, size: usize, x: &[f64], vc_from: &[f64], step: StateStep, which: &[bool], i: &mut [f64], kq: Option<&mut Vec<f64>>) {
     let (n, m) = (shape.n, shape.capacitors.len());
+    let branches = match (&kq, &shape.kernels) {
+        (Some(_), Some(set)) => set.charge_branches(x, bnd),
+        _ => None,
+    };
     let (mut a, mut b) = (vec![0.0; size * size], vec![0.0; size]);
     stamp_linear_base(shape, size, &mut a, &mut b, live_params, bnd);
     stamp_state_devices(shape, live_params, step.0, vc_from, step.1, step.2, size, &mut a, &mut b, bnd);
     stamp_ics_into_dyn(size, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x);
     stamp_junctions(&shape.junctions, size, &mut a, &mut b, x, bnd);
     crate::solve::stamp_shape_kernels(shape, size, &mut a, &mut b, x, bnd);
-    stamp_kernel_charges(shape, step.0, vc_from, step.1, step.2, size, &mut a, &mut b, x, bnd);
+    if branches.is_none() {
+        stamp_kernel_charges(shape, step.0, vc_from, step.1, step.2, size, &mut a, &mut b, x, bnd);
+    }
     if let Some(e) = exact {
         e.apply(size, &mut a, &mut b);
     }
@@ -2128,7 +2175,8 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
     // cell) is a constraint, not the rail's KCL: no capacitor current
     // enters it.
     let constraint = exact.filter(|e| matches!(e.kind, crate::solve::ExactKind::Row { .. })).map(|e| e.local);
-    let dim = n + m;
+    let nb = branches.as_ref().map_or(0, |b| b.len());
+    let dim = n + m + nb;
     let (mut mna, mut rhs) = (vec![0.0; dim * dim], vec![0.0; dim]);
     for r in 0..n {
         mna[r * dim..r * dim + n].copy_from_slice(&a[r * size..r * size + n]);
@@ -2151,10 +2199,40 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
         mna[row * dim + row] = -cap.esr;
         rhs[row] += vc_from[k];
     }
+    for (j, br) in branches.iter().flatten().enumerate() {
+        let row = n + m + j;
+        for (pin, sign) in [(Some(br.pin_t), 1.0), (br.pin_u, -1.0)] {
+            let Some(pin) = pin else { continue };
+            match bnd.local(&pin) {
+                Some(l) if l < n => {
+                    if constraint != Some(l) {
+                        mna[l * dim + row] += sign;
+                    }
+                    mna[row * dim + l] += sign;
+                }
+                Some(l) => rhs[row] -= sign * x[l],
+                None => rhs[row] -= sign * bnd.get(pin.node),
+            }
+        }
+        rhs[row] += br.v;
+    }
     if let Ok(sol) = crate::lu::solve(mna, dim, rhs) {
         for k in 0..m {
             if which[k] && sol[n + k].is_finite() {
                 i[k] = sol[n + k];
+            }
+        }
+        if let (Some(kq), Some(branches)) = (kq, branches.as_ref()) {
+            if sol[n + m..].iter().all(|s| s.is_finite()) {
+                let nq = shape.kernels.as_ref().map_or(0, |set| set.charge_slots());
+                kq.clear();
+                kq.resize(nq, 0.0);
+                for (br, &cur) in branches.iter().zip(&sol[n + m..]) {
+                    kq[br.t] += cur;
+                    if let Some(u) = br.u {
+                        kq[u] -= cur;
+                    }
+                }
             }
         }
     }
@@ -3192,7 +3270,7 @@ struct StepSens {
 impl Partition {
     /// Whether the stamp depends on the iterate (`IcStampCtx::iterated`).
     fn iterated(&self) -> bool {
-        self.holds_free_ic_supply || self.shape.nonlinear()
+        self.holds_free_ic_supply || self.shape.iterates()
     }
 
     /// Whether a step solving it on a CC rail (`cc`, the rail one of the
@@ -3914,11 +3992,6 @@ impl SteppedSolver {
         }
     }
 
-    /// W2c's seed of a winding (P0-MAG), at load before the first solve: an
-    /// inductor's current `[i]` or a coupled inductor's pair `[i1, i2]`, which
-    /// the seed then holds as each winding's current (a current source at
-    /// `SEED_H`, as a capacitor's charge holds its voltage). Whether this
-    /// solver holds the winding.
     /// N4 item 2: each dynamic kernel's charges (`carry::FAMILY_KERNEL_CHARGE`).
     pub(crate) fn carry_kernel_charges(&self, out: &mut Vec<(usize, u32, Vec<f64>)>) {
         for part in self.partitions.values().filter(|p| !p.parked) {
@@ -3943,6 +4016,11 @@ impl SteppedSolver {
         found
     }
 
+    /// W2c's seed of a winding (P0-MAG), at load before the first solve: an
+    /// inductor's current `[i]` or a coupled inductor's pair `[i1, i2]`, which
+    /// the seed then holds as each winding's current (a current source at
+    /// `SEED_H`, as a capacitor's charge holds its voltage). Whether this
+    /// solver holds the winding.
     pub(crate) fn seed_winding(&mut self, device: usize, values: &[f64]) -> bool {
         let mut found = false;
         for part in self.partitions.values_mut() {
@@ -4119,7 +4197,8 @@ impl SteppedSolver {
         let steady = !part.hub && self.ramps.is_none();
         // One capacitor and no other state (P0-MAG: a winding is a second
         // state, and the nodes are no longer affine in the one voltage).
-        let affine = steady && part.shape.capacitors.len() == 1 && !holds_state_devices(&part.shape) && !part.iterated();
+        // A linear kernel's charge is a state too (N5 item 1).
+        let affine = steady && part.shape.capacitors.len() == 1 && !holds_state_devices(&part.shape) && state_slots(&part.shape) == 1 && !part.iterated();
         let sens = part.sens.as_ref().map(|s| (s.s.clone(), s.u_p));
         DenseSeg { p, t0: part.t, x0: part.x.clone(), vc0: part.vc.clone(), i0: part.i_prev.clone(), knots, solved, steady, affine, sens, pre_arm }
     }
@@ -6922,7 +7001,7 @@ impl SteppedSolver {
             let exact_here = ic_ctx.exact.filter(|e| e.partition == p_idx);
             let n = part.shape.n;
             let mut branch = accepted.i.clone();
-            branch_currents(&part.shape, live_params, &ic_ctx, &bnd, exact_here.as_ref(), n, &accepted.x, &accepted.vc, (h, &i_prev, method), &vec![true; accepted.vc.len()], &mut branch);
+            branch_currents(&part.shape, live_params, &ic_ctx, &bnd, exact_here.as_ref(), n, &accepted.x, &accepted.vc, (h, &i_prev, method), &vec![true; accepted.vc.len()], &mut branch, None);
             // The conductance at each capacitor's nodes, everything but its
             // own companion: the diagonal of the step's own system there
             // (a TR-BDF2 step's last stage is a backward Euler solve over
@@ -7084,17 +7163,21 @@ fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &
         rest = rest.max(r);
     }
     // N4 item 2: a kernel terminal's charge current against `ABS_CURRENT`
-    // in every run (its charge is a function of node voltages the loop
-    // above compared; the current is what a step's length errs in, and the
-    // history a trapezoidal step reads), a ring read as a capacitor's is.
-    for i in nk..vc0.len() {
-        let (ci, fi) = (coarse.i[i], fine.i[i]);
-        let ri = (ci - fi).abs() / (ABS_CURRENT + REL_TOL * ci.abs().max(fi.abs()));
-        ratio = ratio.max(ri);
-        if trap_run && (fine.i[i] - i_prev[i]).abs() < 0.5 * (fine.i[i] - 2.0 * mid.i[i] + i_prev[i]).abs() {
-            ringing = ringing.max(ri);
-        } else {
-            rest = rest.max(ri);
+    // (its charge is a function of node voltages the loop above compared),
+    // as a capacitor's series current: in a trapezoidal run only, where it
+    // is the history the next step reads, a ring read as a capacitor's is
+    // (N5 item 5: a backward-Euler run compared it, so a charged kernel cut
+    // steps the capacitor it stands for does not).
+    if trap_run {
+        for i in nk..vc0.len() {
+            let (ci, fi) = (coarse.i[i], fine.i[i]);
+            let ri = (ci - fi).abs() / (ABS_CURRENT + REL_TOL * ci.abs().max(fi.abs()));
+            ratio = ratio.max(ri);
+            if (fine.i[i] - i_prev[i]).abs() < 0.5 * (fine.i[i] - 2.0 * mid.i[i] + i_prev[i]).abs() {
+                ringing = ringing.max(ri);
+            } else {
+                rest = rest.max(ri);
+            }
         }
     }
     if let (Some((qc, _)), Some((qf, _))) = (coarse.rail_q, fine.rail_q) {
@@ -7323,7 +7406,7 @@ const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
 /// an LC mode (a crystal's, Q of 1e4 to 1e5) would grow under it; its step
 /// stays the plain trapezoid, whose amplification on the imaginary axis is 1.
 fn linear_trap_ok(shape: &DynShape, ic_ctx: &IcStampCtx) -> bool {
-    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && !shape.nonlinear() && ic_ctx.rail.is_none()
+    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && !shape.iterates() && ic_ctx.rail.is_none()
 }
 
 #[cfg(test)]
@@ -7379,7 +7462,11 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
     let n = shape.n;
     // A junction's slope, a free supply's R_out and a CC rail's unknown are not
     // conductances of the matrix stamped here: no bound.
-    if n == 0 || shape.capacitors.is_empty() || shape.nonlinear() || ic_ctx.iterated || ic_ctx.free_supply || ic_ctx.cc.is_some() {
+    // A linear kernel is a conductance and a capacitance like any other
+    // (N5 item 1): its `g` is stamped below and its charge read as
+    // capacitors; a nonlinear one's slope is not a conductance of this matrix.
+    let kernel_charges = state_slots(shape) > kernel_charge_slot(shape);
+    if n == 0 || (shape.capacitors.is_empty() && !kernel_charges) || shape.iterates() || ic_ctx.iterated || ic_ctx.free_supply || ic_ctx.cc.is_some() {
         return None;
     }
     // A winding's modes are not the capacitors' alone (an LC pair's are
@@ -7396,7 +7483,13 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
     let mut b = vec![0.0; n];
     stamp_linear_base(shape, n, &mut a, &mut b, live_params, bnd);
     stamp_ics_into_dyn(n, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x0);
-    let caps: Vec<(Option<usize>, Option<usize>, f64, f64)> = shape.capacitors.iter().map(|cap| (bnd.local(&cap.pins[0]), bnd.local(&cap.pins[1]), cap.c, cap.esr)).collect();
+    let mut caps: Vec<(Option<usize>, Option<usize>, f64, f64)> = shape.capacitors.iter().map(|cap| (bnd.local(&cap.pins[0]), bnd.local(&cap.pins[1]), cap.c, cap.esr)).collect();
+    if let Some(set) = &shape.kernels {
+        crate::solve::stamp_shape_kernels(shape, n, &mut a, &mut b, x0, bnd);
+        if !set.charge_caps(x0, bnd, &mut caps) {
+            return None;
+        }
+    }
     rate_from_matrix(&a, n, &caps)
 }
 

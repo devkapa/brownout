@@ -12,7 +12,7 @@
 //! the LED's at six host cadences; the kernel on a battery's hub rail
 //! against exact mode at six cadences; `limit` in static and stepped Newton;
 //! and each decline that remains, by its own branch.
-use crate::devices::kernel::{TEST_CHARGE_KIND, TEST_DIODE_KIND, TEST_EXP_KIND, TEST_VCCS_KIND};
+use crate::devices::kernel::{TEST_CHARGE_KIND, TEST_DIODE_KIND, TEST_EXP_KIND, TEST_POLE_KIND, TEST_VCCS_KIND};
 use crate::devices::led;
 use crate::engine::Engine;
 use crate::error::ERR_UNSUPPORTED_TOPOLOGY;
@@ -631,13 +631,14 @@ fn rk4_charged_diode(law: crate::devices::led::JunctionLaw, r: f64, cj: f64, sto
 }
 
 #[test]
-fn n4_a_charged_kernel_diode_tracks_an_rk4_truth_at_six_cadences_with_and_without_extrapolation() {
+fn n4_a_charged_kernel_diode_tracks_an_rk4_truth_at_six_cadences_and_never_extrapolates() {
     // `5 V --1k-- a --D||100 nF-- gnd`: the junction charges through the
     // knee (tau = 100 us) over 1 ms. The kernel's charge is integrated on
     // the capacitor's companions (TR-BDF2 and BE, the error norm), and its
     // charge current published in its elementI. Every stop of every host
-    // cadence is held to W0 against RK4 at 1 ns, the extrapolation on (the
-    // default) and off.
+    // cadence is held to W0 against RK4 at 1 ns. A nonlinear kernel's
+    // partition iterates, as a junction's does: no step is extrapolated (N5
+    // item 1: N4's "extrapolation on and off" ran the same steps twice).
     let led = sturdy_led(2, 2, 0);
     let law = led::junctions(0, &led, Options::default().ambient_c)[0].law;
     let (r, cj) = (1e3, 1e-7);
@@ -646,29 +647,77 @@ fn n4_a_charged_kernel_diode_tracks_an_rk4_truth_at_six_cadences_with_and_withou
     let (part, _) = pb.local_index[2].expect("the anode is free");
     assert_eq!(pb.kinds[part], PartitionKind::Stepped, "a charged kernel's partition steps");
     let mut worst = (0.0f64, 0.0f64);
-    for extrap_off in [false, true] {
-        crate::solve::stepped::NO_EXTRAP.with(|c| c.set(extrap_off));
+    crate::solve::stepped::EXTRAPOLATED.with(|c| c.set(0));
+    crate::solve::stepped::EXTRAP_TRBDF2.with(|c| c.set(0));
+    for host in HOST_CADENCES {
+        let (trace, steps) = run_trace(&p, host, 1e-3);
+        assert!(steps > 0.0, "host {host:e}: stepped");
+        let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+        let truth = rk4_charged_diode(law, r, cj, &stops);
+        for ((t, v, i), (tv, ti)) in trace.iter().zip(&truth) {
+            let w0 = 1e-4 + 1e-3 * tv.abs();
+            worst.0 = worst.0.max((v[2] - tv).abs() / w0);
+            assert!((v[2] - tv).abs() <= w0, "host {host:e}, t {t:e}: anode {} vs RK4 {tv}", v[2]);
+            let carried = (crate::solve::curvature::slope(&law, *tv) + 1.0 / r) * w0;
+            let wi = 1e-6 + 1e-3 * ti.abs() + carried;
+            worst.1 = worst.1.max((i[2] - ti).abs() / wi);
+            assert!((i[2] - ti).abs() <= wi, "host {host:e}, t {t:e}: diode {} vs RK4 {ti}", i[2]);
+            // The source's KCL carries the charge current: it supplies
+            // the resistor's current.
+            assert!((i[0] + i[1]).abs() <= 1e-9 + 1e-6 * i[1].abs(), "t {t:e}: source {} vs resistor {}", i[0], i[1]);
+        }
+    }
+    assert_eq!(crate::solve::stepped::EXTRAPOLATED.with(|c| c.get()), 0, "a nonlinear kernel's step was extrapolated");
+    assert_eq!(crate::solve::stepped::EXTRAP_TRBDF2.with(|c| c.get()), 0, "a nonlinear kernel's step was extrapolated (TR-BDF2)");
+    println!("N4 charged diode vs RK4, worst (voltage, current) share of W0: {worst:?}");
+}
+
+#[test]
+fn n5_a_linear_charged_kernel_extrapolates_as_the_capacitor_does_and_matches_its_closed_form_at_six_cadences() {
+    // N5 item 1: a capacitor kernel (`q = C v`, a linear kind) is a linear
+    // partition, so its trapezoid steps extrapolate where a capacitor's do
+    // (R164 "keep extrapolation working"), counted on the solver's own
+    // counters, and every stop of six host cadences holds the closed form
+    // to W0. The catalog capacitor on the same RC is the reference for the
+    // counts: the same path, so the same number of extrapolated steps. A
+    // second RC on 1 Mohm, tied by 1 Gohm, keeps the capacitor's partition
+    // stepped (one capacitor alone is a closed form; cap_tests' `rc`).
+    let mk = |kernel: bool, r: f64| {
+        let c = if kernel { Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-6], blob: vec![] } } else { capacitor(2, 2, 0, 1e-6) };
+        program(4, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, r), c, resistor(3, 1, 3, 1e6), capacitor(4, 3, 0, 1e-6), resistor(5, 2, 3, 1e9)])
+    };
+    let counts = || (crate::solve::stepped::EXTRAPOLATED.with(|c| c.get()), crate::solve::stepped::EXTRAP_TRBDF2.with(|c| c.get()));
+    let reset = || {
+        crate::solve::stepped::EXTRAPOLATED.with(|c| c.set(0));
+        crate::solve::stepped::EXTRAP_TRBDF2.with(|c| c.set(0));
+    };
+    // 1 kohm: tau 1 ms, the extrapolated trapezoid; 5 ohm: tau 5 us against
+    // host stops of up to 0.1 s, past the guard: the extrapolated TR-BDF2.
+    let mut total = (0, 0);
+    for r in [1e3, 5.0] {
+        let tau = r * 1e-6;
         for host in HOST_CADENCES {
-            let (trace, steps) = run_trace(&p, host, 1e-3);
-            assert!(steps > 0.0, "host {host:e}: stepped");
-            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
-            let truth = rk4_charged_diode(law, r, cj, &stops);
-            for ((t, v, i), (tv, ti)) in trace.iter().zip(&truth) {
-                let w0 = 1e-4 + 1e-3 * tv.abs();
-                worst.0 = worst.0.max((v[2] - tv).abs() / w0);
-                assert!((v[2] - tv).abs() <= w0, "extrap off {extrap_off}, host {host:e}, t {t:e}: anode {} vs RK4 {tv}", v[2]);
-                let carried = (crate::solve::curvature::slope(&law, *tv) + 1.0 / r) * w0;
-                let wi = 1e-6 + 1e-3 * ti.abs() + carried;
-                worst.1 = worst.1.max((i[2] - ti).abs() / wi);
-                assert!((i[2] - ti).abs() <= wi, "extrap off {extrap_off}, host {host:e}, t {t:e}: diode {} vs RK4 {ti}", i[2]);
-                // The source's KCL carries the charge current: it supplies
-                // the resistor's current.
-                assert!((i[0] + i[1]).abs() <= 1e-9 + 1e-6 * i[1].abs(), "t {t:e}: source {} vs resistor {}", i[0], i[1]);
+            reset();
+            let (a, _) = run_trace(&mk(false, r), host, 5e-3);
+            let cap = counts();
+            reset();
+            let (b, _) = run_trace(&mk(true, r), host, 5e-3);
+            let ker = counts();
+            assert_eq!(ker, cap, "r {r} host {host:e}: the kernel extrapolates as the capacitor does (trapezoid, TR-BDF2)");
+            total = (total.0 + ker.0, total.1 + ker.1);
+            for (sa, sb) in a.iter().zip(&b) {
+                let closed = 5.0 * (1.0 - (-sb.0 / tau).exp());
+                let w0 = 1e-4 + 1e-3 * closed;
+                let same_stop = sa.0 == sb.0;
+                assert!((sb.1[2] - closed).abs() <= w0 && (!same_stop || (sb.1[2] - sa.1[2]).abs() <= w0), "r {r} host {host:e} t {:e}: kernel {} capacitor {} closed {closed}", sb.0, sb.1[2], sa.1[2]);
+                let ic = (5.0 - closed) / r;
+                assert!((sb.2[2] - ic).abs() <= 1e-6 + 1e-3 * ic.abs() + w0 / r, "r {r} host {host:e} t {:e}: kernel current {} vs {ic}", sb.0, sb.2[2]);
             }
         }
     }
-    crate::solve::stepped::NO_EXTRAP.with(|c| c.set(false));
-    println!("N4 charged diode vs RK4, worst (voltage, current) share of W0: {worst:?}");
+    assert!(total.0 > 0, "the extrapolated trapezoid ran: {total:?}");
+    assert!(total.1 > 0, "the extrapolated TR-BDF2 ran: {total:?}");
+    println!("N5 linear charged kernel: extrapolated (trapezoid, TR-BDF2) steps {total:?}");
 }
 
 #[test]
@@ -776,4 +825,132 @@ fn n4_a_charged_kernel_beside_a_chip_whose_supply_moves_declines_sliding() {
     blob.extend((0..12).map(|i| if i % 2 == 0 { kinds::PIN_FLOATING_INPUT as f64 } else { 0.0 }));
     let ls04 = Device { kind: kinds::IC_74LS04, component_index: 3, pins, params, blob };
     declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), charged_diode(&led, 2, 1e-7), ls04]), KERNEL_DECLINE_SLIDING);
+}
+
+#[test]
+fn n5_a_kernel_charge_record_is_one_charge_per_terminal_internal_ones_included() {
+    // N5 item 3: the writer emits `T = PINS + INTERNAL` charges
+    // (`carry_kernel_charges`); the validator read `PINS`, so a kind with an
+    // internal node was refused by its own core. A pole (two pins and an
+    // internal node) carries three; fewer is refused; a longer tail is a
+    // later layout's, accepted as every family's is.
+    let pole = Device { kind: TEST_POLE_KIND, component_index: 1, pins: vec![pin(1), pin(0)], params: vec![1e-3, 1e-6], blob: vec![] };
+    let charge = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(0)], params: vec![1e-6], blob: vec![] };
+    let devices = vec![source(0, 1, 0, 5.0), pole, charge];
+    let block = |d: usize, v: &[f64]| {
+        let mut out = Vec::new();
+        crate::carry::push(&mut out, d, crate::carry::FAMILY_KERNEL_CHARGE, v);
+        out
+    };
+    assert_eq!(crate::devices::kernel::terminal_count(TEST_POLE_KIND), Some(3));
+    assert!(crate::carry::validate(&devices, &block(1, &[0.0, -1e-6, 1e-6])).is_ok(), "the pole's three charges");
+    assert!(crate::carry::validate(&devices, &block(1, &[0.0, -1e-6, 1e-6, 7.0])).is_ok(), "a longer tail");
+    assert!(crate::carry::validate(&devices, &block(1, &[-1e-6, 1e-6])).is_err(), "two charges for three terminals");
+    assert!(crate::carry::validate(&devices, &block(1, &[0.0, f64::NAN, 1e-6])).is_err(), "a charge not finite");
+    assert!(crate::carry::validate(&devices, &block(2, &[1e-6, -1e-6])).is_ok(), "a two-terminal charge");
+    assert!(crate::carry::validate(&devices, &block(2, &[1e-6, -1e-6, 3.0])).is_ok(), "a two-terminal charge with a longer tail");
+    assert!(crate::carry::validate(&devices, &block(2, &[1e-6])).is_err(), "one charge for two terminals");
+}
+
+#[test]
+fn n5_a_carried_charged_kernel_reloads_with_no_seed_current_spike() {
+    // N5 item 4: the seed's step is `SEED_H` = 1 ps, where a kernel's charge
+    // companion is `(q(v) - q_prev) / 1e-12`: on a reload carrying a
+    // charge, the seed's rounding of `v` read through it (`C / 1 ps`) is a
+    // current the board does not carry. As a capacitor's, the charge is
+    // solved as a branch, and the reload's first reading is the settled
+    // current (the resistor's, into the diode). At 1 nF and at 1 mF (where a
+    // companion of 1e9 S magnifies an ulp of the anode to 0.4 uA).
+    for cj in [1e-9, 1e-3] {
+        let led = sturdy_led(2, 2, 0);
+        let p = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), charged_diode(&led, 2, cj)]);
+        let mut e = Engine::load(&p).expect("loads");
+        // Past ten time constants of the junction's charge (r cj, and the
+        // knee's own): settled.
+        e.advance(if cj > 1e-6 { 20.0 } else { 1e-3 }).expect("advances");
+        let settled = e.currents()[2];
+        assert!((settled - e.currents()[1]).abs() <= 1e-9, "settled: diode {settled} vs resistor {}", e.currents()[1]);
+        let mut warm = p.clone();
+        warm.carry = e.carry_take().expect("a carry").to_vec();
+        let w = Engine::load(&warm).expect("the carried program loads");
+        let (id, ir) = (w.currents()[2], w.currents()[1]);
+        println!("N5 seed, cj {cj:e}: diode {id:e} resistor {ir:e} settled {settled:e} (off by {:e})", id - settled);
+        assert!((id - ir).abs() <= 1e-12 + 1e-9 * ir.abs(), "cj {cj:e}: the seed's diode current {id:e} is not the resistor's {ir:e}");
+        assert!((id - settled).abs() <= 1e-9 + 1e-6 * settled.abs(), "cj {cj:e}: the seed reads {id:e} against the settled {settled:e}");
+    }
+}
+
+#[test]
+fn n5_a_charged_kernel_compares_its_charge_current_only_where_a_capacitor_does() {
+    // N5 item 5: `5 V --1k-- a --(D || 100 nF)-- gnd`, the junction and its
+    // capacitance as one charged kernel against the diode kernel beside a
+    // catalog capacitor. Both partitions iterate; under backward Euler (the
+    // default) a capacitor's series current is not compared, so neither is
+    // the kernel's charge current: the same steps, the same readings to
+    // W0, and under the trapezoid both compare it.
+    let led = sturdy_led(2, 2, 0);
+    let vtn = led::junctions(0, &led, Options::default().ambient_c)[0].law.vtn;
+    let cj = 1e-7;
+    for trap in [false, true] {
+        let mut split = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), kernel_diode_like(&led, 2), capacitor(3, 2, 0, cj)]);
+        let mut charged = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), charged_diode(&led, 2, cj)]);
+        split.options.integration = u8::from(trap);
+        charged.options.integration = u8::from(trap);
+        let mut worst = (0.0f64, 0.0f64);
+        for host in HOST_CADENCES {
+            let ((a, steps_a), (b, steps_b)) = (run_trace(&split, host, 1e-3), run_trace(&charged, host, 1e-3));
+            assert_eq!(steps_b, steps_a, "trap {trap}, host {host:e}: the charged kernel steps as the diode beside the capacitor");
+            // The diode's elementI against the diode's plus the capacitor's.
+            let a: Vec<_> = a.into_iter().map(|(t, v, i)| (t, v, vec![i[0], i[1], i[2] + i[3]])).collect();
+            assert_within_w0(&format!("trap {trap}, host {host:e}"), &b, &a, vtn, &mut worst);
+        }
+        println!("N5 item 5, trap {trap}: worst share of W0 {worst:?}");
+    }
+}
+
+#[test]
+fn n5_a_two_state_solve_refuses_a_charged_kernels_state_in_every_build() {
+    // N5 item 6: the two-state paths carry capacitor state only. The load
+    // declines a charged kernel beside a sliding chip (N4's SLIDING test);
+    // the solve's own precondition was a `debug_assert`, gone in release.
+    // It is a refusal now, in this build whichever it is (the gate runs
+    // this suite in debug and in release).
+    let p = charged_board().0;
+    let pb = crate::partition::build(&p).unwrap();
+    let (part, _) = pb.local_index[2].expect("the anode is free");
+    let shape = crate::solve::compile_dyn_shape(part, &pb.partitions[part], &pb.local_index, &pb.fixed, &p);
+    match crate::solve::stepped::capacitor_state_only(&shape) {
+        Err(crate::solve::stepped::StepError::Failed(m)) => assert!(m.contains(KERNEL_DECLINE_SLIDING), "{m}"),
+        other => panic!("a charged kernel's partition passed the two-state precondition: {other:?}"),
+    }
+    let rc = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), capacitor(2, 2, 0, 1e-6)]);
+    let pb = crate::partition::build(&rc).unwrap();
+    let (part, _) = pb.local_index[2].expect("free");
+    assert!(crate::solve::stepped::capacitor_state_only(&crate::solve::compile_dyn_shape(part, &pb.partitions[part], &pb.local_index, &pb.fixed, &rc)).is_ok());
+    println!("N5 item 6: debug_assertions {}", cfg!(debug_assertions));
+}
+
+#[test]
+fn n5_a_junction_band_needs_a_constant_charge_and_a_finite_law() {
+    // N5 item 7: the hub's junction band drops a charged kernel's
+    // companion as a linear branch, true for a constant capacitance only: a
+    // kind with a junction law and a voltage-dependent charge keeps the
+    // narrowest band (no junction view). And TestExpDiode's law, past where
+    // `exp` overflows, is finite (it was `inf * 0 = NaN`).
+    let led = sturdy_led(2, 2, 0);
+    let set_of = |d: Device| {
+        let p = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), d]);
+        crate::devices::kernel::place_all(&p, |_| true, |node| crate::solve::DynPin { local: None, node }).expect("a kernel")
+    };
+    let constant = charged_diode(&led, 2, 1e-7);
+    assert!(set_of(constant.clone()).as_junctions().is_some(), "a constant junction capacitance keeps the junction band");
+    let mut varying = constant;
+    varying.params.push(1e-8);
+    assert!(set_of(varying).as_junctions().is_none(), "a voltage-dependent charge is refused the junction band");
+    let exp = set_of(exp_diode(2, 2, 0, true));
+    let law = exp.as_junctions().expect("junction-shaped")[0].law;
+    for v in [0.5, 18.0, 40.0, 1e3] {
+        let (i, s) = (law.current(v), crate::solve::curvature::slope(&law, v));
+        assert!(i.is_finite() && s.is_finite(), "at {v} V: current {i}, slope {s}");
+    }
 }
