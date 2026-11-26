@@ -1326,6 +1326,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_vccs, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_exp, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_charges, w); }
+        #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_poles, w); }
         n
     }
 }
@@ -1349,6 +1350,17 @@ impl crate::snapshot::HeapBytes for TestCharge {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
+        n
+    }
+}
+
+#[cfg(test)]
+impl crate::snapshot::HeapBytes for TestPole {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.g, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         n
     }
 }
