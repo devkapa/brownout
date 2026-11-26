@@ -4739,7 +4739,9 @@ impl PartitionedSolver {
         }
         // D-K 1.3: every device kernel's terminal currents, a dynamic one's
         // committed charge currents included (N4 item 2).
-        self.kernels.add_leaving_charged(&self.voltages, leaving, &|d| self.stepped.kernel_charge_currents(d));
+        if !self.kernels.is_empty() {
+            self.kernels.add_leaving_charged(&self.voltages, leaving, &|d| self.stepped.kernel_charge_currents(d));
+        }
         for (pos, (device_index, ic)) in self.ics.iter().enumerate() {
             let power = digital::power::ic_power_held(ic, self.voltages[ic.vcc.node], self.voltages[ic.gnd.node], self.power_hold(*device_index));
             if !power.powered {
@@ -5013,8 +5015,10 @@ impl PartitionedSolver {
         // N4 item 2: a dynamic kernel's elementI carries its committed
         // charge current, as a capacitor's published current is its series
         // one.
-        let stepped = &self.stepped;
-        self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, &|d| stepped.kernel_charge_currents(d));
+        if !self.kernels.is_empty() {
+            let stepped = &self.stepped;
+            self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, &|d| stepped.kernel_charge_currents(d));
+        }
         for &(d, r, sign) in &self.thevenin {
             currents[d] = sign * currents[r];
         }

@@ -2498,12 +2498,18 @@ fn state_device_ends(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h
     // N4 item 2: each dynamic kernel terminal's charge at the solved `x`
     // and its charge current on the step's companion.
     if let Some(set) = &shape.kernels {
-        let k0 = kernel_charge_slot(shape);
-        let nq = set.charge_slots();
-        if nq > 0 {
-            let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
-            set.charge_ends(x, bnd, alpha, &hist, &mut vc[k0..k0 + nq], &mut i[k0..k0 + nq]);
-        }
+        kernel_charge_ends(shape, set, h, method, vc_from, i_prev, x, bnd, vc, i);
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn kernel_charge_ends(shape: &DynShape, set: &crate::devices::kernel::KernelSet, h: f64, method: Method, vc_from: &[f64], i_prev: &[f64], x: &[f64], bnd: &Bnd, vc: &mut [f64], i: &mut [f64]) {
+    let k0 = kernel_charge_slot(shape);
+    let nq = set.charge_slots();
+    if nq > 0 {
+        let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
+        set.charge_ends(x, bnd, alpha, &hist, &mut vc[k0..k0 + nq], &mut i[k0..k0 + nq]);
     }
 }
 
@@ -2545,8 +2551,13 @@ pub(crate) fn thermistor_slot(shape: &DynShape, k: usize) -> usize {
 /// current, with its terminal voltage beside it), then two per coupled
 /// inductor (winding 1's, winding 2's), W1h H4b, then one per thermistor (its
 /// body temperature, with its end voltage beside it), W1h H4c.
+#[inline]
 pub(crate) fn state_slots(shape: &DynShape) -> usize {
-    kernel_charge_slot(shape) + shape.kernels.as_ref().map_or(0, |set| set.charge_slots())
+    let n = kernel_charge_slot(shape);
+    match &shape.kernels {
+        None => n,
+        Some(set) => n + set.charge_slots(),
+    }
 }
 
 /// The first state slot of the device kernels' charges (N4 item 2): after
@@ -2572,9 +2583,19 @@ fn kernel_charge_hist(h: f64, method: Method, q_prev: &[f64], i_prev: &[f64]) ->
 /// Stamps every dynamic kernel's charge companion (N4 item 2) beside the
 /// static stamp `stamp_shape_kernels` made; nothing where no kernel has
 /// charges.
+/// The check inlines into every stamp; the work stays out of line, so a
+/// partition without a kernel (the SAP-1's) pays one `Option` test.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn stamp_kernel_charges(shape: &DynShape, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
-    let Some(set) = &shape.kernels else { return };
+    if let Some(set) = &shape.kernels {
+        stamp_kernel_charges_of(shape, set, h, vc_from, i_prev, method, size, a, b, x, bnd);
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn stamp_kernel_charges_of(shape: &DynShape, set: &crate::devices::kernel::KernelSet, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
     let k0 = kernel_charge_slot(shape);
     let nq = set.charge_slots();
     if nq == 0 {
