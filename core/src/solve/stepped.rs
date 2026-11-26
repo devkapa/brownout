@@ -2175,7 +2175,26 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
     // cell) is a constraint, not the rail's KCL: no capacitor current
     // enters it.
     let constraint = exact.filter(|e| matches!(e.kind, crate::solve::ExactKind::Row { .. })).map(|e| e.local);
-    let nb = branches.as_ref().map_or(0, |b| b.len());
+    // N6 item 1: a kernel branch whose two ends the held branches before it
+    // (the esr-free capacitors, the kernel branches already placed) or the
+    // held nodes (fixed, the rail, a source's constraint row) already join
+    // closes a loop of held voltages: its row would repeat theirs and fail
+    // the whole solve. It takes no row; the loop's current is split after
+    // the solve as the companion's `h -> 0` limit splits it.
+    let held_of = |pin: &DynPin| match bnd.local(pin) {
+        Some(l) if l < n && constraint != Some(l) => l,
+        _ => n,
+    };
+    let mut joined = Joined::new(n + 1);
+    let mut dependent = Vec::new();
+    if let Some(brs) = &branches {
+        for cap in shape.capacitors.iter().filter(|c| c.esr == 0.0) {
+            joined.join(held_of(&cap.pins[0]), held_of(&cap.pins[1]));
+        }
+        dependent = brs.iter().map(|br| !joined.join(held_of(&br.pin_t), br.pin_u.as_ref().map_or(n, held_of))).collect();
+    }
+    let rows: Vec<usize> = (0..dependent.len()).filter(|&j| !dependent[j]).collect();
+    let nb = rows.len();
     let dim = n + m + nb;
     let (mut mna, mut rhs) = (vec![0.0; dim * dim], vec![0.0; dim]);
     for r in 0..n {
@@ -2199,8 +2218,9 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
         mna[row * dim + row] = -cap.esr;
         rhs[row] += vc_from[k];
     }
-    for (j, br) in branches.iter().flatten().enumerate() {
-        let row = n + m + j;
+    for (r, &j) in rows.iter().enumerate() {
+        let br = &branches.as_ref().expect("rows come from branches")[j];
+        let row = n + m + r;
         for (pin, sign) in [(Some(br.pin_t), 1.0), (br.pin_u, -1.0)] {
             let Some(pin) = pin else { continue };
             match bnd.local(&pin) {
@@ -2217,23 +2237,145 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
         rhs[row] += br.v;
     }
     if let Ok(sol) = crate::lu::solve(mna, dim, rhs) {
+        let mut cap_i: Vec<f64> = sol[n..n + m].to_vec();
+        let mut br_i = vec![0.0; dependent.len()];
+        for (r, &j) in rows.iter().enumerate() {
+            br_i[j] = sol[n + m + r];
+        }
+        if dependent.contains(&true) {
+            split_held_loops(shape, branches.as_deref().unwrap_or(&[]), &dependent, n, &held_of, &mut cap_i, &mut br_i);
+        }
         for k in 0..m {
-            if which[k] && sol[n + k].is_finite() {
-                i[k] = sol[n + k];
+            if which[k] && cap_i[k].is_finite() {
+                i[k] = cap_i[k];
             }
         }
         if let (Some(kq), Some(branches)) = (kq, branches.as_ref()) {
-            if sol[n + m..].iter().all(|s| s.is_finite()) {
+            if br_i.iter().all(|s| s.is_finite()) {
                 let nq = shape.kernels.as_ref().map_or(0, |set| set.charge_slots());
                 kq.clear();
                 kq.resize(nq, 0.0);
-                for (br, &cur) in branches.iter().zip(&sol[n + m..]) {
+                for (br, &cur) in branches.iter().zip(&br_i) {
                     kq[br.t] += cur;
                     if let Some(u) = br.u {
                         kq[u] -= cur;
                     }
                 }
             }
+        }
+    }
+}
+
+/// A union-find over a branch solve's nodes (N6 item 1).
+struct Joined(Vec<usize>);
+
+impl Joined {
+    fn new(n: usize) -> Self {
+        Joined((0..n).collect())
+    }
+
+    fn root(&mut self, mut a: usize) -> usize {
+        while self.0[a] != a {
+            self.0[a] = self.0[self.0[a]];
+            a = self.0[a];
+        }
+        a
+    }
+
+    /// Joins `a` and `b`; `false` when they were already joined.
+    fn join(&mut self, a: usize, b: usize) -> bool {
+        let (ra, rb) = (self.root(a), self.root(b));
+        if ra == rb {
+            return false;
+        }
+        self.0[ra] = rb;
+        true
+    }
+}
+
+/// The currents of the held branches (esr-free capacitors, kernel charge
+/// branches) in every loop a `dependent` kernel branch closes, as the
+/// companion splits them as `h -> 0` (N6 item 1): each held node's voltage
+/// moves at the rate `r` the current the solve sends into the held branches
+/// there (`J`, their solved currents' sum) gives through the branches'
+/// capacitances, `L r = J` with every held node (`n`) at rate 0, and each
+/// branch carries `C (r_a - r_b)`. A loop's own current is not the solve's
+/// to give (its held voltages leave it free): a parallel pair shares by
+/// capacitance, a branch between two held nodes carries none. A component
+/// no held node reaches has its first node's rate pinned (its `J` sums to
+/// zero). Only the components a dependent branch is in are rewritten.
+fn split_held_loops(shape: &DynShape, branches: &[crate::devices::kernel::ChargeBranch], dependent: &[bool], n: usize, held_of: &dyn Fn(&DynPin) -> usize, cap_i: &mut [f64], br_i: &mut [f64]) {
+    // Every held branch: its ends, capacitance and current, and where it
+    // writes back (`Ok` a capacitor, `Err` a kernel branch).
+    let mut all: Vec<(usize, usize, f64, f64, Result<usize, usize>)> = Vec::new();
+    for (k, cap) in shape.capacitors.iter().enumerate().filter(|(_, c)| c.esr == 0.0) {
+        all.push((held_of(&cap.pins[0]), held_of(&cap.pins[1]), cap.c, cap_i[k], Ok(k)));
+    }
+    for (j, br) in branches.iter().enumerate() {
+        all.push((held_of(&br.pin_t), br.pin_u.as_ref().map_or(n, held_of), br.c, br_i[j], Err(j)));
+    }
+    let mut joined = Joined::new(n + 1);
+    for &(a, b, ..) in &all {
+        joined.join(a, b);
+    }
+    let roots: Vec<usize> = branches.iter().zip(dependent).filter(|(_, &d)| d).map(|(br, _)| joined.root(held_of(&br.pin_t))).collect();
+    let mut affected: Vec<usize> = (0..n).filter(|&l| roots.contains(&joined.root(l))).collect();
+    if affected.is_empty() {
+        // Every dependent branch between held nodes: none carries current.
+        for (j, &d) in dependent.iter().enumerate() {
+            if d {
+                br_i[j] = 0.0;
+            }
+        }
+        return;
+    }
+    affected.sort_unstable();
+    let at = |l: usize| affected.binary_search(&l).ok();
+    let k = affected.len();
+    let (mut lap, mut rhs) = (vec![0.0; k * k], vec![0.0; k]);
+    for &(a, b, c, cur, _) in &all {
+        let (ia, ib) = (if a < n { at(a) } else { None }, if b < n { at(b) } else { None });
+        if ia.is_none() && ib.is_none() {
+            continue;
+        }
+        for (p, q, sign) in [(ia, ib, 1.0), (ib, ia, -1.0)] {
+            let Some(p) = p else { continue };
+            rhs[p] += sign * cur;
+            lap[p * k + p] += c;
+            if let Some(q) = q {
+                lap[p * k + q] -= c;
+            }
+        }
+    }
+    // A component no held node reaches: its first node's rate pinned.
+    let held_root = joined.root(n);
+    let mut pinned = Vec::new();
+    for (p, &l) in affected.iter().enumerate() {
+        let r = joined.root(l);
+        if r != held_root && !pinned.contains(&r) {
+            pinned.push(r);
+            lap[p * k..(p + 1) * k].fill(0.0);
+            lap[p * k + p] = 1.0;
+            rhs[p] = 0.0;
+        }
+    }
+    let Ok(rate) = crate::lu::solve(lap, k, rhs) else { return };
+    let rate_of = |l: usize| if l < n { at(l).map_or(0.0, |p| rate[p]) } else { 0.0 };
+    for &(a, b, c, _, slot) in &all {
+        if a == n && b == n {
+            if let Err(j) = slot {
+                br_i[j] = 0.0;
+            }
+            continue;
+        }
+        let root = joined.root(if a < n { a } else { b });
+        if !roots.contains(&root) {
+            continue;
+        }
+        let cur = c * (rate_of(a) - rate_of(b));
+        match slot {
+            Ok(k) => cap_i[k] = cur,
+            Err(j) => br_i[j] = cur,
         }
     }
 }

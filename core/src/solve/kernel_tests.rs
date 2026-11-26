@@ -954,3 +954,62 @@ fn n5_a_junction_band_needs_a_constant_charge_and_a_finite_law() {
         assert!(i.is_finite() && s.is_finite(), "at {v} V: current {i}, slope {s}");
     }
 }
+
+// ---- N6 ---------------------------------------------------------------------
+
+/// A pure charge kernel, `q = c v` from `a` to `b`.
+fn kernel_cap(ci: usize, a: usize, b: usize, c: f64) -> Device {
+    Device { kind: TEST_CHARGE_KIND, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c], blob: vec![] }
+}
+
+/// Runs `p` to `t`, then reloads it from its carry: the run's currents and
+/// the reload's first (the seed's).
+fn carried_reload(p: &Program, t: f64) -> (Vec<f64>, Vec<f64>) {
+    let mut e = Engine::load(p).expect("loads");
+    e.advance(t).expect("advances");
+    let before = e.currents().to_vec();
+    let mut warm = p.clone();
+    warm.carry = e.carry_take().expect("a carry").to_vec();
+    let w = Engine::load(&warm).expect("the carried program loads");
+    (before, w.currents().to_vec())
+}
+
+#[test]
+fn n6_a_kernel_charge_in_a_loop_of_held_branches_keeps_its_seed_and_the_capacitors_theirs() {
+    // N6 item 1: a kernel capacitor beside an esr-free capacitor (to ground,
+    // and to a battery's rail) is a second held branch across the same two
+    // nodes: its row in the seed's branch solve repeated the capacitor's, the
+    // solve failed, and both lost their seed currents (the kernel's fell back
+    // to its 1/SEED_H companion, the capacitor's kept the companion's). The
+    // pair now shares the solved current by capacitance, as the companion
+    // does as `h -> 0`: 1:3 for 1 uF beside 3 uF, of what one 4 uF capacitor
+    // in their place (the twin) takes at its own seed.
+    let (ck, cc) = (1e-6, 3e-6);
+    let to_ground = |pair: bool| {
+        let mut d = vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3)];
+        d.extend(if pair { vec![kernel_cap(2, 2, 0, ck), capacitor(3, 2, 0, cc)] } else { vec![capacitor(2, 2, 0, ck + cc)] });
+        program(3, d)
+    };
+    let to_rail = |pair: bool| {
+        let mut d = vec![battery(0, 1, 0, 5.0, 0.5), resistor(1, 2, 0, 1e3)];
+        d.extend(if pair { vec![kernel_cap(2, 2, 1, ck), capacitor(3, 2, 1, cc)] } else { vec![capacitor(2, 2, 1, ck + cc)] });
+        program(3, d)
+    };
+    for (what, p, mut twin) in [("to ground", to_ground(true), to_ground(false)), ("to a battery's rail", to_rail(true), to_rail(false))] {
+        // The twin stepped as the pair is (one capacitor alone is a closed form).
+        twin.options.force_stepped = true;
+        let (run, seed) = carried_reload(&p, 2e-3);
+        let (twin_run, twin_seed) = carried_reload(&twin, 2e-3);
+        let (pair, it) = (seed[2] + seed[3], twin_seed[2]);
+        println!("N6 item 1 {what}: run kernel {:e} cap {:e}; seed kernel {:e} cap {:e}; twin run {:e} seed {it:e}", run[2], run[3], seed[2], seed[3], twin_run[2]);
+        assert!(it.abs() > 1e-4, "{what}: a current flows into the pair: {it:e}");
+        // The split exact, the pair's seed the twin's (the two boards' runs
+        // part by their step sequences, 5e-7 here), and the reload's jump
+        // from the run's current the twin's own.
+        assert!((seed[2] * cc - seed[3] * ck).abs() <= 1e-9 * pair.abs() * cc, "{what}: split {:e} : {:e} is not {ck:e} : {cc:e}", seed[2], seed[3]);
+        assert!((pair - it).abs() <= 1e-6 * it.abs(), "{what}: the pair's seed {pair:e} against the twin's {it:e}");
+        let jump = (pair - (run[2] + run[3])) / pair;
+        let twin_jump = (it - twin_run[2]) / it;
+        assert!((jump - twin_jump).abs() <= 1e-6, "{what}: the reload moves the pair by {jump:e}, the twin by {twin_jump:e}");
+    }
+}

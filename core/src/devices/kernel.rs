@@ -256,8 +256,8 @@ impl<K: DeviceKernel> Placed<K> {
     fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, out: &mut Vec<ChargeBranch>) -> bool {
         let v = self.voltages(x, bnd);
         let pins = &self.pins;
-        self.charge_network(x, bnd, |t, u, _| {
-            out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]) });
+        self.charge_network(x, bnd, |t, u, c| {
+            out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]), c });
         })
     }
 
@@ -422,7 +422,9 @@ impl<K: DeviceKernel> Placed<K> {
 /// One branch of a dynamic kernel's charge network in a branch solve (N5
 /// item 4): its current, an unknown, flows into terminal slot `t` (a
 /// partition's kernel charge slots, from 0) and out of `u` (`None`: to a
-/// fixed node), and it holds the voltage `v` across `pin_t` and `pin_u`.
+/// fixed node), and it holds the voltage `v` across `pin_t` and `pin_u`;
+/// `c` its capacitance about the solve's `x`, which splits a current the
+/// branch shares with another held branch in a loop (N6 item 1).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChargeBranch {
     pub t: usize,
@@ -430,6 +432,7 @@ pub(crate) struct ChargeBranch {
     pub pin_t: DynPin,
     pub pin_u: Option<DynPin>,
     pub v: f64,
+    pub c: f64,
 }
 
 /// The charge companion of one integration stage (D-K 1.2): the charge
