@@ -1,17 +1,23 @@
-//! N1 (D-K, ruling R120): the device-kernel scaffold through a real `Engine`.
+//! N1 and N2 (D-K, ruling R120): device kernels through a real `Engine`.
 //!
-//! Two gates. A test-only diode kernel carrying an LED's own law must give
-//! the `Junction` path's numbers to 4 ulp on a static partition: the same
-//! law through the generic stamp, the one-polish Newton and the KCL and
-//! readout terms. A three-terminal transconductor kernel must give its
-//! closed form, computed here by hand from the circuit's KCL (node shunts
-//! included).
-
-use crate::devices::kernel::{TEST_DIODE_KIND, TEST_VCCS_KIND};
+//! N1's two gates. A test-only diode kernel carrying an LED's own law must
+//! give the `Junction` path's voltages to 4 ulp on a static partition, and
+//! its currents to 1e-12 relative (the law multiplies a voltage's last place
+//! by up to `V / vtn`: measured up to 166 ulp, N1V item 3): the same law
+//! through the generic stamp, the one-polish Newton and the KCL and readout
+//! terms. A three-terminal transconductor kernel must give its closed form,
+//! computed here by hand from the circuit's KCL (node shunts included).
+//!
+//! N2's: the diode kernel beside a capacitor (a stepped partition) against
+//! the LED's at six host cadences; the kernel on a battery's hub rail
+//! against exact mode at six cadences; `limit` in static and stepped Newton;
+//! and each decline that remains, by its own branch.
+use crate::devices::kernel::{TEST_CHARGE_KIND, TEST_DIODE_KIND, TEST_EXP_KIND, TEST_VCCS_KIND};
 use crate::devices::led;
 use crate::engine::Engine;
 use crate::error::ERR_UNSUPPORTED_TOPOLOGY;
-use crate::kinds;
+use crate::kinds::{self, battery_param};
+use crate::partition::{PartitionKind, KERNEL_DECLINE_CHARGE, KERNEL_DECLINE_DIRECT, KERNEL_DECLINE_SLIDING};
 use crate::program::{Device, Options, PinRecord, Program};
 use crate::solve::static_part::NODE_RSHUNT_G;
 
@@ -142,13 +148,245 @@ fn n1_a_three_terminal_vccs_kernel_gives_its_closed_form() {
     close("5 V source", e.currents()[3], -(5.0 - v3) / r3 - gs * 5.0);
 }
 
+// ---- N2: stepped and hub partitions ---------------------------------------
+
+/// The six host cadences (R121 (iii)): 10 us, 100 us, 1 ms, a 60 Hz frame,
+/// 100 ms and a host that stops at every event.
+const HOST_CADENCES: [f64; 6] = [1e-5, 1e-4, 1e-3, 1.0 / 60.0, 0.1, 0.0];
+
+/// A battery whose OCV is the constant `e` and whose resistance is `r`, 1 Ah
+/// (rail_tests' `battery`).
+fn battery(ci: usize, pos: usize, neg: usize, e: f64, r: f64) -> Device {
+    let mut params = vec![0.0; battery_param::COUNT];
+    params[battery_param::OCV_SCALE] = 1.0;
+    params[battery_param::R_BASE] = r;
+    params[battery_param::TEMP_FACTOR] = 1.0;
+    params[battery_param::DEP_P] = 2.0;
+    params[battery_param::DEP_K] = 0.05;
+    params[battery_param::CAPACITY_AH] = 1.0;
+    params[battery_param::SOC0] = 1.0;
+    Device { kind: kinds::BATTERY_PACK, component_index: ci, pins: vec![pin(pos), pin(neg)], params, blob: vec![1.0, 0.5, e] }
+}
+
+/// Runs `p` to `t_end` with a host stopping every `host` seconds (0: at
+/// every event), recording every node voltage and device current at each
+/// stop; also returns the stepped steps taken (stat 10).
+fn run_trace(p: &Program, host: f64, t_end: f64) -> (Vec<(f64, Vec<f64>, Vec<f64>)>, f64) {
+    let mut e = Engine::load(p).expect("the board loads");
+    let mut t = p.options.start_time;
+    let mut out = Vec::new();
+    while t < t_end {
+        t = if host > 0.0 { (t + host).min(t_end) } else { e.next_event_time().min(t_end).max(t + 1e-12) };
+        e.advance(t).expect("the board advances");
+        out.push((t, e.voltages().to_vec(), e.currents().to_vec()));
+    }
+    (out, e.stat(10))
+}
+
+/// Holds two traces of one `5 V --220-- a --D-- gnd` board shape to W0 at
+/// every stop (voltages 1e-4 V + 1e-3 of the reading) and every current to
+/// what a W0 error at the anode (node 2) drives through the stiffest branch
+/// there, the diode's slope `i / vtn` (device 2) plus the 220 ohm, over 1e-6
+/// A + 1e-3 of the reading: the step sequences of the two boards may part
+/// (a narrower hub band re-solves more often), and a junction multiplies a
+/// voltage's error by `V / vtn` in its current. Returns the worst shares.
+fn assert_within_w0(what: &str, a: &[(f64, Vec<f64>, Vec<f64>)], b: &[(f64, Vec<f64>, Vec<f64>)], vtn: f64, worst: &mut (f64, f64)) {
+    // A host stopping at every event stops at each board's own events: the
+    // two meet at the end only.
+    let apart = a.len() != b.len() || a.iter().zip(b).any(|(x, y)| x.0 != y.0);
+    let (a, b) = if apart && a.last().map(|s| s.0) == b.last().map(|s| s.0) { (&a[a.len() - 1..], &b[b.len() - 1..]) } else { (a, b) };
+    assert_eq!(a.len(), b.len(), "{what}: the same stops");
+    for ((t, va, ia), (tb, vb, ib)) in a.iter().zip(b) {
+        assert_eq!(t, tb);
+        for (node, (x, y)) in va.iter().zip(vb).enumerate() {
+            let w0 = 1e-4 + 1e-3 * y.abs();
+            worst.0 = worst.0.max((x - y).abs() / w0);
+            assert!((x - y).abs() <= w0, "{what} at {t:e}: node {node}: {x:e} against {y:e}");
+        }
+        let carried = (ib[2].abs() / vtn + 1.0 / 220.0) * (1e-4 + 1e-3 * vb[2].abs());
+        for (d, (x, y)) in ia.iter().zip(ib).enumerate() {
+            let w0 = 1e-6 + 1e-3 * y.abs() + carried;
+            worst.1 = worst.1.max((x - y).abs() / w0);
+            assert!((x - y).abs() <= w0, "{what} at {t:e}: device {d}: {x:e} against {y:e}");
+        }
+    }
+}
+
 #[test]
-fn n1_a_kernel_beside_a_capacitor_declines_until_n2() {
-    // Beside one capacitor the partition steps, which N1 does not stamp.
+fn n2_a_diode_kernel_beside_a_capacitor_equals_the_junction_partition_at_six_cadences() {
+    // `5 V --220-- a --D-- gnd`, 1 uF across the diode: one stepped
+    // partition (the capacitor), the diode iterated in every step. The LED
+    // board and the kernel board carry one law. The LED's partition also
+    // carries its stress probe (W1g), which may cut a step the kernel's does
+    // not, so the two step sequences can part: every reading at every stop
+    // of every cadence is held to W0, and the shares are printed.
+    let led = sturdy_led(2, 2, 0);
+    let vtn = led::junctions(0, &led, Options::default().ambient_c)[0].law.vtn;
+    let devices = vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), led.clone(), capacitor(3, 2, 0, 1e-6)];
+    let with_led = program(3, devices.clone());
+    let mut kd = devices;
+    kd[2] = kernel_diode_like(&led, 2);
+    let with_kernel = program(3, kd);
+    let pb = crate::partition::build(&with_kernel).unwrap();
+    let (p, _) = pb.local_index[2].expect("the anode is free");
+    assert_eq!(pb.kinds[p], PartitionKind::Stepped, "beside a capacitor the kernel's partition steps");
+    let (mut worst, mut tight) = ((0.0f64, 0.0f64), 0.0f64);
+    for host in HOST_CADENCES {
+        let ((a, steps_a), (b, steps_b)) = (run_trace(&with_led, host, 2e-3), run_trace(&with_kernel, host, 2e-3));
+        assert!(steps_b > 0.0, "host {host:e}: the kernel's partition stepped");
+        assert_within_w0(&format!("host {host:e}"), &b, &a, vtn, &mut worst);
+        // Rated far past these currents the LED's stress probe cuts nothing:
+        // the two partitions take the same steps, and then the same numbers
+        // to rounding (the stamp's arithmetic differs, the law does not).
+        assert_eq!(steps_a, steps_b, "host {host:e}: the same steps");
+        for ((_, va, ia), (_, vb, ib)) in a.iter().zip(&b) {
+            // Relative to the reading, or to the board's scale (1 V, 10 mA)
+            // where a reading passes near zero (a capacitor's settling current).
+            for (x, y) in va.iter().zip(vb) {
+                tight = tight.max((x - y).abs() / y.abs().max(1.0));
+            }
+            for (x, y) in ia.iter().zip(ib) {
+                tight = tight.max((x - y).abs() / y.abs().max(1e-2));
+            }
+        }
+        // The capacitor charged: the stops saw the transient.
+        assert!(b.last().unwrap().1[2] > 1.0, "host {host:e}: the anode reached the diode's knee");
+    }
+    assert!(tight <= 1e-12, "the same steps give the same numbers to 1e-12 relative: {tight:e}");
+    println!("N2 stepped diode kernel vs junction, worst (voltage, current) share of W0 over six cadences: {worst:?}, worst relative distance {tight:e}");
+}
+
+/// A red LED rated 10 A: its stress probe (W1g) never comes near cutting a
+/// step at these currents, so its partition steps as the kernel's does.
+fn sturdy_led(ci: usize, anode: usize, cathode: usize) -> Device {
+    let mut d = red_led(ci, anode, cathode);
+    d.params[2] = 10.0;
+    d
+}
+
+/// The board on a 5 V, 0.5 ohm cell: `cell --220-- a --D-- gnd`, 1 uF
+/// across the diode, the cell's `pos` the hub rail. `exact` runs it without
+/// the rail shortcut (exact mode's rail partition, Rails point 9).
+fn cell_board(diode: Device, exact: bool) -> Program {
+    let mut p = program(3, vec![battery(0, 1, 0, 5.0, 0.5), resistor(1, 1, 2, 220.0), diode, capacitor(3, 2, 0, 1e-6)]);
+    p.options.no_rail_shortcut = exact;
+    p
+}
+
+#[test]
+fn n2_a_kernel_on_a_battery_rail_tracks_exact_mode_at_six_cadences() {
+    // The kernel's partition hangs from the cell's rail: its rail column is
+    // the sensitivity's, its band the narrowest. Against exact mode (the
+    // rail a node of one partition) every reading at every stop of every
+    // cadence is within W0; so is the LED board on the same hub.
+    let led = sturdy_led(2, 2, 0);
+    let vtn = led::junctions(0, &led, Options::default().ambient_c)[0].law.vtn;
+    let kernel = kernel_diode_like(&led, 2);
+    let pb = crate::partition::build(&cell_board(kernel.clone(), false)).unwrap();
+    assert!(pb.rail.is_some_and(|t| !t.exact && t.rail == 1), "the cell is the hub");
+    let (p, _) = pb.local_index[2].expect("the anode is free");
+    assert_eq!(pb.kinds[p], PartitionKind::Stepped);
+    let (mut worst, mut worst_led) = ((0.0f64, 0.0f64), (0.0f64, 0.0f64));
+    for host in HOST_CADENCES {
+        let (hub, steps) = run_trace(&cell_board(kernel.clone(), false), host, 2e-3);
+        let (exact, _) = run_trace(&cell_board(kernel.clone(), true), host, 2e-3);
+        let (hub_led, _) = run_trace(&cell_board(led.clone(), false), host, 2e-3);
+        assert!(steps > 0.0, "host {host:e}: the hub partition stepped");
+        assert_within_w0(&format!("host {host:e}, hub vs exact"), &hub, &exact, vtn, &mut worst);
+        assert_within_w0(&format!("host {host:e}, kernel vs LED on the hub"), &hub, &hub_led, vtn, &mut worst_led);
+        assert!(hub.last().unwrap().1[2] > 1.0, "host {host:e}: the anode reached the knee");
+    }
+    println!("N2 hub kernel vs exact mode, worst (voltage, current) share of W0: {worst:?}; vs the LED on the hub: {worst_led:?}");
+}
+
+/// The bare-exponential test diode, `vt` 25.85 mV, `is` 1e-14 A.
+fn exp_diode(ci: usize, a: usize, k: usize, limiting: bool) -> Device {
+    Device { kind: TEST_EXP_KIND, component_index: ci, pins: vec![pin(a), pin(k)], params: vec![0.02585, 1e-14, if limiting { 1.0 } else { 0.0 }], blob: vec![] }
+}
+
+/// `50 V --1-- a --D-- gnd` by bisection on the bare law, node shunt
+/// included: the reference for the limiting test.
+fn exp_reference(r: f64, v: f64) -> f64 {
+    let (vt, is, gs, gmin) = (0.02585, 1e-14, NODE_RSHUNT_G, led::GMIN_D);
+    let f = |x: f64| (x - v) / r + gs * x + is * ((x / vt).exp() - 1.0) + gmin * x;
+    let (mut lo, mut hi) = (0.0f64, 2.0f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) > 0.0 { hi = mid } else { lo = mid }
+    }
+    0.5 * (lo + hi)
+}
+
+#[test]
+fn n2_limit_holds_a_bare_exponential_kernel_in_static_and_stepped_newton() {
+    // N1V item 2: from a cold start the first iterate puts ~50 V across the
+    // diode, where `exp(v / vt)` overflows (past ~18 V): without `limit`
+    // the solve fails on a non-finite iterate; with SPICE's `pnjlim` it
+    // converges to the bisected solution. Static (no capacitor) and stepped
+    // (a capacitor across the diode) Newton both call it.
+    let want = exp_reference(1.0, 50.0);
+    for with_cap in [false, true] {
+        let board = |limiting: bool| {
+            let mut d = vec![source(0, 1, 0, 50.0), resistor(1, 1, 2, 1.0), exp_diode(2, 2, 0, limiting)];
+            if with_cap {
+                d.push(capacitor(3, 2, 0, 1e-9));
+            }
+            program(3, d)
+        };
+        let what = if with_cap { "stepped" } else { "static" };
+        let unlimited = Engine::load(&board(false)).and_then(|mut e| e.advance(1e-3).map(|_| e));
+        assert!(unlimited.is_err(), "{what}: the bare law overflows without limiting");
+        let mut e = Engine::load(&board(true)).expect("limited, the board loads");
+        e.advance(1e-3).expect("limited, the board advances");
+        let got = e.voltages()[2];
+        assert!((got - want).abs() <= 1e-9, "{what}: anode {got:e}, bisection {want:e}");
+    }
+}
+
+/// The decline's message names its branch.
+fn declines_with(p: &Program, tag: &str) {
+    match Engine::load(p) {
+        Err(e) => {
+            assert_eq!(e.code, ERR_UNSUPPORTED_TOPOLOGY);
+            assert!(e.message.contains(tag), "declined, but by another branch: {}", e.message);
+        }
+        Ok(_) => panic!("loaded; expected the decline '{tag}'"),
+    }
+}
+
+#[test]
+fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
     let led = red_led(2, 2, 0);
-    let stepped = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), kernel_diode_like(&led, 2), capacitor(3, 2, 0, 1e-6)]);
-    assert_eq!(Engine::load(&stepped).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
-    // The same board without it loads.
-    let fine = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), kernel_diode_like(&led, 2)]);
-    assert!(Engine::load(&fine).is_ok());
+    // 1. A kernel with charges, in a stepped partition or alone.
+    let charge = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-6], blob: vec![] };
+    declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), charge]), KERNEL_DECLINE_CHARGE);
+    // 2. A kernel in the partition of a free IC supply node (the 74LS04's
+    // vcc through 10 ohm; the diode on that node).
+    let ls04 = {
+        use crate::kinds::ic_param;
+        let mut pins = vec![pin(2), pin(0)];
+        pins.extend((0..12).map(|_| pin(0)));
+        let mut params = vec![0.0; ic_param::COUNT];
+        params[ic_param::VCC_MIN] = 4.75;
+        params[ic_param::VCC_MAX] = 5.25;
+        params[ic_param::FAM_FLAGS] = kinds::FAM_TTL as f64;
+        params[ic_param::VIL_FIXED] = 1.0;
+        params[ic_param::VIL] = 0.8;
+        params[ic_param::VIH_FIXED] = 1.0;
+        params[ic_param::VIH] = 2.0;
+        params[ic_param::NOMINAL] = 5.0;
+        params[ic_param::IO_MAX] = 0.008;
+        params[ic_param::DELAY] = 20e-9;
+        let mut blob = vec![0.0];
+        blob.extend((0..12).map(|i| if i % 2 == 0 { kinds::PIN_FLOATING_INPUT as f64 } else { 0.0 }));
+        Device { kind: kinds::IC_74LS04, component_index: 3, pins, params, blob }
+    };
+    declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), kernel_diode_like(&led, 2), ls04]), KERNEL_DECLINE_SLIDING);
+    // 3. Every pin fixed, one on the cell's rail: a direct rail device.
+    declines_with(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)]), KERNEL_DECLINE_DIRECT);
+    // The same placements without the decline's cause load: a memoryless
+    // kernel beside a capacitor, on the hub, and across two still sources.
+    assert!(Engine::load(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), kernel_diode_like(&led, 2), capacitor(3, 2, 0, 1e-6)])).is_ok());
+    assert!(Engine::load(&cell_board(kernel_diode_like(&led, 2), false)).is_ok());
+    assert!(Engine::load(&program(3, vec![source(0, 1, 0, 1.75), source(1, 2, 0, 0.5), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led }, 2)])).is_ok());
 }

@@ -332,6 +332,12 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// every partition's `capacitor_count` below, the same way a self-shorted
 /// capacitor (both pins the SAME node, free or fixed — contract point 2) is
 /// excluded.
+/// The three device-kernel placements N2 still declines, as the decline's
+/// message names them (`build`).
+pub(crate) const KERNEL_DECLINE_CHARGE: &str = "a kernel with charges is not integrated yet (D-K G/O)";
+pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a free IC supply has no two-state view yet";
+pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a kernel with every pin fixed and one moving is a direct rail device, not yet built";
+
 pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     let n = program.node_count;
     let (mut fixed, mut resolved, anchor_nodes) = derive_fixed_nodes(program, n)?;
@@ -868,26 +874,33 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         _ => vec![false; partitions.len()],
     };
 
-    // N1 solves a device kernel in a Static partition off the hub rail, or
-    // across fixed nodes that hold still; the stepped, closed-form and hub
-    // stamps are N2's (D-K section 4), so until then such a board declines.
+    // N2 (D-K section 4) stamps a memoryless device kernel in every
+    // partition a junction can sit in: Static, Stepped (beside capacitors),
+    // on the hub rail's column and in exact mode's rail partition. Three
+    // placements still decline, each with its own tag (`kernel_tests`):
+    // a kernel with charges (`DYNAMIC`: no charge history is integrated or
+    // journalled yet); a kernel in a partition holding a free IC supply
+    // node, whose sliding chip's two solves blend junction currents at its
+    // duty but not a kernel's (N1V item 1); and a kernel with every pin
+    // fixed and one of them moving (the rail, a live or ramped source): a
+    // direct device of the rail's scalar Newton, not yet built.
     for device in program.devices.iter().filter(|d| devices::kernel::is_kernel_kind(d.kind)) {
         let part = device.pins.iter().find_map(|pin| local_index[pin.node]).map(|(p, _)| p);
-        let on_rail = |p: usize| match rail {
-            Some(t) if t.exact => partitions[p].contains(&t.rail) || reads[p].binary_search(&t.rail).is_ok(),
-            Some(_) => hub[p],
-            None => false,
+        let on_rail = |node: usize| rail.is_some_and(|t| t.rail == node);
+        let moving = |node: usize| live[node] || ramp_node[node] || on_rail(node);
+        let declined = if devices::kernel::is_dynamic_kind(device.kind) {
+            Some(KERNEL_DECLINE_CHARGE)
+        } else {
+            match part {
+                Some(p) => {
+                    debug_assert_ne!(kinds_by_partition[p], PartitionKind::ClosedForm, "a kernel's partition steps or iterates");
+                    ic_free_supply_nodes.iter().any(|&node| matches!(local_index[node], Some((q, _)) if q == p)).then_some(KERNEL_DECLINE_SLIDING)
+                }
+                None => device.pins.iter().any(|pin| moving(pin.node)).then_some(KERNEL_DECLINE_DIRECT),
+            }
         };
-        let moving = |node: usize| live[node] || ramp_node[node];
-        let declined = match part {
-            Some(p) => kinds_by_partition[p] != PartitionKind::Static || on_rail(p),
-            None => device.pins.iter().any(|pin| moving(pin.node)),
-        };
-        if declined {
-            return Err(BoError::unsupported_topology(format!(
-                "device kernel (component {}) in a stepped, closed-form or hub partition, or across moving fixed nodes: not yet solved (D-K N2)",
-                device.component_index
-            )));
+        if let Some(tag) = declined {
+            return Err(BoError::unsupported_topology(format!("device kernel (component {}): {tag}", device.component_index)));
         }
     }
 
