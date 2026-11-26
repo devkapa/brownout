@@ -199,12 +199,13 @@ impl<K: DeviceKernel> Placed<K> {
         K::DYNAMIC
     }
 
-    /// Each pairwise capacitance of its (linear) charge, `(local, local, C)`
-    /// with `None` a terminal on a non-free node, pushed to `out`: `c[t][u] =
-    /// -C` between two terminals, a row's sum a capacitance to a fixed node.
-    /// `false` where the matrix is not a capacitor network's (asymmetric, or
-    /// a negative capacitance), which no rate bound covers.
-    fn charge_caps(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(Option<usize>, Option<usize>, f64, f64)>) -> bool {
+    /// Its charge about `x` as a capacitor network, handed to `f` one
+    /// branch at a time: `(t, Some(u), C)` between terminals `t < u`
+    /// (`c[t][u] = -C`), `(t, None, C)` a row's sum, a capacitance to a
+    /// fixed node. `false` where the matrix is not a capacitor network's
+    /// (asymmetric, or a negative capacitance), which neither a rate bound
+    /// nor a branch solve covers.
+    fn charge_network(&self, x: &[f64], bnd: &Bnd, mut f: impl FnMut(usize, Option<usize>, f64)) -> bool {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
         self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
@@ -219,7 +220,7 @@ impl<K: DeviceKernel> Placed<K> {
                         return false;
                     }
                     if c != 0.0 {
-                        out.push((bnd.local(&self.pins[t]), bnd.local(&self.pins[u]), -c, 0.0));
+                        f(t, Some(u), -c);
                     }
                 }
             }
@@ -227,10 +228,29 @@ impl<K: DeviceKernel> Placed<K> {
                 if row < 0.0 {
                     return false;
                 }
-                out.push((bnd.local(&self.pins[t]), None, row, 0.0));
+                f(t, None, row);
             }
         }
         true
+    }
+
+    /// Each pairwise capacitance of its (linear) charge, `(local, local, C,
+    /// 0)` with `None` a terminal on a non-free node, pushed to `out`
+    /// ([`Self::charge_network`]).
+    fn charge_caps(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(Option<usize>, Option<usize>, f64, f64)>) -> bool {
+        let pins = &self.pins;
+        self.charge_network(x, bnd, |t, u, c| out.push((bnd.local(&pins[t]), u.and_then(|u| bnd.local(&pins[u])), c, 0.0)))
+    }
+
+    /// Its charge as branches for a branch solve (N5 item 4,
+    /// [`ChargeBranch`]): slots numbered from `base`, each branch's voltage
+    /// the one it holds at `x`.
+    fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, out: &mut Vec<ChargeBranch>) -> bool {
+        let v = self.voltages(x, bnd);
+        let pins = &self.pins;
+        self.charge_network(x, bnd, |t, u, _| {
+            out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]) });
+        })
     }
 
     #[inline]
@@ -389,6 +409,19 @@ impl<K: DeviceKernel> Placed<K> {
             f(self.pins[t].node, e.i[t]);
         }
     }
+}
+
+/// One branch of a dynamic kernel's charge network in a branch solve (N5
+/// item 4): its current, an unknown, flows into terminal slot `t` (a
+/// partition's kernel charge slots, from 0) and out of `u` (`None`: to a
+/// fixed node), and it holds the voltage `v` across `pin_t` and `pin_u`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChargeBranch {
+    pub t: usize,
+    pub u: Option<usize>,
+    pub pin_t: DynPin,
+    pub pin_u: Option<DynPin>,
+    pub v: f64,
 }
 
 /// The charge companion of one integration stage (D-K 1.2): the charge
@@ -808,6 +841,21 @@ impl KernelSet {
             }
         });
         ok
+    }
+
+    /// Every dynamic device's charge as branches of a branch solve, slots
+    /// in [`Self::charge_slots`]' order; `None` where one is not a
+    /// capacitor network.
+    pub(crate) fn charge_branches(&self, x: &[f64], bnd: &Bnd) -> Option<Vec<ChargeBranch>> {
+        let mut out = Vec::new();
+        let (mut ok, mut s) = (true, 0);
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                ok &= p.charge_branches(x, bnd, s, &mut out);
+                s += p.t();
+            }
+        });
+        ok.then_some(out)
     }
 
     /// Every device index in the set.

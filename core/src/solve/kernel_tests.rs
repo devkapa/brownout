@@ -851,3 +851,31 @@ fn n5_a_kernel_charge_record_is_one_charge_per_terminal_internal_ones_included()
     assert!(crate::carry::validate(&devices, &block(2, &[1e-6, -1e-6, 3.0])).is_ok(), "a two-terminal charge with a longer tail");
     assert!(crate::carry::validate(&devices, &block(2, &[1e-6])).is_err(), "one charge for two terminals");
 }
+
+#[test]
+fn n5_a_carried_charged_kernel_reloads_with_no_seed_current_spike() {
+    // N5 item 4: the seed's step is `SEED_H` = 1 ps, where a kernel's charge
+    // companion is `(q(v) - q_prev) / 1e-12`: on a reload carrying a
+    // charge, the seed's rounding of `v` read through it (`C / 1 ps`) is a
+    // current the board does not carry. As a capacitor's, the charge is
+    // solved as a branch, and the reload's first reading is the settled
+    // current (the resistor's, into the diode). At 1 nF and at 1 mF (where a
+    // companion of 1e9 S magnifies an ulp of the anode to 0.4 uA).
+    for cj in [1e-9, 1e-3] {
+        let led = sturdy_led(2, 2, 0);
+        let p = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), charged_diode(&led, 2, cj)]);
+        let mut e = Engine::load(&p).expect("loads");
+        // Past ten time constants of the junction's charge (r cj, and the
+        // knee's own): settled.
+        e.advance(if cj > 1e-6 { 20.0 } else { 1e-3 }).expect("advances");
+        let settled = e.currents()[2];
+        assert!((settled - e.currents()[1]).abs() <= 1e-9, "settled: diode {settled} vs resistor {}", e.currents()[1]);
+        let mut warm = p.clone();
+        warm.carry = e.carry_take().expect("a carry").to_vec();
+        let w = Engine::load(&warm).expect("the carried program loads");
+        let (id, ir) = (w.currents()[2], w.currents()[1]);
+        println!("N5 seed, cj {cj:e}: diode {id:e} resistor {ir:e} settled {settled:e} (off by {:e})", id - settled);
+        assert!((id - ir).abs() <= 1e-12 + 1e-9 * ir.abs(), "cj {cj:e}: the seed's diode current {id:e} is not the resistor's {ir:e}");
+        assert!((id - settled).abs() <= 1e-9 + 1e-6 * settled.abs(), "cj {cj:e}: the seed reads {id:e} against the settled {settled:e}");
+    }
+}
