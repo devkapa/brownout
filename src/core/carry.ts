@@ -236,6 +236,11 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
       case CARRY_FAMILY.sag:
       case CARRY_FAMILY.coupled:
       case CARRY_FAMILY.thermistor:
+      // A kernel's record is `[coreKind, T, terminal voltages]` (N6 item 4):
+      // onto edited params the core holds the voltages and derives the
+      // charge from the new law, as a capacitor's `vc`; onto another catalog
+      // model compiled to another core kind or terminal count the core loads
+      // that part cold. So by id and host kind alone, whatever the params.
       case CARRY_FAMILY.kernelCharge:
         if (sameKind) out.push({ ...r, device: at });
         break;

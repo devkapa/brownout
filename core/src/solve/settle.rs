@@ -3030,7 +3030,7 @@ impl PartitionedSolver {
         // thermistor's body temperature (W1h H4c).
         let mut windings: Vec<(usize, u32, Vec<f64>)> = Vec::new();
         self.stepped.carry_windings(&mut windings);
-        self.stepped.carry_kernel_charges(&mut windings);
+        self.stepped.carry_kernel_charges(&self.voltages, &self.device_kinds, &mut windings);
         windings.extend(self.fixed_pair_inductors.iter().map(|l| (l.device_index, crate::carry::FAMILY_INDUCTOR, vec![l.winding_at(now)])));
         windings.sort_by_key(|w| w.0);
         for (d, family, values) in windings {
@@ -3139,7 +3139,9 @@ impl PartitionedSolver {
                     }
                 }
                 carry::FAMILY_KERNEL_CHARGE => {
-                    self.stepped.seed_kernel_charge(d, v);
+                    if let Some(v) = carry::kernel_record_voltages(self.device_kinds[d], v) {
+                        self.stepped.seed_kernel_charge(d, v);
+                    }
                 }
                 carry::FAMILY_INDUCTOR | carry::FAMILY_COUPLED | carry::FAMILY_THERMISTOR => {
                     if !self.stepped.seed_winding(d, v) {

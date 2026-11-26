@@ -825,6 +825,34 @@ impl KernelSet {
         n == 1 && pair
     }
 
+    /// Dynamic device `device`'s terminal voltages at the published
+    /// `voltages` (a carry record's, N6 item 4). Internal unknowns have no
+    /// published node: they wait for the package that places them
+    /// (`Placed::new` asserts none).
+    pub(crate) fn terminal_voltages(&self, device: usize, voltages: &[f64]) -> Option<Vec<f64>> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() && p.device as usize == device {
+                out = Some(p.voltages_global(voltages)[..p.t()].to_vec());
+            }
+        });
+        out
+    }
+
+    /// Dynamic device `device`'s terminal charges at terminal voltages `v`,
+    /// by its own law (a carried record's seed, N6 item 4).
+    pub(crate) fn charges_at(&self, device: usize, v: &[f64]) -> Option<[f64; MAX_T]> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() && p.device as usize == device && v.len() >= p.t() {
+                let mut e = Eval::ZERO;
+                p.k.eval(&v[..p.t()], &p.state, p.regime, Want { jacobian: false, charge: true }, &mut e);
+                out = Some(e.q);
+            }
+        });
+        out
+    }
+
     /// Every charge slot's charge and charge current at the solved `x`.
     pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
         let mut s = 0;

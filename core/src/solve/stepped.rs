@@ -4207,24 +4207,31 @@ impl SteppedSolver {
         }
     }
 
-    /// N4 item 2: each dynamic kernel's charges (`carry::FAMILY_KERNEL_CHARGE`).
-    pub(crate) fn carry_kernel_charges(&self, out: &mut Vec<(usize, u32, Vec<f64>)>) {
+    /// N4 item 2, N6 item 4: each dynamic kernel's record
+    /// (`carry::FAMILY_KERNEL_CHARGE`), `[kind, T, v_t x T]`, its terminals'
+    /// published voltages (`kinds` each device's kind code).
+    pub(crate) fn carry_kernel_charges(&self, voltages: &[f64], kinds: &[u32], out: &mut Vec<(usize, u32, Vec<f64>)>) {
         for part in self.partitions.values().filter(|p| !p.parked) {
             let Some(set) = &part.shape.kernels else { continue };
-            let k0 = kernel_charge_slot(&part.shape);
-            out.extend(set.charge_devices().into_iter().map(|(d, r)| (d, crate::carry::FAMILY_KERNEL_CHARGE, part.vc[k0 + r.start..k0 + r.end].to_vec())));
+            for (d, r) in set.charge_devices() {
+                let mut values = vec![kinds[d] as f64, r.len() as f64];
+                values.extend(set.terminal_voltages(d, voltages).into_iter().flatten());
+                out.push((d, crate::carry::FAMILY_KERNEL_CHARGE, values));
+            }
         }
     }
 
-    /// The carry's seed of dynamic kernel `device`'s charges, before the
-    /// first solve (as [`Self::seed_vc`]). Whether this solver holds it.
+    /// The carry's seed of dynamic kernel `device`, its terminal voltages
+    /// `values`, before the first solve (as [`Self::seed_vc`]): each charge
+    /// slot the charge the part's own law gives there, so the seed holds
+    /// those voltages (N6 item 4). Whether this solver holds it.
     pub(crate) fn seed_kernel_charge(&mut self, device: usize, values: &[f64]) -> bool {
         let mut found = false;
         for part in self.partitions.values_mut() {
             let Some(set) = &part.shape.kernels else { continue };
             let k0 = kernel_charge_slot(&part.shape);
-            if let Some((_, r)) = set.charge_devices().into_iter().find(|(d, _)| *d == device) {
-                part.vc[k0 + r.start..k0 + r.end].copy_from_slice(&values[..r.len()]);
+            if let (Some((_, r)), Some(q)) = (set.charge_devices().into_iter().find(|(d, _)| *d == device), set.charges_at(device, values)) {
+                part.vc[k0 + r.start..k0 + r.end].copy_from_slice(&q[..r.len()]);
                 found = true;
             }
         }

@@ -761,13 +761,15 @@ fn n4_a_kernels_charge_survives_a_snapshot_and_a_reload_by_its_carry_record() {
     f.advance(2e-4).expect("the fork advances");
     assert_eq!(e.voltages().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), f.voltages().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     assert_eq!(e.currents().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), f.currents().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
-    // The carry: the kernel's charge record, `[q_anode, q_cathode]`.
+    // The carry: the kernel's record, `[kind, T, v_anode, v_cathode]` (N6
+    // item 4: voltages, the charge the part's own law's at the reload).
     let carry = e.carry_take().expect("a carry").to_vec();
     let recs = crate::carry::records(&carry).unwrap();
     let r = recs.iter().find(|r| r.family == crate::carry::FAMILY_KERNEL_CHARGE).expect("the kernel's charge record");
-    assert_eq!((r.device, r.version, r.values.len()), (2, crate::carry::VERSION, 2));
+    assert_eq!((r.device, r.version, r.values.len()), (2, crate::carry::VERSION, 4));
     let v_a = e.voltages()[2];
-    assert!((r.values[0] - cj * v_a).abs() <= 1e-9 * cj * v_a.abs().max(1.0) + 1e-18, "q = cj v: {} vs {}", r.values[0], cj * v_a);
+    assert_eq!(&r.values[..], &[TEST_CHARGE_KIND as f64, 2.0, v_a, 0.0], "the record");
+    let _ = cj;
     // Reloaded with it, the junction starts charged where the run left it
     // (a cold load starts at 0 V).
     let mut warm = p.clone();
@@ -792,13 +794,22 @@ fn n4_a_core_refuses_a_carry_record_type_it_does_not_know() {
     let (mut p, _) = charged_board();
     p.carry = vec![2.0, crate::carry::FAMILY_KERNEL_CHARGE as f64, (crate::carry::VERSION + 1) as f64, 2.0, 1e-7, -1e-7];
     assert!(Engine::load(&p).is_ok(), "a later version of a known family reads as none");
-    // The kernel record only on a charged kernel, one charge per terminal.
-    let (mut p, _) = charged_board();
-    crate::carry::push(&mut p.carry, 1, crate::carry::FAMILY_KERNEL_CHARGE, &[1e-7, -1e-7]);
-    assert!(Engine::load(&p).is_err(), "on a resistor");
-    let (mut p, _) = charged_board();
-    crate::carry::push(&mut p.carry, 2, crate::carry::FAMILY_KERNEL_CHARGE, &[1e-7]);
-    assert!(Engine::load(&p).is_err(), "one charge for two terminals");
+    // N6 item 4: a record that is not the part's (another kind, another
+    // terminal count) loads that part cold, the program carried; a record
+    // short of its own count, or with a voltage not finite, is malformed.
+    let k = TEST_CHARGE_KIND as f64;
+    for (what, d, values) in [("on a resistor", 1, vec![k, 2.0, 1.0, 0.0]), ("another kind", 2, vec![TEST_POLE_KIND as f64, 2.0, 1.0, 0.0]), ("another terminal count", 2, vec![k, 3.0, 1.0, 0.0, 0.0])] {
+        let (mut p, _) = charged_board();
+        crate::carry::push(&mut p.carry, d, crate::carry::FAMILY_KERNEL_CHARGE, &values);
+        let mut e = Engine::load(&p).unwrap_or_else(|e| panic!("{what}: refused: {}", e.message));
+        e.advance(1e-9).expect("advances");
+        assert!(e.voltages()[2] < 1e-3, "{what}: the kernel loads cold: {}", e.voltages()[2]);
+    }
+    for (what, values) in [("short of its count", vec![k, 2.0, 1.0]), ("a voltage not finite", vec![k, 2.0, f64::NAN, 0.0]), ("a count not whole", vec![k, 1.5, 1.0, 0.0])] {
+        let (mut p, _) = charged_board();
+        crate::carry::push(&mut p.carry, 2, crate::carry::FAMILY_KERNEL_CHARGE, &values);
+        assert!(Engine::load(&p).is_err(), "{what}");
+    }
 }
 
 #[test]
@@ -842,14 +853,16 @@ fn n5_a_kernel_charge_record_is_one_charge_per_terminal_internal_ones_included()
         crate::carry::push(&mut out, d, crate::carry::FAMILY_KERNEL_CHARGE, v);
         out
     };
+    // N6 item 4: the record is `[kind, T, v_t x T]`.
+    let (pk, ck) = (TEST_POLE_KIND as f64, TEST_CHARGE_KIND as f64);
     assert_eq!(crate::devices::kernel::terminal_count(TEST_POLE_KIND), Some(3));
-    assert!(crate::carry::validate(&devices, &block(1, &[0.0, -1e-6, 1e-6])).is_ok(), "the pole's three charges");
-    assert!(crate::carry::validate(&devices, &block(1, &[0.0, -1e-6, 1e-6, 7.0])).is_ok(), "a longer tail");
-    assert!(crate::carry::validate(&devices, &block(1, &[-1e-6, 1e-6])).is_err(), "two charges for three terminals");
-    assert!(crate::carry::validate(&devices, &block(1, &[0.0, f64::NAN, 1e-6])).is_err(), "a charge not finite");
-    assert!(crate::carry::validate(&devices, &block(2, &[1e-6, -1e-6])).is_ok(), "a two-terminal charge");
-    assert!(crate::carry::validate(&devices, &block(2, &[1e-6, -1e-6, 3.0])).is_ok(), "a two-terminal charge with a longer tail");
-    assert!(crate::carry::validate(&devices, &block(2, &[1e-6])).is_err(), "one charge for two terminals");
+    assert!(crate::carry::validate(&devices, &block(1, &[pk, 3.0, 0.0, -1.0, 1.0])).is_ok(), "the pole's three voltages");
+    assert!(crate::carry::validate(&devices, &block(1, &[pk, 3.0, 0.0, -1.0, 1.0, 7.0])).is_ok(), "a longer tail");
+    assert!(crate::carry::validate(&devices, &block(1, &[pk, 3.0, -1.0, 1.0])).is_err(), "two voltages for three terminals");
+    assert!(crate::carry::validate(&devices, &block(1, &[pk, 3.0, 0.0, f64::NAN, 1.0])).is_err(), "a voltage not finite");
+    assert!(crate::carry::validate(&devices, &block(2, &[ck, 2.0, 1.0, 0.0])).is_ok(), "a two-terminal record");
+    assert_eq!(crate::carry::kernel_record_voltages(TEST_POLE_KIND, &[pk, 3.0, 0.0, -1.0, 1.0, 7.0]), Some(&[0.0, -1.0, 1.0][..]), "the pole's own");
+    assert_eq!(crate::carry::kernel_record_voltages(TEST_CHARGE_KIND, &[pk, 3.0, 0.0, -1.0, 1.0]), None, "the pole's on a charge");
 }
 
 #[test]
@@ -1065,4 +1078,32 @@ fn n6_kernel_charges_on_a_cc_rails_cluster_balance_as_the_capacitor_twin() {
             assert!((x - y).abs() <= tol, "{} charge(s): device {d}'s seed {x:e} against the twin's {y:e}", charges.len());
         }
     }
+}
+
+#[test]
+fn n6_a_carried_kernel_whose_params_were_edited_holds_its_voltages_as_an_edited_capacitor() {
+    // N6 item 4: the record carried each terminal's charge, so a kernel
+    // capacitor edited from 1 uF to 2 uF came back with its old charge, at
+    // half its voltage; an edited capacitor comes back at its voltage (its
+    // record is `vc`), its charge the new law's. Both boards run, are edited
+    // and reloaded from their carry: the kernel reads as the capacitor.
+    let board = |kernel: bool, c: f64| program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), if kernel { kernel_cap(2, 2, 0, c) } else { capacitor(2, 2, 0, c) }]);
+    let reload = |kernel: bool| {
+        let mut e = Engine::load(&board(kernel, 1e-6)).expect("loads");
+        e.advance(1e-3).expect("advances");
+        let v = e.voltages()[2];
+        let mut edited = board(kernel, 2e-6);
+        edited.carry = e.carry_take().expect("a carry").to_vec();
+        let mut w = Engine::load(&edited).expect("the edited program loads");
+        w.advance(1e-9).expect("advances");
+        (v, w.voltages()[2], w.currents()[2])
+    };
+    let ((vk, wk, ik), (vc, wc, ic)) = (reload(true), reload(false));
+    println!("N6 item 4: kernel {vk} -> {wk} ({ik:e} A); capacitor {vc} -> {wc} ({ic:e} A)");
+    assert!((vk - vc).abs() <= 1e-4, "the runs agree: {vk} vs {vc}");
+    assert!((wk - vk).abs() <= 1e-6, "the edited kernel holds its voltage: {wk} against {vk}");
+    // The capacitor alone is a closed form, the kernel steps: their runs
+    // part by 6e-6 V, which the reloads keep.
+    let apart = (vk - vc).abs();
+    assert!((wk - wc).abs() <= apart + 1e-6 && (ik - ic).abs() <= apart / 1e3 + 1e-9, "as the edited capacitor: {wk} {ik:e} against {wc} {ic:e}");
 }
