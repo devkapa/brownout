@@ -193,8 +193,17 @@ impl<K: DeviceKernel> Placed<K> {
         Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0 }
     }
 
-    /// The terminal voltages at the iterate `x` (local unknowns) and the
-    /// live boundary.
+    /// The terminal at local node `l` and its `c_tt` where its charge (linear:
+    /// read at 0 V) couples it to non-free terminals alone.
+    fn plate(&self, l: usize) -> Option<(usize, f64)> {
+        let t = (0..K::T).find(|&t| self.pins[t].local == Some(l))?;
+        let mut e = Eval::ZERO;
+        self.k.eval(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        let c = e.c[t][t];
+        let others_fixed = (0..K::T).all(|u| u == t || e.c[t][u] == 0.0 || self.pins[u].local.is_none());
+        (c > 0.0 && others_fixed).then_some((t, c))
+    }
+
     /// Its terminal count (pins and internal unknowns).
     #[inline]
     pub(crate) fn t(&self) -> usize {
@@ -256,8 +265,8 @@ impl<K: DeviceKernel> Placed<K> {
     fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, out: &mut Vec<ChargeBranch>) -> bool {
         let v = self.voltages(x, bnd);
         let pins = &self.pins;
-        self.charge_network(x, bnd, |t, u, _| {
-            out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]) });
+        self.charge_network(x, bnd, |t, u, c| {
+            out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]), c });
         })
     }
 
@@ -422,7 +431,9 @@ impl<K: DeviceKernel> Placed<K> {
 /// One branch of a dynamic kernel's charge network in a branch solve (N5
 /// item 4): its current, an unknown, flows into terminal slot `t` (a
 /// partition's kernel charge slots, from 0) and out of `u` (`None`: to a
-/// fixed node), and it holds the voltage `v` across `pin_t` and `pin_u`.
+/// fixed node), and it holds the voltage `v` across `pin_t` and `pin_u`;
+/// `c` its capacitance about the solve's `x`, which splits a current the
+/// branch shares with another held branch in a loop (N6 item 1).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChargeBranch {
     pub t: usize,
@@ -430,6 +441,7 @@ pub(crate) struct ChargeBranch {
     pub pin_t: DynPin,
     pub pin_u: Option<DynPin>,
     pub v: f64,
+    pub c: f64,
 }
 
 /// The charge companion of one integration stage (D-K 1.2): the charge
@@ -765,6 +777,80 @@ impl KernelSet {
                 s += p.t();
             }
         });
+    }
+
+    /// [`Self::stamp_charges`] of the devices `keep` takes (by device
+    /// index), the others' slots skipped.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stamp_charges_where(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], keep: &dyn Fn(usize) -> bool) {
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                if keep(p.device as usize) {
+                    p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                }
+                s += p.t();
+            }
+        });
+    }
+
+    /// Local node `l` as the free terminal of a linear dynamic device whose
+    /// charge couples it to fixed nodes alone (N6 item 5): that terminal's
+    /// charge slot and its self-capacitance `c_tt` (the node moves by `dq /
+    /// c_tt` while the fixed nodes hold).
+    pub(crate) fn linear_plate(&self, l: usize) -> Option<(usize, f64)> {
+        let mut s = 0;
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                if out.is_none() && p.k.linear() {
+                    out = p.plate(l).map(|(t, c)| (s + t, c));
+                }
+                s += p.t();
+            }
+        });
+        out
+    }
+
+    /// Whether the set is one linear two-terminal dynamic device and nothing
+    /// else dynamic (its charge one state, N6 item 5).
+    pub(crate) fn one_linear_pair(&self) -> bool {
+        let (mut n, mut pair) = (0, true);
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                n += 1;
+                pair &= p.k.linear() && p.t() == 2;
+            }
+        });
+        n == 1 && pair
+    }
+
+    /// Dynamic device `device`'s terminal voltages at the published
+    /// `voltages` (a carry record's, N6 item 4). Internal unknowns have no
+    /// published node: they wait for the package that places them
+    /// (`Placed::new` asserts none).
+    pub(crate) fn terminal_voltages(&self, device: usize, voltages: &[f64]) -> Option<Vec<f64>> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() && p.device as usize == device {
+                out = Some(p.voltages_global(voltages)[..p.t()].to_vec());
+            }
+        });
+        out
+    }
+
+    /// Dynamic device `device`'s terminal charges at terminal voltages `v`,
+    /// by its own law (a carried record's seed, N6 item 4).
+    pub(crate) fn charges_at(&self, device: usize, v: &[f64]) -> Option<[f64; MAX_T]> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() && p.device as usize == device && v.len() >= p.t() {
+                let mut e = Eval::ZERO;
+                p.k.eval(&v[..p.t()], &p.state, p.regime, Want { jacobian: false, charge: true }, &mut e);
+                out = Some(e.q);
+            }
+        });
+        out
     }
 
     /// Every charge slot's charge and charge current at the solved `x`.
@@ -1396,6 +1482,7 @@ impl crate::snapshot::HeapBytes for ChargeBranch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_u, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         n
     }
 }

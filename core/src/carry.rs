@@ -53,12 +53,18 @@ pub const FAMILY_COUPLED: u32 = 9;
 /// (classic carries `thermalTemps` by id).
 pub const FAMILY_THERMISTOR: u32 = 10;
 
-/// A device kernel with charges (N4 item 2, ruling R164): `[q_t x T]`, each
-/// terminal's charge in its kind's terminal order, at the engine's time
-/// (its charge current is the seed solve's, as a capacitor's is). The
-/// first record type that a core not knowing it refuses (`validate`)
-/// instead of reading as none: a kernel part carried by an older host
-/// whose core cannot seed its charge must not load cold as if it had none.
+/// A device kernel with charges (N4 item 2, ruling R164): `[kind, T, v_t x
+/// T]`, the core kind it was written by, its terminal count and each
+/// terminal's voltage in that kind's terminal order, at the engine's time.
+/// The seed holds those voltages and derives the charge from the part's own
+/// law, so a part whose params were edited comes back as an edited
+/// capacitor does (N6 item 4; its charge current is the seed solve's, as a
+/// capacitor's is). A record whose kind or `T` is not the part's (another
+/// catalog model of the same host kind) seeds nothing: that part loads
+/// cold, the rest of the program as carried. The first record type that a
+/// core not knowing it refuses (`validate`) instead of reading as none: a
+/// kernel part carried by an older host whose core cannot seed its charge
+/// must not load cold as if it had none.
 pub const FAMILY_KERNEL_CHARGE: u32 = 11;
 
 /// Every family's current layout version.
@@ -290,9 +296,17 @@ fn min_len(family: u32) -> Option<usize> {
         FAMILY_INDUCTOR => 1,
         FAMILY_COUPLED => 2,
         FAMILY_THERMISTOR => 1,
-        FAMILY_KERNEL_CHARGE => 1,
+        FAMILY_KERNEL_CHARGE => 2,
         _ => return None,
     })
+}
+
+/// A validated kernel charge record's terminal voltages where it is the
+/// part's own (written by `kind` with `kind`'s terminal count), `None` where
+/// the part's kind or terminal count has moved on (N6 item 4: it loads cold).
+pub fn kernel_record_voltages(kind: u32, values: &[f64]) -> Option<&[f64]> {
+    let t = crate::devices::kernel::terminal_count(kind)?;
+    (crate::devices::kernel::is_dynamic_kind(kind) && values[0] == kind as f64 && values[1] == t as f64).then(|| &values[2..2 + t])
 }
 
 /// Whether a record is one this core seeds: a family it knows, at the
@@ -347,12 +361,13 @@ pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(),
             FAMILY_INDUCTOR => d.kind == kinds::INDUCTOR && v[0].is_finite(),
             FAMILY_COUPLED => d.kind == kinds::COUPLED_INDUCTOR && v[0].is_finite() && v[1].is_finite(),
             FAMILY_THERMISTOR => d.kind == kinds::THERMISTOR && v[0].is_finite(),
-            // One charge per terminal, pins then internal unknowns, as the
-            // writer emits them (`DeviceKernel::T`); a longer tail is a later
-            // layout's, as every family's (N5 item 3).
+            // A kind code, a terminal count and that many finite voltages
+            // (a longer tail is a later layout's, as every family's). On any
+            // device: one whose kind or `T` is not the record's loads cold
+            // (`kernel_record_voltages`, N6 item 4).
             FAMILY_KERNEL_CHARGE => {
-                let t = crate::devices::kernel::terminal_count(d.kind).unwrap_or(usize::MAX);
-                crate::devices::kernel::is_dynamic_kind(d.kind) && v.len() >= t && v[..t].iter().all(|x| x.is_finite())
+                let whole = |x: f64| x.is_finite() && x >= 0.0 && x.fract() == 0.0;
+                whole(v[0]) && v[0] <= u32::MAX as f64 && whole(v[1]) && v[1] >= 1.0 && v[1] <= crate::devices::kernel::MAX_T as f64 && v.len() >= 2 + v[1] as usize && v[2..2 + v[1] as usize].iter().all(|x| x.is_finite())
             }
             FAMILY_SLOW => {
                 use slow::*;

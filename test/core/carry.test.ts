@@ -498,6 +498,20 @@ describe("P0-MAG: a thermistor's body temperature carries as classic's load() ca
     expect(mapCarry([{ ...records[0]!, version: CARRY_VERSION + 1 }], from, same)).toEqual([]);
   });
 
+  it("maps a device kernel's record onto the same id and kind whatever its params, the core deciding the rest (N6 item 4)", () => {
+    // The record holds the core kind, the terminal count and the terminal
+    // voltages: edited params keep the voltages (the core derives the charge
+    // from the new law) and a record whose kind or count is not the new
+    // part's loads that part cold in the core, so the host does not filter.
+    const from = source(heater());
+    const records = [rec(deviceOf(from, "th"), CARRY_FAMILY.kernelCharge, [4294902017, 2, 3.2, 0])];
+    const edited = heater();
+    const th = edited.components.find((c) => c.id === "th")!;
+    (th as { params: Record<string, unknown> }).params = { ...(th as { params: Record<string, unknown> }).params, rNominal: 220 };
+    const to = source(edited);
+    expect(mapCarry(records, from, to)).toEqual([rec(deviceOf(to, "th"), CARRY_FAMILY.kernelCharge, [4294902017, 2, 3.2, 0])]);
+  });
+
   it("load() carries the body onto the edited circuit; coldLoad() starts it at the ambient", () => {
     const core = new CoreEngine();
     const gate = new Set([...CORE_IMPLEMENTED_KINDS]);
