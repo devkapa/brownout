@@ -879,3 +879,53 @@ fn n5_a_carried_charged_kernel_reloads_with_no_seed_current_spike() {
         assert!((id - settled).abs() <= 1e-9 + 1e-6 * settled.abs(), "cj {cj:e}: the seed reads {id:e} against the settled {settled:e}");
     }
 }
+
+#[test]
+fn n5_a_charged_kernel_compares_its_charge_current_only_where_a_capacitor_does() {
+    // N5 item 5: `5 V --1k-- a --(D || 100 nF)-- gnd`, the junction and its
+    // capacitance as one charged kernel against the diode kernel beside a
+    // catalog capacitor. Both partitions iterate; under backward Euler (the
+    // default) a capacitor's series current is not compared, so neither is
+    // the kernel's charge current: the same steps, the same readings to
+    // W0, and under the trapezoid both compare it.
+    let led = sturdy_led(2, 2, 0);
+    let vtn = led::junctions(0, &led, Options::default().ambient_c)[0].law.vtn;
+    let cj = 1e-7;
+    for trap in [false, true] {
+        let mut split = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), kernel_diode_like(&led, 2), capacitor(3, 2, 0, cj)]);
+        let mut charged = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), charged_diode(&led, 2, cj)]);
+        split.options.integration = u8::from(trap);
+        charged.options.integration = u8::from(trap);
+        let mut worst = (0.0f64, 0.0f64);
+        for host in HOST_CADENCES {
+            let ((a, steps_a), (b, steps_b)) = (run_trace(&split, host, 1e-3), run_trace(&charged, host, 1e-3));
+            assert_eq!(steps_b, steps_a, "trap {trap}, host {host:e}: the charged kernel steps as the diode beside the capacitor");
+            // The diode's elementI against the diode's plus the capacitor's.
+            let a: Vec<_> = a.into_iter().map(|(t, v, i)| (t, v, vec![i[0], i[1], i[2] + i[3]])).collect();
+            assert_within_w0(&format!("trap {trap}, host {host:e}"), &b, &a, vtn, &mut worst);
+        }
+        println!("N5 item 5, trap {trap}: worst share of W0 {worst:?}");
+    }
+}
+
+#[test]
+fn n5_a_two_state_solve_refuses_a_charged_kernels_state_in_every_build() {
+    // N5 item 6: the two-state paths carry capacitor state only. The load
+    // declines a charged kernel beside a sliding chip (N4's SLIDING test);
+    // the solve's own precondition was a `debug_assert`, gone in release.
+    // It is a refusal now, in this build whichever it is (the gate runs
+    // this suite in debug and in release).
+    let p = charged_board().0;
+    let pb = crate::partition::build(&p).unwrap();
+    let (part, _) = pb.local_index[2].expect("the anode is free");
+    let shape = crate::solve::compile_dyn_shape(part, &pb.partitions[part], &pb.local_index, &pb.fixed, &p);
+    match crate::solve::stepped::capacitor_state_only(&shape) {
+        Err(crate::solve::stepped::StepError::Failed(m)) => assert!(m.contains(KERNEL_DECLINE_SLIDING), "{m}"),
+        other => panic!("a charged kernel's partition passed the two-state precondition: {other:?}"),
+    }
+    let rc = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), capacitor(2, 2, 0, 1e-6)]);
+    let pb = crate::partition::build(&rc).unwrap();
+    let (part, _) = pb.local_index[2].expect("free");
+    assert!(crate::solve::stepped::capacitor_state_only(&crate::solve::compile_dyn_shape(part, &pb.partitions[part], &pb.local_index, &pb.fixed, &rc)).is_ok());
+    println!("N5 item 6: debug_assertions {}", cfg!(debug_assertions));
+}

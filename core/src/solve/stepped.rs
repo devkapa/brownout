@@ -887,7 +887,7 @@ struct IcStampCtx<'a> {
 
 /// Why a step's solve produced no result.
 #[derive(Debug)]
-enum StepError {
+pub(crate) enum StepError {
     /// The iteration hit its cap without passing (README, LEDs point 8): the
     /// caller rejects the step and retries it smaller, or ends a refinement,
     /// or fails where there is no smaller step to try.
@@ -1278,6 +1278,18 @@ fn two_state_of(shape: &DynShape, ic_ctx: &IcStampCtx) -> Option<(usize, f64)> {
     found
 }
 
+/// The two-state paths' precondition (R103 (b), R113 (3)): every state slot
+/// is a capacitor's. A winding, a thermistor or a kernel's charge is
+/// declined before a chip may slide (`partition::build`, the SLIDING
+/// decline); a partition that reached a two-state solve with one anyway is
+/// refused here, in every build, as that decline (N5 item 6).
+pub(crate) fn capacitor_state_only(shape: &DynShape) -> Result<(), StepError> {
+    if state_slots(shape) == shape.capacitors.len() {
+        return Ok(());
+    }
+    Err(StepError::Failed(format!("stepped: {} (a state other than a capacitor's in a two-state solve)", crate::partition::KERNEL_DECLINE_SLIDING)))
+}
+
 /// Ruling R113 (3): a chip whose supply node this stepped partition holds
 /// (not one beside it, [`two_state_of`]) sliding at its edge, solved over a
 /// step in R103 (b)'s two states ([`solve_own_two_state`]): the duty `w`
@@ -1561,9 +1573,11 @@ fn solve_own_two_state(
     let (x_on, x_off) = (z[..n].to_vec(), z[n..2 * n].to_vec());
     let x: Vec<f64> = x_on.iter().zip(&x_off).map(|(&a, &b)| mix(a, b)).collect();
     let bnd = bnd_on;
-    // `partition::build` declines a winding or a thermistor in a partition
-    // holding an IC's free supply, so the joint system carries capacitors only.
-    debug_assert_eq!(state_slots(shape), shape.capacitors.len(), "no inductive or thermal state beside a sliding chip's supply");
+    // `partition::build` declines a winding, a thermistor or a charged kernel
+    // in a partition holding an IC's free supply, so the joint system carries
+    // capacitors only; held in release too (N5 item 6), where the joint
+    // system would drop such a state silently.
+    capacitor_state_only(shape)?;
     let mut vc = vec![0.0; shape.capacitors.len()];
     let mut i_new = vec![0.0; shape.capacitors.len()];
     let xz: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
@@ -7149,17 +7163,21 @@ fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &
         rest = rest.max(r);
     }
     // N4 item 2: a kernel terminal's charge current against `ABS_CURRENT`
-    // in every run (its charge is a function of node voltages the loop
-    // above compared; the current is what a step's length errs in, and the
-    // history a trapezoidal step reads), a ring read as a capacitor's is.
-    for i in nk..vc0.len() {
-        let (ci, fi) = (coarse.i[i], fine.i[i]);
-        let ri = (ci - fi).abs() / (ABS_CURRENT + REL_TOL * ci.abs().max(fi.abs()));
-        ratio = ratio.max(ri);
-        if trap_run && (fine.i[i] - i_prev[i]).abs() < 0.5 * (fine.i[i] - 2.0 * mid.i[i] + i_prev[i]).abs() {
-            ringing = ringing.max(ri);
-        } else {
-            rest = rest.max(ri);
+    // (its charge is a function of node voltages the loop above compared),
+    // as a capacitor's series current: in a trapezoidal run only, where it
+    // is the history the next step reads, a ring read as a capacitor's is
+    // (N5 item 5: a backward-Euler run compared it, so a charged kernel cut
+    // steps the capacitor it stands for does not).
+    if trap_run {
+        for i in nk..vc0.len() {
+            let (ci, fi) = (coarse.i[i], fine.i[i]);
+            let ri = (ci - fi).abs() / (ABS_CURRENT + REL_TOL * ci.abs().max(fi.abs()));
+            ratio = ratio.max(ri);
+            if (fine.i[i] - i_prev[i]).abs() < 0.5 * (fine.i[i] - 2.0 * mid.i[i] + i_prev[i]).abs() {
+                ringing = ringing.max(ri);
+            } else {
+                rest = rest.max(ri);
+            }
         }
     }
     if let (Some((qc, _)), Some((qf, _))) = (coarse.rail_q, fine.rail_q) {

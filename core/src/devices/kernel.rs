@@ -1366,6 +1366,19 @@ impl crate::snapshot::HeapBytes for Want {
     }
 }
 
+impl crate::snapshot::HeapBytes for ChargeBranch {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.t, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.u, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_t, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_u, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.v, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for KernelSet {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
