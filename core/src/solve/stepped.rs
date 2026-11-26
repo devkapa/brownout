@@ -1491,7 +1491,13 @@ fn solve_own_two_state(
     if let Some(c) = cc {
         z0.push(if c.cv { c.v } else { c.u0 });
     }
-    let (result, _) = newton::solve_keeping_factors(size, size, &z0, false, true, |z, a, b| joint(z, a, b, None)).map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+    // N2V item 2: each state's kernels limit its own nodes; the rail (a CC
+    // rail's unknown, else fixed) is read, never limited from one state.
+    let solved = match &shape.kernels {
+        Some(set) => newton::solve_limited_on(size, size, &z0, false, true, None, |z, a, b| joint(z, a, b, None), |new, old| limit_states(set, new, old, n, if cc.is_some() { ui } else { usize::MAX }, u_fixed, &bnd_on, &bnd_off)),
+        None => newton::solve_keeping_factors(size, size, &z0, false, true, |z, a, b| joint(z, a, b, None)),
+    };
+    let (result, _) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
     *newton_iters += result.iterations as u64;
     if !result.converged || !result.x.iter().all(|v| v.is_finite()) {
         return Err(StepError::NoConverge);
@@ -1694,6 +1700,26 @@ fn solve_two_state(
 /// of C17 after a source pulse, 2.3 times the events. Returns the two
 /// states (each with its node block's factors for its sensitivity, at the
 /// shared rail), the rail and the rail capacitors' end state.
+/// A joint two-state iterate's kernel limiting (N2V item 2): `new` and `old`
+/// hold the powered state's `n` nodes, then the unpowered's, then (at
+/// `rail`; past the end, a fixed rail at `u_fixed`) the rail both share. Each state's block
+/// with the rail after it is limited through `bnd_on` / `bnd_off`, its own
+/// nodes written back and the rail left alone. Returns whether either
+/// limited.
+#[allow(clippy::too_many_arguments)]
+fn limit_states(set: &crate::devices::kernel::KernelSet, new: &mut [f64], old: &[f64], n: usize, rail: usize, u_fixed: f64, bnd_on: &Bnd, bnd_off: &Bnd) -> bool {
+    let at = |z: &[f64], s: usize| -> Vec<f64> { z[s * n..(s + 1) * n].iter().copied().chain(std::iter::once(z.get(rail).copied().unwrap_or(u_fixed))).collect() };
+    let mut moved = false;
+    for (s, bnd) in [(0usize, bnd_on), (1, bnd_off)] {
+        let (mut new_s, old_s) = (at(new, s), at(old, s));
+        if set.limit_below(&mut new_s, &old_s, bnd, n) {
+            new[s * n..(s + 1) * n].copy_from_slice(&new_s[..n]);
+            moved = true;
+        }
+    }
+    moved
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn take_cc_two_state(
     shape: &DynShape,
@@ -1767,7 +1793,13 @@ fn take_cc_two_state(
         }
     };
     let z0: Vec<f64> = x_from[..n].iter().chain(&x_from[..n]).copied().chain(std::iter::once(if cv { cc.v } else { cc.u0 })).collect();
-    let (result, factors) = newton::solve_keeping_factors(size, size, &z0, linear, true, stamp).map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+    // N2V item 2: each state's kernels limit its own nodes; the rail they
+    // share (unknown `2 n`) is read, never limited from one state alone.
+    let solved = match &shape.kernels {
+        Some(set) => newton::solve_limited_on(size, size, &z0, linear, true, None, stamp, |new, old| limit_states(set, new, old, n, 2 * n, 0.0, &bnd_on, &bnd_off)),
+        None => newton::solve_keeping_factors(size, size, &z0, linear, true, stamp),
+    };
+    let (result, factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
     *newton_iters += result.iterations as u64;
     if !linear && !result.converged {
         return Err(StepError::NoConverge);
@@ -1859,7 +1891,13 @@ fn take_cc_step(
                 }
             }
         };
-        let (result, mut factors) = newton::solve_keeping_factors(size, size, &z0, linear, true, stamp).map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+        // N2V item 2: a kernel's `limit` between iterates, the rail (unknown
+        // `n`) an unknown it may limit through.
+        let solved = match &shape.kernels {
+            Some(set) => newton::solve_limited_on(size, size, &z0, linear, true, None, stamp, |new, old| set.limit(new, old, &bnd)),
+            None => newton::solve_keeping_factors(size, size, &z0, linear, true, stamp),
+        };
+        let (result, mut factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
         *newton_iters += result.iterations as u64;
         if !linear && !result.converged {
             return Err(StepError::NoConverge);
