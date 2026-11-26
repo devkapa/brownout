@@ -1399,6 +1399,7 @@ impl crate::snapshot::HeapBytes for ChargeBranch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_u, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         n
     }
 }
