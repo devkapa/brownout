@@ -408,7 +408,6 @@ fn exp_reference_cathode(r: f64, v: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "N3 open: limited through the cathode, the board fails to load (ship-logs/n3/t2.log); next worker"]
 fn n3_limit_moves_a_free_cathode_when_the_anode_is_fixed() {
     // N2V item 1: the anode sits on the 50 V source, the cathode is the
     // unknown. The kind limits through the terminal that is free; before,
@@ -423,13 +422,22 @@ fn n3_limit_moves_a_free_cathode_when_the_anode_is_fixed() {
             program(3, d)
         };
         let what = if with_cap { "stepped" } else { "static" };
-        // The engine's first iterate need not overflow here (the unit test
-        // `limit_moves_a_free_cathode_when_the_anode_is_on_a_boundary` holds
-        // the limit itself); limited, the solve is the bisected one.
+        // N4 item 1a: the cold guess (cathode 0 V; with the capacitor, its
+        // uncharged node) puts the whole 50 V across the junction before any
+        // iterate, so the first stamp overflowed ("non-finite pivot") and no
+        // limit between iterates could help: the kind's `start` pulls the
+        // starting iterate into the law's domain. Unlimited, the board still
+        // fails; limited, the solve is the bisected one within W0. Not
+        // closer: the cathode sits at 49 V, and Newton's relative tolerance
+        // (1e-3 of the node) passes it 5e-5 V off.
+        let unlimited = Engine::load(&board(false)).and_then(|mut e| e.advance(1e-3).map(|_| e));
+        assert!(unlimited.is_err(), "{what}: the bare law overflows without limiting");
         let mut e = Engine::load(&board(true)).expect("limited, the board loads");
         e.advance(1e-3).expect("limited, the board advances");
         let got = e.voltages()[2];
-        assert!((got - want).abs() <= 1e-9, "{what}: cathode {got:e}, bisection {want:e}");
+        let w0 = 1e-4 + 1e-3 * want.abs();
+        assert!((got - want).abs() <= w0, "{what}: cathode {got:e}, bisection {want:e}");
+        println!("N4 1a {what}: cathode {got} against {want}, {:.3} of W0", (got - want).abs() / w0);
     }
 }
 
@@ -450,7 +458,6 @@ fn n3_a_kind_that_limits_nothing_reports_no_limit() {
 }
 
 #[test]
-#[ignore = "N3 open: runs past 60 s (killed), never finished; next worker"]
 fn n3_limit_holds_a_bare_exponential_kernel_on_a_cc_rail() {
     // N2V item 2: a bench supply in constant current (20 mA into `rail
     // --10-- a --D-- gnd`, 1 uF across the diode, 10 uF on the rail) steps
@@ -553,4 +560,37 @@ fn n3_direct_declines_on_a_live_and_on_a_ramped_source() {
         assert!(pb.local_index[1].is_none() && pb.local_index[2].is_none(), "{what}: every pin fixed");
         declines_with(&p, KERNEL_DECLINE_DIRECT);
     }
+}
+
+#[test]
+fn n4_a_junction_shaped_kernel_on_a_ramping_cc_rail_takes_the_junctions_band() {
+    // N4 item 1b: the CC rail ramps ~2 V over the first ms. A kernel
+    // partition had no band bound, so it re-solved at every 1e-12 V of rail
+    // move (`NARROWEST_BAND`): ~1e12 events, the 60 s N3 killed. A kind
+    // with a junction's law is bounded as the junction: the kernel carrying
+    // the LED's law takes the LED's rail solves, one for one, and its
+    // numbers to W0.
+    let board = |d: Device| {
+        program(3, vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            capacitor(1, 1, 0, 10e-6),
+            resistor(2, 1, 2, 10.0),
+            d,
+            capacitor(4, 2, 0, 1e-6),
+        ])
+    };
+    let led = red_led(3, 2, 0);
+    let mut a = Engine::load(&board(led.clone())).expect("the LED board loads");
+    let mut b = Engine::load(&board(kernel_diode_like(&led, 3))).expect("the kernel board loads");
+    let mut t = 0.0;
+    for k in 0..20 {
+        t += 1e-6 * 1.5f64.powi(k);
+        a.advance(t).expect("advances");
+        b.advance(t).expect("advances");
+        for (node, (x, y)) in b.voltages().iter().zip(a.voltages()).enumerate() {
+            assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "at {t:e}: node {node}: kernel {x:e}, LED {y:e}");
+        }
+    }
+    assert_eq!(b.stat(14), a.stat(14), "the same rail solves");
+    assert!(b.stat(14) < 1e4, "a bounded band: {} rail solves", b.stat(14));
 }

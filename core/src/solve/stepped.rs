@@ -1707,12 +1707,12 @@ fn solve_two_state(
 /// nodes written back and the rail left alone. Returns whether either
 /// limited.
 #[allow(clippy::too_many_arguments)]
-fn limit_states(set: &crate::devices::kernel::KernelSet, new: &mut [f64], old: &[f64], n: usize, rail: usize, u_fixed: f64, bnd_on: &Bnd, bnd_off: &Bnd) -> bool {
+fn limit_states(set: &crate::devices::kernel::KernelSet, new: &mut [f64], old: Option<&[f64]>, n: usize, rail: usize, u_fixed: f64, bnd_on: &Bnd, bnd_off: &Bnd) -> bool {
     let at = |z: &[f64], s: usize| -> Vec<f64> { z[s * n..(s + 1) * n].iter().copied().chain(std::iter::once(z.get(rail).copied().unwrap_or(u_fixed))).collect() };
     let mut moved = false;
     for (s, bnd) in [(0usize, bnd_on), (1, bnd_off)] {
-        let (mut new_s, old_s) = (at(new, s), at(old, s));
-        if set.limit_below(&mut new_s, &old_s, bnd, n) {
+        let (mut new_s, old_s) = (at(new, s), old.map(|o| at(o, s)));
+        if set.limit_below(&mut new_s, old_s.as_deref(), bnd, n) {
             new[s * n..(s + 1) * n].copy_from_slice(&new_s[..n]);
             moved = true;
         }

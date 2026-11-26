@@ -66,6 +66,21 @@ pub(crate) const REL: f64 = 1e-3;
 /// not a move (Rails point 3), so this one re-solves at every move.
 pub(crate) const NARROWEST_BAND: f64 = rails::RAIL_MOVE_EPS;
 
+/// A kernel partition's shape for the band (N4 item 1b): every kernel a
+/// junction-shaped kind (`DeviceKernel::junction_law`) moved after the
+/// stamped junctions, whose bound (`f'' <= f' / vtn`) then holds for it as
+/// for them. `Ok(None)`: no kernel, the shape as it is; `Err`: a kernel the
+/// bound does not cover, so the band stays the narrowest. Only a kernel
+/// partition pays the clone, at a rail solve.
+fn kernels_as_junctions(shape: &DynShape) -> Result<Option<DynShape>, ()> {
+    let Some(set) = &shape.kernels else { return Ok(None) };
+    let extra = set.as_junctions().ok_or(())?;
+    let mut s = shape.clone();
+    s.junctions.extend(extra);
+    s.kernels = None;
+    Ok(Some(s))
+}
+
 /// Bisection steps over `(0, RAIL_RESOLVE_V]`: about 1e-14 V of resolution,
 /// far below any band the bound can ask for.
 const BAND_STEPS: u32 = 40;
@@ -775,6 +790,17 @@ impl Floors {
 /// 1` solves through `lu`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn floors(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, lu: &lu::LuFactorization, r: &[f64], rho: &[f64], pairs: &[(Option<usize>, Option<usize>, f64)]) -> Result<Floors, String> {
+    // Junction-shaped kernels are floored as the junctions the band bounds
+    // them as (their per-junction entries line up with the band's ports);
+    // any other kernel by its gross terms, below.
+    let owned;
+    let shape = match kernels_as_junctions(shape) {
+        Ok(Some(s)) => {
+            owned = s;
+            &owned
+        }
+        _ => shape,
+    };
     let n = shape.n;
     let size = n + 1;
     let eps = f64::EPSILON;
@@ -1034,6 +1060,15 @@ fn branch_floors<'a>(shape: &DynShape, floors: &Floors, branches: impl Iterator<
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hub_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcRail, floors: Floors) -> Option<f64> {
+    let owned;
+    let shape = match kernels_as_junctions(shape) {
+        Ok(Some(s)) => {
+            owned = s;
+            &owned
+        }
+        Ok(None) => shape,
+        Err(()) => return Some(NARROWEST_BAND),
+    };
     let mut bound = hub_bound(shape, live_params, bnd, x, u, sens, ic);
     if let Some(b) = bound.as_mut() {
         branch_floors(shape, &floors, b.branches.iter_mut().map(|br| (br.device, &mut br.floor)));
@@ -1846,6 +1881,15 @@ impl SupplyBound {
 /// formed the band is the narrowest.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply, floors: Floors) -> Option<f64> {
+    let owned;
+    let shape = match kernels_as_junctions(shape) {
+        Ok(Some(s)) => {
+            owned = s;
+            &owned
+        }
+        Ok(None) => shape,
+        Err(()) => return Some(NARROWEST_BAND),
+    };
     let mut bound = supply_bound(shape, live_params, bnd, x, u, sens, ic);
     if let Some(sb) = bound.as_mut() {
         branch_floors(shape, &floors, sb.branches.iter_mut().map(|br| (br.device, &mut br.floor)));

@@ -98,6 +98,15 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn limit(&self, _new: &mut [f64], _old: &[f64], _free: &[bool]) -> bool {
         false
     }
+    /// Pulls a Newton solve's STARTING iterate into the law's domain, before
+    /// its first stamp (SPICE's `MODEINITJCT` role, N4 item 1a): `limit`
+    /// moves an iterate relative to the one it came from, so it cannot help
+    /// a start that already overflows the law (a cold cathode at 0 V under a
+    /// 50 V anode, an uncharged capacitor's node). `free` as in `limit`;
+    /// returns whether it moved a free terminal.
+    fn start(&self, _v: &mut [f64], _free: &[bool]) -> bool {
+        false
+    }
     fn regime_of(&self, _v: &[f64], _st: &Self::State, now: u8) -> u8 {
         now
     }
@@ -107,6 +116,14 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// `k` with `|f''| <= k |f'|` (the hub's curvature band); `None` keeps
     /// `NARROWEST_BAND` (R120 question 9 (a)).
     fn curvature(&self, _v: &[f64]) -> Option<f64> {
+        None
+    }
+    /// A two-terminal kind whose law is a junction's (anode pin 0, cathode
+    /// pin 1, the current into the anode `law.current(v) + GMIN_D v`): the
+    /// hub's band bounds it as it bounds a junction, its `f'' <= f' / vtn`
+    /// (N4 item 1b). `None`: the partition re-solves at every rail move
+    /// (`NARROWEST_BAND`), which a rail that ramps turns into a crawl.
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
         None
     }
     /// Classic's `elementI` for the kind, from the terminal voltages and an
@@ -239,18 +256,25 @@ impl<K: DeviceKernel> Placed<K> {
     /// terminals are unknowns below `writable` (a terminal on a boundary, or
     /// one resolved to an unknown at or past `writable`, a rail column or
     /// the other state's, is read, never written), and every free terminal
-    /// written back into `new`. Returns the kind's verdict: whether it
-    /// limited.
-    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd, writable: usize) -> bool {
+    /// written back into `new`. `old = None`: `new` is the solve's starting
+    /// iterate, and the kind's `start` runs instead (N4 item 1a). Returns the
+    /// kind's verdict: whether it limited.
+    pub(crate) fn limit(&self, new: &mut [f64], old: Option<&[f64]>, bnd: &Bnd, writable: usize) -> bool {
         let mut v_new = self.voltages(new, bnd);
-        let v_old = self.voltages(old, bnd);
         let mut local = [None; MAX_T];
         let mut free = [false; MAX_T];
         for t in 0..K::T {
             local[t] = bnd.local(&self.pins[t]).filter(|&l| l < writable);
             free[t] = local[t].is_some();
         }
-        if !self.k.limit(&mut v_new[..K::T], &v_old[..K::T], &free[..K::T]) {
+        let moved = match old {
+            Some(old) => {
+                let v_old = self.voltages(old, bnd);
+                self.k.limit(&mut v_new[..K::T], &v_old[..K::T], &free[..K::T])
+            }
+            None => self.k.start(&mut v_new[..K::T], &free[..K::T]),
+        };
+        if !moved {
             return false;
         }
         for t in 0..K::T {
@@ -517,16 +541,17 @@ impl KernelSet {
 
     /// Every device's Newton limiting on one iterate, in family then
     /// placement order (N1V item 2): `new` the solved iterate, `old` the one
-    /// it was solved about, both resolved through `bnd` as the stamp's are.
+    /// it was solved about, both resolved through `bnd` as the stamp's are
+    /// (`None`: `new` is the starting iterate, each kind's `start`).
     /// Returns whether any device moved it.
-    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd) -> bool {
+    pub(crate) fn limit(&self, new: &mut [f64], old: Option<&[f64]>, bnd: &Bnd) -> bool {
         self.limit_below(new, old, bnd, new.len())
     }
 
     /// [`Self::limit`] writing only unknowns below `writable`: a joint
     /// solve's state block (`new` that state's nodes and the rail after
     /// them, the rail read only).
-    pub(crate) fn limit_below(&self, new: &mut [f64], old: &[f64], bnd: &Bnd, writable: usize) -> bool {
+    pub(crate) fn limit_below(&self, new: &mut [f64], old: Option<&[f64]>, bnd: &Bnd, writable: usize) -> bool {
         let mut moved = false;
         for_each_kernel!(self, p => { moved |= p.limit(new, old, bnd, writable); });
         moved
@@ -546,6 +571,21 @@ impl KernelSet {
         for_each_kernel!(self, p => {
             currents[p.device as usize] = p.element_current(voltages);
         });
+    }
+
+    /// Every device as a junction (`DeviceKernel::junction_law`), in family
+    /// then placement order, for the hub's band; `None` where any device is
+    /// not junction-shaped.
+    pub(crate) fn as_junctions(&self) -> Option<Vec<crate::solve::DynJunction>> {
+        let mut out = Vec::new();
+        let mut all = true;
+        for_each_kernel!(self, p => {
+            match p.k.junction_law() {
+                Some(law) if p.t() == 2 => out.push(crate::solve::DynJunction { anode: p.pins[0], cathode: p.pins[1], law }),
+                _ => all = false,
+            }
+        });
+        all.then_some(out)
     }
 
     /// Every device index in the set.
@@ -628,6 +668,11 @@ pub(crate) fn pnjlim(vnew: f64, vold: f64, vt: f64, vcrit: f64) -> f64 {
     }
 }
 
+/// The junction current past which [`TestExpDiode::start`] treats a
+/// starting iterate as outside the law's domain.
+#[cfg(test)]
+const START_I_MAX: f64 = 1e3;
+
 /// `i = Is (exp(vd / vt) - 1) + GMIN vd`, no tangent: params `[vt, is,
 /// limiting]`, `limiting = 0` turning `limit` off (the test's control).
 #[cfg(test)]
@@ -642,6 +687,10 @@ pub(crate) struct TestExpDiode {
 impl TestExpDiode {
     fn from_params(p: &[f64]) -> Self {
         TestExpDiode { vt: p[0], is: p[1], limiting: p[2] != 0.0 }
+    }
+
+    fn vcrit(&self) -> f64 {
+        self.vt * (self.vt / (std::f64::consts::SQRT_2 * self.is)).ln()
     }
 }
 
@@ -671,7 +720,7 @@ impl DeviceKernel for TestExpDiode {
         if !self.limiting {
             return false;
         }
-        let vcrit = self.vt * (self.vt / (std::f64::consts::SQRT_2 * self.is)).ln();
+        let vcrit = self.vcrit();
         let want = new[0] - new[1];
         let vd = pnjlim(want, old[0] - old[1], self.vt, vcrit);
         if vd == want {
@@ -686,6 +735,36 @@ impl DeviceKernel for TestExpDiode {
             return false;
         }
         true
+    }
+    /// A start past [`START_I_MAX`]'s voltage, a current no board carries,
+    /// is taken as one `pnjlim` step from `vcrit`, so the first stamp is
+    /// finite whatever a cold guess or an uncharged node put across it. A
+    /// warm start at any real operating point (49 A at 0.93 V here) is left
+    /// alone: limiting it from `vcrit` would only cost iterations.
+    fn start(&self, v: &mut [f64], free: &[bool]) -> bool {
+        if !self.limiting {
+            return false;
+        }
+        let want = v[0] - v[1];
+        if want <= self.vt * (START_I_MAX / self.is + 1.0).ln() {
+            return false;
+        }
+        let vcrit = self.vcrit();
+        let vd = pnjlim(want, vcrit, self.vt, vcrit);
+        if vd == want {
+            return false;
+        }
+        if free[0] {
+            v[0] = v[1] + vd;
+        } else if free[1] {
+            v[1] = v[0] - vd;
+        } else {
+            return false;
+        }
+        true
+    }
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
+        Some(crate::devices::led::JunctionLaw { vtn: self.vt, is: self.is, vsat: f64::INFINITY })
     }
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
         self.is * (((v[0] - v[1]) / self.vt).exp() - 1.0)
@@ -767,6 +846,10 @@ impl DeviceKernel for TestDiode {
             out.g[1][0] = -g;
             out.g[1][1] = g;
         }
+    }
+
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
+        Some(self.law)
     }
 
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
@@ -873,13 +956,13 @@ mod tests {
         let voltages = [0.0, 50.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let (mut new, old) = ([0.0], [49.4]);
-        assert!(p.limit(&mut new, &old, &bnd, 1), "the kind limited");
+        assert!(p.limit(&mut new, Some(&old), &bnd, 1), "the kind limited");
         let vd = 50.0 - new[0];
         assert!(vd > 0.6 && vd < 0.9, "the junction moved about one e-fold past 0.6 V, not to 50 V: {vd}");
         // Neither terminal free (the cathode an unknown past `writable`):
         // nothing to move, no limit.
         let mut new = [0.0];
-        assert!(!p.limit(&mut new, &old, &bnd, 0));
+        assert!(!p.limit(&mut new, Some(&old), &bnd, 0));
         assert_eq!(new, [0.0]);
     }
 

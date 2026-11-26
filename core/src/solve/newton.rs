@@ -165,13 +165,18 @@ where
 /// a device kernel's `limit`): `limit(new, old)` may pull each solved iterate
 /// back toward the one it came from before the convergence test, and an
 /// iterate it moved never passes (SPICE's rule: a limited step is not a
-/// converged one). A separate body, so a partition without a kernel keeps
-/// the loop it always ran.
+/// converged one). `limit(x, None)` first pulls the starting iterate into
+/// the laws' domain (a kind's `start`, N4 item 1a): a cold guess can put a
+/// fixed 50 V across a junction whose cathode is the unknown, and no limit
+/// between iterates repairs the first stamp. A limit that fires on every
+/// iterate ends at `NEWTON_MAX` unconverged, as any solve that does not
+/// settle. A separate body, so a partition without a kernel keeps the loop
+/// it always ran.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_limited_on<F, L>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, mut stamp: F, mut limit: L) -> Result<(NewtonResult, lu::LuFactorization), String>
 where
     F: FnMut(&[f64], &mut [f64], &mut [f64]),
-    L: FnMut(&mut [f64], &[f64]) -> bool,
+    L: FnMut(&mut [f64], Option<&[f64]>) -> bool,
 {
     debug_assert!(n <= size);
     debug_assert_eq!(x_init.len(), size);
@@ -182,11 +187,14 @@ where
     }
     let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { NEWTON_MAX };
     let mut x = x_init.to_vec();
+    if !linear {
+        limit(&mut x, None);
+    }
     let mut iterations = 0u32;
     loop {
         iterations += 1;
         let (mut solved, factors) = iterate(size, &x, hub, &mut stamp)?;
-        let limited = !linear && limit(&mut solved, &x);
+        let limited = !linear && limit(&mut solved, Some(&x));
         let mut converged = !forced_unconverged && !limited;
         for k in 0..n {
             let (new, old) = (solved[k], x[k]);
@@ -202,7 +210,7 @@ where
             if polish {
                 iterations += 1;
                 let (mut polished, polish_factors) = iterate(size, &x, hub, &mut stamp)?;
-                limit(&mut polished, &x);
+                limit(&mut polished, Some(&x));
                 return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
             }
             return Ok((NewtonResult { x, iterations, converged: true }, factors));
@@ -421,6 +429,27 @@ fn test_overrides(linear: bool, polish: bool) -> (bool, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_limit_that_fires_on_every_iterate_ends_unconverged_at_the_cap() {
+        // N4 item 1a: a limited iterate never passes, so a limit that never
+        // stops firing must end the solve at NEWTON_MAX, not loop.
+        let mut calls = 0u32;
+        let (r, _) = super::solve_limited_on(1, 1, &[0.0], false, true, None, |_x, a, b| {
+            a[0] = 1.0;
+            b[0] = 1.0;
+        }, |new, old| {
+            calls += 1;
+            if old.is_some() {
+                new[0] += 1e-3;
+            }
+            old.is_some()
+        })
+        .expect("finite");
+        assert!(!r.converged);
+        assert_eq!(r.iterations, super::NEWTON_MAX);
+        assert_eq!(calls, super::NEWTON_MAX + 1, "one start, then one per iterate");
+    }
+
     use super::*;
 
     /// A one-node circuit: a 1 kΩ resistor from a 10 V source to the node,
