@@ -98,6 +98,15 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn limit(&self, _new: &mut [f64], _old: &[f64], _free: &[bool]) -> bool {
         false
     }
+    /// Pulls a Newton solve's STARTING iterate into the law's domain, before
+    /// its first stamp (SPICE's `MODEINITJCT` role, N4 item 1a): `limit`
+    /// moves an iterate relative to the one it came from, so it cannot help
+    /// a start that already overflows the law (a cold cathode at 0 V under a
+    /// 50 V anode, an uncharged capacitor's node). `free` as in `limit`;
+    /// returns whether it moved a free terminal.
+    fn start(&self, _v: &mut [f64], _free: &[bool]) -> bool {
+        false
+    }
     fn regime_of(&self, _v: &[f64], _st: &Self::State, now: u8) -> u8 {
         now
     }
@@ -107,6 +116,14 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// `k` with `|f''| <= k |f'|` (the hub's curvature band); `None` keeps
     /// `NARROWEST_BAND` (R120 question 9 (a)).
     fn curvature(&self, _v: &[f64]) -> Option<f64> {
+        None
+    }
+    /// A two-terminal kind whose law is a junction's (anode pin 0, cathode
+    /// pin 1, the current into the anode `law.current(v) + GMIN_D v`): the
+    /// hub's band bounds it as it bounds a junction, its `f'' <= f' / vtn`
+    /// (N4 item 1b). `None`: the partition re-solves at every rail move
+    /// (`NARROWEST_BAND`), which a rail that ramps turns into a crawl.
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
         None
     }
     /// Classic's `elementI` for the kind, from the terminal voltages and an
@@ -166,6 +183,12 @@ impl<K: DeviceKernel> Placed<K> {
     #[inline]
     pub(crate) fn t(&self) -> usize {
         K::T
+    }
+
+    /// Whether its kind has charges.
+    #[inline]
+    pub(crate) fn dynamic(&self) -> bool {
+        K::DYNAMIC
     }
 
     #[inline]
@@ -239,18 +262,25 @@ impl<K: DeviceKernel> Placed<K> {
     /// terminals are unknowns below `writable` (a terminal on a boundary, or
     /// one resolved to an unknown at or past `writable`, a rail column or
     /// the other state's, is read, never written), and every free terminal
-    /// written back into `new`. Returns the kind's verdict: whether it
-    /// limited.
-    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd, writable: usize) -> bool {
+    /// written back into `new`. `old = None`: `new` is the solve's starting
+    /// iterate, and the kind's `start` runs instead (N4 item 1a). Returns the
+    /// kind's verdict: whether it limited.
+    pub(crate) fn limit(&self, new: &mut [f64], old: Option<&[f64]>, bnd: &Bnd, writable: usize) -> bool {
         let mut v_new = self.voltages(new, bnd);
-        let v_old = self.voltages(old, bnd);
         let mut local = [None; MAX_T];
         let mut free = [false; MAX_T];
         for t in 0..K::T {
             local[t] = bnd.local(&self.pins[t]).filter(|&l| l < writable);
             free[t] = local[t].is_some();
         }
-        if !self.k.limit(&mut v_new[..K::T], &v_old[..K::T], &free[..K::T]) {
+        let moved = match old {
+            Some(old) => {
+                let v_old = self.voltages(old, bnd);
+                self.k.limit(&mut v_new[..K::T], &v_old[..K::T], &free[..K::T])
+            }
+            None => self.k.start(&mut v_new[..K::T], &free[..K::T]),
+        };
+        if !moved {
             return false;
         }
         for t in 0..K::T {
@@ -259,6 +289,54 @@ impl<K: DeviceKernel> Placed<K> {
             }
         }
         true
+    }
+
+    /// The charge companion's stamp about the iterate `x` (N4 item 2): each
+    /// terminal's charge current `i_q = alpha q + hist` and its Jacobian
+    /// `alpha C`, rows as [`Self::stamp`] assembles them (the stamp's own
+    /// `i` and `g` are not repeated: the two superpose). `hist` the
+    /// device's per-terminal history (`be_hist`, `trap_hist`, a BDF2
+    /// stage's).
+    pub(crate) fn stamp_charge(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+        let v = self.voltages(x, bnd);
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        for k in 0..K::T {
+            let Some(lk) = bnd.local(&self.pins[k]) else { continue };
+            let mut rhs = alpha * e.q[k] + hist[k];
+            for l in 0..K::T {
+                if let Some(ll) = bnd.local(&self.pins[l]) {
+                    let g = alpha * e.c[k][l];
+                    a[lk * size + ll] += g;
+                    rhs -= g * v[l];
+                }
+            }
+            b[lk] -= rhs;
+        }
+    }
+
+    /// Each terminal's charge at the solved `x` into `q`, and its charge
+    /// current `alpha q + hist` into `i`.
+    pub(crate) fn charge_end(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+        let v = self.voltages(x, bnd);
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        for k in 0..K::T {
+            q[k] = e.q[k];
+            i[k] = alpha * e.q[k] + hist[k];
+        }
+    }
+
+    /// The evaluation at the published voltages with the committed charge
+    /// currents `iq` (one per terminal) added to its terminal currents.
+    fn eval_global_with(&self, voltages: &[f64], iq: Option<&[f64]>) -> ([f64; MAX_T], Eval) {
+        let (v, mut e) = self.eval_global(voltages);
+        if let Some(iq) = iq {
+            for k in 0..K::T {
+                e.i[k] += iq[k];
+            }
+        }
+        (v, e)
     }
 
     /// Every terminal's node and current at the published voltages, for the
@@ -517,16 +595,17 @@ impl KernelSet {
 
     /// Every device's Newton limiting on one iterate, in family then
     /// placement order (N1V item 2): `new` the solved iterate, `old` the one
-    /// it was solved about, both resolved through `bnd` as the stamp's are.
+    /// it was solved about, both resolved through `bnd` as the stamp's are
+    /// (`None`: `new` is the starting iterate, each kind's `start`).
     /// Returns whether any device moved it.
-    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd) -> bool {
+    pub(crate) fn limit(&self, new: &mut [f64], old: Option<&[f64]>, bnd: &Bnd) -> bool {
         self.limit_below(new, old, bnd, new.len())
     }
 
     /// [`Self::limit`] writing only unknowns below `writable`: a joint
     /// solve's state block (`new` that state's nodes and the rail after
     /// them, the rail read only).
-    pub(crate) fn limit_below(&self, new: &mut [f64], old: &[f64], bnd: &Bnd, writable: usize) -> bool {
+    pub(crate) fn limit_below(&self, new: &mut [f64], old: Option<&[f64]>, bnd: &Bnd, writable: usize) -> bool {
         let mut moved = false;
         for_each_kernel!(self, p => { moved |= p.limit(new, old, bnd, writable); });
         moved
@@ -546,6 +625,95 @@ impl KernelSet {
         for_each_kernel!(self, p => {
             currents[p.device as usize] = p.element_current(voltages);
         });
+    }
+
+    /// How many charge slots the set's dynamic devices take in a stepped
+    /// partition's state (N4 item 2): one per terminal of each, in family
+    /// then placement order.
+    pub(crate) fn charge_slots(&self) -> usize {
+        let mut n = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                n += p.t();
+            }
+        });
+        n
+    }
+
+    /// Stamps every dynamic device's charge companion about `x`: slot `s`'s
+    /// history `hist[s]`, every slot's `alpha`.
+    pub(crate) fn stamp_charges(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                s += p.t();
+            }
+        });
+    }
+
+    /// Every charge slot's charge and charge current at the solved `x`.
+    pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                let t = p.t();
+                p.charge_end(x, bnd, alpha, &hist[s..s + t], &mut q[s..s + t], &mut i[s..s + t]);
+                s += t;
+            }
+        });
+    }
+
+    /// Every dynamic device's index and its slots' range, in slot order.
+    pub(crate) fn charge_devices(&self) -> Vec<(usize, std::ops::Range<usize>)> {
+        #[allow(unused_mut)]
+        let mut out = Vec::new();
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                out.push((p.device as usize, s..s + p.t()));
+                s += p.t();
+            }
+        });
+        out
+    }
+
+    /// [`Self::add_leaving`] with each dynamic device's committed charge
+    /// currents (`charge(device)`, one per terminal) added: a set placed
+    /// globally, the source KCL.
+    pub(crate) fn add_leaving_charged(&self, voltages: &[f64], leaving: &mut [f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>) {
+        for_each_kernel!(self, p => {
+            let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+            let (_, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+            for t in 0..p.t() {
+                leaving[p.pins[t].node] += e.i[t];
+            }
+        });
+    }
+
+    /// [`Self::publish_element_currents`] with the committed charge currents
+    /// in each dynamic device's `elementI`.
+    pub(crate) fn publish_element_currents_charged(&self, voltages: &[f64], currents: &mut [f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>) {
+        for_each_kernel!(self, p => {
+            let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+            let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+            currents[p.device as usize] = p.k.element_current(&v[..p.t()], &e);
+        });
+    }
+
+    /// Every device as a junction (`DeviceKernel::junction_law`), in family
+    /// then placement order, for the hub's band; `None` where any device is
+    /// not junction-shaped.
+    pub(crate) fn as_junctions(&self) -> Option<Vec<crate::solve::DynJunction>> {
+        let mut out = Vec::new();
+        let mut all = true;
+        for_each_kernel!(self, p => {
+            match p.k.junction_law() {
+                Some(law) if p.t() == 2 => out.push(crate::solve::DynJunction { anode: p.pins[0], cathode: p.pins[1], law }),
+                _ => all = false,
+            }
+        });
+        all.then_some(out)
     }
 
     /// Every device index in the set.
@@ -628,6 +796,11 @@ pub(crate) fn pnjlim(vnew: f64, vold: f64, vt: f64, vcrit: f64) -> f64 {
     }
 }
 
+/// The junction current past which [`TestExpDiode::start`] treats a
+/// starting iterate as outside the law's domain.
+#[cfg(test)]
+const START_I_MAX: f64 = 1e3;
+
 /// `i = Is (exp(vd / vt) - 1) + GMIN vd`, no tangent: params `[vt, is,
 /// limiting]`, `limiting = 0` turning `limit` off (the test's control).
 #[cfg(test)]
@@ -642,6 +815,10 @@ pub(crate) struct TestExpDiode {
 impl TestExpDiode {
     fn from_params(p: &[f64]) -> Self {
         TestExpDiode { vt: p[0], is: p[1], limiting: p[2] != 0.0 }
+    }
+
+    fn vcrit(&self) -> f64 {
+        self.vt * (self.vt / (std::f64::consts::SQRT_2 * self.is)).ln()
     }
 }
 
@@ -671,7 +848,7 @@ impl DeviceKernel for TestExpDiode {
         if !self.limiting {
             return false;
         }
-        let vcrit = self.vt * (self.vt / (std::f64::consts::SQRT_2 * self.is)).ln();
+        let vcrit = self.vcrit();
         let want = new[0] - new[1];
         let vd = pnjlim(want, old[0] - old[1], self.vt, vcrit);
         if vd == want {
@@ -687,23 +864,58 @@ impl DeviceKernel for TestExpDiode {
         }
         true
     }
+    /// A start past [`START_I_MAX`]'s voltage, a current no board carries,
+    /// is taken as one `pnjlim` step from `vcrit`, so the first stamp is
+    /// finite whatever a cold guess or an uncharged node put across it. A
+    /// warm start at any real operating point (49 A at 0.93 V here) is left
+    /// alone: limiting it from `vcrit` would only cost iterations.
+    fn start(&self, v: &mut [f64], free: &[bool]) -> bool {
+        if !self.limiting {
+            return false;
+        }
+        let want = v[0] - v[1];
+        if want <= self.vt * (START_I_MAX / self.is + 1.0).ln() {
+            return false;
+        }
+        let vcrit = self.vcrit();
+        let vd = pnjlim(want, vcrit, self.vt, vcrit);
+        if vd == want {
+            return false;
+        }
+        if free[0] {
+            v[0] = v[1] + vd;
+        } else if free[1] {
+            v[1] = v[0] - vd;
+        } else {
+            return false;
+        }
+        true
+    }
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
+        Some(crate::devices::led::JunctionLaw { vtn: self.vt, is: self.is, vsat: f64::INFINITY })
+    }
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
         self.is * (((v[0] - v[1]) / self.vt).exp() - 1.0)
     }
 }
 
-/// A capacitor as a kernel: `q = C (v0 - v1)`, params `[c]`. `DYNAMIC`, so
-/// its partition steps; its charge is not integrated yet (the decline).
+/// A capacitor as a kernel: `q = C (v0 - v1)`, params `[c]`; with `[c, vtn,
+/// is, vsat]` a junction diode (`led::JunctionLaw`, GMIN included as the
+/// companion's) with that junction capacitance across it (N4 item 2's
+/// charged diode). `DYNAMIC`, so its partition steps and integrates its
+/// charge.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TestCharge {
     pub c: f64,
+    pub law: Option<crate::devices::led::JunctionLaw>,
 }
 
 #[cfg(test)]
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
-        TestCharge { c: p[0] }
+        let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
+        TestCharge { c: p[0], law }
     }
 }
 
@@ -715,8 +927,22 @@ impl DeviceKernel for TestCharge {
     const REGIMES: u8 = 1;
     type State = ();
     fn eval(&self, v: &[f64], _st: &(), _regime: u8, want: Want, out: &mut Eval) {
+        let vd = v[0] - v[1];
+        if let Some(law) = self.law {
+            use crate::devices::led::GMIN_D;
+            let i = law.current(vd) + GMIN_D * vd;
+            out.i[0] = i;
+            out.i[1] = -i;
+            if want.jacobian {
+                let (g, _) = law.companion(vd);
+                out.g[0][0] = g;
+                out.g[0][1] = -g;
+                out.g[1][0] = -g;
+                out.g[1][1] = g;
+            }
+        }
         if want.charge {
-            out.q[0] = self.c * (v[0] - v[1]);
+            out.q[0] = self.c * vd;
             out.q[1] = -out.q[0];
             out.c[0][0] = self.c;
             out.c[0][1] = -self.c;
@@ -724,8 +950,17 @@ impl DeviceKernel for TestCharge {
             out.c[1][1] = self.c;
         }
     }
-    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
-        e.i[0]
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
+        self.law
+    }
+    /// The terminal current into pin 0, the charge current included (the
+    /// published `e` carries it): a capacitor's series current, a diode's
+    /// GMIN-free law plus that.
+    fn element_current(&self, v: &[f64], e: &Eval) -> f64 {
+        match self.law {
+            Some(_) => e.i[0] - crate::devices::led::GMIN_D * (v[0] - v[1]),
+            None => e.i[0],
+        }
     }
 }
 
@@ -767,6 +1002,10 @@ impl DeviceKernel for TestDiode {
             out.g[1][0] = -g;
             out.g[1][1] = g;
         }
+    }
+
+    fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
+        Some(self.law)
     }
 
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
@@ -873,13 +1112,13 @@ mod tests {
         let voltages = [0.0, 50.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let (mut new, old) = ([0.0], [49.4]);
-        assert!(p.limit(&mut new, &old, &bnd, 1), "the kind limited");
+        assert!(p.limit(&mut new, Some(&old), &bnd, 1), "the kind limited");
         let vd = 50.0 - new[0];
         assert!(vd > 0.6 && vd < 0.9, "the junction moved about one e-fold past 0.6 V, not to 50 V: {vd}");
         // Neither terminal free (the cathode an unknown past `writable`):
         // nothing to move, no limit.
         let mut new = [0.0];
-        assert!(!p.limit(&mut new, &old, &bnd, 0));
+        assert!(!p.limit(&mut new, Some(&old), &bnd, 0));
         assert_eq!(new, [0.0]);
     }
 
@@ -945,6 +1184,7 @@ impl crate::snapshot::HeapBytes for TestCharge {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
         n
     }
 }

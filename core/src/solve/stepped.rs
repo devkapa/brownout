@@ -964,7 +964,8 @@ fn take_trbdf2(
     // the lag's exact exponential over the stage's real interval `(1 - g) h`,
     // driven by that stage's own end power, never over `h_2`.
     let nt = thermistor_slot(shape, 0);
-    vh[nt..].copy_from_slice(&a.vc[nt..]);
+    let nk = kernel_charge_slot(shape);
+    vh[nt..nk].copy_from_slice(&a.vc[nt..nk]);
     let h_2 = h * (1.0 - g) / (2.0 - g);
     let mut b = solve_step(shape, live_params, h_2, &vh, &a.x, &a.i, Method::Be, newton_iters, ic_ctx, at, false)?;
     for (j, th) in shape.thermistors.iter().enumerate() {
@@ -1707,12 +1708,12 @@ fn solve_two_state(
 /// nodes written back and the rail left alone. Returns whether either
 /// limited.
 #[allow(clippy::too_many_arguments)]
-fn limit_states(set: &crate::devices::kernel::KernelSet, new: &mut [f64], old: &[f64], n: usize, rail: usize, u_fixed: f64, bnd_on: &Bnd, bnd_off: &Bnd) -> bool {
+fn limit_states(set: &crate::devices::kernel::KernelSet, new: &mut [f64], old: Option<&[f64]>, n: usize, rail: usize, u_fixed: f64, bnd_on: &Bnd, bnd_off: &Bnd) -> bool {
     let at = |z: &[f64], s: usize| -> Vec<f64> { z[s * n..(s + 1) * n].iter().copied().chain(std::iter::once(z.get(rail).copied().unwrap_or(u_fixed))).collect() };
     let mut moved = false;
     for (s, bnd) in [(0usize, bnd_on), (1, bnd_off)] {
-        let (mut new_s, old_s) = (at(new, s), at(old, s));
-        if set.limit_below(&mut new_s, &old_s, bnd, n) {
+        let (mut new_s, old_s) = (at(new, s), old.map(|o| at(o, s)));
+        if set.limit_below(&mut new_s, old_s.as_deref(), bnd, n) {
             new[s * n..(s + 1) * n].copy_from_slice(&new_s[..n]);
             moved = true;
         }
@@ -2119,6 +2120,7 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
     stamp_ics_into_dyn(size, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x);
     stamp_junctions(&shape.junctions, size, &mut a, &mut b, x, bnd);
     crate::solve::stamp_shape_kernels(shape, size, &mut a, &mut b, x, bnd);
+    stamp_kernel_charges(shape, step.0, vc_from, step.1, step.2, size, &mut a, &mut b, x, bnd);
     if let Some(e) = exact {
         e.apply(size, &mut a, &mut b);
     }
@@ -2202,6 +2204,7 @@ fn stamp_step(
     stamp_ics_into_dyn(size, a, b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x);
     stamp_junctions(&shape.junctions, size, a, b, x, bnd);
     crate::solve::stamp_shape_kernels(shape, size, a, b, x, bnd);
+    stamp_kernel_charges(shape, h, vc_from, i_prev, method, size, a, b, x, bnd);
 }
 
 /// The rail's capacitor cluster in a partition: the local nodes the rail
@@ -2294,6 +2297,9 @@ impl ChargeBalance {
         stamp_ics_into_dyn(size, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, z);
         stamp_junctions(&shape.junctions, size, &mut a, &mut b, z, bnd);
         crate::solve::stamp_shape_kernels(shape, size, &mut a, &mut b, z, bnd);
+        // A kernel's charge is a capacitor's, but none is in the rail's
+        // cluster (that walk reads `shape.capacitors`): its companion stays.
+        stamp_kernel_charges(shape, h, vc_from, &no_history, Method::Be, size, &mut a, &mut b, z, bnd);
         row.copy_from_slice(&a[n * size..(n + 1) * size]);
         let mut rhs = b[n];
         for &l in &self.nodes {
@@ -2489,6 +2495,22 @@ fn state_device_ends(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h
         vc[nt + k] = thermistor_next(params, vc_from[nt + k], v, h);
         i[nt + k] = v;
     }
+    // N4 item 2: each dynamic kernel terminal's charge at the solved `x`
+    // and its charge current on the step's companion.
+    if let Some(set) = &shape.kernels {
+        kernel_charge_ends(shape, set, h, method, vc_from, i_prev, x, bnd, vc, i);
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn kernel_charge_ends(shape: &DynShape, set: &crate::devices::kernel::KernelSet, h: f64, method: Method, vc_from: &[f64], i_prev: &[f64], x: &[f64], bnd: &Bnd, vc: &mut [f64], i: &mut [f64]) {
+    let k0 = kernel_charge_slot(shape);
+    let nq = set.charge_slots();
+    if nq > 0 {
+        let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
+        set.charge_ends(x, bnd, alpha, &hist, &mut vc[k0..k0 + nq], &mut i[k0..k0 + nq]);
+    }
 }
 
 /// Classic's `thermistorResistance`: `max(1, rNominal exp(beta (1/T - 1/T0)))`,
@@ -2529,8 +2551,58 @@ pub(crate) fn thermistor_slot(shape: &DynShape, k: usize) -> usize {
 /// current, with its terminal voltage beside it), then two per coupled
 /// inductor (winding 1's, winding 2's), W1h H4b, then one per thermistor (its
 /// body temperature, with its end voltage beside it), W1h H4c.
+#[inline]
 pub(crate) fn state_slots(shape: &DynShape) -> usize {
+    let n = kernel_charge_slot(shape);
+    match &shape.kernels {
+        None => n,
+        Some(set) => n + set.charge_slots(),
+    }
+}
+
+/// The first state slot of the device kernels' charges (N4 item 2): after
+/// the thermistors', one per terminal of each dynamic kernel, its charge in
+/// `vc` and its charge current in `i` (a capacitor's pair, per terminal).
+pub(crate) fn kernel_charge_slot(shape: &DynShape) -> usize {
     thermistor_slot(shape, shape.thermistors.len())
+}
+
+/// The charge companion's `(alpha, history)` of every kernel charge slot
+/// for a step of `h` by `method` from the committed `(q_prev, i_prev)`
+/// (`kernel::be_hist`, `kernel::trap_hist`): a capacitor's companion, read
+/// per terminal on the charge. TR-BDF2's second stage is the backward
+/// Euler one from its BDF2 history `vh` (`take_trbdf2`), as a capacitor's.
+fn kernel_charge_hist(h: f64, method: Method, q_prev: &[f64], i_prev: &[f64]) -> (f64, Vec<f64>) {
+    use crate::devices::kernel::{be_hist, trap_hist};
+    match method {
+        Method::Be => (1.0 / h, q_prev.iter().map(|&q| be_hist(q, h)).collect()),
+        Method::Trap => (2.0 / h, q_prev.iter().zip(i_prev).map(|(&q, &i)| trap_hist(q, i, h)).collect()),
+    }
+}
+
+/// Stamps every dynamic kernel's charge companion (N4 item 2) beside the
+/// static stamp `stamp_shape_kernels` made; nothing where no kernel has
+/// charges.
+/// The check inlines into every stamp; the work stays out of line, so a
+/// partition without a kernel (the SAP-1's) pays one `Option` test.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn stamp_kernel_charges(shape: &DynShape, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
+    if let Some(set) = &shape.kernels {
+        stamp_kernel_charges_of(shape, set, h, vc_from, i_prev, method, size, a, b, x, bnd);
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn stamp_kernel_charges_of(shape: &DynShape, set: &crate::devices::kernel::KernelSet, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
+    let k0 = kernel_charge_slot(shape);
+    let nq = set.charge_slots();
+    if nq == 0 {
+        return;
+    }
+    let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
+    set.stamp_charges(size, a, b, x, bnd, alpha, &hist);
 }
 
 /// Whether a partition holds state past its capacitors (a winding, W1h H4b,
@@ -2538,8 +2610,12 @@ pub(crate) fn state_slots(shape: &DynShape) -> usize {
 /// The capacitor-current work's rules (the extrapolated trapezoid and
 /// TR-BDF2, the sub-floor sliver, the dense output's Hermite) were derived
 /// for capacitors' real, negative rates, and stay off where one is held.
+///
+/// A kernel's charge (N4 item 2, ruling R164) is not such state: it is a
+/// capacitor's, integrated on the same companions, so TR-BDF2 and the
+/// extrapolation stay on for its partition.
 fn holds_state_devices(shape: &DynShape) -> bool {
-    state_slots(shape) > shape.capacitors.len()
+    kernel_charge_slot(shape) > shape.capacitors.len()
 }
 
 /// The tiny step size classic's own load-time seed uses (spec §10.2 point 5:
@@ -3843,6 +3919,30 @@ impl SteppedSolver {
     /// the seed then holds as each winding's current (a current source at
     /// `SEED_H`, as a capacitor's charge holds its voltage). Whether this
     /// solver holds the winding.
+    /// N4 item 2: each dynamic kernel's charges (`carry::FAMILY_KERNEL_CHARGE`).
+    pub(crate) fn carry_kernel_charges(&self, out: &mut Vec<(usize, u32, Vec<f64>)>) {
+        for part in self.partitions.values().filter(|p| !p.parked) {
+            let Some(set) = &part.shape.kernels else { continue };
+            let k0 = kernel_charge_slot(&part.shape);
+            out.extend(set.charge_devices().into_iter().map(|(d, r)| (d, crate::carry::FAMILY_KERNEL_CHARGE, part.vc[k0 + r.start..k0 + r.end].to_vec())));
+        }
+    }
+
+    /// The carry's seed of dynamic kernel `device`'s charges, before the
+    /// first solve (as [`Self::seed_vc`]). Whether this solver holds it.
+    pub(crate) fn seed_kernel_charge(&mut self, device: usize, values: &[f64]) -> bool {
+        let mut found = false;
+        for part in self.partitions.values_mut() {
+            let Some(set) = &part.shape.kernels else { continue };
+            let k0 = kernel_charge_slot(&part.shape);
+            if let Some((_, r)) = set.charge_devices().into_iter().find(|(d, _)| *d == device) {
+                part.vc[k0 + r.start..k0 + r.end].copy_from_slice(&values[..r.len()]);
+                found = true;
+            }
+        }
+        found
+    }
+
     pub(crate) fn seed_winding(&mut self, device: usize, values: &[f64]) -> bool {
         let mut found = false;
         for part in self.partitions.values_mut() {
@@ -3901,6 +4001,22 @@ impl SteppedSolver {
 
     /// W1h H4b: a coupled inductor's committed winding currents and its
     /// windings' `(a, b)` nodes, `None` when no partition of this solver holds it.
+    /// A dynamic device kernel's committed charge current per terminal
+    /// (N4 item 2), for the global KCL and its `elementI`; `None` for any
+    /// other device or one not in a live partition.
+    pub(crate) fn kernel_charge_currents(&self, device: usize) -> Option<[f64; crate::devices::kernel::MAX_T]> {
+        self.partitions.values().filter(|p| !p.parked).find_map(|part| {
+            let set = part.shape.kernels.as_ref()?;
+            let (_, range) = set.charge_devices().into_iter().find(|(d, _)| *d == device)?;
+            let k0 = kernel_charge_slot(&part.shape);
+            let mut out = [0.0; crate::devices::kernel::MAX_T];
+            for (t, s) in range.enumerate() {
+                out[t] = part.i_prev[k0 + s];
+            }
+            Some(out)
+        })
+    }
+
     pub(crate) fn coupled_state(&self, device: usize) -> Option<([f64; 2], [(usize, usize); 2])> {
         self.partitions.values().filter(|p| !p.parked).find_map(|part| {
             let k = part.shape.coupled.iter().position(|m| m.device_index == device)?;
@@ -6901,7 +7017,8 @@ impl SteppedSolver {
 /// The step-doubling comparison of the coarse step against the two halves:
 /// the error ratio, the share of it that is a ring of the series currents, and
 /// the ratio of everything else ([`attempt_step`]).
-fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &[f64], i_prev: &[f64], shape_n: usize, nc: usize, nt: usize, trap_run: bool) -> (f64, f64, f64) {
+#[allow(clippy::too_many_arguments)]
+fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &[f64], i_prev: &[f64], shape_n: usize, nc: usize, nt: usize, nk: usize, trap_run: bool) -> (f64, f64, f64) {
     let mut ratio = 0.0f64;
     let mut ringing = 0.0f64;
     for k in 0..shape_n {
@@ -6961,10 +7078,24 @@ fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &
     // W1h H4c: a thermistor's body temperature against classic's
     // `ABS_TEMPERATURE`, as `estimateStepError` compares `thermalTemps`; a
     // shorter step improves it. Its end voltage is no history.
-    for i in nt..vc0.len() {
+    for i in nt..nk {
         let r = (coarse.vc[i] - fine.vc[i]).abs() / (ABS_TEMPERATURE + REL_TOL * coarse.vc[i].abs().max(fine.vc[i].abs()));
         ratio = ratio.max(r);
         rest = rest.max(r);
+    }
+    // N4 item 2: a kernel terminal's charge current against `ABS_CURRENT`
+    // in every run (its charge is a function of node voltages the loop
+    // above compared; the current is what a step's length errs in, and the
+    // history a trapezoidal step reads), a ring read as a capacitor's is.
+    for i in nk..vc0.len() {
+        let (ci, fi) = (coarse.i[i], fine.i[i]);
+        let ri = (ci - fi).abs() / (ABS_CURRENT + REL_TOL * ci.abs().max(fi.abs()));
+        ratio = ratio.max(ri);
+        if trap_run && (fine.i[i] - i_prev[i]).abs() < 0.5 * (fine.i[i] - 2.0 * mid.i[i] + i_prev[i]).abs() {
+            ringing = ringing.max(ri);
+        } else {
+            rest = rest.max(ri);
+        }
     }
     if let (Some((qc, _)), Some((qf, _))) = (coarse.rail_q, fine.rail_q) {
         ratio = ratio.max(rel_error(qc, qf));
@@ -7032,7 +7163,7 @@ fn attempt_step(
         other => other?,
     };
 
-    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), trap_run);
+    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), trap_run);
     #[cfg(test)]
     LAST_DIFF.with(|d| *d.borrow_mut() = coarse.x.iter().zip(&fine.x).map(|(c, f)| c - f).collect());
     if let Some(c) = coarse_x {
@@ -7090,7 +7221,7 @@ fn attempt_trbdf2_extrapolated(
     let coarse = take_trbdf2(shape, live_params, h, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h)?;
     let mid = take_trbdf2(shape, live_params, h / 2.0, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h / 2.0)?;
     let fine = take_trbdf2(shape, live_params, h / 2.0, &mid.vc, &mid.x, &mid.i, newton_iters, ic_ctx, t0 + h)?;
-    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), true);
+    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), true);
     // No ring is excused: a shorter step does shrink a TR-BDF2's error.
     let rest = rest.max(ringing);
     if let Some(c) = coarse_x {
