@@ -791,6 +791,15 @@ pub(crate) fn floors(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, b
             junction_rows[l] += ulps * g * (j.law.vtn + v.abs());
         }
     }
+    // A device kernel's rows likewise, by its gross terms (N2V item 6).
+    if let Some(set) = &shape.kernels {
+        let xu: Vec<f64> = x[..n].iter().copied().chain(std::iter::once(u)).collect();
+        set.for_each_terminal_at(&xu, bnd, |pin, _, gross| {
+            if let Some(l) = bnd.local(pin) {
+                junction_rows[l] += ulps * gross;
+            }
+        });
+    }
     let w: Vec<f64> = rho.iter().zip(&junction_rows).map(|(a, b)| a + b).collect();
     let w1: Vec<f64> = sens.gross_s[..n].iter().map(|g| ulps * g).collect();
     let singular = |_| "rounding floor: singular or non-finite pivot".to_string();

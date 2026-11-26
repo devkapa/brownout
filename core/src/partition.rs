@@ -335,7 +335,7 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// The three device-kernel placements N2 still declines, as the decline's
 /// message names them (`build`).
 pub(crate) const KERNEL_DECLINE_CHARGE: &str = "a kernel with charges is not integrated yet (D-K G/O)";
-pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a free IC supply has no two-state view yet";
+pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
 pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a kernel with every pin fixed and one moving is a direct rail device, not yet built";
 
 pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
@@ -884,17 +884,37 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // duty but not a kernel's (N1V item 1); and a kernel with every pin
     // fixed and one of them moving (the rail, a live or ramped source): a
     // direct device of the rail's scalar Newton, not yet built.
+    //
+    // N2V item 5: a chip slides wherever its supply moves (a free node, the
+    // rail, a live or ramped source), and a partition it touches only
+    // through a logic pin is solved in its two states too (R103 (b),
+    // `two_state_view`), its junction currents blended at the duty. The
+    // sliding decline covers every partition holding any pin of such a
+    // chip, its supply's own included.
+    let on_rail = |node: usize| rail.is_some_and(|t| t.rail == node);
+    let moving = |node: usize| live[node] || ramp_node[node] || on_rail(node);
+    let mut beside_sliding = vec![false; partitions.len()];
+    if program.devices.iter().any(|d| devices::kernel::is_kernel_kind(d.kind)) {
+        for device in program.devices.iter().filter(|d| digital::is_ic(d.kind)) {
+            let ic = digital::IcRecord::from_device(device);
+            if [ic.vcc.node, ic.gnd.node].into_iter().any(|node| fixed[node].is_none() || moving(node)) {
+                for pin in &device.pins {
+                    if let Some((q, _)) = local_index[pin.node] {
+                        beside_sliding[q] = true;
+                    }
+                }
+            }
+        }
+    }
     for device in program.devices.iter().filter(|d| devices::kernel::is_kernel_kind(d.kind)) {
         let part = device.pins.iter().find_map(|pin| local_index[pin.node]).map(|(p, _)| p);
-        let on_rail = |node: usize| rail.is_some_and(|t| t.rail == node);
-        let moving = |node: usize| live[node] || ramp_node[node] || on_rail(node);
         let declined = if devices::kernel::is_dynamic_kind(device.kind) {
             Some(KERNEL_DECLINE_CHARGE)
         } else {
             match part {
                 Some(p) => {
                     debug_assert_ne!(kinds_by_partition[p], PartitionKind::ClosedForm, "a kernel's partition steps or iterates");
-                    ic_free_supply_nodes.iter().any(|&node| matches!(local_index[node], Some((q, _)) if q == p)).then_some(KERNEL_DECLINE_SLIDING)
+                    beside_sliding[p].then_some(KERNEL_DECLINE_SLIDING)
                 }
                 None => device.pins.iter().any(|pin| moving(pin.node)).then_some(KERNEL_DECLINE_DIRECT),
             }

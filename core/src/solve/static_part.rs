@@ -3661,7 +3661,7 @@ impl StaticPartitionSolver {
         // Each device kernel's terminal currents, each into its own row.
         if let Some(set) = &hub.shape.kernels {
             let datum = DynPin { local: None, node: 0 };
-            set.for_each_terminal_at(z, &bnd, |pin, i| branch(pin, &datum, i, ulps * i.abs()));
+            set.for_each_terminal_at(z, &bnd, |pin, i, gross| branch(pin, &datum, i, ulps * gross));
         }
         for (l, &zl) in z.iter().enumerate().take(n) {
             let i = NODE_RSHUNT_G * zl;

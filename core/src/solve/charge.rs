@@ -509,6 +509,14 @@ impl PartitionedSolver {
                 note(self.owner_of(j.anode, j.cathode), &[j.anode, j.cathode]);
             }
         }
+        // N2V item 3: a device kernel touching the walk steps with its
+        // free terminals' partition (any pin count), as a junction does.
+        for (_, _, nodes) in self.kernels.terminals() {
+            if nodes.iter().any(|&m| rel[m]) {
+                let owner = nodes.iter().find_map(|&m| self.local_index[m].map(|(p, _)| p));
+                note(owner, &nodes);
+            }
+        }
         let mut ics = Vec::new();
         for (pos, (_, ic)) in self.ics.iter().enumerate() {
             let nodes: Vec<usize> = ic.logic.iter().map(|p| p.node).chain([ic.vcc.node, ic.gnd.node]).collect();
@@ -863,7 +871,9 @@ impl PartitionedSolver {
         // `recompute_source_currents` adds them (a terminal on the datum,
         // node 0, feeds no source).
         self.kernels.for_each_device_currents(v, |pins, currents| {
-            let owner = self.owner_of(pins[0].node, pins[1 % pins.len()].node);
+            // N2V item 3: the partition of whichever terminal is free, at
+            // any pin count (two free terminals share one partition).
+            let owner = pins.iter().find_map(|p| self.local_index[p.node]).map(|(p, _)| p);
             if pins.iter().any(|p| rel[p.node]) && include(owner, pins.iter().any(|p| on(p.node))) {
                 for (p, &i) in pins.iter().zip(currents) {
                     add(p.node, 0, i);

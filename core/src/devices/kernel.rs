@@ -90,8 +90,14 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// `regime`. `out` arrives zeroed.
     fn eval(&self, v: &[f64], st: &Self::State, regime: u8, want: Want, out: &mut Eval);
     /// Per-kind Newton limiting between iterates (SPICE's `pnjlim` where
-    /// classic has none, R120 question 10).
-    fn limit(&self, _new: &mut [f64], _old: &[f64]) {}
+    /// classic has none, R120 question 10). `free[t]`: terminal `t` is an
+    /// unknown of the solve, so `new[t]` may be moved; a fixed terminal's
+    /// `new[t]` is read, never written (N2V item 1: an anode on a fixed node
+    /// limits through its free cathode). Returns whether it limited (moved a
+    /// free terminal), the solver's "not converged" (N2V item 4).
+    fn limit(&self, _new: &mut [f64], _old: &[f64], _free: &[bool]) -> bool {
+        false
+    }
     fn regime_of(&self, _v: &[f64], _st: &Self::State, now: u8) -> u8 {
         now
     }
@@ -229,25 +235,30 @@ impl<K: DeviceKernel> Placed<K> {
     }
 
     /// Its kind's Newton limiting (D-K 1.2) on one iterate: the terminal
-    /// voltages at `new` and at `old`, the kind's `limit`, and every local
-    /// terminal it moved written back into `new`. Returns whether it moved
-    /// one. A terminal on a boundary or past `new` (a rail column) is read,
-    /// never written.
-    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd) -> bool {
+    /// voltages at `new` and at `old`, the kind's `limit` told which
+    /// terminals are unknowns below `writable` (a terminal on a boundary, or
+    /// one resolved to an unknown at or past `writable`, a rail column or
+    /// the other state's, is read, never written), and every free terminal
+    /// written back into `new`. Returns the kind's verdict: whether it
+    /// limited.
+    pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd, writable: usize) -> bool {
         let mut v_new = self.voltages(new, bnd);
         let v_old = self.voltages(old, bnd);
-        let before = v_new;
-        self.k.limit(&mut v_new[..K::T], &v_old[..K::T]);
-        let mut moved = false;
+        let mut local = [None; MAX_T];
+        let mut free = [false; MAX_T];
         for t in 0..K::T {
-            if v_new[t].to_bits() != before[t].to_bits() {
-                if let Some(l) = bnd.local(&self.pins[t]).filter(|&l| l < new.len()) {
-                    new[l] = v_new[t];
-                    moved = true;
-                }
+            local[t] = bnd.local(&self.pins[t]).filter(|&l| l < writable);
+            free[t] = local[t].is_some();
+        }
+        if !self.k.limit(&mut v_new[..K::T], &v_old[..K::T], &free[..K::T]) {
+            return false;
+        }
+        for t in 0..K::T {
+            if let Some(l) = local[t] {
+                new[l] = v_new[t];
             }
         }
-        moved
+        true
     }
 
     /// Every terminal's node and current at the published voltages, for the
@@ -466,16 +477,22 @@ impl KernelSet {
         for_each_kernel!(self, p => { p.stamp(size, a, b, x, bnd); });
     }
 
-    /// Every terminal's pin and current at a partition iterate `x` (resolved
-    /// through `bnd` as the stamp's are): a hub residual summed element by
-    /// element (`hub_residual_exact`).
-    pub(crate) fn for_each_terminal_at(&self, x: &[f64], bnd: &Bnd, mut f: impl FnMut(&DynPin, f64)) {
+    /// Every terminal's pin, current and gross terms at a partition iterate
+    /// `x` (resolved through `bnd` as the stamp's are): a hub residual summed
+    /// element by element (`hub_residual_exact`) and its rounding floor
+    /// (`curvature::floors`). The gross terms `|i_k| + sum_l |g_kl v_l|`
+    /// are what the terminal's row rounds by: its companion offset `i_k -
+    /// sum_l g_kl v_l` (N2V item 6, the junction's `g (vtn + |v|)`), and
+    /// `|i_k|` an exponential's cancellation near 0 V, so a steep kernel
+    /// cannot pass `REFINE_GATE` on a floor that leaves it out.
+    pub(crate) fn for_each_terminal_at(&self, x: &[f64], bnd: &Bnd, mut f: impl FnMut(&DynPin, f64, f64)) {
         for_each_kernel!(self, p => {
             let v = p.voltages(x, bnd);
             let mut e = Eval::ZERO;
-            p.k.eval(&v[..p.t()], &p.state, p.regime, Want::CURRENT, &mut e);
-            for t in 0..p.t() {
-                f(&p.pins[t], e.i[t]);
+            p.k.eval(&v[..p.t()], &p.state, p.regime, Want::STAMP, &mut e);
+            for k in 0..p.t() {
+                let gross = e.i[k].abs() + (0..p.t()).map(|l| (e.g[k][l] * v[l]).abs()).sum::<f64>();
+                f(&p.pins[k], e.i[k], gross);
             }
         });
     }
@@ -503,8 +520,15 @@ impl KernelSet {
     /// it was solved about, both resolved through `bnd` as the stamp's are.
     /// Returns whether any device moved it.
     pub(crate) fn limit(&self, new: &mut [f64], old: &[f64], bnd: &Bnd) -> bool {
+        self.limit_below(new, old, bnd, new.len())
+    }
+
+    /// [`Self::limit`] writing only unknowns below `writable`: a joint
+    /// solve's state block (`new` that state's nodes and the rail after
+    /// them, the rail read only).
+    pub(crate) fn limit_below(&self, new: &mut [f64], old: &[f64], bnd: &Bnd, writable: usize) -> bool {
         let mut moved = false;
-        for_each_kernel!(self, p => { moved |= p.limit(new, old, bnd); });
+        for_each_kernel!(self, p => { moved |= p.limit(new, old, bnd, writable); });
         moved
     }
 
@@ -643,13 +667,25 @@ impl DeviceKernel for TestExpDiode {
             out.g[1][1] = g;
         }
     }
-    fn limit(&self, new: &mut [f64], old: &[f64]) {
+    fn limit(&self, new: &mut [f64], old: &[f64], free: &[bool]) -> bool {
         if !self.limiting {
-            return;
+            return false;
         }
         let vcrit = self.vt * (self.vt / (std::f64::consts::SQRT_2 * self.is)).ln();
-        let vd = pnjlim(new[0] - new[1], old[0] - old[1], self.vt, vcrit);
-        new[0] = new[1] + vd;
+        let want = new[0] - new[1];
+        let vd = pnjlim(want, old[0] - old[1], self.vt, vcrit);
+        if vd == want {
+            return false;
+        }
+        // Through the anode when it is an unknown, else the cathode.
+        if free[0] {
+            new[0] = new[1] + vd;
+        } else if free[1] {
+            new[1] = new[0] - vd;
+        } else {
+            return false;
+        }
+        true
     }
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
         self.is * (((v[0] - v[1]) / self.vt).exp() - 1.0)
@@ -819,6 +855,32 @@ mod tests {
         let want = 2.0 * c * (v - v_prev) / h - i_prev;
         assert!((e.i[0] - want).abs() <= 1e-15 * (2.0 * c * v / h), "{} vs {want}", e.i[0]);
         assert!((e.g[0][0] - 2.0 * c / h).abs() <= 1e-15 * (2.0 * c / h));
+    }
+
+    #[test]
+    fn limit_moves_a_free_cathode_when_the_anode_is_on_a_boundary() {
+        // N2V item 1: the anode reads 50 V off the boundary, the cathode is
+        // unknown 0. The first iterate puts 50 V across the junction; the
+        // kind limits through the cathode, the one terminal it may move.
+        let k = TestExpDiode { vt: 0.02585, is: 1e-14, limiting: true };
+        let pins = {
+            let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
+            pins[0] = DynPin { local: None, node: 1 };
+            pins[1] = DynPin { local: Some(0), node: 2 };
+            pins
+        };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0 };
+        let voltages = [0.0, 50.0, 0.0];
+        let bnd = Bnd::new(&voltages);
+        let (mut new, old) = ([0.0], [49.4]);
+        assert!(p.limit(&mut new, &old, &bnd, 1), "the kind limited");
+        let vd = 50.0 - new[0];
+        assert!(vd > 0.6 && vd < 0.9, "the junction moved about one e-fold past 0.6 V, not to 50 V: {vd}");
+        // Neither terminal free (the cathode an unknown past `writable`):
+        // nothing to move, no limit.
+        let mut new = [0.0];
+        assert!(!p.limit(&mut new, &old, &bnd, 0));
+        assert_eq!(new, [0.0]);
     }
 
     #[test]
