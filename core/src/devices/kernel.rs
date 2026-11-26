@@ -261,9 +261,26 @@ impl<K: DeviceKernel> Placed<K> {
 
     /// Its charge as branches for a branch solve (N5 item 4,
     /// [`ChargeBranch`]): slots numbered from `base`, each branch's voltage
-    /// the one it holds at `x`.
-    fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, out: &mut Vec<ChargeBranch>) -> bool {
-        let v = self.voltages(x, bnd);
+    /// the one it holds at `x`; with the charges `q_prev` it carries (its
+    /// slots'), the one those hold (N7 item 2): `x` is a step from them, the
+    /// seed's 1 ps companion moving each terminal by `i SEED_H / C`, which a
+    /// capacitor's branch (its `vc`) never sees. `C dv = q(x) - q_prev` at
+    /// `x`'s `C` (exact for a linear charge), a terminal no capacitance pins
+    /// left where it is.
+    fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, q_prev: Option<&[f64]>, out: &mut Vec<ChargeBranch>) -> bool {
+        let mut v = self.voltages(x, bnd);
+        if let Some(q_prev) = q_prev {
+            let mut e = Eval::ZERO;
+            self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+            let mut dq = [0.0; MAX_T];
+            for t in 0..K::T {
+                dq[t] = e.q[t] - q_prev[t];
+            }
+            let dv = solve_small(e.c, dq, K::T);
+            for t in 0..K::T {
+                v[t] -= dv[t];
+            }
+        }
         let pins = &self.pins;
         self.charge_network(x, bnd, |t, u, c| {
             out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]), c });
@@ -426,6 +443,46 @@ impl<K: DeviceKernel> Placed<K> {
             f(self.pins[t].node, e.i[t]);
         }
     }
+}
+
+/// `a x = b` for the leading `n` x `n` block (a device's capacitance, `n <=
+/// MAX_T`) by Gaussian elimination with partial pivoting; a column with no
+/// pivot (a floating terminal's gauge, a terminal no charge reaches) leaves
+/// its unknown at 0 (N7 item 2).
+fn solve_small(mut a: [[f64; MAX_T]; MAX_T], mut b: [f64; MAX_T], n: usize) -> [f64; MAX_T] {
+    let scale = (0..n).flat_map(|r| (0..n).map(move |c| (r, c))).map(|(r, c)| a[r][c].abs()).fold(0.0, f64::max);
+    let mut pivot_of = [usize::MAX; MAX_T];
+    let mut row = 0;
+    for col in 0..n {
+        if row == n {
+            break;
+        }
+        let p = (row..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs())).expect("a row");
+        if !(a[p][col].abs() > 1e-12 * scale) {
+            continue;
+        }
+        a.swap(row, p);
+        b.swap(row, p);
+        for r in 0..n {
+            if r != row && a[r][col] != 0.0 {
+                let f = a[r][col] / a[row][col];
+                for c in col..n {
+                    a[r][c] -= f * a[row][c];
+                }
+                b[r] -= f * b[row];
+            }
+        }
+        pivot_of[col] = row;
+        row += 1;
+    }
+    let mut x = [0.0; MAX_T];
+    for col in 0..n {
+        if pivot_of[col] != usize::MAX {
+            let r = pivot_of[col];
+            x[col] = b[r] / a[r][col];
+        }
+    }
+    x
 }
 
 /// One branch of a dynamic kernel's charge network in a branch solve (N5
@@ -966,12 +1023,12 @@ impl KernelSet {
     /// Every dynamic device's charge as branches of a branch solve, slots
     /// in [`Self::charge_slots`]' order; `None` where one is not a
     /// capacitor network.
-    pub(crate) fn charge_branches(&self, x: &[f64], bnd: &Bnd) -> Option<Vec<ChargeBranch>> {
+    pub(crate) fn charge_branches(&self, x: &[f64], bnd: &Bnd, q_prev: Option<&[f64]>) -> Option<Vec<ChargeBranch>> {
         let mut out = Vec::new();
         let (mut ok, mut s) = (true, 0);
         for_each_kernel!(self, p => {
             if p.dynamic() {
-                ok &= p.charge_branches(x, bnd, s, &mut out);
+                ok &= p.charge_branches(x, bnd, s, q_prev.map(|q| &q[s..s + p.t()]), &mut out);
                 s += p.t();
             }
         });

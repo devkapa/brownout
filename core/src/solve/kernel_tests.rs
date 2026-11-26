@@ -1196,3 +1196,26 @@ fn n7_a_charged_kernel_with_every_pin_fixed_charges_nothing_as_its_capacitor_twi
     }
 }
 
+
+#[test]
+fn n7_a_carried_kernel_seeds_at_the_voltage_its_charge_holds_as_its_capacitor_twin() {
+    // N7 item 2: the seed's branch solve held a kernel branch at the seed's
+    // `x`, which the 1 ps companion step had moved by `i SEED_H / C` (5e-7 V
+    // at 0.5 A into 1 uF); a capacitor's branch holds its carried charge's
+    // voltage. Reloaded mid-charge, the kernel's seed reading jumps from its
+    // run's as the twin's does (to rounding), at both ends of the board.
+    for (what, ground) in [("to ground", true), ("to the source", false)] {
+        let board = |k: bool| {
+            let cap = |a, b| if k { kernel_cap(2, a, b, 1e-6) } else { capacitor(2, a, b, 1e-6) };
+            let mut p = if ground { program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), cap(2, 0)]) } else { program(3, vec![source(0, 1, 0, 5.0), resistor(1, 2, 0, 10.0), cap(1, 2)]) };
+            p.options.force_stepped = !k;
+            p
+        };
+        let (kr, ks) = carried_reload(&board(true), 5e-6);
+        let (tr, ts) = carried_reload(&board(false), 5e-6);
+        let (jk, jt) = ((ks[2] - kr[2]) / kr[2], (ts[2] - tr[2]) / tr[2]);
+        println!("N7 item 2 {what}: kernel run {:e} seed {:e} jump {jk:e}; twin run {:e} seed {:e} jump {jt:e}", kr[2], ks[2], tr[2], ts[2]);
+        assert!(kr[2].abs() > 0.1, "{what}: a charging current flows: {:e}", kr[2]);
+        assert!((jk - jt).abs() <= 1e-12, "{what}: the kernel's seed jumps {jk:e}, the twin's {jt:e}");
+    }
+}

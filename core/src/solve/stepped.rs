@@ -2189,7 +2189,8 @@ type StateStep<'a> = (f64, &'a [f64], Method);
 fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, bnd: &Bnd, exact: Option<&crate::solve::ExactStamp>, size: usize, x: &[f64], vc_from: &[f64], step: StateStep, which: &[bool], i: &mut [f64], kq: Option<&mut Vec<f64>>) {
     let (n, m) = (shape.n, shape.capacitors.len());
     let branches = match (&kq, &shape.kernels) {
-        (Some(_), Some(set)) => set.charge_branches(x, bnd),
+        // N7 item 2: each branch at the voltage its carried charge holds.
+        (Some(_), Some(set)) => set.charge_branches(x, bnd, Some(&vc_from[kernel_charge_slot(shape)..])),
         _ => None,
     };
     let (mut a, mut b) = (vec![0.0; size * size], vec![0.0; size]);
@@ -2481,7 +2482,7 @@ fn rail_capacitors(shape: &DynShape, bnd: &Bnd, x: &[f64]) -> Option<ChargeBalan
     // datum) and its device.
     let mut kernel_branches: Vec<(Option<usize>, Option<usize>, usize)> = Vec::new();
     if let Some(set) = shape.kernels.as_ref().filter(|s| s.charge_slots() > 0) {
-        if let Some(branches) = set.charge_branches(x, bnd) {
+        if let Some(branches) = set.charge_branches(x, bnd, None) {
             let devices = set.charge_devices();
             for br in branches {
                 let device = devices.iter().find(|(_, r)| r.contains(&br.t)).map(|(d, _)| *d).expect("a charge slot's device");
