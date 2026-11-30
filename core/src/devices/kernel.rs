@@ -247,15 +247,23 @@ impl<K: DeviceKernel> Placed<K> {
     /// nonlinear law read outside its domain (`q = c1 v^2` across a rail the
     /// seed has moved 48 V under its far node, N8 item 3's board) would
     /// leave its cluster again.
-    fn charge_symmetric(&self, x: &[f64], bnd: &Bnd) -> bool {
+    ///
+    /// N10 item 3 (N9V): and each row summing to zero, or its coupling to
+    /// the datum declared ([`DeviceKernel::charge_couples`]`(t, None)`, which
+    /// the balance declines): a symmetric `C` whose charge leaves to a datum
+    /// its topology does not name joined the cluster and was cancelled (a
+    /// CC seed put `a` at 25 V, its companion at 2e-5 V).
+    fn charge_conserved(&self, x: &[f64], bnd: &Bnd) -> bool {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
         self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         (0..K::T).all(|t| {
-            (t..K::T).all(|u| {
+            let symmetric = (t..K::T).all(|u| {
                 let (c, d) = (e.c[t][u], e.c[u][t]);
                 c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs())
-            })
+            });
+            let (row, scale) = e.c[t][..K::T].iter().fold((0.0, 0.0), |(r, a), c| (r + c, a + c.abs()));
+            symmetric && (row.abs() <= 1e-12 * scale || self.k.charge_couples(t, None))
         })
     }
 
@@ -1172,11 +1180,11 @@ impl KernelSet {
     /// Every dynamic device's charge topology (N8 item 3): `f(device, end,
     /// end)` per coupling, ends as local indices (`None`: a non-free node or
     /// the datum). N9 item 3: only a device whose charge about `x` is
-    /// conserved ([`Placed::charge_symmetric`]); one that is not is left
+    /// conserved ([`Placed::charge_conserved`]); one that is not is left
     /// out, its companion kept where a caller cancels theirs.
     pub(crate) fn charge_topology(&self, x: &[f64], bnd: &Bnd, mut f: impl FnMut(usize, Option<usize>, Option<usize>)) {
         for_each_kernel!(self, p => {
-            if p.dynamic() && p.charge_symmetric(x, bnd) {
+            if p.dynamic() && p.charge_conserved(x, bnd) {
                 let d = p.device as usize;
                 p.charge_topology(bnd, |a, b| f(d, a, b));
             }

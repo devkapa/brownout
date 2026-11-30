@@ -1396,7 +1396,7 @@ fn n9_a_kernel_whose_charge_is_no_capacitor_network_keeps_its_companion_on_a_cc_
     // KCL only for a charge that stays inside it. N8's membership by charge
     // topology dropped the check the old membership (by branches) made, that
     // a kernel's charge is a capacitor network (`Placed::charge_network`);
-    // restored as the half the balance needs (`Placed::charge_symmetric`),
+    // restored as the half the balance needs (`Placed::charge_conserved`),
     // a charge whose `C` is not symmetric keeps its companion. Here `TestCharge` `[c, 0, skew]`
     // from the rail to `a`, pin 1's charge `-(c + skew) v` (asymmetric, not
     // conserved; its topology claims the pair alone). With its seed
@@ -1530,5 +1530,38 @@ fn n9_a_cold_kernel_cap_on_a_battery_rail_seeds_the_rail_as_its_capacitor_twin()
     println!("N9 item 5b: kernel v {vk:?} i {ik:?}; twin v {vt:?} i {it:?}");
     for n in 1..3 {
         assert!((vk[n] - vt[n]).abs() <= 1e-9, "node {n}: {} against the twin's {}", vk[n], vt[n]);
+    }
+}
+
+// ---- N10 --------------------------------------------------------------------
+
+#[test]
+fn n10_a_kernel_whose_charge_leaves_to_an_undeclared_datum_keeps_its_companion_on_a_cc_rail() {
+    // N10 item 3 (N9V): a CC rail's seed cancels the companions of the
+    // charges its cluster holds (`rail_capacitors`), KCL only where the
+    // charge stays inside. N9's `charge_symmetric` read finite and
+    // symmetric, not zero row sums: a symmetric `C` with a coupling to the
+    // datum its topology does not declare joined and was cancelled.
+    // `TestCharge` `[c, 0, 0, cg, 0, datum]` from `a` (pin 0, `cg` to the
+    // datum) to the rail: with its seed companion the supply's 20 mA
+    // reaches `a` and leaves through the 100 ohm and `cg / SEED_H`, `a =
+    // 0.02 / (0.01 + cg / h)`; cancelled, through the 100 ohm alone (2 V).
+    // Declared (`datum = 1`), the coupling to the datum leaves the balance
+    // to the plain stamp: the same seed.
+    let (c, cg, h) = (1e-9, 1e-9, 1e-12);
+    let seed = |datum: f64| {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(2), pin(1)], params: vec![c, 0.0, 0.0, cg, 0.0, datum], blob: vec![] },
+        ];
+        Engine::load(&program(3, d)).expect("loads").voltages().to_vec()
+    };
+    let a = 0.02 / (0.01 + cg / h);
+    for datum in [0.0, 1.0] {
+        let v = seed(datum);
+        println!("N10 item 3 datum {datum}: load {v:?}; a {:e} (companion {a:e})", v[2]);
+        assert!((v[2] - a).abs() <= 1e-3 * a, "datum {datum}: the seed puts a at {:e}, its companion at {a:e}", v[2]);
     }
 }
