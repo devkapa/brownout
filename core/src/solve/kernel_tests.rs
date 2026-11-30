@@ -554,8 +554,11 @@ fn n3_direct_declines_on_a_live_and_on_a_ramped_source() {
     let led = red_led(2, 1, 2);
     let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
     let ramp = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 1e-3, 1e-3, 2e-3, 10e-3], blob: vec![0.0] };
+    // N11 item 1: a memoryless one loads (`n11_a_memoryless_direct_kernel_
+    // on_a_live_or_ramped_source_reads_as_its_led_twin`); a charged one
+    // still declines.
     for (what, src) in [("clock", clock), ("ramp", ramp)] {
-        let p = program(3, vec![src, source(1, 2, 0, 0.5), kernel_diode_like(&led, 2)]);
+        let p = program(3, vec![src, source(1, 2, 0, 0.5), charged_diode(&led, 2, 1e-9)]);
         let pb = crate::partition::build(&program(3, vec![p.devices[0].clone(), p.devices[1].clone()])).unwrap();
         assert!(pb.local_index[1].is_none() && pb.local_index[2].is_none(), "{what}: every pin fixed");
         declines_with(&p, KERNEL_DECLINE_DIRECT);
@@ -1684,4 +1687,46 @@ fn n11_a_kernels_thermal_power_is_its_terminals_v_i_charge_current_included() {
         assert!((got - want).abs() <= tol, "at {t:e}: the drive {got:e} against the closed form {want:e}");
     }
     println!("N11 item 2 stepped: worst share of W0 {worst:.3e}");
+}
+
+#[test]
+fn n11_a_memoryless_direct_kernel_on_a_live_or_ramped_source_reads_as_its_led_twin() {
+    // N11 item 1, the memoryless half off the rail: every pin fixed, one on
+    // a clock (live) or a pulse with ramped edges, the other on a 3.2 V
+    // source. Read at the published voltages: on the clock every reading is
+    // the LED twin's at every stop (GMIN's 1e-12 S aside), through its
+    // edges; along the ramp (where an LED declines: its ramp response is
+    // not ported) its current is the law's at the ramp's voltage and the
+    // ramp's current carries it (KCL, the 1 kohm and GMIN beside it).
+    let led = red_led(2, 1, 2);
+    let law = led::junctions(0, &led, Options::default().ambient_c)[0].law;
+    let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
+    let ramp = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 1e-3, 1e-3, 2e-3, 10e-3], blob: vec![0.0] };
+    for (what, src) in [("clock", clock), ("ramp", ramp)] {
+        let board = |k: bool| Program { digital_slot_count: 1, ..program(3, vec![src.clone(), source(1, 2, 0, 3.2), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 0, 1e3)]) };
+        let mut ek = Engine::load(&board(true)).expect("the kernel loads");
+        let mut el = (what == "clock").then(|| Engine::load(&board(false)).expect("the twin loads"));
+        let (mut lit, mut dark) = (0, 0);
+        for k in 1..=40 {
+            let t = k as f64 * 0.137e-3;
+            ek.advance(t).expect("advances");
+            let (v, i) = (ek.voltages().to_vec(), ek.currents().to_vec());
+            let vd = v[1] - v[2];
+            let id = law.current(vd);
+            assert!((i[2] - id).abs() <= 1e-12 * id.abs() + 1e-18, "{what} at {t:e}: the kernel's {:e} against its law's {id:e} at {vd} V", i[2]);
+            let leaving = i[2] + led::GMIN_D * vd + v[1] / 1e3;
+            assert!((i[0] + leaving).abs() <= 1e-12 * leaving.abs() + 1e-10, "{what} at {t:e}: the source's {:e} against KCL's {:e}", i[0], -leaving);
+            if let Some(el) = el.as_mut() {
+                el.advance(t).expect("advances");
+                assert_eq!(&v[..], el.voltages(), "{what} at {t:e}: the voltages");
+                for (d, (x, y)) in i.iter().zip(el.currents()).enumerate() {
+                    assert!((x - y).abs() <= 1e-9 * y.abs() + 1e-11, "{what} at {t:e}: device {d}: {x:e} against the twin's {y:e}");
+                }
+            }
+            lit += usize::from(id > 1e-3);
+            dark += usize::from(id.abs() < 1e-6);
+        }
+        println!("N11 item 1 memoryless {what}: 40 stops, the diode lit at {lit}, dark at {dark}");
+        assert!(lit > 3 && dark > 3, "{what}: the diode switches ({lit} lit, {dark} dark)");
+    }
 }
