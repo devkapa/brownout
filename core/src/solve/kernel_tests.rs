@@ -1565,3 +1565,31 @@ fn n10_a_kernel_whose_charge_leaves_to_an_undeclared_datum_keeps_its_companion_o
         assert!((v[2] - a).abs() <= 1e-3 * a, "datum {datum}: the seed puts a at {:e}, its companion at {a:e}", v[2]);
     }
 }
+
+#[test]
+fn n10_a_kernel_asymmetric_at_its_seeds_solution_keeps_its_companion_on_a_cc_rail() {
+    // N10 item 4 (N9V): a CC seed's charge balance judged its kernels'
+    // membership at the seed's start (`take_cc_step`, `x_from`), the
+    // sensitivity's draw at the solved `x`: a charge whose asymmetry
+    // depends on its voltage joins at one and not the other. `TestCharge`
+    // `[c, 0, skew, 0, w, 0]` from the rail to `a`, its skew held within `w`
+    // of 0 V across it (`skew / (1 + (v / w)^2)`): symmetric at the CC
+    // seed's start (the CV seed before it leaves `a` at 50 V, the rail at
+    // 3.5 V), not where the seed lands (`v = dv`, 2e-5 V, two widths). With
+    // its seed companion (`C / SEED_H` per terminal) the rail crosses `dv =
+    // 0.02 / (0.1 + c / h)` and `a` takes `100 (0.1 dv + (c dv + skew w
+    // atan(dv / w)) / h)` through the 100 ohm (3.107 V); cancelled, the
+    // balance loses the skew's part (2 V before).
+    let (c, skew, w, h) = (1e-9, 1e-9, 1e-5, 1e-12);
+    let d = vec![
+        Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+        resistor(1, 1, 2, 10.0),
+        resistor(2, 2, 0, 100.0),
+        Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 0.0, skew, 0.0, w, 0.0], blob: vec![] },
+    ];
+    let v = Engine::load(&program(3, d)).expect("loads").voltages().to_vec();
+    let dv = 0.02 / (0.1 + c / h);
+    let a = 100.0 * (0.1 * dv + (c * dv + skew * w * (dv / w).atan()) / h);
+    println!("N10 item 4: load {v:?}; rail - a {:e} (companion {dv:e}), a {} (companion {a})", v[1] - v[2], v[2]);
+    assert!(((v[1] - v[2]) - dv).abs() <= 1e-6 && (v[2] - a).abs() <= 1e-4 * a, "the seed: rail - a {:e}, a {}; with the companion {dv:e}, {a}", v[1] - v[2], v[2]);
+}

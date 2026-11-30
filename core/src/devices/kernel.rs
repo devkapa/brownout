@@ -1430,12 +1430,13 @@ pub(crate) struct TestCharge {
     pub skew: f64,
     /// N10: `cg` from pin 0 to the absolute datum (`q_0 += cg v_0`, a row
     /// of `C` that does not sum to zero), the fourth param of `[c, c1, skew,
-    /// cg, skew_v, datum]`: a charge that leaves the device.
+    /// cg, skew_w, datum]`: a charge that leaves the device.
     pub cg: f64,
-    /// N10 item 4: a state-dependent asymmetry, pin 1's charge `-q0 - skew
-    /// v - skew_v v^2 / 2` (`c[1][0] = c[0][1] - skew - skew_v v`): symmetric
-    /// at `v = 0` alone.
-    pub skew_v: f64,
+    /// N10 item 4: a state-dependent asymmetry: with `skew_w > 0` the skew
+    /// holds near `v = 0` alone, `c[1][0] = c[0][1] - skew / (1 + (v /
+    /// skew_w)^2)` (pin 1's charge `-q0 - skew skew_w atan(v / skew_w)`),
+    /// symmetric to rounding a few thousand widths away.
+    pub skew_w: f64,
     /// N10 item 3: its topology declares pin 0's coupling to the datum
     /// (`charge_couples(0, None)`); 0 leaves `cg` undeclared.
     pub datum: bool,
@@ -1444,16 +1445,16 @@ pub(crate) struct TestCharge {
 #[cfg(test)]
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
-        // N10: `[c, c1, skew, cg, skew_v, datum]`, no junction law.
+        // N10: `[c, c1, skew, cg, skew_w, datum]`, no junction law.
         if p.len() == 6 {
-            return TestCharge { c: p[0], law: None, c1: p[1], skew: p[2], cg: p[3], skew_v: p[4], datum: p[5] != 0.0 };
+            return TestCharge { c: p[0], law: None, c1: p[1], skew: p[2], cg: p[3], skew_w: p[4], datum: p[5] != 0.0 };
         }
         let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
         // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`; N9
         // item 3: `[c, c1, skew]`.
         let c1 = if matches!(p.len(), 2 | 3) { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
         let skew = if p.len() == 3 { p[2] } else { 0.0 };
-        TestCharge { c: p[0], law, c1, skew, cg: 0.0, skew_v: 0.0, datum: false }
+        TestCharge { c: p[0], law, c1, skew, cg: 0.0, skew_w: 0.0, datum: false }
     }
 }
 
@@ -1482,11 +1483,17 @@ impl DeviceKernel for TestCharge {
         if want.charge {
             let c = self.c + 2.0 * self.c1 * vd;
             out.q[0] = self.c * vd + self.c1 * vd * vd;
-            out.q[1] = -out.q[0] - self.skew * vd - 0.5 * self.skew_v * vd * vd;
+            let (sq, sc) = if self.skew_w > 0.0 {
+                let w = self.skew_w;
+                (self.skew * w * (vd / w).atan(), self.skew / (1.0 + (vd / w) * (vd / w)))
+            } else {
+                (self.skew * vd, self.skew)
+            };
+            out.q[1] = -out.q[0] - sq;
             out.c[0][0] = c;
             out.c[0][1] = -c;
-            out.c[1][0] = -c - self.skew - self.skew_v * vd;
-            out.c[1][1] = c + self.skew + self.skew_v * vd;
+            out.c[1][0] = -c - sc;
+            out.c[1][1] = c + sc;
             out.q[0] += self.cg * v[0];
             out.c[0][0] += self.cg;
         }
@@ -1497,10 +1504,10 @@ impl DeviceKernel for TestCharge {
     /// A bare constant capacitor is linear; with a junction law or `c1` it
     /// is not.
     fn linear(&self) -> bool {
-        self.law.is_none() && self.c1 == 0.0 && self.skew_v == 0.0
+        self.law.is_none() && self.c1 == 0.0 && self.skew_w == 0.0
     }
     fn constant_charge(&self) -> bool {
-        self.c1 == 0.0 && self.skew_v == 0.0
+        self.c1 == 0.0 && self.skew_w == 0.0
     }
     /// Pairs only, `skew` or not (N9 item 3: a kind whose topology claims
     /// what its matrix does not hold); pin 0 to the datum where `datum`
@@ -1798,7 +1805,7 @@ mod tests {
         // charge. `q = c1 v^2` (TestCharge's `c1`) from `a` (unknown 0) to
         // ground: (x at a, carried charge, the voltage it holds).
         let c1 = 1e-3;
-        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_v: 0.0, datum: false };
+        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
         let p = Placed { device: 0, pins, k, state: (), regime: 0 };
@@ -1838,7 +1845,7 @@ mod tests {
         // matrix that is no capacitor network does) and the split keeps its
         // companion; a charge a voltage does reach still holds its branch.
         let c1 = 1e-3;
-        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_v: 0.0, datum: false };
+        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
         let p = Placed { device: 0, pins, k, state: (), regime: 0 };
@@ -1937,7 +1944,7 @@ impl crate::snapshot::HeapBytes for TestCharge {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c1, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.skew, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cg, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.skew_v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.skew_w, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.datum, w); }
         n
     }
