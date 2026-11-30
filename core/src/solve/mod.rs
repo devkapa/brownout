@@ -1299,6 +1299,19 @@ impl<'a> Bnd<'a> {
         self
     }
 
+    /// The rate `node` moves at, in V/s, where [`Self::get`] reads it moving
+    /// (a running ramp, or the hub rail's line);
+    /// 0 for a node held still (N8 item 2a: a held node's rate in a seed's
+    /// held loop).
+    pub(crate) fn rate(&self, node: usize) -> f64 {
+        if let Some((n, _, _, slope)) = self.lin {
+            if n == node {
+                return slope;
+            }
+        }
+        self.ramps.and_then(|(ramps, _)| ramps.node_ramp(node)).map_or(0.0, |(slope, _)| slope)
+    }
+
     #[inline]
     pub(crate) fn get(&self, node: usize) -> f64 {
         if let Some((n, v)) = self.lin_v {

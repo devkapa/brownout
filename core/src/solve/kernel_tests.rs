@@ -12,7 +12,7 @@
 //! the LED's at six host cadences; the kernel on a battery's hub rail
 //! against exact mode at six cadences; `limit` in static and stepped Newton;
 //! and each decline that remains, by its own branch.
-use crate::devices::kernel::{TEST_CHARGE_KIND, TEST_DIODE_KIND, TEST_EXP_KIND, TEST_POLE_KIND, TEST_VCCS_KIND};
+use crate::devices::kernel::{TEST_CHARGE_KIND, TEST_DIODE_KIND, TEST_EXP_KIND, TEST_POLE_KIND, TEST_TRIANGLE_KIND, TEST_VCCS_KIND};
 use crate::devices::led;
 use crate::engine::Engine;
 use crate::error::ERR_UNSUPPORTED_TOPOLOGY;
@@ -1217,5 +1217,89 @@ fn n7_a_carried_kernel_seeds_at_the_voltage_its_charge_holds_as_its_capacitor_tw
         println!("N7 item 2 {what}: kernel run {:e} seed {:e} jump {jk:e}; twin run {:e} seed {:e} jump {jt:e}", kr[2], ks[2], tr[2], ts[2]);
         assert!(kr[2].abs() > 0.1, "{what}: a charging current flows: {:e}", kr[2]);
         assert!((jk - jt).abs() <= 1e-12, "{what}: the kernel's seed jumps {jk:e}, the twin's {jt:e}");
+    }
+}
+
+// ---- N8 ---------------------------------------------------------------------
+
+#[test]
+fn n8_a_held_loop_on_a_ramping_source_keeps_the_ramps_current_in_a_sliver() {
+    // N8 item 2a: a capacitor from a source to `a` and a kernel capacitor
+    // from `a` to ground close a loop of held branches (the source's node
+    // and ground are both held). The source rises at 1250 V/s; a host stop
+    // 0.1 ps after a commit is a sliver, whose currents come from the
+    // charges' branch solve, and its split gave every held node rate 0,
+    // dropping the ramp's current (C1 CK s / (C1 + CK), 0.94 mA, of the
+    // pair's 1 mA) from both branches. Against the twin, two catalog
+    // capacitors stepped as the kernel's board is: their loop is singular in
+    // the branch solve and keeps the sliver's companion, ramp and all. (A
+    // seed holds its charges against the instant's voltages, with no step
+    // for a ramp to move over: the twin's seed and the split take none.)
+    let (c1, ck) = (1e-6, 3e-6);
+    let board = |kernel: bool| {
+        let src = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 0.0, 4e-3, 1e-3, 1e-3, 10e-3], blob: vec![0.0] };
+        let mut p = program(3, vec![src, capacitor(1, 1, 2, c1), if kernel { kernel_cap(2, 2, 0, ck) } else { capacitor(2, 2, 0, ck) }, resistor(3, 2, 0, 1e3)]);
+        p.digital_slot_count = 1;
+        p.options.force_stepped = !kernel;
+        p
+    };
+    let sliver = |p: &Program| {
+        let mut e = Engine::load(p).expect("loads");
+        e.advance(1e-3).expect("advances");
+        let run = e.currents().to_vec();
+        e.advance(1e-3 + 1e-13).expect("a sliver");
+        (run, e.currents().to_vec())
+    };
+    let ((run, end), (twin_run, twin_end)) = (sliver(&board(true)), sliver(&board(false)));
+    println!("N8 item 2a: run c1 {:e} k {:e}, sliver c1 {:e} k {:e}; twin run c1 {:e} c {:e}, sliver c1 {:e} c {:e}", run[1], run[2], end[1], end[2], twin_run[1], twin_run[2], twin_end[1], twin_end[2]);
+    assert!((run[2] - twin_run[2]).abs() <= 1e-6 * twin_run[2].abs(), "the runs agree: {:e} {:e}", run[2], twin_run[2]);
+    for d in [1, 2] {
+        assert!((end[d] - twin_end[d]).abs() <= 1e-4 * twin_end[2].abs(), "device {d}'s sliver current {:e} against the twin's {:e}", end[d], twin_end[d]);
+    }
+}
+
+#[test]
+fn n8_a_three_pair_charge_and_two_kernels_in_a_loop_seed_as_their_capacitor_twins() {
+    // N8 item 2c: a three-terminal charge (`TestTriangle`, 1 uF from `a` to
+    // `b`, 2 uF from `b` to ground, 3 uF from ground to `a`) closes a loop
+    // of held branches inside one device: its third pair is the dependent
+    // one. Two kernel capacitors (1 uF, 3 uF) from `a` to ground close one
+    // between two devices. Reloaded mid-charge, each seeds as its catalog
+    // twin (three capacitors, two capacitors) does, whose singular loop
+    // keeps the 1 ps companion: the kernel's terminal current the twin's
+    // pair sum, every other device's reading the twin's.
+    let triangle = |kernel: bool| {
+        let mut d = vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), resistor(2, 3, 0, 1e3)];
+        d.extend(if kernel {
+            vec![Device { kind: TEST_TRIANGLE_KIND, component_index: 3, pins: vec![pin(2), pin(3), pin(0)], params: vec![1e-6, 2e-6, 3e-6], blob: vec![] }]
+        } else {
+            vec![capacitor(3, 2, 3, 1e-6), capacitor(4, 3, 0, 2e-6), capacitor(5, 0, 2, 3e-6)]
+        });
+        let mut p = program(4, d);
+        p.options.force_stepped = !kernel;
+        p
+    };
+    let pair = |kernel: bool| {
+        let mut d = vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3)];
+        d.extend(if kernel { vec![kernel_cap(2, 2, 0, 1e-6), kernel_cap(3, 2, 0, 3e-6)] } else { vec![capacitor(2, 2, 0, 1e-6), capacitor(3, 2, 0, 3e-6)] });
+        let mut p = program(3, d);
+        p.options.force_stepped = !kernel;
+        p
+    };
+    // (what, kernel board, twin, the kernel readings and the twin's sums
+    // standing for them).
+    let cases: [(&str, Program, Program, Vec<(usize, Vec<(usize, f64)>)>); 2] = [
+        ("three pairs", triangle(true), triangle(false), vec![(1, vec![(1, 1.0)]), (2, vec![(2, 1.0)]), (3, vec![(3, 1.0), (5, -1.0)])]),
+        ("two kernels", pair(true), pair(false), vec![(1, vec![(1, 1.0)]), (2, vec![(2, 1.0)]), (3, vec![(3, 1.0)])]),
+    ];
+    for (what, k, t, readings) in cases {
+        let (kr, ks) = carried_reload(&k, 2e-3);
+        let (tr, ts) = carried_reload(&t, 2e-3);
+        println!("N8 item 2c {what}: run {kr:?} seed {ks:?}; twin run {tr:?} seed {ts:?}");
+        for (d, sum) in readings {
+            let (twin_run, twin_seed) = (sum.iter().map(|&(e, w)| w * tr[e]).sum::<f64>(), sum.iter().map(|&(e, w)| w * ts[e]).sum::<f64>());
+            assert!(twin_seed.abs() > 1e-5, "{what}: device {d}: a current flows: {twin_seed:e}");
+            assert!((ks[d] - twin_seed).abs() <= 1e-6 * twin_seed.abs() + 2.0 * (kr[d] - twin_run).abs(), "{what}: device {d}'s seed {:e} against the twin's {twin_seed:e} (runs {:e}, {twin_run:e})", ks[d], kr[d]);
+        }
     }
 }

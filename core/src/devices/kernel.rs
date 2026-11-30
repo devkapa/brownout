@@ -565,6 +565,8 @@ pub(crate) enum KernelFamily {
     TestCharge,
     #[cfg(test)]
     TestPole,
+    #[cfg(test)]
+    TestTriangle,
 }
 
 impl Clone for KernelFamily {
@@ -598,6 +600,8 @@ pub(crate) struct KernelSet {
     pub test_charges: Shared<[Placed<TestCharge>]>,
     #[cfg(test)]
     pub test_poles: Shared<[Placed<TestPole>]>,
+    #[cfg(test)]
+    pub test_triangles: Shared<[Placed<TestTriangle>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -613,6 +617,7 @@ macro_rules! for_each_kernel {
             for $p in _set.test_exp.iter() $body
             for $p in _set.test_charges.iter() $body
             for $p in _set.test_poles.iter() $body
+            for $p in _set.test_triangles.iter() $body
         }
     }};
 }
@@ -634,6 +639,8 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_CHARGE_KIND => Some(KernelFamily::TestCharge),
         #[cfg(test)]
         TEST_POLE_KIND => Some(KernelFamily::TestPole),
+        #[cfg(test)]
+        TEST_TRIANGLE_KIND => Some(KernelFamily::TestTriangle),
         _ => None,
     }
 }
@@ -658,6 +665,8 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestCharge) => TestCharge::DYNAMIC,
         #[cfg(test)]
         Some(KernelFamily::TestPole) => TestPole::DYNAMIC,
+        #[cfg(test)]
+        Some(KernelFamily::TestTriangle) => TestTriangle::DYNAMIC,
         None => false,
     }
 }
@@ -677,6 +686,8 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestCharge => Some(TestCharge::T),
         #[cfg(test)]
         KernelFamily::TestPole => Some(TestPole::T),
+        #[cfg(test)]
+        KernelFamily::TestTriangle => Some(TestTriangle::T),
     }
 }
 
@@ -711,6 +722,9 @@ impl KernelSet {
             for (i, p) in self.test_poles.iter().enumerate() {
                 out.push((KernelFamily::TestPole, i as u32, p.pins[..TestPole::T].iter().map(|q| q.node).collect()));
             }
+            for (i, p) in self.test_triangles.iter().enumerate() {
+                out.push((KernelFamily::TestTriangle, i as u32, p.pins[..TestTriangle::T].iter().map(|q| q.node).collect()));
+            }
         }
         out
     }
@@ -730,6 +744,8 @@ impl KernelSet {
             KernelFamily::TestCharge => self.test_charges[index as usize].terminal_current(t, voltages),
             #[cfg(test)]
             KernelFamily::TestPole => self.test_poles[index as usize].terminal_current(t, voltages),
+            #[cfg(test)]
+            KernelFamily::TestTriangle => self.test_triangles[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -1059,6 +1075,8 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_charges: Vec<Placed<TestCharge>>,
         #[cfg(test)]
         test_poles: Vec<Placed<TestPole>>,
+        #[cfg(test)]
+        test_triangles: Vec<Placed<TestTriangle>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1075,12 +1093,14 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestCharge) => v.test_charges.push(Placed::new(d, device, TestCharge::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestPole) => v.test_poles.push(Placed::new(d, device, TestPole::from_params(&device.params), &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]] }, &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into() };
+    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into() };
     #[cfg(not(test))]
     let set = KernelSet::default();
     (!set.is_empty()).then(|| Box::new(set))
@@ -1105,6 +1125,10 @@ pub(crate) const TEST_CHARGE_KIND: u32 = 0xFFFF_0C4A;
 /// record's layout (pins then internal terminals).
 #[cfg(test)]
 pub(crate) const TEST_POLE_KIND: u32 = 0xFFFF_0901;
+/// N8's: a three-terminal charge (`TestTriangle`), for a seed's loops of
+/// held branches inside one device.
+#[cfg(test)]
+pub(crate) const TEST_TRIANGLE_KIND: u32 = 0xFFFF_0C43;
 
 /// SPICE3's `pnjlim`: a junction voltage's step past `vcrit` taken on the
 /// logarithm of the current, so `exp(v / vt)` grows at most by about `e`
@@ -1305,6 +1329,54 @@ impl DeviceKernel for TestCharge {
             Some(_) => e.i[0] - crate::devices::led::GMIN_D * (v[0] - v[1]),
             None => e.i[0],
         }
+    }
+}
+
+/// Three capacitors as one kernel (N8 item 2c): `c[0]` from pin 0 to pin 1,
+/// `c[1]` from 1 to 2, `c[2]` from 2 to 0, params `[c01, c12, c20]`: its
+/// charge network is a loop of three pairs, the third of which closes a
+/// loop of held branches in a seed's branch solve.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TestTriangle {
+    pub c: [f64; 3],
+}
+
+#[cfg(test)]
+impl DeviceKernel for TestTriangle {
+    const PINS: usize = 3;
+    const INTERNAL: usize = 0;
+    const DYNAMIC: bool = true;
+    const REGIMES: u8 = 1;
+    type State = ();
+    fn eval(&self, v: &[f64], _st: &(), _regime: u8, want: Want, out: &mut Eval) {
+        if want.charge {
+            let (mut q, mut cm) = ([0.0; 3], [[0.0; 3]; 3]);
+            for (k, &c) in self.c.iter().enumerate() {
+                let (a, b) = (k, (k + 1) % 3);
+                q[a] += c * (v[a] - v[b]);
+                q[b] -= c * (v[a] - v[b]);
+                cm[a][a] += c;
+                cm[b][b] += c;
+                cm[a][b] -= c;
+                cm[b][a] -= c;
+            }
+            for t in 0..3 {
+                out.q[t] = q[t];
+                out.c[t][..3].copy_from_slice(&cm[t]);
+            }
+        }
+    }
+    fn linear(&self) -> bool {
+        true
+    }
+    fn constant_charge(&self) -> bool {
+        true
+    }
+    /// The terminal current into pin 0, its charge current (the published
+    /// `e` carries it).
+    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
+        e.i[0]
     }
 }
 
@@ -1579,6 +1651,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_exp, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_charges, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_poles, w); }
+        #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_triangles, w); }
         n
     }
 }
@@ -1603,6 +1676,16 @@ impl crate::snapshot::HeapBytes for TestCharge {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c1, w); }
+        n
+    }
+}
+
+#[cfg(test)]
+impl crate::snapshot::HeapBytes for TestTriangle {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         n
     }
 }
