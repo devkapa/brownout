@@ -1340,3 +1340,48 @@ fn n8_a_kernel_whose_capacitance_is_zero_at_the_seeds_start_still_balances_on_it
         assert!((x - y).abs() <= 1e-9, "reading {n}: {x} against {y}");
     }
 }
+
+#[test]
+fn n8_a_kernels_carry_at_a_yield_holds_what_its_partitions_capacitor_carries() {
+    // N8 item 4: the kernel's record carries its terminals' published
+    // voltages, a capacitor's its committed charge. A kernel capacitor and a
+    // catalog one in parallel (one stepped partition, a clock's edges
+    // elsewhere for instants) carry the same voltage at every yield of a
+    // budgeted advance and at its end, or the reload parts them.
+    let p = {
+        let mut p = program(4, vec![
+            source(0, 1, 0, 5.0),
+            resistor(1, 1, 2, 1e3),
+            kernel_cap(2, 2, 0, 1e-6),
+            capacitor(3, 2, 0, 1e-6),
+            Device { kind: kinds::CLOCK, component_index: 4, pins: vec![pin(3), pin(0)], params: vec![10_000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] },
+            resistor(5, 3, 0, 1e3),
+        ]);
+        p.digital_slot_count = 1;
+        p
+    };
+    let mut e = Engine::load(&p).expect("loads");
+    let mut ticks = 0.0;
+    let (mut yields, mut worst) = (0, 0.0f64);
+    loop {
+        let mut clock = || {
+            ticks += 1.0;
+            ticks
+        };
+        let done = e.advance_for(3e-3, Some(crate::kernel::Budget { clock: &mut clock, budget_ms: 5.0, check_every: 1 })).expect("advances");
+        let t = e.time();
+        let buf = e.carry_take().expect("a carry").to_vec();
+        let recs = crate::carry::records(&buf).expect("records");
+        let k = recs.iter().find(|r| r.family == crate::carry::FAMILY_KERNEL_CHARGE).expect("the kernel's record");
+        let c = recs.iter().find(|r| r.family == crate::carry::FAMILY_CAPACITOR && r.device == 3).expect("the capacitor's record");
+        let (vk, vc) = (k.values[2] - k.values[3], c.values[0]);
+        worst = worst.max((vk - vc).abs());
+        assert!((vk - vc).abs() <= 1e-12, "at {t:e} (yield {yields}): the kernel carries {vk}, the capacitor {vc}");
+        if done {
+            break;
+        }
+        yields += 1;
+    }
+    println!("N8 item 4: {yields} yields, worst {worst:e}");
+    assert!(yields > 3, "the budget yields: {yields}");
+}
