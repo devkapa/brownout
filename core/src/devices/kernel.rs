@@ -495,18 +495,43 @@ impl<K: DeviceKernel> Placed<K> {
     /// `i` and `g` are not repeated: the two superpose). `hist` the
     /// device's per-terminal history (`be_hist`, `trap_hist`, a BDF2
     /// stage's).
+    ///
+    /// N9 item 5: a constant charge (`q = q(0) + C v`) puts `alpha (q(v) -
+    /// C v)` on the right-hand side as `alpha q` at its local terminals'
+    /// voltages zeroed, not as the difference of two `alpha C v` (5e6 A for
+    /// 1 uF at 5 V over a 1 ps seed), whose rounding (1e-9 A) moved with the
+    /// iterate: a rail sensitivity's finite difference (`rail_sensitivity`,
+    /// 1 uV) read it as 9e-4 S of draw, and a battery's seed rail sat 1.2 uV
+    /// above the capacitor twin's, whose companion's right-hand side is its
+    /// history alone.
     pub(crate) fn stamp_charge(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
         let v = self.voltages(x, bnd);
+        let want = Want { jacobian: false, charge: true };
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.k.eval(&v[..K::T], &self.state, self.regime, want, &mut e);
+        let constant = self.k.constant_charge();
+        let mut q_fixed = [0.0; MAX_T];
+        if constant {
+            let mut v0 = v;
+            for t in 0..K::T {
+                if bnd.local(&self.pins[t]).is_some() {
+                    v0[t] = 0.0;
+                }
+            }
+            let mut e0 = Eval::ZERO;
+            self.k.eval(&v0[..K::T], &self.state, self.regime, want, &mut e0);
+            q_fixed = e0.q;
+        }
         for k in 0..K::T {
             let Some(lk) = bnd.local(&self.pins[k]) else { continue };
-            let mut rhs = alpha * e.q[k] + hist[k];
+            let mut rhs = alpha * if constant { q_fixed[k] } else { e.q[k] } + hist[k];
             for l in 0..K::T {
                 if let Some(ll) = bnd.local(&self.pins[l]) {
                     let g = alpha * e.c[k][l];
                     a[lk * size + ll] += g;
-                    rhs -= g * v[l];
+                    if !constant {
+                        rhs -= g * v[l];
+                    }
                 }
             }
             b[lk] -= rhs;

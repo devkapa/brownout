@@ -1514,3 +1514,21 @@ fn n9_a_cold_uncharged_nonlinear_kernels_seed_current_is_kcls() {
         assert!((i[3] - want).abs() <= 1e-6 * want.abs(), "c {c:e}: the kernel's seed current {:e}, KCL's {want:e}", i[3]);
     }
 }
+
+#[test]
+fn n9_a_cold_kernel_cap_on_a_battery_rail_seeds_the_rail_as_its_capacitor_twin() {
+    // N9 item 5 (N7's finding): cold, a battery rail, a kernel capacitor
+    // from the rail to `a`, 1k from `a` to ground: the kernel board's seed
+    // rail read 4.9975024 V, the twin's 4.9975012 (1.2 uV apart).
+    let board = |k: bool| {
+        let mut p = program(3, vec![battery(0, 1, 0, 5.0, 0.5), if k { kernel_cap(1, 1, 2, 1e-6) } else { capacitor(1, 1, 2, 1e-6) }, resistor(2, 2, 0, 1e3)]);
+        p.options.force_stepped = !k;
+        p
+    };
+    let (ek, et) = (Engine::load(&board(true)).expect("loads"), Engine::load(&board(false)).expect("loads"));
+    let (vk, vt, ik, it) = (ek.voltages(), et.voltages(), ek.currents(), et.currents());
+    println!("N9 item 5b: kernel v {vk:?} i {ik:?}; twin v {vt:?} i {it:?}");
+    for n in 1..3 {
+        assert!((vk[n] - vt[n]).abs() <= 1e-9, "node {n}: {} against the twin's {}", vk[n], vt[n]);
+    }
+}
