@@ -528,6 +528,16 @@ impl DenseSeg {
                 if let Some((j, scale)) = plate {
                     return xa[l] + scale * (hermite(j) - vca[j]);
                 }
+                // N10 item 1: a local terminal of a linear kernel whose local
+                // block of `C` is invertible is its charges' map, `dv_L =
+                // C_LL^-1 dq_L`, each charge on its Hermite (two independent
+                // charges: a pair with a capacitance to the datum, which the
+                // one-state map below read wrong).
+                if let Some((s0, row)) = shape.kernels.as_ref().and_then(|k| k.linear_plate_row(l)) {
+                    let k0 = kernel_charge_slot(shape) + s0;
+                    let dv: f64 = row.iter().enumerate().filter(|(_, r)| **r != 0.0).map(|(u, r)| r * (hermite(k0 + u) - vca[k0 + u])).sum();
+                    return xa[l] + dv;
+                }
                 if !self.affine {
                     return linear;
                 }

@@ -214,6 +214,61 @@ impl<K: DeviceKernel> Placed<K> {
         (c > 0.0 && others_fixed).then_some((t, c))
     }
 
+    /// Its (linear: read at 0 V) charge as one state, `q_1 = -q_0` for a
+    /// pair (N10 item 1): every column of `C` sums to zero, so no charge
+    /// leaves it (a capacitance to the datum makes its charges two).
+    fn one_charge(&self) -> bool {
+        let mut e = Eval::ZERO;
+        self.k.eval(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        (0..K::T).all(|u| {
+            let (sum, scale) = (0..K::T).fold((0.0, 0.0), |(s, a), t| (s + e.c[t][u], a + e.c[t][u].abs()));
+            sum.abs() <= 1e-12 * scale
+        })
+    }
+
+    /// The plate generalised (N10 item 1): where the block of its (linear:
+    /// read at 0 V) `C` over its local terminals is invertible, those
+    /// terminals move by `dv_L = C_LL^-1 dq_L` while its fixed ones hold,
+    /// so each is its charges' map. For local node `l`, its terminal's row
+    /// of `C_LL^-1` over every terminal (0 at a fixed one).
+    fn plate_row(&self, l: usize) -> Option<[f64; MAX_T]> {
+        let t = (0..K::T).find(|&t| self.pins[t].local == Some(l))?;
+        let mut e = Eval::ZERO;
+        self.k.eval(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        let mut idx = [0usize; MAX_T];
+        let mut m = 0;
+        for u in 0..K::T {
+            if self.pins[u].local.is_some() {
+                idx[m] = u;
+                m += 1;
+            }
+        }
+        // `C_LL^T y = e_t`: `y` is row `t` of `C_LL^-1`.
+        let (mut at, mut rhs) = ([[0.0; MAX_T]; MAX_T], [0.0; MAX_T]);
+        for r in 0..m {
+            for c in 0..m {
+                at[r][c] = e.c[idx[c]][idx[r]];
+            }
+            rhs[r] = if idx[r] == t { 1.0 } else { 0.0 };
+        }
+        let y = solve_small(at, rhs, m);
+        // A singular block (a conserved pair's, both plates free) leaves a
+        // pivotless unknown at 0: the check fails it.
+        let scale = (0..m).flat_map(|r| (0..m).map(move |c| (r, c))).map(|(r, c)| at[r][c].abs()).fold(0.0, f64::max);
+        let exact = (0..m).all(|r| {
+            let lhs: f64 = (0..m).map(|c| at[r][c] * y[c]).sum();
+            (lhs - rhs[r]).abs() <= 1e-9
+        });
+        if !(scale > 0.0) || !exact || !y[..m].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let mut row = [0.0; MAX_T];
+        for r in 0..m {
+            row[idx[r]] = y[r];
+        }
+        Some(row)
+    }
+
     /// Its terminal count (pins and internal unknowns).
     #[inline]
     pub(crate) fn t(&self) -> usize {
@@ -1052,14 +1107,36 @@ impl KernelSet {
         out
     }
 
+    /// Local node `l` as a local terminal of a linear dynamic device whose
+    /// local block of `C` is invertible ([`Placed::plate_row`], N10 item 1):
+    /// that device's first charge slot and its terminal's row of `C_LL^-1`
+    /// (the node moves by `sum_u row[u] dq_u` while the fixed nodes hold).
+    pub(crate) fn linear_plate_row(&self, l: usize) -> Option<(usize, [f64; MAX_T])> {
+        let mut s = 0;
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                if out.is_none() && p.k.linear() {
+                    out = p.plate_row(l).map(|row| (s, row));
+                }
+                s += p.t();
+            }
+        });
+        out
+    }
+
     /// Whether the set is one linear two-terminal dynamic device and nothing
-    /// else dynamic (its charge one state, N6 item 5).
+    /// else dynamic (its charge one state, N6 item 5) whose charge is one,
+    /// `q_1 = -q_0` (N10 item 1, N7 item 5: a capacitance from a terminal to
+    /// the datum makes it two, and the one-state affine map read its nodes
+    /// 5e-4 V off; such a pair's nodes are its charges' map instead,
+    /// [`Self::linear_plate_row`]).
     pub(crate) fn one_linear_pair(&self) -> bool {
         let (mut n, mut pair) = (0, true);
         for_each_kernel!(self, p => {
             if p.dynamic() {
                 n += 1;
-                pair &= p.k.linear() && p.t() == 2;
+                pair &= p.k.linear() && p.t() == 2 && p.one_charge();
             }
         });
         n == 1 && pair

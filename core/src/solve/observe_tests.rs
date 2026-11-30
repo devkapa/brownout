@@ -749,3 +749,79 @@ fn n6_a_linear_charged_kernel_samples_mid_step_as_the_capacitor_twin() {
         }
     }
 }
+
+#[test]
+fn n10_a_linear_kernel_pair_with_a_capacitance_to_the_datum_samples_its_two_charges() {
+    // N10 item 1 (N7 item 5): `one_linear_pair` took any linear
+    // two-terminal kernel as one state, its nodes an affine map of its first
+    // charge; with a capacitance from a terminal to the datum its charges
+    // are two (`q_1 != -q_0`) and that map read its nodes wrong between
+    // commits (5.02e-4 / 7.58e-4 V off RK4 where its commits are 5.00e-4 /
+    // 6.87e-4 off); declined alone, the nodes read linear in time (1.30e-3 /
+    // 1.09e-3). A linear kernel whose local block of `C` is invertible fixes
+    // its local terminals by its charges, `dv_L = C_LL^-1 dq_L`, the plate
+    // generalised: each charge's Hermite carries them (5.03e-4 / 6.97e-4).
+    // Between two free nodes, 1 uF across and 1 uF from the first to the
+    // datum, against RK4 beside its twin of two catalog capacitors (whose
+    // second node, no plate, reads linear: 9.2e-4 against 6.4e-4 at its
+    // commits).
+    use crate::devices::kernel::TEST_CHARGE_KIND;
+    let board = |kernel: bool| {
+        let mut d = vec![dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]), dev(kinds::RESISTOR, 1, 1, 2, vec![1000.0]), dev(kinds::RESISTOR, 3, 3, 0, vec![1000.0])];
+        if kernel {
+            d.push(dev(TEST_CHARGE_KIND, 2, 2, 3, vec![1e-6, 0.0, 0.0, 1e-6, 0.0, 1.0]));
+        } else {
+            d.push(dev(kinds::CAPACITOR, 2, 2, 3, vec![1e-6, 0.0, 0.0]));
+            d.push(dev(kinds::CAPACITOR, 4, 2, 0, vec![1e-6, 0.0, 0.0]));
+        }
+        program(4, d)
+    };
+    let nodes = [2u32, 3];
+    let (k, c) = (dense(&stepped(board(true), false), &nodes, 1e-5, &STEPS), dense(&stepped(board(false), false), &nodes, 1e-5, &STEPS));
+    // The truth: `M v' = f(v)` by RK4 at 10 ns (shunts left out: 1e-9).
+    let truth = |ts: &[f64]| -> Vec<[f64; 2]> {
+        let f = |v: [f64; 2]| {
+            let (i2, i3) = ((5.0 - v[0]) / 1000.0, -v[1] / 1000.0);
+            // [[2C, -C], [-C, C]] v' = [i2, i3]: v0' = (i2 + i3) / C, v1' = v0' + i3 / C.
+            let d0 = (i2 + i3) / 1e-6;
+            [d0, d0 + i3 / 1e-6]
+        };
+        let (mut v, mut t, h) = ([0.0f64; 2], 0.0f64, 1e-8);
+        let mut out = Vec::new();
+        for &want in ts {
+            while t + h <= want {
+                let k1 = f(v);
+                let k2 = f([v[0] + h / 2.0 * k1[0], v[1] + h / 2.0 * k1[1]]);
+                let k3 = f([v[0] + h / 2.0 * k2[0], v[1] + h / 2.0 * k2[1]]);
+                let k4 = f([v[0] + h * k3[0], v[1] + h * k3[1]]);
+                for m in 0..2 {
+                    v[m] += h / 6.0 * (k1[m] + 2.0 * k2[m] + 2.0 * k3[m] + k4[m]);
+                }
+                t += h;
+            }
+            let d = f(v);
+            out.push([v[0] + (want - t) * d[0], v[1] + (want - t) * d[1]]);
+        }
+        out
+    };
+    let (tk, tc) = (truth(&k.t), truth(&c.t));
+    // The two step apart, so each reads against its own commits: sampling
+    // adds at most this much to the integration's error there (the twin's
+    // plate node: 1.4 %).
+    const SAMPLE_OVER_COMMITS: f64 = 1.05;
+    let mut bad = Vec::new();
+    for j in 0..nodes.len() {
+        let off = |d: &Dense, tr: &[[f64; 2]]| d.v[j].iter().zip(tr).map(|(v, w)| (v - w[j]).abs()).fold(0.0f64, f64::max);
+        let (ko, co) = (off(&k, &tk), off(&c, &tc));
+        // At the commits: the integration's own error, which sampling adds to.
+        let at_knots = |d: &Dense| {
+            let pts: Vec<(f64, f64)> = d.knots[j].iter().flatten().map(|p| (p.0, p.1)).filter(|p| p.0 > 0.0 && p.0 <= *d.t.last().unwrap()).collect();
+            let tr = truth(&pts.iter().map(|p| p.0).collect::<Vec<_>>());
+            pts.iter().zip(&tr).map(|(p, w)| (p.1 - w[j]).abs()).fold(0.0f64, f64::max)
+        };
+        let (kk, ck) = (at_knots(&k), at_knots(&c));
+        println!("N10 item 1 pair node {}: worst against RK4 kernel {ko:e} twin {co:e}; at the commits kernel {kk:e} twin {ck:e}", nodes[j]);
+        bad.extend((ko > SAMPLE_OVER_COMMITS * kk).then(|| format!("node {}: the kernel's samples {ko:e} off RK4, its commits {kk:e}", nodes[j])));
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
