@@ -1385,3 +1385,41 @@ fn n8_a_kernels_carry_at_a_yield_holds_what_its_partitions_capacitor_carries() {
     println!("N8 item 4: {yields} yields, worst {worst:e}");
     assert!(yields > 3, "the budget yields: {yields}");
 }
+
+// ---- N9 ---------------------------------------------------------------------
+
+#[test]
+fn n9_a_kernel_whose_charge_is_no_capacitor_network_keeps_its_companion_on_a_cc_rail() {
+    // N9 item 3: a CC rail's seed reads the rail row by charge balance over
+    // the cluster the rail reaches through charges, their companions
+    // cancelled in the cluster's summed rows (`rail_capacitors`), which is
+    // KCL only for a charge that stays inside it. N8's membership by charge
+    // topology dropped the check the old membership (by branches) made, that
+    // a kernel's charge is a capacitor network (`Placed::charge_network`);
+    // restored as the half the balance needs (`Placed::charge_symmetric`),
+    // a charge whose `C` is not symmetric keeps its companion. Here `TestCharge` `[c, 0, skew]`
+    // from the rail to `a`, pin 1's charge `-(c + skew) v` (asymmetric, not
+    // conserved; its topology claims the pair alone). With its seed
+    // companion (`C / SEED_H` per terminal) the supply's 20 mA crosses the
+    // rail at `0.02 / (0.1 + c / SEED_H)` and `a` takes `(0.1 + (c + skew)
+    // / SEED_H) dv` through the 100 ohm (node shunts aside); cancelled, the
+    // balance lost `skew dv / SEED_H`. A positive off-diagonal (a negative
+    // `c`) is the other invalid matrix, whose charge is conserved: its
+    // cancellation is KCL, the same seed either way.
+    let (c, skew, h) = (1e-9, 1e-9, 1e-12);
+    let d = vec![
+        Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+        resistor(1, 1, 2, 10.0),
+        resistor(2, 2, 0, 100.0),
+        Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 0.0, skew], blob: vec![] },
+    ];
+    let e = Engine::load(&program(3, d)).expect("loads");
+    let v = e.voltages().to_vec();
+    let dv = 0.02 / (0.1 + c / h);
+    let a = 100.0 * (0.1 + (c + skew) / h) * dv;
+    println!("N9 item 3: load {v:?}; rail - a {:e} (companion {dv:e}), a {} (companion {a})", v[1] - v[2], v[2]);
+    // `a` to 1e-4; the rail's 2e-5 V over `a` to 1 uV, a difference of
+    // two 4 V readings, the hub's rail solved to its own tolerance (3e-7 V
+    // here).
+    assert!(((v[1] - v[2]) - dv).abs() <= 1e-6 && (v[2] - a).abs() <= 1e-4 * a, "the seed: rail - a {:e}, a {}; with the companion {dv:e}, {a}", v[1] - v[2], v[2]);
+}

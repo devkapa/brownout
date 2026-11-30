@@ -236,6 +236,29 @@ impl<K: DeviceKernel> Placed<K> {
         self.charge_network_at(&self.voltages(x, bnd), f)
     }
 
+    /// Whether its charge's `C` about `x` is finite and symmetric, the half
+    /// of [`Self::charge_network`]'s check a CC rail's charge balance needs
+    /// (N9 item 3): the balance sums its cluster's KCL rows, where a
+    /// device's charge currents cancel only if its charge stays inside,
+    /// each column of `C` summing to zero as its rows do (a coupling to the
+    /// datum is the topology's, which the balance declines). A symmetric `C`
+    /// with a positive off-diagonal (a negative capacitance) is conserved:
+    /// its cancellation is KCL, and judged by sign at the seed's `x` a
+    /// nonlinear law read outside its domain (`q = c1 v^2` across a rail the
+    /// seed has moved 48 V under its far node, N8 item 3's board) would
+    /// leave its cluster again.
+    fn charge_symmetric(&self, x: &[f64], bnd: &Bnd) -> bool {
+        let v = self.voltages(x, bnd);
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        (0..K::T).all(|t| {
+            (t..K::T).all(|u| {
+                let (c, d) = (e.c[t][u], e.c[u][t]);
+                c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs())
+            })
+        })
+    }
+
     /// [`Self::charge_network`] at terminal voltages `v`.
     fn charge_network_at(&self, v: &[f64; MAX_T], mut f: impl FnMut(usize, Option<usize>, f64)) -> bool {
         let mut e = Eval::ZERO;
@@ -1117,10 +1140,12 @@ impl KernelSet {
 
     /// Every dynamic device's charge topology (N8 item 3): `f(device, end,
     /// end)` per coupling, ends as local indices (`None`: a non-free node or
-    /// the datum).
-    pub(crate) fn charge_topology(&self, bnd: &Bnd, mut f: impl FnMut(usize, Option<usize>, Option<usize>)) {
+    /// the datum). N9 item 3: only a device whose charge about `x` is
+    /// conserved ([`Placed::charge_symmetric`]); one that is not is left
+    /// out, its companion kept where a caller cancels theirs.
+    pub(crate) fn charge_topology(&self, x: &[f64], bnd: &Bnd, mut f: impl FnMut(usize, Option<usize>, Option<usize>)) {
         for_each_kernel!(self, p => {
-            if p.dynamic() {
+            if p.dynamic() && p.charge_symmetric(x, bnd) {
                 let d = p.device as usize;
                 p.charge_topology(bnd, |a, b| f(d, a, b));
             }
@@ -1359,15 +1384,22 @@ pub(crate) struct TestCharge {
     /// N5 item 7: `q = c v + c1 v^2` (a voltage-dependent capacitance
     /// `c + 2 c1 v`), the fifth param; 0 for the plain capacitance.
     pub c1: f64,
+    /// N9 item 3: pin 1's charge is `-q0 - skew v`, the third param of
+    /// `[c, c1, skew]`: `c[1][0] = c[0][1] - skew`, an asymmetric matrix
+    /// whose rows still sum to zero (no datum coupling) but whose charge is
+    /// not conserved. 0: a capacitor network.
+    pub skew: f64,
 }
 
 #[cfg(test)]
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
         let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
-        // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`.
-        let c1 = if p.len() == 2 { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
-        TestCharge { c: p[0], law, c1 }
+        // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`; N9
+        // item 3: `[c, c1, skew]`.
+        let c1 = if matches!(p.len(), 2 | 3) { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
+        let skew = if p.len() == 3 { p[2] } else { 0.0 };
+        TestCharge { c: p[0], law, c1, skew }
     }
 }
 
@@ -1396,11 +1428,11 @@ impl DeviceKernel for TestCharge {
         if want.charge {
             let c = self.c + 2.0 * self.c1 * vd;
             out.q[0] = self.c * vd + self.c1 * vd * vd;
-            out.q[1] = -out.q[0];
+            out.q[1] = -out.q[0] - self.skew * vd;
             out.c[0][0] = c;
             out.c[0][1] = -c;
-            out.c[1][0] = -c;
-            out.c[1][1] = c;
+            out.c[1][0] = -c - self.skew;
+            out.c[1][1] = c + self.skew;
         }
     }
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
@@ -1414,6 +1446,8 @@ impl DeviceKernel for TestCharge {
     fn constant_charge(&self) -> bool {
         self.c1 == 0.0
     }
+    /// Pairs only, `skew` or not (N9 item 3: a kind whose topology claims
+    /// what its matrix does not hold).
     fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
         u.is_some()
     }
@@ -1707,7 +1741,7 @@ mod tests {
         // charge. `q = c1 v^2` (TestCharge's `c1`) from `a` (unknown 0) to
         // ground: (x at a, carried charge, the voltage it holds).
         let c1 = 1e-3;
-        let k = TestCharge { c: 0.0, law: None, c1 };
+        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0 };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
         let p = Placed { device: 0, pins, k, state: (), regime: 0 };
@@ -1815,6 +1849,7 @@ impl crate::snapshot::HeapBytes for TestCharge {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.skew, w); }
         n
     }
 }
