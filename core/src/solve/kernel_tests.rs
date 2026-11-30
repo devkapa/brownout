@@ -1491,3 +1491,26 @@ fn n9_a_held_loop_slivers_at_the_rate_its_held_node_really_follows() {
         }
     }
 }
+
+#[test]
+fn n9_a_cold_uncharged_nonlinear_kernels_seed_current_is_kcls() {
+    // N9 item 5 (N8's finding): N8 item 3's board (a CC rail, `q = c1 v^2`
+    // from the rail to `a`, 10 ohm beside it, 100 ohm from `a` to ground)
+    // at a cold load: the kernel published 2.10 A where the supply gives
+    // 20 mA, and 20.01 mA by 1 ns. Its seed current is KCL's at the rail:
+    // the supply's less the 10 ohm's.
+    for c in [0.0, 1e-15] {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 1e-3], blob: vec![] },
+        ];
+        let mut e = Engine::load(&program(3, d)).expect("loads");
+        let (v, i) = (e.voltages().to_vec(), e.currents().to_vec());
+        e.advance(1e-9).expect("advances");
+        println!("N9 item 5a c {c:e}: load v {v:?} i {i:?}; 1 ns i {:?}", e.currents());
+        let want = i[0].abs() - (v[1] - v[2]) / 10.0;
+        assert!((i[3] - want).abs() <= 1e-6 * want.abs(), "c {c:e}: the kernel's seed current {:e}, KCL's {want:e}", i[3]);
+    }
+}

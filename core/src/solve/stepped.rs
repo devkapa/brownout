@@ -1960,11 +1960,18 @@ fn take_cc_step(
         // for another step (a 5 ms late exit). Each further step is one
         // Newton iteration about the last (a linear solve of the stamps
         // linearised there); it stops once a step moves nothing beyond a few
-        // ulps, at most `POLISH_MORE` of them.
+        // ulps, at most `POLISH_MORE` of them. N9 item 5: a kernel
+        // partition, at most `KERNEL_POLISH_MORE`: an uncharged `q = c1 v^2`
+        // at a cold CC seed sits near its double root, where Newton halves
+        // its distance per iteration, and its companion (`2 c1 v / SEED_H`,
+        // 9e4 S on N8 item 3's board) turns the 4e-5 V four polishes left
+        // into 2.1 A of a 20 mA supply; about a dozen reach its root.
         const POLISH_MORE: u32 = 4;
+        const KERNEL_POLISH_MORE: u32 = 64;
+        let polish_more = if shape.kernels.is_some() { KERNEL_POLISH_MORE } else { POLISH_MORE };
         let mut z = result.x;
         if !linear {
-            for _ in 0..POLISH_MORE {
+            for _ in 0..polish_more {
                 let (next, f) = newton::solve_keeping_factors(size, size, &z, true, false, stamp).map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
                 *newton_iters += next.iterations as u64;
                 let moved = next.x.iter().zip(&z).any(|(a, b)| (a - b).abs() > 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0));
