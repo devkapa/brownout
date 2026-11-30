@@ -1396,7 +1396,7 @@ fn n9_a_kernel_whose_charge_is_no_capacitor_network_keeps_its_companion_on_a_cc_
     // KCL only for a charge that stays inside it. N8's membership by charge
     // topology dropped the check the old membership (by branches) made, that
     // a kernel's charge is a capacitor network (`Placed::charge_network`);
-    // restored as the half the balance needs (`Placed::charge_symmetric`),
+    // restored as the half the balance needs (`Placed::charge_conserved`),
     // a charge whose `C` is not symmetric keeps its companion. Here `TestCharge` `[c, 0, skew]`
     // from the rail to `a`, pin 1's charge `-(c + skew) v` (asymmetric, not
     // conserved; its topology claims the pair alone). With its seed
@@ -1531,4 +1531,65 @@ fn n9_a_cold_kernel_cap_on_a_battery_rail_seeds_the_rail_as_its_capacitor_twin()
     for n in 1..3 {
         assert!((vk[n] - vt[n]).abs() <= 1e-9, "node {n}: {} against the twin's {}", vk[n], vt[n]);
     }
+}
+
+// ---- N10 --------------------------------------------------------------------
+
+#[test]
+fn n10_a_kernel_whose_charge_leaves_to_an_undeclared_datum_keeps_its_companion_on_a_cc_rail() {
+    // N10 item 3 (N9V): a CC rail's seed cancels the companions of the
+    // charges its cluster holds (`rail_capacitors`), KCL only where the
+    // charge stays inside. N9's `charge_symmetric` read finite and
+    // symmetric, not zero row sums: a symmetric `C` with a coupling to the
+    // datum its topology does not declare joined and was cancelled.
+    // `TestCharge` `[c, 0, 0, cg, 0, datum]` from `a` (pin 0, `cg` to the
+    // datum) to the rail: with its seed companion the supply's 20 mA
+    // reaches `a` and leaves through the 100 ohm and `cg / SEED_H`, `a =
+    // 0.02 / (0.01 + cg / h)`; cancelled, through the 100 ohm alone (2 V).
+    // Declared (`datum = 1`), the coupling to the datum leaves the balance
+    // to the plain stamp: the same seed.
+    let (c, cg, h) = (1e-9, 1e-9, 1e-12);
+    let seed = |datum: f64| {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(2), pin(1)], params: vec![c, 0.0, 0.0, cg, 0.0, datum], blob: vec![] },
+        ];
+        Engine::load(&program(3, d)).expect("loads").voltages().to_vec()
+    };
+    let a = 0.02 / (0.01 + cg / h);
+    for datum in [0.0, 1.0] {
+        let v = seed(datum);
+        println!("N10 item 3 datum {datum}: load {v:?}; a {:e} (companion {a:e})", v[2]);
+        assert!((v[2] - a).abs() <= 1e-3 * a, "datum {datum}: the seed puts a at {:e}, its companion at {a:e}", v[2]);
+    }
+}
+
+#[test]
+fn n10_a_kernel_asymmetric_at_its_seeds_solution_keeps_its_companion_on_a_cc_rail() {
+    // N10 item 4 (N9V): a CC seed's charge balance judged its kernels'
+    // membership at the seed's start (`take_cc_step`, `x_from`), the
+    // sensitivity's draw at the solved `x`: a charge whose asymmetry
+    // depends on its voltage joins at one and not the other. `TestCharge`
+    // `[c, 0, skew, 0, w, 0]` from the rail to `a`, its skew held within `w`
+    // of 0 V across it (`skew / (1 + (v / w)^2)`): symmetric at the CC
+    // seed's start (the CV seed before it leaves `a` at 50 V, the rail at
+    // 3.5 V), not where the seed lands (`v = dv`, 2e-5 V, two widths). With
+    // its seed companion (`C / SEED_H` per terminal) the rail crosses `dv =
+    // 0.02 / (0.1 + c / h)` and `a` takes `100 (0.1 dv + (c dv + skew w
+    // atan(dv / w)) / h)` through the 100 ohm (3.107 V); cancelled, the
+    // balance loses the skew's part (2 V before).
+    let (c, skew, w, h) = (1e-9, 1e-9, 1e-5, 1e-12);
+    let d = vec![
+        Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+        resistor(1, 1, 2, 10.0),
+        resistor(2, 2, 0, 100.0),
+        Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 0.0, skew, 0.0, w, 0.0], blob: vec![] },
+    ];
+    let v = Engine::load(&program(3, d)).expect("loads").voltages().to_vec();
+    let dv = 0.02 / (0.1 + c / h);
+    let a = 100.0 * (0.1 * dv + (c * dv + skew * w * (dv / w).atan()) / h);
+    println!("N10 item 4: load {v:?}; rail - a {:e} (companion {dv:e}), a {} (companion {a})", v[1] - v[2], v[2]);
+    assert!(((v[1] - v[2]) - dv).abs() <= 1e-6 && (v[2] - a).abs() <= 1e-4 * a, "the seed: rail - a {:e}, a {}; with the companion {dv:e}, {a}", v[1] - v[2], v[2]);
 }

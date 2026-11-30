@@ -528,6 +528,16 @@ impl DenseSeg {
                 if let Some((j, scale)) = plate {
                     return xa[l] + scale * (hermite(j) - vca[j]);
                 }
+                // N10 item 1: a local terminal of a linear kernel whose local
+                // block of `C` is invertible is its charges' map, `dv_L =
+                // C_LL^-1 dq_L`, each charge on its Hermite (two independent
+                // charges: a pair with a capacitance to the datum, which the
+                // one-state map below read wrong).
+                if let Some((s0, row)) = shape.kernels.as_ref().and_then(|k| k.linear_plate_row(l)) {
+                    let k0 = kernel_charge_slot(shape) + s0;
+                    let dv: f64 = row.iter().enumerate().filter(|(_, r)| **r != 0.0).map(|(u, r)| r * (hermite(k0 + u) - vca[k0 + u])).sum();
+                    return xa[l] + dv;
+                }
                 if !self.affine {
                     return linear;
                 }
@@ -1903,7 +1913,17 @@ fn take_cc_step(
     let size = n + 1;
     let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at).with_ext(cc.rail, n).hold_power_at(cc.u0);
     let linear = !ic_ctx.iterated;
-    let balance = (cc.seed && !cv)
+    // N10 item 4 (N9V): a kernel's membership of the balance is its charge's
+    // conservation at a voltage (`KernelSet::charge_topology`), judged here
+    // at `x_from` and by the seed's draw at the solved `x`: a charge whose
+    // asymmetry follows its voltage (symmetric at a cold start, not where
+    // the seed lands) was cancelled in the row and kept in the draw, and the
+    // seed put `a` at 2 V for its companion's 3.1 V. With kernels the balance
+    // is judged at each iterate, so the solution's is the one the draw
+    // judges; a partition without kernels (membership by topology alone)
+    // judges once, as before.
+    let judge_each = cc.seed && !cv && shape.kernels.is_some();
+    let balance = (cc.seed && !cv && !judge_each)
         .then(|| rail_capacitors(shape, &bnd, x_from, cc.u0))
         .flatten();
     let cap = cc.cap.filter(|_| !cv);
@@ -1918,7 +1938,8 @@ fn take_cc_step(
                 a[row + n] = 1.0;
                 b[n] = cc.v;
             } else {
-                if let Some(balance) = &balance {
+                let at_z = judge_each.then(|| rail_capacitors(shape, &bnd, &z[..n], z[n])).flatten();
+                if let Some(balance) = balance.as_ref().or(at_z.as_ref()) {
                     b[n] = balance.row(shape, live_params, h, vc_from, ic_ctx, &bnd, z, &mut a[row..row + size]);
                 }
                 match cap {
