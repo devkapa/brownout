@@ -232,8 +232,12 @@ impl<K: DeviceKernel> Placed<K> {
     /// fixed node. `false` where the matrix is not a capacitor network's
     /// (asymmetric, or a negative capacitance), which neither a rate bound
     /// nor a branch solve covers.
-    fn charge_network(&self, x: &[f64], bnd: &Bnd, mut f: impl FnMut(usize, Option<usize>, f64)) -> bool {
-        let v = self.voltages(x, bnd);
+    fn charge_network(&self, x: &[f64], bnd: &Bnd, f: impl FnMut(usize, Option<usize>, f64)) -> bool {
+        self.charge_network_at(&self.voltages(x, bnd), f)
+    }
+
+    /// [`Self::charge_network`] at terminal voltages `v`.
+    fn charge_network_at(&self, v: &[f64; MAX_T], mut f: impl FnMut(usize, Option<usize>, f64)) -> bool {
         let mut e = Eval::ZERO;
         self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         for t in 0..K::T {
@@ -291,25 +295,75 @@ impl<K: DeviceKernel> Placed<K> {
     /// seed's 1 ps companion moving each terminal by `i SEED_H / C`, which a
     /// capacitor's branch (its `vc`) never sees. `C dv = q(x) - q_prev` at
     /// `x`'s `C` (exact for a linear charge), a terminal no capacitance pins
-    /// left where it is.
+    /// left where it is. N9 item 1: `q(v) = q_prev` solved by Newton from
+    /// `x` ([`Self::held_voltages`]), not one step of it (exact only for a
+    /// linear charge), and the network read at the voltages the charge
+    /// holds: a charge whose `C` is 0 at `x` still holds its branch.
     fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, q_prev: Option<&[f64]>, out: &mut Vec<ChargeBranch>) -> bool {
         let mut v = self.voltages(x, bnd);
         if let Some(q_prev) = q_prev {
+            v = self.held_voltages(v, q_prev);
+        }
+        let pins = &self.pins;
+        self.charge_network_at(&v, |t, u, c| {
+            out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]), c });
+        })
+    }
+
+    /// The terminal voltages at which its charge is `q_prev`, from `v` (N9
+    /// item 1): Newton on `q(v) = q_prev`, a terminal no capacitance pins
+    /// left where it is, until a step moves no terminal past a millionth of
+    /// W0's voltage tolerance (`V_ABS + REL |v|`, curvature.rs); a linear
+    /// charge lands in one step and confirms in the next. Where `C` is 0 at
+    /// an iterate (`q = c1 v^2` at 0 V, a double root's floor), Newton
+    /// cannot step: the safe start there is the chord over a 1 V probe
+    /// toward the carried charge, after which `C` is not 0 and Newton goes
+    /// on. A carried charge no voltage reaches leaves the last iterate.
+    fn held_voltages(&self, mut v: [f64; MAX_T], q_prev: &[f64]) -> [f64; MAX_T] {
+        const ITERS: usize = 80;
+        const PROBE_V: f64 = 1.0;
+        let eval = |v: &[f64; MAX_T]| {
             let mut e = Eval::ZERO;
             self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+            e
+        };
+        let mut e = eval(&v);
+        for _ in 0..ITERS {
             let mut dq = [0.0; MAX_T];
             for t in 0..K::T {
                 dq[t] = e.q[t] - q_prev[t];
             }
-            let dv = solve_small(e.c, dq, K::T);
+            if dq[..K::T].iter().all(|&d| d == 0.0) {
+                break;
+            }
+            let mut dv = solve_small(e.c, dq, K::T);
+            if dv[..K::T].iter().all(|&d| d == 0.0) {
+                let mut chord = [[0.0; MAX_T]; MAX_T];
+                for u in 0..K::T {
+                    let s = if dq[u] > 0.0 { -PROBE_V } else { PROBE_V };
+                    let mut w = v;
+                    w[u] += s;
+                    let ew = eval(&w);
+                    for t in 0..K::T {
+                        chord[t][u] = (ew.q[t] - e.q[t]) / s;
+                    }
+                }
+                dv = solve_small(chord, dq, K::T);
+            }
+            if !dv[..K::T].iter().all(|d| d.is_finite()) {
+                break;
+            }
+            let mut moved = false;
             for t in 0..K::T {
                 v[t] -= dv[t];
+                moved |= dv[t].abs() > 1e-6 * (1e-4 + 1e-3 * v[t].abs());
             }
+            if !moved {
+                break;
+            }
+            e = eval(&v);
         }
-        let pins = &self.pins;
-        self.charge_network(x, bnd, |t, u, c| {
-            out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]), c });
-        })
+        v
     }
 
     #[inline]
@@ -1643,6 +1697,42 @@ mod tests {
         let mut new = [0.0];
         assert!(!p.limit(&mut new, Some(&old), &bnd, 0));
         assert_eq!(new, [0.0]);
+    }
+
+    #[test]
+    fn n9_a_seeded_nonlinear_charge_branch_holds_the_voltage_its_carried_charge_holds() {
+        // N9 item 1: a seed holds a kernel branch at the voltage where its
+        // charge equals the carried one, `q(v) = q_prev`. One Newton step
+        // `C dv = q(x) - q_prev` from `x` is that voltage only for a linear
+        // charge. `q = c1 v^2` (TestCharge's `c1`) from `a` (unknown 0) to
+        // ground: (x at a, carried charge, the voltage it holds).
+        let c1 = 1e-3;
+        let k = TestCharge { c: 0.0, law: None, c1 };
+        let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
+        pins[0] = DynPin { local: Some(0), node: 1 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0 };
+        let voltages = [0.0, 0.0];
+        let bnd = Bnd::new(&voltages);
+        let cases = [
+            // Uncharged (0 V) with x at 5 V: one step held 2.5 V.
+            ("uncharged, x at 5 V", 5.0, 0.0, 0.0),
+            // Charged at 3 V, x at 5 V: one step held 3.4 V.
+            ("3 V, x at 5 V", 5.0, c1 * 9.0, 3.0),
+            // Charged at 5 V, x at 0 V where C is 0: the step was 0 (and
+            // the network read at x had no branch).
+            ("5 V, x at 0 V", 0.0, c1 * 25.0, 5.0),
+        ];
+        for (what, x, q, want) in cases {
+            let mut out = Vec::new();
+            assert!(p.charge_branches(&[x], &bnd, 0, Some(&[q, -q]), &mut out), "{what}: a capacitor network");
+            let held: Vec<f64> = out.iter().map(|br| br.v).collect();
+            println!("N9 item 1 {what}: held {held:?}, want {want}");
+            if want == 0.0 && out.is_empty() {
+                continue;
+            }
+            assert_eq!(out.len(), 1, "{what}: one branch: {out:?}");
+            assert!((out[0].v - want).abs() <= 1e-9, "{what}: the branch holds {} V, its charge {want} V", out[0].v);
+        }
     }
 
     #[test]
