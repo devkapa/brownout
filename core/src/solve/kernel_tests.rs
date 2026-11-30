@@ -1385,3 +1385,150 @@ fn n8_a_kernels_carry_at_a_yield_holds_what_its_partitions_capacitor_carries() {
     println!("N8 item 4: {yields} yields, worst {worst:e}");
     assert!(yields > 3, "the budget yields: {yields}");
 }
+
+// ---- N9 ---------------------------------------------------------------------
+
+#[test]
+fn n9_a_kernel_whose_charge_is_no_capacitor_network_keeps_its_companion_on_a_cc_rail() {
+    // N9 item 3: a CC rail's seed reads the rail row by charge balance over
+    // the cluster the rail reaches through charges, their companions
+    // cancelled in the cluster's summed rows (`rail_capacitors`), which is
+    // KCL only for a charge that stays inside it. N8's membership by charge
+    // topology dropped the check the old membership (by branches) made, that
+    // a kernel's charge is a capacitor network (`Placed::charge_network`);
+    // restored as the half the balance needs (`Placed::charge_symmetric`),
+    // a charge whose `C` is not symmetric keeps its companion. Here `TestCharge` `[c, 0, skew]`
+    // from the rail to `a`, pin 1's charge `-(c + skew) v` (asymmetric, not
+    // conserved; its topology claims the pair alone). With its seed
+    // companion (`C / SEED_H` per terminal) the supply's 20 mA crosses the
+    // rail at `0.02 / (0.1 + c / SEED_H)` and `a` takes `(0.1 + (c + skew)
+    // / SEED_H) dv` through the 100 ohm (node shunts aside); cancelled, the
+    // balance lost `skew dv / SEED_H`. A positive off-diagonal (a negative
+    // `c`) is the other invalid matrix, whose charge is conserved: its
+    // cancellation is KCL, the same seed either way.
+    let (c, skew, h) = (1e-9, 1e-9, 1e-12);
+    let d = vec![
+        Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+        resistor(1, 1, 2, 10.0),
+        resistor(2, 2, 0, 100.0),
+        Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 0.0, skew], blob: vec![] },
+    ];
+    let e = Engine::load(&program(3, d)).expect("loads");
+    let v = e.voltages().to_vec();
+    let dv = 0.02 / (0.1 + c / h);
+    let a = 100.0 * (0.1 + (c + skew) / h) * dv;
+    println!("N9 item 3: load {v:?}; rail - a {:e} (companion {dv:e}), a {} (companion {a})", v[1] - v[2], v[2]);
+    // `a` to 1e-4; the rail's 2e-5 V over `a` to 1 uV, a difference of
+    // two 4 V readings, the hub's rail solved to its own tolerance (3e-7 V
+    // here).
+    assert!(((v[1] - v[2]) - dv).abs() <= 1e-6 && (v[2] - a).abs() <= 1e-4 * a, "the seed: rail - a {:e}, a {}; with the companion {dv:e}, {a}", v[1] - v[2], v[2]);
+}
+
+#[test]
+fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
+    // N9 item 2 (traced, guard test): a kernel with no local pin lands in
+    // the static walk (`kcl_kernels`) and the charge arms it Held, which
+    // never adds a ramping rail's `C du/dt` (a capacitor there is a fixed
+    // pair, `FixedCap`, with the rail's share). It cannot get there across
+    // the hub rail: `partition::build` declines a kernel whose pins are all
+    // fixed and one moves, the rail among the moving (`on_rail`,
+    // `KERNEL_DECLINE_DIRECT`); in exact mode the rail is its partition's
+    // local node and a hub line node (`hub_node_line`) is one too, so a
+    // kernel on either is placed in that partition. The twin
+    // loads; the kernel, charged or not, on a CC rail that ramps (a bench
+    // supply into 1 uF) and on a battery's, declines.
+    let psu = || Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] };
+    let board = |rail: Device, k: bool| program(2, vec![rail, resistor(1, 1, 0, 1e3), if k { kernel_cap(2, 1, 0, 1e-6) } else { capacitor(2, 1, 0, 1e-6) }]);
+    let mut twin = Engine::load(&board(psu(), false)).expect("the twin loads");
+    twin.advance(0.4e-3).expect("advances");
+    assert!(twin.voltages()[1] > 1.0 && twin.voltages()[1] < 15.0, "the twin's CC rail ramps: {}", twin.voltages()[1]);
+    for (what, rail) in [("CC rail", psu()), ("battery rail", battery(0, 1, 0, 5.0, 0.5))] {
+        declines_with(&board(rail, true), KERNEL_DECLINE_DIRECT);
+        println!("N9 item 2: {what}: the kernel declines DIRECT");
+    }
+}
+
+#[test]
+fn n9_a_held_loop_slivers_at_the_rate_its_held_node_really_follows() {
+    // N9 item 4: N8 item 2a's sliver gave a held node the slope of the
+    // ramp `node_ramp` reports (`Bnd::rate`), which is 0 for a node a
+    // running sine moves and the ramp's slope past its end. The board is
+    // N8's (a capacitor from the source to `a`, a kernel capacitor from `a`
+    // to ground, 1k across it), against two catalog capacitors stepped as
+    // it is: a sliver 0.1 ps after a commit mid-sine (5 V, 100 Hz, at 1 ms:
+    // 2.5 kV/s). The ramp's end is `live::rate_tests` (the engine cuts every
+    // step at a ramp's end event, so no sliver here reads one past it).
+    use crate::kinds::signal_gen_param as sg;
+    let (c1, ck) = (1e-6, 3e-6);
+    let sine = || {
+        let mut params = vec![0.0; sg::COUNT];
+        params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+        params[sg::AMPLITUDE] = 5.0;
+        params[sg::FREQUENCY] = 100.0;
+        params[sg::DUTY] = 0.5;
+        params[sg::ENABLED] = 1.0;
+        Device { kind: kinds::SIGNAL_GEN, component_index: 0, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] }
+    };
+    for (what, src, t) in [("mid-sine", sine, 1e-3)] {
+        let board = |kernel: bool| {
+            let mut p = program(3, vec![src(), capacitor(1, 1, 2, c1), if kernel { kernel_cap(2, 2, 0, ck) } else { capacitor(2, 2, 0, ck) }, resistor(3, 2, 0, 1e3)]);
+            p.digital_slot_count = 1;
+            p.options.force_stepped = !kernel;
+            p
+        };
+        let sliver = |p: &Program| {
+            let mut e = Engine::load(p).expect("loads");
+            e.advance(t).expect("advances");
+            let run = e.currents().to_vec();
+            e.advance(t + 1e-13).expect("a sliver");
+            (run, e.currents().to_vec())
+        };
+        let ((run, end), (twin_run, twin_end)) = (sliver(&board(true)), sliver(&board(false)));
+        println!("N9 item 4 {what}: run c1 {:e} k {:e}, sliver c1 {:e} k {:e}; twin run c1 {:e} c {:e}, sliver c1 {:e} c {:e}", run[1], run[2], end[1], end[2], twin_run[1], twin_run[2], twin_end[1], twin_end[2]);
+        assert!((run[2] - twin_run[2]).abs() <= 1e-5 * twin_run[1].abs().max(twin_run[2].abs()), "{what}: the runs agree: {:e} {:e}", run[2], twin_run[2]);
+        for d in [1, 2] {
+            assert!((end[d] - twin_end[d]).abs() <= 1e-4 * twin_end[1].abs().max(twin_end[2].abs()), "{what}: device {d}'s sliver current {:e} against the twin's {:e}", end[d], twin_end[d]);
+        }
+    }
+}
+
+#[test]
+fn n9_a_cold_uncharged_nonlinear_kernels_seed_current_is_kcls() {
+    // N9 item 5 (N8's finding): N8 item 3's board (a CC rail, `q = c1 v^2`
+    // from the rail to `a`, 10 ohm beside it, 100 ohm from `a` to ground)
+    // at a cold load: the kernel published 2.10 A where the supply gives
+    // 20 mA, and 20.01 mA by 1 ns. Its seed current is KCL's at the rail:
+    // the supply's less the 10 ohm's.
+    for c in [0.0, 1e-15] {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 1e-3], blob: vec![] },
+        ];
+        let mut e = Engine::load(&program(3, d)).expect("loads");
+        let (v, i) = (e.voltages().to_vec(), e.currents().to_vec());
+        e.advance(1e-9).expect("advances");
+        println!("N9 item 5a c {c:e}: load v {v:?} i {i:?}; 1 ns i {:?}", e.currents());
+        let want = i[0].abs() - (v[1] - v[2]) / 10.0;
+        assert!((i[3] - want).abs() <= 1e-6 * want.abs(), "c {c:e}: the kernel's seed current {:e}, KCL's {want:e}", i[3]);
+    }
+}
+
+#[test]
+fn n9_a_cold_kernel_cap_on_a_battery_rail_seeds_the_rail_as_its_capacitor_twin() {
+    // N9 item 5 (N7's finding): cold, a battery rail, a kernel capacitor
+    // from the rail to `a`, 1k from `a` to ground: the kernel board's seed
+    // rail read 4.9975024 V, the twin's 4.9975012 (1.2 uV apart).
+    let board = |k: bool| {
+        let mut p = program(3, vec![battery(0, 1, 0, 5.0, 0.5), if k { kernel_cap(1, 1, 2, 1e-6) } else { capacitor(1, 1, 2, 1e-6) }, resistor(2, 2, 0, 1e3)]);
+        p.options.force_stepped = !k;
+        p
+    };
+    let (ek, et) = (Engine::load(&board(true)).expect("loads"), Engine::load(&board(false)).expect("loads"));
+    let (vk, vt, ik, it) = (ek.voltages(), et.voltages(), ek.currents(), et.currents());
+    println!("N9 item 5b: kernel v {vk:?} i {ik:?}; twin v {vt:?} i {it:?}");
+    for n in 1..3 {
+        assert!((vk[n] - vt[n]).abs() <= 1e-9, "node {n}: {} against the twin's {}", vk[n], vt[n]);
+    }
+}

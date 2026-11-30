@@ -1904,7 +1904,7 @@ fn take_cc_step(
     let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at).with_ext(cc.rail, n).hold_power_at(cc.u0);
     let linear = !ic_ctx.iterated;
     let balance = (cc.seed && !cv)
-        .then(|| rail_capacitors(shape, &bnd))
+        .then(|| rail_capacitors(shape, &bnd, x_from, cc.u0))
         .flatten();
     let cap = cc.cap.filter(|_| !cv);
     let solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
@@ -1960,11 +1960,18 @@ fn take_cc_step(
         // for another step (a 5 ms late exit). Each further step is one
         // Newton iteration about the last (a linear solve of the stamps
         // linearised there); it stops once a step moves nothing beyond a few
-        // ulps, at most `POLISH_MORE` of them.
+        // ulps, at most `POLISH_MORE` of them. N9 item 5: a kernel
+        // partition, at most `KERNEL_POLISH_MORE`: an uncharged `q = c1 v^2`
+        // at a cold CC seed sits near its double root, where Newton halves
+        // its distance per iteration, and its companion (`2 c1 v / SEED_H`,
+        // 9e4 S on N8 item 3's board) turns the 4e-5 V four polishes left
+        // into 2.1 A of a 20 mA supply; about a dozen reach its root.
         const POLISH_MORE: u32 = 4;
+        const KERNEL_POLISH_MORE: u32 = 64;
+        let polish_more = if shape.kernels.is_some() { KERNEL_POLISH_MORE } else { POLISH_MORE };
         let mut z = result.x;
         if !linear {
-            for _ in 0..POLISH_MORE {
+            for _ in 0..polish_more {
                 let (next, f) = newton::solve_keeping_factors(size, size, &z, true, false, stamp).map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
                 *newton_iters += next.iterations as u64;
                 let moved = next.x.iter().zip(&z).any(|(a, b)| (a - b).abs() > 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0));
@@ -2524,10 +2531,12 @@ fn stamp_step(
 /// hold charge at all, not its capacitance at the seed's start) grow the
 /// cluster as capacitors do, and a kernel with any coupling in it is the
 /// cluster's whole (every coupling in it, none to a fixed node or the
-/// absolute datum, else `None`), its companion cancelled with theirs.
-/// Voltage-free: a partition without kernels allocates nothing for them
+/// absolute datum, else `None`), its companion cancelled with theirs. A
+/// kernel whose charge about `x` (the local nodes, the rail at `u`) is not
+/// conserved is not walked (N9 item 3, `KernelSet::charge_topology`): its
+/// companion stays. A partition without kernels allocates nothing for them
 /// (N7 item 7).
-fn rail_capacitors(shape: &DynShape, bnd: &Bnd) -> Option<ChargeBalance> {
+fn rail_capacitors(shape: &DynShape, bnd: &Bnd, x: &[f64], u: f64) -> Option<ChargeBalance> {
     let n = shape.n;
     // Local index, the rail as `n`, or `None` for a fixed node.
     let end = |pin: &DynPin| bnd.local(pin);
@@ -2537,7 +2546,8 @@ fn rail_capacitors(shape: &DynShape, bnd: &Bnd) -> Option<ChargeBalance> {
     // can have 0 at).
     let mut kernel_branches: Vec<(Option<usize>, Option<usize>, usize)> = Vec::new();
     if let Some(set) = shape.kernels.as_ref() {
-        set.charge_topology(bnd, |d, a, b| kernel_branches.push((a, b, d)));
+        let xu: Vec<f64> = x[..n].iter().copied().chain(std::iter::once(u)).collect();
+        set.charge_topology(&xu, bnd, |d, a, b| kernel_branches.push((a, b, d)));
     }
     let mut cluster = vec![false; n + 1];
     cluster[n] = true;
@@ -5697,7 +5707,7 @@ impl SteppedSolver {
                     // 5.2e-7 A over the row's draw, the loop's rail 1.4 uV
                     // under the seed's for 50 passes).
                     sens.i = cc.dl - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
-                } else if let Some(balance) = rail_capacitors(&part.shape, &bnd) {
+                } else if let Some(balance) = rail_capacitors(&part.shape, &bnd, &x, u) {
                     let z: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
                     sens.i = balance.draw(&part.shape, live_params, SEED_H, &vc_from, &ic_ctx, &bnd, &z);
                 }
