@@ -146,6 +146,16 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
     fn element_current(&self, v: &[f64], e: &Eval) -> f64;
+    /// Its charge network's topology, voltage-free (N8 item 3): whether a
+    /// capacitance can couple terminal `t` to terminal `u > t` (`None`: to
+    /// the datum, a row of `C` that does not sum to zero) at some voltage. A
+    /// charge's membership of a rail's cluster is decided by this, not by
+    /// its capacitance at one voltage (0 there for a nonlinear one). Every
+    /// pair and every terminal to the datum for a dynamic kind unless it
+    /// says otherwise.
+    fn charge_couples(&self, _t: usize, _u: Option<usize>) -> bool {
+        Self::DYNAMIC
+    }
 }
 
 /// One placed device: its terminals resolved against the partition that
@@ -254,6 +264,21 @@ impl<K: DeviceKernel> Placed<K> {
     /// Each pairwise capacitance of its (linear) charge, `(local, local, C,
     /// 0)` with `None` a terminal on a non-free node, pushed to `out`
     /// ([`Self::charge_network`]).
+    /// Each coupling of its charge topology ([`DeviceKernel::charge_couples`])
+    /// as its two ends' local indices (`None`: a non-free node or the datum).
+    fn charge_topology(&self, bnd: &Bnd, mut f: impl FnMut(Option<usize>, Option<usize>)) {
+        for t in 0..K::T {
+            for u in t + 1..K::T {
+                if self.k.charge_couples(t, Some(u)) {
+                    f(bnd.local(&self.pins[t]), bnd.local(&self.pins[u]));
+                }
+            }
+            if self.k.charge_couples(t, None) {
+                f(bnd.local(&self.pins[t]), None);
+            }
+        }
+    }
+
     fn charge_caps(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(Option<usize>, Option<usize>, f64, f64)>) -> bool {
         let pins = &self.pins;
         self.charge_network(x, bnd, |t, u, c| out.push((bnd.local(&pins[t]), u.and_then(|u| bnd.local(&pins[u])), c, 0.0)))
@@ -1036,6 +1061,18 @@ impl KernelSet {
         ok
     }
 
+    /// Every dynamic device's charge topology (N8 item 3): `f(device, end,
+    /// end)` per coupling, ends as local indices (`None`: a non-free node or
+    /// the datum).
+    pub(crate) fn charge_topology(&self, bnd: &Bnd, mut f: impl FnMut(usize, Option<usize>, Option<usize>)) {
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                let d = p.device as usize;
+                p.charge_topology(bnd, |a, b| f(d, a, b));
+            }
+        });
+    }
+
     /// Every dynamic device's charge as branches of a branch solve, slots
     /// in [`Self::charge_slots`]' order; `None` where one is not a
     /// capacitor network.
@@ -1274,7 +1311,9 @@ pub(crate) struct TestCharge {
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
         let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
-        TestCharge { c: p[0], law, c1: p.get(4).copied().unwrap_or(0.0) }
+        // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`.
+        let c1 = if p.len() == 2 { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
+        TestCharge { c: p[0], law, c1 }
     }
 }
 
@@ -1320,6 +1359,9 @@ impl DeviceKernel for TestCharge {
     }
     fn constant_charge(&self) -> bool {
         self.c1 == 0.0
+    }
+    fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
+        u.is_some()
     }
     /// The terminal current into pin 0, the charge current included (the
     /// published `e` carries it): a capacitor's series current, a diode's
@@ -1372,6 +1414,9 @@ impl DeviceKernel for TestTriangle {
     }
     fn constant_charge(&self) -> bool {
         true
+    }
+    fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
+        u.is_some()
     }
     /// The terminal current into pin 0, its charge current (the published
     /// `e` carries it).
@@ -1428,6 +1473,10 @@ impl DeviceKernel for TestPole {
     }
     fn linear(&self) -> bool {
         true
+    }
+    /// Its one capacitance, from the pole (terminal 2) to `ref` (1).
+    fn charge_couples(&self, t: usize, u: Option<usize>) -> bool {
+        (t, u) == (1, Some(2))
     }
     fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
         e.i[0]

@@ -1904,7 +1904,7 @@ fn take_cc_step(
     let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at).with_ext(cc.rail, n).hold_power_at(cc.u0);
     let linear = !ic_ctx.iterated;
     let balance = (cc.seed && !cv)
-        .then(|| rail_capacitors(shape, &bnd, &x_from[..n], cc.u0))
+        .then(|| rail_capacitors(shape, &bnd))
         .flatten();
     let cap = cc.cap.filter(|_| !cv);
     let solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
@@ -2520,32 +2520,24 @@ fn stamp_step(
 /// to read its current from).
 ///
 /// A dynamic kernel's charge is a capacitor network (N6 item 2): its
-/// branches at `x` (`KernelSet::charge_branches`, the rail at `x[shape.n]`)
-/// grow the cluster as capacitors do, and a kernel with any branch in it is
-/// the cluster's whole (every branch in it, none to a fixed node or the
-/// absolute datum, else `None`), its companion cancelled with theirs. A
-/// charge that is no capacitor network is not walked (its companion stays).
-///
-/// `x` holds the local nodes, `u` the rail: the two are joined only for a
-/// kernel's branches (N7 item 7: a partition without kernels allocates
-/// nothing for them).
-fn rail_capacitors(shape: &DynShape, bnd: &Bnd, x: &[f64], u: f64) -> Option<ChargeBalance> {
+/// couplings (`KernelSet::charge_topology`, N8 item 3: whether a pair can
+/// hold charge at all, not its capacitance at the seed's start) grow the
+/// cluster as capacitors do, and a kernel with any coupling in it is the
+/// cluster's whole (every coupling in it, none to a fixed node or the
+/// absolute datum, else `None`), its companion cancelled with theirs.
+/// Voltage-free: a partition without kernels allocates nothing for them
+/// (N7 item 7).
+fn rail_capacitors(shape: &DynShape, bnd: &Bnd) -> Option<ChargeBalance> {
     let n = shape.n;
     // Local index, the rail as `n`, or `None` for a fixed node.
     let end = |pin: &DynPin| bnd.local(pin);
-    // Each kernel charge branch's two ends (`None` for a fixed node or the
-    // datum) and its device.
+    // Each kernel charge coupling's two ends (`None` for a fixed node or
+    // the datum) and its device, from the kernel's charge topology (N8
+    // item 3: not its capacitance at one voltage, which a nonlinear charge
+    // can have 0 at).
     let mut kernel_branches: Vec<(Option<usize>, Option<usize>, usize)> = Vec::new();
-    if let Some(set) = shape.kernels.as_ref().filter(|s| s.charge_slots() > 0) {
-        let mut xu = x[..shape.n].to_vec();
-        xu.push(u);
-        if let Some(branches) = set.charge_branches(&xu, bnd, None) {
-            let devices = set.charge_devices();
-            for br in branches {
-                let device = devices.iter().find(|(_, r)| r.contains(&br.t)).map(|(d, _)| *d).expect("a charge slot's device");
-                kernel_branches.push((end(&br.pin_t), br.pin_u.as_ref().and_then(end), device));
-            }
-        }
+    if let Some(set) = shape.kernels.as_ref() {
+        set.charge_topology(bnd, |d, a, b| kernel_branches.push((a, b, d)));
     }
     let mut cluster = vec![false; n + 1];
     cluster[n] = true;
@@ -5705,7 +5697,7 @@ impl SteppedSolver {
                     // 5.2e-7 A over the row's draw, the loop's rail 1.4 uV
                     // under the seed's for 50 passes).
                     sens.i = cc.dl - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
-                } else if let Some(balance) = rail_capacitors(&part.shape, &bnd, &x[..part.shape.n], u) {
+                } else if let Some(balance) = rail_capacitors(&part.shape, &bnd) {
                     let z: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
                     sens.i = balance.draw(&part.shape, live_params, SEED_H, &vc_from, &ic_ctx, &bnd, &z);
                 }

@@ -1303,3 +1303,40 @@ fn n8_a_three_pair_charge_and_two_kernels_in_a_loop_seed_as_their_capacitor_twin
         }
     }
 }
+
+#[test]
+fn n8_a_kernel_whose_capacitance_is_zero_at_the_seeds_start_still_balances_on_its_cc_rail() {
+    // N8 item 3: a hub seed on a CC rail reads the rail's row by charge
+    // balance, the cluster the rail reaches through charges with their
+    // companions cancelled (`rail_capacitors`). A kernel's membership was
+    // read off its branches at the seed's start (`x_from`, zero at a cold
+    // load), where a nonlinear charge's capacitance can be 0 (here
+    // `q = c1 v^2` from the rail to `a`, C = 2 c1 v): it now comes from the
+    // kernel's charge topology. The cluster's rows summed, the supply's
+    // 20 mA leaves through the 100 ohm alone, so the seed puts `a` at 2 V
+    // (Newton's tolerance apart: 2e-10 here, 9.3e-10 before), with or
+    // without 1 fF more (`q = 1e-15 v + c1 v^2`), and the two seed alike.
+    let board = |c: f64| {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 1e-3], blob: vec![] },
+        ];
+        program(3, d)
+    };
+    let seed = |c: f64| {
+        let mut e = Engine::load(&board(c)).expect("loads");
+        let load = e.voltages().to_vec();
+        e.advance(1e-9).expect("advances");
+        (load, e.voltages().to_vec())
+    };
+    let ((l0, v0), (l1, v1)) = (seed(0.0), seed(1e-15));
+    println!("N8 item 3: C = 0 at the start: load {l0:?} 1 ns {v0:?}; 1 fF more: load {l1:?} 1 ns {v1:?}");
+    for (what, l) in [("C = 0 at the start", &l0), ("1 fF more", &l1)] {
+        assert!((l[2] - 2.0).abs() <= 5e-10 * 2.0, "{what}: the seed's balance puts a at {} (2 V)", l[2]);
+    }
+    for (n, (x, y)) in l0.iter().zip(&l1).chain(v0.iter().zip(&v1)).enumerate() {
+        assert!((x - y).abs() <= 1e-9, "reading {n}: {x} against {y}");
+    }
+}
