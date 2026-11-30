@@ -1447,3 +1447,47 @@ fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
         println!("N9 item 2: {what}: the kernel declines DIRECT");
     }
 }
+
+#[test]
+fn n9_a_held_loop_slivers_at_the_rate_its_held_node_really_follows() {
+    // N9 item 4: N8 item 2a's sliver gave a held node the slope of the
+    // ramp `node_ramp` reports (`Bnd::rate`), which is 0 for a node a
+    // running sine moves and the ramp's slope past its end. The board is
+    // N8's (a capacitor from the source to `a`, a kernel capacitor from `a`
+    // to ground, 1k across it), against two catalog capacitors stepped as
+    // it is: a sliver 0.1 ps after a commit mid-sine (5 V, 100 Hz, at 1 ms:
+    // 2.5 kV/s). The ramp's end is `live::rate_tests` (the engine cuts every
+    // step at a ramp's end event, so no sliver here reads one past it).
+    use crate::kinds::signal_gen_param as sg;
+    let (c1, ck) = (1e-6, 3e-6);
+    let sine = || {
+        let mut params = vec![0.0; sg::COUNT];
+        params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+        params[sg::AMPLITUDE] = 5.0;
+        params[sg::FREQUENCY] = 100.0;
+        params[sg::DUTY] = 0.5;
+        params[sg::ENABLED] = 1.0;
+        Device { kind: kinds::SIGNAL_GEN, component_index: 0, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] }
+    };
+    for (what, src, t) in [("mid-sine", sine, 1e-3)] {
+        let board = |kernel: bool| {
+            let mut p = program(3, vec![src(), capacitor(1, 1, 2, c1), if kernel { kernel_cap(2, 2, 0, ck) } else { capacitor(2, 2, 0, ck) }, resistor(3, 2, 0, 1e3)]);
+            p.digital_slot_count = 1;
+            p.options.force_stepped = !kernel;
+            p
+        };
+        let sliver = |p: &Program| {
+            let mut e = Engine::load(p).expect("loads");
+            e.advance(t).expect("advances");
+            let run = e.currents().to_vec();
+            e.advance(t + 1e-13).expect("a sliver");
+            (run, e.currents().to_vec())
+        };
+        let ((run, end), (twin_run, twin_end)) = (sliver(&board(true)), sliver(&board(false)));
+        println!("N9 item 4 {what}: run c1 {:e} k {:e}, sliver c1 {:e} k {:e}; twin run c1 {:e} c {:e}, sliver c1 {:e} c {:e}", run[1], run[2], end[1], end[2], twin_run[1], twin_run[2], twin_end[1], twin_end[2]);
+        assert!((run[2] - twin_run[2]).abs() <= 1e-5 * twin_run[1].abs().max(twin_run[2].abs()), "{what}: the runs agree: {:e} {:e}", run[2], twin_run[2]);
+        for d in [1, 2] {
+            assert!((end[d] - twin_end[d]).abs() <= 1e-4 * twin_end[1].abs().max(twin_end[2].abs()), "{what}: device {d}'s sliver current {:e} against the twin's {:e}", end[d], twin_end[d]);
+        }
+    }
+}

@@ -159,6 +159,14 @@ impl WaveSource {
         }
     }
 
+    /// The rate its running sine moves at `t` (V/s); 0 for anything else.
+    pub(crate) fn sine_slope_at(&self, t: f64) -> f64 {
+        match &self.schedule {
+            Schedule::SignalGen(g) if self.sine => waveform::signal_gen_slope(&g.params, t),
+            _ => 0.0,
+        }
+    }
+
     /// Whether its value moves between events: a ramp or a sine runs.
     pub(crate) fn moving(&self) -> bool {
         self.ramp.is_some() || self.sine
@@ -265,6 +273,21 @@ impl RampEval {
         Some((slope, start, end))
     }
 
+    /// The rate `node` moves at `t`, in V/s (N9 item 4): a running sine's
+    /// derivative there; a ramp stack's slope where the step ending at `t`
+    /// is inside the span the slope holds ([`Self::node_ramp_span`], `start
+    /// < t <= end`: a ramp past its end has stopped); 0 for a node nothing
+    /// moves.
+    pub(crate) fn node_rate(&self, node: usize, t: f64) -> f64 {
+        if let Some((w, sign)) = self.sine_term(node) {
+            return sign * self.sources[w].sine_slope_at(t);
+        }
+        match self.node_ramp_span(node) {
+            Some((slope, start, end)) if t > start && t <= end => slope,
+            _ => 0.0,
+        }
+    }
+
     /// The running sine that moves `node`, as `(source, sign)`: the node is a
     /// constant plus `sign` times that source's value (W1h H3b). The solver
     /// declines a sine with any other waveform source above or below it on
@@ -304,6 +327,31 @@ impl RampEval {
             }
         }
         self.ramping_count = self.ramping.iter().filter(|&&r| r).count();
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    #[test]
+    fn n9_a_ramps_rate_holds_over_its_span_only() {
+        // N9 item 4: `Bnd::rate` read `node_ramp`'s slope, which holds the
+        // running ramp's slope at any instant, past its end too. A pulse
+        // ramping node 1 from 0 to 5 V over [1, 5] ms (1250 V/s): the rate
+        // at an instant is the slope over the step ending there, so the
+        // ramp's span `(start, end]`.
+        let pulse = Pulse::from_params(&[0.0, 5.0, 1e-3, 4e-3, 1e-3, 1e-3, 10e-3]);
+        let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
+        wave.wave_of[0] = 0;
+        let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.refresh_ramping();
+        assert_eq!(wave.node_ramp(1).map(|(s, _)| s), Some(1250.0), "the ramp runs");
+        for (t, want) in [(3e-3, 1250.0), (5e-3, 1250.0), (5e-3 + 1e-13, 0.0), (6e-3, 0.0), (1e-3, 0.0)] {
+            assert_eq!(wave.node_rate(1, t), want, "the rate at {t:e}");
+        }
+        assert_eq!(wave.node_rate(0, 3e-3), 0.0, "the datum");
     }
 }
 

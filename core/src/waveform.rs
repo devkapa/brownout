@@ -177,6 +177,18 @@ pub fn signal_gen_voltage(params: &[f64], blob: &[f64], t: f64) -> f64 {
     eval(params, blob, t_eff, t)
 }
 
+/// The rate a sine's voltage moves at `t`, in V/s (N9 item 4: a held node
+/// a running sine moves, in a sliver's split of a loop of held branches);
+/// 0 before its delay, where it holds its `t' = 0` value, and for any other
+/// shape (a line's slope is the ramp's).
+pub(crate) fn signal_gen_slope(params: &[f64], t: f64) -> f64 {
+    if params[WAVEFORM] as u32 != SHAPE_SINE || t < params[DELAY] {
+        return 0.0;
+    }
+    let (amplitude, f, phase_deg) = (params[AMPLITUDE], params[FREQUENCY], params[PHASE_DEG]);
+    amplitude * 2.0 * PI * f * (2.0 * PI * f * (t - params[DELAY]) + (phase_deg * PI) / 180.0).cos()
+}
+
 /// The waveform at its own time `t_eff`; `t` is the absolute time PWL reads (`pwlVoltage(p, t)`, which ignores
 /// the delay).
 fn eval(p: &[f64], blob: &[f64], t_eff: f64, t: f64) -> f64 {
