@@ -750,41 +750,22 @@ fn n6_a_linear_charged_kernel_samples_mid_step_as_the_capacitor_twin() {
     }
 }
 
-#[test]
-fn n10_a_linear_kernel_pair_with_a_capacitance_to_the_datum_samples_its_two_charges() {
-    // N10 item 1 (N7 item 5): `one_linear_pair` took any linear
-    // two-terminal kernel as one state, its nodes an affine map of its first
-    // charge; with a capacitance from a terminal to the datum its charges
-    // are two (`q_1 != -q_0`) and that map read its nodes wrong between
-    // commits (5.02e-4 / 7.58e-4 V off RK4 where its commits are 5.00e-4 /
-    // 6.87e-4 off); declined alone, the nodes read linear in time (1.30e-3 /
-    // 1.09e-3). A linear kernel whose local block of `C` is invertible fixes
-    // its local terminals by its charges, `dv_L = C_LL^-1 dq_L`, the plate
-    // generalised: each charge's Hermite carries them (5.03e-4 / 6.97e-4).
-    // Between two free nodes, 1 uF across and 1 uF from the first to the
-    // datum, against RK4 beside its twin of two catalog capacitors (whose
-    // second node, no plate, reads linear: 9.2e-4 against 6.4e-4 at its
-    // commits).
+/// A linear kernel pair between two free nodes (`a`, `b`; `5 V --r_a-- a
+/// ==kernel== b --r_b-- gnd`): `c` across and `cg` from `a` to the datum
+/// (`TestCharge` `[c, 0, 0, cg, 0, 1]`). Per node, its samples' worst
+/// distance from an RK4 truth of `M v' = f(v)` at 10 ns (shunts left out:
+/// 1e-9), and its commits' (the integration's own error).
+fn kernel_pair_against_rk4(c: f64, cg: f64, r_a: f64, r_b: f64, steps: &[f64]) -> [(f64, f64, f64); 2] {
     use crate::devices::kernel::TEST_CHARGE_KIND;
-    let board = |kernel: bool| {
-        let mut d = vec![dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]), dev(kinds::RESISTOR, 1, 1, 2, vec![1000.0]), dev(kinds::RESISTOR, 3, 3, 0, vec![1000.0])];
-        if kernel {
-            d.push(dev(TEST_CHARGE_KIND, 2, 2, 3, vec![1e-6, 0.0, 0.0, 1e-6, 0.0, 1.0]));
-        } else {
-            d.push(dev(kinds::CAPACITOR, 2, 2, 3, vec![1e-6, 0.0, 0.0]));
-            d.push(dev(kinds::CAPACITOR, 4, 2, 0, vec![1e-6, 0.0, 0.0]));
-        }
-        program(4, d)
-    };
+    let d = vec![dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]), dev(kinds::RESISTOR, 1, 1, 2, vec![r_a]), dev(kinds::RESISTOR, 3, 3, 0, vec![r_b]), dev(TEST_CHARGE_KIND, 2, 2, 3, vec![c, 0.0, 0.0, cg, 0.0, 1.0])];
     let nodes = [2u32, 3];
-    let (k, c) = (dense(&stepped(board(true), false), &nodes, 1e-5, &STEPS), dense(&stepped(board(false), false), &nodes, 1e-5, &STEPS));
-    // The truth: `M v' = f(v)` by RK4 at 10 ns (shunts left out: 1e-9).
+    let k = dense(&stepped(program(4, d), false), &nodes, 1e-5, steps);
     let truth = |ts: &[f64]| -> Vec<[f64; 2]> {
         let f = |v: [f64; 2]| {
-            let (i2, i3) = ((5.0 - v[0]) / 1000.0, -v[1] / 1000.0);
-            // [[2C, -C], [-C, C]] v' = [i2, i3]: v0' = (i2 + i3) / C, v1' = v0' + i3 / C.
-            let d0 = (i2 + i3) / 1e-6;
-            [d0, d0 + i3 / 1e-6]
+            let (i2, i3) = ((5.0 - v[0]) / r_a, -v[1] / r_b);
+            // [[c + cg, -c], [-c, c]] v' = [i2, i3]: v0' = (i2 + i3) / cg, v1' = v0' + i3 / c.
+            let d0 = (i2 + i3) / cg;
+            [d0, d0 + i3 / c]
         };
         let (mut v, mut t, h) = ([0.0f64; 2], 0.0f64, 1e-8);
         let mut out = Vec::new();
@@ -804,24 +785,60 @@ fn n10_a_linear_kernel_pair_with_a_capacitance_to_the_datum_samples_its_two_char
         }
         out
     };
-    let (tk, tc) = (truth(&k.t), truth(&c.t));
-    // The two step apart, so each reads against its own commits: sampling
-    // adds at most this much to the integration's error there (the twin's
-    // plate node: 1.4 %).
+    let tk = truth(&k.t);
+    let mut out = [(0.0, 0.0, 0.0); 2];
+    for j in 0..nodes.len() {
+        let samples = k.v[j].iter().zip(&tk).map(|(v, w)| (v - w[j]).abs()).fold(0.0f64, f64::max);
+        let pts: Vec<(f64, f64)> = k.knots[j].iter().flatten().map(|p| (p.0, p.1)).filter(|p| p.0 > 0.0 && p.0 <= *k.t.last().unwrap()).collect();
+        let tr = truth(&pts.iter().map(|p| p.0).collect::<Vec<_>>());
+        let commits = pts.iter().zip(&tr).map(|(p, w)| (p.1 - w[j]).abs()).fold(0.0f64, f64::max);
+        // The sampling's own error: a sample's distance from the truth less
+        // the integration's, read linear between the step's two commits.
+        let errs: Vec<(f64, f64)> = pts.iter().zip(&tr).map(|(p, w)| (p.0, p.1 - w[j])).collect();
+        let mut residual = 0.0f64;
+        for ((t, v), w) in k.t.iter().zip(&k.v[j]).zip(&tk) {
+            if let Some(i) = errs.windows(2).position(|e| e[0].0 <= *t && *t <= e[1].0) {
+                let (a, b) = (errs[i], errs[i + 1]);
+                let lerp = a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0);
+                residual = residual.max(((v - w[j]) - lerp).abs());
+            }
+        }
+        out[j] = (samples, commits, residual);
+    }
+    out
+}
+
+#[test]
+fn n10_a_linear_kernel_pair_with_a_capacitance_to_the_datum_samples_its_two_charges() {
+    // N10 item 1 (N7 item 5): `one_linear_pair` took any linear
+    // two-terminal kernel as one state, its nodes an affine map of its first
+    // charge; with a capacitance from a terminal to the datum its charges
+    // are two (`q_1 != -q_0`) and that map read its nodes wrong between
+    // commits (5.02e-4 / 7.58e-4 V off RK4 where its commits are 5.00e-4 /
+    // 6.87e-4 off); declined alone, the nodes read linear in time (1.30e-3 /
+    // 1.09e-3). A linear kernel whose local block of `C` is invertible fixes
+    // its local terminals by its charges, `dv_L = C_LL^-1 dq_L`, the plate
+    // generalised: each charge's Hermite carries them (5.03e-4 / 6.97e-4).
+    // Between two free nodes, 1 uF across and 1 uF from the first to the
+    // datum, against RK4 beside its twin of two catalog capacitors (whose
+    // second node, no plate, reads linear: 9.2e-4 against 6.4e-4 at its
+    // commits).
+    // N11 item 4 (N10V): read as each node's worst against RK4 over its
+    // commits', the old map tied N10's at `a` (5.02e-4 against 5.03e-4,
+    // both its commits' 5.00e-4), and the bound was one-sided. The sampling's
+    // own error is a sample's distance from the truth less the integration's
+    // (the commits' errors, linear between them): the old map 5.72e-4 at
+    // `a` and 1.14e-3 at `b`, the two charges' Hermites 1.45e-5 and 1.51e-5,
+    // held here to a tenth of the commits' error at each node.
+    let r = kernel_pair_against_rk4(1e-6, 1e-6, 1000.0, 1000.0, &STEPS);
+    // Sampling adds at most this much to the integration's error at its
+    // worst (the twin's plate node: 1.4 %).
     const SAMPLE_OVER_COMMITS: f64 = 1.05;
     let mut bad = Vec::new();
-    for j in 0..nodes.len() {
-        let off = |d: &Dense, tr: &[[f64; 2]]| d.v[j].iter().zip(tr).map(|(v, w)| (v - w[j]).abs()).fold(0.0f64, f64::max);
-        let (ko, co) = (off(&k, &tk), off(&c, &tc));
-        // At the commits: the integration's own error, which sampling adds to.
-        let at_knots = |d: &Dense| {
-            let pts: Vec<(f64, f64)> = d.knots[j].iter().flatten().map(|p| (p.0, p.1)).filter(|p| p.0 > 0.0 && p.0 <= *d.t.last().unwrap()).collect();
-            let tr = truth(&pts.iter().map(|p| p.0).collect::<Vec<_>>());
-            pts.iter().zip(&tr).map(|(p, w)| (p.1 - w[j]).abs()).fold(0.0f64, f64::max)
-        };
-        let (kk, ck) = (at_knots(&k), at_knots(&c));
-        println!("N10 item 1 pair node {}: worst against RK4 kernel {ko:e} twin {co:e}; at the commits kernel {kk:e} twin {ck:e}", nodes[j]);
-        bad.extend((ko > SAMPLE_OVER_COMMITS * kk).then(|| format!("node {}: the kernel's samples {ko:e} off RK4, its commits {kk:e}", nodes[j])));
+    for (j, (node, (samples, commits, residual))) in [2, 3].into_iter().zip(r).enumerate() {
+        println!("N11 item 4 pair node {node}: worst against RK4 {samples:e}, at the commits {commits:e}; the sampling's own {residual:e}");
+        bad.extend((samples > SAMPLE_OVER_COMMITS * commits).then(|| format!("node {node}: the samples {samples:e} off RK4, the commits {commits:e}")));
+        bad.extend((residual > 0.1 * commits).then(|| format!("node {node} ({j}): the sampling's own error {residual:e} against the commits' {commits:e}")));
     }
     assert!(bad.is_empty(), "{bad:?}");
 }
