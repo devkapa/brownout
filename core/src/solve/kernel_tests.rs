@@ -1423,3 +1423,27 @@ fn n9_a_kernel_whose_charge_is_no_capacitor_network_keeps_its_companion_on_a_cc_
     // here).
     assert!(((v[1] - v[2]) - dv).abs() <= 1e-6 && (v[2] - a).abs() <= 1e-4 * a, "the seed: rail - a {:e}, a {}; with the companion {dv:e}, {a}", v[1] - v[2], v[2]);
 }
+
+#[test]
+fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
+    // N9 item 2 (traced, guard test): a kernel with no local pin lands in
+    // the static walk (`kcl_kernels`) and the charge arms it Held, which
+    // never adds a ramping rail's `C du/dt` (a capacitor there is a fixed
+    // pair, `FixedCap`, with the rail's share). It cannot get there across
+    // the hub rail: `partition::build` declines a kernel whose pins are all
+    // fixed and one moves, the rail among the moving (`on_rail`,
+    // `KERNEL_DECLINE_DIRECT`); in exact mode the rail is its partition's
+    // local node and a hub line node (`hub_node_line`) is one too, so a
+    // kernel on either is placed in that partition. The twin
+    // loads; the kernel, charged or not, on a CC rail that ramps (a bench
+    // supply into 1 uF) and on a battery's, declines.
+    let psu = || Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] };
+    let board = |rail: Device, k: bool| program(2, vec![rail, resistor(1, 1, 0, 1e3), if k { kernel_cap(2, 1, 0, 1e-6) } else { capacitor(2, 1, 0, 1e-6) }]);
+    let mut twin = Engine::load(&board(psu(), false)).expect("the twin loads");
+    twin.advance(0.4e-3).expect("advances");
+    assert!(twin.voltages()[1] > 1.0 && twin.voltages()[1] < 15.0, "the twin's CC rail ramps: {}", twin.voltages()[1]);
+    for (what, rail) in [("CC rail", psu()), ("battery rail", battery(0, 1, 0, 5.0, 0.5))] {
+        declines_with(&board(rail, true), KERNEL_DECLINE_DIRECT);
+        println!("N9 item 2: {what}: the kernel declines DIRECT");
+    }
+}
