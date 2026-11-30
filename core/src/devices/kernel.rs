@@ -998,6 +998,24 @@ impl KernelSet {
         });
     }
 
+    /// Device `device`'s power, `sum v_k i_k` over its terminals at the
+    /// published voltages, a dynamic device's charge currents `charge(device)`
+    /// included (N11 item 2: its thermal drive, D-K 1.3); `None` when it is
+    /// not in the set. Not clamped at 0 as a junction's `V I(V)` is (which
+    /// is never negative but for GMIN's rounding): a charge current returns
+    /// stored energy, and a one-pole drive averages it.
+    pub(crate) fn device_power(&self, device: usize, voltages: &[f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>) -> Option<f64> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device {
+                let iq = if p.dynamic() { charge(device) } else { None };
+                let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                out = Some((0..p.t()).map(|t| v[t] * e.i[t]).sum());
+            }
+        });
+        out
+    }
+
     /// Device `device`'s terminal nodes, `None` when it is not in the set.
     pub(crate) fn device_nodes(&self, device: usize) -> Option<Vec<usize>> {
         let mut out = None;

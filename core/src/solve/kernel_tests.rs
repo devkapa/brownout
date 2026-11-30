@@ -1630,3 +1630,58 @@ fn n11_a_kernel_whose_charge_couples_a_pair_its_topology_does_not_declare_keeps_
         assert!((v[2] - a).abs() <= 1e-3 * a && (v[3] - b).abs() <= 1e-3 * b, "only01 {only01}: the seed puts a at {:e}, b at {:e}; its companions at {a:e}, {b:e}", v[2], v[3]);
     }
 }
+
+/// A thermal identity for device `device` (100 K/W, 1 s).
+fn thermal_of(device: usize) -> Device {
+    Device { kind: kinds::THERMAL, component_index: device, pins: vec![], params: vec![device as f64, 100.0, 1.0, 0.0, 0.0, 0.0], blob: vec![] }
+}
+
+/// The thermal drive device `d` holds at `t` (`None`: no thermal entry).
+fn thermal_power(e: &mut Engine, d: usize, t: f64) -> Option<f64> {
+    e.debug_solver_concrete_mut().slow.thermal(d).map(|th| th.power_at(t))
+}
+
+#[test]
+fn n11_a_kernels_thermal_power_is_its_terminals_v_i_charge_current_included() {
+    // N11 item 2: a kernel with a thermal identity heats by `sum v_k i_k`
+    // over its terminals, its charge current included, as a junction heats
+    // by `V I(V)`. (1) Static: the diode kernel carrying a red LED's law
+    // against the LED (its GMIN, 1e-12 S, the only difference) before the
+    // LED's held temperature moves its law, and its published `v i`. (2)
+    // Stepped: a 1 uF charge kernel behind 1 kohm from 5 V, whose terminal
+    // current is all charge current: `v (5 - v) / R`, `v = 5 (1 -
+    // exp(-t / RC))`, to W0 of `v` (the step's error) at each stop, and to
+    // 1e-12 of its published `v i` (`elementI` carries the charge current).
+    let led = red_led(2, 2, 0);
+    let board = |k: bool| program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), if k { kernel_diode_like(&led, 2) } else { led.clone() }, thermal_of(2)]);
+    let (mut ek, mut el) = (Engine::load(&board(true)).expect("loads"), Engine::load(&board(false)).expect("loads"));
+    for t in [1e-3, 0.25, 0.5] {
+        ek.advance(t).expect("advances");
+        el.advance(t).expect("advances");
+        let (pk, pl) = (thermal_power(&mut ek, 2, t), thermal_power(&mut el, 2, t).expect("the LED heats"));
+        println!("N11 item 2 static at {t}: kernel {pk:?} LED {pl:e}");
+        let pk = pk.expect("the kernel heats");
+        // The LED re-laws at its held temperature (a band boundary) once
+        // it warms; the kernel's law is fixed: the twin agrees until then.
+        let published = ek.voltages()[2] * ek.currents()[2];
+        assert!((pk - published).abs() <= 1e-9 * published, "at {t}: the kernel's {pk:e} W against its published v i {published:e}");
+        assert!(t > 1e-3 || (pl > 1e-3 && (pk - pl).abs() <= 1e-9 * pl), "at {t}: the kernel's {pk:e} W against the LED's {pl:e}");
+    }
+    let (r, c) = (1e3, 1e-6);
+    let p = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, r), kernel_cap(2, 2, 0, c), thermal_of(2)]);
+    let mut e = Engine::load(&p).expect("loads");
+    let mut worst = 0.0f64;
+    for t in [0.1e-3, 0.37e-3, 1e-3, 2.05e-3, 5e-3] {
+        e.advance(t).expect("advances");
+        let v = 5.0 * (1.0 - (-t / (r * c)).exp());
+        let want = v * (5.0 - v) / r;
+        let got = thermal_power(&mut e, 2, t).expect("the kernel heats");
+        let published = e.voltages()[2] * e.currents()[2];
+        let tol = (1e-4 + 1e-3 * v) * (5.0 + 2.0 * v.abs()) / r;
+        worst = worst.max((got - want).abs() / tol);
+        println!("N11 item 2 stepped at {t:e}: thermal {got:e} published v i {published:e} closed form {want:e}");
+        assert!((got - published).abs() <= 1e-12 * published.abs() + 1e-18, "at {t:e}: the drive {got:e} against the published v i {published:e}");
+        assert!((got - want).abs() <= tol, "at {t:e}: the drive {got:e} against the closed form {want:e}");
+    }
+    println!("N11 item 2 stepped: worst share of W0 {worst:.3e}");
+}

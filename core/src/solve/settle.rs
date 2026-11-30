@@ -862,6 +862,8 @@ impl PartitionedSolver {
             let units: Vec<SlowUnit> = match device.kind {
                 kinds::RESISTOR if p_max > 0.0 || thermal[d].is_some() => vec![whole(p_max, r_power)],
                 kinds::FUSE | kinds::PTC_FUSE | kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED => vec![whole(p_max, r_power)],
+                // N11 item 2: a device kernel with a thermal identity heats.
+                k if devices::kernel::is_kernel_kind(k) && thermal[d].is_some() => vec![whole(p_max, r_power)],
                 kinds::POTENTIOMETER | kinds::TRIMMER if device.params[kinds::pot_param::P_MAX] > 0.0 => vec![whole(device.params[kinds::pot_param::P_MAX], 0.0)],
                 kinds::RESISTOR_ARRAY if device.params[kinds::array_param::P_MAX] > 0.0 => (0..devices::ARRAY_CHANNEL_PINS.len())
                     .map(|c| {
@@ -2563,6 +2565,15 @@ impl PartitionedSolver {
                         crate::slow::stress::MaxRate::drive([k(r_cw), k(r_ccw)], 1.0, failures::RESISTOR_RECOVERY, [v(a, cw, wiper), v(b, wiper, ccw)]).unwrap_or_else(constant)
                     }
                 });
+            }
+            k if devices::kernel::is_kernel_kind(k) => {
+                // N11 item 2 (D-K 1.3): `sum v_k i_k` over its terminals,
+                // its committed charge current included, 0 once failed.
+                if sd.thermal {
+                    let stepped = &self.stepped;
+                    let p = if failed { 0.0 } else { self.kernels.device_power(sd.program_device, &self.voltages, &|d| stepped.kernel_charge_currents(d)).unwrap_or(0.0) };
+                    out.power = Some(PowerDrive::Constant(p));
+                }
             }
             kinds::PTC_FUSE => {
                 let Some(entry) = self.slow.ptc(dev) else { return out };
