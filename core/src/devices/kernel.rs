@@ -308,6 +308,12 @@ impl<K: DeviceKernel> Placed<K> {
     /// the balance declines): a symmetric `C` whose charge leaves to a datum
     /// its topology does not name joined the cluster and was cancelled (a
     /// CC seed put `a` at 25 V, its companion at 2e-5 V).
+    ///
+    /// N11 item 3 (N10V): and each nonzero coupling `C[t][u]` declared
+    /// ([`DeviceKernel::charge_couples`]`(t, Some(u))`): the balance's
+    /// cluster grows along the declared topology, so an undeclared pair
+    /// took charge out of a cluster that cancelled it (a rail-to-`b`
+    /// coupling left `b` outside {rail, a}: `a` at 26 V, its companion 1 V).
     fn charge_conserved(&self, x: &[f64], bnd: &Bnd) -> bool {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
@@ -315,7 +321,7 @@ impl<K: DeviceKernel> Placed<K> {
         (0..K::T).all(|t| {
             let symmetric = (t..K::T).all(|u| {
                 let (c, d) = (e.c[t][u], e.c[u][t]);
-                c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs())
+                c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs()) && (u == t || c == 0.0 || self.k.charge_couples(t, Some(u)))
             });
             let (row, scale) = e.c[t][..K::T].iter().fold((0.0, 0.0), |(r, a), c| (r + c, a + c.abs()));
             symmetric && (row.abs() <= 1e-12 * scale || self.k.charge_couples(t, None))
@@ -1326,7 +1332,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 #[cfg(test)]
                 Some(KernelFamily::TestPole) => v.test_poles.push(Placed::new(d, device, TestPole::from_params(&device.params), &resolve)),
                 #[cfg(test)]
-                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]] }, &resolve)),
+                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]], only01: device.params.get(3).is_some_and(|&f| f != 0.0) }, &resolve)),
                 None => {}
             }
         }
@@ -1611,6 +1617,9 @@ impl DeviceKernel for TestCharge {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TestTriangle {
     pub c: [f64; 3],
+    /// N11 item 3: a fourth param, nonzero, declares the `0 - 1` pair
+    /// alone (`charge_couples`), whatever `c` couples.
+    pub only01: bool,
 }
 
 #[cfg(test)]
@@ -1644,8 +1653,8 @@ impl DeviceKernel for TestTriangle {
     fn constant_charge(&self) -> bool {
         true
     }
-    fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
-        u.is_some()
+    fn charge_couples(&self, t: usize, u: Option<usize>) -> bool {
+        u.is_some() && (!self.only01 || (t, u) == (0, Some(1)))
     }
     /// The terminal current into pin 0, its charge current (the published
     /// `e` carries it).
@@ -2033,6 +2042,7 @@ impl crate::snapshot::HeapBytes for TestTriangle {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.only01, w); }
         n
     }
 }

@@ -1593,3 +1593,40 @@ fn n10_a_kernel_asymmetric_at_its_seeds_solution_keeps_its_companion_on_a_cc_rai
     println!("N10 item 4: load {v:?}; rail - a {:e} (companion {dv:e}), a {} (companion {a})", v[1] - v[2], v[2]);
     assert!(((v[1] - v[2]) - dv).abs() <= 1e-6 && (v[2] - a).abs() <= 1e-4 * a, "the seed: rail - a {:e}, a {}; with the companion {dv:e}, {a}", v[1] - v[2], v[2]);
 }
+
+// ---- N11 --------------------------------------------------------------------
+
+#[test]
+fn n11_a_kernel_whose_charge_couples_a_pair_its_topology_does_not_declare_keeps_its_companion_on_a_cc_rail() {
+    // N11 item 3 (N10V): `charge_conserved` read `C` symmetric with zero
+    // row sums, and never compared its couplings with `charge_couples`. A
+    // `TestTriangle` `[c, 0, c, only01]` on (rail, a, b): 1 nF rail to `a`,
+    // 1 nF `b` to the rail; declaring the rail-`a` pair alone, its cluster
+    // was {rail, a} and its charge cancelled there, while the rail-`b`
+    // coupling took charge out to `b`. The CC seed's companions (`C /
+    // SEED_H` siemens) are its equations: 20 mA into the rail, through `a`'s
+    // 10 ohm + `c / h` to 100 ohm and through `b`'s `c / h` to 100 ohm,
+    // about 1 V each; cancelled over {rail, a}, `a` took the 20 mA alone (2
+    // V). Declared in full (all three pairs) the cluster holds `b` and the
+    // balance is exact: the same seed.
+    let (c, h) = (1e-9, 1e-12);
+    let seed = |only01: f64| {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            resistor(3, 3, 0, 100.0),
+            Device { kind: TEST_TRIANGLE_KIND, component_index: 4, pins: vec![pin(1), pin(2), pin(3)], params: vec![c, 0.0, c, only01], blob: vec![] },
+        ];
+        Engine::load(&program(4, d)).expect("loads").voltages().to_vec()
+    };
+    let (ga, gb) = (0.1 + c / h, c / h);
+    let (sa, sb) = (ga / (ga + 0.01), gb / (gb + 0.01));
+    let u = 0.02 / (0.01 * (sa + sb));
+    let (a, b) = (u * sa, u * sb);
+    for only01 in [0.0, 1.0] {
+        let v = seed(only01);
+        println!("N11 item 3 only01 {only01}: load {v:?}; companion a {a:e} b {b:e}");
+        assert!((v[2] - a).abs() <= 1e-3 * a && (v[3] - b).abs() <= 1e-3 * b, "only01 {only01}: the seed puts a at {:e}, b at {:e}; its companions at {a:e}, {b:e}", v[2], v[3]);
+    }
+}
