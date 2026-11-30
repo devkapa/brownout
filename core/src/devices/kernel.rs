@@ -519,6 +519,34 @@ impl<K: DeviceKernel> Placed<K> {
         (v, e)
     }
 
+    /// As a direct device of a hub rail (N11 item 1): its current drawn
+    /// from the rail, the sum of its rail terminals', with every rail
+    /// terminal at `u` and the others at the published voltages, and that
+    /// draw's slope in `u`; `far(node, g)` per non-rail terminal, `g` the
+    /// draw's slope in that node's voltage.
+    pub(crate) fn rail_draw(&self, voltages: &[f64], rail: usize, u: f64, mut far: impl FnMut(usize, f64)) -> (f64, f64) {
+        let mut v = self.voltages_global(voltages);
+        let on = |t: usize| self.pins[t].node == rail;
+        for t in (0..K::T).filter(|&t| on(t)) {
+            v[t] = u;
+        }
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: true, charge: false }, &mut e);
+        let (mut i, mut g) = (0.0, 0.0);
+        for t in (0..K::T).filter(|&t| on(t)) {
+            i += e.i[t];
+            for s in 0..K::T {
+                if on(s) {
+                    g += e.g[t][s];
+                }
+            }
+        }
+        for s in (0..K::T).filter(|&s| !on(s)) {
+            far(self.pins[s].node, (0..K::T).filter(|&t| on(t)).map(|t| e.g[t][s]).sum());
+        }
+        (i, g)
+    }
+
     /// The current into terminal `t` at the published voltages.
     pub(crate) fn terminal_current(&self, t: usize, voltages: &[f64]) -> f64 {
         self.eval_global(voltages).1.i[t]
@@ -1012,6 +1040,31 @@ impl KernelSet {
                 let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
                 out = Some((0..p.t()).map(|t| v[t] * e.i[t]).sum());
             }
+        });
+        out
+    }
+
+    /// The draw of the direct rail devices `devices` (ascending device
+    /// indices) at rail `u` ([`Placed::rail_draw`]), summed in family then
+    /// placement order, with its slope; `far(node, g)` per far terminal.
+    pub(crate) fn rail_draw(&self, devices: &[u32], voltages: &[f64], rail: usize, u: f64, mut far: impl FnMut(usize, f64)) -> (f64, f64) {
+        let (mut i, mut g) = (0.0, 0.0);
+        for_each_kernel!(self, p => {
+            if devices.binary_search(&p.device).is_ok() {
+                let (di, dg) = p.rail_draw(voltages, rail, u, &mut far);
+                i += di;
+                g += dg;
+            }
+        });
+        (i, g)
+    }
+
+    /// Every device's index and terminal nodes, in family then placement
+    /// order.
+    pub(crate) fn device_terminals(&self) -> Vec<(u32, Vec<usize>)> {
+        let mut out = Vec::new();
+        for_each_kernel!(self, p => {
+            out.push((p.device, p.pins[..p.t()].iter().map(|q| q.node).collect()));
         });
         out
     }

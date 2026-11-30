@@ -2155,7 +2155,7 @@ impl PartitionedSolver {
         // a switch toggle there is.
         if let Some(hub) = self.hub.as_mut() {
             let d = self.slow_model.devs[i].program_device;
-            let direct = hub.direct_devices.binary_search(&d).is_ok() || hub.direct_junctions.iter().any(|&k| self.junctions[k as usize].device == d);
+            let direct = hub.direct_devices.binary_search(&d).is_ok() || hub.direct_junctions.iter().any(|&k| self.junctions[k as usize].device == d) || hub.direct_kernels.binary_search(&(d as u32)).is_ok();
             if direct {
                 hub.dirty = true;
             }

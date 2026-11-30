@@ -921,9 +921,10 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // N11 item 1: a memoryless kernel with every pin fixed and
                 // one on a live or ramped source is read at the published
                 // voltages as a resistor there is (the static walk,
-                // `kcl_kernels`); on the hub rail, or with charges, it is a
-                // direct device still to build.
-                None => device.pins.iter().any(|pin| on_rail(pin.node) || (devices::kernel::is_dynamic_kind(device.kind) && moving(pin.node))).then_some(KERNEL_DECLINE_DIRECT),
+                // `kcl_kernels`), and on the hub rail is a direct device of
+                // its scalar Newton (`Hub::direct_kernels`); with charges it
+                // is still to build.
+                None => (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| moving(pin.node))).then_some(KERNEL_DECLINE_DIRECT),
             }
         };
         if let Some(tag) = declined {

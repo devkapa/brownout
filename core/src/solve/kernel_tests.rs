@@ -382,8 +382,11 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
         Device { kind: kinds::IC_74LS04, component_index: 3, pins, params, blob }
     };
     declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), kernel_diode_like(&led, 2), ls04]), KERNEL_DECLINE_SLIDING);
-    // 3. Every pin fixed, one on the cell's rail: a direct rail device.
-    declines_with(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)]), KERNEL_DECLINE_DIRECT);
+    // 3. Every pin fixed, one on the cell's rail: a direct rail device,
+    // built for a memoryless kernel since N11 (`n11_a_memoryless_direct_
+    // kernel_on_a_battery_rail...`); a charged one still declines.
+    declines_with(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)]), KERNEL_DECLINE_DIRECT);
+    assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)])).is_ok());
     // The same placements without the decline's cause load: a memoryless
     // kernel beside a capacitor, on the hub, and across two still sources.
     assert!(Engine::load(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), kernel_diode_like(&led, 2), capacitor(3, 2, 0, 1e-6)])).is_ok());
@@ -1729,4 +1732,50 @@ fn n11_a_memoryless_direct_kernel_on_a_live_or_ramped_source_reads_as_its_led_tw
         println!("N11 item 1 memoryless {what}: 40 stops, the diode lit at {lit}, dark at {dark}");
         assert!(lit > 3 && dark > 3, "{what}: the diode switches ({lit} lit, {dark} dark)");
     }
+}
+
+#[test]
+fn n11_a_memoryless_direct_kernel_on_a_battery_rail_tracks_its_led_twin_and_exact_mode_at_six_cadences() {
+    // N11 item 1, the hub rail: a diode kernel from a cell's rail (5 V, 0.5
+    // ohm) to a 3 V source, every pin fixed, beside 1 uF behind 220 ohm (a
+    // stepped hub partition, so the rail moves): a direct device of the
+    // rail's scalar Newton, its draw and slope `eval`'s at the rail. Against
+    // the red LED twin (a direct junction) and against exact mode (the rail
+    // a partition's node, the kernel placed there) at six host cadences,
+    // to W0 (`assert_within_w0`'s, the diode's slope carried at node 2's
+    // place by the rail's).
+    let led = red_led(2, 1, 2);
+    let board = |k: bool, exact: bool| {
+        let mut p = program(4, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 3, 220.0), capacitor(4, 3, 0, 1e-6)]);
+        p.options.no_rail_shortcut = exact;
+        p
+    };
+    let law = led::junctions(0, &led, Options::default().ambient_c)[0].law;
+    let mut worst = (0.0, 0.0);
+    for host in [0.0, 1e-6, 1e-5, 1e-4, 3.7e-4, 1e-3] {
+        let (k, _) = run_trace(&board(true, false), host, 2e-3);
+        let (twin, _) = run_trace(&board(false, false), host, 2e-3);
+        let (exact, _) = run_trace(&board(true, true), host, 2e-3);
+        let id = k.last().unwrap().2[2];
+        println!("N11 item 1 rail host {host:e}: kernel end {:?} twin {:?} exact {:?}", k.last().unwrap().1, twin.last().unwrap().1, exact.last().unwrap().1);
+        assert!(id > 1e-3, "the diode conducts: {id:e}");
+        for (what, b) in [("twin", &twin), ("exact", &exact)] {
+            let apart = k.len() != b.len() || k.iter().zip(b.iter()).any(|(x, y)| x.0 != y.0);
+            let (a, b) = if apart { (&k[k.len() - 1..], &b[b.len() - 1..]) } else { (&k[..], &b[..]) };
+            for ((t, va, ia), (_, vb, ib)) in a.iter().zip(b) {
+                for (node, (x, y)) in va.iter().zip(vb).enumerate() {
+                    let w0 = 1e-4 + 1e-3 * y.abs();
+                    worst.0 = f64::max(worst.0, (x - y).abs() / w0);
+                    assert!((x - y).abs() <= w0, "{what} host {host:e} at {t:e}: node {node}: {x:e} against {y:e}");
+                }
+                let carried = (law.companion(vb[1] - vb[2]).0 + 1.0 / 220.0) * (1e-4 + 1e-3 * vb[1].abs());
+                for (d, (x, y)) in ia.iter().zip(ib).enumerate() {
+                    let w0 = 1e-6 + 1e-3 * y.abs() + carried;
+                    worst.1 = f64::max(worst.1, (x - y).abs() / w0);
+                    assert!((x - y).abs() <= w0, "{what} host {host:e} at {t:e}: device {d}: {x:e} against {y:e}");
+                }
+            }
+        }
+    }
+    println!("N11 item 1 rail: worst shares of W0 {worst:?}");
 }
