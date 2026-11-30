@@ -146,6 +146,16 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
     fn element_current(&self, v: &[f64], e: &Eval) -> f64;
+    /// Its charge network's topology, voltage-free (N8 item 3): whether a
+    /// capacitance can couple terminal `t` to terminal `u > t` (`None`: to
+    /// the datum, a row of `C` that does not sum to zero) at some voltage. A
+    /// charge's membership of a rail's cluster is decided by this, not by
+    /// its capacitance at one voltage (0 there for a nonlinear one). Every
+    /// pair and every terminal to the datum for a dynamic kind unless it
+    /// says otherwise.
+    fn charge_couples(&self, _t: usize, _u: Option<usize>) -> bool {
+        Self::DYNAMIC
+    }
 }
 
 /// One placed device: its terminals resolved against the partition that
@@ -254,6 +264,21 @@ impl<K: DeviceKernel> Placed<K> {
     /// Each pairwise capacitance of its (linear) charge, `(local, local, C,
     /// 0)` with `None` a terminal on a non-free node, pushed to `out`
     /// ([`Self::charge_network`]).
+    /// Each coupling of its charge topology ([`DeviceKernel::charge_couples`])
+    /// as its two ends' local indices (`None`: a non-free node or the datum).
+    fn charge_topology(&self, bnd: &Bnd, mut f: impl FnMut(Option<usize>, Option<usize>)) {
+        for t in 0..K::T {
+            for u in t + 1..K::T {
+                if self.k.charge_couples(t, Some(u)) {
+                    f(bnd.local(&self.pins[t]), bnd.local(&self.pins[u]));
+                }
+            }
+            if self.k.charge_couples(t, None) {
+                f(bnd.local(&self.pins[t]), None);
+            }
+        }
+    }
+
     fn charge_caps(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(Option<usize>, Option<usize>, f64, f64)>) -> bool {
         let pins = &self.pins;
         self.charge_network(x, bnd, |t, u, c| out.push((bnd.local(&pins[t]), u.and_then(|u| bnd.local(&pins[u])), c, 0.0)))
@@ -261,9 +286,26 @@ impl<K: DeviceKernel> Placed<K> {
 
     /// Its charge as branches for a branch solve (N5 item 4,
     /// [`ChargeBranch`]): slots numbered from `base`, each branch's voltage
-    /// the one it holds at `x`.
-    fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, out: &mut Vec<ChargeBranch>) -> bool {
-        let v = self.voltages(x, bnd);
+    /// the one it holds at `x`; with the charges `q_prev` it carries (its
+    /// slots'), the one those hold (N7 item 2): `x` is a step from them, the
+    /// seed's 1 ps companion moving each terminal by `i SEED_H / C`, which a
+    /// capacitor's branch (its `vc`) never sees. `C dv = q(x) - q_prev` at
+    /// `x`'s `C` (exact for a linear charge), a terminal no capacitance pins
+    /// left where it is.
+    fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, q_prev: Option<&[f64]>, out: &mut Vec<ChargeBranch>) -> bool {
+        let mut v = self.voltages(x, bnd);
+        if let Some(q_prev) = q_prev {
+            let mut e = Eval::ZERO;
+            self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+            let mut dq = [0.0; MAX_T];
+            for t in 0..K::T {
+                dq[t] = e.q[t] - q_prev[t];
+            }
+            let dv = solve_small(e.c, dq, K::T);
+            for t in 0..K::T {
+                v[t] -= dv[t];
+            }
+        }
         let pins = &self.pins;
         self.charge_network(x, bnd, |t, u, c| {
             out.push(ChargeBranch { t: base + t, u: u.map(|u| base + u), pin_t: pins[t], pin_u: u.map(|u| pins[u]), v: v[t] - u.map_or(0.0, |u| v[u]), c });
@@ -428,6 +470,46 @@ impl<K: DeviceKernel> Placed<K> {
     }
 }
 
+/// `a x = b` for the leading `n` x `n` block (a device's capacitance, `n <=
+/// MAX_T`) by Gaussian elimination with partial pivoting; a column with no
+/// pivot (a floating terminal's gauge, a terminal no charge reaches) leaves
+/// its unknown at 0 (N7 item 2).
+fn solve_small(mut a: [[f64; MAX_T]; MAX_T], mut b: [f64; MAX_T], n: usize) -> [f64; MAX_T] {
+    let scale = (0..n).flat_map(|r| (0..n).map(move |c| (r, c))).map(|(r, c)| a[r][c].abs()).fold(0.0, f64::max);
+    let mut pivot_of = [usize::MAX; MAX_T];
+    let mut row = 0;
+    for col in 0..n {
+        if row == n {
+            break;
+        }
+        let p = (row..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs())).expect("a row");
+        if !(a[p][col].abs() > 1e-12 * scale) {
+            continue;
+        }
+        a.swap(row, p);
+        b.swap(row, p);
+        for r in 0..n {
+            if r != row && a[r][col] != 0.0 {
+                let f = a[r][col] / a[row][col];
+                for c in col..n {
+                    a[r][c] -= f * a[row][c];
+                }
+                b[r] -= f * b[row];
+            }
+        }
+        pivot_of[col] = row;
+        row += 1;
+    }
+    let mut x = [0.0; MAX_T];
+    for col in 0..n {
+        if pivot_of[col] != usize::MAX {
+            let r = pivot_of[col];
+            x[col] = b[r] / a[r][col];
+        }
+    }
+    x
+}
+
 /// One branch of a dynamic kernel's charge network in a branch solve (N5
 /// item 4): its current, an unknown, flows into terminal slot `t` (a
 /// partition's kernel charge slots, from 0) and out of `u` (`None`: to a
@@ -508,6 +590,8 @@ pub(crate) enum KernelFamily {
     TestCharge,
     #[cfg(test)]
     TestPole,
+    #[cfg(test)]
+    TestTriangle,
 }
 
 impl Clone for KernelFamily {
@@ -541,6 +625,8 @@ pub(crate) struct KernelSet {
     pub test_charges: Shared<[Placed<TestCharge>]>,
     #[cfg(test)]
     pub test_poles: Shared<[Placed<TestPole>]>,
+    #[cfg(test)]
+    pub test_triangles: Shared<[Placed<TestTriangle>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -556,6 +642,7 @@ macro_rules! for_each_kernel {
             for $p in _set.test_exp.iter() $body
             for $p in _set.test_charges.iter() $body
             for $p in _set.test_poles.iter() $body
+            for $p in _set.test_triangles.iter() $body
         }
     }};
 }
@@ -577,6 +664,8 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_CHARGE_KIND => Some(KernelFamily::TestCharge),
         #[cfg(test)]
         TEST_POLE_KIND => Some(KernelFamily::TestPole),
+        #[cfg(test)]
+        TEST_TRIANGLE_KIND => Some(KernelFamily::TestTriangle),
         _ => None,
     }
 }
@@ -601,6 +690,8 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestCharge) => TestCharge::DYNAMIC,
         #[cfg(test)]
         Some(KernelFamily::TestPole) => TestPole::DYNAMIC,
+        #[cfg(test)]
+        Some(KernelFamily::TestTriangle) => TestTriangle::DYNAMIC,
         None => false,
     }
 }
@@ -620,6 +711,8 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestCharge => Some(TestCharge::T),
         #[cfg(test)]
         KernelFamily::TestPole => Some(TestPole::T),
+        #[cfg(test)]
+        KernelFamily::TestTriangle => Some(TestTriangle::T),
     }
 }
 
@@ -654,6 +747,9 @@ impl KernelSet {
             for (i, p) in self.test_poles.iter().enumerate() {
                 out.push((KernelFamily::TestPole, i as u32, p.pins[..TestPole::T].iter().map(|q| q.node).collect()));
             }
+            for (i, p) in self.test_triangles.iter().enumerate() {
+                out.push((KernelFamily::TestTriangle, i as u32, p.pins[..TestTriangle::T].iter().map(|q| q.node).collect()));
+            }
         }
         out
     }
@@ -673,6 +769,8 @@ impl KernelSet {
             KernelFamily::TestCharge => self.test_charges[index as usize].terminal_current(t, voltages),
             #[cfg(test)]
             KernelFamily::TestPole => self.test_poles[index as usize].terminal_current(t, voltages),
+            #[cfg(test)]
+            KernelFamily::TestTriangle => self.test_triangles[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -711,12 +809,38 @@ impl KernelSet {
     }
 
     /// Each device's terminal nodes and currents at the published voltages
-    /// (a set placed globally), one call per device: a walk that filters by
-    /// device (the charge's source terms).
-    pub(crate) fn for_each_device_currents(&self, voltages: &[f64], mut f: impl FnMut(&[DynPin], &[f64])) {
+    /// (a set placed globally), one call per device, a dynamic device's
+    /// charge currents `charge(device)` added (N7 item 1; `None`: its
+    /// memoryless currents alone): a walk that filters by device (the
+    /// charge's source terms).
+    pub(crate) fn for_each_device_currents(&self, voltages: &[f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>, mut f: impl FnMut(&[DynPin], &[f64])) {
         for_each_kernel!(self, p => {
-            let (_, e) = p.eval_global(voltages);
+            let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+            let (_, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
             f(&p.pins[..p.t()], &e.i[..p.t()]);
+        });
+    }
+
+    /// Device `device`'s terminal nodes, `None` when it is not in the set.
+    pub(crate) fn device_nodes(&self, device: usize) -> Option<Vec<usize>> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device {
+                out = Some(p.pins[..p.t()].iter().map(|q| q.node).collect());
+            }
+        });
+        out
+    }
+
+    /// [`Self::publish_element_currents_charged`] of the devices `keep`
+    /// takes (by device index) alone.
+    pub(crate) fn publish_element_currents_where(&self, voltages: &[f64], currents: &mut [f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>, keep: &dyn Fn(usize) -> bool) {
+        for_each_kernel!(self, p => {
+            if keep(p.device as usize) {
+                let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+                let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                currents[p.device as usize] = p.k.element_current(&v[..p.t()], &e);
+            }
         });
     }
 
@@ -937,15 +1061,27 @@ impl KernelSet {
         ok
     }
 
+    /// Every dynamic device's charge topology (N8 item 3): `f(device, end,
+    /// end)` per coupling, ends as local indices (`None`: a non-free node or
+    /// the datum).
+    pub(crate) fn charge_topology(&self, bnd: &Bnd, mut f: impl FnMut(usize, Option<usize>, Option<usize>)) {
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                let d = p.device as usize;
+                p.charge_topology(bnd, |a, b| f(d, a, b));
+            }
+        });
+    }
+
     /// Every dynamic device's charge as branches of a branch solve, slots
     /// in [`Self::charge_slots`]' order; `None` where one is not a
     /// capacitor network.
-    pub(crate) fn charge_branches(&self, x: &[f64], bnd: &Bnd) -> Option<Vec<ChargeBranch>> {
+    pub(crate) fn charge_branches(&self, x: &[f64], bnd: &Bnd, q_prev: Option<&[f64]>) -> Option<Vec<ChargeBranch>> {
         let mut out = Vec::new();
         let (mut ok, mut s) = (true, 0);
         for_each_kernel!(self, p => {
             if p.dynamic() {
-                ok &= p.charge_branches(x, bnd, s, &mut out);
+                ok &= p.charge_branches(x, bnd, s, q_prev.map(|q| &q[s..s + p.t()]), &mut out);
                 s += p.t();
             }
         });
@@ -976,6 +1112,8 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_charges: Vec<Placed<TestCharge>>,
         #[cfg(test)]
         test_poles: Vec<Placed<TestPole>>,
+        #[cfg(test)]
+        test_triangles: Vec<Placed<TestTriangle>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -992,12 +1130,14 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestCharge) => v.test_charges.push(Placed::new(d, device, TestCharge::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestPole) => v.test_poles.push(Placed::new(d, device, TestPole::from_params(&device.params), &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]] }, &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into() };
+    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into() };
     #[cfg(not(test))]
     let set = KernelSet::default();
     (!set.is_empty()).then(|| Box::new(set))
@@ -1022,6 +1162,10 @@ pub(crate) const TEST_CHARGE_KIND: u32 = 0xFFFF_0C4A;
 /// record's layout (pins then internal terminals).
 #[cfg(test)]
 pub(crate) const TEST_POLE_KIND: u32 = 0xFFFF_0901;
+/// N8's: a three-terminal charge (`TestTriangle`), for a seed's loops of
+/// held branches inside one device.
+#[cfg(test)]
+pub(crate) const TEST_TRIANGLE_KIND: u32 = 0xFFFF_0C43;
 
 /// SPICE3's `pnjlim`: a junction voltage's step past `vcrit` taken on the
 /// logarithm of the current, so `exp(v / vt)` grows at most by about `e`
@@ -1167,7 +1311,9 @@ pub(crate) struct TestCharge {
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
         let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
-        TestCharge { c: p[0], law, c1: p.get(4).copied().unwrap_or(0.0) }
+        // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`.
+        let c1 = if p.len() == 2 { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
+        TestCharge { c: p[0], law, c1 }
     }
 }
 
@@ -1214,6 +1360,9 @@ impl DeviceKernel for TestCharge {
     fn constant_charge(&self) -> bool {
         self.c1 == 0.0
     }
+    fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
+        u.is_some()
+    }
     /// The terminal current into pin 0, the charge current included (the
     /// published `e` carries it): a capacitor's series current, a diode's
     /// GMIN-free law plus that.
@@ -1222,6 +1371,57 @@ impl DeviceKernel for TestCharge {
             Some(_) => e.i[0] - crate::devices::led::GMIN_D * (v[0] - v[1]),
             None => e.i[0],
         }
+    }
+}
+
+/// Three capacitors as one kernel (N8 item 2c): `c[0]` from pin 0 to pin 1,
+/// `c[1]` from 1 to 2, `c[2]` from 2 to 0, params `[c01, c12, c20]`: its
+/// charge network is a loop of three pairs, the third of which closes a
+/// loop of held branches in a seed's branch solve.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TestTriangle {
+    pub c: [f64; 3],
+}
+
+#[cfg(test)]
+impl DeviceKernel for TestTriangle {
+    const PINS: usize = 3;
+    const INTERNAL: usize = 0;
+    const DYNAMIC: bool = true;
+    const REGIMES: u8 = 1;
+    type State = ();
+    fn eval(&self, v: &[f64], _st: &(), _regime: u8, want: Want, out: &mut Eval) {
+        if want.charge {
+            let (mut q, mut cm) = ([0.0; 3], [[0.0; 3]; 3]);
+            for (k, &c) in self.c.iter().enumerate() {
+                let (a, b) = (k, (k + 1) % 3);
+                q[a] += c * (v[a] - v[b]);
+                q[b] -= c * (v[a] - v[b]);
+                cm[a][a] += c;
+                cm[b][b] += c;
+                cm[a][b] -= c;
+                cm[b][a] -= c;
+            }
+            for t in 0..3 {
+                out.q[t] = q[t];
+                out.c[t][..3].copy_from_slice(&cm[t]);
+            }
+        }
+    }
+    fn linear(&self) -> bool {
+        true
+    }
+    fn constant_charge(&self) -> bool {
+        true
+    }
+    fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
+        u.is_some()
+    }
+    /// The terminal current into pin 0, its charge current (the published
+    /// `e` carries it).
+    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
+        e.i[0]
     }
 }
 
@@ -1273,6 +1473,10 @@ impl DeviceKernel for TestPole {
     }
     fn linear(&self) -> bool {
         true
+    }
+    /// Its one capacitance, from the pole (terminal 2) to `ref` (1).
+    fn charge_couples(&self, t: usize, u: Option<usize>) -> bool {
+        (t, u) == (1, Some(2))
     }
     fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
         e.i[0]
@@ -1496,6 +1700,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_exp, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_charges, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_poles, w); }
+        #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_triangles, w); }
         n
     }
 }
@@ -1520,6 +1725,16 @@ impl crate::snapshot::HeapBytes for TestCharge {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c1, w); }
+        n
+    }
+}
+
+#[cfg(test)]
+impl crate::snapshot::HeapBytes for TestTriangle {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
         n
     }
 }

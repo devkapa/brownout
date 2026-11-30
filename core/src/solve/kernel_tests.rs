@@ -12,7 +12,7 @@
 //! the LED's at six host cadences; the kernel on a battery's hub rail
 //! against exact mode at six cadences; `limit` in static and stepped Newton;
 //! and each decline that remains, by its own branch.
-use crate::devices::kernel::{TEST_CHARGE_KIND, TEST_DIODE_KIND, TEST_EXP_KIND, TEST_POLE_KIND, TEST_VCCS_KIND};
+use crate::devices::kernel::{TEST_CHARGE_KIND, TEST_DIODE_KIND, TEST_EXP_KIND, TEST_POLE_KIND, TEST_TRIANGLE_KIND, TEST_VCCS_KIND};
 use crate::devices::led;
 use crate::engine::Engine;
 use crate::error::ERR_UNSUPPORTED_TOPOLOGY;
@@ -1106,4 +1106,282 @@ fn n6_a_carried_kernel_whose_params_were_edited_holds_its_voltages_as_an_edited_
     // part by 6e-6 V, which the reloads keep.
     let apart = (vk - vc).abs();
     assert!((wk - wc).abs() <= apart + 1e-6 && (ik - ic).abs() <= apart / 1e3 + 1e-9, "as the edited capacitor: {wk} {ik:e} against {wc} {ic:e}");
+}
+
+// ---- N7 ---------------------------------------------------------------------
+
+/// The charge sums of `p` armed on `devices` through `steps` (a take after
+/// each) and the engine at the end.
+fn kernel_charge(p: &Program, devices: &[u32], steps: &[f64]) -> (Engine, Vec<f64>) {
+    let mut e = Engine::load(p).expect("loads");
+    e.charge_arm(devices).expect("arms");
+    let mut q: Vec<f64> = vec![0.0; devices.len()];
+    for &s in steps {
+        e.advance(s).expect("advances");
+        let b = e.take_charge().to_vec();
+        for (k, x) in q.iter_mut().enumerate() {
+            *x += b[2 + k];
+        }
+    }
+    (e, q)
+}
+
+const N7_STEPS: [f64; 7] = [0.37e-3, 1e-3, 1.5e-3, 2.05e-3, 1.0 / 60.0 * 0.2, 4e-3, 5e-3];
+
+#[test]
+fn n7_a_charged_kernels_light_mean_and_its_sources_charge_carry_its_charge_current() {
+    // N7 item 1 (N5 item 8): a stepped partition's charge is its
+    // integrator's quadrature over each step's points; a kernel's published
+    // current there carries its charge current, but the charge read a stale
+    // published value for the kernel (no per-point `elementI`) and walked
+    // the kernel's terminals in a source's KCL without it. Each arrangement
+    // against the capacitor twin (stepped as the kernel is): the kernel's
+    // own charge is `C dV` of its own run, a source's is the KCL of what
+    // leaves its node, and both are the twin's to how far the runs part.
+    let c = 1e-6;
+    // (what, board builder (kernel?), the kernel's device, its terminals, a source's device and node)
+    type Build = fn(bool, f64) -> Program;
+    let boards: [(&str, Build, usize, (usize, usize)); 3] = [
+        ("source --C-- a --1k-- gnd", |k, c| program(3, vec![source(0, 1, 0, 5.0), if k { kernel_cap(1, 1, 2, c) } else { capacitor(1, 1, 2, c) }, resistor(2, 2, 0, 1e3)]), 1, (1, 2)),
+        ("source --1k-- a --C-- gnd", |k, c| program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), if k { kernel_cap(2, 2, 0, c) } else { capacitor(2, 2, 0, c) }]), 2, (2, 0)),
+        ("cell rail --C-- a --1k-- gnd", |k, c| program(3, vec![battery(0, 1, 0, 5.0, 0.5), if k { kernel_cap(1, 1, 2, c) } else { capacitor(1, 1, 2, c) }, resistor(2, 2, 0, 1e3)]), 1, (1, 2)),
+    ];
+    for integration in [0u8, 1] {
+        for (what, build, kd, (ka, kb)) in boards {
+            let (mut k, mut t) = (build(true, c), build(false, c));
+            k.options.integration = integration;
+            t.options.integration = integration;
+            t.options.force_stepped = true;
+            let all = [0, 1, 2];
+            let (ek, qk) = kernel_charge(&k, &all, &N7_STEPS);
+            let (et, qt) = kernel_charge(&t, &all, &N7_STEPS);
+            let (vk, vt) = (ek.voltages(), et.voltages());
+            let (dk, dt) = (vk[ka] - vk[kb], vt[ka] - vt[kb]);
+            println!("N7 item 1 {what} (integration {integration}): kernel q {qk:?} dv {dk}; twin q {qt:?} dv {dt}");
+            // The kernel's own charge: C dV of its run, as the twin's is of
+            // its own. On the rail the published rail at a take is the hub's,
+            // not the stepped partition's (the twin is 1e-8 off it there too):
+            // the twin alone.
+            if ka != 1 || !what.starts_with("cell") {
+                close_rel(&format!("{what}: the kernel's charge"), qk[kd], c * dk, 1e-9);
+                close_rel(&format!("{what}: the twin's charge"), qt[kd], c * dt, 1e-9);
+            }
+            // Every device's charge the twin's, to how far the runs part.
+            let apart = c * (dk - dt).abs() + 1e-3 * (vk[2] - vt[2]).abs() * 5e-3;
+            for d in 0..3 {
+                assert!((qk[d] - qt[d]).abs() <= 2.0 * apart + 1e-9 * qt[d].abs() + 1e-15, "{what}: device {d}'s charge {:e} against the twin's {:e} (runs part by {apart:e})", qk[d], qt[d]);
+            }
+        }
+    }
+}
+
+fn close_rel(what: &str, got: f64, want: f64, rel: f64) {
+    assert!((got - want).abs() <= rel * want.abs() + 1e-18, "{what}: {got:e} against {want:e}");
+}
+
+#[test]
+fn n7_a_charged_kernel_with_every_pin_fixed_charges_nothing_as_its_capacitor_twin() {
+    // N7 item 1, the static walk (`kcl_kernels`): a charged kernel reaches
+    // it only with every pin fixed, and none of them moving (else DIRECT
+    // declines, `n3_direct_declines_on_a_live_and_on_a_ramped_source`), so
+    // its charge current is zero, as an esr-free capacitor's across fixed
+    // nodes. The source's charge is the twin's: the resistor and the shunt.
+    let board = |k: bool| program(2, vec![source(0, 1, 0, 5.0), if k { kernel_cap(1, 1, 0, 1e-6) } else { capacitor(1, 1, 0, 1e-6) }, resistor(2, 1, 0, 1e3)]);
+    let (_, qk) = kernel_charge(&board(true), &[0, 1, 2], &N7_STEPS);
+    let (_, qt) = kernel_charge(&board(false), &[0, 1, 2], &N7_STEPS);
+    println!("N7 item 1 every pin fixed: kernel {qk:?} twin {qt:?}");
+    assert_eq!(qk[1], 0.0, "the kernel carries no charge");
+    for d in 0..3 {
+        close_rel(&format!("device {d}"), qk[d], qt[d], 1e-12);
+    }
+}
+
+
+#[test]
+fn n7_a_carried_kernel_seeds_at_the_voltage_its_charge_holds_as_its_capacitor_twin() {
+    // N7 item 2: the seed's branch solve held a kernel branch at the seed's
+    // `x`, which the 1 ps companion step had moved by `i SEED_H / C` (5e-7 V
+    // at 0.5 A into 1 uF); a capacitor's branch holds its carried charge's
+    // voltage. Reloaded mid-charge, the kernel's seed reading jumps from its
+    // run's as the twin's does (to rounding), at both ends of the board.
+    for (what, ground) in [("to ground", true), ("to the source", false)] {
+        let board = |k: bool| {
+            let cap = |a, b| if k { kernel_cap(2, a, b, 1e-6) } else { capacitor(2, a, b, 1e-6) };
+            let mut p = if ground { program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), cap(2, 0)]) } else { program(3, vec![source(0, 1, 0, 5.0), resistor(1, 2, 0, 10.0), cap(1, 2)]) };
+            p.options.force_stepped = !k;
+            p
+        };
+        let (kr, ks) = carried_reload(&board(true), 5e-6);
+        let (tr, ts) = carried_reload(&board(false), 5e-6);
+        let (jk, jt) = ((ks[2] - kr[2]) / kr[2], (ts[2] - tr[2]) / tr[2]);
+        println!("N7 item 2 {what}: kernel run {:e} seed {:e} jump {jk:e}; twin run {:e} seed {:e} jump {jt:e}", kr[2], ks[2], tr[2], ts[2]);
+        assert!(kr[2].abs() > 0.1, "{what}: a charging current flows: {:e}", kr[2]);
+        assert!((jk - jt).abs() <= 1e-12, "{what}: the kernel's seed jumps {jk:e}, the twin's {jt:e}");
+    }
+}
+
+// ---- N8 ---------------------------------------------------------------------
+
+#[test]
+fn n8_a_held_loop_on_a_ramping_source_keeps_the_ramps_current_in_a_sliver() {
+    // N8 item 2a: a capacitor from a source to `a` and a kernel capacitor
+    // from `a` to ground close a loop of held branches (the source's node
+    // and ground are both held). The source rises at 1250 V/s; a host stop
+    // 0.1 ps after a commit is a sliver, whose currents come from the
+    // charges' branch solve, and its split gave every held node rate 0,
+    // dropping the ramp's current (C1 CK s / (C1 + CK), 0.94 mA, of the
+    // pair's 1 mA) from both branches. Against the twin, two catalog
+    // capacitors stepped as the kernel's board is: their loop is singular in
+    // the branch solve and keeps the sliver's companion, ramp and all. (A
+    // seed holds its charges against the instant's voltages, with no step
+    // for a ramp to move over: the twin's seed and the split take none.)
+    let (c1, ck) = (1e-6, 3e-6);
+    let board = |kernel: bool| {
+        let src = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 0.0, 4e-3, 1e-3, 1e-3, 10e-3], blob: vec![0.0] };
+        let mut p = program(3, vec![src, capacitor(1, 1, 2, c1), if kernel { kernel_cap(2, 2, 0, ck) } else { capacitor(2, 2, 0, ck) }, resistor(3, 2, 0, 1e3)]);
+        p.digital_slot_count = 1;
+        p.options.force_stepped = !kernel;
+        p
+    };
+    let sliver = |p: &Program| {
+        let mut e = Engine::load(p).expect("loads");
+        e.advance(1e-3).expect("advances");
+        let run = e.currents().to_vec();
+        e.advance(1e-3 + 1e-13).expect("a sliver");
+        (run, e.currents().to_vec())
+    };
+    let ((run, end), (twin_run, twin_end)) = (sliver(&board(true)), sliver(&board(false)));
+    println!("N8 item 2a: run c1 {:e} k {:e}, sliver c1 {:e} k {:e}; twin run c1 {:e} c {:e}, sliver c1 {:e} c {:e}", run[1], run[2], end[1], end[2], twin_run[1], twin_run[2], twin_end[1], twin_end[2]);
+    assert!((run[2] - twin_run[2]).abs() <= 1e-6 * twin_run[2].abs(), "the runs agree: {:e} {:e}", run[2], twin_run[2]);
+    for d in [1, 2] {
+        assert!((end[d] - twin_end[d]).abs() <= 1e-4 * twin_end[2].abs(), "device {d}'s sliver current {:e} against the twin's {:e}", end[d], twin_end[d]);
+    }
+}
+
+#[test]
+fn n8_a_three_pair_charge_and_two_kernels_in_a_loop_seed_as_their_capacitor_twins() {
+    // N8 item 2c: a three-terminal charge (`TestTriangle`, 1 uF from `a` to
+    // `b`, 2 uF from `b` to ground, 3 uF from ground to `a`) closes a loop
+    // of held branches inside one device: its third pair is the dependent
+    // one. Two kernel capacitors (1 uF, 3 uF) from `a` to ground close one
+    // between two devices. Reloaded mid-charge, each seeds as its catalog
+    // twin (three capacitors, two capacitors) does, whose singular loop
+    // keeps the 1 ps companion: the kernel's terminal current the twin's
+    // pair sum, every other device's reading the twin's.
+    let triangle = |kernel: bool| {
+        let mut d = vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), resistor(2, 3, 0, 1e3)];
+        d.extend(if kernel {
+            vec![Device { kind: TEST_TRIANGLE_KIND, component_index: 3, pins: vec![pin(2), pin(3), pin(0)], params: vec![1e-6, 2e-6, 3e-6], blob: vec![] }]
+        } else {
+            vec![capacitor(3, 2, 3, 1e-6), capacitor(4, 3, 0, 2e-6), capacitor(5, 0, 2, 3e-6)]
+        });
+        let mut p = program(4, d);
+        p.options.force_stepped = !kernel;
+        p
+    };
+    let pair = |kernel: bool| {
+        let mut d = vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3)];
+        d.extend(if kernel { vec![kernel_cap(2, 2, 0, 1e-6), kernel_cap(3, 2, 0, 3e-6)] } else { vec![capacitor(2, 2, 0, 1e-6), capacitor(3, 2, 0, 3e-6)] });
+        let mut p = program(3, d);
+        p.options.force_stepped = !kernel;
+        p
+    };
+    // (what, kernel board, twin, the kernel readings and the twin's sums
+    // standing for them).
+    let cases: [(&str, Program, Program, Vec<(usize, Vec<(usize, f64)>)>); 2] = [
+        ("three pairs", triangle(true), triangle(false), vec![(1, vec![(1, 1.0)]), (2, vec![(2, 1.0)]), (3, vec![(3, 1.0), (5, -1.0)])]),
+        ("two kernels", pair(true), pair(false), vec![(1, vec![(1, 1.0)]), (2, vec![(2, 1.0)]), (3, vec![(3, 1.0)])]),
+    ];
+    for (what, k, t, readings) in cases {
+        let (kr, ks) = carried_reload(&k, 2e-3);
+        let (tr, ts) = carried_reload(&t, 2e-3);
+        println!("N8 item 2c {what}: run {kr:?} seed {ks:?}; twin run {tr:?} seed {ts:?}");
+        for (d, sum) in readings {
+            let (twin_run, twin_seed) = (sum.iter().map(|&(e, w)| w * tr[e]).sum::<f64>(), sum.iter().map(|&(e, w)| w * ts[e]).sum::<f64>());
+            assert!(twin_seed.abs() > 1e-5, "{what}: device {d}: a current flows: {twin_seed:e}");
+            assert!((ks[d] - twin_seed).abs() <= 1e-6 * twin_seed.abs() + 2.0 * (kr[d] - twin_run).abs(), "{what}: device {d}'s seed {:e} against the twin's {twin_seed:e} (runs {:e}, {twin_run:e})", ks[d], kr[d]);
+        }
+    }
+}
+
+#[test]
+fn n8_a_kernel_whose_capacitance_is_zero_at_the_seeds_start_still_balances_on_its_cc_rail() {
+    // N8 item 3: a hub seed on a CC rail reads the rail's row by charge
+    // balance, the cluster the rail reaches through charges with their
+    // companions cancelled (`rail_capacitors`). A kernel's membership was
+    // read off its branches at the seed's start (`x_from`, zero at a cold
+    // load), where a nonlinear charge's capacitance can be 0 (here
+    // `q = c1 v^2` from the rail to `a`, C = 2 c1 v): it now comes from the
+    // kernel's charge topology. The cluster's rows summed, the supply's
+    // 20 mA leaves through the 100 ohm alone, so the seed puts `a` at 2 V
+    // (Newton's tolerance apart: 2e-10 here, 9.3e-10 before), with or
+    // without 1 fF more (`q = 1e-15 v + c1 v^2`), and the two seed alike.
+    let board = |c: f64| {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(2)], params: vec![c, 1e-3], blob: vec![] },
+        ];
+        program(3, d)
+    };
+    let seed = |c: f64| {
+        let mut e = Engine::load(&board(c)).expect("loads");
+        let load = e.voltages().to_vec();
+        e.advance(1e-9).expect("advances");
+        (load, e.voltages().to_vec())
+    };
+    let ((l0, v0), (l1, v1)) = (seed(0.0), seed(1e-15));
+    println!("N8 item 3: C = 0 at the start: load {l0:?} 1 ns {v0:?}; 1 fF more: load {l1:?} 1 ns {v1:?}");
+    for (what, l) in [("C = 0 at the start", &l0), ("1 fF more", &l1)] {
+        assert!((l[2] - 2.0).abs() <= 5e-10 * 2.0, "{what}: the seed's balance puts a at {} (2 V)", l[2]);
+    }
+    for (n, (x, y)) in l0.iter().zip(&l1).chain(v0.iter().zip(&v1)).enumerate() {
+        assert!((x - y).abs() <= 1e-9, "reading {n}: {x} against {y}");
+    }
+}
+
+#[test]
+fn n8_a_kernels_carry_at_a_yield_holds_what_its_partitions_capacitor_carries() {
+    // N8 item 4: the kernel's record carries its terminals' published
+    // voltages, a capacitor's its committed charge. A kernel capacitor and a
+    // catalog one in parallel (one stepped partition, a clock's edges
+    // elsewhere for instants) carry the same voltage at every yield of a
+    // budgeted advance and at its end, or the reload parts them.
+    let p = {
+        let mut p = program(4, vec![
+            source(0, 1, 0, 5.0),
+            resistor(1, 1, 2, 1e3),
+            kernel_cap(2, 2, 0, 1e-6),
+            capacitor(3, 2, 0, 1e-6),
+            Device { kind: kinds::CLOCK, component_index: 4, pins: vec![pin(3), pin(0)], params: vec![10_000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] },
+            resistor(5, 3, 0, 1e3),
+        ]);
+        p.digital_slot_count = 1;
+        p
+    };
+    let mut e = Engine::load(&p).expect("loads");
+    let mut ticks = 0.0;
+    let (mut yields, mut worst) = (0, 0.0f64);
+    loop {
+        let mut clock = || {
+            ticks += 1.0;
+            ticks
+        };
+        let done = e.advance_for(3e-3, Some(crate::kernel::Budget { clock: &mut clock, budget_ms: 5.0, check_every: 1 })).expect("advances");
+        let t = e.time();
+        let buf = e.carry_take().expect("a carry").to_vec();
+        let recs = crate::carry::records(&buf).expect("records");
+        let k = recs.iter().find(|r| r.family == crate::carry::FAMILY_KERNEL_CHARGE).expect("the kernel's record");
+        let c = recs.iter().find(|r| r.family == crate::carry::FAMILY_CAPACITOR && r.device == 3).expect("the capacitor's record");
+        let (vk, vc) = (k.values[2] - k.values[3], c.values[0]);
+        worst = worst.max((vk - vc).abs());
+        assert!((vk - vc).abs() <= 1e-12, "at {t:e} (yield {yields}): the kernel carries {vk}, the capacitor {vc}");
+        if done {
+            break;
+        }
+        yields += 1;
+    }
+    println!("N8 item 4: {yields} yields, worst {worst:e}");
+    assert!(yields > 3, "the budget yields: {yields}");
 }

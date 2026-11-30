@@ -1904,11 +1904,7 @@ fn take_cc_step(
     let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at).with_ext(cc.rail, n).hold_power_at(cc.u0);
     let linear = !ic_ctx.iterated;
     let balance = (cc.seed && !cv)
-        .then(|| {
-            let mut x = x_from[..n].to_vec();
-            x.push(cc.u0);
-            rail_capacitors(shape, &bnd, &x)
-        })
+        .then(|| rail_capacitors(shape, &bnd))
         .flatten();
     let cap = cc.cap.filter(|_| !cv);
     let solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
@@ -2189,7 +2185,8 @@ type StateStep<'a> = (f64, &'a [f64], Method);
 fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, bnd: &Bnd, exact: Option<&crate::solve::ExactStamp>, size: usize, x: &[f64], vc_from: &[f64], step: StateStep, which: &[bool], i: &mut [f64], kq: Option<&mut Vec<f64>>) {
     let (n, m) = (shape.n, shape.capacitors.len());
     let branches = match (&kq, &shape.kernels) {
-        (Some(_), Some(set)) => set.charge_branches(x, bnd),
+        // N7 item 2: each branch at the voltage its carried charge holds.
+        (Some(_), Some(set)) => set.charge_branches(x, bnd, Some(&vc_from[kernel_charge_slot(shape)..])),
         _ => None,
     };
     let (mut a, mut b) = (vec![0.0; size * size], vec![0.0; size]);
@@ -2218,9 +2215,10 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
         Some(l) if l < n && constraint != Some(l) => l,
         _ => n,
     };
-    let mut joined = Joined::new(n + 1);
     let mut dependent = Vec::new();
     if let Some(brs) = &branches {
+        // N7 item 7: the union-find only where kernel branches are solved.
+        let mut joined = Joined::new(n + 1);
         for cap in shape.capacitors.iter().filter(|c| c.esr == 0.0) {
             joined.join(held_of(&cap.pins[0]), held_of(&cap.pins[1]));
         }
@@ -2276,7 +2274,30 @@ fn branch_currents(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_
             br_i[j] = sol[n + m + r];
         }
         if dependent.contains(&true) {
-            split_held_loops(shape, branches.as_deref().unwrap_or(&[]), &dependent, n, &held_of, &mut cap_i, &mut br_i);
+            // N8 item 2a: a held node moves at its own rate over a step (a
+            // sliver's ramp, the hub rail's line); a seed holds its charges
+            // against the instant's voltages, with no step to move over,
+            // as the capacitor's companion there does.
+            let rate = |pin: &DynPin| if step.0 != SEED_H && held_of(pin) == n { bnd.rate(pin.node) } else { 0.0 };
+            let caps: Vec<usize> = (0..m).filter(|&k| shape.capacitors[k].esr == 0.0).collect();
+            let mut held: Vec<Held> = caps.iter().map(|&k| {
+                let pins = &shape.capacitors[k].pins;
+                Held { a: held_of(&pins[0]), b: held_of(&pins[1]), ra: rate(&pins[0]), rb: rate(&pins[1]), c: shape.capacitors[k].c, cur: cap_i[k], dependent: false }
+            }).collect();
+            let brs = branches.as_deref().unwrap_or(&[]);
+            held.extend(brs.iter().zip(&dependent).zip(&br_i).map(|((br, &dependent), &cur)| Held { a: held_of(&br.pin_t), b: br.pin_u.as_ref().map_or(n, held_of), ra: rate(&br.pin_t), rb: br.pin_u.as_ref().map_or(0.0, rate), c: br.c, cur, dependent }));
+            // N8 item 2b: a split that cannot be solved falls back as a
+            // whole: every capacitor and kernel keeps its companion's
+            // current, so the partition's KCL still balances.
+            if !split_held_loops(&mut held, n) {
+                return;
+            }
+            for (h, &k) in held.iter().zip(&caps) {
+                cap_i[k] = h.cur;
+            }
+            for (j, h) in held[caps.len()..].iter().enumerate() {
+                br_i[j] = h.cur;
+            }
         }
         for k in 0..m {
             if which[k] && cap_i[k].is_finite() {
@@ -2326,57 +2347,59 @@ impl Joined {
     }
 }
 
-/// The currents of the held branches (esr-free capacitors, kernel charge
-/// branches) in every loop a `dependent` kernel branch closes, as the
-/// companion splits them as `h -> 0` (N6 item 1): each held node's voltage
-/// moves at the rate `r` the current the solve sends into the held branches
-/// there (`J`, their solved currents' sum) gives through the branches'
-/// capacitances, `L r = J` with every held node (`n`) at rate 0, and each
-/// branch carries `C (r_a - r_b)`. A loop's own current is not the solve's
-/// to give (its held voltages leave it free): a parallel pair shares by
-/// capacitance, a branch between two held nodes carries none. A component
-/// no held node reaches has its first node's rate pinned (its `J` sums to
-/// zero). Only the components a dependent branch is in are rewritten.
-fn split_held_loops(shape: &DynShape, branches: &[crate::devices::kernel::ChargeBranch], dependent: &[bool], n: usize, held_of: &dyn Fn(&DynPin) -> usize, cap_i: &mut [f64], br_i: &mut [f64]) {
-    // Every held branch: its ends, capacitance and current, and where it
-    // writes back (`Ok` a capacitor, `Err` a kernel branch).
-    let mut all: Vec<(usize, usize, f64, f64, Result<usize, usize>)> = Vec::new();
-    for (k, cap) in shape.capacitors.iter().enumerate().filter(|(_, c)| c.esr == 0.0) {
-        all.push((held_of(&cap.pins[0]), held_of(&cap.pins[1]), cap.c, cap_i[k], Ok(k)));
-    }
-    for (j, br) in branches.iter().enumerate() {
-        all.push((held_of(&br.pin_t), br.pin_u.as_ref().map_or(n, held_of), br.c, br_i[j], Err(j)));
-    }
+/// One held branch of a seed's or a sliver's branch solve (an esr-free
+/// capacitor, a kernel charge branch) for [`split_held_loops`]: its ends
+/// (`n` for a held node), each end's rate when held, its capacitance, its
+/// solved current (`a` to `b`), and whether it closed a loop of held
+/// voltages (took no row).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Held {
+    a: usize,
+    b: usize,
+    ra: f64,
+    rb: f64,
+    c: f64,
+    cur: f64,
+    dependent: bool,
+}
+
+/// The currents of the held branches in every loop a `dependent` branch
+/// closes, as the companion splits them as `h -> 0` (N6 item 1): each local
+/// node's voltage moves at the rate `r` the current the solve sends into the
+/// held branches there (`J`, their solved currents' sum) gives through the
+/// branches' capacitances, `L r = J` with every held node at its own rate
+/// (N8 item 2a: a ramping source's node, the hub rail's line; 0 for one held
+/// still), and each branch carries `C (r_a - r_b)`. A loop's own current is
+/// not the solve's to give (its held voltages leave it free): a parallel
+/// pair shares by capacitance, a branch between two held nodes carries `C`
+/// times their rates' difference. A component no held node reaches has its
+/// first node's rate pinned (its `J` sums to zero). Only the components a
+/// dependent branch is in are rewritten. `false`, with `held` as it came,
+/// where `L` cannot be solved (N8 item 2b: the caller keeps every
+/// companion).
+fn split_held_loops(held: &mut [Held], n: usize) -> bool {
     let mut joined = Joined::new(n + 1);
-    for &(a, b, ..) in &all {
-        joined.join(a, b);
+    for h in held.iter() {
+        joined.join(h.a, h.b);
     }
-    let roots: Vec<usize> = branches.iter().zip(dependent).filter(|(_, &d)| d).map(|(br, _)| joined.root(held_of(&br.pin_t))).collect();
-    let mut affected: Vec<usize> = (0..n).filter(|&l| roots.contains(&joined.root(l))).collect();
-    if affected.is_empty() {
-        // Every dependent branch between held nodes: none carries current.
-        for (j, &d) in dependent.iter().enumerate() {
-            if d {
-                br_i[j] = 0.0;
-            }
-        }
-        return;
-    }
-    affected.sort_unstable();
-    let at = |l: usize| affected.binary_search(&l).ok();
+    let roots: Vec<usize> = held.iter().filter(|h| h.dependent).map(|h| joined.root(h.a)).collect();
+    let affected: Vec<usize> = (0..n).filter(|&l| roots.contains(&joined.root(l))).collect();
+    let at = |l: usize| if l < n { affected.binary_search(&l).ok() } else { None };
     let k = affected.len();
     let (mut lap, mut rhs) = (vec![0.0; k * k], vec![0.0; k]);
-    for &(a, b, c, cur, _) in &all {
-        let (ia, ib) = (if a < n { at(a) } else { None }, if b < n { at(b) } else { None });
+    for h in held.iter() {
+        let (ia, ib) = (at(h.a), at(h.b));
         if ia.is_none() && ib.is_none() {
             continue;
         }
-        for (p, q, sign) in [(ia, ib, 1.0), (ib, ia, -1.0)] {
+        // A held end's rate is known: it moves to the right-hand side.
+        for (p, q, rq, sign) in [(ia, ib, h.rb, 1.0), (ib, ia, h.ra, -1.0)] {
             let Some(p) = p else { continue };
-            rhs[p] += sign * cur;
-            lap[p * k + p] += c;
-            if let Some(q) = q {
-                lap[p * k + q] -= c;
+            rhs[p] += sign * h.cur;
+            lap[p * k + p] += h.c;
+            match q {
+                Some(q) => lap[p * k + q] -= h.c,
+                None => rhs[p] += h.c * rq,
             }
         }
     }
@@ -2392,24 +2415,53 @@ fn split_held_loops(shape: &DynShape, branches: &[crate::devices::kernel::Charge
             rhs[p] = 0.0;
         }
     }
-    let Ok(rate) = crate::lu::solve(lap, k, rhs) else { return };
-    let rate_of = |l: usize| if l < n { at(l).map_or(0.0, |p| rate[p]) } else { 0.0 };
-    for &(a, b, c, _, slot) in &all {
-        if a == n && b == n {
-            if let Err(j) = slot {
-                br_i[j] = 0.0;
+    let rate = if k == 0 {
+        Vec::new()
+    } else {
+        match crate::lu::solve(lap, k, rhs) {
+            Ok(rate) if rate.iter().all(|r| r.is_finite()) => rate,
+            _ => return false,
+        }
+    };
+    let rate_of = |l: usize, held_rate: f64| if l < n { at(l).map_or(0.0, |p| rate[p]) } else { held_rate };
+    for h in held.iter_mut() {
+        if h.a == n && h.b == n {
+            if h.dependent {
+                h.cur = h.c * (h.ra - h.rb);
             }
             continue;
         }
-        let root = joined.root(if a < n { a } else { b });
-        if !roots.contains(&root) {
+        if !roots.contains(&joined.root(if h.a < n { h.a } else { h.b })) {
             continue;
         }
-        let cur = c * (rate_of(a) - rate_of(b));
-        match slot {
-            Ok(k) => cap_i[k] = cur,
-            Err(j) => br_i[j] = cur,
-        }
+        h.cur = h.c * (rate_of(h.a, h.ra) - rate_of(h.b, h.rb));
+    }
+    true
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::{split_held_loops, Held};
+
+    fn h(a: usize, b: usize, c: f64, cur: f64, dependent: bool) -> Held {
+        Held { a, b, ra: 0.0, rb: 0.0, c, cur, dependent }
+    }
+
+    #[test]
+    fn n8_a_held_split_that_cannot_be_solved_leaves_every_current_as_it_came() {
+        // N8 item 2b: local node 0 reaches the held node (1) through two
+        // branches with no capacitance, so `L = [0]` is singular. The split
+        // returned there, the dependent branch at 0 beside the other's solved
+        // current; it now reports the failure with every current as it came
+        // (the caller then keeps every companion). The same pair at 1 uF and
+        // 3 uF splits the solved 2 mA 1:3.
+        let mut held = [h(0, 1, 0.0, 2e-3, false), h(0, 1, 0.0, 0.0, true)];
+        let before = held;
+        assert!(!split_held_loops(&mut held, 1), "a singular split fails");
+        assert_eq!(held, before, "and leaves the currents as they came");
+        let mut held = [h(0, 1, 1e-6, 2e-3, false), h(0, 1, 3e-6, 0.0, true)];
+        assert!(split_held_loops(&mut held, 1));
+        assert!((held[0].cur - 0.5e-3).abs() <= 1e-18 && (held[1].cur - 1.5e-3).abs() <= 1e-18, "{held:?}");
     }
 }
 
@@ -2468,26 +2520,24 @@ fn stamp_step(
 /// to read its current from).
 ///
 /// A dynamic kernel's charge is a capacitor network (N6 item 2): its
-/// branches at `x` (`KernelSet::charge_branches`, the rail at `x[shape.n]`)
-/// grow the cluster as capacitors do, and a kernel with any branch in it is
-/// the cluster's whole (every branch in it, none to a fixed node or the
-/// absolute datum, else `None`), its companion cancelled with theirs. A
-/// charge that is no capacitor network is not walked (its companion stays).
-fn rail_capacitors(shape: &DynShape, bnd: &Bnd, x: &[f64]) -> Option<ChargeBalance> {
+/// couplings (`KernelSet::charge_topology`, N8 item 3: whether a pair can
+/// hold charge at all, not its capacitance at the seed's start) grow the
+/// cluster as capacitors do, and a kernel with any coupling in it is the
+/// cluster's whole (every coupling in it, none to a fixed node or the
+/// absolute datum, else `None`), its companion cancelled with theirs.
+/// Voltage-free: a partition without kernels allocates nothing for them
+/// (N7 item 7).
+fn rail_capacitors(shape: &DynShape, bnd: &Bnd) -> Option<ChargeBalance> {
     let n = shape.n;
     // Local index, the rail as `n`, or `None` for a fixed node.
     let end = |pin: &DynPin| bnd.local(pin);
-    // Each kernel charge branch's two ends (`None` for a fixed node or the
-    // datum) and its device.
+    // Each kernel charge coupling's two ends (`None` for a fixed node or
+    // the datum) and its device, from the kernel's charge topology (N8
+    // item 3: not its capacitance at one voltage, which a nonlinear charge
+    // can have 0 at).
     let mut kernel_branches: Vec<(Option<usize>, Option<usize>, usize)> = Vec::new();
-    if let Some(set) = shape.kernels.as_ref().filter(|s| s.charge_slots() > 0) {
-        if let Some(branches) = set.charge_branches(x, bnd) {
-            let devices = set.charge_devices();
-            for br in branches {
-                let device = devices.iter().find(|(_, r)| r.contains(&br.t)).map(|(d, _)| *d).expect("a charge slot's device");
-                kernel_branches.push((end(&br.pin_t), br.pin_u.as_ref().and_then(end), device));
-            }
-        }
+    if let Some(set) = shape.kernels.as_ref() {
+        set.charge_topology(bnd, |d, a, b| kernel_branches.push((a, b, d)));
     }
     let mut cluster = vec![false; n + 1];
     cluster[n] = true;
@@ -5647,7 +5697,7 @@ impl SteppedSolver {
                     // 5.2e-7 A over the row's draw, the loop's rail 1.4 uV
                     // under the seed's for 50 passes).
                     sens.i = cc.dl - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
-                } else if let Some(balance) = rail_capacitors(&part.shape, &bnd, &x.iter().copied().chain(std::iter::once(u)).collect::<Vec<f64>>()) {
+                } else if let Some(balance) = rail_capacitors(&part.shape, &bnd) {
                     let z: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
                     sens.i = balance.draw(&part.shape, live_params, SEED_H, &vc_from, &ic_ctx, &bnd, &z);
                 }
@@ -9234,6 +9284,21 @@ impl crate::snapshot::HeapBytes for OwnStep {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.x_off, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sens, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Held {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.a, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ra, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rb, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cur, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dependent, w); }
         n
     }
 }
