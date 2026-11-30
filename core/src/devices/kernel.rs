@@ -265,9 +265,6 @@ impl<K: DeviceKernel> Placed<K> {
         true
     }
 
-    /// Each pairwise capacitance of its (linear) charge, `(local, local, C,
-    /// 0)` with `None` a terminal on a non-free node, pushed to `out`
-    /// ([`Self::charge_network`]).
     /// Each coupling of its charge topology ([`DeviceKernel::charge_couples`])
     /// as its two ends' local indices (`None`: a non-free node or the datum).
     fn charge_topology(&self, bnd: &Bnd, mut f: impl FnMut(Option<usize>, Option<usize>)) {
@@ -283,6 +280,9 @@ impl<K: DeviceKernel> Placed<K> {
         }
     }
 
+    /// Each pairwise capacitance of its (linear) charge, `(local, local, C,
+    /// 0)` with `None` a terminal on a non-free node, pushed to `out`
+    /// ([`Self::charge_network`]).
     fn charge_caps(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(Option<usize>, Option<usize>, f64, f64)>) -> bool {
         let pins = &self.pins;
         self.charge_network(x, bnd, |t, u, c| out.push((bnd.local(&pins[t]), u.and_then(|u| bnd.local(&pins[u])), c, 0.0)))
