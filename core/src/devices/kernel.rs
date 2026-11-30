@@ -325,7 +325,9 @@ impl<K: DeviceKernel> Placed<K> {
     fn charge_branches(&self, x: &[f64], bnd: &Bnd, base: usize, q_prev: Option<&[f64]>, out: &mut Vec<ChargeBranch>) -> bool {
         let mut v = self.voltages(x, bnd);
         if let Some(q_prev) = q_prev {
-            v = self.held_voltages(v, q_prev);
+            // N10 item 2: a carried charge no voltage holds has no branch.
+            let Some(held) = self.held_voltages(v, q_prev) else { return false };
+            v = held;
         }
         let pins = &self.pins;
         self.charge_network_at(&v, |t, u, c| {
@@ -341,8 +343,12 @@ impl<K: DeviceKernel> Placed<K> {
     /// an iterate (`q = c1 v^2` at 0 V, a double root's floor), Newton
     /// cannot step: the safe start there is the chord over a 1 V probe
     /// toward the carried charge, after which `C` is not 0 and Newton goes
-    /// on. A carried charge no voltage reaches leaves the last iterate.
-    fn held_voltages(&self, mut v: [f64; MAX_T], q_prev: &[f64]) -> [f64; MAX_T] {
+    /// on. N10 item 2: `None` where it does not converge, a carried charge
+    /// no voltage reaches (below a parabola's vertex the iterates wander,
+    /// and the last could sit where `C > 0` and hold a branch at a voltage
+    /// that does not carry `q_prev`), or a residual no step can move: the
+    /// caller keeps the companion, as an unsolvable split does.
+    fn held_voltages(&self, mut v: [f64; MAX_T], q_prev: &[f64]) -> Option<[f64; MAX_T]> {
         const ITERS: usize = 80;
         const PROBE_V: f64 = 1.0;
         let eval = |v: &[f64; MAX_T]| {
@@ -357,7 +363,7 @@ impl<K: DeviceKernel> Placed<K> {
                 dq[t] = e.q[t] - q_prev[t];
             }
             if dq[..K::T].iter().all(|&d| d == 0.0) {
-                break;
+                return Some(v);
             }
             let mut dv = solve_small(e.c, dq, K::T);
             if dv[..K::T].iter().all(|&d| d == 0.0) {
@@ -373,8 +379,8 @@ impl<K: DeviceKernel> Placed<K> {
                 }
                 dv = solve_small(chord, dq, K::T);
             }
-            if !dv[..K::T].iter().all(|d| d.is_finite()) {
-                break;
+            if !dv[..K::T].iter().all(|d| d.is_finite()) || dv[..K::T].iter().all(|&d| d == 0.0) {
+                return None;
             }
             let mut moved = false;
             for t in 0..K::T {
@@ -382,11 +388,11 @@ impl<K: DeviceKernel> Placed<K> {
                 moved |= dv[t].abs() > 1e-6 * (1e-4 + 1e-3 * v[t].abs());
             }
             if !moved {
-                break;
+                return Some(v);
             }
             e = eval(&v);
         }
-        v
+        None
     }
 
     #[inline]
@@ -1414,17 +1420,32 @@ pub(crate) struct TestCharge {
     /// whose rows still sum to zero (no datum coupling) but whose charge is
     /// not conserved. 0: a capacitor network.
     pub skew: f64,
+    /// N10: `cg` from pin 0 to the absolute datum (`q_0 += cg v_0`, a row
+    /// of `C` that does not sum to zero), the fourth param of `[c, c1, skew,
+    /// cg, skew_v, datum]`: a charge that leaves the device.
+    pub cg: f64,
+    /// N10 item 4: a state-dependent asymmetry, pin 1's charge `-q0 - skew
+    /// v - skew_v v^2 / 2` (`c[1][0] = c[0][1] - skew - skew_v v`): symmetric
+    /// at `v = 0` alone.
+    pub skew_v: f64,
+    /// N10 item 3: its topology declares pin 0's coupling to the datum
+    /// (`charge_couples(0, None)`); 0 leaves `cg` undeclared.
+    pub datum: bool,
 }
 
 #[cfg(test)]
 impl TestCharge {
     fn from_params(p: &[f64]) -> Self {
+        // N10: `[c, c1, skew, cg, skew_v, datum]`, no junction law.
+        if p.len() == 6 {
+            return TestCharge { c: p[0], law: None, c1: p[1], skew: p[2], cg: p[3], skew_v: p[4], datum: p[5] != 0.0 };
+        }
         let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
         // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`; N9
         // item 3: `[c, c1, skew]`.
         let c1 = if matches!(p.len(), 2 | 3) { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
         let skew = if p.len() == 3 { p[2] } else { 0.0 };
-        TestCharge { c: p[0], law, c1, skew }
+        TestCharge { c: p[0], law, c1, skew, cg: 0.0, skew_v: 0.0, datum: false }
     }
 }
 
@@ -1453,11 +1474,13 @@ impl DeviceKernel for TestCharge {
         if want.charge {
             let c = self.c + 2.0 * self.c1 * vd;
             out.q[0] = self.c * vd + self.c1 * vd * vd;
-            out.q[1] = -out.q[0] - self.skew * vd;
+            out.q[1] = -out.q[0] - self.skew * vd - 0.5 * self.skew_v * vd * vd;
             out.c[0][0] = c;
             out.c[0][1] = -c;
-            out.c[1][0] = -c - self.skew;
-            out.c[1][1] = c + self.skew;
+            out.c[1][0] = -c - self.skew - self.skew_v * vd;
+            out.c[1][1] = c + self.skew + self.skew_v * vd;
+            out.q[0] += self.cg * v[0];
+            out.c[0][0] += self.cg;
         }
     }
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
@@ -1466,15 +1489,16 @@ impl DeviceKernel for TestCharge {
     /// A bare constant capacitor is linear; with a junction law or `c1` it
     /// is not.
     fn linear(&self) -> bool {
-        self.law.is_none() && self.c1 == 0.0
+        self.law.is_none() && self.c1 == 0.0 && self.skew_v == 0.0
     }
     fn constant_charge(&self) -> bool {
-        self.c1 == 0.0
+        self.c1 == 0.0 && self.skew_v == 0.0
     }
     /// Pairs only, `skew` or not (N9 item 3: a kind whose topology claims
-    /// what its matrix does not hold).
-    fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
-        u.is_some()
+    /// what its matrix does not hold); pin 0 to the datum where `datum`
+    /// declares it (N10 item 3).
+    fn charge_couples(&self, t: usize, u: Option<usize>) -> bool {
+        u.is_some() || (t == 0 && self.datum)
     }
     /// The terminal current into pin 0, the charge current included (the
     /// published `e` carries it): a capacitor's series current, a diode's
@@ -1766,7 +1790,7 @@ mod tests {
         // charge. `q = c1 v^2` (TestCharge's `c1`) from `a` (unknown 0) to
         // ground: (x at a, carried charge, the voltage it holds).
         let c1 = 1e-3;
-        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0 };
+        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_v: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
         let p = Placed { device: 0, pins, k, state: (), regime: 0 };
@@ -1792,6 +1816,35 @@ mod tests {
             assert_eq!(out.len(), 1, "{what}: one branch: {out:?}");
             assert!((out[0].v - want).abs() <= 1e-9, "{what}: the branch holds {} V, its charge {want} V", out[0].v);
         }
+    }
+
+    #[test]
+    fn n10_a_carried_charge_no_voltage_reaches_reports_it_and_holds_no_branch() {
+        // N10 item 2 (N9V): `held_voltages` solves `q(v) = q_prev` by Newton
+        // and returned its last iterate whether or not it got there. `q = c1
+        // v^2` from `a` to ground has no voltage below its vertex's charge
+        // (0): carried at `-c1` (as if from -1 V squared), the iterates wander
+        // about the vertex and the 80th can sit on the `C > 0` side, where
+        // the network read there makes a branch held at a voltage that does
+        // not carry `q_prev`. Reported, the device's branches decline (as a
+        // matrix that is no capacitor network does) and the split keeps its
+        // companion; a charge a voltage does reach still holds its branch.
+        let c1 = 1e-3;
+        let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_v: 0.0, datum: false };
+        let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
+        pins[0] = DynPin { local: Some(0), node: 1 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0 };
+        let voltages = [0.0, 0.0];
+        let bnd = Bnd::new(&voltages);
+        for x in [5.0, 0.3, -2.0, 0.0] {
+            let mut out = Vec::new();
+            let ok = p.charge_branches(&[x], &bnd, 0, Some(&[-c1, c1]), &mut out);
+            println!("N10 item 2 x {x}: ok {ok}, branches {out:?}");
+            assert!(!ok, "x at {x} V: no voltage carries -c1, yet the device held {out:?}");
+        }
+        let mut out = Vec::new();
+        assert!(p.charge_branches(&[5.0], &bnd, 0, Some(&[4.0 * c1, -4.0 * c1]), &mut out), "2 V's charge is reached");
+        assert!(out.len() == 1 && (out[0].v.abs() - 2.0).abs() <= 1e-9, "held at +-2 V: {out:?}");
     }
 
     #[test]
@@ -1875,6 +1928,9 @@ impl crate::snapshot::HeapBytes for TestCharge {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.law, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c1, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.skew, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cg, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.skew_v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.datum, w); }
         n
     }
 }
