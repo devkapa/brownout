@@ -2487,9 +2487,8 @@ impl PartitionedSolver {
     /// [`KernelSet::device_power`]: crate::devices::kernel::KernelSet::device_power
     #[cold]
     #[inline(never)]
-    fn kernel_power(&self, device: usize) -> f64 {
-        let stepped = &self.stepped;
-        self.kernels.device_power(device, &self.voltages, &|d| stepped.kernel_charge_currents(d)).unwrap_or(0.0)
+    fn kernel_power(&self, device: usize, now: f64) -> f64 {
+        self.kernels.device_power(device, &self.voltages, &|d| self.kernel_charge_at(d, now)).unwrap_or(0.0)
     }
 
     /// Device `i`'s drives from what was just published (points 3 and 5-10),
@@ -2601,7 +2600,7 @@ impl PartitionedSolver {
                     // its terminals, its committed charge current included,
                     // 0 once failed. Off the LEDs' path (the SAP-1's).
                     if sd.thermal && devices::kernel::is_kernel_kind(sd.kind) {
-                        out.power = Some(PowerDrive::Constant(if failed { 0.0 } else { self.kernel_power(sd.program_device) }));
+                        out.power = Some(PowerDrive::Constant(if failed { 0.0 } else { self.kernel_power(sd.program_device, now) }));
                     }
                     return out;
                 };

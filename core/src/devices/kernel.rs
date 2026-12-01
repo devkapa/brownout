@@ -319,11 +319,13 @@ impl<K: DeviceKernel> Placed<K> {
         let mut e = Eval::ZERO;
         self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         (0..K::T).all(|t| {
+            let (row, scale) = e.c[t][..K::T].iter().fold((0.0, 0.0), |(r, a), c| (r + c, a + c.abs()));
+            // N12 item 3a (N11V): a coupling at its row's roundoff is none,
+            // as a row sum there is zero.
             let symmetric = (t..K::T).all(|u| {
                 let (c, d) = (e.c[t][u], e.c[u][t]);
-                c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs()) && (u == t || c == 0.0 || self.k.charge_couples(t, Some(u)))
+                c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs()) && (u == t || c.abs() <= 1e-12 * scale || self.k.charge_couples(t, Some(u)))
             });
-            let (row, scale) = e.c[t][..K::T].iter().fold((0.0, 0.0), |(r, a), c| (r + c, a + c.abs()));
             symmetric && (row.abs() <= 1e-12 * scale || self.k.charge_couples(t, None))
         })
     }
@@ -1057,6 +1059,31 @@ impl KernelSet {
             }
         });
         (i, g)
+    }
+
+    /// N12 item 1: dynamic device `device` with every pin fixed
+    /// (`fixed(node)`), its charge current per terminal where its nodes move
+    /// at `rate(node)` V/s: `dq/dt = C(v) dv/dt` at the published voltages.
+    /// The ideal sources that fix its nodes carry its charge with them, so
+    /// this is exact; a step's impulse is not published, as a fixed-pair
+    /// capacitor's is not (rule 2a). `None` for any other device.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fixed_charge_currents(&self, device: usize, voltages: &[f64], fixed: &dyn Fn(usize) -> bool, rate: &dyn Fn(usize) -> f64) -> Option<[f64; MAX_T]> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device && p.dynamic() && p.pins[..p.t()].iter().all(|q| fixed(q.node)) {
+                let v = p.voltages_global(voltages);
+                let mut e = Eval::ZERO;
+                p.k.eval(&v[..p.t()], &p.state, p.regime, Want { jacobian: false, charge: true }, &mut e);
+                let mut iq = [0.0; MAX_T];
+                for (t, i) in iq.iter_mut().enumerate().take(p.t()) {
+                    *i = (0..p.t()).map(|u| e.c[t][u] * rate(p.pins[u].node)).sum();
+                }
+                out = Some(iq);
+            }
+        });
+        out
     }
 
     /// Every device's index and terminal nodes, in family then placement
@@ -2017,6 +2044,26 @@ mod tests {
         let mut out = Vec::new();
         assert!(p.charge_branches(&[5.0], &bnd, 0, Some(&[4.0 * c1, -4.0 * c1]), &mut out), "2 V's charge is reached");
         assert!(out.len() == 1 && (out[0].v.abs() - 2.0).abs() <= 1e-9, "held at +-2 V: {out:?}");
+    }
+
+    #[test]
+    fn n12_a_roundoff_level_coupling_needs_no_declared_pair_but_a_real_one_does() {
+        // N12 item 3a (N11V): symmetry and row sums are judged to 1e-12 of
+        // their row's scale, an undeclared pair's coupling exactly against
+        // 0. A triangle `[1 nF, k nF, 0]` on (a, b, c), declaring the a-b
+        // pair alone, couples b-c by `k nF`: at k = 1e-14 that is a
+        // roundoff of the row's 2 nF (conserved, as its row sum would be),
+        // at k = 1e-6 a coupling (not).
+        let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
+        for (t, pin) in pins.iter_mut().take(3).enumerate() {
+            *pin = DynPin { local: Some(t), node: t + 1 };
+        }
+        let voltages = [0.0; 4];
+        let bnd = Bnd::new(&voltages);
+        for (k, want) in [(1e-14, true), (1e-6, false), (0.0, true)] {
+            let p = Placed { device: 0, pins, k: TestTriangle { c: [1e-9, k * 1e-9, 0.0], only01: true }, state: (), regime: 0 };
+            assert_eq!(p.charge_conserved(&[1.0, 2.0, 3.0], &bnd), want, "b-c coupled by {k:e} of a-b");
+        }
     }
 
     #[test]

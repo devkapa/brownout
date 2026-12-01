@@ -558,13 +558,15 @@ fn n3_direct_declines_on_a_live_and_on_a_ramped_source() {
     let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
     let ramp = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 1e-3, 1e-3, 2e-3, 10e-3], blob: vec![0.0] };
     // N11 item 1: a memoryless one loads (`n11_a_memoryless_direct_kernel_
-    // on_a_live_or_ramped_source_reads_as_its_led_twin`); a charged one
-    // still declines.
+    // on_a_live_or_ramped_source_reads_as_its_led_twin`); N12 item 1: a
+    // charged one too (`n12_a_charged_direct_kernel_*`). Only the hub rail
+    // declines a charged one now (N2's case, above).
     for (what, src) in [("clock", clock), ("ramp", ramp)] {
-        let p = program(3, vec![src, source(1, 2, 0, 0.5), charged_diode(&led, 2, 1e-9)]);
+        let p = Program { digital_slot_count: 1, ..program(3, vec![src, source(1, 2, 0, 0.5), charged_diode(&led, 2, 1e-9)]) };
         let pb = crate::partition::build(&program(3, vec![p.devices[0].clone(), p.devices[1].clone()])).unwrap();
         assert!(pb.local_index[1].is_none() && pb.local_index[2].is_none(), "{what}: every pin fixed");
-        declines_with(&p, KERNEL_DECLINE_DIRECT);
+        let mut e = Engine::load(&p).unwrap_or_else(|err| panic!("{what}: a charged direct kernel loads: {err:?}"));
+        e.advance(5e-3).expect("advances");
     }
 }
 
@@ -1778,4 +1780,146 @@ fn n11_a_memoryless_direct_kernel_on_a_battery_rail_tracks_its_led_twin_and_exac
         }
     }
     println!("N11 item 1 rail: worst shares of W0 {worst:?}");
+}
+
+#[test]
+fn n12_a_memoryless_direct_kernels_thermal_power_is_its_terminals_v_i_and_its_led_twins() {
+    // N12 item 2, the memoryless half: a diode kernel with every pin fixed,
+    // one moving, heats by `sum v_k i_k` at the published voltages (`(v_a -
+    // v_k) i`, `elementI` its anode's current) and as its LED twin does
+    // before the twin's held temperature re-laws it. (1) On a clock (live)
+    // to a 3.2 V source (N11 item 1's board): at stops through both levels.
+    // (2) From a cell's rail (5 V, 0.5 ohm) to 3 V beside a stepped RC
+    // (N11 item 1 part 2's board), a direct device of the rail's Newton.
+    let led = red_led(2, 1, 2);
+    let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
+    let live = |k: bool| Program { digital_slot_count: 1, ..program(4, vec![clock.clone(), source(1, 2, 0, 3.2), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 0, 1e3), thermal_of(2)]) };
+    let rail = |k: bool| program(4, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 3, 220.0), capacitor(4, 3, 0, 1e-6), thermal_of(2)]);
+    for (what, board) in [("live", &live as &dyn Fn(bool) -> Program), ("rail", &rail)] {
+        let (mut ek, mut el) = (Engine::load(&board(true)).expect("loads"), Engine::load(&board(false)).expect("loads"));
+        let mut lit = 0;
+        for k in 1..=8 {
+            let t = k as f64 * 0.137e-3;
+            ek.advance(t).expect("advances");
+            el.advance(t).expect("advances");
+            let (pk, pl) = (thermal_power(&mut ek, 2, t), thermal_power(&mut el, 2, t).expect("the LED heats"));
+            let pk = pk.unwrap_or_else(|| panic!("{what} at {t:e}: the kernel heats"));
+            let v = ek.voltages();
+            let published = (v[1] - v[2]) * ek.currents()[2];
+            println!("N12 item 2 memoryless {what} at {t:e}: kernel {pk:e} published {published:e} LED {pl:e}");
+            // The kernel's terminals carry the GMIN shunt its law stamps
+            // (`elementI` and the LED's drive leave it out): `GMIN vd^2`.
+            let gmin = led::GMIN_D * (v[1] - v[2]).powi(2);
+            assert!((pk - published - gmin).abs() <= 1e-9 * published.abs() + 1e-18, "{what} at {t:e}: the kernel's {pk:e} W against its published v i {published:e} and GMIN's {gmin:e}");
+            // On the live node the two boards are one to the bit. On the
+            // rail their bands part (the kernel's re-solves at every move),
+            // the rail within W0 of each other (N11 item 1): 1e-3 of the
+            // drive (measured 3.3e-4 at 1.1 ms).
+            let tol = if what == "live" { 1e-9 } else { 1e-3 };
+            assert!((pk - pl - gmin).abs() <= tol * pl.abs() + 1e-18, "{what} at {t:e}: the kernel's {pk:e} W against the LED's {pl:e} and GMIN's {gmin:e}");
+            lit += usize::from(pk > 1e-3);
+        }
+        assert!(lit > 1, "{what}: the diode conducts at {lit} stops");
+    }
+}
+
+/// N12 item 1's ramp board: a pulse (0 -> 5 V, edges 1 ms at 1 ms and 4 ms)
+/// on node 1 with 1 kohm to ground, a charge kernel `q = c v + c1 v^2`
+/// from node 1 to a 1 V source (node 2), every pin fixed, with a thermal
+/// identity. Its charge current is `(c + 2 c1 (v1 - 1)) dv1/dt`.
+fn ramped_charge_board(c: f64, c1: f64) -> Program {
+    let ramp = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 1e-3, 1e-3, 2e-3, 10e-3], blob: vec![0.0] };
+    let k = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(2)], params: vec![c, c1], blob: vec![] };
+    Program { digital_slot_count: 1, ..program(3, vec![ramp, source(1, 2, 0, 1.0), k, resistor(3, 1, 0, 1e3), thermal_of(2)]) }
+}
+
+/// The ramp board's closed form at `t`: `(v1, the kernel's charge current)`.
+fn ramped_charge_truth(c: f64, c1: f64, t: f64) -> (f64, f64) {
+    let (v1, rate) = match t {
+        t if t <= 1e-3 => (0.0, 0.0),
+        t if t <= 2e-3 => (5.0 * (t - 1e-3) / 1e-3, 5e3),
+        t if t <= 4e-3 => (5.0, 0.0),
+        t if t <= 5e-3 => (5.0 - 5.0 * (t - 4e-3) / 1e-3, -5e3),
+        _ => (0.0, 0.0),
+    };
+    (v1, (c + 2.0 * c1 * (v1 - 1.0)) * rate)
+}
+
+#[test]
+fn n12_a_charged_direct_kernel_on_a_ramp_carries_its_charge_current_c_dv_dt() {
+    // N12 item 1: a kernel with charges, every pin fixed, one on a ramp: its
+    // nodes are the ideal sources', so its charge follows them and its
+    // charge current is `C(v) dv/dt` exactly (the ramp's rate at the
+    // instant, `RampEval::node_rate`), in its `elementI`, the ramp's KCL and
+    // (item 2) its heat, `sum v_k i_k`. Linear (1 uF) and nonlinear (`c1`
+    // 0.2 uF/V) charges against the closed form at 40 stops through both
+    // edges (a catalog capacitor across a ramp declines: no twin). Before
+    // N12 it declined (`KERNEL_DECLINE_DIRECT`).
+    for (c, c1) in [(1e-6, 0.0), (1e-6, 2e-7)] {
+        let mut e = Engine::load(&ramped_charge_board(c, c1)).expect("the charged direct kernel loads");
+        let (mut moving, mut worst) = (0, 0.0f64);
+        for k in 1..=40 {
+            let t = k as f64 * 0.137e-3;
+            e.advance(t).expect("advances");
+            let (v, i) = (e.voltages().to_vec(), e.currents().to_vec());
+            let (v1, iq) = ramped_charge_truth(c, c1, t);
+            assert!((v[1] - v1).abs() <= 1e-12, "c1 {c1:e} at {t:e}: the ramp at {} V, its closed form {v1}", v[1]);
+            worst = worst.max((i[2] - iq).abs());
+            assert!((i[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-15, "c1 {c1:e} at {t:e}: the kernel's {:e} A against C dv/dt {iq:e}", i[2]);
+            let leaving = i[2] + v[1] / 1e3 + NODE_RSHUNT_G * v[1];
+            assert!((i[0] + leaving).abs() <= 1e-12 * leaving.abs() + 1e-12, "c1 {c1:e} at {t:e}: the ramp's {:e} against KCL's {:e}", i[0], -leaving);
+            let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+            let want = (v1 - 1.0) * iq;
+            assert!((p - want).abs() <= 1e-9 * want.abs() + 1e-15, "c1 {c1:e} at {t:e}: its heat {p:e} W against (v1 - 1) C dv/dt {want:e}");
+            moving += usize::from(iq != 0.0);
+        }
+        println!("N12 item 1 ramp c1 {c1:e}: 40 stops, {moving} on an edge, worst {worst:e} A");
+        assert!(moving > 10, "the stops cross the edges: {moving}");
+    }
+}
+
+#[test]
+fn n12_a_charged_direct_kernel_on_a_live_source_reads_as_its_capacitor_twin_and_carries_across_a_reload() {
+    // N12 item 1: on a clock (live: it steps) a charged kernel's charge
+    // jumps with each edge, and between edges its charge current is 0: as
+    // its catalog capacitor twin (rule 2a, esr 0) publishes, the step's
+    // impulse unpublished. Every voltage to the bit, every current to
+    // 1e-12, its heat 0. Then the ramp board reloaded from its carry
+    // mid-edge (1.5 ms) and run on: its charge current is the closed form's
+    // at the reload's seed and after (nothing to carry: its charge is its
+    // nodes').
+    let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
+    let board = |k: bool| Program { digital_slot_count: 1, ..program(3, vec![clock.clone(), source(1, 2, 0, 1.0), if k { kernel_cap(2, 1, 2, 1e-6) } else { capacitor(2, 1, 2, 1e-6) }, resistor(3, 1, 0, 1e3), thermal_of(2)]) };
+    let (mut ek, mut el) = (Engine::load(&board(true)).expect("the charged direct kernel loads"), Engine::load(&board(false)).expect("the twin loads"));
+    let mut levels = [0, 0];
+    for k in 1..=40 {
+        let t = k as f64 * 0.137e-3;
+        ek.advance(t).expect("advances");
+        el.advance(t).expect("advances");
+        assert_eq!(ek.voltages(), el.voltages(), "at {t:e}: the voltages");
+        for (d, (x, y)) in ek.currents().iter().zip(el.currents()).enumerate() {
+            assert!((x - y).abs() <= 1e-12 * y.abs() + 1e-15, "at {t:e}: device {d}: {x:e} against the twin's {y:e}");
+        }
+        assert_eq!(ek.currents()[2], 0.0, "at {t:e}: between edges no charge current");
+        assert_eq!(thermal_power(&mut ek, 2, t), Some(0.0), "at {t:e}: no heat");
+        levels[usize::from(ek.voltages()[1] > 2.5)] += 1;
+    }
+    assert!(levels[0] > 3 && levels[1] > 3, "the clock switches: {levels:?}");
+    let (c, c1, t) = (1e-6, 2e-7, 1.5e-3);
+    let p = ramped_charge_board(c, c1);
+    let mut e = Engine::load(&p).expect("loads");
+    e.advance(t).expect("advances");
+    let before = e.currents()[2];
+    let mut warm = p.clone();
+    warm.carry = e.carry_take().expect("a carry").to_vec();
+    warm.options.start_time = t;
+    let mut w = Engine::load(&warm).expect("the carried program loads");
+    let (_, iq) = ramped_charge_truth(c, c1, t);
+    println!("N12 item 1 carry at {t:e}: run {before:e}, reload's seed {:e}, closed form {iq:e}", w.currents()[2]);
+    assert!((before - iq).abs() <= 1e-9 * iq.abs() && (w.currents()[2] - iq).abs() <= 1e-9 * iq.abs(), "the run's {before:e} and the reload's {:e} against {iq:e}", w.currents()[2]);
+    for t in [1.6e-3, 2.5e-3, 4.3e-3] {
+        w.advance(t).expect("advances");
+        let (_, iq) = ramped_charge_truth(c, c1, t);
+        assert!((w.currents()[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-15, "reloaded at {t:e}: {:e} against {iq:e}", w.currents()[2]);
+    }
 }

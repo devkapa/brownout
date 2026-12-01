@@ -4671,6 +4671,13 @@ impl PartitionedSolver {
     /// the last earlier instant at which it moved to this one, as a stepped
     /// capacitor publishes its companion over its last step, and 0 at an
     /// instant at which it did not move.
+    /// A dynamic kernel's charge current per terminal at `now`: a stepped
+    /// partition's committed one, or (N12 item 1) one with every pin fixed,
+    /// `C(v) dv/dt` at the rate its sources move the nodes.
+    pub(super) fn kernel_charge_at(&self, device: usize, now: f64) -> Option<[f64; crate::devices::kernel::MAX_T]> {
+        self.stepped.kernel_charge_currents(device).or_else(|| self.kernels.fixed_charge_currents(device, &self.voltages, &|n| self.fixed_node[n], &|n| self.wave.node_rate(n, now)))
+    }
+
     fn cell_cap_rate(&self, cap: &FixedPairCapacitor, now: f64) -> f64 {
         let Some(hub) = self.hub.as_ref() else { return 0.0 };
         if let Some(path) = hub.state.cell_path.as_ref() {
@@ -4763,7 +4770,7 @@ impl PartitionedSolver {
         // D-K 1.3: every device kernel's terminal currents, a dynamic one's
         // committed charge currents included (N4 item 2).
         if !self.kernels.is_empty() {
-            self.kernels.add_leaving_charged(&self.voltages, leaving, &|d| self.stepped.kernel_charge_currents(d));
+            self.kernels.add_leaving_charged(&self.voltages, leaving, &|d| self.kernel_charge_at(d, now));
         }
         for (pos, (device_index, ic)) in self.ics.iter().enumerate() {
             let power = digital::power::ic_power_held(ic, self.voltages[ic.vcc.node], self.voltages[ic.gnd.node], self.power_hold(*device_index));
@@ -5039,8 +5046,7 @@ impl PartitionedSolver {
         // charge current, as a capacitor's published current is its series
         // one.
         if !self.kernels.is_empty() {
-            let stepped = &self.stepped;
-            self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, &|d| stepped.kernel_charge_currents(d));
+            self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, &|d| self.kernel_charge_at(d, now));
         }
         for &(d, r, sign) in &self.thevenin {
             currents[d] = sign * currents[r];

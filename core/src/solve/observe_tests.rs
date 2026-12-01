@@ -754,8 +754,10 @@ fn n6_a_linear_charged_kernel_samples_mid_step_as_the_capacitor_twin() {
 /// ==kernel== b --r_b-- gnd`): `c` across and `cg` from `a` to the datum
 /// (`TestCharge` `[c, 0, 0, cg, 0, 1]`). Per node, its samples' worst
 /// distance from an RK4 truth of `M v' = f(v)` at 10 ns (shunts left out:
-/// 1e-9), and its commits' (the integration's own error).
-fn kernel_pair_against_rk4(c: f64, cg: f64, r_a: f64, r_b: f64, steps: &[f64]) -> [(f64, f64, f64); 2] {
+/// 1e-9), its commits' (the integration's own error), the sampling's own
+/// (a sample's error less its step's commits' read linear between them) and
+/// how many samples that last one compared.
+fn kernel_pair_against_rk4(c: f64, cg: f64, r_a: f64, r_b: f64, steps: &[f64]) -> [(f64, f64, f64, usize); 2] {
     use crate::devices::kernel::TEST_CHARGE_KIND;
     let d = vec![dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]), dev(kinds::RESISTOR, 1, 1, 2, vec![r_a]), dev(kinds::RESISTOR, 3, 3, 0, vec![r_b]), dev(TEST_CHARGE_KIND, 2, 2, 3, vec![c, 0.0, 0.0, cg, 0.0, 1.0])];
     let nodes = [2u32, 3];
@@ -786,24 +788,30 @@ fn kernel_pair_against_rk4(c: f64, cg: f64, r_a: f64, r_b: f64, steps: &[f64]) -
         out
     };
     let tk = truth(&k.t);
-    let mut out = [(0.0, 0.0, 0.0); 2];
+    let mut out = [(0.0, 0.0, 0.0, 0); 2];
     for j in 0..nodes.len() {
         let samples = k.v[j].iter().zip(&tk).map(|(v, w)| (v - w[j]).abs()).fold(0.0f64, f64::max);
-        let pts: Vec<(f64, f64)> = k.knots[j].iter().flatten().map(|p| (p.0, p.1)).filter(|p| p.0 > 0.0 && p.0 <= *k.t.last().unwrap()).collect();
+        // The load's commit at 0 too (N12 item 3c): it bounds the samples
+        // before the first step's end. A step's start repeats the last one's
+        // end.
+        let mut pts: Vec<(f64, f64)> = k.knots[j].iter().flatten().map(|p| (p.0, p.1)).filter(|p| p.0 >= 0.0 && p.0 <= *k.t.last().unwrap()).collect();
+        pts.dedup_by(|b, a| b.0 == a.0);
+        assert!(pts.first().is_some_and(|p| p.0 == 0.0), "node {}: the load's commit at 0 is a knot", nodes[j]);
         let tr = truth(&pts.iter().map(|p| p.0).collect::<Vec<_>>());
         let commits = pts.iter().zip(&tr).map(|(p, w)| (p.1 - w[j]).abs()).fold(0.0f64, f64::max);
         // The sampling's own error: a sample's distance from the truth less
         // the integration's, read linear between the step's two commits.
         let errs: Vec<(f64, f64)> = pts.iter().zip(&tr).map(|(p, w)| (p.0, p.1 - w[j])).collect();
-        let mut residual = 0.0f64;
+        let (mut residual, mut compared) = (0.0f64, 0);
         for ((t, v), w) in k.t.iter().zip(&k.v[j]).zip(&tk) {
             if let Some(i) = errs.windows(2).position(|e| e[0].0 <= *t && *t <= e[1].0) {
                 let (a, b) = (errs[i], errs[i + 1]);
                 let lerp = a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0);
                 residual = residual.max(((v - w[j]) - lerp).abs());
+                compared += 1;
             }
         }
-        out[j] = (samples, commits, residual);
+        out[j] = (samples, commits, residual, compared);
     }
     out
 }
@@ -834,9 +842,13 @@ fn n10_a_linear_kernel_pair_with_a_capacitance_to_the_datum_samples_its_two_char
     // Sampling adds at most this much to the integration's error at its
     // worst (the twin's plate node: 1.4 %).
     const SAMPLE_OVER_COMMITS: f64 = 1.05;
+    // N12 item 3c (N11V): every sample is compared, those before the first
+    // commit after the load included (read against the load's commit).
+    let total = (0u64..).take_while(|&k| k as f64 * 1e-5 <= *STEPS.last().unwrap()).count();
     let mut bad = Vec::new();
-    for (j, (node, (samples, commits, residual))) in [2, 3].into_iter().zip(r).enumerate() {
-        println!("N11 item 4 pair node {node}: worst against RK4 {samples:e}, at the commits {commits:e}; the sampling's own {residual:e}");
+    for (j, (node, (samples, commits, residual, compared))) in [2, 3].into_iter().zip(r).enumerate() {
+        println!("N11 item 4 pair node {node}: worst against RK4 {samples:e}, at the commits {commits:e}; the sampling's own {residual:e} over {compared} of {total} samples");
+        bad.extend((compared != total).then(|| format!("node {node}: {compared} of {total} samples compared")));
         bad.extend((samples > SAMPLE_OVER_COMMITS * commits).then(|| format!("node {node}: the samples {samples:e} off RK4, the commits {commits:e}")));
         bad.extend((residual > 0.1 * commits).then(|| format!("node {node} ({j}): the sampling's own error {residual:e} against the commits' {commits:e}")));
     }
