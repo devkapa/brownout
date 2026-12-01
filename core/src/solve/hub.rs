@@ -82,6 +82,10 @@ pub(super) struct Hub {
     pub direct_nodes: Vec<bool>,
     pub direct_junctions: Vec<u32>,
     pub direct_leaks: Vec<(f64, usize)>,
+    /// Memoryless device kernels with every pin fixed and one on the rail
+    /// (N11 item 1), by device index, ascending: direct devices whose draw
+    /// and slope are `eval`'s at the rail (`KernelSet::rail_draw`).
+    pub direct_kernels: Vec<u32>,
     /// Whether the rail must solve at the next opportunity.
     pub dirty: bool,
     w_dirty: bool,
@@ -768,6 +772,14 @@ impl PartitionedSolver {
         for &(_, other) in &direct_leaks {
             direct_nodes[other] = true;
         }
+        let mut direct_kernels = Vec::new();
+        for (d, nodes) in self.kernels.device_terminals() {
+            if nodes.contains(&t.rail) && nodes.iter().all(|&n| n == t.rail || self.fixed_node[n]) {
+                direct_kernels.push(d);
+                nodes.iter().for_each(|&n| direct_nodes[n] = true);
+            }
+        }
+        direct_kernels.sort_unstable();
         for &i in &rail_ics {
             let ic = &self.ics[i as usize].1;
             for pin in [&ic.vcc, &ic.gnd].into_iter().chain(&ic.logic) {
@@ -835,6 +847,7 @@ impl PartitionedSolver {
             direct_nodes,
             direct_junctions,
             direct_leaks,
+            direct_kernels,
             dirty: true,
             w_dirty: true,
             scan_pre: Vec::new(),
@@ -1011,6 +1024,11 @@ impl PartitionedSolver {
         if !hub.direct_junctions.is_empty() {
             d = d.min(rails::CELL_JUNCTION_DRIFT_V);
         }
+        // A direct kernel has no curvature bound here yet (D-K 1.6): the
+        // narrowest band, re-solved at every rail move.
+        if !hub.direct_kernels.is_empty() {
+            d = d.min(super::curvature::NARROWEST_BAND);
+        }
         d.max(base)
     }
 
@@ -1105,6 +1123,15 @@ impl PartitionedSolver {
         }).collect()
     }
 
+    /// The direct kernels' draw at rail `u` and its slope (N11 item 1),
+    /// out of the hot walk: no SAP-1 has one.
+    #[cold]
+    #[inline(never)]
+    fn direct_kernels_draw(&self, u: f64) -> (f64, f64) {
+        let hub = self.hub.as_ref().unwrap();
+        self.kernels.rail_draw(&hub.direct_kernels, &self.voltages, hub.node, u, |_, _| {})
+    }
+
     /// [`Self::direct_at`], walking only `drawing` ([`Self::rail_drawing_ics`]
     /// at the same drivers) when given: the ICs it passes over are
     /// the ones the walk would skip, so every sum is the walk's to the bit.
@@ -1146,6 +1173,11 @@ impl PartitionedSolver {
                 i -= j.law.current(vd) + led::GMIN_D * vd;
                 g += j.law.companion(vd).0;
             }
+        }
+        if !hub.direct_kernels.is_empty() {
+            let (di, dg) = self.direct_kernels_draw(u);
+            i += di;
+            g += dg;
         }
         // An IC driver between the rail and another non-free node: its
         // conductance follows the IC's supply, so its slope is taken by a
@@ -1250,6 +1282,14 @@ impl PartitionedSolver {
             if ramping[far] {
                 term(j.law.companion(vd).0, far);
             }
+        }
+        if !hub.direct_kernels.is_empty() {
+            // The draw's slope in a far node is minus a conductance's.
+            self.kernels.rail_draw(&hub.direct_kernels, v, rail, u, |node, g| {
+                if ramping[node] {
+                    term(-g, node);
+                }
+            });
         }
         // An IC driver between the rail and a node a ramp moves (a powered
         // chip's output into a source): its conductance at `u`. Only a chip
@@ -4918,6 +4958,7 @@ impl crate::snapshot::HeapBytes for Hub {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_nodes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_leaks, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_kernels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.w_dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scan_pre, w); }

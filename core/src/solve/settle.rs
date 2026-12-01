@@ -862,6 +862,8 @@ impl PartitionedSolver {
             let units: Vec<SlowUnit> = match device.kind {
                 kinds::RESISTOR if p_max > 0.0 || thermal[d].is_some() => vec![whole(p_max, r_power)],
                 kinds::FUSE | kinds::PTC_FUSE | kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED => vec![whole(p_max, r_power)],
+                // N11 item 2: a device kernel with a thermal identity heats.
+                k if devices::kernel::is_kernel_kind(k) && thermal[d].is_some() => vec![whole(p_max, r_power)],
                 kinds::POTENTIOMETER | kinds::TRIMMER if device.params[kinds::pot_param::P_MAX] > 0.0 => vec![whole(device.params[kinds::pot_param::P_MAX], 0.0)],
                 kinds::RESISTOR_ARRAY if device.params[kinds::array_param::P_MAX] > 0.0 => (0..devices::ARRAY_CHANNEL_PINS.len())
                     .map(|c| {
@@ -2153,7 +2155,7 @@ impl PartitionedSolver {
         // a switch toggle there is.
         if let Some(hub) = self.hub.as_mut() {
             let d = self.slow_model.devs[i].program_device;
-            let direct = hub.direct_devices.binary_search(&d).is_ok() || hub.direct_junctions.iter().any(|&k| self.junctions[k as usize].device == d);
+            let direct = hub.direct_devices.binary_search(&d).is_ok() || hub.direct_junctions.iter().any(|&k| self.junctions[k as usize].device == d) || hub.direct_kernels.binary_search(&(d as u32)).is_ok();
             if direct {
                 hub.dirty = true;
             }
@@ -2480,6 +2482,16 @@ impl PartitionedSolver {
         }
     }
 
+    /// Kernel `device`'s thermal drive ([`KernelSet::device_power`]).
+    ///
+    /// [`KernelSet::device_power`]: crate::devices::kernel::KernelSet::device_power
+    #[cold]
+    #[inline(never)]
+    fn kernel_power(&self, device: usize) -> f64 {
+        let stepped = &self.stepped;
+        self.kernels.device_power(device, &self.voltages, &|d| stepped.kernel_charge_currents(d)).unwrap_or(0.0)
+    }
+
     /// Device `i`'s drives from what was just published (points 3 and 5-10),
     /// each in classic's operation order.
     fn drives(&self, i: usize, now: f64) -> Drives {
@@ -2584,7 +2596,15 @@ impl PartitionedSolver {
                 });
             }
             _ => {
-                let Some(e) = sd.led.map(|e| &self.led_devices[e]) else { return out };
+                let Some(e) = sd.led.map(|e| &self.led_devices[e]) else {
+                    // N11 item 2 (D-K 1.3): a kernel's `sum v_k i_k` over
+                    // its terminals, its committed charge current included,
+                    // 0 once failed. Off the LEDs' path (the SAP-1's).
+                    if sd.thermal && devices::kernel::is_kernel_kind(sd.kind) {
+                        out.power = Some(PowerDrive::Constant(if failed { 0.0 } else { self.kernel_power(sd.program_device) }));
+                    }
+                    return out;
+                };
                 // Ruling R103 (b): beside a sliding chip its peak current
                 // and power are its two solves' at the chip's duty, each read
                 // at its own voltages, not at the blend's.

@@ -308,6 +308,12 @@ impl<K: DeviceKernel> Placed<K> {
     /// the balance declines): a symmetric `C` whose charge leaves to a datum
     /// its topology does not name joined the cluster and was cancelled (a
     /// CC seed put `a` at 25 V, its companion at 2e-5 V).
+    ///
+    /// N11 item 3 (N10V): and each nonzero coupling `C[t][u]` declared
+    /// ([`DeviceKernel::charge_couples`]`(t, Some(u))`): the balance's
+    /// cluster grows along the declared topology, so an undeclared pair
+    /// took charge out of a cluster that cancelled it (a rail-to-`b`
+    /// coupling left `b` outside {rail, a}: `a` at 26 V, its companion 1 V).
     fn charge_conserved(&self, x: &[f64], bnd: &Bnd) -> bool {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
@@ -315,7 +321,7 @@ impl<K: DeviceKernel> Placed<K> {
         (0..K::T).all(|t| {
             let symmetric = (t..K::T).all(|u| {
                 let (c, d) = (e.c[t][u], e.c[u][t]);
-                c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs())
+                c.is_finite() && d.is_finite() && (c - d).abs() <= 1e-12 * (c.abs() + d.abs()) && (u == t || c == 0.0 || self.k.charge_couples(t, Some(u)))
             });
             let (row, scale) = e.c[t][..K::T].iter().fold((0.0, 0.0), |(r, a), c| (r + c, a + c.abs()));
             symmetric && (row.abs() <= 1e-12 * scale || self.k.charge_couples(t, None))
@@ -511,6 +517,34 @@ impl<K: DeviceKernel> Placed<K> {
         let mut e = Eval::ZERO;
         self.k.eval(&v[..K::T], &self.state, self.regime, Want::CURRENT, &mut e);
         (v, e)
+    }
+
+    /// As a direct device of a hub rail (N11 item 1): its current drawn
+    /// from the rail, the sum of its rail terminals', with every rail
+    /// terminal at `u` and the others at the published voltages, and that
+    /// draw's slope in `u`; `far(node, g)` per non-rail terminal, `g` the
+    /// draw's slope in that node's voltage.
+    pub(crate) fn rail_draw(&self, voltages: &[f64], rail: usize, u: f64, mut far: impl FnMut(usize, f64)) -> (f64, f64) {
+        let mut v = self.voltages_global(voltages);
+        let on = |t: usize| self.pins[t].node == rail;
+        for t in (0..K::T).filter(|&t| on(t)) {
+            v[t] = u;
+        }
+        let mut e = Eval::ZERO;
+        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: true, charge: false }, &mut e);
+        let (mut i, mut g) = (0.0, 0.0);
+        for t in (0..K::T).filter(|&t| on(t)) {
+            i += e.i[t];
+            for s in 0..K::T {
+                if on(s) {
+                    g += e.g[t][s];
+                }
+            }
+        }
+        for s in (0..K::T).filter(|&s| !on(s)) {
+            far(self.pins[s].node, (0..K::T).filter(|&t| on(t)).map(|t| e.g[t][s]).sum());
+        }
+        (i, g)
     }
 
     /// The current into terminal `t` at the published voltages.
@@ -992,6 +1026,49 @@ impl KernelSet {
         });
     }
 
+    /// Device `device`'s power, `sum v_k i_k` over its terminals at the
+    /// published voltages, a dynamic device's charge currents `charge(device)`
+    /// included (N11 item 2: its thermal drive, D-K 1.3); `None` when it is
+    /// not in the set. Not clamped at 0 as a junction's `V I(V)` is (which
+    /// is never negative but for GMIN's rounding): a charge current returns
+    /// stored energy, and a one-pole drive averages it.
+    pub(crate) fn device_power(&self, device: usize, voltages: &[f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>) -> Option<f64> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device {
+                let iq = if p.dynamic() { charge(device) } else { None };
+                let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                out = Some((0..p.t()).map(|t| v[t] * e.i[t]).sum());
+            }
+        });
+        out
+    }
+
+    /// The draw of the direct rail devices `devices` (ascending device
+    /// indices) at rail `u` ([`Placed::rail_draw`]), summed in family then
+    /// placement order, with its slope; `far(node, g)` per far terminal.
+    pub(crate) fn rail_draw(&self, devices: &[u32], voltages: &[f64], rail: usize, u: f64, mut far: impl FnMut(usize, f64)) -> (f64, f64) {
+        let (mut i, mut g) = (0.0, 0.0);
+        for_each_kernel!(self, p => {
+            if devices.binary_search(&p.device).is_ok() {
+                let (di, dg) = p.rail_draw(voltages, rail, u, &mut far);
+                i += di;
+                g += dg;
+            }
+        });
+        (i, g)
+    }
+
+    /// Every device's index and terminal nodes, in family then placement
+    /// order.
+    pub(crate) fn device_terminals(&self) -> Vec<(u32, Vec<usize>)> {
+        let mut out = Vec::new();
+        for_each_kernel!(self, p => {
+            out.push((p.device, p.pins[..p.t()].iter().map(|q| q.node).collect()));
+        });
+        out
+    }
+
     /// Device `device`'s terminal nodes, `None` when it is not in the set.
     pub(crate) fn device_nodes(&self, device: usize) -> Option<Vec<usize>> {
         let mut out = None;
@@ -1326,7 +1403,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 #[cfg(test)]
                 Some(KernelFamily::TestPole) => v.test_poles.push(Placed::new(d, device, TestPole::from_params(&device.params), &resolve)),
                 #[cfg(test)]
-                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]] }, &resolve)),
+                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]], only01: device.params.get(3).is_some_and(|&f| f != 0.0) }, &resolve)),
                 None => {}
             }
         }
@@ -1611,6 +1688,9 @@ impl DeviceKernel for TestCharge {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TestTriangle {
     pub c: [f64; 3],
+    /// N11 item 3: a fourth param, nonzero, declares the `0 - 1` pair
+    /// alone (`charge_couples`), whatever `c` couples.
+    pub only01: bool,
 }
 
 #[cfg(test)]
@@ -1644,8 +1724,8 @@ impl DeviceKernel for TestTriangle {
     fn constant_charge(&self) -> bool {
         true
     }
-    fn charge_couples(&self, _t: usize, u: Option<usize>) -> bool {
-        u.is_some()
+    fn charge_couples(&self, t: usize, u: Option<usize>) -> bool {
+        u.is_some() && (!self.only01 || (t, u) == (0, Some(1)))
     }
     /// The terminal current into pin 0, its charge current (the published
     /// `e` carries it).
@@ -2033,6 +2113,7 @@ impl crate::snapshot::HeapBytes for TestTriangle {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.only01, w); }
         n
     }
 }

@@ -382,8 +382,11 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
         Device { kind: kinds::IC_74LS04, component_index: 3, pins, params, blob }
     };
     declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), kernel_diode_like(&led, 2), ls04]), KERNEL_DECLINE_SLIDING);
-    // 3. Every pin fixed, one on the cell's rail: a direct rail device.
-    declines_with(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)]), KERNEL_DECLINE_DIRECT);
+    // 3. Every pin fixed, one on the cell's rail: a direct rail device,
+    // built for a memoryless kernel since N11 (`n11_a_memoryless_direct_
+    // kernel_on_a_battery_rail...`); a charged one still declines.
+    declines_with(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)]), KERNEL_DECLINE_DIRECT);
+    assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)])).is_ok());
     // The same placements without the decline's cause load: a memoryless
     // kernel beside a capacitor, on the hub, and across two still sources.
     assert!(Engine::load(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), kernel_diode_like(&led, 2), capacitor(3, 2, 0, 1e-6)])).is_ok());
@@ -554,8 +557,11 @@ fn n3_direct_declines_on_a_live_and_on_a_ramped_source() {
     let led = red_led(2, 1, 2);
     let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
     let ramp = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 1e-3, 1e-3, 2e-3, 10e-3], blob: vec![0.0] };
+    // N11 item 1: a memoryless one loads (`n11_a_memoryless_direct_kernel_
+    // on_a_live_or_ramped_source_reads_as_its_led_twin`); a charged one
+    // still declines.
     for (what, src) in [("clock", clock), ("ramp", ramp)] {
-        let p = program(3, vec![src, source(1, 2, 0, 0.5), kernel_diode_like(&led, 2)]);
+        let p = program(3, vec![src, source(1, 2, 0, 0.5), charged_diode(&led, 2, 1e-9)]);
         let pb = crate::partition::build(&program(3, vec![p.devices[0].clone(), p.devices[1].clone()])).unwrap();
         assert!(pb.local_index[1].is_none() && pb.local_index[2].is_none(), "{what}: every pin fixed");
         declines_with(&p, KERNEL_DECLINE_DIRECT);
@@ -1592,4 +1598,184 @@ fn n10_a_kernel_asymmetric_at_its_seeds_solution_keeps_its_companion_on_a_cc_rai
     let a = 100.0 * (0.1 * dv + (c * dv + skew * w * (dv / w).atan()) / h);
     println!("N10 item 4: load {v:?}; rail - a {:e} (companion {dv:e}), a {} (companion {a})", v[1] - v[2], v[2]);
     assert!(((v[1] - v[2]) - dv).abs() <= 1e-6 && (v[2] - a).abs() <= 1e-4 * a, "the seed: rail - a {:e}, a {}; with the companion {dv:e}, {a}", v[1] - v[2], v[2]);
+}
+
+// ---- N11 --------------------------------------------------------------------
+
+#[test]
+fn n11_a_kernel_whose_charge_couples_a_pair_its_topology_does_not_declare_keeps_its_companion_on_a_cc_rail() {
+    // N11 item 3 (N10V): `charge_conserved` read `C` symmetric with zero
+    // row sums, and never compared its couplings with `charge_couples`. A
+    // `TestTriangle` `[c, 0, c, only01]` on (rail, a, b): 1 nF rail to `a`,
+    // 1 nF `b` to the rail; declaring the rail-`a` pair alone, its cluster
+    // was {rail, a} and its charge cancelled there, while the rail-`b`
+    // coupling took charge out to `b`. The CC seed's companions (`C /
+    // SEED_H` siemens) are its equations: 20 mA into the rail, through `a`'s
+    // 10 ohm + `c / h` to 100 ohm and through `b`'s `c / h` to 100 ohm,
+    // about 1 V each; cancelled over {rail, a}, `a` took the 20 mA alone (2
+    // V). Declared in full (all three pairs) the cluster holds `b` and the
+    // balance is exact: the same seed.
+    let (c, h) = (1e-9, 1e-12);
+    let seed = |only01: f64| {
+        let d = vec![
+            Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![50.0, 0.02], blob: vec![] },
+            resistor(1, 1, 2, 10.0),
+            resistor(2, 2, 0, 100.0),
+            resistor(3, 3, 0, 100.0),
+            Device { kind: TEST_TRIANGLE_KIND, component_index: 4, pins: vec![pin(1), pin(2), pin(3)], params: vec![c, 0.0, c, only01], blob: vec![] },
+        ];
+        Engine::load(&program(4, d)).expect("loads").voltages().to_vec()
+    };
+    let (ga, gb) = (0.1 + c / h, c / h);
+    let (sa, sb) = (ga / (ga + 0.01), gb / (gb + 0.01));
+    let u = 0.02 / (0.01 * (sa + sb));
+    let (a, b) = (u * sa, u * sb);
+    for only01 in [0.0, 1.0] {
+        let v = seed(only01);
+        println!("N11 item 3 only01 {only01}: load {v:?}; companion a {a:e} b {b:e}");
+        assert!((v[2] - a).abs() <= 1e-3 * a && (v[3] - b).abs() <= 1e-3 * b, "only01 {only01}: the seed puts a at {:e}, b at {:e}; its companions at {a:e}, {b:e}", v[2], v[3]);
+    }
+}
+
+/// A thermal identity for device `device` (100 K/W, 1 s).
+fn thermal_of(device: usize) -> Device {
+    Device { kind: kinds::THERMAL, component_index: device, pins: vec![], params: vec![device as f64, 100.0, 1.0, 0.0, 0.0, 0.0], blob: vec![] }
+}
+
+/// The thermal drive device `d` holds at `t` (`None`: no thermal entry).
+fn thermal_power(e: &mut Engine, d: usize, t: f64) -> Option<f64> {
+    e.debug_solver_concrete_mut().slow.thermal(d).map(|th| th.power_at(t))
+}
+
+#[test]
+fn n11_a_kernels_thermal_power_is_its_terminals_v_i_charge_current_included() {
+    // N11 item 2: a kernel with a thermal identity heats by `sum v_k i_k`
+    // over its terminals, its charge current included, as a junction heats
+    // by `V I(V)`. (1) Static: the diode kernel carrying a red LED's law
+    // against the LED (its GMIN, 1e-12 S, the only difference) before the
+    // LED's held temperature moves its law, and its published `v i`. (2)
+    // Stepped: a 1 uF charge kernel behind 1 kohm from 5 V, whose terminal
+    // current is all charge current: `v (5 - v) / R`, `v = 5 (1 -
+    // exp(-t / RC))`, to W0 of `v` (the step's error) at each stop, and to
+    // 1e-12 of its published `v i` (`elementI` carries the charge current).
+    let led = red_led(2, 2, 0);
+    let board = |k: bool| program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), if k { kernel_diode_like(&led, 2) } else { led.clone() }, thermal_of(2)]);
+    let (mut ek, mut el) = (Engine::load(&board(true)).expect("loads"), Engine::load(&board(false)).expect("loads"));
+    for t in [1e-3, 0.25, 0.5] {
+        ek.advance(t).expect("advances");
+        el.advance(t).expect("advances");
+        let (pk, pl) = (thermal_power(&mut ek, 2, t), thermal_power(&mut el, 2, t).expect("the LED heats"));
+        println!("N11 item 2 static at {t}: kernel {pk:?} LED {pl:e}");
+        let pk = pk.expect("the kernel heats");
+        // The LED re-laws at its held temperature (a band boundary) once
+        // it warms; the kernel's law is fixed: the twin agrees until then.
+        let published = ek.voltages()[2] * ek.currents()[2];
+        assert!((pk - published).abs() <= 1e-9 * published, "at {t}: the kernel's {pk:e} W against its published v i {published:e}");
+        assert!(t > 1e-3 || (pl > 1e-3 && (pk - pl).abs() <= 1e-9 * pl), "at {t}: the kernel's {pk:e} W against the LED's {pl:e}");
+    }
+    let (r, c) = (1e3, 1e-6);
+    let p = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, r), kernel_cap(2, 2, 0, c), thermal_of(2)]);
+    let mut e = Engine::load(&p).expect("loads");
+    let mut worst = 0.0f64;
+    for t in [0.1e-3, 0.37e-3, 1e-3, 2.05e-3, 5e-3] {
+        e.advance(t).expect("advances");
+        let v = 5.0 * (1.0 - (-t / (r * c)).exp());
+        let want = v * (5.0 - v) / r;
+        let got = thermal_power(&mut e, 2, t).expect("the kernel heats");
+        let published = e.voltages()[2] * e.currents()[2];
+        let tol = (1e-4 + 1e-3 * v) * (5.0 + 2.0 * v.abs()) / r;
+        worst = worst.max((got - want).abs() / tol);
+        println!("N11 item 2 stepped at {t:e}: thermal {got:e} published v i {published:e} closed form {want:e}");
+        assert!((got - published).abs() <= 1e-12 * published.abs() + 1e-18, "at {t:e}: the drive {got:e} against the published v i {published:e}");
+        assert!((got - want).abs() <= tol, "at {t:e}: the drive {got:e} against the closed form {want:e}");
+    }
+    println!("N11 item 2 stepped: worst share of W0 {worst:.3e}");
+}
+
+#[test]
+fn n11_a_memoryless_direct_kernel_on_a_live_or_ramped_source_reads_as_its_led_twin() {
+    // N11 item 1, the memoryless half off the rail: every pin fixed, one on
+    // a clock (live) or a pulse with ramped edges, the other on a 3.2 V
+    // source. Read at the published voltages: on the clock every reading is
+    // the LED twin's at every stop (GMIN's 1e-12 S aside), through its
+    // edges; along the ramp (where an LED declines: its ramp response is
+    // not ported) its current is the law's at the ramp's voltage and the
+    // ramp's current carries it (KCL, the 1 kohm and GMIN beside it).
+    let led = red_led(2, 1, 2);
+    let law = led::junctions(0, &led, Options::default().ambient_c)[0].law;
+    let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
+    let ramp = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 1e-3, 1e-3, 2e-3, 10e-3], blob: vec![0.0] };
+    for (what, src) in [("clock", clock), ("ramp", ramp)] {
+        let board = |k: bool| Program { digital_slot_count: 1, ..program(3, vec![src.clone(), source(1, 2, 0, 3.2), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 0, 1e3)]) };
+        let mut ek = Engine::load(&board(true)).expect("the kernel loads");
+        let mut el = (what == "clock").then(|| Engine::load(&board(false)).expect("the twin loads"));
+        let (mut lit, mut dark) = (0, 0);
+        for k in 1..=40 {
+            let t = k as f64 * 0.137e-3;
+            ek.advance(t).expect("advances");
+            let (v, i) = (ek.voltages().to_vec(), ek.currents().to_vec());
+            let vd = v[1] - v[2];
+            let id = law.current(vd);
+            assert!((i[2] - id).abs() <= 1e-12 * id.abs() + 1e-18, "{what} at {t:e}: the kernel's {:e} against its law's {id:e} at {vd} V", i[2]);
+            let leaving = i[2] + led::GMIN_D * vd + v[1] / 1e3;
+            assert!((i[0] + leaving).abs() <= 1e-12 * leaving.abs() + 1e-10, "{what} at {t:e}: the source's {:e} against KCL's {:e}", i[0], -leaving);
+            if let Some(el) = el.as_mut() {
+                el.advance(t).expect("advances");
+                assert_eq!(&v[..], el.voltages(), "{what} at {t:e}: the voltages");
+                for (d, (x, y)) in i.iter().zip(el.currents()).enumerate() {
+                    assert!((x - y).abs() <= 1e-9 * y.abs() + 1e-11, "{what} at {t:e}: device {d}: {x:e} against the twin's {y:e}");
+                }
+            }
+            lit += usize::from(id > 1e-3);
+            dark += usize::from(id.abs() < 1e-6);
+        }
+        println!("N11 item 1 memoryless {what}: 40 stops, the diode lit at {lit}, dark at {dark}");
+        assert!(lit > 3 && dark > 3, "{what}: the diode switches ({lit} lit, {dark} dark)");
+    }
+}
+
+#[test]
+fn n11_a_memoryless_direct_kernel_on_a_battery_rail_tracks_its_led_twin_and_exact_mode_at_six_cadences() {
+    // N11 item 1, the hub rail: a diode kernel from a cell's rail (5 V, 0.5
+    // ohm) to a 3 V source, every pin fixed, beside 1 uF behind 220 ohm (a
+    // stepped hub partition, so the rail moves): a direct device of the
+    // rail's scalar Newton, its draw and slope `eval`'s at the rail. Against
+    // the red LED twin (a direct junction) and against exact mode (the rail
+    // a partition's node, the kernel placed there) at six host cadences,
+    // to W0 (`assert_within_w0`'s, the diode's slope carried at node 2's
+    // place by the rail's).
+    let led = red_led(2, 1, 2);
+    let board = |k: bool, exact: bool| {
+        let mut p = program(4, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 3, 220.0), capacitor(4, 3, 0, 1e-6)]);
+        p.options.no_rail_shortcut = exact;
+        p
+    };
+    let law = led::junctions(0, &led, Options::default().ambient_c)[0].law;
+    let mut worst = (0.0, 0.0);
+    for host in [0.0, 1e-6, 1e-5, 1e-4, 3.7e-4, 1e-3] {
+        let (k, _) = run_trace(&board(true, false), host, 2e-3);
+        let (twin, _) = run_trace(&board(false, false), host, 2e-3);
+        let (exact, _) = run_trace(&board(true, true), host, 2e-3);
+        let id = k.last().unwrap().2[2];
+        println!("N11 item 1 rail host {host:e}: kernel end {:?} twin {:?} exact {:?}", k.last().unwrap().1, twin.last().unwrap().1, exact.last().unwrap().1);
+        assert!(id > 1e-3, "the diode conducts: {id:e}");
+        for (what, b) in [("twin", &twin), ("exact", &exact)] {
+            let apart = k.len() != b.len() || k.iter().zip(b.iter()).any(|(x, y)| x.0 != y.0);
+            let (a, b) = if apart { (&k[k.len() - 1..], &b[b.len() - 1..]) } else { (&k[..], &b[..]) };
+            for ((t, va, ia), (_, vb, ib)) in a.iter().zip(b) {
+                for (node, (x, y)) in va.iter().zip(vb).enumerate() {
+                    let w0 = 1e-4 + 1e-3 * y.abs();
+                    worst.0 = f64::max(worst.0, (x - y).abs() / w0);
+                    assert!((x - y).abs() <= w0, "{what} host {host:e} at {t:e}: node {node}: {x:e} against {y:e}");
+                }
+                let carried = (law.companion(vb[1] - vb[2]).0 + 1.0 / 220.0) * (1e-4 + 1e-3 * vb[1].abs());
+                for (d, (x, y)) in ia.iter().zip(ib).enumerate() {
+                    let w0 = 1e-6 + 1e-3 * y.abs() + carried;
+                    worst.1 = f64::max(worst.1, (x - y).abs() / w0);
+                    assert!((x - y).abs() <= w0, "{what} host {host:e} at {t:e}: device {d}: {x:e} against {y:e}");
+                }
+            }
+        }
+    }
+    println!("N11 item 1 rail: worst shares of W0 {worst:?}");
 }
