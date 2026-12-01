@@ -922,6 +922,34 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
     }
 }
 
+/// N14 item 1: a kernel record that is a plain capacitor, its `C`: two
+/// terminals, linear (no current, `g` 0), a constant charge whose matrix is
+/// `[[c, -c], [-c, c]]` with `c > 0`. On a bench supply's hub rail it joins
+/// the rail capacitors as its catalog twin does (`solve` places it as a
+/// fixed-pair capacitor of the rail beside its kernel). `None` for any other
+/// record.
+pub(crate) fn capacitor_kernel(device: &Device) -> Option<f64> {
+    #[allow(dead_code)]
+    fn cap_of<K: DeviceKernel>(k: K) -> Option<f64> {
+        if K::T != 2 || !K::DYNAMIC || !k.linear() || !k.constant_charge() {
+            return None;
+        }
+        let mut e = Eval::ZERO;
+        k.eval(&[1.0, 0.0], &K::State::default(), 0, Want { jacobian: true, charge: true }, &mut e);
+        let c = e.c[0][0];
+        let pure = e.i[..2].iter().chain(e.g[0][..2].iter()).chain(e.g[1][..2].iter()).all(|&x| x == 0.0) && e.c[0][1] == -c && e.c[1][0] == -c && e.c[1][1] == c;
+        (pure && c > 0.0 && c.is_finite()).then_some(c)
+    }
+    #[allow(unused_variables)]
+    let params = &device.params;
+    match family_of(device.kind)? {
+        #[cfg(test)]
+        KernelFamily::TestCharge => cap_of(TestCharge::from_params(params)),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
+
 /// Whether `kind` is a kernel kind.
 #[inline]
 pub(crate) fn is_kernel_kind(kind: u32) -> bool {

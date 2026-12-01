@@ -2263,11 +2263,18 @@ impl PartitionedSolver {
     /// N13 item 1: the rate the rail moves at `now` for a charged direct
     /// kernel on a cell, as [`Self::cell_cap_rate`] reads it for a rail
     /// capacitor: the coupled path's slope, the last move's rate where the
-    /// rail moves between solves unmodelled, else 0.
+    /// rail moves between solves unmodelled, else 0. N14 item 1: on a bench
+    /// supply's rail in CC (a capacitor kernel there is a rail capacitor),
+    /// the rail capacitors' charge rate in the segment, `dq/dt`, which
+    /// `publish_fixed_pair_capacitors` gives its twin (`C dq/dt`, esr 0);
+    /// in CV the rail holds between solves, 0.
     #[cold]
     #[inline(never)]
     pub(super) fn kernel_rail_rate(&self, now: f64) -> f64 {
-        let Some(hub) = self.hub.as_ref().filter(|h| matches!(h.kind, HubKind::Battery(_)) && h.state.cap_seg.is_none()) else { return 0.0 };
+        if let Some(seg) = self.hub.as_ref().and_then(|h| h.state.cap_seg.as_ref()) {
+            return seg.charge_slope_at(now);
+        }
+        let Some(hub) = self.hub.as_ref().filter(|h| matches!(h.kind, HubKind::Battery(_))) else { return 0.0 };
         if let Some(path) = hub.state.cell_path.as_ref() {
             return path.slope_at(now);
         }
