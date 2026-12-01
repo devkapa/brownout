@@ -2166,3 +2166,28 @@ fn n14_a_charged_direct_kernel_at_a_ramps_end_and_the_next_ramps_start_publishes
         }
     }
 }
+
+#[test]
+fn n14_no_fixed_node_stacks_on_the_hub_rail_so_a_direct_kernels_rail_rate_is_the_rails_alone() {
+    // N14 item 2 (N13V, guard): `with_kernel_charge` gives the hub rail its
+    // rate (`kernel_rail_rate`) and every other fixed node its sources'
+    // (`node_rate_ending`, whose walk stops at the rail: the hub's own
+    // entry is not in the forest). A node fixed by a source stacked on the
+    // rail would read the source's rate alone. None exists: a hub candidate
+    // is not an ideal source, so `derive_fixed_nodes` leaves the rail free
+    // and resolves nothing from it (a source from the rail to a node fixed
+    // by nothing else is floating there); fixed from the other side, the
+    // rail is fixed and `classify_hub` refuses it (and refuses any ideal
+    // source or `signal_gen` with a pin on the rail). A 1 V source from the
+    // rail to node 2 and a charged kernel from 2 to ground, on a bench
+    // supply's rail and a cell's: floating; with 2 also held at 3 V from
+    // ground: the rail fixed.
+    let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![5.0, 0.02], blob: vec![] };
+    for rail in [psu, battery(0, 1, 0, 5.0, 0.5)] {
+        let p = program(3, vec![rail.clone(), source(1, 2, 1, 1.0), resistor(2, 1, 0, 1e3), kernel_cap(3, 2, 0, 1e-6)]);
+        declines_with(&p, "floating");
+        let p = program(3, vec![rail, source(1, 2, 1, 1.0), resistor(2, 1, 0, 1e3), kernel_cap(3, 2, 0, 1e-6), source(4, 2, 0, 3.0)]);
+        declines_with(&p, "hub rail is fixed by an ideal source");
+    }
+    println!("N14 item 2: both boards decline on both rails");
+}

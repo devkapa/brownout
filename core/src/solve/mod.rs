@@ -4673,7 +4673,10 @@ impl PartitionedSolver {
     pub(super) fn with_kernel_charge<R>(&self, now: f64, f: impl FnOnce(&crate::devices::kernel::ChargeAt) -> R) -> R {
         let committed = |d| self.stepped.kernel_charge_currents(d);
         // N13 item 1: a cell's hub rail is a fixed node of a direct kernel,
-        // moving at the rail's rate (`kernel_rail_rate`).
+        // moving at the rail's rate (`kernel_rail_rate`). N14 item 2: no
+        // fixed node stacks on the rail through a source (the rail is free
+        // in `derive_fixed_nodes`, and fixed `classify_hub` refuses it), so
+        // `node_rate_ending`'s walk, which stops at the rail, misses nothing.
         let rail = self.hub.as_ref().map(|h| h.node);
         let fixed = |n: usize| self.fixed_node[n] || Some(n) == rail;
         let rate = |n| if Some(n) == rail { self.kernel_rail_rate(now) } else { self.wave.node_rate_ending(n, now) };
