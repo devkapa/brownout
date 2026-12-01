@@ -1123,6 +1123,15 @@ impl PartitionedSolver {
         }).collect()
     }
 
+    /// The direct kernels' draw at rail `u` and its slope (N11 item 1),
+    /// out of the hot walk: no SAP-1 has one.
+    #[cold]
+    #[inline(never)]
+    fn direct_kernels_draw(&self, u: f64) -> (f64, f64) {
+        let hub = self.hub.as_ref().unwrap();
+        self.kernels.rail_draw(&hub.direct_kernels, &self.voltages, hub.node, u, |_, _| {})
+    }
+
     /// [`Self::direct_at`], walking only `drawing` ([`Self::rail_drawing_ics`]
     /// at the same drivers) when given: the ICs it passes over are
     /// the ones the walk would skip, so every sum is the walk's to the bit.
@@ -1166,7 +1175,7 @@ impl PartitionedSolver {
             }
         }
         if !hub.direct_kernels.is_empty() {
-            let (di, dg) = self.kernels.rail_draw(&hub.direct_kernels, v, rail, u, |_, _| {});
+            let (di, dg) = self.direct_kernels_draw(u);
             i += di;
             g += dg;
         }

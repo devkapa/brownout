@@ -2482,6 +2482,16 @@ impl PartitionedSolver {
         }
     }
 
+    /// Kernel `device`'s thermal drive ([`KernelSet::device_power`]).
+    ///
+    /// [`KernelSet::device_power`]: crate::devices::kernel::KernelSet::device_power
+    #[cold]
+    #[inline(never)]
+    fn kernel_power(&self, device: usize) -> f64 {
+        let stepped = &self.stepped;
+        self.kernels.device_power(device, &self.voltages, &|d| stepped.kernel_charge_currents(d)).unwrap_or(0.0)
+    }
+
     /// Device `i`'s drives from what was just published (points 3 and 5-10),
     /// each in classic's operation order.
     fn drives(&self, i: usize, now: f64) -> Drives {
@@ -2566,15 +2576,6 @@ impl PartitionedSolver {
                     }
                 });
             }
-            k if devices::kernel::is_kernel_kind(k) => {
-                // N11 item 2 (D-K 1.3): `sum v_k i_k` over its terminals,
-                // its committed charge current included, 0 once failed.
-                if sd.thermal {
-                    let stepped = &self.stepped;
-                    let p = if failed { 0.0 } else { self.kernels.device_power(sd.program_device, &self.voltages, &|d| stepped.kernel_charge_currents(d)).unwrap_or(0.0) };
-                    out.power = Some(PowerDrive::Constant(p));
-                }
-            }
             kinds::PTC_FUSE => {
                 let Some(entry) = self.slow.ptc(dev) else { return out };
                 let params = entry.params;
@@ -2595,7 +2596,15 @@ impl PartitionedSolver {
                 });
             }
             _ => {
-                let Some(e) = sd.led.map(|e| &self.led_devices[e]) else { return out };
+                let Some(e) = sd.led.map(|e| &self.led_devices[e]) else {
+                    // N11 item 2 (D-K 1.3): a kernel's `sum v_k i_k` over
+                    // its terminals, its committed charge current included,
+                    // 0 once failed. Off the LEDs' path (the SAP-1's).
+                    if sd.thermal && devices::kernel::is_kernel_kind(sd.kind) {
+                        out.power = Some(PowerDrive::Constant(if failed { 0.0 } else { self.kernel_power(sd.program_device) }));
+                    }
+                    return out;
+                };
                 // Ruling R103 (b): beside a sliding chip its peak current
                 // and power are its two solves' at the chip's duty, each read
                 // at its own voltages, not at the blend's.
