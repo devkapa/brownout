@@ -1454,8 +1454,13 @@ fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
     let mut twin = Engine::load(&board(psu(), false)).expect("the twin loads");
     twin.advance(0.4e-3).expect("advances");
     assert!(twin.voltages()[1] > 1.0 && twin.voltages()[1] < 15.0, "the twin's CC rail ramps: {}", twin.voltages()[1]);
-    declines_with(&board(psu(), true), KERNEL_DECLINE_DIRECT);
-    println!("N9 item 2: CC rail: the kernel declines DIRECT");
+    // N14 item 1: a plain capacitor kernel there is one of the rail
+    // capacitors, as its twin (never the static walk); any other charge
+    // still declines DIRECT.
+    assert!(Engine::load(&board(psu(), true)).is_ok(), "a capacitor kernel on a bench supply's rail loads (N14)");
+    let nonlinear = program(2, vec![psu(), resistor(1, 1, 0, 1e3), Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(0)], params: vec![1e-6, 2e-7], blob: vec![] }]);
+    declines_with(&nonlinear, KERNEL_DECLINE_DIRECT);
+    println!("N9 item 2: CC rail: the capacitor kernel loads, a nonlinear charge declines DIRECT");
     // N13 item 1: on a cell's rail it is a direct device whose charge
     // current is `C du/dt` of the rail (`kernel_rail_rate`), not the static
     // walk's held arm.
