@@ -384,8 +384,12 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
     declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), kernel_diode_like(&led, 2), ls04]), KERNEL_DECLINE_SLIDING);
     // 3. Every pin fixed, one on the cell's rail: a direct rail device,
     // built for a memoryless kernel since N11 (`n11_a_memoryless_direct_
-    // kernel_on_a_battery_rail...`); a charged one still declines.
-    declines_with(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)]), KERNEL_DECLINE_DIRECT);
+    // kernel_on_a_battery_rail...`), and for a charged one since N13 (its
+    // charge follows the cell's algebraic rail); on a bench supply's rail a
+    // charged one still declines.
+    let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![5.0, 0.5], blob: vec![] };
+    declines_with(&program(3, vec![psu, source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)]), KERNEL_DECLINE_DIRECT);
+    assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)])).is_ok());
     assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)])).is_ok());
     // The same placements without the decline's cause load: a memoryless
     // kernel beside a capacitor, on the hub, and across two still sources.
@@ -1450,10 +1454,12 @@ fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
     let mut twin = Engine::load(&board(psu(), false)).expect("the twin loads");
     twin.advance(0.4e-3).expect("advances");
     assert!(twin.voltages()[1] > 1.0 && twin.voltages()[1] < 15.0, "the twin's CC rail ramps: {}", twin.voltages()[1]);
-    for (what, rail) in [("CC rail", psu()), ("battery rail", battery(0, 1, 0, 5.0, 0.5))] {
-        declines_with(&board(rail, true), KERNEL_DECLINE_DIRECT);
-        println!("N9 item 2: {what}: the kernel declines DIRECT");
-    }
+    declines_with(&board(psu(), true), KERNEL_DECLINE_DIRECT);
+    println!("N9 item 2: CC rail: the kernel declines DIRECT");
+    // N13 item 1: on a cell's rail it is a direct device whose charge
+    // current is `C du/dt` of the rail (`kernel_rail_rate`), not the static
+    // walk's held arm.
+    assert!(Engine::load(&board(battery(0, 1, 0, 5.0, 0.5), true)).is_ok(), "on a cell's rail the charged kernel loads (N13)");
 }
 
 #[test]
@@ -1921,5 +1927,218 @@ fn n12_a_charged_direct_kernel_on_a_live_source_reads_as_its_capacitor_twin_and_
         w.advance(t).expect("advances");
         let (_, iq) = ramped_charge_truth(c, c1, t);
         assert!((w.currents()[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-15, "reloaded at {t:e}: {:e} against {iq:e}", w.currents()[2]);
+    }
+}
+
+#[test]
+fn n13_a_charged_direct_kernel_publishes_a_ramps_slope_at_its_exact_end_and_none_at_its_start() {
+    // N13 item 2 (N12V): the ramp window is `start < t <= end`
+    // (`RampEval::node_rate`, `live::rate_tests`): an advance landing
+    // exactly on a ramp's end publishes the slope over the step ending
+    // there, one landing on its start none. N12's stops (k 0.137 ms) never
+    // hit either; these do: both edges' starts and ends (1, 2, 4, 5 ms) and
+    // instants inside and between them, linear and nonlinear charge,
+    // `elementI`, the ramp's KCL and the heat against the closed form.
+    for (c, c1) in [(1e-6, 0.0), (1e-6, 2e-7)] {
+        let mut e = Engine::load(&ramped_charge_board(c, c1)).expect("the charged direct kernel loads");
+        for t in [0.5e-3, 1e-3, 1.5e-3, 2e-3, 3e-3, 4e-3, 4.5e-3, 5e-3, 6e-3] {
+            e.advance(t).expect("advances");
+            let (v, i) = (e.voltages().to_vec(), e.currents().to_vec());
+            let (v1, iq) = ramped_charge_truth(c, c1, t);
+            println!("N13 item 2 ramp c1 {c1:e} at {t:e}: v1 {} kernel {:e} closed form {iq:e}", v[1], i[2]);
+            assert!((v[1] - v1).abs() <= 1e-12, "c1 {c1:e} at {t:e}: the ramp at {} V, its closed form {v1}", v[1]);
+            assert!((i[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-15, "c1 {c1:e} at {t:e}: the kernel's {:e} A against C dv/dt {iq:e}", i[2]);
+            let leaving = i[2] + v[1] / 1e3 + NODE_RSHUNT_G * v[1];
+            assert!((i[0] + leaving).abs() <= 1e-12 * leaving.abs() + 1e-12, "c1 {c1:e} at {t:e}: the ramp's {:e} against KCL's {:e}", i[0], -leaving);
+            let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+            let want = (v1 - 1.0) * iq;
+            assert!((p - want).abs() <= 1e-9 * want.abs() + 1e-15, "c1 {c1:e} at {t:e}: its heat {p:e} W against {want:e}");
+        }
+    }
+}
+
+#[test]
+fn n13_a_charged_direct_kernel_on_a_sine_carries_c_dv_dt_at_the_sines_derivative() {
+    // N13 item 2 (N12V): N12 lifted fixed charged kernels on any moving
+    // source; a running sine (5 V, 100 Hz, ideal) moves node 1 by
+    // `5 2 pi 100 cos(2 pi 100 t)` V/s. The charge kernel `q = c v + c1
+    // v^2` from it to a 1 V source carries `(c + 2 c1 (v1 - 1)) dv1/dt` in
+    // its `elementI`, the sine's KCL and its heat, at 40 stops over two
+    // periods, against the closed form.
+    use crate::kinds::signal_gen_param as sg;
+    use std::f64::consts::PI;
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = 5.0;
+    params[sg::FREQUENCY] = 100.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 0, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
+    for (c, c1) in [(1e-6, 0.0), (1e-6, 2e-7)] {
+        let k = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(2)], params: vec![c, c1], blob: vec![] };
+        let p = Program { digital_slot_count: 1, ..program(3, vec![sine.clone(), source(1, 2, 0, 1.0), k, resistor(3, 1, 0, 1e3), thermal_of(2)]) };
+        let mut e = Engine::load(&p).expect("the charged direct kernel on a sine loads");
+        let mut worst = 0.0f64;
+        for k in 1..=40 {
+            let t = k as f64 * 0.517e-3;
+            e.advance(t).expect("advances");
+            let (v, i) = (e.voltages().to_vec(), e.currents().to_vec());
+            let w = 2.0 * PI * 100.0;
+            let (v1, rate) = (5.0 * (w * t).sin(), 5.0 * w * (w * t).cos());
+            let iq = (c + 2.0 * c1 * (v1 - 1.0)) * rate;
+            assert!((v[1] - v1).abs() <= 1e-9, "c1 {c1:e} at {t:e}: the sine at {} V, its closed form {v1}", v[1]);
+            worst = worst.max((i[2] - iq).abs() / iq.abs().max(1e-6));
+            assert!((i[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-12, "c1 {c1:e} at {t:e}: the kernel's {:e} A against C dv/dt {iq:e}", i[2]);
+            let leaving = i[2] + v[1] / 1e3 + NODE_RSHUNT_G * v[1];
+            assert!((i[0] + leaving).abs() <= 1e-12 * leaving.abs() + 1e-12, "c1 {c1:e} at {t:e}: the sine's {:e} against KCL's {:e}", i[0], -leaving);
+            let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+            let want = (v[1] - 1.0) * i[2];
+            assert!((p - want).abs() <= 1e-9 * want.abs() + 1e-15, "c1 {c1:e} at {t:e}: its heat {p:e} W against {want:e}");
+        }
+        println!("N13 item 2 sine c1 {c1:e}: 40 stops, worst {worst:e} of the charge current");
+    }
+}
+
+/// N13 item 1's cell board: a cell (5 V, 0.5 ohm) whose rail feeds 220 ohm
+/// into 1 uF (a stepped hub partition, so the rail moves), and device 3, a
+/// charge from the rail to node `to` (0, or node 2 on a 3 V source): the
+/// charge kernel `q = c v + c1 v^2` (`k`) or its twin, a catalog capacitor
+/// `c`; a thermal identity on device 3.
+fn cell_rail_charge_board(k: bool, to: usize, c: f64, c1: f64) -> Program {
+    let charge = if k { Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(to)], params: vec![c, c1], blob: vec![] } } else { capacitor(3, 1, to, c) };
+    program(4, vec![battery(0, 1, 0, 5.0, 0.5), resistor(1, 1, 3, 220.0), capacitor(2, 3, 0, 1e-6), charge, source(4, 2, 0, 3.0), thermal_of(3)])
+}
+
+#[test]
+fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin() {
+    // N13 item 1, the cell: a charged kernel with every pin fixed and one on
+    // a cell's hub rail (the rail to ground, and the rail to a 3 V source)
+    // is a direct device of the rail. A cell's rail is algebraic and its
+    // catalog rail capacitor follows it (`publish_fixed_pair_capacitors`:
+    // `C dV/dt` of the rail as published, the rail's last move's rate where
+    // nothing models it between solves): the kernel's charge current is
+    // `C(v)` times the same rate (`kernel_rail_rate`, its anchor in
+    // `RailState::rail_anchor`). Against the twin at six host cadences:
+    // every voltage and current within W0 (1e-4 V + 1e-3, 1e-6 A + 1e-3),
+    // its `elementI` the twin capacitor's; a nonlinear charge (`c1` 0.2
+    // uF/V) as `C(v) / c` of the linear one's at every stop (the charge
+    // never loads the cell's rail, so the two runs are one to the bit); its
+    // heat `(v1 - v_to) i`; and the rail against the closed form (the cell
+    // into 220.5 ohm and 1 uF) within W0. Before N13 it declined
+    // (`KERNEL_DECLINE_DIRECT`).
+    let c = 1e-6;
+    let tau = 220.5e-6;
+    let mut worst = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    // `stepped`: the RC forced to step, so nothing models the rail between
+    // its solves and the rate is the last move's (the rail's anchor), not
+    // the coupled path's slope.
+    for (to, stepped) in [(0, false), (2, false), (0, true), (2, true)] {
+        let vo = if to == 2 { 3.0 } else { 0.0 };
+        let board = |k: bool, c1: f64| {
+            let mut p = cell_rail_charge_board(k, to, c, c1);
+            p.options.force_stepped = stepped;
+            p
+        };
+        for host in [0.0, 1e-6, 1e-5, 1e-4, 3.7e-4, 1e-3] {
+            let (k, _) = run_trace(&board(true, 0.0), host, 1e-3);
+            let (twin, _) = run_trace(&board(false, 0.0), host, 1e-3);
+            let (nl, _) = run_trace(&board(true, 2e-7), host, 1e-3);
+            let apart = k.len() != twin.len() || k.iter().zip(&twin).any(|(x, y)| x.0 != y.0);
+            let (a, b) = if apart { (&k[k.len() - 1..], &twin[twin.len() - 1..]) } else { (&k[..], &twin[..]) };
+            for ((t, va, ia), (_, vb, ib)) in a.iter().zip(b) {
+                for (node, (x, y)) in va.iter().zip(vb).enumerate() {
+                    let w0 = 1e-4 + 1e-3 * y.abs();
+                    worst.0 = worst.0.max((x - y).abs() / w0);
+                    assert!((x - y).abs() <= w0, "to {to} host {host:e} at {t:e}: node {node}: {x:e} against the twin's {y:e}");
+                }
+                for (d, (x, y)) in ia.iter().zip(ib).enumerate() {
+                    let w0 = 1e-6 + 1e-3 * y.abs();
+                    worst.1 = worst.1.max((x - y).abs() / w0);
+                    assert!((x - y).abs() <= w0, "to {to} host {host:e} at {t:e}: device {d}: {x:e} against the twin's {y:e}");
+                }
+            }
+            assert_eq!(k.len(), nl.len(), "to {to} host {host:e}: the nonlinear run's stops");
+            for ((t, va, ia), (_, vn, inl)) in k.iter().zip(&nl) {
+                assert_eq!(va, vn, "to {to} host {host:e} at {t:e}: the charge does not load the cell's rail");
+                let want = (c + 2.0 * 2e-7 * (va[1] - vo)) / c * ia[3];
+                assert!((inl[3] - want).abs() <= 1e-12 * want.abs() + 1e-18, "to {to} host {host:e} at {t:e}: nonlinear {:e} against C(v)/c of the linear {want:e}", inl[3]);
+            }
+            // The rail against the closed form: `v3 = E (1 - e^(-t/tau))`
+            // through 220.5 ohm, the rail `E - 0.5 (E - v3) / 220.5`.
+            // Its charge current against `c du/dt` of that rail.
+            for (t, v, i) in &k {
+                let v3 = 5.0 * (1.0 - (-t / tau).exp());
+                let u = 5.0 - 0.5 * (5.0 - v3) / 220.5;
+                let w0 = 1e-4 + 1e-3 * u;
+                worst.2 = worst.2.max((v[1] - u).abs() / w0);
+                assert!((v[1] - u).abs() <= w0, "to {to} stepped {stepped} host {host:e} at {t:e}: the rail {} against {u}", v[1]);
+                // Stepped, the published rate is the chord over the rail's
+                // last move (ruling (a): linear between solves), the twin's
+                // too: it lags the tangent by about `h / 2 tau` of a step
+                // `h` (the hub's steps grow to tens of us here), so there
+                // the twin is the bound (W0, above) and the closed form a
+                // sanity check at 15 % (the worst lag measured in the log);
+                // on the coupled path, W0.
+                let iq = c * 0.5 / 220.5 * 5.0 / tau * (-t / tau).exp();
+                let w0 = 1e-6 + if stepped { 0.15 } else { 1e-3 } * iq.abs();
+                if stepped {
+                    worst.4 = worst.4.max((i[3] - iq).abs() / iq.abs());
+                } else {
+                    worst.3 = worst.3.max((i[3] - iq).abs() / w0);
+                }
+                assert!((i[3] - iq).abs() <= w0, "to {to} stepped {stepped} host {host:e} at {t:e}: the kernel's {:e} against c du/dt {iq:e}", i[3]);
+            }
+            let moving = k.iter().filter(|s| s.2[3] != 0.0).count();
+            println!("N13 item 1 cell to {to} stepped {stepped} host {host:e}: {} stops, {moving} with a charge current; end kernel {:e} twin {:e}", k.len(), k.last().unwrap().2[3], twin.last().unwrap().2[3]);
+            assert!(moving > 0, "to {to} host {host:e}: the rail moves the charge");
+        }
+        // Heat: `sum v_k i_k` at the published voltages.
+        let mut e = Engine::load(&cell_rail_charge_board(true, to, c, 2e-7)).expect("the charged direct kernel on a cell's rail loads");
+        for t in [0.05e-3, 0.3e-3, 0.71e-3] {
+            e.advance(t).expect("advances");
+            let (v1, i) = (e.voltages()[1], e.currents()[3]);
+            let p = thermal_power(&mut e, 3, t).expect("the kernel heats");
+            let want = (v1 - vo) * i;
+            assert!((p - want).abs() <= 1e-9 * want.abs() + 1e-18, "to {to} at {t:e}: its heat {p:e} W against (v1 - v_to) i {want:e}");
+        }
+    }
+    println!("N13 item 1 cell: worst shares of W0 (twin voltages, twin currents, rail and charge current vs closed form; stepped, the current's worst relative lag) {worst:?}");
+}
+
+#[test]
+fn n13_a_charged_direct_kernel_on_a_cell_rail_carries_across_a_reload_as_its_twin() {
+    // N13 item 1, the carry: the cell board (rail to ground) run to 0.3 ms
+    // and reloaded from its carry: the kernel writes its family 11 record
+    // (its terminals' voltages, as a stepped kernel's), its charge is its
+    // nodes' (nothing seeds it), and the reload goes on as the twin's
+    // reload does (within W0 at each stop, the kernel's current the twin
+    // capacitor's) and as the run that never reloaded (within W0).
+    let t = 0.3e-3;
+    let reload = |k: bool| {
+        let p = cell_rail_charge_board(k, 0, 1e-6, 0.0);
+        let mut e = Engine::load(&p).expect("loads");
+        e.advance(t).expect("advances");
+        let mut warm = p.clone();
+        warm.carry = e.carry_take().expect("a carry").to_vec();
+        warm.options.start_time = t;
+        (e, Engine::load(&warm).expect("the carried program loads"), warm.carry)
+    };
+    let ((mut run, mut wk, carry), (_, mut wt, _)) = (reload(true), reload(false));
+    let recs = crate::carry::records(&carry).expect("the carry parses");
+    let r = recs.iter().find(|r| r.device == 3 && r.family == crate::carry::FAMILY_KERNEL_CHARGE).expect("the kernel's family 11 record");
+    println!("N13 item 1 carry record {:?}", r.values);
+    for t in [0.31e-3, 0.4e-3, 0.7e-3, 1e-3] {
+        for e in [&mut run, &mut wk, &mut wt] {
+            e.advance(t).expect("advances");
+        }
+        for (what, other) in [("the twin's reload", &wt), ("the run", &run)] {
+            for (node, (x, y)) in wk.voltages().iter().zip(other.voltages()).enumerate() {
+                assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "at {t:e}: node {node}: {x:e} against {what}'s {y:e}");
+            }
+            for (d, (x, y)) in wk.currents().iter().zip(other.currents()).enumerate() {
+                assert!((x - y).abs() <= 1e-6 + 1e-3 * y.abs(), "at {t:e}: device {d}: {x:e} against {what}'s {y:e}");
+            }
+        }
+        println!("N13 item 1 carry at {t:e}: reload {:e}, twin's reload {:e}, run {:e}", wk.currents()[3], wt.currents()[3], run.currents()[3]);
     }
 }

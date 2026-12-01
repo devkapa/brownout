@@ -2488,7 +2488,7 @@ impl PartitionedSolver {
     #[cold]
     #[inline(never)]
     fn kernel_power(&self, device: usize, now: f64) -> f64 {
-        self.kernels.device_power(device, &self.voltages, &|d| self.kernel_charge_at(d, now)).unwrap_or(0.0)
+        self.with_kernel_charge(now, |charge| self.kernels.device_power(device, &self.voltages, charge)).unwrap_or(0.0)
     }
 
     /// Device `i`'s drives from what was just published (points 3 and 5-10),
@@ -3050,6 +3050,10 @@ impl PartitionedSolver {
         let mut windings: Vec<(usize, u32, Vec<f64>)> = Vec::new();
         self.stepped.carry_windings(&mut windings);
         self.stepped.carry_kernel_charges(&self.voltages, &self.device_kinds, &mut windings);
+        if !self.kernels.is_empty() {
+            let rail = self.hub.as_ref().map(|h| h.node);
+            self.kernels.carry_direct_charges(&self.voltages, &self.device_kinds, &|n| self.fixed_node[n] || Some(n) == rail, &mut windings);
+        }
         windings.extend(self.fixed_pair_inductors.iter().map(|l| (l.device_index, crate::carry::FAMILY_INDUCTOR, vec![l.winding_at(now)])));
         windings.sort_by_key(|w| w.0);
         for (d, family, values) in windings {

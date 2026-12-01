@@ -1995,6 +1995,13 @@ pub struct RailState {
     /// decaying sink: not a back-drive while it decays, between host stops
     /// (`PartitionedSolver::check_back_drive`).
     pub exit_sink: Option<(f64, f64)>,
+    /// The rail's anchor for a charged direct kernel on a cell (N13 item
+    /// 1), `(t0, u, (t_prev, u_prev))`: the rail as last moved at `t0`, and
+    /// where it stood at the last earlier instant it moved, which the
+    /// kernel's charge current reads its rate over where nothing models the
+    /// rail between solves, as a rail capacitor's `(t0, dV, prev)` does
+    /// (`PartitionedSolver::kernel_rail_rate`).
+    pub rail_anchor: (f64, f64, (f64, f64)),
 }
 
 /// The rail's counters (stats 14, 16-18, 20). Never rolled back.
@@ -4032,6 +4039,7 @@ impl crate::snapshot::HeapBytes for RailState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.quiet_steps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_draw, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit_sink, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_anchor, w); }
         n
     }
 }

@@ -335,7 +335,7 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// The three device-kernel placements N2 still declines, as the decline's
 /// message names them (`build`).
 pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
-pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a kernel with every pin fixed and one moving is a direct rail device, not yet built";
+pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail loads the rail's Newton, not yet built";
 
 pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     let n = program.node_count;
@@ -925,9 +925,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // its scalar Newton (`Hub::direct_kernels`). N12 item 1: one
                 // with charges on live and ramped sources too, its charge
                 // following the ideal sources (`C(v) dv/dt`,
-                // `KernelSet::fixed_charge_currents`); on the hub rail it is
-                // still to build (its charge loads the rail's Newton).
-                None => (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node))).then_some(KERNEL_DECLINE_DIRECT),
+                // `ChargeAt`). N13 item 1: on a cell's hub rail too, its
+                // charge following the algebraic rail as the twin rail
+                // capacitor's does (`kernel_rail_rate`); on a bench supply's
+                // rail it is still to build (its charge loads the rail's
+                // Newton, a segment in CC).
+                None => (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK)).then_some(KERNEL_DECLINE_DIRECT),
             }
         };
         if let Some(tag) = declined {
