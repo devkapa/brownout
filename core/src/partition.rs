@@ -922,9 +922,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // one on a live or ramped source is read at the published
                 // voltages as a resistor there is (the static walk,
                 // `kcl_kernels`), and on the hub rail is a direct device of
-                // its scalar Newton (`Hub::direct_kernels`); with charges it
-                // is still to build.
-                None => (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| moving(pin.node))).then_some(KERNEL_DECLINE_DIRECT),
+                // its scalar Newton (`Hub::direct_kernels`). N12 item 1: one
+                // with charges on live and ramped sources too, its charge
+                // following the ideal sources (`C(v) dv/dt`,
+                // `KernelSet::fixed_charge_currents`); on the hub rail it is
+                // still to build (its charge loads the rail's Newton).
+                None => (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node))).then_some(KERNEL_DECLINE_DIRECT),
             }
         };
         if let Some(tag) = declined {

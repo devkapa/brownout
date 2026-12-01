@@ -1061,6 +1061,31 @@ impl KernelSet {
         (i, g)
     }
 
+    /// N12 item 1: dynamic device `device` with every pin fixed
+    /// (`fixed(node)`), its charge current per terminal where its nodes move
+    /// at `rate(node)` V/s: `dq/dt = C(v) dv/dt` at the published voltages.
+    /// The ideal sources that fix its nodes carry its charge with them, so
+    /// this is exact; a step's impulse is not published, as a fixed-pair
+    /// capacitor's is not (rule 2a). `None` for any other device.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fixed_charge_currents(&self, device: usize, voltages: &[f64], fixed: &dyn Fn(usize) -> bool, rate: &dyn Fn(usize) -> f64) -> Option<[f64; MAX_T]> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device && p.dynamic() && p.pins[..p.t()].iter().all(|q| fixed(q.node)) {
+                let v = p.voltages_global(voltages);
+                let mut e = Eval::ZERO;
+                p.k.eval(&v[..p.t()], &p.state, p.regime, Want { jacobian: false, charge: true }, &mut e);
+                let mut iq = [0.0; MAX_T];
+                for (t, i) in iq.iter_mut().enumerate().take(p.t()) {
+                    *i = (0..p.t()).map(|u| e.c[t][u] * rate(p.pins[u].node)).sum();
+                }
+                out = Some(iq);
+            }
+        });
+        out
+    }
+
     /// Every device's index and terminal nodes, in family then placement
     /// order.
     pub(crate) fn device_terminals(&self) -> Vec<(u32, Vec<usize>)> {
