@@ -2142,3 +2142,27 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_carries_across_a_reload_as_its_twi
         println!("N13 item 1 carry at {t:e}: reload {:e}, twin's reload {:e}, run {:e}", wk.currents()[3], wt.currents()[3], run.currents()[3]);
     }
 }
+
+#[test]
+fn n14_a_charged_direct_kernel_at_a_ramps_end_and_the_next_ramps_start_publishes_the_ended_ramps_slope() {
+    // N14 item 3 (N13V): two source events at one instant, a ramp's end and
+    // then a new ramp's start (a pulse with `pw = 0`, the rise's end and the
+    // fall's start; a periodic pulse with `per = tr + pw + tf`, the fall's
+    // end and the next rise's start). The second edge overwrote `ended`
+    // with the `None` the first had left running, so at that instant the
+    // fixed charged kernel published 0, where the step ending there moved
+    // along the ended ramp (`start < t <= end`): `C` times its slope.
+    let c = 1e-6;
+    for (params, corner, slope) in [([0.0, 5.0, 1e-3, 1e-3, 1e-3, 0.0, 0.0], 2e-3, 5e3), ([0.0, 5.0, 1e-3, 1e-3, 1e-3, 1e-3, 3e-3], 4e-3, -5e3)] {
+        let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: params.to_vec(), blob: vec![0.0] };
+        let k = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(2)], params: vec![c], blob: vec![] };
+        let p = Program { digital_slot_count: 1, ..program(3, vec![pulse, source(1, 2, 0, 1.0), k, resistor(3, 1, 0, 1e3)]) };
+        let mut e = Engine::load(&p).expect("loads");
+        for (t, rate) in [(corner - 0.5e-3, slope), (corner, slope), (corner + 0.5e-3, -slope), (corner + 1e-3, -slope)] {
+            e.advance(t).expect("advances");
+            let i = e.currents()[2];
+            println!("N14 item 3 pulse {params:?} at {t:e}: kernel {i:e} want {:e}", c * rate);
+            assert!((i - c * rate).abs() <= 1e-9 * (c * rate).abs(), "pulse {params:?} at {t:e}: the kernel's {i:e} A against C dv/dt {:e}", c * rate);
+        }
+    }
+}

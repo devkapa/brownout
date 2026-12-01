@@ -564,6 +564,7 @@ impl PartitionedSolver {
                 slot_value,
                 ramp,
                 ended: None,
+                ended_at: f64::NEG_INFINITY,
                 next,
                 version: 0,
                 watch_gen: 0,
@@ -3473,10 +3474,7 @@ impl PartitionedSolver {
             src.value = edge.value;
             src.slot_value = edge.slot;
             src.level_index = edge.level_index;
-            if src.ramp != edge.ramp {
-                src.ended = src.ramp;
-            }
-            src.ramp = edge.ramp;
+            src.replace_ramp(edge.ramp, now);
             src.sine = edge.sine;
             src.version += 1;
             if ramp_changed {
