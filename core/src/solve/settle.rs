@@ -2488,7 +2488,7 @@ impl PartitionedSolver {
     #[cold]
     #[inline(never)]
     fn kernel_power(&self, device: usize, now: f64) -> f64 {
-        self.kernels.device_power(device, &self.voltages, &|d| self.kernel_charge_at(d, now)).unwrap_or(0.0)
+        self.with_kernel_charge(now, |charge| self.kernels.device_power(device, &self.voltages, charge)).unwrap_or(0.0)
     }
 
     /// Device `i`'s drives from what was just published (points 3 and 5-10),

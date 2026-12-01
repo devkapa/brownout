@@ -925,7 +925,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // its scalar Newton (`Hub::direct_kernels`). N12 item 1: one
                 // with charges on live and ramped sources too, its charge
                 // following the ideal sources (`C(v) dv/dt`,
-                // `KernelSet::fixed_charge_currents`); on the hub rail it is
+                // `ChargeAt`); on the hub rail it is
                 // still to build (its charge loads the rail's Newton).
                 None => (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node))).then_some(KERNEL_DECLINE_DIRECT),
             }

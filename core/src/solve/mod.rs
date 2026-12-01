@@ -4660,6 +4660,17 @@ impl PartitionedSolver {
         })
     }
 
+    /// `f` with the dynamic kernels' charge currents at `now`
+    /// ([`crate::devices::kernel::ChargeAt`]): a stepped partition's
+    /// committed ones, or (N12 item 1) with every pin fixed `C(v) dv/dt` at
+    /// the rate its sources move the nodes.
+    pub(super) fn with_kernel_charge<R>(&self, now: f64, f: impl FnOnce(&crate::devices::kernel::ChargeAt) -> R) -> R {
+        let committed = |d| self.stepped.kernel_charge_currents(d);
+        let fixed = |n: usize| self.fixed_node[n];
+        let rate = |n| self.wave.node_rate(n, now);
+        f(&crate::devices::kernel::ChargeAt { committed: &committed, fixed: &fixed, rate: &rate })
+    }
+
     /// `d(dV)/dt` at `now` of a rail capacitor on a cell (Rails point 7,
     /// CAPI): the rail is algebraic and the capacitor's charge follows it, so
     /// this is the rail's own rate as the solver publishes it, signed by the
@@ -4671,13 +4682,6 @@ impl PartitionedSolver {
     /// the last earlier instant at which it moved to this one, as a stepped
     /// capacitor publishes its companion over its last step, and 0 at an
     /// instant at which it did not move.
-    /// A dynamic kernel's charge current per terminal at `now`: a stepped
-    /// partition's committed one, or (N12 item 1) one with every pin fixed,
-    /// `C(v) dv/dt` at the rate its sources move the nodes.
-    pub(super) fn kernel_charge_at(&self, device: usize, now: f64) -> Option<[f64; crate::devices::kernel::MAX_T]> {
-        self.stepped.kernel_charge_currents(device).or_else(|| self.kernels.fixed_charge_currents(device, &self.voltages, &|n| self.fixed_node[n], &|n| self.wave.node_rate(n, now)))
-    }
-
     fn cell_cap_rate(&self, cap: &FixedPairCapacitor, now: f64) -> f64 {
         let Some(hub) = self.hub.as_ref() else { return 0.0 };
         if let Some(path) = hub.state.cell_path.as_ref() {
@@ -4770,7 +4774,7 @@ impl PartitionedSolver {
         // D-K 1.3: every device kernel's terminal currents, a dynamic one's
         // committed charge currents included (N4 item 2).
         if !self.kernels.is_empty() {
-            self.kernels.add_leaving_charged(&self.voltages, leaving, &|d| self.kernel_charge_at(d, now));
+            self.with_kernel_charge(now, |charge| self.kernels.add_leaving_charged(&self.voltages, leaving, charge));
         }
         for (pos, (device_index, ic)) in self.ics.iter().enumerate() {
             let power = digital::power::ic_power_held(ic, self.voltages[ic.vcc.node], self.voltages[ic.gnd.node], self.power_hold(*device_index));
@@ -5046,7 +5050,7 @@ impl PartitionedSolver {
         // charge current, as a capacitor's published current is its series
         // one.
         if !self.kernels.is_empty() {
-            self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, &|d| self.kernel_charge_at(d, now));
+            self.with_kernel_charge(now, |charge| self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, charge));
         }
         for &(d, r, sign) in &self.thevenin {
             currents[d] = sign * currents[r];
