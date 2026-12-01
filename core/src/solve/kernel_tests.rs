@@ -1923,3 +1923,72 @@ fn n12_a_charged_direct_kernel_on_a_live_source_reads_as_its_capacitor_twin_and_
         assert!((w.currents()[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-15, "reloaded at {t:e}: {:e} against {iq:e}", w.currents()[2]);
     }
 }
+
+#[test]
+fn n13_a_charged_direct_kernel_publishes_a_ramps_slope_at_its_exact_end_and_none_at_its_start() {
+    // N13 item 2 (N12V): the ramp window is `start < t <= end`
+    // (`RampEval::node_rate`, `live::rate_tests`): an advance landing
+    // exactly on a ramp's end publishes the slope over the step ending
+    // there, one landing on its start none. N12's stops (k 0.137 ms) never
+    // hit either; these do: both edges' starts and ends (1, 2, 4, 5 ms) and
+    // instants inside and between them, linear and nonlinear charge,
+    // `elementI`, the ramp's KCL and the heat against the closed form.
+    for (c, c1) in [(1e-6, 0.0), (1e-6, 2e-7)] {
+        let mut e = Engine::load(&ramped_charge_board(c, c1)).expect("the charged direct kernel loads");
+        for t in [0.5e-3, 1e-3, 1.5e-3, 2e-3, 3e-3, 4e-3, 4.5e-3, 5e-3, 6e-3] {
+            e.advance(t).expect("advances");
+            let (v, i) = (e.voltages().to_vec(), e.currents().to_vec());
+            let (v1, iq) = ramped_charge_truth(c, c1, t);
+            println!("N13 item 2 ramp c1 {c1:e} at {t:e}: v1 {} kernel {:e} closed form {iq:e}", v[1], i[2]);
+            assert!((v[1] - v1).abs() <= 1e-12, "c1 {c1:e} at {t:e}: the ramp at {} V, its closed form {v1}", v[1]);
+            assert!((i[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-15, "c1 {c1:e} at {t:e}: the kernel's {:e} A against C dv/dt {iq:e}", i[2]);
+            let leaving = i[2] + v[1] / 1e3 + NODE_RSHUNT_G * v[1];
+            assert!((i[0] + leaving).abs() <= 1e-12 * leaving.abs() + 1e-12, "c1 {c1:e} at {t:e}: the ramp's {:e} against KCL's {:e}", i[0], -leaving);
+            let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+            let want = (v1 - 1.0) * iq;
+            assert!((p - want).abs() <= 1e-9 * want.abs() + 1e-15, "c1 {c1:e} at {t:e}: its heat {p:e} W against {want:e}");
+        }
+    }
+}
+
+#[test]
+fn n13_a_charged_direct_kernel_on_a_sine_carries_c_dv_dt_at_the_sines_derivative() {
+    // N13 item 2 (N12V): N12 lifted fixed charged kernels on any moving
+    // source; a running sine (5 V, 100 Hz, ideal) moves node 1 by
+    // `5 2 pi 100 cos(2 pi 100 t)` V/s. The charge kernel `q = c v + c1
+    // v^2` from it to a 1 V source carries `(c + 2 c1 (v1 - 1)) dv1/dt` in
+    // its `elementI`, the sine's KCL and its heat, at 40 stops over two
+    // periods, against the closed form.
+    use crate::kinds::signal_gen_param as sg;
+    use std::f64::consts::PI;
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = 5.0;
+    params[sg::FREQUENCY] = 100.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 0, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
+    for (c, c1) in [(1e-6, 0.0), (1e-6, 2e-7)] {
+        let k = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(2)], params: vec![c, c1], blob: vec![] };
+        let p = Program { digital_slot_count: 1, ..program(3, vec![sine.clone(), source(1, 2, 0, 1.0), k, resistor(3, 1, 0, 1e3), thermal_of(2)]) };
+        let mut e = Engine::load(&p).expect("the charged direct kernel on a sine loads");
+        let mut worst = 0.0f64;
+        for k in 1..=40 {
+            let t = k as f64 * 0.517e-3;
+            e.advance(t).expect("advances");
+            let (v, i) = (e.voltages().to_vec(), e.currents().to_vec());
+            let w = 2.0 * PI * 100.0;
+            let (v1, rate) = (5.0 * (w * t).sin(), 5.0 * w * (w * t).cos());
+            let iq = (c + 2.0 * c1 * (v1 - 1.0)) * rate;
+            assert!((v[1] - v1).abs() <= 1e-9, "c1 {c1:e} at {t:e}: the sine at {} V, its closed form {v1}", v[1]);
+            worst = worst.max((i[2] - iq).abs() / iq.abs().max(1e-6));
+            assert!((i[2] - iq).abs() <= 1e-9 * iq.abs() + 1e-12, "c1 {c1:e} at {t:e}: the kernel's {:e} A against C dv/dt {iq:e}", i[2]);
+            let leaving = i[2] + v[1] / 1e3 + NODE_RSHUNT_G * v[1];
+            assert!((i[0] + leaving).abs() <= 1e-12 * leaving.abs() + 1e-12, "c1 {c1:e} at {t:e}: the sine's {:e} against KCL's {:e}", i[0], -leaving);
+            let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+            let want = (v[1] - 1.0) * i[2];
+            assert!((p - want).abs() <= 1e-9 * want.abs() + 1e-15, "c1 {c1:e} at {t:e}: its heat {p:e} W against {want:e}");
+        }
+        println!("N13 item 2 sine c1 {c1:e}: 40 stops, worst {worst:e} of the charge current");
+    }
+}

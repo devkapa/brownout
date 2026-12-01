@@ -4663,11 +4663,12 @@ impl PartitionedSolver {
     /// `f` with the dynamic kernels' charge currents at `now`
     /// ([`crate::devices::kernel::ChargeAt`]): a stepped partition's
     /// committed ones, or (N12 item 1) with every pin fixed `C(v) dv/dt` at
-    /// the rate its sources move the nodes.
+    /// the rate its sources moved the nodes over the step ending at `now`
+    /// (N13 item 2: a ramp ending exactly at `now` included).
     pub(super) fn with_kernel_charge<R>(&self, now: f64, f: impl FnOnce(&crate::devices::kernel::ChargeAt) -> R) -> R {
         let committed = |d| self.stepped.kernel_charge_currents(d);
         let fixed = |n: usize| self.fixed_node[n];
-        let rate = |n| self.wave.node_rate(n, now);
+        let rate = |n| self.wave.node_rate_ending(n, now);
         f(&crate::devices::kernel::ChargeAt { committed: &committed, fixed: &fixed, rate: &rate })
     }
 

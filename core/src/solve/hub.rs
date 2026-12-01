@@ -563,6 +563,7 @@ impl PartitionedSolver {
                 drive: partition::is_norton_drive(device),
                 slot_value,
                 ramp,
+                ended: None,
                 next,
                 version: 0,
                 watch_gen: 0,
@@ -3435,6 +3436,9 @@ impl PartitionedSolver {
             src.value = edge.value;
             src.slot_value = edge.slot;
             src.level_index = edge.level_index;
+            if src.ramp != edge.ramp {
+                src.ended = src.ramp;
+            }
             src.ramp = edge.ramp;
             src.sine = edge.sine;
             src.version += 1;

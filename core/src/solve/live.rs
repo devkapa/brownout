@@ -44,6 +44,11 @@ pub(crate) struct WaveSource {
     pub slot_value: f64,
     /// The resolved ramp running now, if any.
     pub ramp: Option<RampSeg>,
+    /// The ramp the last change of `ramp` replaced (N13 item 2): at an
+    /// instant landing exactly on its end the end edge has cleared `ramp`,
+    /// yet the step ending there moved along it
+    /// ([`RampEval::node_rate_ending`]).
+    pub ended: Option<RampSeg>,
     /// The index of the next edge or event to apply, `None` when there is
     /// none left.
     pub next: Option<u64>,
@@ -288,6 +293,29 @@ impl RampEval {
         }
     }
 
+    /// [`Self::node_rate`] read as the slope over the step ending at `t`
+    /// whatever edges `t` itself has applied (N13 item 2, N12V): the ramp
+    /// window is `start < t <= end`, and an advance landing exactly on a
+    /// ramp's end publishes after its end edge cleared it (`ramping` and
+    /// `ramp` both), so each source on the node's path adds the slope of
+    /// its running or just-ended ramp whose window holds `t`. A running sine
+    /// is [`Self::node_rate`]'s.
+    pub(crate) fn node_rate_ending(&self, node: usize, t: f64) -> f64 {
+        if self.sine_term(node).is_some() {
+            return self.node_rate(node, t);
+        }
+        let Some(&k) = self.fixer.get(node).filter(|&&k| k != u32::MAX) else { return 0.0 };
+        let r = &self.resolved[k as usize];
+        let mut slope = self.node_rate_ending(r.parent_node, t);
+        if let Some(src) = self.wave_of.get(r.device_index).filter(|&&w| w != u32::MAX).map(|&w| &self.sources[w as usize]) {
+            if let Some(ramp) = [src.ramp, src.ended].into_iter().flatten().find(|ramp| t > ramp.t0 && t <= ramp.t0 + ramp.len) {
+                let s = (ramp.v_to - ramp.v_from) / ramp.len;
+                slope += if r.parent_is_pos { -s } else { s };
+            }
+        }
+        slope
+    }
+
     /// The running sine that moves `node`, as `(source, sign)`: the node is a
     /// constant plus `sign` times that source's value (W1h H3b). The solver
     /// declines a sine with any other waveform source above or below it on
@@ -345,13 +373,21 @@ mod rate_tests {
         let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
         wave.wave_of[0] = 0;
         let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
-        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
         wave.refresh_ramping();
         assert_eq!(wave.node_ramp(1).map(|(s, _)| s), Some(1250.0), "the ramp runs");
         for (t, want) in [(3e-3, 1250.0), (5e-3, 1250.0), (5e-3 + 1e-13, 0.0), (6e-3, 0.0), (1e-3, 0.0)] {
             assert_eq!(wave.node_rate(1, t), want, "the rate at {t:e}");
         }
         assert_eq!(wave.node_rate(0, 3e-3), 0.0, "the datum");
+        // N13 item 2: the end edge clears the ramp; read as the step ending
+        // there, `node_rate_ending` still has its slope at the end itself.
+        wave.sources[0].ended = wave.sources[0].ramp.take();
+        wave.refresh_ramping();
+        assert_eq!(wave.node_rate(1, 5e-3), 0.0, "node_rate past the end edge");
+        for (t, want) in [(5e-3, 1250.0), (3e-3, 1250.0), (5e-3 + 1e-13, 0.0), (1e-3, 0.0)] {
+            assert_eq!(wave.node_rate_ending(1, t), want, "the rate ending at {t:e}");
+        }
     }
 }
 
@@ -369,6 +405,7 @@ impl crate::snapshot::HeapBytes for WaveSource {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.drive, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.slot_value, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ended, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.next, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.version, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_gen, w); }
