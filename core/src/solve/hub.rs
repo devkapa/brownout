@@ -1025,9 +1025,12 @@ impl PartitionedSolver {
             d = d.min(rails::CELL_JUNCTION_DRIFT_V);
         }
         // A direct kernel has no curvature bound here yet (D-K 1.6): the
-        // narrowest band, re-solved at every rail move.
+        // band is the floor, `RAIL_DRIFT_V` (N12 item 3b, N11V: the
+        // narrowest band, `RAIL_MOVE_EPS`, lies under it, so a `min` with it
+        // was undone by the `max` below).
+        const _: () = assert!(super::curvature::NARROWEST_BAND < rails::RAIL_DRIFT_V);
         if !hub.direct_kernels.is_empty() {
-            d = d.min(super::curvature::NARROWEST_BAND);
+            return base;
         }
         d.max(base)
     }
