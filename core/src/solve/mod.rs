@@ -4654,6 +4654,11 @@ impl PartitionedSolver {
     #[inline(never)]
     fn cell_caps_bounded(&self, now: f64) -> bool {
         let Some(hub) = self.hub.as_ref().filter(|h| h.state.cap_seg.is_none() && matches!(h.kind, crate::rails::HubKind::Battery(_))) else { return true };
+        // N13 item 1: a charged direct kernel's `C(v) du/dt` has no bound
+        // kept; it publishes eagerly.
+        if hub.direct_kernels.iter().any(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize])) {
+            return false;
+        }
         hub.caps.iter().all(|&(k, _)| {
             let cap = &self.fixed_pair_capacitors[k as usize];
             (cap.c * self.cell_cap_rate(cap, now)).abs() <= LAZY_I_LIMIT
@@ -4667,8 +4672,11 @@ impl PartitionedSolver {
     /// (N13 item 2: a ramp ending exactly at `now` included).
     pub(super) fn with_kernel_charge<R>(&self, now: f64, f: impl FnOnce(&crate::devices::kernel::ChargeAt) -> R) -> R {
         let committed = |d| self.stepped.kernel_charge_currents(d);
-        let fixed = |n: usize| self.fixed_node[n];
-        let rate = |n| self.wave.node_rate_ending(n, now);
+        // N13 item 1: a cell's hub rail is a fixed node of a direct kernel,
+        // moving at the rail's rate (`kernel_rail_rate`).
+        let rail = self.hub.as_ref().map(|h| h.node);
+        let fixed = |n: usize| self.fixed_node[n] || Some(n) == rail;
+        let rate = |n| if Some(n) == rail { self.kernel_rail_rate(now) } else { self.wave.node_rate_ending(n, now) };
         f(&crate::devices::kernel::ChargeAt { committed: &committed, fixed: &fixed, rate: &rate })
     }
 

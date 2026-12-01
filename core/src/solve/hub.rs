@@ -823,6 +823,7 @@ impl PartitionedSolver {
             quiet_steps: 0,
             held_draw: Vec::new(),
             exit_sink: None,
+            rail_anchor: (start, t.u0, (start, 0.0)),
         };
         let parts = self.partition_kinds.len();
         self.hub = Some(Box::new(Hub {
@@ -2004,6 +2005,9 @@ impl PartitionedSolver {
         self.static_solver.set_boundary(rail, u);
         self.static_solver.request_hub_republish();
         self.reaim_fixed_pair_caps(rail, now);
+        if !self.kernels.is_empty() {
+            self.reaim_rail_anchor(now);
+        }
         let (cf, plain, stepped): (Vec<usize>, Vec<usize>, Vec<usize>) = {
             let hub = self.hub.as_ref().unwrap();
             (hub.cf_hubs.clone(), hub.reaim_cf.clone(), self.stepped.hub_partitions())
@@ -2238,6 +2242,39 @@ impl PartitionedSolver {
             }
         }
         fold_bound(&mut self.v_hint, value);
+    }
+
+    /// N13 item 1: the rail's anchor for a charged direct kernel follows
+    /// the rail as a rail capacitor's `dV` does
+    /// ([`FixedPairCapacitor::reaim`]'s rule: several moves inside one
+    /// instant are one, from the last earlier instant).
+    #[inline(never)]
+    fn reaim_rail_anchor(&mut self, now: f64) {
+        let Some(hub) = self.hub.as_mut() else { return };
+        let (t0, u, prev) = hub.state.rail_anchor;
+        let to = hub.state.u;
+        if to.to_bits() == u.to_bits() {
+            return;
+        }
+        hub.state.rail_anchor = (now, to, if now > t0 { (t0, u) } else { prev });
+    }
+
+    /// N13 item 1: the rate the rail moves at `now` for a charged direct
+    /// kernel on a cell, as [`Self::cell_cap_rate`] reads it for a rail
+    /// capacitor: the coupled path's slope, the last move's rate where the
+    /// rail moves between solves unmodelled, else 0.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn kernel_rail_rate(&self, now: f64) -> f64 {
+        let Some(hub) = self.hub.as_ref().filter(|h| matches!(h.kind, HubKind::Battery(_)) && h.state.cap_seg.is_none()) else { return 0.0 };
+        if let Some(path) = hub.state.cell_path.as_ref() {
+            return path.slope_at(now);
+        }
+        let (t0, u, prev) = hub.state.rail_anchor;
+        if self.rail_unmodelled() && t0 == now && t0 > prev.0 {
+            return (u - prev.1) / (t0 - prev.0);
+        }
+        0.0
     }
 
     /// Re-aims every rule-2a capacitor with a pin on `node` at `now` (Rails

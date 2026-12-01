@@ -1280,6 +1280,25 @@ impl KernelSet {
         out
     }
 
+    /// N13 item 1: each dynamic device with every pin fixed (`fixed(node)`:
+    /// a direct device, on live or ramped sources or a cell's rail) as its
+    /// family 11 record, `[kind, T, v_t x T]` (`kinds` each device's kind
+    /// code), as a stepped partition writes its kernels'. Its charge is its
+    /// nodes', so the record seeds nothing; it is there so that every
+    /// charged part reaches the host's carry, as its twin capacitor's
+    /// record does.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn carry_direct_charges(&self, voltages: &[f64], kinds: &[u32], fixed: &dyn Fn(usize) -> bool, out: &mut Vec<(usize, u32, Vec<f64>)>) {
+        for_each_kernel!(self, p => {
+            if p.dynamic() && p.pins[..p.t()].iter().all(|q| fixed(q.node)) {
+                let mut values = vec![kinds[p.device as usize] as f64, p.t() as f64];
+                values.extend_from_slice(&p.voltages_global(voltages)[..p.t()]);
+                out.push((p.device as usize, crate::carry::FAMILY_KERNEL_CHARGE, values));
+            }
+        });
+    }
+
     /// Dynamic device `device`'s terminal charges at terminal voltages `v`,
     /// by its own law (a carried record's seed, N6 item 4).
     pub(crate) fn charges_at(&self, device: usize, v: &[f64]) -> Option<[f64; MAX_T]> {
