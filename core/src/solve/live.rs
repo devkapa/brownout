@@ -44,11 +44,13 @@ pub(crate) struct WaveSource {
     pub slot_value: f64,
     /// The resolved ramp running now, if any.
     pub ramp: Option<RampSeg>,
-    /// The ramp the last change of `ramp` replaced (N13 item 2): at an
-    /// instant landing exactly on its end the end edge has cleared `ramp`,
-    /// yet the step ending there moved along it
-    /// ([`RampEval::node_rate_ending`]).
+    /// The running ramp an edge last replaced (N13 item 2): at an instant
+    /// landing exactly on its end the end edge has cleared `ramp`, yet the
+    /// step ending there moved along it ([`RampEval::node_rate_ending`]).
     pub ended: Option<RampSeg>,
+    /// The instant `ended` was replaced, its window's end (`start < t <=
+    /// ended_at`, N14 item 3): an edge before the ramp's end bounds it there.
+    pub ended_at: f64,
     /// The index of the next edge or event to apply, `None` when there is
     /// none left.
     pub next: Option<u64>,
@@ -105,6 +107,23 @@ pub(crate) struct Edge {
 }
 
 impl WaveSource {
+    /// An edge at `now` sets the running ramp to `ramp` (N14 item 3,
+    /// N13V). A running ramp it replaces becomes `ended`, its window bounded
+    /// at `now` (`ended_at`): replaced before its end, the rest of its span
+    /// never ran, and no later instant reads its slope. An edge replacing no
+    /// running ramp keeps `ended`: at one instant a ramp's end and then a
+    /// new ramp's start (a pulse with `pw = 0`) leave the step ending there
+    /// on the ended ramp, which the `None` between them would have erased.
+    pub(crate) fn replace_ramp(&mut self, ramp: Option<RampSeg>, now: f64) {
+        if self.ramp != ramp {
+            if let Some(running) = self.ramp {
+                self.ended = Some(running);
+                self.ended_at = now;
+            }
+        }
+        self.ramp = ramp;
+    }
+
     /// The edge with index `k`, if the schedule has one.
     pub(crate) fn edge(&self, k: u64) -> Option<Edge> {
         match &self.schedule {
@@ -308,7 +327,9 @@ impl RampEval {
         let r = &self.resolved[k as usize];
         let mut slope = self.node_rate_ending(r.parent_node, t);
         if let Some(src) = self.wave_of.get(r.device_index).filter(|&&w| w != u32::MAX).map(|&w| &self.sources[w as usize]) {
-            if let Some(ramp) = [src.ramp, src.ended].into_iter().flatten().find(|ramp| t > ramp.t0 && t <= ramp.t0 + ramp.len) {
+            let running = src.ramp.filter(|ramp| t > ramp.t0 && t <= ramp.t0 + ramp.len);
+            let ended = src.ended.filter(|ramp| t > ramp.t0 && t <= src.ended_at);
+            if let Some(ramp) = running.or(ended) {
                 let s = (ramp.v_to - ramp.v_from) / ramp.len;
                 slope += if r.parent_is_pos { -s } else { s };
             }
@@ -373,7 +394,7 @@ mod rate_tests {
         let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
         wave.wave_of[0] = 0;
         let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
-        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
         wave.refresh_ramping();
         assert_eq!(wave.node_ramp(1).map(|(s, _)| s), Some(1250.0), "the ramp runs");
         for (t, want) in [(3e-3, 1250.0), (5e-3, 1250.0), (5e-3 + 1e-13, 0.0), (6e-3, 0.0), (1e-3, 0.0)] {
@@ -382,11 +403,39 @@ mod rate_tests {
         assert_eq!(wave.node_rate(0, 3e-3), 0.0, "the datum");
         // N13 item 2: the end edge clears the ramp; read as the step ending
         // there, `node_rate_ending` still has its slope at the end itself.
-        wave.sources[0].ended = wave.sources[0].ramp.take();
+        wave.sources[0].replace_ramp(None, 5e-3);
         wave.refresh_ramping();
         assert_eq!(wave.node_rate(1, 5e-3), 0.0, "node_rate past the end edge");
         for (t, want) in [(5e-3, 1250.0), (3e-3, 1250.0), (5e-3 + 1e-13, 0.0), (1e-3, 0.0)] {
             assert_eq!(wave.node_rate_ending(1, t), want, "the rate ending at {t:e}");
+        }
+    }
+
+    #[test]
+    fn n14_a_ramp_replaced_before_its_end_rates_nothing_after_the_edge() {
+        // N14 item 3 (N13V): `ended` kept the replaced ramp whole, so an
+        // edge replacing a ramp before its end (here at 3 ms, the ramp over
+        // [1, 5] ms) left its window open to 5 ms: a later instant read its
+        // slope from a ramp no longer running. The window it holds is the
+        // part that ran, `(start, replaced]`.
+        let pulse = Pulse::from_params(&[0.0, 5.0, 1e-3, 4e-3, 1e-3, 1e-3, 10e-3]);
+        let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
+        wave.wave_of[0] = 0;
+        let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.sources[0].replace_ramp(None, 3e-3);
+        wave.refresh_ramping();
+        for (t, want) in [(3e-3, 1250.0), (2e-3, 1250.0), (3e-3 + 1e-13, 0.0), (4e-3, 0.0), (5e-3, 0.0)] {
+            assert_eq!(wave.node_rate_ending(1, t), want, "replaced at 3 ms: the rate ending at {t:e}");
+        }
+        // A second edge at the same instant starting a new ramp (a pulse with
+        // `pw = 0`: the rise's end, then the fall's start) keeps the ended
+        // ramp: the step ending there moved along it, not along the new one.
+        let fall = RampSeg { t0: 3e-3, len: 1e-3, v_from: 2.5, v_to: 0.0 };
+        wave.sources[0].replace_ramp(Some(fall), 3e-3);
+        wave.refresh_ramping();
+        for (t, want) in [(3e-3, 1250.0), (3.5e-3, -2500.0), (4e-3, -2500.0), (4.5e-3, 0.0)] {
+            assert_eq!(wave.node_rate_ending(1, t), want, "then a fall from 3 ms: the rate ending at {t:e}");
         }
     }
 }
@@ -406,6 +455,7 @@ impl crate::snapshot::HeapBytes for WaveSource {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.slot_value, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ended, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ended_at, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.next, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.version, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watch_gen, w); }

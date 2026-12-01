@@ -1454,8 +1454,13 @@ fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
     let mut twin = Engine::load(&board(psu(), false)).expect("the twin loads");
     twin.advance(0.4e-3).expect("advances");
     assert!(twin.voltages()[1] > 1.0 && twin.voltages()[1] < 15.0, "the twin's CC rail ramps: {}", twin.voltages()[1]);
-    declines_with(&board(psu(), true), KERNEL_DECLINE_DIRECT);
-    println!("N9 item 2: CC rail: the kernel declines DIRECT");
+    // N14 item 1: a plain capacitor kernel there is one of the rail
+    // capacitors, as its twin (never the static walk); any other charge
+    // still declines DIRECT.
+    assert!(Engine::load(&board(psu(), true)).is_ok(), "a capacitor kernel on a bench supply's rail loads (N14)");
+    let nonlinear = program(2, vec![psu(), resistor(1, 1, 0, 1e3), Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(0)], params: vec![1e-6, 2e-7], blob: vec![] }]);
+    declines_with(&nonlinear, KERNEL_DECLINE_DIRECT);
+    println!("N9 item 2: CC rail: the capacitor kernel loads, a nonlinear charge declines DIRECT");
     // N13 item 1: on a cell's rail it is a direct device whose charge
     // current is `C du/dt` of the rail (`kernel_rail_rate`), not the static
     // walk's held arm.
@@ -2141,4 +2146,148 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_carries_across_a_reload_as_its_twi
         }
         println!("N13 item 1 carry at {t:e}: reload {:e}, twin's reload {:e}, run {:e}", wk.currents()[3], wt.currents()[3], run.currents()[3]);
     }
+}
+
+#[test]
+fn n14_a_charged_direct_kernel_at_a_ramps_end_and_the_next_ramps_start_publishes_the_ended_ramps_slope() {
+    // N14 item 3 (N13V): two source events at one instant, a ramp's end and
+    // then a new ramp's start (a pulse with `pw = 0`, the rise's end and the
+    // fall's start; a periodic pulse with `per = tr + pw + tf`, the fall's
+    // end and the next rise's start). The second edge overwrote `ended`
+    // with the `None` the first had left running, so at that instant the
+    // fixed charged kernel published 0, where the step ending there moved
+    // along the ended ramp (`start < t <= end`): `C` times its slope.
+    let c = 1e-6;
+    for (params, corner, slope) in [([0.0, 5.0, 1e-3, 1e-3, 1e-3, 0.0, 0.0], 2e-3, 5e3), ([0.0, 5.0, 1e-3, 1e-3, 1e-3, 1e-3, 3e-3], 4e-3, -5e3)] {
+        let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: params.to_vec(), blob: vec![0.0] };
+        let k = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(2)], params: vec![c], blob: vec![] };
+        let p = Program { digital_slot_count: 1, ..program(3, vec![pulse, source(1, 2, 0, 1.0), k, resistor(3, 1, 0, 1e3)]) };
+        let mut e = Engine::load(&p).expect("loads");
+        for (t, rate) in [(corner - 0.5e-3, slope), (corner, slope), (corner + 0.5e-3, -slope), (corner + 1e-3, -slope)] {
+            e.advance(t).expect("advances");
+            let i = e.currents()[2];
+            println!("N14 item 3 pulse {params:?} at {t:e}: kernel {i:e} want {:e}", c * rate);
+            assert!((i - c * rate).abs() <= 1e-9 * (c * rate).abs(), "pulse {params:?} at {t:e}: the kernel's {i:e} A against C dv/dt {:e}", c * rate);
+        }
+    }
+}
+
+#[test]
+fn n14_no_fixed_node_stacks_on_the_hub_rail_so_a_direct_kernels_rail_rate_is_the_rails_alone() {
+    // N14 item 2 (N13V, guard): `with_kernel_charge` gives the hub rail its
+    // rate (`kernel_rail_rate`) and every other fixed node its sources'
+    // (`node_rate_ending`, whose walk stops at the rail: the hub's own
+    // entry is not in the forest). A node fixed by a source stacked on the
+    // rail would read the source's rate alone. None exists: a hub candidate
+    // is not an ideal source, so `derive_fixed_nodes` leaves the rail free
+    // and resolves nothing from it (a source from the rail to a node fixed
+    // by nothing else is floating there); fixed from the other side, the
+    // rail is fixed and `classify_hub` refuses it (and refuses any ideal
+    // source or `signal_gen` with a pin on the rail). A 1 V source from the
+    // rail to node 2 and a charged kernel from 2 to ground, on a bench
+    // supply's rail and a cell's: floating; with 2 also held at 3 V from
+    // ground: the rail fixed.
+    let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![5.0, 0.02], blob: vec![] };
+    for rail in [psu, battery(0, 1, 0, 5.0, 0.5)] {
+        let p = program(3, vec![rail.clone(), source(1, 2, 1, 1.0), resistor(2, 1, 0, 1e3), kernel_cap(3, 2, 0, 1e-6)]);
+        declines_with(&p, "floating");
+        let p = program(3, vec![rail, source(1, 2, 1, 1.0), resistor(2, 1, 0, 1e3), kernel_cap(3, 2, 0, 1e-6), source(4, 2, 0, 3.0)]);
+        declines_with(&p, "hub rail is fixed by an ideal source");
+    }
+    println!("N14 item 2: both boards decline on both rails");
+}
+
+/// A bench supply (`v`, 20 mA limit) into 1 kohm, and a 1 uF charge from
+/// its rail to `to` (ground, or node 2 held at 3 V): the catalog capacitor,
+/// or the kernel (`c1` its nonlinear term).
+fn psu_rail_charge_board(k: bool, v: f64, to: usize, c1: f64) -> Program {
+    let charge = if k { Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(to)], params: vec![1e-6, c1], blob: vec![] } } else { capacitor(2, 1, to, 1e-6) };
+    let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![v, 0.02], blob: vec![] };
+    program(3, vec![psu, resistor(1, 1, 0, 1e3), charge, source(3, 2, 0, 3.0), thermal_of(2)])
+}
+
+#[test]
+fn n14_a_capacitor_kernel_on_a_bench_supplys_rail_reads_as_its_rail_capacitor_twin() {
+    // N14 item 1: a charged kernel with every pin fixed and one on a bench
+    // supply's hub rail declined (`KERNEL_DECLINE_DIRECT`). A plain
+    // capacitor kernel (`capacitor_kernel`) to a node nothing moves is now
+    // one of the rail capacitors, as its twin: in CC the rail is their
+    // closed-form segment and its charge current `C dq/dt`
+    // (`kernel_rail_rate`), in CV the rail holds. Against the twin at six
+    // host cadences, the supply at 50 V (CC throughout: 20 mA into 1 kohm
+    // tops out at 20 V) and at 5 V (CC to 5 V at 0.288 ms, then CV), the
+    // capacitor to ground and to a 3 V source: every voltage and current
+    // within W0. At 50 V to ground against the closed form
+    // `u = I R (1 - exp(-t / RC))` and `i = C du/dt`, and its heat
+    // `(v1 - v_to) i`.
+    let mut worst = (0.0, 0.0);
+    for (v, to) in [(50.0, 0), (5.0, 0), (50.0, 2), (5.0, 2)] {
+        let (k, c) = (psu_rail_charge_board(true, v, to, 0.0), psu_rail_charge_board(false, v, to, 0.0));
+        for host in HOST_CADENCES {
+            let ((a, _), (b, _)) = (run_trace(&k, host, 1e-3), run_trace(&c, host, 1e-3));
+            assert_within_w0(&format!("{v} V to node {to}, host {host:e}"), &a, &b, 1e9, &mut worst);
+        }
+    }
+    println!("N14 item 1 twin: worst W0 shares {worst:?}");
+    let (r, cap, i_lim) = (1e3, 1e-6, 0.02);
+    let mut e = Engine::load(&psu_rail_charge_board(true, 50.0, 0, 0.0)).expect("the capacitor kernel on a bench supply's rail loads");
+    for t in [0.05e-3, 0.137e-3, 0.3e-3, 0.5e-3, 0.77e-3, 1e-3] {
+        e.advance(t).expect("advances");
+        let (u, i) = (e.voltages()[1], e.currents()[2]);
+        let g = 1.0 / r + NODE_RSHUNT_G;
+        let u_true = i_lim / g * (1.0 - (-t * g / cap).exp());
+        let i_true = i_lim - g * u_true;
+        println!("N14 item 1 CC at {t:e}: rail {u} (closed form {u_true}), kernel {i:e} (C du/dt {i_true:e})");
+        assert!((u - u_true).abs() <= 1e-4 + 1e-3 * u_true, "at {t:e}: rail {u} against {u_true}");
+        assert!((i - i_true).abs() <= 1e-6 + 1e-3 * i_true, "at {t:e}: kernel {i:e} against {i_true:e}");
+        let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+        assert!((p - u * i).abs() <= 1e-9 * (u * i).abs() + 1e-15, "at {t:e}: heat {p:e} against v i {:e}", u * i);
+    }
+}
+
+#[test]
+fn n14_a_capacitor_kernel_on_a_bench_supplys_rail_carries_across_a_reload_as_its_twin() {
+    // N14 item 1, the carry: in CC at 0.3 ms (50 V) and in CV at 0.6 ms (5
+    // V) each board is reloaded from its carry. The kernel's family 11
+    // record (its terminals' voltages) seeds its rail capacitor's charge,
+    // as the twin's capacitor record does, and the settle decides the
+    // regime from it: the reload goes on as the twin's reload and as the run
+    // that never reloaded, within W0.
+    for (v, t) in [(50.0, 0.3e-3), (5.0, 0.6e-3)] {
+        let reload = |k: bool| {
+            let p = psu_rail_charge_board(k, v, 0, 0.0);
+            let mut e = Engine::load(&p).expect("loads");
+            e.advance(t).expect("advances");
+            let mut warm = p.clone();
+            warm.carry = e.carry_take().expect("a carry").to_vec();
+            warm.options.start_time = t;
+            (e, Engine::load(&warm).expect("the carried program loads"), warm.carry)
+        };
+        let ((mut run, mut wk, carry), (_, mut wt, _)) = (reload(true), reload(false));
+        let recs = crate::carry::records(&carry).expect("the carry parses");
+        assert!(recs.iter().any(|r| r.device == 2 && r.family == crate::carry::FAMILY_KERNEL_CHARGE), "the kernel's family 11 record");
+        assert!(!recs.iter().any(|r| r.device == 2 && r.family == crate::carry::FAMILY_CAPACITOR), "no capacitor record for the kernel");
+        for s in [t + 0.01e-3, t + 0.1e-3, t + 0.4e-3, 1.5e-3] {
+            for e in [&mut run, &mut wk, &mut wt] {
+                e.advance(s).expect("advances");
+            }
+            for (what, other) in [("the twin's reload", &wt), ("the run", &run)] {
+                for (node, (x, y)) in wk.voltages().iter().zip(other.voltages()).enumerate() {
+                    assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "{v} V at {s:e}: node {node}: {x:e} against {what}'s {y:e}");
+                }
+                for (d, (x, y)) in wk.currents().iter().zip(other.currents()).enumerate() {
+                    assert!((x - y).abs() <= 1e-6 + 1e-3 * y.abs(), "{v} V at {s:e}: device {d}: {x:e} against {what}'s {y:e}");
+                }
+            }
+            println!("N14 item 1 carry {v} V at {s:e}: reload {:e}, twin's reload {:e}, run {:e}", wk.currents()[2], wt.currents()[2], run.currents()[2]);
+        }
+    }
+}
+
+#[test]
+fn n14_a_nonlinear_charge_on_a_bench_supplys_rail_still_declines() {
+    // N14 item 1 (what is left): a charge that is not a plain capacitor
+    // (here `c1` 0.2 uF/V) on a bench supply's rail would load the rail's
+    // Newton and its CC segment, not yet built.
+    declines_with(&psu_rail_charge_board(true, 50.0, 0, 2e-7), KERNEL_DECLINE_DIRECT);
 }

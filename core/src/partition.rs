@@ -335,7 +335,7 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// The three device-kernel placements N2 still declines, as the decline's
 /// message names them (`build`).
 pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
-pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail loads the rail's Newton, not yet built";
+pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a plain capacitor to a node nothing moves, loads the rail's Newton, not yet built";
 
 pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     let n = program.node_count;
@@ -927,10 +927,18 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // following the ideal sources (`C(v) dv/dt`,
                 // `ChargeAt`). N13 item 1: on a cell's hub rail too, its
                 // charge following the algebraic rail as the twin rail
-                // capacitor's does (`kernel_rail_rate`); on a bench supply's
-                // rail it is still to build (its charge loads the rail's
-                // Newton, a segment in CC).
-                None => (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK)).then_some(KERNEL_DECLINE_DIRECT),
+                // capacitor's does (`kernel_rail_rate`). N14 item 1: on a
+                // bench supply's rail a plain capacitor kernel to a node
+                // nothing moves is one of the rail capacitors, as its twin
+                // (`capacitor_kernel`; `solve` places it beside them, and
+                // `classify_hub` refuses the twin to a waveform's node); any
+                // other charge there is still to build (its charge loads
+                // the rail's Newton, a segment in CC).
+                None => {
+                    let psu_rail = rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK);
+                    let rail_cap = || devices::kernel::capacitor_kernel(device).is_some() && device.pins.iter().filter(|pin| on_rail(pin.node)).count() == 1 && device.pins.iter().all(|pin| on_rail(pin.node) || !moving(pin.node));
+                    (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && psu_rail && !rail_cap()).then_some(KERNEL_DECLINE_DIRECT)
+                }
             }
         };
         if let Some(tag) = declined {

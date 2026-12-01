@@ -3039,7 +3039,9 @@ impl PartitionedSolver {
         self.stepped.carry_caps(&mut caps);
         self.closed_form.carry_caps(now, &mut caps);
         let in_cc = self.cc_rail_cap_charges(now);
-        caps.extend(self.fixed_pair_capacitors.iter().enumerate().map(|(k, c)| (c.device_index, in_cc.iter().find(|&&(j, _)| j == k).map_or_else(|| c.vc_at(now), |&(_, vc)| vc))));
+        // A capacitor kernel placed as a rail capacitor (N14 item 1) carries
+        // its kernel record (`carry_direct_charges`), not a capacitor's.
+        caps.extend(self.fixed_pair_capacitors.iter().enumerate().filter(|(_, c)| !devices::kernel::is_kernel_kind(self.device_kinds[c.device_index])).map(|(k, c)| (c.device_index, in_cc.iter().find(|&&(j, _)| j == k).map_or_else(|| c.vc_at(now), |&(_, vc)| vc))));
         caps.sort_by_key(|c| c.0);
         for (d, vc) in caps {
             crate::carry::push(out, d, crate::carry::FAMILY_CAPACITOR, &[vc]);
@@ -3163,7 +3165,15 @@ impl PartitionedSolver {
                 }
                 carry::FAMILY_KERNEL_CHARGE => {
                     if let Some(v) = carry::kernel_record_voltages(self.device_kinds[d], v) {
-                        self.stepped.seed_kernel_charge(d, v);
+                        // N14 item 1: a capacitor kernel on a bench supply's
+                        // rail is a rail capacitor; its record's terminal
+                        // voltages are its charge, as its twin's `vc` (the
+                        // settle decides the regime from them).
+                        if let Some(c) = self.fixed_pair_capacitors.iter_mut().find(|c| c.device_index == d) {
+                            c.vc0 = v[0] - v[1];
+                        } else {
+                            self.stepped.seed_kernel_charge(d, v);
+                        }
                     }
                 }
                 carry::FAMILY_INDUCTOR | carry::FAMILY_COUPLED | carry::FAMILY_THERMISTOR => {
