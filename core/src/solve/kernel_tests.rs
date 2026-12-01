@@ -1779,3 +1779,44 @@ fn n11_a_memoryless_direct_kernel_on_a_battery_rail_tracks_its_led_twin_and_exac
     }
     println!("N11 item 1 rail: worst shares of W0 {worst:?}");
 }
+
+#[test]
+fn n12_a_memoryless_direct_kernels_thermal_power_is_its_terminals_v_i_and_its_led_twins() {
+    // N12 item 2, the memoryless half: a diode kernel with every pin fixed,
+    // one moving, heats by `sum v_k i_k` at the published voltages (`(v_a -
+    // v_k) i`, `elementI` its anode's current) and as its LED twin does
+    // before the twin's held temperature re-laws it. (1) On a clock (live)
+    // to a 3.2 V source (N11 item 1's board): at stops through both levels.
+    // (2) From a cell's rail (5 V, 0.5 ohm) to 3 V beside a stepped RC
+    // (N11 item 1 part 2's board), a direct device of the rail's Newton.
+    let led = red_led(2, 1, 2);
+    let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
+    let live = |k: bool| Program { digital_slot_count: 1, ..program(4, vec![clock.clone(), source(1, 2, 0, 3.2), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 0, 1e3), thermal_of(2)]) };
+    let rail = |k: bool| program(4, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), if k { kernel_diode_like(&led, 2) } else { led.clone() }, resistor(3, 1, 3, 220.0), capacitor(4, 3, 0, 1e-6), thermal_of(2)]);
+    for (what, board) in [("live", &live as &dyn Fn(bool) -> Program), ("rail", &rail)] {
+        let (mut ek, mut el) = (Engine::load(&board(true)).expect("loads"), Engine::load(&board(false)).expect("loads"));
+        let mut lit = 0;
+        for k in 1..=8 {
+            let t = k as f64 * 0.137e-3;
+            ek.advance(t).expect("advances");
+            el.advance(t).expect("advances");
+            let (pk, pl) = (thermal_power(&mut ek, 2, t), thermal_power(&mut el, 2, t).expect("the LED heats"));
+            let pk = pk.unwrap_or_else(|| panic!("{what} at {t:e}: the kernel heats"));
+            let v = ek.voltages();
+            let published = (v[1] - v[2]) * ek.currents()[2];
+            println!("N12 item 2 memoryless {what} at {t:e}: kernel {pk:e} published {published:e} LED {pl:e}");
+            // The kernel's terminals carry the GMIN shunt its law stamps
+            // (`elementI` and the LED's drive leave it out): `GMIN vd^2`.
+            let gmin = led::GMIN_D * (v[1] - v[2]).powi(2);
+            assert!((pk - published - gmin).abs() <= 1e-9 * published.abs() + 1e-18, "{what} at {t:e}: the kernel's {pk:e} W against its published v i {published:e} and GMIN's {gmin:e}");
+            // On the live node the two boards are one to the bit. On the
+            // rail their bands part (the kernel's re-solves at every move),
+            // the rail within W0 of each other (N11 item 1): 1e-3 of the
+            // drive (measured 3.3e-4 at 1.1 ms).
+            let tol = if what == "live" { 1e-9 } else { 1e-3 };
+            assert!((pk - pl - gmin).abs() <= tol * pl.abs() + 1e-18, "{what} at {t:e}: the kernel's {pk:e} W against the LED's {pl:e} and GMIN's {gmin:e}");
+            lit += usize::from(pk > 1e-3);
+        }
+        assert!(lit > 1, "{what}: the diode conducts at {lit} stops");
+    }
+}
