@@ -82,6 +82,11 @@ use crate::solve::{
 
 /// Classic's step-doubling constants (W1 plan row B3; core/README.md).
 pub const H_MIN: f64 = 1e-8;
+
+/// R165 (N15): the backward Euler step [`SteppedSolver::hub_draw_rate`]
+/// reads a hub partition's draw rate over: a picosecond, so a mode as fast
+/// as a nanosecond reads its rate within 1e-3.
+pub(crate) const DRAW_RATE_H: f64 = 1e-12;
 pub const H_MAX: f64 = 1e-2;
 pub const ACTIVE_H_MAX: f64 = 2e-3;
 pub const QUIET_FRACTION: f64 = 0.1;
@@ -5283,6 +5288,99 @@ impl SteppedSolver {
             (None, None) => None,
         };
         Ok(StepSens { s: sens.s, i: sens.i, g: sens.g, u_p, band })
+    }
+
+    /// R165 (N15): hub partition `p`'s draw rate at its last commit, the
+    /// rail held where it committed (`u_p`): `(dI/dt, dI/du)`, each state (a
+    /// capacitor's charge, a winding's current) moving at its committed rate
+    /// for the first and held for the second (the instantaneous slope, not
+    /// the step's: its capacitors as companions `C / h` lean on the rail),
+    /// its nodes no state gives at the present rail `u`.
+    /// One backward Euler solve over [`DRAW_RATE_H`] from the committed
+    /// state: the states barely move, so the nodes move by `DRAW_RATE_H`
+    /// times their rate (off by `DRAW_RATE_H / tau` of the fastest mode),
+    /// solved for that motion directly, `dx = -J^-1 r` with `r` the
+    /// committed state's residual (minus the capacitors' currents), so no
+    /// two solutions are differenced. `None` where it is not read so: a
+    /// two-state step or a held free supply, a kernel, a capacitor reaching
+    /// the rail (its draw follows the rail's own rate), nothing committed.
+    pub(crate) fn hub_draw_rate(&self, p: usize, u: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64)> {
+        let rail = self.rail?;
+        let part = self.partitions.get(&p)?;
+        let sens = part.sens.as_ref()?;
+        if !part.hub || part.two.is_some() || part.holds_free_ic_supply || part.shape.kernels.is_some() {
+            return None;
+        }
+        let n = part.shape.n;
+        let size = n + 1;
+        let holds = self.hold_table();
+        let ramps = self.ramps.as_deref();
+        let ic_ctx = IcStampCtx {
+            now: part.t,
+            drivers,
+            ics: &self.ics,
+            node_owner: &self.node_owner,
+            bnd: Bnd::new(voltages).with_holds(holds),
+            ramps,
+            keep_lu: false,
+            exact: None,
+            cc: None,
+            p_idx: p,
+            iterated: part.iterated(),
+            free_supply: false,
+            slides: &self.slide_ok,
+            rail: self.rail,
+            entry_floor: None,
+        };
+        let bnd = Bnd::new(voltages).with_holds(holds).at_time(ramps, part.t).with_ext(rail, n).hold_power_at(u);
+        // The committed nodes at the present rail `u`.
+        let mut z: Vec<f64> = part.x[..n].iter().copied().chain(std::iter::once(u)).collect();
+        if rail_capacitors(&part.shape, &bnd, &z, u).is_some() {
+            return None;
+        }
+        // An esr-0 capacitor's charge as the nodes `z` hold it, so its
+        // companion adds nothing to the residual there.
+        let held = |z: &[f64]| -> Vec<f64> {
+            let mut vc = part.vc.clone();
+            for (k, cap) in part.shape.capacitors.iter().enumerate() {
+                if cap.esr == 0.0 {
+                    vc[k] = pin_voltage(&cap.pins[0], z, &bnd) - pin_voltage(&cap.pins[1], z, &bnd);
+                }
+            }
+            vc
+        };
+        let stamp = |z: &[f64]| -> (Vec<f64>, Vec<f64>) {
+            let mut a = vec![0.0; size * size];
+            let mut b = vec![0.0; size];
+            stamp_step(&part.shape, live_params, DRAW_RATE_H, &held(z), &part.i_prev, Method::Be, &ic_ctx, &bnd, size, z, &mut a, &mut b);
+            (a, b)
+        };
+        let residual = |a: &[f64], b: &[f64], z: &[f64]| -> Vec<f64> { (0..n).map(|k| b[k] - a[k * size..(k + 1) * size].iter().zip(z).map(|(a, z)| a * z).sum::<f64>()).collect() };
+        let (a, b) = stamp(&z);
+        let mut jac = vec![0.0; n * n];
+        for r in 0..n {
+            jac[r * n..(r + 1) * n].copy_from_slice(&a[r * size..r * size + n]);
+        }
+        let lu = crate::lu::lu_factor(jac, n).ok()?;
+        // First its nodes no state gives, at the present rail (the rail may
+        // have moved since the commit; a load step moves it at once): the
+        // solve from `z` lands there, its states moved `DRAW_RATE_H` on.
+        let mut dx = residual(&a, &b, &z);
+        lu.solve(&mut dx).ok()?;
+        for (zk, d) in z.iter_mut().zip(&dx) {
+            *zk += d;
+        }
+        // Then the motion over `DRAW_RATE_H` from there, the states held
+        // where they stand.
+        let (a, b) = stamp(&z);
+        let mut dx = residual(&a, &b, &z);
+        lu.solve(&mut dx).ok()?;
+        let mut s: Vec<f64> = (0..n).map(|k| -a[k * size + n]).collect();
+        lu.solve(&mut s).ok()?;
+        let row = &a[n * size..];
+        let rate = row[..n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>() / DRAW_RATE_H;
+        let g = row[n] + row[..n].iter().zip(&s).map(|(a, s)| a * s).sum::<f64>();
+        (rate.is_finite() && g.is_finite()).then_some((rate, g))
     }
 
     /// Commits partition `p`'s pending trial, first taking a hub partition's

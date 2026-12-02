@@ -825,6 +825,7 @@ impl PartitionedSolver {
             held_draw: Vec::new(),
             exit_sink: None,
             rail_anchor: (start, t.u0, (start, 0.0)),
+            rail_slope: None,
         };
         let parts = self.partition_kinds.len();
         self.hub = Some(Box::new(Hub {
@@ -2262,8 +2263,9 @@ impl PartitionedSolver {
 
     /// N13 item 1: the rate the rail moves at `now` for a charged direct
     /// kernel on a cell, as [`Self::cell_cap_rate`] reads it for a rail
-    /// capacitor: the coupled path's slope, the last move's rate where the
-    /// rail moves between solves unmodelled, else 0. N14 item 1: on a bench
+    /// capacitor: the coupled path's slope, where the rail moves between
+    /// solves unmodelled its end-of-step slope (R165, N15) or, where that is
+    /// not read, the last move's rate, else 0. N14 item 1: on a bench
     /// supply's rail in CC (a capacitor kernel there is a rail capacitor),
     /// the rail capacitors' charge rate in the segment, `dq/dt`, which
     /// `publish_fixed_pair_capacitors` gives its twin (`C dq/dt`, esr 0);
@@ -2278,8 +2280,15 @@ impl PartitionedSolver {
         if let Some(path) = hub.state.cell_path.as_ref() {
             return path.slope_at(now);
         }
+        if !self.rail_unmodelled() {
+            return 0.0;
+        }
+        // R165 (N15): the rail's end-of-step slope, as a rail capacitor's.
+        if let Some(slope) = hub.state.rail_slope {
+            return slope;
+        }
         let (t0, u, prev) = hub.state.rail_anchor;
-        if self.rail_unmodelled() && t0 == now && t0 > prev.0 {
+        if t0 == now && t0 > prev.0 {
             return (u - prev.1) / (t0 - prev.0);
         }
         0.0
@@ -2307,8 +2316,74 @@ impl PartitionedSolver {
         self.host_edit = false;
         if result.is_ok() {
             self.latch_slide_warnings(now);
+            if self.hub.as_ref().is_some_and(|h| !h.caps.is_empty() || !h.direct_kernels.is_empty()) {
+                self.note_rail_slope(now, drivers);
+            }
         }
         result
+    }
+
+    /// R165 (N15): on a cell whose rail nothing models between its solves,
+    /// with a rail capacitor or a charged direct kernel reading its rate,
+    /// the rail's end-of-step slope at the solve just made
+    /// ([`Self::rail_end_slope`]), held until the next.
+    #[cold]
+    #[inline(never)]
+    fn note_rail_slope(&mut self, now: f64, drivers: &[Driver]) {
+        let reads = {
+            let hub = self.hub.as_ref().unwrap();
+            matches!(hub.kind, HubKind::Battery(_)) && (!hub.caps.is_empty() || hub.direct_kernels.iter().any(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize])))
+        };
+        let slope = if reads && self.rail_unmodelled() { self.rail_end_slope(now, drivers) } else { None };
+        self.hub.as_mut().unwrap().state.rail_slope = slope;
+    }
+
+    /// R165 (N15): the cell's rail slope `du/dt` at the end of the stepped
+    /// hub partitions' last commits, where nothing models the rail between
+    /// its solves. The rail is algebraic (Rails point 2), `u = (E - r A0) /
+    /// (1 + r G)`: with each partition's draw moving at `dI/dt` at a held
+    /// rail and its instantaneous slope `dI/du` (its capacitors' charges
+    /// held, not their step's companions: `SteppedSolver::hub_draw_rate`),
+    /// `du/dt = (dE/dt - r sum dI/dt) / (1 + r G)`, the drain's line as a
+    /// cell's coupled path takes it (`rails::CellDrive`). Not the chord of
+    /// the rail's last move: that is the mean over the hub's last step, late
+    /// by about half of it on a curving rail and the whole of a load step's
+    /// jump over that step at the step (N13V). `None` where the slope is not
+    /// read so (a closed-form hub partition on the rail, a partition
+    /// `hub_draw_rate` does not read): the last move's rate stands in.
+    fn rail_end_slope(&self, now: f64, drivers: &[Driver]) -> Option<f64> {
+        let hub = self.hub.as_ref()?;
+        let HubKind::Battery(m) = &hub.kind else { return None };
+        if hub.state.cell.is_some() {
+            return None;
+        }
+        let (a_p, g_p, terms, _) = self.partition_totals(now);
+        if !terms.is_empty() {
+            return None;
+        }
+        let u = hub.state.u;
+        let soc = hub.state.battery.soc;
+        let r = m.resistance(soc);
+        let (i_d, g_d) = self.direct_at(u);
+        let (mut rate, mut g) = (0.0, g_p + g_d);
+        for p in self.stepped.hub_partitions() {
+            let c = &hub.contrib[p];
+            if !c.active {
+                continue;
+            }
+            let (di, gi) = self.stepped.hub_draw_rate(p, u, drivers, &self.live_params, &self.voltages)?;
+            rate += di;
+            g += gi - c.g;
+        }
+        let draw = a_p + g_p * u + i_d;
+        let de_dt = if draw > 0.0 && soc > 0.0 {
+            let (de, dr) = rails::soc_slopes(m, soc);
+            (de - dr * draw) * (-draw / m.capacity_coulombs())
+        } else {
+            0.0
+        };
+        let slope = (de_dt - r * rate) / (1.0 + r * g);
+        slope.is_finite().then_some(slope)
     }
 
     fn rail_loop_passes(&mut self, now: f64, drivers: &[Driver], readers: &mut Vec<DeviceId>) -> Result<(), String> {

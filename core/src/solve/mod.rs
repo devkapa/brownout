@@ -4716,19 +4716,28 @@ impl PartitionedSolver {
     /// this is the rail's own rate as the solver publishes it, signed by the
     /// capacitor's pins. On the cell's coupled path, the path's slope from
     /// the instant (the right-hand value at a discontinuity of slope); where
-    /// the rail holds between its solves, 0; where stepped draws or the
-    /// fallback drive move it between solves and nothing models the motion
-    /// (ruling (a): linear between solves), the rate of its last move, from
-    /// the last earlier instant at which it moved to this one, as a stepped
-    /// capacitor publishes its companion over its last step, and 0 at an
-    /// instant at which it did not move.
+    /// the rail holds between its solves, 0; where stepped draws move it
+    /// between solves and nothing models the motion (ruling (a): linear
+    /// between solves), the rail's slope at the end of the hub's last step
+    /// (R165, N15: `RailState::rail_slope`); where that is not read (the
+    /// fallback drive, a hub partition `hub_draw_rate` does not read), the
+    /// rate of its last move, from the last earlier instant at which it
+    /// moved to this one, and 0 at an instant at which it did not move.
     fn cell_cap_rate(&self, cap: &FixedPairCapacitor, now: f64) -> f64 {
         let Some(hub) = self.hub.as_ref() else { return 0.0 };
         if let Some(path) = hub.state.cell_path.as_ref() {
             let sign = if cap.nodes.0 == hub.node { 1.0 } else { -1.0 };
             return sign * path.slope_at(now);
         }
-        if self.rail_unmodelled() && cap.t0 == now && cap.t0 > cap.prev.0 {
+        if !self.rail_unmodelled() {
+            return 0.0;
+        }
+        // R165 (N15): the rail's slope at the end of the hub's last step
+        // (`rail_end_slope`), held to the next solve, signed by the pins.
+        if let Some(slope) = hub.state.rail_slope {
+            return if cap.nodes.0 == hub.node { slope } else { -slope };
+        }
+        if cap.t0 == now && cap.t0 > cap.prev.0 {
             return (cap.d_v - cap.prev.1) / (cap.t0 - cap.prev.0);
         }
         0.0

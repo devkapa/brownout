@@ -2002,6 +2002,13 @@ pub struct RailState {
     /// rail between solves, as a rail capacitor's `(t0, dV, prev)` does
     /// (`PartitionedSolver::kernel_rail_rate`).
     pub rail_anchor: (f64, f64, (f64, f64)),
+    /// R165 (N15): the rail's slope at the end of the stepped hub
+    /// partitions' last commits, as the last rail loop found it where
+    /// nothing models the rail between its solves on a cell with a rail
+    /// capacitor or a charged direct kernel
+    /// (`PartitionedSolver::rail_end_slope`); `None` where it is not read
+    /// (the rail's last move's rate stands in).
+    pub rail_slope: Option<f64>,
 }
 
 /// The rail's counters (stats 14, 16-18, 20). Never rolled back.
@@ -4040,6 +4047,7 @@ impl crate::snapshot::HeapBytes for RailState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_draw, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit_sink, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_anchor, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_slope, w); }
         n
     }
 }
