@@ -85,7 +85,13 @@ pub const H_MIN: f64 = 1e-8;
 
 /// R165 (N15): the backward Euler step [`SteppedSolver::hub_draw_rate`]
 /// reads a hub partition's draw rate over: a picosecond, so a mode as fast
-/// as a nanosecond reads its rate within 1e-3.
+/// as a nanosecond reads its rate within 1e-3. N16 item 1 (c): the
+/// companions' `C / h` cancel in the residual to an ulp of `C v / h`, so
+/// the motion carries `eps v / h` of rate (~1e-3 V/s at a node): on a
+/// 470 uF rail capacitor 11.8 W0 at the nA scale
+/// (`n16_a_stepped_cell_rails_decay_tail_...`, ignored, open). 100 ps tried:
+/// the tail's worst fell to 1.4 of its bound, but a quiescent rail at 1 ms
+/// stops read 7 nA where 1 ps read 0 (ship-logs/n16/NOTES.md).
 pub(crate) const DRAW_RATE_H: f64 = 1e-12;
 pub const H_MAX: f64 = 1e-2;
 pub const ACTIVE_H_MAX: f64 = 2e-3;

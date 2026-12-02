@@ -1221,3 +1221,283 @@ fn n15_a_decaying_stepped_cell_rail_reads_its_end_of_step_slope_at_every_cadence
     println!("N15 decaying rail: end readings over six cadences {lo:.5e} to {hi:.5e} ({:.3} %)", 100.0 * (hi - lo) / lo);
     assert!(hi - lo <= 5e-3 * lo, "the end readings depend on the cadence: {ends:?}");
 }
+
+/// N16's LED board: a cell (5 V, 0.5 ohm) whose rail feeds 220 ohm into an
+/// LED's anode (node 2, no capacitor: an algebraic node of the stepped
+/// partition), 1 kohm from there into 10 uF (node 4), a rail capacitor `c_r`
+/// (device 1), and a switch (device 7) putting 12 ohm (node 3) across the
+/// rail: 0.4 A through r, a 0.2 V load step. With `b`, a second stepped
+/// partition on the rail, 10 ohm into 100 uF (node 5, devices 8 and 9),
+/// whose commits move the rail between the LED partition's. Forced to step.
+fn n16_led_board(c_r: f64, b: bool) -> Program {
+    let mut d = vec![
+        battery(0, 1, 0, 5.0, 0.5),
+        capacitor(1, 1, 0, c_r, 0.0),
+        resistor(2, 1, 2, 220.0),
+        led(3, 2, 0),
+        resistor(4, 2, 4, 1000.0),
+        capacitor(5, 4, 0, 10e-6, 0.0),
+        resistor(6, 3, 0, 12.0),
+        switch(7, 1, 3, false),
+    ];
+    if b {
+        d.extend([resistor(8, 1, 5, 10.0), capacitor(9, 5, 0, 100e-6, 0.0)]);
+    }
+    let mut p = program(6, d);
+    p.options.force_stepped = true;
+    p
+}
+
+/// The algebraic truth of [`n16_led_board`] from `v4 = v5 = 0`, the switch
+/// closing at `ts`, by RK4 at 10 ns: at each of `stops`, `(C_r u', C2 v4',
+/// the share of `C_r u'` from `v5'`, C5 v5')`.
+/// The rail is `u = (E + (r/R) v2 + (r/R_B) v5) / d`, `d = 1 + r/R + r/R_B
+/// + r G_L` (no B: `1/R_B = 0`); node 2 solves `F = (u - v2)/R - I(v2) -
+/// (v2 - v4)/R4 = 0` by Newton with the LED's own law, and F's total
+/// derivative held at 0 gives `v2' = -(v4'/R4 + (r/R_B)/d v5'/R) / F_v2`,
+/// so `u' = ((r/R) v2' + (r/R_B) v5') / d`.
+fn n16_led_truth(c_r: f64, b: bool, ts: f64, stops: &[f64]) -> Vec<(f64, f64, f64, f64)> {
+    let law = led::junctions(0, &led(0, 1, 0), Options::default().ambient_c)[0].law;
+    let (e, r, big_r, r4, c2, rl, c5) = (5.0, 0.5, 220.0, 1000.0, 10e-6, 12.0, 100e-6);
+    let gb = if b { 1.0 / 10.0 } else { 0.0 };
+    let d_of = |t: f64| 1.0 + r / big_r + r * gb + if t >= ts { r / rl } else { 0.0 };
+    let i_led = |v: f64| law.current(v);
+    let g_led = |v: f64| (law.current(v + 1e-7) - law.current(v - 1e-7)) / 2e-7;
+    // Node 2 at (v4, v5): Newton from `v2`, F decreasing in v2. Returns (v2, u, F_v2).
+    let node2 = |t: f64, v4: f64, v5: f64, mut v2: f64| -> (f64, f64, f64) {
+        let d = d_of(t);
+        let u = |v2: f64| (e + (r / big_r) * v2 + r * gb * v5) / d;
+        let fv = |v2: f64| ((r / big_r) / d - 1.0) / big_r - g_led(v2) - 1.0 / r4;
+        for _ in 0..100 {
+            let f = (u(v2) - v2) / big_r - i_led(v2) - (v2 - v4) / r4;
+            let dv = -f / fv(v2);
+            v2 += dv.clamp(-0.05, 0.05);
+            if dv.abs() < 1e-15 {
+                break;
+            }
+        }
+        (v2, u(v2), fv(v2))
+    };
+    let dt: f64 = 1e-8;
+    let (mut t, mut v4, mut v5, mut v2) = (0.0f64, 0.0f64, 0.0f64, 1.5f64);
+    let mut out = Vec::new();
+    for &s in stops {
+        while t < s - 1e-15 {
+            let h = dt.min(s - t);
+            let h = if t < ts && t + h > ts { ts - t } else { h };
+            let mut f = |tt: f64, x4: f64, x5: f64| {
+                let (y2, u, _) = node2(tt, x4, x5, v2);
+                v2 = y2;
+                ((y2 - x4) / (r4 * c2), (u - x5) * gb / c5)
+            };
+            let (k1a, k1b) = f(t, v4, v5);
+            let (k2a, k2b) = f(t + h / 2.0, v4 + h / 2.0 * k1a, v5 + h / 2.0 * k1b);
+            let (k3a, k3b) = f(t + h / 2.0, v4 + h / 2.0 * k2a, v5 + h / 2.0 * k2b);
+            let (k4a, k4b) = f(t + h, v4 + h * k3a, v5 + h * k3b);
+            v4 += h / 6.0 * (k1a + 2.0 * k2a + 2.0 * k3a + k4a);
+            v5 += h / 6.0 * (k1b + 2.0 * k2b + 2.0 * k3b + k4b);
+            t += h;
+        }
+        t = s;
+        let (y2, u, fv) = node2(s, v4, v5, v2);
+        v2 = y2;
+        let d = d_of(s);
+        let (dv4, dv5) = ((v2 - v4) / (r4 * c2), (u - v5) * gb / c5);
+        let dv2 = -(dv4 / r4 + (r * gb / d) * dv5 / big_r) / fv;
+        out.push((c_r * ((r / big_r) * dv2 + r * gb * dv5) / d, c2 * dv4, c_r * r * gb * dv5 / d, c5 * dv5));
+    }
+    out
+}
+
+/// Runs [`n16_led_board`] at `host` stops to `t_end`, the switch closing at
+/// `ts` (a stop of its own): `(t, the rail capacitor's current, the 10 uF's,
+/// the 100 uF's (0 without it))`.
+fn n16_led_run(c_r: f64, b: bool, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f64, f64, f64)> {
+    let mut e = Engine::load(&n16_led_board(c_r, b)).unwrap();
+    let mut out = Vec::new();
+    let mut t = 0.0f64;
+    let mut switched = false;
+    while t < t_end {
+        let next = (t + host).min(t_end);
+        if !switched && next >= ts {
+            e.advance(ts).unwrap();
+            e.set_params(&[(7, 0, 1.0)]).unwrap();
+            switched = true;
+            t = ts;
+            out.push((t, e.currents()[1], e.currents()[5], if b { e.currents()[9] } else { 0.0 }));
+            continue;
+        }
+        t = next;
+        e.advance(t).unwrap();
+        out.push((t, e.currents()[1], e.currents()[5], if b { e.currents()[9] } else { 0.0 }));
+    }
+    out
+}
+
+#[test]
+fn n16_an_led_partition_on_a_cell_rail_through_a_load_step_reads_the_rails_slope_against_rk4() {
+    n16_led_check(&[false]);
+}
+
+#[test]
+#[ignore = "N16 item 1 (b), open: with a second stepped partition on the rail, 1.9 of the bound at 39 us (1 us stops), ship-logs/n16/NOTES.md"]
+fn n16_an_led_partition_beside_a_second_stepped_partition_reads_the_rails_slope_against_rk4() {
+    n16_led_check(&[true]);
+}
+
+fn n16_led_check(bs: &[bool]) {
+    // N16 item 1 (b): the LED's anode is an algebraic node of the stepped
+    // partition. Where the rail has moved since that partition's commit
+    // (the load step, or with `b` a second stepped partition's commits),
+    // `hub_draw_rate` must land the node at the present rail on the LED's
+    // exponential before it reads the motion: a Newton step short of it
+    // leaves a residual that, over 1 ps, reads as a rate. Truth: the
+    // algebraic rail's `C_r du/dt` by RK4 (`n16_led_truth`); bound: W0
+    // widened by the 10 uF's own relative error (`n15_bound`).
+    let (c_r, ts) = (10e-6, 3e-3);
+    for &b in bs {
+        for host in [1e-6, 1e-5, 1e-4] {
+            let run = n16_led_run(c_r, b, host, ts, ts + 0.3e-3);
+            let stops: Vec<f64> = run.iter().map(|s| s.0).collect();
+            let truth = n16_led_truth(c_r, b, ts, &stops);
+            // W0 widened by each stepped partition's own relative error
+            // times its share of the rail's slope (`n15_bound`'s, per share).
+            let bound = |i5: f64, i9: f64, (ia, i5a, ib, i9a): (f64, f64, f64, f64)| {
+                let (o5, o9) = ((i5 - i5a) / i5a, if b { (i9 - i9a) / i9a } else { 0.0 });
+                w0_i(ia) + o5.abs() * (ia - ib).abs() + o9.abs() * ib.abs()
+            };
+            let mut worst = (0.0f64, 0.0, 0.0, 0.0);
+            for ((t, i, i5, i9), tr) in run.iter().zip(&truth) {
+                let bd = bound(*i5, *i9, *tr);
+                if (i - tr.0).abs() / bd > worst.0 {
+                    worst = ((i - tr.0).abs() / bd, *t, *i, tr.0);
+                }
+                if *t == ts {
+                    println!("N16 LED load step b {b} host {host:e} at the switch: core {i:.5e} A, truth {:.5e}", tr.0);
+                }
+            }
+            println!("N16 LED load step b {b} host {host:e}: {} stops, worst {:.3} of the bound at {:e} ({:.5e} against {:.5e})", run.len(), worst.0, worst.1, worst.2, worst.3);
+            for ((t, i, i5, i9), tr) in run.iter().zip(&truth) {
+                assert!((i - tr.0).abs() <= bound(*i5, *i9, *tr), "b {b} host {host:e} at {t:e}: {i:e} against {:e}", tr.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn n16_a_quiescent_stepped_cell_rail_under_a_large_capacitor_reads_zero_within_w0() {
+    // N16 item 1 (c): a cell (5 V, 0.1 ohm) with 470 uF across its rail
+    // (device 1; r C 47 us, under the cell's 100 us) feeding 1 ohm into 10
+    // uF (node 2, forced to step; tau 11 us), read from 2 ms on, 180 tau
+    // after power-on: the 10 uF carries
+    // nothing a double can hold (5 e^-180 V), so the rail's slope is 0 and
+    // the rail capacitor reads 0 within W0 (1 nA). `hub_draw_rate`'s solve
+    // over DRAW_RATE_H reads its nodes' motion as `dx / h`: the companions'
+    // `C / h` cancel to an ulp of `C v / h` in the residual, `5e-16 v / h`
+    // of rate, which at 1 ps is ~1e-3 V/s at node 2, `r / (R + r)` of it on
+    // the rail times 470 uF: tens of nA.
+    let mut p = program(3, vec![battery(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 470e-6, 0.0), resistor(2, 1, 2, 1.0), capacitor(3, 2, 0, 10e-6, 0.0)]);
+    p.options.force_stepped = true;
+    for host in [1e-5, 1e-4, 1e-3] {
+        let mut e = Engine::load(&p).unwrap();
+        let (mut t, mut worst, mut n) = (0.0f64, 0.0f64, 0);
+        while t < 20e-3 {
+            t += host;
+            e.advance(t).unwrap();
+            if t >= 2e-3 {
+                worst = worst.max(e.currents()[1].abs());
+                n += 1;
+            }
+        }
+        println!("N16 quiescent rail host {host:e}: {n} stops, worst |i| {worst:.3e} A ({:.3} W0)", worst / w0_i(0.0));
+        assert!(worst <= w0_i(0.0), "host {host:e}: the quiescent rail capacitor read {worst:e} A");
+    }
+}
+
+#[test]
+#[ignore = "N16 item 1 (c), open: 11.8 of the bound at 21.6 tau, the 1 ps companions' rounding (DRAW_RATE_H), ship-logs/n16/NOTES.md"]
+fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_within_w0() {
+    // N16 item 1 (c), the tail: the quiescent board above read at 1 us
+    // stops from 5 to 40 tau (55 to 440 us), where its rail capacitor's
+    // `C_r du/dt` falls from 0.13 A through the nA scale to 0. Closed form
+    // (as `coupled_open`): `v2 = E (1 - e^(-t/tau'))`, `tau' = (R + r) C2`,
+    // `u' = r / (R + r) v2'`. Bound: W0 widened by the 10 uF's own relative
+    // error (`n15_bound`).
+    let (e, r, big_r, c2, c_r) = (5.0, 0.1, 1.0, 10e-6, 470e-6);
+    let mut p = program(3, vec![battery(0, 1, 0, e, r), capacitor(1, 1, 0, c_r, 0.0), resistor(2, 1, 2, big_r), capacitor(3, 2, 0, c2, 0.0)]);
+    p.options.force_stepped = true;
+    let tau = (big_r + r) * c2;
+    let mut eng = Engine::load(&p).unwrap();
+    let (mut worst, mut worst_at, mut t, mut n) = (0.0f64, 0.0f64, 0.0f64, 0);
+    while t < 40.0 * tau {
+        t += 1e-6;
+        eng.advance(t).unwrap();
+        if t < 5.0 * tau {
+            continue;
+        }
+        let dv2 = e / tau * (-t / tau).exp();
+        let (want, own_want) = (c_r * r / (big_r + r) * dv2, c2 * dv2);
+        let (got, own) = (eng.currents()[1], eng.currents()[3]);
+        let own_rel = if own_want > 0.0 { (own - own_want) / own_want } else { 0.0 };
+        let share = (got - want).abs() / n15_bound(want, own_rel.min(1.0));
+        if share > worst {
+            (worst, worst_at) = (share, t);
+        }
+        n += 1;
+    }
+    println!("N16 decay tail: {n} stops, worst {worst:.3} of the bound at {worst_at:e} ({:.1} tau)", worst_at / tau);
+    assert!(worst <= 1.0, "worst {worst} of the bound at {worst_at:e}");
+}
+
+#[test]
+#[ignore]
+fn n16_census_of_r165_chord_fallbacks_on_the_corpus() {
+    // N16 item 1 (d): every board in `N16_CORPUS` (a file of `name\tseconds\t
+    // [program f64s]` lines, scripts/perf/n16-dump.ts: phase 0's circuit) in
+    // five modes, 1 ms host stops to its duration (at most 0.5 s): how
+    // often `note_rail_slope` read the slope and how often each fallback to
+    // the chord stood in (`hub::RAIL_SLOPE_READS`). Prints the boards where
+    // any count is not 0.
+    let Ok(path) = std::env::var("N16_CORPUS") else { return };
+    let text = std::fs::read_to_string(path).unwrap();
+    let modes: [(&str, fn(&mut Options)); 5] = [
+        ("default", |_| {}),
+        ("forceStepped", |o| o.force_stepped = true),
+        ("noRailShortcut", |o| o.no_rail_shortcut = true),
+        ("noSolutionCache", |o| o.no_solution_cache = true),
+        ("trap", |o| o.integration = 1),
+    ];
+    let (mut boards, mut runs, mut fell) = (0, 0, 0);
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let mut parts = line.splitn(3, '\t');
+        let (name, secs, prog) = (parts.next().unwrap(), parts.next().unwrap().parse::<f64>().unwrap(), parts.next().unwrap());
+        let data: Vec<f64> = prog.trim_matches(|c| c == '[' || c == ']').split(',').map(|x| x.trim().parse::<f64>().unwrap()).collect();
+        let Ok(base) = Program::parse(&data) else { println!("{name}: does not parse"); continue };
+        boards += 1;
+        for (mode, set) in modes {
+            let mut p = base.clone();
+            set(&mut p.options);
+            let Ok(mut e) = Engine::load(&p) else { continue };
+            runs += 1;
+            hub::RAIL_SLOPE_READS.with(|c| c.set([0; 5]));
+            let end = secs.min(0.5);
+            let mut t = 0.0f64;
+            let mut err = None;
+            while t < end {
+                t = (t + 1e-3).min(end);
+                if let Err(x) = e.advance(t) {
+                    err = Some(x);
+                    break;
+                }
+            }
+            let c = hub::RAIL_SLOPE_READS.with(|c| c.get());
+            if c.iter().any(|&x| x > 0) || err.is_some() {
+                println!("N16 census {name} {mode}: slope {} | chord: cell segment {}, closed-form term {}, partition unread {}, not finite {}{}", c[0], c[1], c[2], c[3], c[4], err.map_or(String::new(), |x| format!(" (stopped at {t}: {x:?})")));
+            }
+            if c[1..].iter().any(|&x| x > 0) {
+                fell += 1;
+            }
+        }
+    }
+    println!("N16 census: {boards} boards, {runs} runs loaded, {fell} runs with a chord fallback");
+}

@@ -3055,6 +3055,20 @@ impl PartitionedSolver {
         if !self.kernels.is_empty() {
             let rail = self.hub.as_ref().map(|h| h.node);
             self.kernels.carry_direct_charges(&self.voltages, &self.device_kinds, &|n| self.fixed_node[n] || Some(n) == rail, &mut windings);
+            // N16 item 2 (a) (N14V): a capacitor kernel placed as a rail
+            // capacitor carries the charge its twin's record does (in CC the
+            // segment's at `now`, `cc_rail_cap_charges`), not the rail as
+            // last published: its rail terminal is its far one's plus it.
+            for (k, c) in self.fixed_pair_capacitors.iter().enumerate().filter(|(_, c)| devices::kernel::is_kernel_kind(self.device_kinds[c.device_index])) {
+                let vc = in_cc.iter().find(|&&(j, _)| j == k).map_or_else(|| c.vc_at(now), |&(_, vc)| vc);
+                if let Some((_, _, v)) = windings.iter_mut().find(|w| w.0 == c.device_index && w.1 == crate::carry::FAMILY_KERNEL_CHARGE) {
+                    if Some(c.nodes.0) == rail {
+                        v[2] = v[3] + vc;
+                    } else {
+                        v[3] = v[2] - vc;
+                    }
+                }
+            }
         }
         windings.extend(self.fixed_pair_inductors.iter().map(|l| (l.device_index, crate::carry::FAMILY_INDUCTOR, vec![l.winding_at(now)])));
         windings.sort_by_key(|w| w.0);

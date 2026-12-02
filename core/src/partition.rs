@@ -171,6 +171,10 @@ pub struct PartitionBuild {
     pub holds_kernel: Vec<bool>,
     /// The hub rail, when the program has one (README, Rails point 1).
     pub rail: Option<RailTopology>,
+    /// N14 item 1: the plain capacitor kernels `solve` places as rail
+    /// capacitors on a bench supply's hub rail, in device order
+    /// ([`psu_rail_capacitor_kernel`], N16 item 2 (d)).
+    pub rail_capacitor_kernels: Vec<usize>,
     /// node -> whether its boundary value can change after load: the rail
     /// (outside exact mode), and every node a waveform source fixes, directly
     /// or through a source stacked on it (Rails point 7).
@@ -336,6 +340,23 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// message names them (`build`).
 pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
 pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a plain capacitor to a node nothing moves, loads the rail's Newton, not yet built";
+
+/// N14 item 1, N16 item 2 (d): whether kernel `device` is a plain
+/// capacitor kernel (`capacitor_kernel`: two terminals, linear, no
+/// current) from a bench supply's hub rail, outside exact mode (whose rail
+/// is a partition's node), to a node nothing moves, no pin of it in a
+/// partition: one of the rail capacitors, as its catalog twin. The one
+/// decision the DIRECT guard (`build`) and the placement
+/// (`PartitionedSolver::build`, from [`PartitionBuild::rail_capacitor_kernels`])
+/// both read.
+fn psu_rail_capacitor_kernel(program: &Program, device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool) -> bool {
+    let Some(t) = rail.filter(|t| !t.exact && program.devices[t.device].kind != kinds::BATTERY_PACK) else { return false };
+    devices::kernel::capacitor_kernel(device).is_some()
+        && device.pins.len() == 2
+        && device.pins.iter().all(|pin| local_index[pin.node].is_none())
+        && device.pins.iter().filter(|pin| pin.node == t.rail).count() == 1
+        && device.pins.iter().all(|pin| pin.node == t.rail || !moving(pin.node))
+}
 
 pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     let n = program.node_count;
@@ -907,7 +928,8 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             }
         }
     }
-    for device in program.devices.iter().filter(|d| devices::kernel::is_kernel_kind(d.kind)) {
+    let mut rail_capacitor_kernels: Vec<usize> = Vec::new();
+    for (d, device) in program.devices.iter().enumerate().filter(|(_, d)| devices::kernel::is_kernel_kind(d.kind)) {
         let part = device.pins.iter().find_map(|pin| local_index[pin.node]).map(|(p, _)| p);
         // N4 item 2: a kernel with charges steps as a capacitor does; the
         // two-state paths (which assume capacitor-only state) stay behind
@@ -936,8 +958,10 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // the rail's Newton, a segment in CC).
                 None => {
                     let psu_rail = rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK);
-                    let rail_cap = || devices::kernel::capacitor_kernel(device).is_some() && device.pins.iter().filter(|pin| on_rail(pin.node)).count() == 1 && device.pins.iter().all(|pin| on_rail(pin.node) || !moving(pin.node));
-                    (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && psu_rail && !rail_cap()).then_some(KERNEL_DECLINE_DIRECT)
+                    if psu_rail_capacitor_kernel(program, device, rail, &local_index, &moving) {
+                        rail_capacitor_kernels.push(d);
+                    }
+                    (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && psu_rail && !rail_capacitor_kernels.contains(&d)).then_some(KERNEL_DECLINE_DIRECT)
                 }
             }
         };
@@ -965,6 +989,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         holds_junction,
         holds_kernel,
         rail,
+        rail_capacitor_kernels,
         live,
         ramp_node,
         reads,
