@@ -4686,6 +4686,19 @@ impl PartitionedSolver {
         if hub.direct_kernels.iter().any(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize])) {
             return false;
         }
+        // N18 item 2: an owed slope not yet read is bounded when it is kept
+        // (`rail_end_slope` keeps none past `LAZY_I_LIMIT / C`), else the
+        // chord stands in: where every chord is bounded the decision needs
+        // neither, and the slope stays owed.
+        if matches!(&hub.state.rail_slope, crate::rails::RailSlope::Owed { cache, .. } if cache.get().is_none()) && self.rail_unmodelled() && hub.state.cell_path.is_none() {
+            let chords = hub.caps.iter().all(|&(k, _)| {
+                let cap = &self.fixed_pair_capacitors[k as usize];
+                (cap.c * Self::cell_cap_chord(cap, now)).abs() <= LAZY_I_LIMIT
+            });
+            if chords {
+                return true;
+            }
+        }
         hub.caps.iter().all(|&(k, _)| {
             let cap = &self.fixed_pair_capacitors[k as usize];
             (cap.c * self.cell_cap_rate(cap, now)).abs() <= LAZY_I_LIMIT
@@ -4733,9 +4746,16 @@ impl PartitionedSolver {
         }
         // R165 (N15): the rail's slope at the end of the hub's last step
         // (`rail_end_slope`), held to the next solve, signed by the pins.
-        if let Some(slope) = hub.state.rail_slope {
+        if let Some(slope) = self.rail_slope() {
             return if cap.nodes.0 == hub.node { slope } else { -slope };
         }
+        Self::cell_cap_chord(cap, now)
+    }
+
+    /// [`Self::cell_cap_rate`] where the slope is not read: the rate of the
+    /// rail capacitor's last move, 0 at an instant it did not move.
+    #[inline]
+    fn cell_cap_chord(cap: &FixedPairCapacitor, now: f64) -> f64 {
         if cap.t0 == now && cap.t0 > cap.prev.0 {
             return (cap.d_v - cap.prev.1) / (cap.t0 - cap.prev.0);
         }
