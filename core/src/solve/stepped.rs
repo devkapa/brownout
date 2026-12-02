@@ -90,6 +90,13 @@ pub const H_MIN: f64 = 1e-8;
 /// the algebraic rows carry none), so 1 ps costs nothing at the nA scale
 /// (N16's 1e-3 V/s of rounding was the companions' cancellation).
 pub(crate) const DRAW_RATE_H: f64 = 1e-12;
+
+#[cfg(test)]
+thread_local! {
+    /// The committed state slots the last [`SteppedSolver::hub_draw_rate`]
+    /// read (N18's tests judge its rate against the exact law at them).
+    pub(crate) static DRAW_RATE_STATE: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 pub const H_MAX: f64 = 1e-2;
 pub const ACTIVE_H_MAX: f64 = 2e-3;
 pub const QUIET_FRACTION: f64 = 0.1;
@@ -2580,6 +2587,58 @@ fn stamp_step_but_ideal_caps(
     stamp_junctions(&shape.junctions, size, a, b, x, bnd);
     crate::solve::stamp_shape_kernels(shape, size, a, b, x, bnd);
     stamp_kernel_charges(shape, h, vc_from, i_prev, method, size, a, b, x, bnd);
+}
+
+/// N18 (N17V F1): how fast each state but an esr-0 capacitor's moves the
+/// right-hand side of a stepped partition's stamp at the nodes `x` (the
+/// rail as `ext`), per second, its nodes held: `d b / dt` in
+/// `stamp_two_terminal`'s convention (a branch current `a -> b` growing at
+/// `di` moves `b[a]` by `-di` and `b[b]` by `+di`), `size` long. Read in the
+/// continuous limit, with no `1 / h`: an esr capacitor's charge moves its
+/// branch current `(v - vc) / esr` at `-i / (esr C)`; a winding's current
+/// moves at `(v - dcr i) / L`, a coupled pair's by `L^-1 (v - dcr i)`.
+/// [`SteppedSolver::hub_draw_rate`] adds it to its motion, where the
+/// companions over 1 ps carry these rates only inside the landing's
+/// residual, which it does not read as a motion.
+fn state_forcing(shape: &DynShape, vc: &[f64], x: &[f64], bnd: &Bnd, size: usize) -> Vec<f64> {
+    let mut f = vec![0.0; size];
+    let mut branch = |pa: &DynPin, pb: &DynPin, di: f64| {
+        if let Some(l) = bnd.local(pa) {
+            f[l] -= di;
+        }
+        if let Some(l) = bnd.local(pb) {
+            f[l] += di;
+        }
+    };
+    let across = |pa: &DynPin, pb: &DynPin| pin_voltage(pa, x, bnd) - pin_voltage(pb, x, bnd);
+    let dcr = |r: f64| if r.is_finite() { r.max(0.0) } else { 0.0 };
+    for (k, cap) in shape.capacitors.iter().enumerate() {
+        if cap.esr == 0.0 {
+            continue;
+        }
+        let i = (across(&cap.pins[0], &cap.pins[1]) - vc[k]) / cap.esr;
+        branch(&cap.pins[0], &cap.pins[1], -i / (cap.esr * cap.c));
+    }
+    let nc = shape.capacitors.len();
+    for (k, ind) in shape.inductors.iter().enumerate() {
+        use crate::kinds::inductor_param::{DCR, L};
+        let i = vc[nc + k];
+        let di = (across(&ind.pins[0], &ind.pins[1]) - dcr(ind.params[DCR]) * i) / ind.params[L].max(1e-30);
+        branch(&ind.pins[0], &ind.pins[1], di);
+    }
+    let nl = nc + shape.inductors.len();
+    for (k, m) in shape.coupled.iter().enumerate() {
+        use crate::kinds::coupled_param::{DCR1, DCR2, L1, L2};
+        let slot = nl + 2 * k;
+        let (i1, i2) = (vc[slot], vc[slot + 1]);
+        let e1 = across(&m.pins[0], &m.pins[1]) - dcr(m.params[DCR1]) * i1;
+        let e2 = across(&m.pins[2], &m.pins[3]) - dcr(m.params[DCR2]) * i2;
+        let (l1, l2, mm) = (m.params[L1].max(1e-12), m.params[L2].max(1e-12), passives::coupled_mutual(&m.params));
+        let det = l1 * l2 - mm * mm;
+        branch(&m.pins[0], &m.pins[1], (l2 * e1 - mm * e2) / det);
+        branch(&m.pins[2], &m.pins[3], (l1 * e2 - mm * e1) / det);
+    }
+    f
 }
 
 /// The rail's capacitor cluster in a partition: the local nodes the rail
@@ -5347,9 +5406,14 @@ impl SteppedSolver {
         let rail = self.rail?;
         let part = self.partitions.get(&p)?;
         let sens = part.sens.as_ref()?;
-        if !part.hub || part.two.is_some() || part.holds_free_ic_supply || part.shape.kernels.is_some() {
+        // A thermistor never sits here (a thermistor in the hub rail's
+        // partition declines at load, partition.rs W1h H4c), so its body
+        // temperature, which has no companion, needs no rate below.
+        if !part.hub || part.two.is_some() || part.holds_free_ic_supply || part.shape.kernels.is_some() || !part.shape.thermistors.is_empty() {
             return None;
         }
+        #[cfg(test)]
+        DRAW_RATE_STATE.with(|v| v.borrow_mut().clone_from(&part.vc));
         let n = part.shape.n;
         let size = n + 1;
         let holds = self.hold_table();
@@ -5415,20 +5479,40 @@ impl SteppedSolver {
         // is `r - J dx`; what is left on those rows is the landing's second
         // order, which the rate below does not read (N16 item 1 (b): read
         // as a motion over 1 ps, it was amplified by `1 / h`).
-        let mut dx: Vec<f64> = (0..n).map(|k| if state_row[k] { 0.0 } else { r[k] }).collect();
-        lu.solve(&mut dx).ok()?;
+        let mut land: Vec<f64> = (0..n).map(|k| if state_row[k] { 0.0 } else { r[k] }).collect();
+        lu.solve(&mut land).ok()?;
         for k in 0..n {
-            r[k] -= a[k * size..k * size + n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>();
+            r[k] -= a[k * size..k * size + n].iter().zip(&land).map(|(a, d)| a * d).sum::<f64>();
         }
+        // N18 (N17V F1): every other state's own rate at the landed nodes,
+        // as the motion of the right-hand side it gives (`None`: no such
+        // state, and the motion below is N17's bit for bit).
+        let forcing = if part.shape.capacitors.iter().any(|c| c.esr != 0.0) || !part.shape.inductors.is_empty() || !part.shape.coupled.is_empty() {
+            let landed: Vec<f64> = (0..=n).map(|k| if k < n { z[k] + land[k] } else { u }).collect();
+            Some(state_forcing(&part.shape, &part.vc, &landed, &bnd, size))
+        } else {
+            None
+        };
         // Then the motion over `DRAW_RATE_H` from there: the states move by
         // the current they take, the other nodes follow them (their rows
-        // held at 0, the algebraic constraint's own derivative).
+        // held at 0, the algebraic constraint's own derivative, plus what
+        // the other states' motion moves on them).
         let mut dx: Vec<f64> = (0..n).map(|k| if state_row[k] { r[k] } else { 0.0 }).collect();
+        if let Some(f) = &forcing {
+            for k in 0..n {
+                dx[k] += DRAW_RATE_H * f[k];
+            }
+        }
         lu.solve(&mut dx).ok()?;
         let mut s: Vec<f64> = (0..n).map(|k| -a[k * size + n]).collect();
         lu.solve(&mut s).ok()?;
         let row = &a[n * size..];
-        let rate = row[..n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>() / DRAW_RATE_H;
+        let mut rate = row[..n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>() / DRAW_RATE_H;
+        if let Some(f) = &forcing {
+            // The draw is `A_n x - b_n`: a state that moves its own
+            // right-hand side on the rail's row moves the draw directly.
+            rate -= f[n];
+        }
         let g = row[n] + row[..n].iter().zip(&s).map(|(a, s)| a * s).sum::<f64>();
         (rate.is_finite() && g.is_finite()).then_some((rate, g))
     }

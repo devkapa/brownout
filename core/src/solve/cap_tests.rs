@@ -1475,6 +1475,236 @@ fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_w
     assert!(worst <= 1.0, "worst {worst} of the bound at {worst_at:e}");
 }
 
+// ---- N18 (N17V F1): every dynamic element's rate enters a hub partition's draw rate ----
+
+/// N18's boards: a cell (5 V, 0.5 ohm) whose rail (node 1) carries a rail
+/// capacitor (device 1, 10 uF) and a switch (device 5) putting 10 ohm (node
+/// 3, device 4) across it, and a forced-stepped hub partition behind
+/// device 2 (a resistor from the rail into node 2) whose only state is not
+/// an esr-0 capacitor: `Esr` 1 ohm into 10 uF with esr 0.1 ohm; `Ind` 10
+/// ohm into 1 mH to ground; `Coupled` 10 ohm into winding 1 of a coupled
+/// pair (1 mH, 1 mH, k 0.9; device 3), winding 2 (node 4) closed by 10 ohm
+/// (device 6).
+#[derive(Clone, Copy, Debug)]
+enum N18Kind {
+    Esr,
+    Ind,
+    Coupled,
+}
+
+const N18_E: f64 = 5.0;
+const N18_R: f64 = 0.5;
+const N18_CR: f64 = 10e-6;
+const N18_RL: f64 = 10.0;
+
+fn n18_board(kind: N18Kind) -> Program {
+    let mut d = vec![battery(0, 1, 0, N18_E, N18_R), capacitor(1, 1, 0, N18_CR, 0.0), resistor(4, 3, 0, N18_RL), switch(5, 1, 3, false)];
+    let pins = |ns: &[usize]| ns.iter().map(|&n| pin(n)).collect::<Vec<_>>();
+    let nodes = match kind {
+        N18Kind::Esr => {
+            d.extend([resistor(2, 1, 2, 1.0), capacitor(3, 2, 0, 10e-6, 0.1)]);
+            4
+        }
+        N18Kind::Ind => {
+            d.extend([resistor(2, 1, 2, 10.0), Device { kind: kinds::INDUCTOR, component_index: 3, pins: pins(&[2, 0]), params: vec![1e-3, 0.0, 0.0], blob: vec![] }]);
+            4
+        }
+        N18Kind::Coupled => {
+            d.extend([
+                resistor(2, 1, 2, 10.0),
+                Device { kind: kinds::COUPLED_INDUCTOR, component_index: 3, pins: pins(&[2, 0, 4, 0]), params: vec![1e-3, 1e-3, 0.9, 0.0, 0.0], blob: vec![] },
+                resistor(6, 4, 0, 10.0),
+            ]);
+            5
+        }
+    };
+    // Device index = component index (`set_params` and `currents` read the former).
+    d.sort_by_key(|d| d.component_index);
+    let mut p = program(nodes, d);
+    p.options.force_stepped = true;
+    p
+}
+
+/// [`n18_board`]'s algebraic rail at the partition's state `y` (`vc` for
+/// `Esr`, winding 1's current, and winding 2's for `Coupled`) at `t`, the
+/// switch closing at `ts`: `(C_r u', the partition's draw, y')`, the
+/// right-hand rate (the switch's conductance as at `t`). The partition
+/// draws `i` (`(u - vc) / R'` with `R' = 1.1` for `Esr`, winding 1's
+/// current for the windings), so the rail is `u = (E - r i) / (1 + r G_L)`
+/// (for `Esr`, `u = (E + (r/R') vc) / (1 + r/R' + r G_L)`) and `C_r u' =
+/// -C_r r / (1 + r G_L) i'`, with `i' = -vc' / (R' + r / (1 + r G_L))` for
+/// `Esr` (`u'` following `vc'`). `rail`: the rail `u` to read the rate at
+/// (the core's present one) in place of the algebraic one.
+fn n18_rate(kind: N18Kind, ts: f64, t: f64, y: &[f64], rail: Option<f64>) -> (f64, f64, Vec<f64>) {
+    let (e, r, c_r) = (N18_E, N18_R, N18_CR);
+    let g_l = if t >= ts { 1.0 / N18_RL } else { 0.0 };
+    let (l1, l2) = (1e-3f64, 1e-3f64);
+    let m = 0.9 * (l1 * l2).sqrt();
+    let rp = 1.1;
+    let u = rail.unwrap_or(match kind {
+        N18Kind::Esr => (e + (r / rp) * y[0]) / (1.0 + r / rp + r * g_l),
+        _ => (e - r * y[0]) / (1.0 + r * g_l),
+    });
+    let (i, di, dy) = match kind {
+        N18Kind::Esr => {
+            let i = (u - y[0]) / rp;
+            let dvc = i / 10e-6;
+            (i, -dvc / (rp + r / (1.0 + r * g_l)), vec![dvc])
+        }
+        N18Kind::Ind => {
+            let di = (u - 10.0 * y[0]) / 1e-3;
+            (y[0], di, vec![di])
+        }
+        N18Kind::Coupled => {
+            let (v1, v2) = (u - 10.0 * y[0], -10.0 * y[1]);
+            let det = l1 * l2 - m * m;
+            let d = vec![(l2 * v1 - m * v2) / det, (l1 * v2 - m * v1) / det];
+            (y[0], d[0], d)
+        }
+    };
+    (-c_r * r / (1.0 + r * g_l) * di, i, dy)
+}
+
+/// The truth of [`n18_board`] from rest by RK4 at 1 ns ([`n18_rate`], the
+/// algebraic rail):
+/// `(C_r u', the partition's draw)` at each of `stops`.
+fn n18_truth(kind: N18Kind, ts: f64, stops: &[f64]) -> Vec<(f64, f64)> {
+    let n = if matches!(kind, N18Kind::Coupled) { 2 } else { 1 };
+    let dt: f64 = 1e-9;
+    let (mut t, mut y) = (0.0f64, vec![0.0; n]);
+    let mut out = Vec::new();
+    for &s in stops {
+        while t < s - 1e-15 {
+            let h = dt.min(s - t);
+            let h = if t < ts && t + h > ts { ts - t } else { h };
+            let add = |y: &[f64], k: &[f64], c: f64| -> Vec<f64> { y.iter().zip(k).map(|(y, k)| y + c * k).collect() };
+            let k1 = n18_rate(kind, ts, t, &y, None).2;
+            let k2 = n18_rate(kind, ts, t + h / 2.0, &add(&y, &k1, h / 2.0), None).2;
+            let k3 = n18_rate(kind, ts, t + h / 2.0, &add(&y, &k2, h / 2.0), None).2;
+            let k4 = n18_rate(kind, ts, t + h, &add(&y, &k3, h), None).2;
+            for j in 0..n {
+                y[j] += h / 6.0 * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
+            }
+            t += h;
+        }
+        t = s;
+        let (rate, i, _) = n18_rate(kind, ts, s, &y, None);
+        out.push((rate, i));
+    }
+    out
+}
+
+/// Runs [`n18_board`] at `host` stops to `t_end`, the switch closing at
+/// `ts` (a stop of its own): `(t, the rail capacitor's current, the rail,
+/// the partition's committed state the slope read)`.
+fn n18_run(kind: N18Kind, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f64, f64, Vec<f64>)> {
+    let mut e = Engine::load(&n18_board(kind)).unwrap();
+    // The state the slope read: the committed slots of its last
+    // `hub_draw_rate` (read after the current, which publishes it).
+    let read = |e: &mut Engine, t: f64| {
+        let i = e.currents()[1];
+        let n = if matches!(kind, N18Kind::Coupled) { 2 } else { 1 };
+        (t, i, e.voltages()[1], stepped::DRAW_RATE_STATE.with(|v| v.borrow()[..n].to_vec()))
+    };
+    let mut out = Vec::new();
+    let mut t = 0.0f64;
+    let mut switched = false;
+    while t < t_end {
+        let next = (t + host).min(t_end);
+        if !switched && next >= ts {
+            e.advance(ts).unwrap();
+            e.set_params(&[(5, 0, 1.0)]).unwrap();
+            switched = true;
+            t = ts;
+            out.push(read(&mut e, t));
+            continue;
+        }
+        t = next;
+        e.advance(t).unwrap();
+        out.push(read(&mut e, t));
+    }
+    out
+}
+
+fn n18_check(kind: N18Kind, ts: f64, t_end: f64, hosts: &[f64]) {
+    // N17V F1: `hub_draw_rate` read a state row only where an esr-0
+    // capacitor sits, so a partition whose state is an esr capacitor's
+    // charge or a winding's current read a draw rate of 0 (N15's two-stamp
+    // code read 0 too: ship-logs/n18/NOTES.md). Two checks at every stop:
+    // (1) the slope itself: the reading against the exact law
+    // ([`n18_rate`]) at the committed state `hub_draw_rate` read and the
+    // present rail, within W0; (2) against the truth (the algebraic rail's
+    // `C_r du/dt` by RK4, [`n18_truth`]) within W0 widened by how far that
+    // law at that state and rail is from the truth: the stepped state's and
+    // the rail's own error, which this change does not touch (read through
+    // the rate's own law: a winding's `i'` is a difference of near-equal
+    // terms, so its relative error is not the current's, `n15_bound`'s
+    // proxy). A slope of 0, or one missing a state's rate, fails both.
+    let mut over = Vec::new();
+    for &host in hosts {
+        let run = n18_run(kind, host, ts, t_end);
+        let stops: Vec<f64> = run.iter().map(|s| s.0).collect();
+        let truth = n18_truth(kind, ts, &stops);
+        let (mut worst_law, mut worst) = ((0.0f64, 0.0), (0.0f64, 0.0, 0.0, 0.0, 0.0));
+        for ((t, i, u, y), (ia, _)) in run.iter().zip(&truth) {
+            let law = n18_rate(kind, ts, *t, y, Some(*u)).0;
+            let q = (i - law).abs() / w0_i(law);
+            if q > worst_law.0 {
+                worst_law = (q, *t);
+            }
+            let q = (i - ia).abs() / (w0_i(*ia) + (law - ia).abs());
+            if q > worst.0 {
+                worst = (q, *t, *i, *ia, law);
+            }
+            if *t == ts {
+                println!("N18 {kind:?} host {host:e} at the switch: core {i:.5e} A, truth {ia:.5e}, the law at its state {law:.5e}");
+            }
+        }
+        println!(
+            "N18 {kind:?} host {host:e}: {} stops; against the law at its state worst {:.3} W0 at {:e}; against the truth worst {:.3} of the bound at {:e} ({:.5e} against {:.5e}, the law {:.5e})",
+            run.len(),
+            worst_law.0,
+            worst_law.1,
+            worst.0,
+            worst.1,
+            worst.2,
+            worst.3,
+            worst.4
+        );
+        if worst_law.0 > 1.0 || worst.0 > 1.0 {
+            over.push(format!("host {host:e}: {:.3} W0 against the law at {:e}; {:.3} of the bound against the truth at {:e}", worst_law.0, worst_law.1, worst.0, worst.1));
+        }
+    }
+    assert!(over.is_empty(), "{kind:?}: {over:#?}");
+}
+
+#[test]
+fn n18_an_esr_capacitor_in_a_stepped_hub_partition_moves_the_rails_slope_against_rk4() {
+    n18_check(N18Kind::Esr, 20e-6, 80e-6, &[1e-6, 1e-5]);
+}
+
+#[test]
+fn n18_an_inductor_in_a_stepped_hub_partition_moves_the_rails_slope_against_rk4() {
+    n18_check(N18Kind::Ind, 100e-6, 300e-6, &[1e-6, 1e-5, 1e-4]);
+}
+
+#[test]
+fn n18_a_coupled_winding_in_a_stepped_hub_partition_moves_the_rails_slope_against_rk4() {
+    n18_check(N18Kind::Coupled, 100e-6, 300e-6, &[1e-6, 1e-5, 1e-4]);
+}
+
+#[test]
+fn n18_a_thermistor_never_sits_in_a_hub_partition() {
+    // N18 item 1 (c): a thermistor's body temperature has no companion (its
+    // `R(T)` is stamped at the committed temperature) and a thermistor in
+    // the hub rail's partition declines at load (partition.rs, W1h H4c), so
+    // `hub_draw_rate` never meets one. This pins that.
+    let mut p = n18_board(N18Kind::Ind);
+    p.devices.retain(|d| d.component_index != 3);
+    p.devices.push(Device { kind: kinds::THERMISTOR, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![100.0, 3950.0, 0.007, 1e-3, 25.0], blob: vec![] });
+    assert_eq!(Engine::load(&p).err().map(|e| e.code), Some(crate::error::ERR_UNSUPPORTED_TOPOLOGY));
+}
+
 #[test]
 #[ignore]
 fn n16_census_of_r165_chord_fallbacks_on_the_corpus() {
