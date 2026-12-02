@@ -2536,14 +2536,24 @@ fn stamp_step(
     a: &mut [f64],
     b: &mut [f64],
 ) {
-    stamp_step_caps(shape, live_params, h, vc_from, i_prev, method, ic_ctx, bnd, size, x, a, b, true);
+    stamp_linear_base(shape, size, a, b, live_params, bnd);
+    for (i, cap) in shape.capacitors.iter().enumerate() {
+        let contrib = companion(cap, h, vc_from[i], i_prev[i], method);
+        stamp_two_terminal(size, a, b, &cap.pins[0], &cap.pins[1], contrib.conductance, contrib.injection, bnd);
+    }
+    stamp_state_devices(shape, live_params, h, vc_from, i_prev, method, size, a, b, bnd);
+    stamp_ics_into_dyn(size, a, b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x);
+    stamp_junctions(&shape.junctions, size, a, b, x, bnd);
+    crate::solve::stamp_shape_kernels(shape, size, a, b, x, bnd);
+    stamp_kernel_charges(shape, h, vc_from, i_prev, method, size, a, b, x, bnd);
 }
 
-/// [`stamp_step`], its esr-0 capacitors left out unless `ideal_caps`
-/// (R165, N17: [`SteppedSolver::hub_draw_rate`] reads the current they
-/// take from the rest, with no `C / h` companion to cancel).
+/// [`stamp_step`] without its esr-0 capacitors (R165, N17:
+/// [`SteppedSolver::hub_draw_rate`] reads the current they take from the
+/// rest, with no `C / h` companion to cancel). Its own copy, so the step's
+/// stamp, on every hot path, is untouched.
 #[allow(clippy::too_many_arguments)]
-fn stamp_step_caps(
+fn stamp_step_but_ideal_caps(
     shape: &DynShape,
     live_params: &HashMap<usize, Vec<f64>>,
     h: f64,
@@ -2556,11 +2566,10 @@ fn stamp_step_caps(
     x: &[f64],
     a: &mut [f64],
     b: &mut [f64],
-    ideal_caps: bool,
 ) {
     stamp_linear_base(shape, size, a, b, live_params, bnd);
     for (i, cap) in shape.capacitors.iter().enumerate() {
-        if !ideal_caps && cap.esr == 0.0 {
+        if cap.esr == 0.0 {
             continue;
         }
         let contrib = companion(cap, h, vc_from[i], i_prev[i], method);
@@ -5330,9 +5339,10 @@ impl SteppedSolver {
     /// solved for that motion directly, `dx = J^-1 r` with `r` the current
     /// each esr-0 capacitor takes at the landed nodes (read with no `C / h`
     /// to cancel) and 0 on the rows no state gives, so no two solutions are
-    /// differenced and nothing is divided by `h` but the motion itself (N17). `None` where it is not read so: a
-    /// two-state step or a held free supply, a kernel, a capacitor reaching
-    /// the rail (its draw follows the rail's own rate), nothing committed.
+    /// differenced and nothing is divided by `h` but the motion itself
+    /// (N17). `None` where it is not read so: a two-state step or a held
+    /// free supply, a kernel, a capacitor reaching the rail (its draw
+    /// follows the rail's own rate), nothing committed.
     pub(crate) fn hub_draw_rate(&self, p: usize, u: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64)> {
         let rail = self.rail?;
         let part = self.partitions.get(&p)?;
@@ -5373,7 +5383,7 @@ impl SteppedSolver {
         // (c): ~1e-3 V/s of rounding at 1 ps).
         let mut a = vec![0.0; size * size];
         let mut b = vec![0.0; size];
-        stamp_step_caps(&part.shape, live_params, DRAW_RATE_H, &part.vc, &part.i_prev, Method::Be, &ic_ctx, &bnd, size, &z, &mut a, &mut b, false);
+        stamp_step_but_ideal_caps(&part.shape, live_params, DRAW_RATE_H, &part.vc, &part.i_prev, Method::Be, &ic_ctx, &bnd, size, &z, &mut a, &mut b);
         let mut r: Vec<f64> = (0..n).map(|k| b[k] - a[k * size..(k + 1) * size].iter().zip(&z).map(|(a, z)| a * z).sum::<f64>()).collect();
         // The backward Euler Jacobian over `DRAW_RATE_H`: those capacitors'
         // `C / h` added; a row they reach carries a state, the others are
