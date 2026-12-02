@@ -251,38 +251,87 @@ fn a_rail_capacitor_on_a_rail_that_holds_between_its_solves_reads_zero_after_eac
 }
 
 #[test]
-fn a_rail_capacitor_on_a_rail_stepped_draws_move_reads_the_rate_of_its_last_move() {
+fn a_rail_capacitor_on_a_rail_stepped_draws_move_reads_the_rails_end_of_step_slope() {
     // E 5, r 1, 10 uF across the rail; 220 ohm from the rail to node 2, an
     // LED and 10 uF from node 2 to ground: the LED's partition is stepped
     // (a junction beside a capacitor), so its draws move the rail at each of
-    // its commits and nothing models the rail between them (ruling (a): the
-    // published rail is linear between its solves). At each instant the
-    // capacitor reads `C_r (u_k - u_j) / (t_k - t_j)` of the published rail,
-    // `j` the last earlier instant at which the rail moved, when the rail
-    // moved at this instant, else 0; the cell's current closes KCL with it.
+    // its commits and nothing models the rail between them. R165 (N15): at
+    // each instant the capacitor reads `C_r du/dt` of the rail at the end of
+    // the hub's last step (`rail_end_slope`), not the chord of its last move
+    // (before N15: `C_r (u_k - u_j) / (t_k - t_j)` from the last earlier
+    // instant `j` it moved, else 0). By hand: the rail is `u = E - r I`,
+    // `I = (u - v2) / R`, so with node 2 held `du/dt = r / (R + r) dv2/dt`,
+    // and `C2 dv2/dt` is what KCL at node 2 leaves the 10 uF at the
+    // published voltages, the 220 ohm's current less the LED's (devices 2
+    // and 3): the reading is `C_r r / (R + r) (i2 - i3) / C2` (the cell's
+    // drain, 1e-6 of it here, aside). Neither the 10 uF's own published
+    // current (its step's companion, 0.45 % high at the first 10 ns commit)
+    // nor the rail's rate read 1 ns on (`rail_rate`, a trapezoid step from
+    // that commit: 4.5 % high) is the instant's. Once the LED conducts the
+    // hand value is a difference of two near-equal currents at node 2 as
+    // published, which the rail's re-publish moves by its step sensitivity
+    // (`x + s (u - u_p)`) where the reading holds the charge: W0 while the
+    // LED is off, 5 % of it after (1.3 % measured, as the hub's own band).
+    // The cell's current closes KCL with it.
     let p = program(3, vec![battery(0, 1, 0, 5.0, 1.0), capacitor(1, 1, 0, 10e-6, 0.0), resistor(2, 1, 2, 220.0), led(3, 2, 0), capacitor(4, 2, 0, 10e-6, 0.0)]);
     let c_r = 10e-6;
     let mut eng = Engine::load(&p).unwrap();
-    let (mut last_move, mut u_prev, mut t) = ((0.0f64, eng.voltages()[1]), eng.voltages()[1], 0.0f64);
-    let mut moved_instants = 0;
+    let (mut t, mut worst, mut stops) = (0.0f64, [0.0f64; 2], 0);
     while t < 20e-3 {
         t = eng.next_event_time().min(20e-3);
         eng.advance(t).unwrap();
-        let u = eng.voltages()[1];
-        let want = if u.to_bits() != u_prev.to_bits() {
-            let rate = (u - last_move.1) / (t - last_move.0);
-            last_move = (t, u);
-            moved_instants += 1;
-            c_r * rate
+        let (i2, i3) = (eng.currents()[2], eng.currents()[3]);
+        let want = c_r * 1.0 / 221.0 * (i2 - i3) / 10e-6;
+        let got = eng.currents()[1];
+        let on = usize::from(i3 > 1e-3 * i2);
+        worst[on] = worst[on].max((got - want).abs() / w0_i(want));
+        if on == 0 {
+            within_w0(got, want, &format!("rail capacitor at {t} against C_r r/(R + r) (i2 - i3)/C2, the LED off"));
         } else {
-            0.0
-        };
-        u_prev = u;
-        within_w0(eng.currents()[1], want, &format!("rail capacitor at {t}"));
+            assert!((got - want).abs() <= w0_i(want) + 0.05 * want.abs(), "rail capacitor at {t}: {got:e} against C_r r/(R + r) (i2 - i3)/C2 {want:e}, the LED on");
+        }
         let (v, i) = (eng.voltages(), eng.currents());
         within_w0(-i[0], i[2] + i[1] + static_part::NODE_RSHUNT_G * v[1], &format!("KCL at the rail at {t}"));
+        stops += 1;
     }
-    assert!(moved_instants > 10, "the stepped draws moved the rail at {moved_instants} instants");
+    println!("N15 LED board: {stops} stops, worst {:.3} W0 with the LED off, {:.3} W0 on, against C_r r/(R + r) (i2 - i3)/C2", worst[0], worst[1]);
+    assert!(stops > 10, "the stepped draws moved the rail at {stops} instants");
+}
+
+#[test]
+fn n15_the_end_of_step_slope_rolls_back_and_carries_across_a_reload() {
+    // R165 (N15): the slope is the rail's state (`RailState::rail_slope`):
+    // a snapshot restored reads it to the bit again, and a reload from the
+    // carry (which holds none of it: the reload's first rail solve finds
+    // it again from the carried charges) reads within the bound of the run
+    // that never reloaded at each stop after.
+    let p = n15_board(1e-6);
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(0.4e-3).unwrap();
+    let snap = e.snapshot();
+    e.advance(0.6e-3).unwrap();
+    let first = e.currents()[1];
+    e.restore(&snap);
+    assert_eq!(e.currents()[1].to_bits(), {
+        let mut f = Engine::load(&p).unwrap();
+        f.advance(0.4e-3).unwrap();
+        f.currents()[1].to_bits()
+    }, "the restored reading at 0.4 ms");
+    e.advance(0.6e-3).unwrap();
+    assert_eq!(e.currents()[1].to_bits(), first.to_bits(), "the reading at 0.6 ms after a rollback");
+    let mut warm = p.clone();
+    warm.carry = e.carry_take().expect("a carry").to_vec();
+    warm.options.start_time = 0.6e-3;
+    let mut w = Engine::load(&warm).unwrap();
+    println!("N15 reload at 0.6 ms: run {first:e}, reload's seed {:e}", w.currents()[1]);
+    within_w0(w.currents()[1], first, "the reload's seed against the run");
+    for t in [0.61e-3, 0.7e-3, 0.85e-3, 1e-3] {
+        e.advance(t).unwrap();
+        w.advance(t).unwrap();
+        let (got, want) = (w.currents()[1], e.currents()[1]);
+        println!("N15 reload at {t:e}: reload {got:e} run {want:e}");
+        within_w0(got, want, &format!("reloaded at {t:e}"));
+    }
 }
 
 #[test]
@@ -996,3 +1045,179 @@ fn a_board_whose_steps_all_pass_the_guard_is_bit_for_bit_what_it_was() {
 }
 
 
+
+// ---- N15 (R165): a capacitor on a stepped cell rail publishes the rail's end-of-step slope ----
+
+/// N15's board: a cell (5 V, 0.5 ohm) whose rail feeds 220 ohm into 1 uF
+/// (node 2; forced to step, so nothing models the rail between its solves),
+/// a rail capacitor `c_r` (device 1) and a switch (device 5) putting 10 ohm
+/// (node 3) across the rail.
+fn n15_board(c_r: f64) -> Program {
+    let mut p = program(4, vec![battery(0, 1, 0, 5.0, 0.5), capacitor(1, 1, 0, c_r, 0.0), resistor(2, 1, 2, 220.0), capacitor(3, 2, 0, 1e-6, 0.0), resistor(4, 3, 0, 10.0), switch(5, 1, 3, false)]);
+    p.options.force_stepped = true;
+    p
+}
+
+/// The truth of [`n15_board`] from `t = 0` (`v2 = 0`) with the switch
+/// closing at `ts`, by RK4 at 1 ns: `(t, u, C_r u')` at each of `stops`,
+/// and the 1 uF's current, for the algebraic rail the core models (`u = (E + (r/R) v2) / (1 + r/R
+/// + r/RL)`, `C_r` not in it: Rails point 7) and for the physical one
+/// (`C_r u' = (E - u)/r - (u - v2)/R - u/RL`, from `u(0)` the algebraic
+/// one's), which carries the `r C_r` transient the model leaves out.
+fn n15_truth(c_r: f64, ts: f64, stops: &[f64], physical: bool) -> Vec<(f64, f64, f64, f64)> {
+    let (e, r, big_r, c2, rl) = (5.0, 0.5, 220.0, 1e-6, 10.0);
+    let g_l = |t: f64| if t >= ts { 1.0 / rl } else { 0.0 };
+    let alg_u = |v2: f64, t: f64| (e + (r / big_r) * v2) / (1.0 + r / big_r + r * g_l(t));
+    // State: (v2, u) (u used only by the physical rail).
+    let f = |t: f64, v2: f64, u: f64| -> (f64, f64) {
+        if physical {
+            ((u - v2) / (big_r * c2), ((e - u) / r - (u - v2) / big_r - u * g_l(t)) / c_r)
+        } else {
+            let u = alg_u(v2, t);
+            ((u - v2) / (big_r * c2), 0.0)
+        }
+    };
+    let dt: f64 = 1e-9;
+    let (mut t, mut v2, mut u) = (0.0f64, 0.0f64, alg_u(0.0, 0.0));
+    let mut out = Vec::new();
+    for &s in stops {
+        while t < s - 1e-15 {
+            let h = dt.min(s - t);
+            // A step never straddles the switch.
+            let h = if t < ts && t + h > ts { ts - t } else { h };
+            let (k1a, k1b) = f(t, v2, u);
+            let (k2a, k2b) = f(t + h / 2.0, v2 + h / 2.0 * k1a, u + h / 2.0 * k1b);
+            let (k3a, k3b) = f(t + h / 2.0, v2 + h / 2.0 * k2a, u + h / 2.0 * k2b);
+            let (k4a, k4b) = f(t + h, v2 + h * k3a, u + h * k3b);
+            v2 += h / 6.0 * (k1a + 2.0 * k2a + 2.0 * k3a + k4a);
+            u += h / 6.0 * (k1b + 2.0 * k2b + 2.0 * k3b + k4b);
+            t += h;
+        }
+        t = s;
+        if physical {
+            let (_, du) = f(s, v2, u);
+            out.push((s, u, c_r * du, (u - v2) / big_r));
+        } else {
+            // The right-hand rate: `u' = (r/R)/a v2'`, `a` after any switch at `s`.
+            let ua = alg_u(v2, s);
+            let a = 1.0 + r / big_r + r * g_l(s);
+            out.push((s, ua, c_r * (r / big_r) / a * (ua - v2) / (big_r * c2), (ua - v2) / big_r));
+        }
+    }
+    out
+}
+
+/// Runs [`n15_board`] at `host` stops to `t_end`, the switch closing at `ts`
+/// (a stop of its own, read after the edit): `(t, u, the rail capacitor's
+/// current, the 1 uF's)` at each stop.
+fn n15_run(c_r: f64, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f64, f64, f64)> {
+    let mut e = Engine::load(&n15_board(c_r)).unwrap();
+    let mut out = Vec::new();
+    let mut t = 0.0f64;
+    let mut switched = ts >= t_end;
+    while t < t_end {
+        let next = (t + host).min(t_end);
+        if !switched && next >= ts {
+            e.advance(ts).unwrap();
+            e.set_params(&[(5, 0, 1.0)]).unwrap();
+            switched = true;
+            t = ts;
+            out.push((t, e.voltages()[1], e.currents()[1], e.currents()[3]));
+            continue;
+        }
+        t = next;
+        e.advance(t).unwrap();
+        out.push((t, e.voltages()[1], e.currents()[1], e.currents()[3]));
+    }
+    out
+}
+
+/// Runs [`n15_board`] (1 uF on the rail, no switch) to 1 ms at `host`
+/// stops (0: at every event).
+fn n15_decay_run(host: f64) -> Vec<(f64, f64, f64, f64)> {
+    if host > 0.0 {
+        return n15_run(1e-6, host, 1.0, 1e-3);
+    }
+    let mut e = Engine::load(&n15_board(1e-6)).unwrap();
+    let mut out = Vec::new();
+    let mut t = 0.0f64;
+    while t < 1e-3 {
+        t = e.next_event_time().min(1e-3).max(t + 1e-12);
+        e.advance(t).unwrap();
+        out.push((t, e.voltages()[1], e.currents()[1], e.currents()[3]));
+    }
+    out
+}
+
+/// R165's bound on a stepped cell rail's capacitor (N15): W0 of the
+/// algebraic rail's `C_r du/dt`, widened by the relative error the hub
+/// partition's own capacitor reads at that stop (`own`, its current against
+/// the same truth's): the rail's slope is `r / (R + r)` of that
+/// capacitor's rate, so the stepped solution's own error is in both, and
+/// this change does not touch it.
+fn n15_bound(want: f64, own: f64) -> f64 {
+    w0_i(want) + own.abs() * want.abs()
+}
+
+#[test]
+fn n15_a_load_step_on_a_stepped_cell_rail_reads_the_rails_slope_after_it_not_its_jump() {
+    // R165 (N15 item 2): 100 uF on the rail (device 1), the 10 ohm load
+    // switched in at 0.5 ms through r 0.5 ohm (0.476 A, the rail -0.237 V).
+    // Before, the reading at the switch was the chord of the jump over the
+    // hub's last step, `C dV / h`: -23.75 A at 1 us stops, -2.37 A at 10
+    // us, -5.35 A at 100 us (t1-before.log). The model's rail is algebraic
+    // (Rails point 7), so the truth is its right-hand `C_r du/dt` (RK4 at 1
+    // ns, `n15_truth`): +2.74e-4 A there, then falling with the 1 uF's
+    // charge. The physical rail's `r C_r` transient (-0.499 A at the step,
+    // tau 47.6 us) is the one the model leaves out (README), printed beside.
+    let ts = 0.5e-3;
+    for host in [1e-6, 1e-5, 1e-4, 1.7e-4] {
+        let run = n15_run(100e-6, host, ts, ts + 0.3e-3);
+        let stops: Vec<f64> = run.iter().map(|s| s.0).collect();
+        let (alg, phys) = (n15_truth(100e-6, ts, &stops, false), n15_truth(100e-6, ts, &stops, true));
+        let mut worst = 0.0f64;
+        for ((t, _, i, i2), ((_, _, ia, i2a), (_, _, ip, _))) in run.iter().zip(alg.iter().zip(&phys)) {
+            let own = (i2 - i2a) / i2a;
+            let bound = n15_bound(*ia, own);
+            worst = worst.max((i - ia).abs() / bound);
+            if *t == ts {
+                println!("N15 load step host {host:e} at the switch: core {i:.5e} A, algebraic {ia:.5e}, physical {ip:.4e}");
+                within_w0(*i, *ia, &format!("host {host:e}: at the switch, the rail's right-hand slope"));
+            }
+            assert!((i - ia).abs() <= bound, "host {host:e} at {t:e}: {i:e} against {ia:e} (the 1 uF's own error {own:e})");
+        }
+        println!("N15 load step host {host:e}: {} stops, worst {worst:.3} of the bound", run.len());
+    }
+}
+
+#[test]
+fn n15_a_decaying_stepped_cell_rail_reads_its_end_of_step_slope_at_every_cadence() {
+    // R165 (N15 item 2): 1 uF on the rail of `n15_board`, no switch, at six
+    // host cadences to 1 ms against the algebraic rail's `C_r du/dt` (RK4).
+    // Before, the end reading was +29.4 % (events, 1 ms), +26.5 % (100 us),
+    // +2.3 % (10 us), +0.23 % (1 us) over the truth (t1-before.log); the
+    // chord lagged by about half the hub's last step, which the host cuts.
+    // Now each stop reads within W0 widened by the 1 uF's own relative error
+    // there (`n15_bound`; it reads -0.50 % at 370 us stops), and the end
+    // readings of the six agree within 0.5 % of the truth.
+    let mut ends = Vec::new();
+    for host in [0.0, 1e-6, 1e-5, 1e-4, 3.7e-4, 1e-3] {
+        let run = n15_decay_run(host);
+        let stops: Vec<f64> = run.iter().map(|s| s.0).collect();
+        let alg = n15_truth(1e-6, 1.0, &stops, false);
+        let mut worst = (0.0f64, 0.0f64);
+        for ((t, _, i, i2), (_, _, ia, i2a)) in run.iter().zip(&alg) {
+            let own = (i2 - i2a) / i2a;
+            worst = (worst.0.max((i - ia).abs() / w0_i(*ia)), worst.1.max((i - ia).abs() / n15_bound(*ia, own)));
+            assert!((i - ia).abs() <= n15_bound(*ia, own), "host {host:e} at {t:e}: {i:e} against {ia:e} (the 1 uF's own error {own:e})");
+        }
+        let (_, _, i, _) = run.last().unwrap();
+        let ia = alg.last().unwrap().2;
+        println!("N15 decaying rail host {host:e}: {} stops, worst {:.3} W0, {:.3} of the bound; end {i:.5e} against {ia:.5e} ({:+.3} %)", run.len(), worst.0, worst.1, 100.0 * (i / ia - 1.0));
+        assert!((i - ia).abs() <= 5e-3 * ia, "host {host:e}: the end reading {i:e} against {ia:e}");
+        ends.push(*i);
+    }
+    let (lo, hi) = ends.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    println!("N15 decaying rail: end readings over six cadences {lo:.5e} to {hi:.5e} ({:.3} %)", 100.0 * (hi - lo) / lo);
+    assert!(hi - lo <= 5e-3 * lo, "the end readings depend on the cadence: {ends:?}");
+}

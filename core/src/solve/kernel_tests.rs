@@ -2020,10 +2020,10 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin()
     // a cell's hub rail (the rail to ground, and the rail to a 3 V source)
     // is a direct device of the rail. A cell's rail is algebraic and its
     // catalog rail capacitor follows it (`publish_fixed_pair_capacitors`:
-    // `C dV/dt` of the rail as published, the rail's last move's rate where
-    // nothing models it between solves): the kernel's charge current is
-    // `C(v)` times the same rate (`kernel_rail_rate`, its anchor in
-    // `RailState::rail_anchor`). Against the twin at six host cadences:
+    // `C dV/dt` of the rail as published, the rail's end-of-step slope where
+    // nothing models it between solves, R165): the kernel's charge current
+    // is `C(v)` times the same rate (`kernel_rail_rate`,
+    // `RailState::rail_slope`). Against the twin at six host cadences:
     // every voltage and current within W0 (1e-4 V + 1e-3, 1e-6 A + 1e-3),
     // its `elementI` the twin capacitor's; a nonlinear charge (`c1` 0.2
     // uF/V) as `C(v) / c` of the linear one's at every stop (the charge
@@ -2077,15 +2077,14 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin()
                 let w0 = 1e-4 + 1e-3 * u;
                 worst.2 = worst.2.max((v[1] - u).abs() / w0);
                 assert!((v[1] - u).abs() <= w0, "to {to} stepped {stepped} host {host:e} at {t:e}: the rail {} against {u}", v[1]);
-                // Stepped, the published rate is the chord over the rail's
-                // last move (ruling (a): linear between solves), the twin's
-                // too: it lags the tangent by about `h / 2 tau` of a step
-                // `h` (the hub's steps grow to tens of us here), so there
-                // the twin is the bound (W0, above) and the closed form a
-                // sanity check at 15 % (the worst lag measured in the log);
-                // on the coupled path, W0.
+                // Stepped, the published rate is the rail's slope at the end
+                // of the hub's last step (R165, N15: `rail_end_slope`), the
+                // twin's too; before N15 it was the chord over the rail's
+                // last move, which lagged the tangent by about `h / 2 tau`
+                // of a step `h` (55 % at the end, inside the floor). W0 on
+                // both paths.
                 let iq = c * 0.5 / 220.5 * 5.0 / tau * (-t / tau).exp();
-                let w0 = 1e-6 + if stepped { 0.15 } else { 1e-3 } * iq.abs();
+                let w0 = 1e-6 + 1e-3 * iq.abs();
                 if stepped {
                     worst.4 = worst.4.max((i[3] - iq).abs() / iq.abs());
                 } else {

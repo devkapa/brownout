@@ -5739,12 +5739,29 @@ Constants, all from P3:35-38 unless marked new:
        current resolves to");
      - where the rail holds between its solves (no closed-form or stepped
        hub partition moves it), `0`, the step's included;
-     - where stepped hub partitions or the fallback drive move it and
-       nothing models the motion (ruling (a), linear between its solves),
-       the rate of its last move, `C (dV_k - dV_j)/(t_k - t_j)` from the
-       last earlier instant `j` at which it moved, and `0` at an instant at
-       which it did not: the companion over the rail's last step, as a
-       stepped capacitor publishes;
+     - where stepped hub partitions move it and nothing models the motion
+       (ruling (a), linear between its solves), the rail's slope at the end
+       of the hub's last step (ruling R165, N15: `rail_end_slope`), held to
+       the next solve: with the rail `u = (E - r A0)/(1 + r G)`, `du/dt =
+       (dE/dt - r Σ dI_p/dt) / (1 + r G)`, each stepped hub partition's draw
+       moving at `dI_p/dt` with the rail held and `G` its instantaneous
+       slope `dI_p/du`, both from one backward Euler solve over
+       `DRAW_RATE_H` (1 ps) from its committed state at the present rail
+       (`SteppedSolver::hub_draw_rate`: its capacitors' charges held, its
+       other nodes at that rail), and `dE/dt` the drain's line as on the
+       coupled path. It is the rail's rate after a load step (the jump's
+       charge is in no current, below), not the chord of the jump over the
+       hub's last step, `C ΔV / h`, which it was before (-2.4 A at 10 us
+       stops for 100 uF and a 0.48 A step through 0.5 ohm, -24 A at 1 us),
+       and on a curving rail it does not lag by half that step (+29 % at 1
+       ms stops before). A two-state step, a kernel or a capacitor to the
+       rail in a hub partition, or a closed-form hub partition with no
+       coupled path (the fallback drive), keeps the rate of the rail's last
+       move, `C (dV_k - dV_j)/(t_k - t_j)` from the last earlier instant
+       `j` at which it moved, and `0` at an instant at which it did not.
+       Pins: `solve/cap_tests.rs` `n15_*` against an RK4 of the algebraic
+       rail at six cadences, within W0 widened by the hub partition's own
+       capacitor's relative error at the stop;
      - with any `esr`: the same. The capacitor's own `esr·C` lag is the same
        transient as the unmodelled `r·C_rail` (both are the charge's
        exchange with the cell), so it is left out with it; the device's
