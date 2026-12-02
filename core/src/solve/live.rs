@@ -328,7 +328,9 @@ impl RampEval {
         let mut slope = self.node_rate_ending(r.parent_node, t);
         if let Some(src) = self.wave_of.get(r.device_index).filter(|&&w| w != u32::MAX).map(|&w| &self.sources[w as usize]) {
             let running = src.ramp.filter(|ramp| t > ramp.t0 && t <= ramp.t0 + ramp.len);
-            let ended = src.ended.filter(|ramp| t > ramp.t0 && t <= src.ended_at);
+            // N16 item 2 (b): the part that ran, to its end or to the edge
+            // that replaced it, whichever came first.
+            let ended = src.ended.filter(|ramp| t > ramp.t0 && t <= src.ended_at.min(ramp.t0 + ramp.len));
             if let Some(ramp) = running.or(ended) {
                 let s = (ramp.v_to - ramp.v_from) / ramp.len;
                 slope += if r.parent_is_pos { -s } else { s };
@@ -436,6 +438,25 @@ mod rate_tests {
         wave.refresh_ramping();
         for (t, want) in [(3e-3, 1250.0), (3.5e-3, -2500.0), (4e-3, -2500.0), (4.5e-3, 0.0)] {
             assert_eq!(wave.node_rate_ending(1, t), want, "then a fall from 3 ms: the rate ending at {t:e}");
+        }
+    }
+
+    #[test]
+    fn n16_a_ramp_replaced_after_its_end_rates_nothing_past_its_end() {
+        // N16 item 2 (b) (N14V): the ended window was `(start, ended_at]`,
+        // which a ramp replaced only after its own end (here the ramp over
+        // [1, 5] ms, its source's next edge at 7 ms) holds open past the
+        // end: an instant in (5, 7] ms read its slope. The window is the
+        // part that ran, `(start, min(ended_at, start + len)]`.
+        let pulse = Pulse::from_params(&[0.0, 5.0, 1e-3, 4e-3, 1e-3, 1e-3, 10e-3]);
+        let mut wave = RampEval::new(vec![ResolvedSource { device_index: 0, parent_node: 0, child_node: 1, parent_is_pos: false }], 2, 1);
+        wave.wave_of[0] = 0;
+        let ramp = RampSeg { t0: 1e-3, len: 4e-3, v_from: 0.0, v_to: 5.0 };
+        wave.sources.push(WaveSource { device: 0, schedule: Schedule::Pulse(pulse), slot: Some(0), value: 0.0, level_index: 0, drive: false, slot_value: 0.0, ramp: Some(ramp), ended: None, ended_at: f64::NEG_INFINITY, next: None, version: 0, watch_gen: 0, sine: false, watch_until: 0.0 });
+        wave.sources[0].replace_ramp(None, 7e-3);
+        wave.refresh_ramping();
+        for (t, want) in [(3e-3, 1250.0), (5e-3, 1250.0), (5e-3 + 1e-13, 0.0), (6e-3, 0.0), (7e-3, 0.0)] {
+            assert_eq!(wave.node_rate_ending(1, t), want, "replaced at 7 ms: the rate ending at {t:e}");
         }
     }
 }

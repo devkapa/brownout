@@ -2290,3 +2290,53 @@ fn n14_a_nonlinear_charge_on_a_bench_supplys_rail_still_declines() {
     // Newton and its CC segment, not yet built.
     declines_with(&psu_rail_charge_board(true, 50.0, 0, 2e-7), KERNEL_DECLINE_DIRECT);
 }
+
+#[test]
+fn n16_a_capacitor_kernel_on_a_bench_supplys_rail_carries_the_segments_charge_as_its_twin_between_rail_solves() {
+    // N16 item 2 (a) (N14V): in CC the rail capacitors' charge is the
+    // closed-form segment's (`cc_rail_cap_charges`: `seg.at(now)`), which
+    // the twin's capacitor record carries; the kernel's family 11 record
+    // wrote its terminals as published (`self.voltages[rail]`), which holds
+    // the rail's last solve. Carried mid-segment at host stops that are not
+    // rail solves, the kernel's `v0 - v1` must be the twin's `vc`, bit for
+    // bit to ground (before: 1 to 4 ulp off at 0.05 and 0.137 ms).
+    let mut worst = 0.0f64;
+    for t in [0.05e-3, 0.137e-3, 0.3e-3, 0.77e-3] {
+        let take = |k: bool| {
+            let mut e = Engine::load(&psu_rail_charge_board(k, 50.0, 0, 0.0)).expect("loads");
+            // Stops of 1 us up to `t`: the segment runs on between them.
+            let mut s = 0.0f64;
+            while s < t {
+                s = (s + 1e-6).min(t);
+                e.advance(s).expect("advances");
+            }
+            e.carry_take().expect("a carry").to_vec()
+        };
+        let (ck, ct) = (take(true), take(false));
+        let (rk, rt) = (crate::carry::records(&ck).unwrap(), crate::carry::records(&ct).unwrap());
+        let k = rk.iter().find(|r| r.device == 2 && r.family == crate::carry::FAMILY_KERNEL_CHARGE).expect("the kernel's record");
+        let v = crate::carry::kernel_record_voltages(TEST_CHARGE_KIND, k.values).expect("its voltages");
+        let vc = rt.iter().find(|r| r.device == 2 && r.family == crate::carry::FAMILY_CAPACITOR).expect("the twin's record").values[0];
+        let d = ((v[0] - v[1]) - vc).abs();
+        worst = worst.max(d / vc.abs());
+        println!("N16 2(a) carry at {t:e}: kernel v0 - v1 {:.15e}, twin vc {vc:.15e} ({:.3e} V)", v[0] - v[1], d);
+        assert_eq!(d, 0.0, "at {t:e}: the kernel carries {} against the twin's {vc}", v[0] - v[1]);
+    }
+    println!("N16 2(a): worst relative {worst:.3e}");
+}
+
+#[test]
+fn n16_a_capacitor_kernel_placed_as_a_rail_capacitor_is_one_derived_device() {
+    // N16 item 2 (c) (N14V): a capacitor kernel on a bench supply's rail is
+    // placed as a fixed-pair capacitor and is a kernel too, so
+    // `derived_devices` listed it twice and a window logged its current
+    // twice (`compute_derived`'s `i_log`). Each device once.
+    for k in [true, false] {
+        let solver = super::PartitionedSolver::build(&psu_rail_charge_board(k, 50.0, 0, 0.0)).expect("builds");
+        let mut seen = std::collections::BTreeSet::new();
+        for &d in solver.derived_devices.iter() {
+            assert!(seen.insert(d), "kernel {k}: device {d} listed twice in {:?}", &solver.derived_devices[..]);
+        }
+        assert!(seen.contains(&2), "kernel {k}: the charge is derived");
+    }
+}

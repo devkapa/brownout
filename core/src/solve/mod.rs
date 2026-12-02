@@ -3640,7 +3640,7 @@ impl PartitionedSolver {
         for &p in &cc_switch {
             stepped.set_parked(p, true);
         }
-        let partition::PartitionBuild { partitions, local_index, fixed, resolved, kinds: partition_kinds, multi_capacitor_partitions, rail, live, reads, hub, .. } = pb;
+        let partition::PartitionBuild { partitions, local_index, fixed, resolved, kinds: partition_kinds, multi_capacitor_partitions, rail, live, reads, hub, rail_capacitor_kernels, .. } = pb;
 
         let node_count = program.node_count;
         let device_count = program.devices.len();
@@ -3830,26 +3830,23 @@ impl PartitionedSolver {
         // so the CC segment, the CC entry's demand, the re-aim, the snapshot
         // and the charge count it. Not in `cap_devices`: its KCL is its
         // kernel's (`kcl_kernels`, `with_kernel_charge`).
-        if let Some(t) = rail.filter(|t| !t.exact && program.devices[t.device].kind != kinds::BATTERY_PACK) {
-            for (d, device) in program.devices.iter().enumerate().filter(|(_, d)| devices::kernel::is_kernel_kind(d.kind) && d.pins.len() == 2) {
-                let (u, w) = (device.pins[0].node, device.pins[1].node);
-                if (u == t.rail) == (w == t.rail) || local_index[u].is_some() || local_index[w].is_some() {
-                    continue;
-                }
-                if let Some(c) = devices::kernel::capacitor_kernel(device) {
-                    fixed_pair_capacitors.push(FixedPairCapacitor {
-                        device_index: d,
-                        nodes: (u, w),
-                        d_v: fixed[u].expect("a fixed node always carries a voltage") - fixed[w].expect("a fixed node always carries a voltage"),
-                        c,
-                        esr: 0.0,
-                        leak_g: 0.0,
-                        vc0: 0.0,
-                        t0: program.options.start_time,
-                        prev: (program.options.start_time, 0.0),
-                    });
-                }
-            }
+        // N16 item 2 (d): `partition::build` decides which (the same
+        // predicate as its DIRECT guard, `psu_rail_capacitor_kernel`).
+        for &d in &rail_capacitor_kernels {
+            let device = &program.devices[d];
+            let (u, w) = (device.pins[0].node, device.pins[1].node);
+            let c = devices::kernel::capacitor_kernel(device).expect("a rail capacitor kernel is a plain capacitor");
+            fixed_pair_capacitors.push(FixedPairCapacitor {
+                device_index: d,
+                nodes: (u, w),
+                d_v: fixed[u].expect("a fixed node always carries a voltage") - fixed[w].expect("a fixed node always carries a voltage"),
+                c,
+                esr: 0.0,
+                leak_g: 0.0,
+                vc0: 0.0,
+                t0: program.options.start_time,
+                prev: (program.options.start_time, 0.0),
+            });
         }
         let fixed_pair_device: BTreeSet<usize> = fixed_pair_capacitors.iter().map(|c| c.device_index).chain(fixed_pair_inductors.iter().map(|l| l.device_index)).collect();
         let partition_cap_devices: Vec<usize> = cap_devices.iter().map(|&(d, _, _)| d).filter(|d| !fixed_pair_device.contains(d)).collect();
@@ -3882,7 +3879,9 @@ impl PartitionedSolver {
         derived_devices.extend(led_devices.iter().map(|e| e.device_index));
         derived_devices.extend(array_devices.iter().map(|e| e.device_index));
         let kernels = devices::kernel::place_all(program, |_| true, |node| DynPin { local: None, node }).map_or_else(devices::kernel::KernelSet::default, |set| *set);
-        derived_devices.extend(kernels.devices());
+        // N16 item 2 (c): a capacitor kernel placed as a rail capacitor (N14
+        // item 1) is listed once, with the fixed-pair capacitors.
+        derived_devices.extend(kernels.devices().into_iter().filter(|d| !fixed_pair_capacitors.iter().any(|c| c.device_index == *d)));
         derived_devices.extend(thevenin.iter().map(|&(d, _, _): &(usize, usize, f64)| d));
         let watch_dependents = build_watch_dependents(&ics, &local_index, &partition_kinds);
         let partition_total = partition_kinds.len();
