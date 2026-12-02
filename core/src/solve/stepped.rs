@@ -85,13 +85,10 @@ pub const H_MIN: f64 = 1e-8;
 
 /// R165 (N15): the backward Euler step [`SteppedSolver::hub_draw_rate`]
 /// reads a hub partition's draw rate over: a picosecond, so a mode as fast
-/// as a nanosecond reads its rate within 1e-3. N16 item 1 (c): the
-/// companions' `C / h` cancel in the residual to an ulp of `C v / h`, so
-/// the motion carries `eps v / h` of rate (~1e-3 V/s at a node): on a
-/// 470 uF rail capacitor 11.8 W0 at the nA scale
-/// (`n16_a_stepped_cell_rails_decay_tail_...`, ignored, open). 100 ps tried:
-/// the tail's worst fell to 1.4 of its bound, but a quiescent rail at 1 ms
-/// stops read 7 nA where 1 ps read 0 (ship-logs/n16/NOTES.md).
+/// as a nanosecond reads its rate within 1e-3. N17: no `1 / h` amplifies
+/// rounding there (the residual is read without the companions `C / h`, and
+/// the algebraic rows carry none), so 1 ps costs nothing at the nA scale
+/// (N16's 1e-3 V/s of rounding was the companions' cancellation).
 pub(crate) const DRAW_RATE_H: f64 = 1e-12;
 pub const H_MAX: f64 = 1e-2;
 pub const ACTIVE_H_MAX: f64 = 2e-3;
@@ -2539,8 +2536,33 @@ fn stamp_step(
     a: &mut [f64],
     b: &mut [f64],
 ) {
+    stamp_step_caps(shape, live_params, h, vc_from, i_prev, method, ic_ctx, bnd, size, x, a, b, true);
+}
+
+/// [`stamp_step`], its esr-0 capacitors left out unless `ideal_caps`
+/// (R165, N17: [`SteppedSolver::hub_draw_rate`] reads the current they
+/// take from the rest, with no `C / h` companion to cancel).
+#[allow(clippy::too_many_arguments)]
+fn stamp_step_caps(
+    shape: &DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    h: f64,
+    vc_from: &[f64],
+    i_prev: &[f64],
+    method: Method,
+    ic_ctx: &IcStampCtx,
+    bnd: &Bnd,
+    size: usize,
+    x: &[f64],
+    a: &mut [f64],
+    b: &mut [f64],
+    ideal_caps: bool,
+) {
     stamp_linear_base(shape, size, a, b, live_params, bnd);
     for (i, cap) in shape.capacitors.iter().enumerate() {
+        if !ideal_caps && cap.esr == 0.0 {
+            continue;
+        }
         let contrib = companion(cap, h, vc_from[i], i_prev[i], method);
         stamp_two_terminal(size, a, b, &cap.pins[0], &cap.pins[1], contrib.conductance, contrib.injection, bnd);
     }
@@ -5305,9 +5327,10 @@ impl SteppedSolver {
     /// One backward Euler solve over [`DRAW_RATE_H`] from the committed
     /// state: the states barely move, so the nodes move by `DRAW_RATE_H`
     /// times their rate (off by `DRAW_RATE_H / tau` of the fastest mode),
-    /// solved for that motion directly, `dx = -J^-1 r` with `r` the
-    /// committed state's residual (minus the capacitors' currents), so no
-    /// two solutions are differenced. `None` where it is not read so: a
+    /// solved for that motion directly, `dx = J^-1 r` with `r` the current
+    /// each esr-0 capacitor takes at the landed nodes (read with no `C / h`
+    /// to cancel) and 0 on the rows no state gives, so no two solutions are
+    /// differenced and nothing is divided by `h` but the motion itself (N17). `None` where it is not read so: a
     /// two-state step or a held free supply, a kernel, a capacitor reaching
     /// the rail (its draw follows the rail's own rate), nothing committed.
     pub(crate) fn hub_draw_rate(&self, p: usize, u: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64)> {
@@ -5340,46 +5363,57 @@ impl SteppedSolver {
         };
         let bnd = Bnd::new(voltages).with_holds(holds).at_time(ramps, part.t).with_ext(rail, n).hold_power_at(u);
         // The committed nodes at the present rail `u`.
-        let mut z: Vec<f64> = part.x[..n].iter().copied().chain(std::iter::once(u)).collect();
+        let z: Vec<f64> = part.x[..n].iter().copied().chain(std::iter::once(u)).collect();
         if rail_capacitors(&part.shape, &bnd, &z, u).is_some() {
             return None;
         }
-        // An esr-0 capacitor's charge as the nodes `z` hold it, so its
-        // companion adds nothing to the residual there.
-        let held = |z: &[f64]| -> Vec<f64> {
-            let mut vc = part.vc.clone();
-            for (k, cap) in part.shape.capacitors.iter().enumerate() {
-                if cap.esr == 0.0 {
-                    vc[k] = pin_voltage(&cap.pins[0], z, &bnd) - pin_voltage(&cap.pins[1], z, &bnd);
-                }
-            }
-            vc
-        };
-        let stamp = |z: &[f64]| -> (Vec<f64>, Vec<f64>) {
-            let mut a = vec![0.0; size * size];
-            let mut b = vec![0.0; size];
-            stamp_step(&part.shape, live_params, DRAW_RATE_H, &held(z), &part.i_prev, Method::Be, &ic_ctx, &bnd, size, z, &mut a, &mut b);
-            (a, b)
-        };
-        let residual = |a: &[f64], b: &[f64], z: &[f64]| -> Vec<f64> { (0..n).map(|k| b[k] - a[k * size..(k + 1) * size].iter().zip(z).map(|(a, z)| a * z).sum::<f64>()).collect() };
-        let (a, b) = stamp(&z);
+        // N17: everything but the esr-0 capacitors, so the residual at `z`
+        // is the current each capacitor's nodes leave it, read without the
+        // `C / h` companions that cancel to an ulp of `C v / h` (N16 item 1
+        // (c): ~1e-3 V/s of rounding at 1 ps).
+        let mut a = vec![0.0; size * size];
+        let mut b = vec![0.0; size];
+        stamp_step_caps(&part.shape, live_params, DRAW_RATE_H, &part.vc, &part.i_prev, Method::Be, &ic_ctx, &bnd, size, &z, &mut a, &mut b, false);
+        let mut r: Vec<f64> = (0..n).map(|k| b[k] - a[k * size..(k + 1) * size].iter().zip(&z).map(|(a, z)| a * z).sum::<f64>()).collect();
+        // The backward Euler Jacobian over `DRAW_RATE_H`: those capacitors'
+        // `C / h` added; a row they reach carries a state, the others are
+        // the nodes no state gives.
         let mut jac = vec![0.0; n * n];
-        for r in 0..n {
-            jac[r * n..(r + 1) * n].copy_from_slice(&a[r * size..r * size + n]);
+        for k in 0..n {
+            jac[k * n..(k + 1) * n].copy_from_slice(&a[k * size..k * size + n]);
+        }
+        let mut state_row = vec![false; n];
+        for (i, cap) in part.shape.capacitors.iter().enumerate() {
+            if cap.esr != 0.0 {
+                continue;
+            }
+            let g = companion(cap, DRAW_RATE_H, part.vc[i], part.i_prev[i], Method::Be).conductance;
+            let (la, lb) = (bnd.local(&cap.pins[0]).filter(|&l| l < n), bnd.local(&cap.pins[1]).filter(|&l| l < n));
+            for l in [la, lb].into_iter().flatten() {
+                jac[l * n + l] += g;
+                state_row[l] = true;
+            }
+            if let (Some(la), Some(lb)) = (la, lb) {
+                jac[la * n + lb] -= g;
+                jac[lb * n + la] -= g;
+            }
         }
         let lu = crate::lu::lu_factor(jac, n).ok()?;
         // First its nodes no state gives, at the present rail (the rail may
-        // have moved since the commit; a load step moves it at once): the
-        // solve from `z` lands there, its states moved `DRAW_RATE_H` on.
-        let mut dx = residual(&a, &b, &z);
+        // have moved since the commit; a load step moves it at once): one
+        // Newton step, the states held. Its residual there, to first order,
+        // is `r - J dx`; what is left on those rows is the landing's second
+        // order, which the rate below does not read (N16 item 1 (b): read
+        // as a motion over 1 ps, it was amplified by `1 / h`).
+        let mut dx: Vec<f64> = (0..n).map(|k| if state_row[k] { 0.0 } else { r[k] }).collect();
         lu.solve(&mut dx).ok()?;
-        for (zk, d) in z.iter_mut().zip(&dx) {
-            *zk += d;
+        for k in 0..n {
+            r[k] -= a[k * size..k * size + n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>();
         }
-        // Then the motion over `DRAW_RATE_H` from there, the states held
-        // where they stand.
-        let (a, b) = stamp(&z);
-        let mut dx = residual(&a, &b, &z);
+        // Then the motion over `DRAW_RATE_H` from there: the states move by
+        // the current they take, the other nodes follow them (their rows
+        // held at 0, the algebraic constraint's own derivative).
+        let mut dx: Vec<f64> = (0..n).map(|k| if state_row[k] { r[k] } else { 0.0 }).collect();
         lu.solve(&mut dx).ok()?;
         let mut s: Vec<f64> = (0..n).map(|k| -a[k * size + n]).collect();
         lu.solve(&mut s).ok()?;

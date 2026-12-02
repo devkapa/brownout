@@ -1311,7 +1311,11 @@ fn n16_led_truth(c_r: f64, b: bool, ts: f64, stops: &[f64]) -> Vec<(f64, f64, f6
 
 /// Runs [`n16_led_board`] at `host` stops to `t_end`, the switch closing at
 /// `ts` (a stop of its own): `(t, the rail capacitor's current, the 10 uF's,
-/// the 100 uF's (0 without it))`.
+/// the 100 uF's (0 without it))`, the last two as their resistors carry them
+/// at the published voltages (`(v2 - v4) / 1k`, `(u - v5) / 10`): the
+/// instantaneous currents the rail's slope reads, not their steps' chords
+/// (N17: a partition's own state error moves the two apart, by opposite
+/// signs on B at 100 us stops).
 fn n16_led_run(c_r: f64, b: bool, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f64, f64, f64)> {
     let mut e = Engine::load(&n16_led_board(c_r, b)).unwrap();
     let mut out = Vec::new();
@@ -1324,14 +1328,19 @@ fn n16_led_run(c_r: f64, b: bool, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f
             e.set_params(&[(7, 0, 1.0)]).unwrap();
             switched = true;
             t = ts;
-            out.push((t, e.currents()[1], e.currents()[5], if b { e.currents()[9] } else { 0.0 }));
+            out.push(n16_led_reading(&e, t, b));
             continue;
         }
         t = next;
         e.advance(t).unwrap();
-        out.push((t, e.currents()[1], e.currents()[5], if b { e.currents()[9] } else { 0.0 }));
+        out.push(n16_led_reading(&e, t, b));
     }
     out
+}
+
+fn n16_led_reading(e: &Engine, t: f64, b: bool) -> (f64, f64, f64, f64) {
+    let v = e.voltages();
+    (t, e.currents()[1], (v[2] - v[4]) / 1000.0, if b { (v[1] - v[5]) / 10.0 } else { 0.0 })
 }
 
 #[test]
@@ -1340,7 +1349,6 @@ fn n16_an_led_partition_on_a_cell_rail_through_a_load_step_reads_the_rails_slope
 }
 
 #[test]
-#[ignore = "N16 item 1 (b), open: with a second stepped partition on the rail, 1.9 of the bound at 39 us (1 us stops), ship-logs/n16/NOTES.md"]
 fn n16_an_led_partition_beside_a_second_stepped_partition_reads_the_rails_slope_against_rk4() {
     n16_led_check(&[true]);
 }
@@ -1351,10 +1359,13 @@ fn n16_led_check(bs: &[bool]) {
     // (the load step, or with `b` a second stepped partition's commits),
     // `hub_draw_rate` must land the node at the present rail on the LED's
     // exponential before it reads the motion: a Newton step short of it
-    // leaves a residual that, over 1 ps, reads as a rate. Truth: the
-    // algebraic rail's `C_r du/dt` by RK4 (`n16_led_truth`); bound: W0
-    // widened by the 10 uF's own relative error (`n15_bound`).
+    // leaves a residual that, over 1 ps, reads as a rate (N17: and the
+    // rate is read with no `1 / h` on what is left). Truth: the algebraic
+    // rail's `C_r du/dt` by RK4 (`n16_led_truth`); bound: W0 widened by each
+    // partition's own relative error in the current the slope reads (its
+    // instantaneous one, `n16_led_reading`), times its share.
     let (c_r, ts) = (10e-6, 3e-3);
+    let mut over = Vec::new();
     for &b in bs {
         for host in [1e-6, 1e-5, 1e-4] {
             let run = n16_led_run(c_r, b, host, ts, ts + 0.3e-3);
@@ -1377,11 +1388,12 @@ fn n16_led_check(bs: &[bool]) {
                 }
             }
             println!("N16 LED load step b {b} host {host:e}: {} stops, worst {:.3} of the bound at {:e} ({:.5e} against {:.5e})", run.len(), worst.0, worst.1, worst.2, worst.3);
-            for ((t, i, i5, i9), tr) in run.iter().zip(&truth) {
-                assert!((i - tr.0).abs() <= bound(*i5, *i9, *tr), "b {b} host {host:e} at {t:e}: {i:e} against {:e}", tr.0);
+            if worst.0 > 1.0 {
+                over.push(format!("b {b} host {host:e} at {:e}: {:e} against {:e} ({:.3} of the bound)", worst.1, worst.2, worst.3, worst.0));
             }
         }
     }
+    assert!(over.is_empty(), "{over:#?}");
 }
 
 #[test]
@@ -1389,14 +1401,21 @@ fn n16_a_quiescent_stepped_cell_rail_under_a_large_capacitor_reads_zero_within_w
     // N16 item 1 (c): a cell (5 V, 0.1 ohm) with 470 uF across its rail
     // (device 1; r C 47 us, under the cell's 100 us) feeding 1 ohm into 10
     // uF (node 2, forced to step; tau 11 us), read from 2 ms on, 180 tau
-    // after power-on: the 10 uF carries
-    // nothing a double can hold (5 e^-180 V), so the rail's slope is 0 and
-    // the rail capacitor reads 0 within W0 (1 nA). `hub_draw_rate`'s solve
-    // over DRAW_RATE_H reads its nodes' motion as `dx / h`: the companions'
-    // `C / h` cancel to an ulp of `C v / h` in the residual, `5e-16 v / h`
-    // of rate, which at 1 ps is ~1e-3 V/s at node 2, `r / (R + r)` of it on
-    // the rail times 470 uF: tens of nA.
-    let mut p = program(3, vec![battery(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 470e-6, 0.0), resistor(2, 1, 2, 1.0), capacitor(3, 2, 0, 10e-6, 0.0)]);
+    // after power-on: the 10 uF carries nothing a double can hold (5
+    // e^-180 V), so the rail's slope is 0 and the rail capacitor reads 0
+    // within W0 (1 nA), wherever the stepped partition itself is quiescent.
+    // N17: at 1 ms stops it is not yet at 2 ms: its committed node sits
+    // 1.6e-9 V under the rail and its re-published one 1.7e-9 V over it
+    // (its own 10 uF reads -2.9 nA), and `r / (R + r)` of that rate on the
+    // rail times 470 uF is 7 nA; at 1 ps the companions' `C / h` cancelled
+    // to an ulp of `C v / h` in the residual (~5e-9 A at node 2), which read
+    // it as 0. So: 0 within W0 at every stop where the partition's own
+    // current, by its published voltages or by its step, scaled to its share
+    // of the rail's slope (`C_r r / (R + r) / C2`, 4.3), is within W0 (from
+    // 3 ms at 1 ms stops).
+    let (r, big_r, c2, c_r) = (0.1, 1.0, 10e-6, 470e-6);
+    let share = c_r * r / (big_r + r) / c2;
+    let mut p = program(3, vec![battery(0, 1, 0, 5.0, r), capacitor(1, 1, 0, c_r, 0.0), resistor(2, 1, 2, big_r), capacitor(3, 2, 0, c2, 0.0)]);
     p.options.force_stepped = true;
     for host in [1e-5, 1e-4, 1e-3] {
         let mut e = Engine::load(&p).unwrap();
@@ -1404,25 +1423,32 @@ fn n16_a_quiescent_stepped_cell_rail_under_a_large_capacitor_reads_zero_within_w
         while t < 20e-3 {
             t += host;
             e.advance(t).unwrap();
-            if t >= 2e-3 {
-                worst = worst.max(e.currents()[1].abs());
+            if t < 2e-3 {
+                continue;
+            }
+            let (v, i) = (e.voltages(), e.currents());
+            let inst = (v[1] - v[2]) / big_r;
+            if share * inst.abs().max(i[3].abs()) <= w0_i(0.0) {
+                worst = worst.max(i[1].abs());
                 n += 1;
             }
         }
-        println!("N16 quiescent rail host {host:e}: {n} stops, worst |i| {worst:.3e} A ({:.3} W0)", worst / w0_i(0.0));
+        println!("N16 quiescent rail host {host:e}: {n} quiescent stops, worst |i| {worst:.3e} A ({:.3} W0)", worst / w0_i(0.0));
+        assert!(n >= 17, "host {host:e}: the partition was quiescent at {n} stops");
         assert!(worst <= w0_i(0.0), "host {host:e}: the quiescent rail capacitor read {worst:e} A");
     }
 }
 
 #[test]
-#[ignore = "N16 item 1 (c), open: 11.8 of the bound at 21.6 tau, the 1 ps companions' rounding (DRAW_RATE_H), ship-logs/n16/NOTES.md"]
 fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_within_w0() {
     // N16 item 1 (c), the tail: the quiescent board above read at 1 us
     // stops from 5 to 40 tau (55 to 440 us), where its rail capacitor's
     // `C_r du/dt` falls from 0.13 A through the nA scale to 0. Closed form
     // (as `coupled_open`): `v2 = E (1 - e^(-t/tau'))`, `tau' = (R + r) C2`,
     // `u' = r / (R + r) v2'`. Bound: W0 widened by the 10 uF's own relative
-    // error (`n15_bound`).
+    // error (`n15_bound`), in the current the slope reads (N17: its
+    // instantaneous `(u - v2) / R`, +2.5 % at 4.5 tau where its step's chord
+    // is +1.5 %).
     let (e, r, big_r, c2, c_r) = (5.0, 0.1, 1.0, 10e-6, 470e-6);
     let mut p = program(3, vec![battery(0, 1, 0, e, r), capacitor(1, 1, 0, c_r, 0.0), resistor(2, 1, 2, big_r), capacitor(3, 2, 0, c2, 0.0)]);
     p.options.force_stepped = true;
@@ -1437,7 +1463,7 @@ fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_w
         }
         let dv2 = e / tau * (-t / tau).exp();
         let (want, own_want) = (c_r * r / (big_r + r) * dv2, c2 * dv2);
-        let (got, own) = (eng.currents()[1], eng.currents()[3]);
+        let (got, own) = (eng.currents()[1], (eng.voltages()[1] - eng.voltages()[2]) / big_r);
         let own_rel = if own_want > 0.0 { (own - own_want) / own_want } else { 0.0 };
         let share = (got - want).abs() / n15_bound(want, own_rel.min(1.0));
         if share > worst {

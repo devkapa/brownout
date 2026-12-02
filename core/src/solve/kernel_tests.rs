@@ -2292,6 +2292,27 @@ fn n14_a_nonlinear_charge_on_a_bench_supplys_rail_still_declines() {
 }
 
 #[test]
+fn n17_in_exact_mode_a_charge_on_a_bench_supplys_rail_sits_in_the_rails_partition_never_at_the_direct_guard() {
+    // N17 item 4 (N16V): `psu_rail_capacitor_kernel` reads `!t.exact`,
+    // which the guard before N16 did not. In exact mode the rail is a free
+    // node, so it is in a partition and the kernel with it: the guard's
+    // `None` branch (no pin in a partition) never sees a kernel on the rail
+    // there, and no kernel is placed as a rail capacitor. Every board of
+    // `psu_rail_charge_board`, the plain capacitor kernel and the nonlinear
+    // charge the DIRECT guard declines outside exact mode alike, loads with
+    // the rail and the kernel's rail pin in one partition.
+    for (v, to, c1) in [(50.0, 0, 0.0), (5.0, 2, 0.0), (50.0, 0, 2e-7), (5.0, 2, 2e-7)] {
+        let mut p = psu_rail_charge_board(true, v, to, c1);
+        p.options.no_rail_shortcut = true;
+        let pb = crate::partition::build(&p).expect("exact mode builds");
+        assert!(pb.local_index[1].is_some(), "{v} V to {to}, c1 {c1}: the exact-mode rail is in a partition");
+        assert!(pb.rail_capacitor_kernels.is_empty(), "{v} V to {to}, c1 {c1}: no rail capacitor kernel in exact mode");
+        let mut e = Engine::load(&p).expect("the kernel on an exact-mode bench supply's rail loads");
+        e.advance(0.3e-3).expect("advances");
+    }
+}
+
+#[test]
 fn n16_a_capacitor_kernel_on_a_bench_supplys_rail_carries_the_segments_charge_as_its_twin_between_rail_solves() {
     // N16 item 2 (a) (N14V): in CC the rail capacitors' charge is the
     // closed-form segment's (`cc_rail_cap_charges`: `seg.at(now)`), which

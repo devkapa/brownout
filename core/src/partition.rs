@@ -957,6 +957,14 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // other charge there is still to build (its charge loads
                 // the rail's Newton, a segment in CC).
                 None => {
+                    // N17 item 4: no pin of a kernel here is in a partition,
+                    // and in exact mode the rail always is (`classify_hub`
+                    // refuses a fixed rail, only `!exact` fixes it above, and
+                    // every free node from 1 up gets a `local_index`), so a
+                    // kernel reaching this branch with a rail pin is outside
+                    // exact mode: `psu_rail_capacitor_kernel`'s `!t.exact`
+                    // never declines a kernel the guard before N16 accepted.
+                    debug_assert!(rail.is_none_or(|t| !t.exact || device.pins.iter().all(|pin| pin.node != t.rail)), "an exact-mode rail pin outside every partition");
                     let psu_rail = rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK);
                     if psu_rail_capacitor_kernel(program, device, rail, &local_index, &moving) {
                         rail_capacitor_kernels.push(d);
