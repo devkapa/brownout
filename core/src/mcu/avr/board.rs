@@ -20,10 +20,16 @@
 //! circuit's levels change only at the classic step boundaries (the
 //! lock-step tests hold them to that, `scripts/avr-board-lockstep.mjs`).
 //!
+//! - an ADC START: the next instruction stores to ADCSRA with ADSC set. The
+//!   ADC samples its channel inside that write (`hook_adcsra` ->
+//!   `adc_on_read` reads `channel_values` then, and only the RESULT lands at
+//!   the later EV_ADC_READ clock event), so the host must set the channel's
+//!   volts at this cycle; the stop comes BEFORE the store, as for a read.
+//!
 //! Not yet sync points (phase plan P3, ship-logs/w4avr/NOTES.md): an input
 //! level change while INT0/INT1 or a pin-change interrupt is enabled (the
-//! host must stop the board at the circuit's edge, by deadline), the ADC's
-//! sample (it reads its channel at the conversion's clock event) and the
+//! host must stop the board at the circuit's edge, by deadline), an ADC
+//! conversion started by auto-trigger (ADATE) rather than a store, and the
 //! timers' external clock pins. The host keeps those exact by giving
 //! deadlines at its own input changes.
 
@@ -39,6 +45,11 @@ pub const BOARD_PINS: usize = 20;
 /// PINB, PINC, PIND: the only registers through which the program reads a
 /// level the circuit sets.
 const PIN_REGISTERS: [i32; 3] = [0x23, 0x26, 0x29];
+
+/// ADCSRA and its ADSC bit: a store setting ADSC starts a conversion, which
+/// samples the selected channel at once (`hook_adcsra`).
+const ADCSRA: i32 = 0x7a;
+const ADSC: u8 = 0x40;
 
 /// A change of a board pin's drive state, at the cycle of the write that
 /// made it (`ArduinoMcu`'s `PinEvent.cycle`).
@@ -62,24 +73,31 @@ pub enum Stop {
     /// The next instruction reads a PINx register; set the inputs and call
     /// `advance` again.
     InputRead,
+    /// The next instruction stores to ADCSRA with ADSC set: set the ADC
+    /// channel volts (`cpu.set_adc_channel`) and call `advance` again.
+    AdcStart,
 }
 
 pub struct AvrBoard {
     pub cpu: Cpu,
     drive: [PinState; BOARD_PINS],
     edges: Vec<Edge>,
-    /// The instruction at PC already caused an `InputRead` stop: run it.
+    /// The instruction at PC already caused an `InputRead` or `AdcStart`
+    /// stop: run it.
     read_cleared: bool,
-    /// Per program word: READ_NEVER, READ_PIN (an IN, SBIS, SBIC or LDS of
-    /// a PINx register) or READ_POINTER (a load through X, Y, Z or SP, decided
-    /// when it runs). Flash never changes (SPM is a no-op in the reference),
-    /// so the decode at PC is done once, not once per instruction.
+    /// Per program word, a set of flags: READ_PIN (an IN, SBIS, SBIC or LDS
+    /// of a PINx register), READ_POINTER (a load through X, Y, Z or SP,
+    /// decided when it runs), STORE_CHECK (an STS to ADCSRA, or a store
+    /// through X, Y or Z, decided when it runs). READ_NEVER is none. Flash
+    /// never changes (SPM is a no-op in the reference), so the decode at PC
+    /// is done once, not once per instruction.
     read_kind: Vec<u8>,
 }
 
 const READ_NEVER: u8 = 0;
 const READ_PIN: u8 = 1;
 const READ_POINTER: u8 = 2;
+const STORE_CHECK: u8 = 4;
 
 impl AvrBoard {
     /// `new ArduinoMcu(hex)`'s machine from little-endian program words.
@@ -126,12 +144,15 @@ impl AvrBoard {
                 return Stop::Deadline;
             }
             let kind = self.read_kind.get(self.cpu.pc as usize).copied().unwrap_or(READ_NEVER);
-            if kind != READ_NEVER
-                && !self.read_cleared
-                && (kind == READ_PIN || reads_pin_register(&self.cpu))
-            {
-                self.read_cleared = true;
-                return Stop::InputRead;
+            if kind != READ_NEVER && !self.read_cleared {
+                if kind & READ_PIN != 0 || (kind & READ_POINTER != 0 && reads_pin_register(&self.cpu)) {
+                    self.read_cleared = true;
+                    return Stop::InputRead;
+                }
+                if kind & STORE_CHECK != 0 && starts_adc(&self.cpu) {
+                    self.read_cleared = true;
+                    return Stop::AdcStart;
+                }
             }
             self.read_cleared = false;
             avr_instruction(&mut self.cpu);
@@ -180,7 +201,11 @@ fn read_kind(cpu: &Cpu, pc: i32) -> u8 {
         Op::Sbic | Op::Sbis => fixed(((o & 0xf8) >> 3) + 32),
         Op::Lds => cpu.word(pc + 1).map_or(READ_NEVER, |a| fixed(a as i32)),
         Op::Ldx | Op::LdxInc | Op::LdxDec | Op::Ldy | Op::LdyInc | Op::LdyDec | Op::Lddy | Op::Ldz
-        | Op::LdzInc | Op::LdzDec | Op::Lddz | Op::Lac | Op::Las | Op::Lat | Op::Xch | Op::Pop => READ_POINTER,
+        | Op::LdzInc | Op::LdzDec | Op::Lddz | Op::Pop => READ_POINTER,
+        Op::Lac | Op::Las | Op::Lat | Op::Xch => READ_POINTER | STORE_CHECK,
+        Op::Sts => cpu.word(pc + 1).map_or(READ_NEVER, |a| if a as i32 == ADCSRA { STORE_CHECK } else { READ_NEVER }),
+        Op::Stx | Op::StxInc | Op::StxDec | Op::Sty | Op::StyInc | Op::StyDec | Op::Stdy | Op::Stz
+        | Op::StzInc | Op::StzDec | Op::Stdz => STORE_CHECK,
         _ => READ_NEVER,
     }
 }
@@ -219,6 +244,39 @@ pub fn reads_pin_register(cpu: &Cpu) -> bool {
     PIN_REGISTERS.contains(&addr)
 }
 
+/// Whether the instruction at PC stores to ADCSRA with ADSC set (an ADC
+/// START stop), from its encoding and the pointer registers before it runs.
+/// OUT, SBI and CBI cannot reach ADCSRA (0x7A is past the I/O space) and
+/// PUSH stores unhooked (`cpu.wr`), so the stores that can start a
+/// conversion are STS, ST/STD through X, Y or Z, and XCH/LAS/LAC/LAT through
+/// Z. The read-modify-writes stop on any ADCSRA target: an extra stop only
+/// costs the host one ADC tap.
+pub fn starts_adc(cpu: &Cpu) -> bool {
+    let Some(word) = cpu.word(cpu.pc) else { return false };
+    let o = word as i32;
+    let x = cpu.get16(26) as i32;
+    let y = cpu.get16(28) as i32;
+    let z = cpu.get16(30) as i32;
+    let rr = cpu.data[((o & 0x1f0) >> 4) as usize];
+    let addr = match decode(word) {
+        Op::Sts => match cpu.word(cpu.pc + 1) {
+            Some(a) => a as i32,
+            None => return false,
+        },
+        Op::Stx | Op::StxInc => x,
+        Op::StxDec => x - 1,
+        Op::Sty | Op::StyInc => y,
+        Op::StyDec => y - 1,
+        Op::Stdy => y + q_of(word as u32) as i32,
+        Op::Stz | Op::StzInc => z,
+        Op::StzDec => z - 1,
+        Op::Stdz => z + q_of(word as u32) as i32,
+        Op::Lac | Op::Las | Op::Lat | Op::Xch => return z == ADCSRA,
+        _ => return false,
+    };
+    addr == ADCSRA && rr & ADSC != 0
+}
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for Edge {
@@ -239,6 +297,7 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::Deadline => 0,
             Stop::Edge => 0,
             Stop::InputRead => 0,
+            Stop::AdcStart => 0,
         }
     }
 }
