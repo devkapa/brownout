@@ -23,6 +23,7 @@ pub mod debug;
 pub mod dht;
 pub mod eeprom;
 pub mod gpio;
+pub mod host;
 pub mod harness;
 pub mod instr;
 pub mod interrupt;
@@ -38,6 +39,8 @@ pub mod usart;
 mod tests;
 #[cfg(test)]
 mod board_tests;
+#[cfg(test)]
+mod host_tests;
 #[cfg(test)]
 mod parts_tests;
 #[cfg(test)]
