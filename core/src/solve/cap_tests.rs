@@ -1311,7 +1311,11 @@ fn n16_led_truth(c_r: f64, b: bool, ts: f64, stops: &[f64]) -> Vec<(f64, f64, f6
 
 /// Runs [`n16_led_board`] at `host` stops to `t_end`, the switch closing at
 /// `ts` (a stop of its own): `(t, the rail capacitor's current, the 10 uF's,
-/// the 100 uF's (0 without it))`.
+/// the 100 uF's (0 without it))`, the last two as their resistors carry them
+/// at the published voltages (`(v2 - v4) / 1k`, `(u - v5) / 10`): the
+/// instantaneous currents the rail's slope reads, not their steps' chords
+/// (N17: a partition's own state error moves the two apart, by opposite
+/// signs on B at 100 us stops).
 fn n16_led_run(c_r: f64, b: bool, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f64, f64, f64)> {
     let mut e = Engine::load(&n16_led_board(c_r, b)).unwrap();
     let mut out = Vec::new();
@@ -1324,14 +1328,19 @@ fn n16_led_run(c_r: f64, b: bool, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f
             e.set_params(&[(7, 0, 1.0)]).unwrap();
             switched = true;
             t = ts;
-            out.push((t, e.currents()[1], e.currents()[5], if b { e.currents()[9] } else { 0.0 }));
+            out.push(n16_led_reading(&e, t, b));
             continue;
         }
         t = next;
         e.advance(t).unwrap();
-        out.push((t, e.currents()[1], e.currents()[5], if b { e.currents()[9] } else { 0.0 }));
+        out.push(n16_led_reading(&e, t, b));
     }
     out
+}
+
+fn n16_led_reading(e: &Engine, t: f64, b: bool) -> (f64, f64, f64, f64) {
+    let v = e.voltages();
+    (t, e.currents()[1], (v[2] - v[4]) / 1000.0, if b { (v[1] - v[5]) / 10.0 } else { 0.0 })
 }
 
 #[test]
@@ -1340,7 +1349,6 @@ fn n16_an_led_partition_on_a_cell_rail_through_a_load_step_reads_the_rails_slope
 }
 
 #[test]
-#[ignore = "N16 item 1 (b), open: with a second stepped partition on the rail, 1.9 of the bound at 39 us (1 us stops), ship-logs/n16/NOTES.md"]
 fn n16_an_led_partition_beside_a_second_stepped_partition_reads_the_rails_slope_against_rk4() {
     n16_led_check(&[true]);
 }
@@ -1351,10 +1359,13 @@ fn n16_led_check(bs: &[bool]) {
     // (the load step, or with `b` a second stepped partition's commits),
     // `hub_draw_rate` must land the node at the present rail on the LED's
     // exponential before it reads the motion: a Newton step short of it
-    // leaves a residual that, over 1 ps, reads as a rate. Truth: the
-    // algebraic rail's `C_r du/dt` by RK4 (`n16_led_truth`); bound: W0
-    // widened by the 10 uF's own relative error (`n15_bound`).
+    // leaves a residual that, over 1 ps, reads as a rate (N17: and the
+    // rate is read with no `1 / h` on what is left). Truth: the algebraic
+    // rail's `C_r du/dt` by RK4 (`n16_led_truth`); bound: W0 widened by each
+    // partition's own relative error in the current the slope reads (its
+    // instantaneous one, `n16_led_reading`), times its share.
     let (c_r, ts) = (10e-6, 3e-3);
+    let mut over = Vec::new();
     for &b in bs {
         for host in [1e-6, 1e-5, 1e-4] {
             let run = n16_led_run(c_r, b, host, ts, ts + 0.3e-3);
@@ -1377,11 +1388,12 @@ fn n16_led_check(bs: &[bool]) {
                 }
             }
             println!("N16 LED load step b {b} host {host:e}: {} stops, worst {:.3} of the bound at {:e} ({:.5e} against {:.5e})", run.len(), worst.0, worst.1, worst.2, worst.3);
-            for ((t, i, i5, i9), tr) in run.iter().zip(&truth) {
-                assert!((i - tr.0).abs() <= bound(*i5, *i9, *tr), "b {b} host {host:e} at {t:e}: {i:e} against {:e}", tr.0);
+            if worst.0 > 1.0 {
+                over.push(format!("b {b} host {host:e} at {:e}: {:e} against {:e} ({:.3} of the bound)", worst.1, worst.2, worst.3, worst.0));
             }
         }
     }
+    assert!(over.is_empty(), "{over:#?}");
 }
 
 #[test]
@@ -1389,14 +1401,21 @@ fn n16_a_quiescent_stepped_cell_rail_under_a_large_capacitor_reads_zero_within_w
     // N16 item 1 (c): a cell (5 V, 0.1 ohm) with 470 uF across its rail
     // (device 1; r C 47 us, under the cell's 100 us) feeding 1 ohm into 10
     // uF (node 2, forced to step; tau 11 us), read from 2 ms on, 180 tau
-    // after power-on: the 10 uF carries
-    // nothing a double can hold (5 e^-180 V), so the rail's slope is 0 and
-    // the rail capacitor reads 0 within W0 (1 nA). `hub_draw_rate`'s solve
-    // over DRAW_RATE_H reads its nodes' motion as `dx / h`: the companions'
-    // `C / h` cancel to an ulp of `C v / h` in the residual, `5e-16 v / h`
-    // of rate, which at 1 ps is ~1e-3 V/s at node 2, `r / (R + r)` of it on
-    // the rail times 470 uF: tens of nA.
-    let mut p = program(3, vec![battery(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 470e-6, 0.0), resistor(2, 1, 2, 1.0), capacitor(3, 2, 0, 10e-6, 0.0)]);
+    // after power-on: the 10 uF carries nothing a double can hold (5
+    // e^-180 V), so the rail's slope is 0 and the rail capacitor reads 0
+    // within W0 (1 nA), wherever the stepped partition itself is quiescent.
+    // N17: at 1 ms stops it is not yet at 2 ms: its committed node sits
+    // 1.6e-9 V under the rail and its re-published one 1.7e-9 V over it
+    // (its own 10 uF reads -2.9 nA), and `r / (R + r)` of that rate on the
+    // rail times 470 uF is 7 nA; at 1 ps the companions' `C / h` cancelled
+    // to an ulp of `C v / h` in the residual (~5e-9 A at node 2), which read
+    // it as 0. So: 0 within W0 at every stop where the partition's own
+    // current, by its published voltages or by its step, scaled to its share
+    // of the rail's slope (`C_r r / (R + r) / C2`, 4.3), is within W0 (from
+    // 3 ms at 1 ms stops).
+    let (r, big_r, c2, c_r) = (0.1, 1.0, 10e-6, 470e-6);
+    let share = c_r * r / (big_r + r) / c2;
+    let mut p = program(3, vec![battery(0, 1, 0, 5.0, r), capacitor(1, 1, 0, c_r, 0.0), resistor(2, 1, 2, big_r), capacitor(3, 2, 0, c2, 0.0)]);
     p.options.force_stepped = true;
     for host in [1e-5, 1e-4, 1e-3] {
         let mut e = Engine::load(&p).unwrap();
@@ -1404,25 +1423,32 @@ fn n16_a_quiescent_stepped_cell_rail_under_a_large_capacitor_reads_zero_within_w
         while t < 20e-3 {
             t += host;
             e.advance(t).unwrap();
-            if t >= 2e-3 {
-                worst = worst.max(e.currents()[1].abs());
+            if t < 2e-3 {
+                continue;
+            }
+            let (v, i) = (e.voltages(), e.currents());
+            let inst = (v[1] - v[2]) / big_r;
+            if share * inst.abs().max(i[3].abs()) <= w0_i(0.0) {
+                worst = worst.max(i[1].abs());
                 n += 1;
             }
         }
-        println!("N16 quiescent rail host {host:e}: {n} stops, worst |i| {worst:.3e} A ({:.3} W0)", worst / w0_i(0.0));
+        println!("N16 quiescent rail host {host:e}: {n} quiescent stops, worst |i| {worst:.3e} A ({:.3} W0)", worst / w0_i(0.0));
+        assert!(n >= 17, "host {host:e}: the partition was quiescent at {n} stops");
         assert!(worst <= w0_i(0.0), "host {host:e}: the quiescent rail capacitor read {worst:e} A");
     }
 }
 
 #[test]
-#[ignore = "N16 item 1 (c), open: 11.8 of the bound at 21.6 tau, the 1 ps companions' rounding (DRAW_RATE_H), ship-logs/n16/NOTES.md"]
 fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_within_w0() {
     // N16 item 1 (c), the tail: the quiescent board above read at 1 us
     // stops from 5 to 40 tau (55 to 440 us), where its rail capacitor's
     // `C_r du/dt` falls from 0.13 A through the nA scale to 0. Closed form
     // (as `coupled_open`): `v2 = E (1 - e^(-t/tau'))`, `tau' = (R + r) C2`,
     // `u' = r / (R + r) v2'`. Bound: W0 widened by the 10 uF's own relative
-    // error (`n15_bound`).
+    // error (`n15_bound`), in the current the slope reads (N17: its
+    // instantaneous `(u - v2) / R`, +2.5 % at 4.5 tau where its step's chord
+    // is +1.5 %).
     let (e, r, big_r, c2, c_r) = (5.0, 0.1, 1.0, 10e-6, 470e-6);
     let mut p = program(3, vec![battery(0, 1, 0, e, r), capacitor(1, 1, 0, c_r, 0.0), resistor(2, 1, 2, big_r), capacitor(3, 2, 0, c2, 0.0)]);
     p.options.force_stepped = true;
@@ -1437,7 +1463,7 @@ fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_w
         }
         let dv2 = e / tau * (-t / tau).exp();
         let (want, own_want) = (c_r * r / (big_r + r) * dv2, c2 * dv2);
-        let (got, own) = (eng.currents()[1], eng.currents()[3]);
+        let (got, own) = (eng.currents()[1], (eng.voltages()[1] - eng.voltages()[2]) / big_r);
         let own_rel = if own_want > 0.0 { (own - own_want) / own_want } else { 0.0 };
         let share = (got - want).abs() / n15_bound(want, own_rel.min(1.0));
         if share > worst {
@@ -1447,6 +1473,300 @@ fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_w
     }
     println!("N16 decay tail: {n} stops, worst {worst:.3} of the bound at {worst_at:e} ({:.1} tau)", worst_at / tau);
     assert!(worst <= 1.0, "worst {worst} of the bound at {worst_at:e}");
+}
+
+// ---- N18 (N17V F1): every dynamic element's rate enters a hub partition's draw rate ----
+
+/// N18's boards: a cell (5 V, 0.5 ohm) whose rail (node 1) carries a rail
+/// capacitor (device 1, 10 uF) and a switch (device 5) putting 10 ohm (node
+/// 3, device 4) across it, and a forced-stepped hub partition behind
+/// device 2 (a resistor from the rail into node 2) whose only state is not
+/// an esr-0 capacitor: `Esr(esr)` 1 ohm into 10 uF with that esr (N18: 0.1
+/// ohm; N20 item 4: 1e-7 ohm, `esr C` 1 ps); `Ind` 10
+/// ohm into 1 mH to ground; `Coupled` 10 ohm into winding 1 of a coupled
+/// pair (1 mH, 1 mH, k 0.9; device 3), winding 2 (node 4) closed by 10 ohm
+/// (device 6).
+#[derive(Clone, Copy, Debug)]
+enum N18Kind {
+    Esr(f64),
+    Ind,
+    Coupled,
+}
+
+const N18_E: f64 = 5.0;
+const N18_R: f64 = 0.5;
+const N18_CR: f64 = 10e-6;
+const N18_RL: f64 = 10.0;
+
+fn n18_board(kind: N18Kind) -> Program {
+    let mut d = vec![battery(0, 1, 0, N18_E, N18_R), capacitor(1, 1, 0, N18_CR, 0.0), resistor(4, 3, 0, N18_RL), switch(5, 1, 3, false)];
+    let pins = |ns: &[usize]| ns.iter().map(|&n| pin(n)).collect::<Vec<_>>();
+    let nodes = match kind {
+        N18Kind::Esr(esr) => {
+            d.extend([resistor(2, 1, 2, 1.0), capacitor(3, 2, 0, 10e-6, esr)]);
+            4
+        }
+        N18Kind::Ind => {
+            d.extend([resistor(2, 1, 2, 10.0), Device { kind: kinds::INDUCTOR, component_index: 3, pins: pins(&[2, 0]), params: vec![1e-3, 0.0, 0.0], blob: vec![] }]);
+            4
+        }
+        N18Kind::Coupled => {
+            d.extend([
+                resistor(2, 1, 2, 10.0),
+                Device { kind: kinds::COUPLED_INDUCTOR, component_index: 3, pins: pins(&[2, 0, 4, 0]), params: vec![1e-3, 1e-3, 0.9, 0.0, 0.0], blob: vec![] },
+                resistor(6, 4, 0, 10.0),
+            ]);
+            5
+        }
+    };
+    // Device index = component index (`set_params` and `currents` read the former).
+    d.sort_by_key(|d| d.component_index);
+    let mut p = program(nodes, d);
+    p.options.force_stepped = true;
+    p
+}
+
+/// [`n18_board`]'s algebraic rail at the partition's state `y` (`vc` for
+/// `Esr`, winding 1's current, and winding 2's for `Coupled`) at `t`, the
+/// switch closing at `ts`: `(C_r u', the partition's draw, y')`, the
+/// right-hand rate (the switch's conductance as at `t`). The partition
+/// draws `i` (`(u - vc) / R'` with `R' = 1.1` for `Esr`, winding 1's
+/// current for the windings), so the rail is `u = (E - r i) / (1 + r G_L)`
+/// (for `Esr`, `u = (E + (r/R') vc) / (1 + r/R' + r G_L)`) and `C_r u' =
+/// -C_r r / (1 + r G_L) i'`, with `i' = -vc' / (R' + r / (1 + r G_L))` for
+/// `Esr` (`u'` following `vc'`). `rail`: the rail `u` to read the rate at
+/// (the core's present one) in place of the algebraic one.
+fn n18_rate(kind: N18Kind, ts: f64, t: f64, y: &[f64], rail: Option<f64>) -> (f64, f64, Vec<f64>) {
+    let (e, r, c_r) = (N18_E, N18_R, N18_CR);
+    let g_l = if t >= ts { 1.0 / N18_RL } else { 0.0 };
+    let (l1, l2) = (1e-3f64, 1e-3f64);
+    let m = 0.9 * (l1 * l2).sqrt();
+    let rp = if let N18Kind::Esr(esr) = kind { 1.0 + esr } else { 0.0 };
+    let u = rail.unwrap_or(match kind {
+        N18Kind::Esr(_) => (e + (r / rp) * y[0]) / (1.0 + r / rp + r * g_l),
+        _ => (e - r * y[0]) / (1.0 + r * g_l),
+    });
+    let (i, di, dy) = match kind {
+        N18Kind::Esr(_) => {
+            let i = (u - y[0]) / rp;
+            let dvc = i / 10e-6;
+            (i, -dvc / (rp + r / (1.0 + r * g_l)), vec![dvc])
+        }
+        N18Kind::Ind => {
+            let di = (u - 10.0 * y[0]) / 1e-3;
+            (y[0], di, vec![di])
+        }
+        N18Kind::Coupled => {
+            let (v1, v2) = (u - 10.0 * y[0], -10.0 * y[1]);
+            let det = l1 * l2 - m * m;
+            let d = vec![(l2 * v1 - m * v2) / det, (l1 * v2 - m * v1) / det];
+            (y[0], d[0], d)
+        }
+    };
+    (-c_r * r / (1.0 + r * g_l) * di, i, dy)
+}
+
+/// The truth of [`n18_board`] from rest by RK4 at 1 ns ([`n18_rate`], the
+/// algebraic rail):
+/// `(C_r u', the partition's draw)` at each of `stops`.
+fn n18_truth(kind: N18Kind, ts: f64, stops: &[f64]) -> Vec<(f64, f64)> {
+    let n = if matches!(kind, N18Kind::Coupled) { 2 } else { 1 };
+    let dt: f64 = 1e-9;
+    let (mut t, mut y) = (0.0f64, vec![0.0; n]);
+    let mut out = Vec::new();
+    for &s in stops {
+        while t < s - 1e-15 {
+            let h = dt.min(s - t);
+            let h = if t < ts && t + h > ts { ts - t } else { h };
+            let add = |y: &[f64], k: &[f64], c: f64| -> Vec<f64> { y.iter().zip(k).map(|(y, k)| y + c * k).collect() };
+            let k1 = n18_rate(kind, ts, t, &y, None).2;
+            let k2 = n18_rate(kind, ts, t + h / 2.0, &add(&y, &k1, h / 2.0), None).2;
+            let k3 = n18_rate(kind, ts, t + h / 2.0, &add(&y, &k2, h / 2.0), None).2;
+            let k4 = n18_rate(kind, ts, t + h, &add(&y, &k3, h), None).2;
+            for j in 0..n {
+                y[j] += h / 6.0 * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
+            }
+            t += h;
+        }
+        t = s;
+        let (rate, i, _) = n18_rate(kind, ts, s, &y, None);
+        out.push((rate, i));
+    }
+    out
+}
+
+/// Runs [`n18_board`] at `host` stops to `t_end`, the switch closing at
+/// `ts` (a stop of its own): `(t, the rail capacitor's current, the rail,
+/// the partition's committed state the slope read)`.
+fn n18_run(kind: N18Kind, host: f64, ts: f64, t_end: f64) -> Vec<(f64, f64, f64, Vec<f64>)> {
+    let mut e = Engine::load(&n18_board(kind)).unwrap();
+    // The state the slope read: the committed slots of its last
+    // `hub_draw_rate` (read after the current, which publishes it).
+    let read = |e: &mut Engine, t: f64| {
+        let i = e.currents()[1];
+        let n = if matches!(kind, N18Kind::Coupled) { 2 } else { 1 };
+        (t, i, e.voltages()[1], stepped::DRAW_RATE_STATE.with(|v| v.borrow()[..n].to_vec()))
+    };
+    let mut out = Vec::new();
+    let mut t = 0.0f64;
+    let mut switched = false;
+    while t < t_end {
+        let next = (t + host).min(t_end);
+        if !switched && next >= ts {
+            e.advance(ts).unwrap();
+            e.set_params(&[(5, 0, 1.0)]).unwrap();
+            switched = true;
+            t = ts;
+            out.push(read(&mut e, t));
+            continue;
+        }
+        t = next;
+        e.advance(t).unwrap();
+        out.push(read(&mut e, t));
+    }
+    out
+}
+
+fn n18_check(kind: N18Kind, ts: f64, t_end: f64, hosts: &[f64]) {
+    // N17V F1: `hub_draw_rate` read a state row only where an esr-0
+    // capacitor sits, so a partition whose state is an esr capacitor's
+    // charge or a winding's current read a draw rate of 0 (N15's two-stamp
+    // code read 0 too: ship-logs/n18/NOTES.md). The check, at every stop:
+    // the slope itself, the reading against the exact law ([`n18_rate`], a
+    // derivation of its own, not the core's stamp) at the committed state
+    // `hub_draw_rate` read (`DRAW_RATE_STATE`, a copy of the slots it read,
+    // not of anything it computed) and the present rail, within W0. A slope
+    // of 0, or one missing a state's rate, fails it.
+    // N20 item 3 (N18V finding 1): the comparison with the truth (the
+    // algebraic rail's `C_r du/dt` by RK4, [`n18_truth`]) is printed, not
+    // asserted. Any bound on it that admits the stepped state's own error
+    // (which this code does not touch) is at least `|law - truth|`, the
+    // law at that state against the truth, and then it follows from the
+    // check above by the triangle inequality: no evidence of its own. The
+    // bound that would not follow, N17's LED test's (each partition's own
+    // relative error in the current it draws, times its share), does not
+    // bound a winding's `i'`, a difference of near-equal terms whose
+    // relative error is not the current's (N18: it failed there on a right
+    // slope). The stepped state's own accuracy is the stepped integrator's
+    // tests' to pin.
+    let mut over = Vec::new();
+    for &host in hosts {
+        let run = n18_run(kind, host, ts, t_end);
+        let stops: Vec<f64> = run.iter().map(|s| s.0).collect();
+        let truth = n18_truth(kind, ts, &stops);
+        let (mut worst_law, mut worst) = ((0.0f64, 0.0), (0.0f64, 0.0, 0.0, 0.0, 0.0));
+        for ((t, i, u, y), (ia, _)) in run.iter().zip(&truth) {
+            let law = n18_rate(kind, ts, *t, y, Some(*u)).0;
+            let q = (i - law).abs() / w0_i(law);
+            if q > worst_law.0 {
+                worst_law = (q, *t);
+            }
+            let q = (i - ia).abs() / (w0_i(*ia) + (law - ia).abs());
+            if q > worst.0 {
+                worst = (q, *t, *i, *ia, law);
+            }
+            if *t == ts {
+                println!("N18 {kind:?} host {host:e} at the switch: core {i:.5e} A, truth {ia:.5e}, the law at its state {law:.5e}");
+            }
+        }
+        println!(
+            "N18 {kind:?} host {host:e}: {} stops; against the law at its state worst {:.3} W0 at {:e}; against the truth (information) worst {:.3} of W0 + |law - truth| at {:e} ({:.5e} against {:.5e}, the law {:.5e})",
+            run.len(),
+            worst_law.0,
+            worst_law.1,
+            worst.0,
+            worst.1,
+            worst.2,
+            worst.3,
+            worst.4
+        );
+        if worst_law.0 > 1.0 {
+            over.push(format!("host {host:e}: {:.3} W0 against the law at {:e}", worst_law.0, worst_law.1));
+        }
+    }
+    assert!(over.is_empty(), "{kind:?}: {over:#?}");
+}
+
+#[test]
+fn n18_an_esr_capacitor_in_a_stepped_hub_partition_moves_the_rails_slope_against_rk4() {
+    n18_check(N18Kind::Esr(0.1), 20e-6, 80e-6, &[1e-6, 1e-5]);
+}
+
+#[test]
+fn n20_an_esr_capacitor_whose_esr_c_is_one_picosecond_reads_its_rate_as_its_companion_stamps_it() {
+    // N20 item 4 (N18V finding 3): `hub_draw_rate` stamps an esr capacitor
+    // over `DRAW_RATE_H` = 1 ps as `g = 1 / (esr + h / C)`, and
+    // `state_forcing` read its source's motion in the continuous limit
+    // (`1 / esr`); where `esr C` is ~1 ps the two differ ~2x (the Jacobian
+    // holds `C / 2h`, the forcing `C / h`), and the slope read ~2x the law.
+    // 10 uF with esr 1e-7 ohm: `esr C` = 1 ps. The law at the state read
+    // ([`n18_rate`], `R' = 1 + esr`) within W0 at every stop, as N18's.
+    let esr = 1e-12 / 10e-6;
+    n18_check(N18Kind::Esr(esr), 20e-6, 80e-6, &[1e-6, 1e-5]);
+}
+
+#[test]
+fn n18_an_inductor_in_a_stepped_hub_partition_moves_the_rails_slope_against_rk4() {
+    n18_check(N18Kind::Ind, 100e-6, 300e-6, &[1e-6, 1e-5, 1e-4]);
+}
+
+#[test]
+fn n18_a_coupled_winding_in_a_stepped_hub_partition_moves_the_rails_slope_against_rk4() {
+    n18_check(N18Kind::Coupled, 100e-6, 300e-6, &[1e-6, 1e-5, 1e-4]);
+}
+
+#[test]
+fn n18_a_thermistor_never_sits_in_a_hub_partition() {
+    // N18 item 1 (c): a thermistor's body temperature has no companion (its
+    // `R(T)` is stamped at the committed temperature) and a thermistor in
+    // the hub rail's partition declines at load (partition.rs, W1h H4c), so
+    // `hub_draw_rate` never meets one. This pins that.
+    let mut p = n18_board(N18Kind::Ind);
+    p.devices.retain(|d| d.component_index != 3);
+    p.devices.push(Device { kind: kinds::THERMISTOR, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![100.0, 3950.0, 0.007, 1e-3, 25.0], blob: vec![] });
+    assert_eq!(Engine::load(&p).err().map(|e| e.code), Some(crate::error::ERR_UNSUPPORTED_TOPOLOGY));
+}
+
+#[test]
+fn n19_a_rail_slope_past_the_lazy_limit_on_a_rail_capacitor_falls_back_to_the_chord() {
+    // N18 item 2 (the rail slope computed at its first read), its one
+    // behaviour change: `rail_end_slope` keeps no slope whose `C du/dt`
+    // passes `LAZY_I_LIMIT` (1e100 A) on any rail capacitor, so the lazy
+    // publish decision bounds an owed slope by the chords alone; the chord
+    // (the rail's last move's rate) stands in. Before, such a capacitor
+    // published `C` times the slope. `n15_board` with a 1e105 V cell (a rail
+    // capacitor's `r C` must stay under 1e-4 s, so only the slope can be
+    // large): the slope is ~1e106 V/s, so 100 uF is past the limit and 1 pF
+    // is not. The rail is algebraic and `C_r` is not in it (Rails point 7),
+    // so both ride the same rail bit for bit.
+    let (e0, host) = (1e105, 1e-6);
+    let run = |c_r: f64| {
+        let mut p = n15_board(c_r);
+        p.devices[0] = battery(0, 1, 0, e0, 0.5);
+        let mut e = Engine::load(&p).unwrap();
+        hub::RAIL_SLOPE_READS.with(|c| c.set([0; 5]));
+        let mut out = Vec::new();
+        let mut t = 0.0f64;
+        while t < 20e-6 {
+            t += host;
+            e.advance(t).unwrap();
+            out.push((t, e.voltages()[1], e.currents()[1] / c_r, e.currents()[3]));
+        }
+        (out, hub::RAIL_SLOPE_READS.with(|c| c.get()))
+    };
+    let (under, cu) = run(1e-12);
+    let (past, cp) = run(100e-6);
+    assert!(cu[0] > 0 && cu[4] == 0, "1 pF reads the slope: {cu:?}");
+    assert!(cp[0] == 0 && cp[4] > 0, "100 uF reads no slope, the chord stands in: {cp:?}");
+    for (k, (s, b)) in under.iter().zip(&past).enumerate() {
+        assert!(s.1.to_bits() == b.1.to_bits() && s.3.to_bits() == b.3.to_bits(), "at {:e}: the rail and the 1 uF are C_r's own", s.0);
+        // The chord is the rail's last move's rate over the hub's last step
+        // (inside the host's 1 us), not the published stops' (t1-n19test.log:
+        // 0.002 % to 0.1 % off the slope).
+        assert!(b.2.is_finite() && b.2.to_bits() != s.2.to_bits(), "at {:e}: 100 uF reads {:e}, the slope {:e}", s.0, b.2, s.2);
+        let chord = if k > 0 { (b.1 - past[k - 1].1) / (b.0 - past[k - 1].0) } else { f64::NAN };
+        println!("N19 at {:e}: slope {:.6e} V/s, 100 uF reads {:.6e} V/s, the published stops' chord {chord:.6e}", s.0, s.2, b.2);
+    }
 }
 
 #[test]
@@ -1489,6 +1809,10 @@ fn n16_census_of_r165_chord_fallbacks_on_the_corpus() {
                     err = Some(x);
                     break;
                 }
+                // N20 item 2: the readout too, the slope's last readers (a
+                // debug build's `rail_slope` asserts the first read of each
+                // owed slope is the one its rail loop left).
+                std::hint::black_box(e.currents());
             }
             let c = hub::RAIL_SLOPE_READS.with(|c| c.get());
             if c.iter().any(|&x| x > 0) || err.is_some() {

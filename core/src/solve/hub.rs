@@ -825,7 +825,7 @@ impl PartitionedSolver {
             held_draw: Vec::new(),
             exit_sink: None,
             rail_anchor: (start, t.u0, (start, 0.0)),
-            rail_slope: None,
+            rail_slope: rails::RailSlope::Unread,
         };
         let parts = self.partition_kinds.len();
         self.hub = Some(Box::new(Hub {
@@ -2284,7 +2284,7 @@ impl PartitionedSolver {
             return 0.0;
         }
         // R165 (N15): the rail's end-of-step slope, as a rail capacitor's.
-        if let Some(slope) = hub.state.rail_slope {
+        if let Some(slope) = self.rail_slope() {
             return slope;
         }
         let (t0, u, prev) = hub.state.rail_anchor;
@@ -2326,7 +2326,8 @@ impl PartitionedSolver {
     /// R165 (N15): on a cell whose rail nothing models between its solves,
     /// with a rail capacitor or a charged direct kernel reading its rate,
     /// the rail's end-of-step slope at the solve just made
-    /// ([`Self::rail_end_slope`]), held until the next.
+    /// ([`Self::rail_end_slope`]), held until the next. N18 item 2: owed
+    /// here, computed at its first read ([`Self::rail_slope`]).
     #[cold]
     #[inline(never)]
     fn note_rail_slope(&mut self, now: f64, drivers: &[Driver]) {
@@ -2334,12 +2335,91 @@ impl PartitionedSolver {
             let hub = self.hub.as_ref().unwrap();
             matches!(hub.kind, HubKind::Battery(_)) && (!hub.caps.is_empty() || hub.direct_kernels.iter().any(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize])))
         };
-        let slope = if reads && self.rail_unmodelled() { self.rail_end_slope(now, drivers) } else { None };
+        let slope = if reads && self.rail_unmodelled() {
+            // A debug build computes it here too, from the rail loop's own
+            // driver table, and the first read must agree bit for bit: the
+            // proof, on every test board, that nothing the slope reads moved
+            // in between.
+            // The census (`RAIL_SLOPE_READS`) counts the reads, not this.
+            let check = if cfg!(debug_assertions) {
+                #[cfg(test)]
+                let census = RAIL_SLOPE_READS.with(|c| c.get());
+                let check = self.rail_end_slope(now, drivers);
+                #[cfg(test)]
+                RAIL_SLOPE_READS.with(|c| c.set(census));
+                Some(check)
+            } else {
+                None
+            };
+            let cache = std::cell::Cell::new(None);
+            // N20 item 2: a test's eager twin (`RAIL_SLOPE_EAGER`) fills the
+            // cache here, as N17 computed it, for a lazy run to match.
+            #[cfg(test)]
+            if RAIL_SLOPE_EAGER.with(|c| c.get()) {
+                let census = RAIL_SLOPE_READS.with(|c| c.get());
+                cache.set(Some(self.rail_end_slope(now, drivers)));
+                RAIL_SLOPE_READS.with(|c| c.set(census));
+            }
+            rails::RailSlope::Owed { at: now, cache, check }
+        } else {
+            rails::RailSlope::Unread
+        };
+        self.hub.as_mut().unwrap().state.rail_slope = slope;
+    }
+
+    /// The rail slope the last rail loop left ([`Self::note_rail_slope`]):
+    /// `None` where it is not read or falls back to the chord. Computed at
+    /// the first read after that rail loop, from the state it left (the
+    /// driver table is `driver_snapshot`, the table the readout reads) at
+    /// its instant, then kept with the mark.
+    pub(super) fn rail_slope(&self) -> Option<f64> {
+        let hub = self.hub.as_ref()?;
+        let rails::RailSlope::Owed { at, cache, check } = &hub.state.rail_slope else { return None };
+        if let Some(slope) = cache.get() {
+            return slope;
+        }
+        let slope = self.rail_end_slope(*at, &self.driver_snapshot);
+        if let Some(check) = check {
+            let same = check.map(f64::to_bits) == slope.map(f64::to_bits);
+            // N20 item 2: a test with the seals off counts the stale reads
+            // instead (`RAIL_SLOPE_NO_SEAL`).
+            #[cfg(test)]
+            let same = same || {
+                RAIL_SLOPE_STALE.with(|c| c.set(c.get() + 1));
+                RAIL_SLOPE_NO_SEAL.with(|c| c.get())
+            };
+            debug_assert!(
+                same,
+                "the rail slope read at {at} ({slope:?}) is not the one its rail loop left ({check:?}): something it reads moved in between"
+            );
+        }
         #[cfg(test)]
-        if reads && self.rail_unmodelled() && slope.is_some() {
+        if slope.is_some() {
             rail_slope_count(0);
         }
-        self.hub.as_mut().unwrap().state.rail_slope = slope;
+        cache.set(Some(slope));
+        slope
+    }
+
+    /// N20 item 2 (N18V finding 2): computes the slope the last rail loop
+    /// left owed, if no reader has, before a write to what it reads that
+    /// runs after that rail loop and before the publish reads it (EDGE2's
+    /// replan of a watching hub partition's trial, a gate chase's hold on
+    /// the rail's ICs): the slope is then the one the rail loop left, as N17
+    /// computed it there, not one read off the state those writes leave.
+    /// Each runs at a crossing or a chase, not at every rail loop.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn seal_rail_slope(&self) {
+        #[cfg(test)]
+        if RAIL_SLOPE_NO_SEAL.with(|c| c.get()) {
+            return;
+        }
+        #[cfg(test)]
+        let census = RAIL_SLOPE_READS.with(|c| c.get());
+        let _ = self.rail_slope();
+        #[cfg(test)]
+        RAIL_SLOPE_READS.with(|c| c.set(census));
     }
 
     /// R165 (N15): the cell's rail slope `du/dt` at the end of the stepped
@@ -2395,11 +2475,16 @@ impl PartitionedSolver {
             0.0
         };
         let slope = (de_dt - r * rate) / (1.0 + r * g);
+        // N18 item 2: a slope past what the lazy publish lets a rail
+        // capacitor carry (`C du/dt` above `LAZY_I_LIMIT`) is not kept: the
+        // chord stands in, so the lazy decision need not compute the slope
+        // to bound it (`PartitionedSolver::cell_caps_bounded`).
+        let bounded = slope.is_finite() && hub.caps.iter().all(|&(k, _)| (self.fixed_pair_capacitors[k as usize].c * slope).abs() <= super::LAZY_I_LIMIT);
         #[cfg(test)]
-        if !slope.is_finite() {
+        if !bounded {
             rail_slope_count(4);
         }
-        slope.is_finite().then_some(slope)
+        bounded.then_some(slope)
     }
 
     fn rail_loop_passes(&mut self, now: f64, drivers: &[Driver], readers: &mut Vec<DeviceId>) -> Result<(), String> {
@@ -5071,11 +5156,21 @@ fn may_draw_from_rail(driver: &Driver, ic: &digital::IcRecord, rail: usize, free
 }
 
 /// N16 item 1 (d), a test counter of R165's reads on a stepped cell rail at
-/// each `note_rail_slope`: `[the slope read, then each fallback to the
+/// each first read of a rail loop's slope (N18 item 2: `rail_slope`; until
+/// then at each `note_rail_slope`): `[the slope read, then each fallback to the
 /// chord: the cell's segment, a closed-form hub term, a hub partition
-/// `hub_draw_rate` does not read, a slope not finite]`.
+/// `hub_draw_rate` does not read, a slope not finite or (N18) past
+/// `LAZY_I_LIMIT / C`]`.
 #[cfg(test)]
 thread_local! {
+    /// N20 item 2: compute each rail slope at its rail loop (N17's eager
+    /// slope), the twin a lazy run is compared with bit for bit.
+    pub(crate) static RAIL_SLOPE_EAGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// N20 item 2: [`PartitionedSolver::seal_rail_slope`] off, to show what
+    /// a read past those writes found (`RAIL_SLOPE_STALE` counts the reads
+    /// whose slope was not the one their rail loop left).
+    pub(crate) static RAIL_SLOPE_NO_SEAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static RAIL_SLOPE_STALE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static RAIL_SLOPE_READS: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 

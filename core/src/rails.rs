@@ -2003,12 +2003,44 @@ pub struct RailState {
     /// (`PartitionedSolver::kernel_rail_rate`).
     pub rail_anchor: (f64, f64, (f64, f64)),
     /// R165 (N15): the rail's slope at the end of the stepped hub
-    /// partitions' last commits, as the last rail loop found it where
+    /// partitions' last commits, as the last rail loop left it owed where
     /// nothing models the rail between its solves on a cell with a rail
     /// capacitor or a charged direct kernel
-    /// (`PartitionedSolver::rail_end_slope`); `None` where it is not read
-    /// (the rail's last move's rate stands in).
-    pub rail_slope: Option<f64>,
+    /// (`PartitionedSolver::rail_end_slope`); [`RailSlope::Unread`] where it
+    /// is not read (the rail's last move's rate stands in). N18: computed
+    /// at its first read, not at every rail loop ([`RailSlope`]).
+    pub rail_slope: RailSlope,
+}
+
+/// R165's rail slope as a rail loop leaves it (N18 item 2). The slope is a
+/// pure function of state the rail loop leaves and nothing changes without
+/// another rail loop, or a rollback that restores it together with this
+/// mark (the readout's own contract, `PartitionSolver::prepare_readout`),
+/// so it is computed where it is first read (`PartitionedSolver::rail_slope`;
+/// N17 counted 10190 computes and 13 reads past the lazy publish decision
+/// in 0.2 s of a forced-stepped 555 board) and kept in `cache`.
+#[derive(Debug, Clone, Default)]
+pub enum RailSlope {
+    /// Not read: the rail's last move's rate stands in.
+    #[default]
+    Unread,
+    /// Owed: `rail_end_slope` at `at`, the rail loop's instant; `cache` is
+    /// `Some` once a reader computed it (its value, `None` for the chord).
+    /// `check`: in a debug build, the value computed at the rail loop
+    /// itself, which the first read must reproduce bit for bit.
+    Owed { at: f64, cache: std::cell::Cell<Option<Option<f64>>>, check: Option<Option<f64>> },
+}
+
+/// The cache is a function of the state it is read from, so two marks are
+/// equal when they owe the same instant's slope.
+impl PartialEq for RailSlope {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (RailSlope::Unread, RailSlope::Unread) => true,
+            (RailSlope::Owed { at: a, .. }, RailSlope::Owed { at: b, .. }) => a.to_bits() == b.to_bits(),
+            _ => false,
+        }
+    }
 }
 
 /// The rail's counters (stats 14, 16-18, 20). Never rolled back.
@@ -4049,6 +4081,16 @@ impl crate::snapshot::HeapBytes for RailState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_anchor, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_slope, w); }
         n
+    }
+}
+
+impl crate::snapshot::HeapBytes for RailSlope {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            RailSlope::Unread => 0,
+            RailSlope::Owed { at, cache, check } => crate::snapshot::HeapBytes::heap_bytes(at, w) + crate::snapshot::HeapBytes::heap_bytes(cache, w) + crate::snapshot::HeapBytes::heap_bytes(check, w),
+        }
     }
 }
 
