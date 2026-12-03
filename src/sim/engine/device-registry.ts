@@ -123,6 +123,36 @@ export interface McuInputEdges {
    * simultaneous.
    */
   readonly groups: ReadonlyArray<ReadonlyArray<{ readonly pin: string; readonly level: 0 | 1 | null }>>;
+  /**
+   * When each group happened, one key per group (EDGEIC): the MCU cycle of
+   * its write, and its depth, 0 for the MCU's own write and n for a level
+   * an MCU-replaying part n chips upstream moved to after that write (its
+   * outputs move a propagation delay after the write that clocks it, so
+   * they come after every group of the same cycle with a smaller depth).
+   * Groups are in key order. Absent on a handout built outside this engine.
+   */
+  readonly keys?: ReadonlyArray<McuReplayKey>;
+}
+
+/** The order of one McuInputEdges group within an MCU step (EDGEIC). */
+export interface McuReplayKey {
+  readonly cycle: number;
+  readonly depth: number;
+}
+
+/**
+ * Where an MCU-replaying part reports the output levels its replay walk
+ * passes through (DeviceContext.mcuReplaySink, EDGEIC), so a part whose
+ * inputs are those outputs replays them in time order with the MCU's own
+ * edges instead of reading them at the solved level from before the step.
+ */
+export interface McuReplaySink {
+  /**
+   * The part's output levels after the group with `key` (and before the
+   * walk's first group with a null key). A pin it does not drive (a
+   * disabled output) is left out.
+   */
+  record(key: McuReplayKey | null, levels: Readonly<Record<string, 0 | 1>>): void;
 }
 
 /**
@@ -640,6 +670,14 @@ export interface DeviceContext {
     comp: DeviceComponent,
     pinIds: readonly string[],
   ): McuInputEdges | null;
+  /**
+   * EDGEIC: where this part reports the outputs its replay of this step's
+   * edges walks through (McuReplaySink). Non-null only while the step's
+   * edges are owed and another part's replay reads one of this part's
+   * outputs (DeviceModel.mcuReplay), so a board with no such chain pays
+   * nothing. Optional like mcuInputEdges.
+   */
+  mcuReplaySink?(comp: DeviceComponent): McuReplaySink | null;
 
   // ── Element state ────────────────────────────────────────────────────────
   readonly state: DeviceStateMaps;
@@ -953,6 +991,16 @@ export interface DeviceModel {
    * for that step. The committed pass stays the state of record.
    */
   mcuStepShadow?: McuStepShadowSpec;
+  /**
+   * EDGEIC: the pins this part's updateDigital replays MCU edges on
+   * (`inputs`, the list it hands DeviceContext.mcuInputEdges) and the
+   * outputs whose levels it reports through DeviceContext.mcuReplaySink
+   * (`outputs`, empty for a part that only reads). The engine links one
+   * part's outputs to another's inputs on a shared net, so a chain of
+   * replaying parts (595 QH' into the next SER, a 595 addressing an EEPROM)
+   * sees each other's mid-step levels in time order.
+   */
+  mcuReplay?(comp: DeviceComponent): { readonly inputs: readonly string[]; readonly outputs: readonly string[] };
   /**
    * Publish the component's element current via ctx.setElementCurrent.
    * `h` is the accepted step interval — the engine's element-current pass
