@@ -5769,6 +5769,15 @@ impl PartitionedSolver {
     /// pass, all on copies. Nothing published moves.
     #[inline(never)]
     fn fresh_supply_currents(&mut self, now: f64) -> Vec<f64> {
+        // N21 item 1 (a) (N20V): the fixed-pair capacitors below may be the
+        // first read of an owed rail slope (a rail capacitor on a cell), and
+        // `hub_draw_rate` would then read the copy's closed-form nodes at
+        // `now`, not the published ones its rail loop left: seal it first.
+        #[cfg(test)]
+        if self.hub.as_ref().is_some_and(|h| matches!(&h.state.rail_slope, crate::rails::RailSlope::Owed { cache, .. } if cache.get().is_none())) {
+            hub::RAIL_SLOPE_FRESH_FIRST.with(|c| c.set(c.get() + 1));
+        }
+        self.seal_rail_slope();
         let (mut v, mut i) = (self.voltages.clone(), self.currents.clone());
         self.closed_form.publish_at(now, &self.live_params, &mut v, &mut i);
         std::mem::swap(&mut self.voltages, &mut v);
@@ -6149,6 +6158,13 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn apply_params(&mut self, triples: &[(usize, usize, f64)]) -> Vec<PartitionId> {
+        // N21 item 1 (b) (N20V): a host edit writes `live_params`, which an
+        // owed rail slope reads (`hub_draw_rate`). The engine prepares the
+        // readout at the end of every call, which reads the slope, so none
+        // is owed here through it; a kernel driven without the engine
+        // could reach this with one owed, so it is sealed first (host
+        // edits only, never the advance path).
+        self.seal_rail_slope();
         self.host_edit = true;
         let mut touched = BTreeSet::new();
         let mut static_triples = Vec::new();
@@ -6845,6 +6861,9 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn reset_failures(&mut self, now: f64) -> Result<Vec<PartitionId>, String> {
+        // N21 item 1 (b): a host event writing device state the slope reads
+        // (the stamps a reset returns), sealed as `apply_params` is.
+        self.seal_rail_slope();
         let result = self.reset_slow(now);
         self.on_error(result)
     }
@@ -6894,6 +6913,12 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn drop_power_holds(&mut self) -> (Vec<PartitionId>, Vec<DeviceId>) {
+        // N21 item 1 (b): a host event's release of every power hold (the
+        // hold table `hub_draw_rate` reads), sealed as `apply_params` is.
+        // The other hold writes run inside a rail loop (the exact procedures,
+        // which no slope read interleaves and whose loop owes a new slope at
+        // its end) or after one (`hold_on_rail`, sealed: N20).
+        self.seal_rail_slope();
         self.release_every_hold()
     }
 

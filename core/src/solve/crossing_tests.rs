@@ -796,3 +796,148 @@ fn n20_an_owed_rail_slope_reads_what_its_rail_loop_left_bit_for_bit() {
         }
     }
 }
+
+/// A bench supply from `pos` to ground (CV `v`, limit `i_limit`).
+fn psu(ci: usize, pos: usize, v: f64, i_limit: f64) -> Device {
+    dev(kinds::BENCH_PSU, ci, &[pos, 0], vec![v, i_limit], vec![])
+}
+
+fn inductor(ci: usize, a: usize, b: usize, l: f64) -> Device {
+    dev(kinds::INDUCTOR, ci, &[a, b], vec![l, 0.0, 0.0], vec![])
+}
+
+/// Runs `p` at host stops every `host` to `t_end` with the rail slope eager
+/// (N17's twin), lazy and sealed, and lazy with every seal off: each run's
+/// published values, the lazy run's slope census and each lazy run's stale
+/// reads (a read whose slope was not its rail loop's; debug builds only).
+#[allow(clippy::type_complexity)]
+fn slope_runs(p: &Program, host: f64, t_end: f64, edit: Option<(f64, (u32, u32, f64))>) -> [(Vec<(f64, bool, Vec<u64>)>, [u64; 5], u64); 3] {
+    let run = |eager: bool, seal: bool| {
+        super::hub::RAIL_SLOPE_EAGER.with(|c| c.set(eager));
+        super::hub::RAIL_SLOPE_NO_SEAL.with(|c| c.set(!seal));
+        super::hub::RAIL_SLOPE_READS.with(|c| c.set([0; 5]));
+        super::hub::RAIL_SLOPE_STALE.with(|c| c.set(0));
+        super::hub::RAIL_SLOPE_FRESH_FIRST.with(|c| c.set(0));
+        let mut e = Engine::load(p).unwrap();
+        let mut out = Vec::new();
+        let mut edited = false;
+        for t in stops(host, t_end) {
+            let r = e.advance(t);
+            out.push((t, r.is_ok(), e.voltages().iter().chain(e.currents()).map(|x| x.to_bits()).collect::<Vec<_>>()));
+            if r.is_err() {
+                break;
+            }
+            if let Some((at, triple)) = edit.filter(|&(at, _)| !edited && t >= at) {
+                edited = true;
+                let r = e.set_params(&[triple]);
+                out.push((at, r.is_ok(), e.voltages().iter().chain(e.currents()).map(|x| x.to_bits()).collect::<Vec<_>>()));
+            }
+        }
+        super::hub::RAIL_SLOPE_EAGER.with(|c| c.set(false));
+        super::hub::RAIL_SLOPE_NO_SEAL.with(|c| c.set(false));
+        let mut reads = super::hub::RAIL_SLOPE_READS.with(|c| c.get());
+        // The census's last slot is past `LAZY_I_LIMIT`; here it carries the
+        // first reads `fresh_supply_currents` made instead (none past it).
+        assert_eq!(reads[4], 0);
+        reads[4] = super::hub::RAIL_SLOPE_FRESH_FIRST.with(|c| c.get());
+        (out, reads, super::hub::RAIL_SLOPE_STALE.with(|c| c.get()))
+    };
+    [run(true, true), run(false, true), run(false, false)]
+}
+
+#[test]
+fn n21_an_owed_rail_slope_beside_a_bench_supply_reads_what_its_rail_loop_left() {
+    // N21 item 1 (a) (N20V): on a board with a bench supply, a publish
+    // between host stops judges the supply's current from a copy of the
+    // published state with the closed-form nodes moved to `now`
+    // (`fresh_supply_currents`); its fixed-pair capacitors may be the first
+    // read of the cell's owed rail slope, which `hub_draw_rate` would then
+    // read off the copy: the slope is sealed first. Boards: the cell, a
+    // 10 uF rail capacitor, every hub partition stepped (an inductor in
+    // each), a 5 V supply charging 1 k / 100 nF (tau 100 us, a closed-form
+    // partition), whose node a gate on the rail reads (its partition's
+    // boundary), the 555 astable's reset on it too in the second. A bench
+    // supply with a current limit is a hub candidate and a cell is too, so
+    // only an unlimited one (an ideal source, `is_hub_candidate`) can sit
+    // beside the cell's rail: the one case where `back_drive` is not empty
+    // and the slope is owed (it is owed only on a cell's rail).
+    let base = |reset_on_rc: bool, forced: bool| {
+        let mut d = vec![
+            cell(0, 0.5, 2e-5, 0.9),
+            dev(kinds::NE555, 2, &[1, 0, 3, 4, if reset_on_rc { 14 } else { 1 }, 6, 3, 2], vec![2.0, 18.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0], vec![8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            inductor(3, 10, 2, 1e-3),
+            r(4, 1, 10, 2438.0),
+            r(5, 2, 3, 1014.0),
+            c(6, 3, 0, 4.68e-7),
+            c(7, 6, 0, 1e-8),
+            r(8, 4, 5, 35.0),
+            inductor(9, 5, 12, 1e-4),
+            led(10, 12, 0),
+            c(11, 1, 0, 10e-6),
+            psu(12, 13, 5.0, 0.0),
+            r(13, 13, 14, 1e3),
+            c(14, 14, 0, 1e-7),
+            gate(15, 14, 15, 0, true, (0.0, 0.0), None, 2.0),
+            r(16, 15, 16, 1e4),
+            inductor(17, 16, 0, 1e-3),
+        ];
+        d.sort_by_key(|d| d.component_index);
+        let mut p = prog(17, d);
+        p.options.force_stepped = forced;
+        p
+    };
+    let differ = |a: &[(f64, bool, Vec<u64>)], b: &[(f64, bool, Vec<u64>)]| a.iter().zip(b).filter(|(a, b)| a.2 != b.2).count();
+    let mut stale_open = 0;
+    for (name, p) in [("gate on the RC", base(false, false)), ("gate and reset on the RC", base(true, false)), ("forced stepped", base(false, true))] {
+        for host in [1e-6, 1e-5, 1e-4] {
+            let [(eager, ..), (lazy, cl, stale), (open, _, so)] = slope_runs(&p, host, 6e-3, None);
+            println!("N21 item 1 (a) {name} host {host:e}: {} stops; lazy slope reads {cl:?} (last: first reads in fresh_supply_currents), stale reads {stale}; seals off: stale reads {so}, {} stops off the eager run", lazy.len(), differ(&eager, &open));
+            stale_open += so;
+            assert!(cl[0] > 0, "{name}: the lazy run reads the slope: {cl:?}");
+            assert!(cl[4] > 0, "{name} host {host:e}: no first read of the slope in fresh_supply_currents: {cl:?}");
+            assert_eq!(stale, 0, "{name} host {host:e}: a sealed run read a stale slope");
+            assert_eq!(eager.len(), lazy.len());
+            for (a, b) in eager.iter().zip(&lazy) {
+                assert!(a.1 && b.1, "{name} at {:e}: an advance failed", a.0);
+                assert!(a.2 == b.2, "{name} host {host:e} at {:e}: the lazy slope published other values than the eager one", a.0);
+            }
+        }
+    }
+    // Measured: hundreds of first reads there on every board and cadence,
+    // and with the seals off still no stale one: the copy moves only
+    // closed-form nodes, which a stepped hub partition reads only as IC
+    // inputs, and an input pin stamps nothing. The seal stands anyway.
+    println!("N21 item 1 (a): seals off, {stale_open} stale reads in all");
+}
+
+#[test]
+fn n21_a_host_edit_after_a_lazy_publish_reads_the_slope_its_rail_loop_left() {
+    // N21 item 1 (b) (N20V): a lazy publish leaves the readout owed, and
+    // with it the rail slope; a host edit (`set_params`: `live_params`,
+    // which `hub_draw_rate` reads, and every power hold dropped) could then
+    // move what a later read of the slope reads. The engine prepares the
+    // readout at the end of every call, which reads the slope, so the edit
+    // finds it read; `apply_params` and `drop_power_holds` seal it anyway
+    // (a kernel driven without the engine). The forced-stepped astable with
+    // a 10 uF rail capacitor (N20's board), a switch closing 70 ohm beside
+    // its 35 ohm LED resistor at 2 ms: lazy == eager bit for bit, before and
+    // after.
+    let mut d = astable(0.5, 2e-5, 0.9, Some(400.0), true);
+    d.extend([c(9, 1, 0, 10e-6), r(10, 4, 7, 70.0), dev(kinds::SWITCH, 11, &[7, 5], vec![0.0], vec![])]);
+    let mut p = prog(8, d);
+    p.options.force_stepped = true;
+    let sw = p.devices.iter().position(|d| d.kind == kinds::SWITCH).unwrap() as u32;
+    for host in [1e-6, 1e-5] {
+        let [(eager, ..), (lazy, cl, stale), (open, _, so)] = slope_runs(&p, host, 4e-3, Some((2e-3, (sw, 0, 1.0))));
+        let differ = eager.iter().zip(&open).filter(|(a, b)| a.2 != b.2).count();
+        println!("N21 item 1 (b) host {host:e}: {} stops; lazy slope reads {cl:?}, stale reads {stale}; seals off: stale reads {so}, {differ} stops off the eager run", lazy.len());
+        assert!(cl[0] > 0, "the lazy run reads the slope: {cl:?}");
+        assert_eq!(stale, 0);
+        assert_eq!(so, 0, "the engine's prepared readout reads the slope before any host edit");
+        assert_eq!(eager.len(), lazy.len());
+        for (a, b) in eager.iter().zip(&lazy) {
+            assert!(a.1 && b.1, "at {:e}: an advance or the edit failed", a.0);
+            assert!(a.2 == b.2, "host {host:e} at {:e}: the lazy slope published other values than the eager one", a.0);
+        }
+    }
+}

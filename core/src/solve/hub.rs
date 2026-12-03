@@ -5171,6 +5171,10 @@ thread_local! {
     /// whose slope was not the one their rail loop left).
     pub(crate) static RAIL_SLOPE_NO_SEAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static RAIL_SLOPE_STALE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// N21 item 1 (a): how many times `fresh_supply_currents` found the slope
+    /// owed and not yet read (its seal, or with the seals off its copy, the
+    /// first read).
+    pub(crate) static RAIL_SLOPE_FRESH_FIRST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static RAIL_SLOPE_READS: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 
