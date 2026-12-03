@@ -57,14 +57,32 @@ const BOARD_POWERED_V: f64 = 3.0;
 /// digital-slot readout asks it of every IC at every completed instant) skips
 /// the thresholds and the output resistance `ic_power` also derives;
 /// `ic_power` itself calls this, so the two cannot drift apart.
+#[inline]
 pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
     let v_supply_raw = v_vcc - v_gnd;
-    if super::is_mcu_board(ic.kind) {
+    if is_board(ic) {
         // Classic `_arduinoPowered`: strictly above 3 V, no upper bound
         // (supply_overvoltage is a later phase's failure, not a power gate).
         return v_supply_raw > BOARD_POWERED_V;
     }
+    window_powered(ic, v_supply_raw)
+}
+
+/// [`powered`] for a record that is not a board: the window test.
+#[inline(always)]
+fn window_powered(ic: &IcRecord, v_supply_raw: f64) -> bool {
     !ic.vcc.open && !ic.gnd.open && v_supply_raw >= ic.vcc_min * 0.9 && v_supply_raw <= ic.vcc_max * 1.1
+}
+
+/// Whether `ic` is an MCU board's record: [`super::is_mcu_board`] as one
+/// compare, since no other kind with an `IcRecord` has a code of 100 or more
+/// (`kinds.rs`: the ICs end at 91, the boards' block is 100-109). Every
+/// power derivation of every IC asks this, so it is kept to the cheapest
+/// test (W4AVR-7).
+#[inline(always)]
+fn is_board(ic: &IcRecord) -> bool {
+    debug_assert_eq!(cfg!(feature = "avr") && ic.kind >= crate::kinds::ARDUINO_UNO, super::is_mcu_board(ic.kind));
+    cfg!(feature = "avr") && ic.kind >= crate::kinds::ARDUINO_UNO
 }
 
 /// What a power hold (W1c point 1a, classic's H8) makes of an IC's verdict.
@@ -192,10 +210,12 @@ pub fn hold_onto(power: &mut IcPower, ic: &IcRecord, v_vcc: f64, v_gnd: f64, hol
 /// this function does no node lookups of its own. This is the free verdict:
 /// a site that can see the hold table calls [`ic_power_held`].
 ///
-/// `#[inline]`: W4AVR-6 found the board branch (feature `avr`) tipped LLVM into
-/// calling this out of line at every solver site, ~0.5 % more wasm work for a
-/// catalog SAP-1 that holds no board; the hint keeps it inlined as before.
-#[inline]
+/// `#[inline(always)]`: W4AVR-6 found the board branch (feature `avr`) tipped
+/// LLVM into calling this out of line at every solver site, ~0.5 % more wasm
+/// work for a catalog SAP-1 that holds no board; W4AVR-7 saw the `#[inline]`
+/// hint give way again under a reshaped body, so it is `always` now. The one
+/// site measured faster with a call calls [`ic_power_out_of_line`].
+#[inline(always)]
 pub fn ic_power(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
     // The gate is tested on the raw, unclamped difference (sim-engine.ts
     // :5001, :5005-5008): a reversed supply simply reads as unpowered, with
@@ -203,9 +223,28 @@ pub fn ic_power(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
     // in f64 at run time, never folded into a decimal constant, per the
     // contract's explicit note (spec §1.3).
     let v_supply_raw = v_vcc - v_gnd;
-    let powered = powered(ic, v_vcc, v_gnd);
     let vs = v_supply_raw.max(0.0);
+    // One board test for the verdict and the thresholds both (W4AVR-7: a
+    // test each cost the battery SAP-1, which asks this of its scan readers
+    // at every rail event, ~0.1 % more wasm work). Inline, no call: a call
+    // returning the record kept `IcPower` in memory at every site.
+    let (powered, vil, vih) = if is_board(ic) {
+        // Classic `_arduinoPowered` (strictly above 3 V, no upper bound) and
+        // `_sampleArduinoInputs`: the ABSOLUTE pin volts against
+        // `0.6 * (v(5v) - v(gnd))`, one threshold (no dead band). The levels
+        // read `v - v_gnd`, so the threshold is carried relative to gnd.
+        let vth = 0.6 * vs - v_gnd;
+        (v_supply_raw > BOARD_POWERED_V, vth, vth)
+    } else {
+        let (vil, vih) = thresholds_for(ic, vs);
+        (window_powered(ic, v_supply_raw), vil, vih)
+    };
+    power_from(ic, powered, v_gnd, vs, vil, vih)
+}
 
+/// The rest of [`ic_power`] once the verdict and thresholds are known.
+#[inline(always)]
+fn power_from(ic: &IcRecord, powered: bool, v_gnd: f64, vs: f64, vil: f64, vih: f64) -> IcPower {
     // `ic.io_max` is already `None` unless the compiler resolved
     // `specs.io_max > 0` (core/README.md's IC-params list, param 11), so the
     // only remaining condition here is `vs > 0`.
@@ -213,15 +252,6 @@ pub fn ic_power(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
         Some(io_max) if vs > 0.0 => (vs / (4.0 * io_max)).clamp(GATE_R_OUT, 1000.0),
         _ => GATE_R_OUT,
     };
-
-    let (mut vil, mut vih) = thresholds_for(ic, vs);
-    if super::is_mcu_board(ic.kind) {
-        // Classic `_sampleArduinoInputs`: the ABSOLUTE pin volts against
-        // `0.6 * (v(5v) - v(gnd))`, one threshold (no dead band). The levels
-        // read `v - v_gnd`, so the threshold is carried relative to gnd.
-        vil = 0.6 * vs - v_gnd;
-        vih = vil;
-    }
 
     // The Schmitt pair ships from the compiler unscaled (`IcRecord.schmitt`
     // is `(vtPlus, vtMinus)` at the catalog's nominal supply); scale by

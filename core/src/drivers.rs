@@ -73,7 +73,10 @@ pub enum DriverStage {
     /// An MCU board pin's pull-up (W4-AVR P2, classic `AVR_PULLUP_R`): a
     /// committed HIGH stamps `1 / PULLUP_R` to the board's `5v` node (the
     /// sagging supply node, not a fixed level); anything else stamps nothing.
-    /// Next to `Logic` so a match arm taking both is one range test.
+    /// Placed so every hot test stays one compare (W4AVR-6/7): `Logic` is 0
+    /// (the rail's per-driver walk tests it alone), `Logic | Pullup` (a
+    /// branch to a supply pin) is `< 2`, and `Pullup | Ne555Dis` (no sag
+    /// target) is the odd ones.
     Pullup,
     Ne555Out,
     Ne555Dis,

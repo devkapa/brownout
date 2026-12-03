@@ -5137,22 +5137,22 @@ fn cell_soc_after(m: &BatteryModel, state: &rails::RailState, dt: f64) -> crate:
 /// Whether `driver` of `ic` can have a branch [`PartitionedSolver::direct_at`]
 /// counts, between the rail and another non-free node, whatever the IC's
 /// power: a logic output's branch runs to its supply pin while high and its
-/// ground pin while low ([`ic_driver_branches`]); a 555 stage is always
-/// walked.
+/// ground pin while low ([`ic_driver_branches`]); a 555 stage, and an MCU
+/// board's pull-up, is always walked. The walk itself keeps only a branch
+/// between the rail and a non-free node, so walking a board whose pull-ups
+/// draw nothing adds nothing: a pull-up is not tested here, which keeps the
+/// logic outputs' test the one `Logic` compare it was before boards (W4AVR-7).
 fn may_draw_from_rail(driver: &Driver, ic: &digital::IcRecord, rail: usize, free: &impl Fn(usize) -> bool) -> bool {
     if driver.node == 0 {
         return false;
     }
     let target = match driver.stage {
-        // A pull-up is the logic arm's high half: it commits only HIGH or
-        // Hi-Z and is never open-collector (`devices::ics`' board drivers),
-        // so one arm answers both with no extra test per driver (W4AVR-6).
-        DriverStage::Logic | DriverStage::Pullup => match driver.committed() {
+        DriverStage::Logic => match driver.committed() {
             Some(Mode::High) if !driver.open_collector => ic.vcc.node,
             Some(Mode::Low) => ic.gnd.node,
             _ => return false,
         },
-        DriverStage::Ne555Out | DriverStage::Ne555Dis => return true,
+        DriverStage::Ne555Out | DriverStage::Pullup | DriverStage::Ne555Dis => return true,
     };
     let a = driver.node;
     !(free(a) || free(target) || a == target) && (a == rail || target == rail)
