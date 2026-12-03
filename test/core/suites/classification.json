@@ -19943,6 +19943,216 @@
       ]
     },
     {
+      "file": "test/sim/engine/mcu-edge-ordered-ics.test.ts",
+      "cases": [
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c16: every byte of eeprom_we_pulse lands, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c256: every byte of eeprom_we_pulse lands, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "28c256",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c16: every byte lands under the host's adaptive stepping",
+          "status": "not-yet",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "two chips hold 0xE1 and 0x5C, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "two chips hold 0xE1 and 0x5C, stepping 20 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 20 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "the chain is order-independent: the far chip listed first still sees the near chip's QH'",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips under the host's adaptive stepping",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "an EEPROM programmer: shiftOut() address through two 595s, digitalWrite() data and /WE",
+          "name": "writes the whole image and leaves the 595s on the last address",
+          "status": "not-yet",
+          "kinds": [
+            "28c16",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "two 74LS161s in a synchronous cascade (RCO into the next ENT and ENP) count 20 clock pulses of one MCU step",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74ls161, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "a 74HC74 ripple stage clocked by another chip's Q (no MCU pin of its own) toggles on every rise inside the step",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc74, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "a 74HC165 loads a byte a 74HC595 latched earlier in the same MCU step",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/mcu-display-replay.test.ts",
       "cases": [
         {
