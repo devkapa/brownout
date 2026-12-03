@@ -310,7 +310,7 @@ fn reference_quirk_timer_override_is_recorded_only_for_attached_ports() {
 
 /// Program words from an Intel HEX image (data records only), as brownout's
 /// `parseIntelHex` lays them out in a 32 KiB flash.
-fn hex_words(hex: &str) -> Vec<u16> {
+pub(super) fn hex_words(hex: &str) -> Vec<u16> {
     let mut bytes = vec![0u8; 0x8000 * 2];
     for line in hex.lines().map(str::trim).filter(|l| l.starts_with(':')) {
         let b: Vec<u8> = (1..line.len()).step_by(2).map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap()).collect();

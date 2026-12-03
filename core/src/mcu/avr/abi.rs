@@ -301,3 +301,92 @@ pub unsafe extern "C" fn avr_attach_dht(m: *mut Machine, port: u32, bit: u32, va
     cpu.set_pin_targets(slots);
     cpu.set_input_bit(port as u8, bit as u8, true);
 }
+
+// ---- the run-ahead board (`board.rs`), for scripts/avr-board-lockstep.mjs ----
+
+use super::board::{AvrBoard, Stop};
+
+/// `new ArduinoMcu(hex)` as a run-ahead board, from `len` bytes of
+/// little-endian program words.
+///
+/// # Safety
+/// `ptr` valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_create(ptr: *const u8, len: u32) -> *mut AvrBoard {
+    let bytes = std::slice::from_raw_parts(ptr, len as usize);
+    let prog: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Box::into_raw(Box::new(AvrBoard::new(prog)))
+}
+
+/// # Safety
+/// `b` must come from `avr_board_create` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_destroy(b: *mut AvrBoard) {
+    if !b.is_null() {
+        drop(Box::from_raw(b));
+    }
+}
+
+/// `AvrBoard::advance`: 0 deadline, 1 edge, 2 input read.
+///
+/// # Safety
+/// `b` from `avr_board_create`.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_advance(b: *mut AvrBoard, end_cycle: f64, stop_at_edges: u32) -> u32 {
+    match (*b).advance(end_cycle as u64, stop_at_edges != 0) {
+        Stop::Deadline => 0,
+        Stop::Edge => 1,
+        Stop::InputRead => 2,
+    }
+}
+
+/// # Safety
+/// `b` from `avr_board_create`.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_cycles(b: *mut AvrBoard) -> f64 {
+    (*b).cpu.cycles as f64
+}
+
+/// # Safety
+/// `b` from `avr_board_create`.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_set_input(b: *mut AvrBoard, pin: u32, level: u32) {
+    (*b).set_input(pin as usize, level != 0);
+}
+
+/// The drive state of board pin `pin` (`PinState` as u8).
+///
+/// # Safety
+/// `b` from `avr_board_create`.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_drive(b: *mut AvrBoard, pin: u32) -> u32 {
+    (*b).drive_state(pin as usize) as u32
+}
+
+/// Moves up to `cap` edges to `out`, three f64s each (cycle, pin, state);
+/// the rest stay queued. Returns how many.
+///
+/// # Safety
+/// `b` from `avr_board_create`; `out` valid for `cap * 3` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_drain_edges(b: *mut AvrBoard, out: *mut f64, cap: u32) -> u32 {
+    let mut edges = (*b).take_edges();
+    let n = edges.len().min(cap as usize);
+    let buf = std::slice::from_raw_parts_mut(out, n * 3);
+    for (i, e) in edges.drain(..n).enumerate() {
+        buf[i * 3] = e.cycle as f64;
+        buf[i * 3 + 1] = e.pin as f64;
+        buf[i * 3 + 2] = e.state as u8 as f64;
+    }
+    (*b).requeue_edges(edges);
+    n as u32
+}
+
+/// The data space (registers, I/O, SRAM): pointer and length.
+///
+/// # Safety
+/// `b` from `avr_board_create`; the pointer is valid until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn avr_board_data_ptr(b: *mut AvrBoard) -> *const u8 {
+    (*b).cpu.data.as_ptr()
+}
