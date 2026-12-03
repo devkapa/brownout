@@ -111,13 +111,24 @@ export interface CompiledSlowRecord {
  */
 export function compileSlowRecords(
   circuit: SimCircuit,
-  devices: ReadonlyArray<{ componentId: string; kind: string }>,
+  devices: ReadonlyArray<{ componentId: string; kind: string; boardResistorR?: number }>,
 ): CompiledSlowRecord[] {
   const indexById = new Map<string, number>();
   circuit.components.forEach((component, index) => indexById.set(component.id, index));
 
   const out: CompiledSlowRecord[] = [];
   devices.forEach((device, deviceIndex) => {
+    if (device.boardResistorR !== undefined) {
+      // An MCU board's supply resistor (compile/boards.ts): rated so the reader's every-resistor rule holds, at a
+      // limit no power reaches, since classic rates none of them.
+      out.push({
+        kind: "rating",
+        componentId: device.componentId,
+        device: deviceIndex,
+        input: { kindCode: CORE_KIND_CODES.rating, componentIndex: indexById.get(device.componentId)!, pins: [], params: [deviceIndex, Number.MAX_VALUE, device.boardResistorR] },
+      });
+      return;
+    }
     if (!RATED_KINDS.has(device.kind) && !CORE_THERMAL_KINDS.has(device.kind)) return;
     const componentIndex = indexById.get(device.componentId);
     if (componentIndex === undefined) {
@@ -201,7 +212,7 @@ export function checkSlowRecords(deviceKinds: readonly string[], records: readon
     if (kind === "section_anchor" || kind === "rating" || kind === "thermal") {
       fail(index, `device ${device} is a synthetic record (${kind})`);
     }
-    if (code === CORE_KIND_CODES.rating && !RATED_KINDS.has(kind)) {
+    if (code === CORE_KIND_CODES.rating && !RATED_KINDS.has(kind) && kind !== "arduino_uno" && kind !== "arduino_nano") {
       fail(index, `a rating record names device ${device}, a ${kind}, not a resistor`);
     }
     if (code === CORE_KIND_CODES.thermal && !CORE_THERMAL_KINDS.has(kind)) {

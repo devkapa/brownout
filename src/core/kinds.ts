@@ -60,6 +60,9 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "seg7_cc",
   "seg7_ca",
   "ne555",
+  // W4-AVR P2: the MCU boards compile (compile/boards.ts; the Nano declines while USB-powered); routing unchanged.
+  "arduino_uno",
+  "arduino_nano",
   // W1f: the sources (codes 20-25). The compiler adds a `section_anchor`
   // record (code 26) for each isolated section on its own; it is never a
   // component kind.
@@ -269,6 +272,9 @@ export const CORE_KIND_CODES = {
   // Synthetic: emitted by the compiler (compile/thermal.ts), never a component kind (core/README.md, "Rating record", "Thermal record").
   rating: 90,
   thermal: 91,
+  // MCU boards (block 100-109; 102-109 reserved), W4-AVR P2: core/README.md "MCU boards".
+  arduino_uno: 100,
+  arduino_nano: 101,
 } as const;
 
 export type CoreKindCodeName = keyof typeof CORE_KIND_CODES;
@@ -539,6 +545,8 @@ function icShape(logic: number, outputs: number, pairs = 0): CoreRecordShape {
 /** Shapes of the kinds ported so far. Grows per sub-wave, in step with core/src/kinds.rs. */
 export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<number, CoreRecordShape>([
   [CORE_KIND_CODES.resistor, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 22, params: 3, blob: { atLeast: 21 }, liveParams: [1] }],
+  [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 24, params: 3, blob: { atLeast: 23 }, liveParams: [1] }],
   [CORE_KIND_CODES.voltage_source, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],
   [CORE_KIND_CODES.capacitor, { pins: 2, pinsMax: 2, params: 3, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.switch, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],

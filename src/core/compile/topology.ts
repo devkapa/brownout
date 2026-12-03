@@ -55,6 +55,12 @@ export interface CoreNodeBuild {
 /** The kinds that own an internal node (classic's `internalNodes` hook), in the same circuit order classic allocates them. */
 const INTERNAL_NODE_KINDS: ReadonlySet<string> = new Set(["crystal"]);
 
+/** Whether `component` owns an internal node: a crystal, or a USB-powered Uno (compile/boards.ts). */
+function hasInternalNode(component: SimCircuit["components"][number]): boolean {
+  if (INTERNAL_NODE_KINDS.has(component.kind)) return true;
+  return component.kind === "arduino_uno" && Number(component.params.usb_power ?? 1) !== 0;
+}
+
 export function buildCoreNodes(circuit: SimCircuit): CoreNodeBuild {
   const nets = buildNets(circuit);
   const gndNet = nets.find((net) => net.id === "gnd");
@@ -84,7 +90,7 @@ export function buildCoreNodes(circuit: SimCircuit): CoreNodeBuild {
   // A component with fewer than two pins stamps nothing in classic, and the compiler declines it, so it gets no node.
   const internalNodes = new Map<string, number>();
   for (const component of circuit.components) {
-    if (!INTERNAL_NODE_KINDS.has(component.kind) || component.pins.length < 2) continue;
+    if (!hasInternalNode(component) || component.pins.length < 2) continue;
     if (internalNodes.has(component.id)) continue; // a duplicate id is declined (sources.ts), and shares the node
     internalNodes.set(component.id, netIdOfNode.length + internalNodes.size);
   }

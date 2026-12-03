@@ -169,6 +169,7 @@ is dispatched; a code without a record layout is reserved and rejected as
 | Sequential ICs | 70 `74ls161`, 71 `74ls173`, 72 `74hc74`, 73 `74hc595`, 74 `74hc165`, 75 `cd4017`, 76 `cd4060` |
 | Memories | 80 `74ls189`, 81 `28c16`, 82 `28c256` |
 | Slow physics | 90 `rating`, 91 `thermal` (both synthetic: emitted by the compiler, never a component kind) |
+| MCU boards | 100 `arduino_uno`, 101 `arduino_nano` (block 100-109; 102-109 reserved; cargo feature `avr`) |
 
 The W1e rows and sections cite classic by file and line at `3b22a3e`: `SE`
 `src/sim/engine/sim-engine.ts`, `SC` `src/sim/engine/devices/semiconductors.ts`,
@@ -231,6 +232,22 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 81, 82 | `28c16`, `28c256` | `vcc`, `gnd`, then the memory logic pins by id | the 13 IC params, the delay tail, then `tWC` and `sdp` | `[slotBase, pinFlags x L, word x W]` (ROM image below) | W1d |
 | 90 | `rating` (synthetic) | none | `[device, pMax, rPower]` (Rating record below) | empty | W1g |
 | 91 | `thermal` (synthetic) | none | `[device, rThetaJA, tauS, hasShutdown, tripC, restartC]` (Thermal record below) | empty | W1g |
+| 100, 101 | `arduino_uno`, `arduino_nano` | `5v`, `gnd`, then `d0..d13 a0..a5` (Uno, `L` 20), plus `a6 a7` (Nano, `L` 22; analog-only, no driver) | `[vcc, usbPower, idleCurrent]`; `usbPower` (1) is live | `[slotBase, pinFlags x L, word x W]`, `W <= 16384` program words, each in `[0, 65535]` (MCU boards below) | W4-AVR P2 |
+
+**MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
+`gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
+`usb_power`), `idleCurrent` (classic `MCU_BOARD_IDLE_CURRENT_A`: 0.045 Uno, 0.020
+Nano, or the component's `idleCurrent`); later phases (polyfuse state, overvoltage)
+append params under R100's addition rule. The blob is the IC layout, then the flash
+image as program words (`parseIntelHex`, little-endian). The board publishes no
+digital slot yet (`slotBase` carried, unread). Pins classic never stamps (`vin`,
+`3v3`, `aref`, `io_ref`, `reset`) are not in the record. The supply is ordinary
+records the compiler adds (compile/boards.ts): the Uno's USB branch a
+`voltage_source` behind `0.42` ohm through an internal node, the idle load a
+`resistor` `5v`-`gnd`. Semantics: powered while `v(5v) - v(gnd) > 3.0`; outputs 50 ohm
+to `5v`/`gnd`; an `input-pullup` pin 35 kohm to `5v` (driver stage `Pullup`); a pin
+reads HIGH when its absolute volts are `>= 0.6 * (v(5v) - v(gnd))`; the program
+runs ahead to its next stop, a device timer.
 
 **IC logic pins**, after `vcc` and `gnd` (`icPinMap`, src/sim/engine/digital.ts;
 `i` input, `c` control, `o` output). `cd4511` (code 60) is W1h.

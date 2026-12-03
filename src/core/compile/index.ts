@@ -47,6 +47,7 @@ import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
+import { BOARD_KINDS, compileBoardKind } from "./boards.js";
 import type { KindCompileContext } from "./seam.js";
 import { compileVariableKind, VARIABLE_LIVE_PARAM_SPECS } from "./variable.js";
 import { compileMagneticsKind, MAGNETICS_LIVE_PARAM_SPECS } from "./magnetics.js";
@@ -210,6 +211,9 @@ export interface CompiledDevice {
   readonly componentId: string;
   readonly kind: string;
   readonly pinIds?: readonly string[];
+  /** A `resistor` record an MCU board's supply adds (compile/boards.ts): its ohms. Classic rates none of them, so its
+   *  rating record (every resistor needs one once any is present) never trips. */
+  readonly boardResistorR?: number;
 }
 
 /** A component with a code 91 record: what `getThermalState` composes classic's readout from. */
@@ -396,7 +400,8 @@ export function compileCircuit(
     for (const reason of slowPhysicsDeclines(component)) reasons.add(reason);
     writer.addDevice(input);
     const pinIds = pinIdsOfRecord(component, input);
-    devices.push({ componentId: component.id, kind: component.kind, ...(pinIds ? { pinIds } : {}) });
+    const boardR = BOARD_KINDS.has(component.kind) && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
+    devices.push({ componentId: component.id, kind: component.kind, ...(pinIds ? { pinIds } : {}), ...(boardR !== undefined ? { boardResistorR: boardR } : {}) });
   };
 
   // What a W1h kind's compiler module reads and writes (compile/seam.ts).
@@ -824,6 +829,11 @@ export function compileCircuit(
 
       case "signal_gen":
         compileSignalGenKind(kindCtx, component, componentIndex);
+        return;
+
+      case "arduino_uno":
+      case "arduino_nano":
+        compileBoardKind(kindCtx, component, componentIndex);
         return;
 
       case "74hc595":

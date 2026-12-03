@@ -13,6 +13,7 @@
 //! the port departs the same way. `instr.rs` lists those places and the
 //! unit tests name each one ("reference quirk").
 
+#[cfg(feature = "avr-test")]
 pub mod abi;
 pub mod adc;
 pub mod bmp280;
