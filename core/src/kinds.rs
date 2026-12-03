@@ -83,6 +83,13 @@ pub const IC_28C256: u32 = 82;
 pub const RATING: u32 = 90;
 pub const THERMAL: u32 = 91;
 
+/// MCU boards (block 100-109; 102-109 reserved). W4-AVR P2: the board is an
+/// IC-family device (`devices::ics`, `Family::Avr`) whose program is the
+/// record's flash image. Only with the `avr` feature: without it the codes
+/// have no shape and the reader rejects them as unknown kinds.
+pub const ARDUINO_UNO: u32 = 100;
+pub const ARDUINO_NANO: u32 = 101;
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -375,6 +382,65 @@ fn eeprom_28c16_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<
     eeprom_check(pin_count, params, blob)?;
     if params[eeprom_param::SDP] != 0.0 {
         return Err("sdp must be 0 on a 28c16 (classic applies SDP to the 28c256 only)".to_string());
+    }
+    Ok(())
+}
+
+/// MCU board params (core/README.md, "MCU boards"), in order. Later phases
+/// (the polyfuse state, overvoltage) append under R100's addition rule.
+pub mod board_param {
+    /// The USB host EMF (classic `params.vcc`, 5 V).
+    pub const VCC: usize = 0;
+    /// 1 while the board is USB-powered (classic `usb_power`).
+    pub const USB_POWER: usize = 1;
+    /// Classic `MCU_BOARD_IDLE_CURRENT_A` (or the component's `idleCurrent`).
+    pub const IDLE_CURRENT: usize = 2;
+    pub const COUNT: usize = 3;
+    pub const LIVE: &[usize] = &[USB_POWER];
+}
+
+/// The most flash words a board record carries (32 KiB of ATmega328P flash).
+pub const BOARD_FLASH_WORDS: usize = 16384;
+
+/// Logic pins of a board record: `d0..d13 a0..a5` (20), plus `a6 a7` on the
+/// Nano (analog-only).
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+pub fn board_logic_pins(kind: u32) -> usize {
+    if kind == ARDUINO_NANO {
+        22
+    } else {
+        20
+    }
+}
+
+/// An MCU board: `vcc > 0`, `usb_power` 0 or 1, `idle_current >= 0`; the blob
+/// is `[slotBase, pinFlags x L]` as an IC's (`ic_check`'s flag rule), then at
+/// most [`BOARD_FLASH_WORDS`] program words, each an integer in `[0, 65535]`.
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn board_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    use board_param::*;
+    if !(params[VCC] > 0.0) {
+        return Err(format!("vcc must be > 0, got {}", params[VCC]));
+    }
+    if !is_switch_value(params[USB_POWER]) {
+        return Err(format!("usb_power must be 0 or 1, got {}", params[USB_POWER]));
+    }
+    if params[IDLE_CURRENT] < 0.0 {
+        return Err(format!("idle_current must be >= 0, got {}", params[IDLE_CURRENT]));
+    }
+    if !is_code_in(blob[0], u32::MAX) {
+        return Err(format!("slot base must be a non-negative integer, got {}", blob[0]));
+    }
+    let logic = pin_count.saturating_sub(2);
+    if let Some(bad) = blob[1..=logic].iter().find(|v| !is_code_in(**v, PIN_FLOATING_INPUT | PIN_OPEN_COLLECTOR)) {
+        return Err(format!("pin flags must be an integer in [0, 3], got {bad}"));
+    }
+    let words = &blob[1 + logic..];
+    if words.len() > BOARD_FLASH_WORDS {
+        return Err(format!("at most {BOARD_FLASH_WORDS} flash words, got {}", words.len()));
+    }
+    if let Some(bad) = words.iter().find(|v| !is_code_in(**v, 65535)) {
+        return Err(format!("flash words must be integers in [0, 65535], got {bad}"));
     }
     Ok(())
 }
@@ -895,6 +961,12 @@ fn array_channels(_: usize) -> usize {
 }
 
 const SHAPES: &[KindShape] = &[
+    // MCU boards (block 100-109): `5v`, `gnd`, then the logic pins; the board
+    // publishes no digital slot in P2 (its slot base is carried, unread).
+    #[cfg(feature = "avr")]
+    KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RESISTOR, name: "resistor", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: resistor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: VOLTAGE_SOURCE, name: "voltage_source", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: no_checks, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: CAPACITOR, name: "capacitor", pins: 2, pins_max: 2, params: 3, blob: BlobShape::Exact(0), check: capacitor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },

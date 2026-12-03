@@ -2780,7 +2780,7 @@ impl PartitionedSolver {
         if self.slow_scratch.cell_gate[cell] != GATE_ANY || matches!(self.slow.sag_cell(cell).state, SagState::Ok) {
             debug_assert!(matches!(self.slow.sag_cell(cell).state, SagState::Ok));
             let dir = match driver {
-                Some(d) if d.stage != crate::drivers::DriverStage::Ne555Dis => match d.committed() {
+                Some(d) if !matches!(d.stage, crate::drivers::DriverStage::Ne555Dis | crate::drivers::DriverStage::Pullup) => match d.committed() {
                     Some(Mode::Low) => sag::Dir::Low,
                     Some(Mode::High) if !d.open_collector => sag::Dir::High,
                     _ => {

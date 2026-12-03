@@ -52,6 +52,21 @@ enum Family {
     /// Sequential/Memory, but reads no logic level and writes no
     /// `last_reads` at all.
     Ne555(digital::ne555::Ne555State),
+    /// W4-AVR P2: an MCU board, its run-ahead program and the timer it has
+    /// asked for. Dispatched specially in `evaluate`, as the 555 is.
+    #[cfg(feature = "avr")]
+    Avr(Box<AvrState>),
+}
+
+/// An MCU board's family state (`Family::Avr`): the board in simulated time
+/// and the device timer last requested, so an evaluation that finds the same
+/// next stop does not queue a second one.
+#[cfg(feature = "avr")]
+#[derive(Clone, Debug)]
+struct AvrState {
+    host: crate::mcu::avr::host::BoardHost,
+    armed: Option<f64>,
+    tag: u64,
 }
 
 impl Clone for Family {
@@ -61,6 +76,8 @@ impl Clone for Family {
             Family::Sequential(state) => Family::Sequential(*state),
             Family::Memory(state) => Family::Memory(state.clone()),
             Family::Ne555(state) => Family::Ne555(state.clone()),
+            #[cfg(feature = "avr")]
+            Family::Avr(state) => Family::Avr(state.clone()),
         }
     }
 
@@ -76,6 +93,8 @@ impl Clone for Family {
             (Family::Sequential(to), Family::Sequential(from)) => *to = *from,
             (Family::Ne555(to), Family::Ne555(from)) => *to = *from,
             (Family::Memory(to), Family::Memory(from)) => to.clone_from(from),
+            #[cfg(feature = "avr")]
+            (Family::Avr(to), Family::Avr(from)) => to.clone_from(from),
             _ => *self = source.clone(),
         }
     }
@@ -216,6 +235,8 @@ fn slot_writes(
                 }
             }
         }
+        #[cfg(feature = "avr")]
+        Family::Avr(_) => {}
         Family::Sequential(_) | Family::Memory(_) | Family::Ne555(_) => {
             for (i, &value) in family_slots.iter().enumerate() {
                 let value = if powered { value } else { f64::NAN };
@@ -495,6 +516,15 @@ impl IcEvaluator {
             entry.power = digital::power::ic_power(ic, v_vcc, v_gnd);
             entry.power_key = Some(key);
         }
+        #[cfg(feature = "avr")]
+        if let Family::Avr(state) = &mut entry.family {
+            let mut power = entry.power;
+            if !hold.is_free() {
+                digital::power::hold_onto(&mut power, ic, v_vcc, v_gnd, hold);
+            }
+            avr_evaluate(state, ic, &entry.output_drivers, entry.device_index, &power, now, voltages, live, out);
+            return;
+        }
         // The cache holds the free verdict; a hold overrides it (W1c point
         // 1a).
         let mut power = entry.power;
@@ -586,6 +616,8 @@ impl IcEvaluator {
             }
             // Returned above, before any read or `last_reads` write.
             Family::Ne555(_) => unreachable!("a 555 is dispatched at the top of `evaluate`"),
+            #[cfg(feature = "avr")]
+            Family::Avr(_) => unreachable!("a board is dispatched before the IC power gate"),
         }
         if slots_changed && !entry.dirty {
             entry.dirty = true;
@@ -660,6 +692,10 @@ impl IcEvaluator {
                     }
                 }
                 Family::Ne555(state) => state.out_high = carry::ic::bit_of(seed.family[0])?,
+                // `carry_take` writes no board record (its AVR state is not
+                // carried before P3): a board always starts cold.
+                #[cfg(feature = "avr")]
+                Family::Avr(_) => continue,
             }
             entry.last_reads = seed.reads;
             entry.family_slots.copy_from_slice(seed.slots);
@@ -699,6 +735,69 @@ fn family_requests_into(device_index: usize, output_drivers: &[DriverId], out: &
         push_level(reqs, live, driver, level, delays);
     }
     reqs.extend(out.timers.iter().map(|&(at, tag)| DriverRequest::Timer { device: DeviceId(device_index as u32), at, tag }));
+}
+
+/// An MCU board's evaluation (W4-AVR P2): brings the board to `now` with
+/// the pin levels and ADC volts of this delta's voltages, then asks every
+/// pin's output and pull-up driver for the drive state the circuit now sees,
+/// and arms the device timer at the board's next stop.
+///
+/// Classic `_sampleArduinoInputs`: a pin reads HIGH when its ABSOLUTE volts
+/// are at least `0.6 * (v(5v) - v(gnd))`; an ADC channel gets its pin's
+/// volts clamped to `[0, v(5v) - v(gnd)]` (`setAnalogVolts`), and the Uno's
+/// `a6`/`a7` are not bonded out (never set). Classic `stamp`: a powered
+/// board drives `out-high`/`out-low` through 50 ohm to `5v`/`gnd`, pulls an
+/// `input-pullup` pin to `5v` through 35 kohm, and leaves an input alone;
+/// an unpowered one stamps nothing (`ic_driver_branches`' power gate), so
+/// its requests are not refreshed while it is off.
+#[cfg(feature = "avr")]
+#[allow(clippy::too_many_arguments)]
+fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], device_index: usize, power: &IcPower, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+    use crate::mcu::avr::board::BOARD_PINS;
+    use crate::mcu::avr::gpio::PinState;
+    let vs = power.vs;
+    let vth = 0.6 * vs;
+    let logic = &ic.logic;
+    let level = |pin: usize| voltages[logic[pin].node] >= vth;
+    let adc = |ch: usize| match logic.get(14 + ch) {
+        Some(p) => voltages[p.node].clamp(0.0, vs),
+        None => 0.0,
+    };
+    state.host.service(now, power.powered, level, adc);
+    if !power.powered {
+        state.armed = None;
+        return;
+    }
+    let delays = DelaySet::uniform(0.0);
+    for pin in 0..BOARD_PINS {
+        let (drive, pull) = match state.host.shown(pin) {
+            PinState::High => (Mode::High, Mode::Hiz),
+            PinState::Low => (Mode::Low, Mode::Hiz),
+            PinState::InputPullUp => (Mode::Hiz, Mode::High),
+            PinState::Input => (Mode::Hiz, Mode::Hiz),
+        };
+        push_level(out, live, drivers[pin], drive, delays);
+        push_level(out, live, drivers[BOARD_PINS + pin], pull, delays);
+    }
+    let next = state.host.next_time();
+    if next.is_some() && next != state.armed {
+        state.tag += 1;
+        out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: next.unwrap(), tag: state.tag });
+    }
+    state.armed = next;
+}
+
+/// A board's family state from its record: the flash words after the pin
+/// flags, the board powered (and its clock started) from `start`.
+#[cfg(feature = "avr")]
+fn board_family(device: &Device, logic_len: usize, start: f64) -> Family {
+    let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
+    Family::Avr(Box::new(AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0 }))
+}
+
+#[cfg(not(feature = "avr"))]
+fn board_family(_: &Device, _: usize, _: f64) -> Family {
+    unreachable!("no MCU board kind has a shape without the avr feature")
 }
 
 /// Appends a `Level` request for `driver`, unless `live` (the kernel's driver
@@ -1064,6 +1163,10 @@ impl DeviceEvaluator for IcEvaluator {
         entries.sort_by_key(|e| e.device_index);
         let mut v = Vec::new();
         for entry in entries {
+            #[cfg(feature = "avr")]
+            if matches!(entry.family, Family::Avr(_)) {
+                continue;
+            }
             v.clear();
             v.push(f64::from(entry.record.kind));
             let tag_at = v.len();
@@ -1083,6 +1186,8 @@ impl DeviceEvaluator for IcEvaluator {
                     v.push(ic::bit(state.out_high));
                     ic::NE555
                 }
+                #[cfg(feature = "avr")]
+                Family::Avr(_) => unreachable!("skipped above"),
             };
             match &entry.last_reads {
                 Some(reads) => {
@@ -1137,6 +1242,7 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         let record = IcRecord::from_device(device);
         let outputs = digital::output_capable(record.kind);
         let mut output_drivers = Vec::with_capacity(outputs.len());
+        let mut partitions = Vec::with_capacity(outputs.len());
         for &i in outputs {
             let p = &record.logic[i];
             // A driver on a fixed non-datum node has no partition of its own,
@@ -1164,7 +1270,19 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             if digital::is_ne555(record.kind) {
                 driver.stage = if i == digital::NE555_OUT { DriverStage::Ne555Out } else { DriverStage::Ne555Dis };
             }
+            partitions.push(partition);
             output_drivers.push(kernel.add_driver(driver, partition));
+        }
+        // An MCU board's pull-ups (`DriverStage::Pullup`): one more driver per
+        // output-capable pin, after the outputs, in the same pin order.
+        if digital::is_mcu_board(record.kind) {
+            for (k, &i) in outputs.iter().enumerate() {
+                let p = &record.logic[i];
+                let partition = partitions[k];
+                let mut driver = Driver::new_ic_output(p.node, record.vcc.node, record.gnd.node, device_index, false);
+                driver.stage = DriverStage::Pullup;
+                output_drivers.push(kernel.add_driver(driver, partition));
+            }
         }
 
         let slot_count = kinds::shape(record.kind).map_or(0, |s| (s.digital_slots)(record.logic.len() + 2));
@@ -1175,6 +1293,8 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             Family::Memory(digital::memory::MemState::power_on(&record, &rom))
         } else if digital::is_ne555(record.kind) {
             Family::Ne555(digital::ne555::Ne555State::power_on())
+        } else if digital::is_mcu_board(record.kind) {
+            board_family(device, record.logic.len(), kernel.time())
         } else {
             Family::Combinational { schmitt_state: vec![false; record.logic.len()] }
         };
@@ -2920,7 +3040,20 @@ impl crate::snapshot::HeapBytes for Family {
             Family::Sequential(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Family::Memory(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Family::Ne555(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            #[cfg(feature = "avr")] Family::Avr(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
         }
+    }
+}
+
+#[cfg(feature = "avr")]
+impl crate::snapshot::HeapBytes for AvrState {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.host, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.armed, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tag, w); }
+        n
     }
 }
 

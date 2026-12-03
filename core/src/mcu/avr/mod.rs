@@ -42,6 +42,8 @@ mod board_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod kernel_tests;
+#[cfg(test)]
 mod parts_tests;
 #[cfg(test)]
 mod periph_tests;

@@ -121,6 +121,7 @@ pub fn timer_config(i: usize) -> TimerConfig {
 const FOCA: u8 = 1 << 7;
 const FOCB: u8 = 1 << 6;
 
+#[derive(Clone)]
 pub struct Timer {
     pub attached: bool,
     pub index: usize,
@@ -663,6 +664,42 @@ impl crate::snapshot::HeapBytes for TimerConfig {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.comp_pin_b, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.external_clock_port, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.external_clock_pin, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Timer {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.attached, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.index, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.config, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.max, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_cycle, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ocr_a, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.next_ocr_a, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ocr_b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.next_ocr_b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.icr, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tcnt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tcnt_next, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tcnt_updated, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.update_divider, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.counting_up, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.divider, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.external_clock_rising_edge, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.high_byte_temp, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.mode, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.top, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ocr_mode, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tov_mode, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.comp_a, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.comp_b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ovf, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ocfa, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ocfb, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.external_clock_port, w); }
         n
     }
 }

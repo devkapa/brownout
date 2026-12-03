@@ -36,6 +36,7 @@ struct Pending {
     stop: Stop,
 }
 
+#[derive(Clone)]
 pub struct BoardHost {
     pub board: AvrBoard,
     /// Simulated time at `origin_cycle`; moves on power-up (the lost clock).
@@ -50,6 +51,12 @@ pub struct BoardHost {
     queued: Vec<(f64, u8, PinState)>,
     /// `Some(t)`: unpowered since `t`.
     off_since: Option<f64>,
+}
+
+impl std::fmt::Debug for BoardHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoardHost").field("cycles", &self.board.cpu.cycles).field("pc", &self.board.cpu.pc).field("pending", &self.pending).field("shown", &self.shown).field("queued", &self.queued).field("off_since", &self.off_since).finish()
+    }
 }
 
 impl BoardHost {
@@ -152,6 +159,11 @@ impl BoardHost {
         changed
     }
 
+    /// Whether the board is unpowered (its clock stopped).
+    pub fn is_off(&self) -> bool {
+        self.off_since.is_some()
+    }
+
     fn show_due(&mut self, now: f64) -> bool {
         let n = self.queued.iter().take_while(|e| e.0 <= now).count();
         let mut changed = false;
@@ -171,6 +183,21 @@ impl crate::snapshot::HeapBytes for Pending {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.at, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stop, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for BoardHost {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.origin_time, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.origin_cycle, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.shown, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.queued, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_since, w); }
         n
     }
 }

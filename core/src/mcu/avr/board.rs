@@ -78,6 +78,7 @@ pub enum Stop {
     AdcStart,
 }
 
+#[derive(Clone)]
 pub struct AvrBoard {
     pub cpu: Cpu,
     drive: [PinState; BOARD_PINS],
@@ -91,7 +92,7 @@ pub struct AvrBoard {
     /// through X, Y or Z, decided when it runs). READ_NEVER is none. Flash
     /// never changes (SPM is a no-op in the reference), so the decode at PC
     /// is done once, not once per instruction.
-    read_kind: Vec<u8>,
+    read_kind: std::rc::Rc<Vec<u8>>,
 }
 
 const READ_NEVER: u8 = 0;
@@ -109,7 +110,7 @@ impl AvrBoard {
             let (port, bit) = port_bit(pin);
             *d = cpu.pin_state(port as usize, bit);
         }
-        let read_kind = (0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect();
+        let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
         AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind }
     }
 
@@ -299,5 +300,18 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::InputRead => 0,
             Stop::AdcStart => 0,
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for AvrBoard {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cpu, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.drive, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.edges, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_cleared, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_kind, w); }
+        n
     }
 }

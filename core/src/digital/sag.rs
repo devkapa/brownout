@@ -58,7 +58,7 @@ pub fn target(stage: DriverStage, committed: Option<Mode>, open_collector: bool,
     }
     match stage {
         DriverStage::Logic | DriverStage::Ne555Out => {}
-        DriverStage::Ne555Dis => return None,
+        DriverStage::Ne555Dis | DriverStage::Pullup => return None,
     }
     match committed {
         Some(Mode::High) if open_collector => None,

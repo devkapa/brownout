@@ -5149,6 +5149,10 @@ fn may_draw_from_rail(driver: &Driver, ic: &digital::IcRecord, rail: usize, free
             Some(Mode::Low) => ic.gnd.node,
             _ => return false,
         },
+        DriverStage::Pullup => match driver.committed() {
+            Some(Mode::High) => ic.vcc.node,
+            _ => return false,
+        },
         DriverStage::Ne555Out | DriverStage::Ne555Dis => return true,
     };
     let a = driver.node;

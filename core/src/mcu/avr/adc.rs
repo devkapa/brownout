@@ -44,6 +44,7 @@ fn mux_channel(ch: u8) -> MuxInput {
     }
 }
 
+#[derive(Clone)]
 pub struct Adc {
     /// `channelValues`: volts per channel; unset channels read 0.
     pub channel_values: [f64; NUM_CHANNELS],
@@ -195,5 +196,19 @@ impl crate::snapshot::HeapBytes for MuxInput {
             MuxInput::Constant(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             MuxInput::Temperature => 0,
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Adc {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.channel_values, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.avcc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.aref, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.converting, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.conversion_cycles, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.interrupt, w); }
+        n
     }
 }

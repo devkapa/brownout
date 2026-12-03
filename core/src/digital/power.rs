@@ -42,6 +42,9 @@ pub struct IcPower {
 /// sim-engine.ts:985).
 const GATE_R_OUT: f64 = 50.0;
 
+/// An MCU board runs while `v(5v) - v(gnd)` is strictly above this.
+const BOARD_POWERED_V: f64 = 3.0;
+
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
 /// digital-slot readout asks it of every IC at every completed instant) skips
@@ -49,6 +52,11 @@ const GATE_R_OUT: f64 = 50.0;
 /// `ic_power` itself calls this, so the two cannot drift apart.
 pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
     let v_supply_raw = v_vcc - v_gnd;
+    if super::is_mcu_board(ic.kind) {
+        // Classic `_arduinoPowered`: strictly above 3 V, no upper bound
+        // (supply_overvoltage is a later phase's failure, not a power gate).
+        return v_supply_raw > BOARD_POWERED_V;
+    }
     !ic.vcc.open && !ic.gnd.open && v_supply_raw >= ic.vcc_min * 0.9 && v_supply_raw <= ic.vcc_max * 1.1
 }
 
@@ -194,7 +202,14 @@ pub fn ic_power(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
         _ => GATE_R_OUT,
     };
 
-    let (vil, vih) = thresholds_for(ic, vs);
+    let (mut vil, mut vih) = thresholds_for(ic, vs);
+    if super::is_mcu_board(ic.kind) {
+        // Classic `_sampleArduinoInputs`: the ABSOLUTE pin volts against
+        // `0.6 * (v(5v) - v(gnd))`, one threshold (no dead band). The levels
+        // read `v - v_gnd`, so the threshold is carried relative to gnd.
+        vil = 0.6 * vs - v_gnd;
+        vih = vil;
+    }
 
     // The Schmitt pair ships from the compiler unscaled (`IcRecord.schmitt`
     // is `(vtPlus, vtMinus)` at the catalog's nominal supply); scale by
@@ -290,6 +305,10 @@ fn thresholds_for(ic: &IcRecord, vs: f64) -> (f64, f64) {
 /// crossing solved under a moving supply must not step across one (Rails
 /// point 4), the first `n` of the array. None when both levels are fixed.
 pub fn threshold_kinks(ic: &IcRecord) -> ([f64; 2], usize) {
+    if super::is_mcu_board(ic.kind) {
+        // A board's one threshold is linear in `vs`, with no clamp to kink.
+        return ([0.0; 2], 0);
+    }
     if ic.cmos_ratio {
         return ([0.2 / 0.3, 0.4 / 0.7], 2);
     }

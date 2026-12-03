@@ -72,7 +72,14 @@ pub enum DriverStage {
     Logic,
     Ne555Out,
     Ne555Dis,
+    /// An MCU board pin's pull-up (W4-AVR P2, classic `AVR_PULLUP_R`): a
+    /// committed HIGH stamps `1 / PULLUP_R` to the board's `5v` node (the
+    /// sagging supply node, not a fixed level); anything else stamps nothing.
+    Pullup,
 }
+
+/// Classic `AVR_PULLUP_R` (sim-engine.ts), ohms.
+pub const PULLUP_R: f64 = 35_000.0;
 
 /// The pure inertial-cancellation FSM (spec section 2.4) and the token
 /// bookkeeping that lets a superseded `Commit` event be recognised and
@@ -822,6 +829,7 @@ impl crate::snapshot::HeapBytes for DriverStage {
             DriverStage::Logic => 0,
             DriverStage::Ne555Out => 0,
             DriverStage::Ne555Dis => 0,
+            DriverStage::Pullup => 0,
         }
     }
 }

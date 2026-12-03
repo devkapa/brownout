@@ -139,7 +139,7 @@ pub fn branches(stage: DriverStage, committed: Option<Mode>, power: &IcPower, _d
         // dispatches a 555's own two stages here), but total rather than
         // `unreachable!()`: this module promises pure functions with no
         // panics on a value that type-checks.
-        DriverStage::Logic => [None, None],
+        DriverStage::Logic | DriverStage::Pullup => [None, None],
     }
 }
 

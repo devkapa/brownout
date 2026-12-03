@@ -42,6 +42,7 @@ impl BusEvent {
     }
 }
 
+#[derive(Clone)]
 pub struct BusLog {
     pub events: VecDeque<BusEvent>,
     /// `ArduinoMcu.BUS_EVENT_CAPACITY`.
@@ -105,5 +106,16 @@ impl crate::snapshot::HeapBytes for BusEvent {
             BusEvent::I2c { cycle, cycles, kind } => crate::snapshot::HeapBytes::heap_bytes(cycle, w) + crate::snapshot::HeapBytes::heap_bytes(cycles, w) + crate::snapshot::HeapBytes::heap_bytes(kind, w),
             BusEvent::Spi { cycle, mosi, miso, cycles } => crate::snapshot::HeapBytes::heap_bytes(cycle, w) + crate::snapshot::HeapBytes::heap_bytes(mosi, w) + crate::snapshot::HeapBytes::heap_bytes(miso, w) + crate::snapshot::HeapBytes::heap_bytes(cycles, w),
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for BusLog {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.capacity, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dropped, w); }
+        n
     }
 }
