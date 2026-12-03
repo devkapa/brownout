@@ -68,7 +68,7 @@ impl Op {
 
 /// The displacement field of LDD/STD: `q` is split across bits 13, 11-10, 2-0.
 #[inline]
-fn q_of(op: u32) -> u32 {
+pub(crate) fn q_of(op: u32) -> u32 {
     (op & 7) | ((op & 0xc00) >> 7) | ((op & 0x2000) >> 8)
 }
 
