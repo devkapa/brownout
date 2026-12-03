@@ -388,6 +388,7 @@ mod tests {
             vcc_max: 18.0,
             ttl: false,
             cmos_ratio: false,
+            plain: true,
             vil: None,
             vih: None,
             schmitt: None,

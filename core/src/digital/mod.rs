@@ -67,7 +67,14 @@ pub struct IcRecord {
     pub vcc_min: f64,
     pub vcc_max: f64,
     pub ttl: bool,
+    /// Set on an MCU board's record too (W4AVR-8): `power::thresholds_for`
+    /// and `threshold_kinks` ask for a board only inside this branch, so a
+    /// logic IC's path carries no board test.
     pub cmos_ratio: bool,
+    /// Both supply pins wired and not a board (W4AVR-8): `power::powered`'s
+    /// verdict is then the window, one byte tested where `!vcc.open &&
+    /// !gnd.open` tested two; anything else is a board's rule or unpowered.
+    pub plain: bool,
     pub vil: Option<f64>,
     pub vih: Option<f64>,
     /// `(vtPlus, vtMinus)` for a Schmitt part.
@@ -299,12 +306,14 @@ impl IcRecord {
                 vcc_min: 0.0,
                 vcc_max: f64::INFINITY,
                 ttl: false,
-                cmos_ratio: false,
-                // Never read as levels (`ic_power`'s board branch sets the
-                // thresholds); `Some` so `power::threshold_kinks` finds no
-                // kink for a board on its generic path.
-                vil: Some(0.0),
-                vih: Some(0.0),
+                // Not a CMOS part: the branch where `power` asks for a board
+                // (its one threshold, no kinks), off every logic IC's path.
+                cmos_ratio: true,
+                // A board's verdict is its own (`power::powered`).
+                plain: false,
+                // Never read: `power::thresholds_for` answers a board first.
+                vil: None,
+                vih: None,
                 schmitt: None,
                 nominal: p[kinds::board_param::VCC],
                 io_max: None,
@@ -315,15 +324,17 @@ impl IcRecord {
             };
         }
         let fam = p[ic_param::FAM_FLAGS] as u32;
+        let (vcc, gnd) = (pin(0, 0), pin(1, 0));
         IcRecord {
             kind: device.kind,
-            vcc: pin(0, 0),
-            gnd: pin(1, 0),
+            vcc,
+            gnd,
             logic: (2..device.pins.len()).map(|i| pin(i, device.blob[i - 1] as u32)).collect(),
             vcc_min: p[ic_param::VCC_MIN],
             vcc_max: p[ic_param::VCC_MAX],
             ttl: fam & kinds::FAM_TTL != 0,
             cmos_ratio: fam & kinds::FAM_CMOS_RATIO != 0,
+            plain: !vcc.open && !gnd.open,
             vil: (p[ic_param::VIL_FIXED] == 1.0).then_some(p[ic_param::VIL]),
             vih: (p[ic_param::VIH_FIXED] == 1.0).then_some(p[ic_param::VIH]),
             schmitt: (p[ic_param::SCHMITT] == 1.0).then_some((p[ic_param::VT_PLUS], p[ic_param::VT_MINUS])),
@@ -429,6 +440,7 @@ impl crate::snapshot::HeapBytes for IcRecord {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vcc_max, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ttl, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cmos_ratio, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.plain, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vil, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vih, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.schmitt, w); }
