@@ -263,7 +263,9 @@ fn ic_tail_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), S
 /// params `13 + 2k` and `14 + 2k`. Kinds without a tail return 0.
 pub fn delay_pairs(kind: u32) -> usize {
     match kind {
-        IC_74LS157 | IC_74LS153 => 1,
+        // R167: the 157 times select apart from data (strobe, select); the 153 keeps its strobe pair.
+        IC_74LS157 => 2,
+        IC_74LS153 => 1,
         IC_74LS245 => 2,
         IC_74LS161 | IC_74LS173 => 4,
         IC_74HC74 => 2,
@@ -920,7 +922,7 @@ const SHAPES: &[KindShape] = &[
     ic_shape!(IC_74LS08, "74ls08", 12, 4),
     ic_shape!(IC_74LS32, "74ls32", 12, 4),
     ic_shape!(IC_74LS86, "74ls86", 12, 4),
-    ic_shape!(IC_74LS157, "74ls157", 14, 4, 1, ic_tail_check),
+    ic_shape!(IC_74LS157, "74ls157", 14, 4, 2, ic_tail_check),
     ic_shape!(IC_74LS283, "74ls283", 14, 5),
     ic_shape!(IC_74HC138, "74hc138", 14, 8),
     ic_shape!(IC_74HC14, "74hc14", 12, 6),

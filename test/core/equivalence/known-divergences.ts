@@ -837,17 +837,17 @@ export const KNOWN_DIVERGENCES: readonly KnownDivergence[] = [
   {
     id: "ic-delay-tail-enable-carried-driver-capacitive-pin",
     decisionRef:
-      "core/README.md \"IC delay tail\" (owner decision 3; figures in core/spec/w1-datasheet-delays.md): 74ls245 oeEnable 25 ns / oeDisable 15 ns, 74ls161 entRco 9 ns",
+      "core/README.md \"IC delay tail\" (owner decision 3; figures in core/spec/w1-datasheet-delays.md): 74ls245 A<->B 8 ns (R167) / oeEnable 25 ns / oeDisable 15 ns, 74ls161 entRco 9 ns",
     reason:
       "An output enabled (a 74LS245 A or B pin, after /OE or DIR moves) or raised (a 74LS161 RCO, after ENT) onto a " +
       "capacitor that holds a charge outside the rails, as after a reload, is driven by the core only after the " +
       "datasheet delay, and until then it keeps its carried driver, which discharges the pin toward 0 V with " +
-      "tau = R_out C (a 74LS245 into 268.8 pF reaches -0.37 V at the 25 ns commit; a 74LS161 RCO into 51.2 pF reaches " +
+      "tau = R_out C (a 74LS245 into 268.8 pF, /OE back low 5 ns after the reload so the disable is filtered and the HIGH is a level move at the 8 ns A<->B delay, reaches -0.87 V at the 13 ns commit; a 74LS161 RCO into 51.2 pF reaches " +
       "-2.1 V at the 14 ns commit). Classic stamps the enable within the solve, with the pin still at its carried voltage " +
-      "(-2.2 V, -12 V). The HIGH sag that follows is 8.2 ns and 6.9 ns on the cases' capacitors, under the 10 ns " +
+      "(-2.2 V, -12 V). The HIGH sag that follows is 9.4 ns and 6.9 ns on the cases' capacitors, under the 10 ns " +
       "OUTPUT_SAG_WINDOW, so the core does not latch where classic does (output-sag-capacitive-edge.test.ts, 'a 74LS245 " +
       "enabled after a reload left its pin at -2.2 V' and 'a 74LS161 RCO raised by ENT after a reload left its pin at " +
-      "-12 V'); on 537.6 pF, and on 100 pF and 200 pF, the sag is 18.9 ns, 18.6 ns and 45.0 ns and both engines latch " +
+      "-12 V'); on 537.6 pF, and on 100 pF and 200 pF, the sag is 21.1 ns, 18.6 ns and 45.0 ns and both engines latch " +
       "(test/core/w6tp-reload-enable-counterparts.test.ts). The pin's voltage, the capacitor's current and the failure set " +
       "differ for the first tens of nanoseconds after the enable; a failure-set difference is not in the cone's " +
       "categories, so a harness board that reaches it must keep the enable out of a reload. Correct-and-documented by " +

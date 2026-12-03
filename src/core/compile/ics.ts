@@ -24,11 +24,11 @@
  *
  * PARAMS are the 13-value table CORE_IC_PARAM indexes (kinds.ts), then, for
  * the two kinds `CORE_IC_DELAY_PAIRS` names (74ls157, 74ls245), the kind's
- * datasheet delay tail (`resolveDelayTail`, compile/delays.ts) resolved
- * against the SAME `specsForComponent(component)` call and falling back to
- * `params[delay]` (param 12, classic's package delay) per pair per direction
- * when the catalog carries no `switching_ns` figure for it (README's
- * "Resolution"). Every value is derived straight from
+ * datasheet delay tail (`resolveDelayTail`, compile/delays.ts): the R167
+ * datasheet table first, then the SAME `specsForComponent(component)`
+ * catalog figures, then `params[delay]` (param 12) per pair per direction
+ * (README's "Resolution"). Param 12 is the table's data path for the kinds
+ * it covers (157, 245), else classic's package delay. Every value is derived straight from
  * `specsForComponent(component)` — the same `ElectricalSpecs` classic's own
  * `_icPowerInfo`/`thresholdsFor` read — with no vSupply-dependent computation
  * done here: the fixed/formula split for thresholds (params 3-6) and the
@@ -73,6 +73,7 @@ import {
 } from "../kinds.js";
 import { resolveComponentPart } from "./catalog.js";
 import { resolveDelayTail } from "./delays.js";
+import { datasheetDataDelayS } from "../../parts/datasheet-delays.js";
 import { buildPinRecord, type CoreNodeBuild } from "./topology.js";
 
 type SimComponent = SimCircuit["components"][number];
@@ -198,7 +199,10 @@ export function icBaseParams(component: SimComponent): number[] {
   params[CORE_IC_PARAM.vtMinus] = vtMinus;
   params[CORE_IC_PARAM.nominal] = nominal;
   params[CORE_IC_PARAM.ioMax] = ioMax;
-  params[CORE_IC_PARAM.delay] = propagationDelayForComponent(component);
+  // R167 (core only): a part in the datasheet table (parts/datasheet-delays.ts: 74LS157 A/B->Y, 74LS245 A<->B)
+  // takes its data path from the table; every other kind keeps classic's package delay. Classic itself still
+  // times these parts with `propagationDelayForComponent` (its per-cause timing is not rebuilt, R167 phase 1).
+  params[CORE_IC_PARAM.delay] = datasheetDataDelayS(component.kind) ?? propagationDelayForComponent(component);
   return params;
 }
 

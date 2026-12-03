@@ -63,7 +63,8 @@ carry    carryLength L, value x L          (v4 only)
 trailer  MAGIC
 ```
 
-- `MAGIC` = `0x424F4331` ("BOC1"), `VERSION` = `4`. W1d bumped it from 2 to
+- `MAGIC` = `0x424F4331` ("BOC1"), `VERSION` = `4`. (R167 gave the 74ls157 a second tail pair, `select`,
+  without a bump: the writer and the core ship together, and a stale program fails the param count loudly.) W1d bumped it from 2 to
   3, because the 74ls157 and 74ls245 records gained a delay tail; W2c to 4
   for the `CARRY` block. A v3 program (no `CARRY` block) still loads, as a
   cold load (ruling R100 (a): the ABI stays 2, and a host on the v3 writer
@@ -224,7 +225,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 32 | `bicolor_led` | `a1`, `a2`, `k` (by id, SC:551-552) | the 5 `bicolor_led` params | `[channelBase]`, 2 channel slots | W1e |
 | 33, 34 | `seg7_cc`, `seg7_ca` | `a b c d e f g dp com com2` (by id; segments in channel order, DI:1206) | the 2 `seg7` params | `[channelBase]`, 8 channel slots | W1e |
 | 40 | `ne555` | `8` (vcc), `1` (gnd), then `2 3 4 5 6 7` (by id; NE555 record below) | the 13 IC params, with 7-9, 11 and 12 set to 0 | `[slotBase, 0 x 6]` | W1e |
-| 50-59, 61 | the 11 combinational ICs: `74ls00`, `74ls04`, `74ls08`, `74ls32`, `74ls86`, `74ls157`, `74ls283`, `74hc138`, `74hc14`, `74ls47`, `74ls245` | `vcc`, `gnd` (the pins classic's `supplyPinsForComponent` resolves), then the kind's logic pins in `icPinMap(kind)` order, by id (table below) | the 13 IC params below, then the kind's delay tail (74ls157: 1 pair, 74ls245: 2 pairs, the other nine: none) | `[slotBase, pinFlags x L]`, `L` the logic-pin count | W1c; tail W1d |
+| 50-59, 61 | the 11 combinational ICs: `74ls00`, `74ls04`, `74ls08`, `74ls32`, `74ls86`, `74ls157`, `74ls283`, `74hc138`, `74hc14`, `74ls47`, `74ls245` | `vcc`, `gnd` (the pins classic's `supplyPinsForComponent` resolves), then the kind's logic pins in `icPinMap(kind)` order, by id (table below) | the 13 IC params below, then the kind's delay tail (74ls157: 2 pairs since R167, 74ls245: 2 pairs, the other nine: none) | `[slotBase, pinFlags x L]`, `L` the logic-pin count | W1c; tail W1d |
 | 70-72 | `74ls161`, `74ls173`, `74hc74` | `vcc`, `gnd`, then the kind's logic pins by id (sequential table below) | the 13 IC params, then the kind's delay tail | `[slotBase, pinFlags x L]` | W1d |
 | 80 | `74ls189` | `vcc`, `gnd`, then the memory logic pins by id (memory table below) | the 13 IC params, then the kind's delay tail | `[slotBase, pinFlags x L]`, or that and `nibble x 16` (RAM preload below) | W1d |
 | 81, 82 | `28c16`, `28c256` | `vcc`, `gnd`, then the memory logic pins by id | the 13 IC params, the delay tail, then `tWC` and `sdp` | `[slotBase, pinFlags x L, word x W]` (ROM image below) | W1d |
@@ -316,7 +317,7 @@ by the driven level the transition involves: a level path gives `dH = tPLH`,
 
 | Kind | `P` | Pairs, in order | Typical ns (`dH`, `dL`) |
 |---|---|---|---|
-| `74ls157` | 1 | `strobe` | 13, 14 |
+| `74ls157` | 2 | `strobe`, `select` (R167) | 13, 14, 15, 18 |
 | `74ls245` | 2 | `oeEnable`, `oeDisable` | 25, 27; 15, 15 |
 | `74ls161` | 4 | `clkQ`, `clrQ`, `clkRco`, `entRco` | 13, 18; 20, 20 (tPHL only published); 20, 18; 9, 9 |
 | `74ls173` | 4 | `clkQ`, `clrQ`, `mnEnable`, `mnDisable` | 17, 22; 26, 26 (tPHL only); 15, 18; 11, 11 |
@@ -330,7 +331,10 @@ uses param 12 in both directions. The EEPROMs' further params are
 kind === "28c256" && Number(params.sdpBypass ?? 0) === 0 ? 1 : 0` (0 on a
 28c16).
 
-**Resolution** (the compiler). With `f(x) = specs.switching_ns[path][x] *
+**Resolution** (the compiler). R167: a pair the datasheet table
+`src/parts/datasheet-delays.ts` covers takes the table's `[dH, dL]` first
+(and param 12 of the 74ls157 / 74ls245 is the table's data path, 9 / 8 ns;
+classic keeps its package delay). Otherwise, with `f(x) = specs.switching_ns[path][x] *
 1e-9` when that value is a finite number `>= 0` (`specs` from
 `specsForComponent`) and `d = param 12`:
 `dH = f(h) ?? f(l) ?? d` and `dL = f(l) ?? f(h) ?? d`. So a path published in
@@ -3096,7 +3100,7 @@ their own, and the source KCL does with W1a point 2's branch fold.
 
    | Kind | Outputs | `lh`/`hl` by cause | `zh`/`zl` | `hz`/`lz` |
    |---|---|---|---|---|
-   | `74ls157` | `1y..4y` | param 12; `strobe` when the `/oe` read changed | - | - |
+   | `74ls157` | `1y..4y` | param 12 (A/B data); `strobe` when the `/oe` read changed, `select` when `sel` changed (R167), the latest per direction | - | - |
    | `74ls245` | `a1..a8`, `b1..b8` | param 12 (data) | `oeEnable`, from `/oe` or `dir` | `oeDisable`, from `/oe` or `dir` |
    | `74ls161` | `qa..qd` | `clkQ` (a clock edge: count or load); `clrQ` (`/clr`) | - | - |
    | `74ls161` | `rco` | `clkRco` (the count changed on an edge); `clrQ` (a clear); `entRco` (`ent` changed alone) | - | - |
