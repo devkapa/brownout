@@ -1,13 +1,14 @@
 /**
  * The IC delay tail's resolution (core/README.md, "IC delay tail" and
- * "Resolution"; src/core/compile/delays.ts): catalog figures, the
- * one-direction mirror, and the package-delay fallback.
+ * "Resolution"; src/core/compile/delays.ts): the R167 datasheet table first,
+ * then catalog figures, the one-direction mirror, and the package-delay fallback.
  */
 import { describe, expect, it } from "vitest";
 import type { ElectricalSpecs } from "../../src/circuit/types.js";
 import { CORE_DELAY_PATHS, resolveDelayTail } from "../../src/core/compile/delays.js";
 import { CORE_IC_DELAY_PAIRS } from "../../src/core/kinds.js";
 import { BUNDLED_DEFAULT_PARTS } from "../../src/parts/part-library.js";
+import { datasheetPairS } from "../../src/parts/datasheet-delays.js";
 
 const NS = 1e-9;
 
@@ -47,9 +48,17 @@ describe("delay tail — the bundled catalog's figures", () => {
 });
 
 describe("delay tail — resolution rules", () => {
-  it("a catalog without switching_ns gives every pair the package delay in both directions", () => {
-    expectTail(resolveDelayTail("74ls173", { prop_delay_ns: 20 } as ElectricalSpecs, 20 * NS), [20, 20, 20, 20, 20, 20, 20, 20]);
-    expectTail(resolveDelayTail("74ls161", undefined, 20 * NS), [20, 20, 20, 20, 20, 20, 20, 20]);
+  it("R167: a pair in the datasheet table takes the table's figures, whatever the catalog carries", () => {
+    const table = (kind: string) => CORE_IC_DELAY_PAIRS[kind]!.flatMap((p) => datasheetPairS(kind, p)!.map((s) => s / NS));
+    expectTail(resolveDelayTail("74ls173", { prop_delay_ns: 20 } as ElectricalSpecs, 20 * NS), table("74ls173"));
+    expectTail(resolveDelayTail("74ls161", undefined, 20 * NS), table("74ls161"));
+    const lying = { switching_ns: { clk_q: { tplh: 99, tphl: 99 } } } as unknown as ElectricalSpecs;
+    expectTail(resolveDelayTail("74ls161", lying, 20 * NS), table("74ls161"));
+  });
+
+  it("a kind outside the table with a catalog without switching_ns gives every pair the package delay in both directions", () => {
+    expectTail(resolveDelayTail("74hc74", { prop_delay_ns: 20 } as ElectricalSpecs, 20 * NS), [20, 20, 20, 20]);
+    expectTail(resolveDelayTail("cd4017", undefined, 20 * NS), [20, 20, 20, 20, 20, 20]);
   });
 
   it("a path published in one direction only carries that figure both ways", () => {

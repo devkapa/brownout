@@ -33,6 +33,7 @@ import {
 } from "../../src/core/kinds.js";
 import { BUNDLED_DEFAULT_PARTS, resetPartLibrary, setPartLibrary } from "../../src/parts/part-library.js";
 import type { PartDefinition } from "../../src/circuit/types.js";
+import { datasheetPairS } from "../../src/parts/datasheet-delays.js";
 
 type SimComponent = SimCircuit["components"][number];
 
@@ -198,10 +199,10 @@ describe("74hc74 — pre1_n/clr1_n/pre2_n/clr2_n carry OPEN_HIGH", () => {
 
 // ---- fallback: a catalog with no switching_ns uses param 12 for every pair
 
-describe("delay tail fallback: no switching_ns field at all", () => {
+describe("delay tail with no switching_ns field at all (R167: the datasheet table first)", () => {
   afterEach(() => resetPartLibrary());
 
-  it("74ls161: every pair falls back to param 12 (the package delay) when the catalog carries no switching_ns", () => {
+  it("74ls161: every pair keeps the datasheet table's figure when the catalog carries no switching_ns", () => {
     const original = partsFor("74ls161")[0]!;
     const stripped: PartDefinition = {
       ...original,
@@ -212,8 +213,7 @@ describe("delay tail fallback: no switching_ns field at all", () => {
     const compiled = compileOk(poweredIcCircuit(comp, 5));
     const decoded = decodeProgram(compiled.program);
     const dev = decoded.devices.find((d) => d.kindCode === CORE_KIND_CODE["74ls161"])!;
-    const delayParam = dev.params[CORE_IC_PARAM.delay]!;
-    expect(dev.params.slice(13)).toEqual(new Array(8).fill(delayParam));
+    expect(dev.params.slice(13)).toEqual(["clkQ", "clrQ", "clkRco", "entRco"].flatMap((p) => datasheetPairS("74ls161", p)!));
   });
 });
 

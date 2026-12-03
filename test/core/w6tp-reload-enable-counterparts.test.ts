@@ -6,10 +6,10 @@
  *
  * The classic premise is that the enable acts within the solve, with the pin
  * still at its carried voltage, so the HIGH sag is 12 ns. The core models the
- * datasheet's enable, disable and ENT-to-RCO delays (core/README.md, "IC delay
- * tail": 245 oeEnable 25 ns and oeDisable 15 ns, 161 entRco 9 ns), and until the
- * HIGH commit the carried LOW driver discharges the pin toward 0 V through
- * R_out. The sag that follows is 8.2 ns (245) and 6.9 ns (161) on the cases'
+ * datasheet's delays (core/README.md, "IC delay tail": 245 A<->B 8 ns (R167),
+ * oeEnable 25 ns and oeDisable 15 ns, 161 entRco 9 ns), and until the HIGH
+ * commit the carried LOW driver discharges the pin toward 0 V through R_out.
+ * The sag that follows is 9.4 ns (245) and 6.9 ns (161) on the cases'
  * capacitors, under the 10 ns window, so the core correctly does not latch
  * (registered in test/core/equivalence/known-divergences.ts). The boards below
  * make the sag longer than the window, with the hand calculation of each, and
@@ -83,16 +83,24 @@ describe("a 74LS245 enabled after a reload left its pin below ground", () => {
   // `oeDelay` after the reload. R_out = 5 V / (4 x 24 mA) = 52.08 ohm.
   //
   // The core carries the committed LOW driver through the datasheet delays
-  // (oeEnable 25 ns, oeDisable 15 ns; core/README.md, "IC delay tail"): until
-  // the HIGH commit the pin decays toward 0 V through R_out, with tau = R_out C,
-  // and a disable that commits first lets it float where it is.
+  // (A<->B 8 ns since R167, oeEnable 25 ns, oeDisable 15 ns; core/README.md,
+  // "IC delay tail"): until the HIGH commit the pin decays toward 0 V through
+  // R_out, with tau = R_out C, and a disable that commits first lets it float
+  // where it is.
   //
-  //   268.8 pF (tau 14.0 ns), /OE at +5 ns: the HIGH commit is 25 ns after the
-  //     reload, the pin is at -2.2 exp(-25 / 14.0) = -0.37 V, and it reaches
-  //     vih 2.0 V after 14.0 ln(5.37 / 3) = 8.2 ns, under the window: no latch.
-  //     This is the classic case (classic latches: it holds the pin at -2.2 V).
-  //   537.6 pF (tau 28.0 ns), /OE at +5 ns: -2.2 exp(-25 / 28.0) = -0.90 V and
-  //     28.0 ln(5.90 / 3) = 18.9 ns: latches, 10 ns after the commit (35 ns).
+  //   /OE at +5 ns: the reload's /OE HIGH asks for a disable due at +15 ns; /OE
+  //     falls at +5 ns, before it, so the inertial driver drops it and the pin
+  //     never leaves LOW. The move to HIGH is then a level path, the A<->B data
+  //     delay from the /OE edge: the commit is at +13 ns (+25 ns while param 12
+  //     was the 20 ns package delay). An uninterrupted run with the same edges
+  //     (A1 and /OE rise together, /OE falls 5 ns later) commits at the same
+  //     time (scripts/dly1/reload245.ts: +13.2 ns reloaded, +13.3 ns straight).
+  //   268.8 pF (tau 14.0 ns), /OE at +5 ns: the pin is at -2.2 exp(-13 / 14.0)
+  //     = -0.87 V at the commit and reaches vih 2.0 V after 14.0 ln(5.87 / 3) =
+  //     9.4 ns, under the window: no latch. This is the classic case (classic
+  //     latches: it holds the pin at -2.2 V).
+  //   537.6 pF (tau 28.0 ns), /OE at +5 ns: -2.2 exp(-13 / 28.0) = -1.38 V and
+  //     28.0 ln(6.38 / 3) = 21.1 ns: latches, 10 ns after the commit (23 ns).
   //   537.6 pF, /OE at +50 ns: the disable commits at +15 ns with the pin at
   //     -2.2 exp(-15 / 28.0) = -1.29 V, it floats, the HIGH commit is at +75 ns
   //     and 28.0 ln(6.29 / 3) = 20.7 ns follow: latches at 85 ns.
@@ -119,7 +127,7 @@ describe("a 74LS245 enabled after a reload left its pin below ground", () => {
   it.each([
     // capacitance, /OE delay, expected latch (seconds after the reload) or null
     [268.8e-12, 5e-9, null],
-    [537.6e-12, 5e-9, 35.05e-9],
+    [537.6e-12, 5e-9, 23.05e-9],
     [537.6e-12, 50e-9, 85.05e-9],
     [268.8e-12, 50e-9, null],
   ] as const)("%s F with /OE %s s after the reload: latch %s", (capacitance, oeDelay, latchAfterReload) => {

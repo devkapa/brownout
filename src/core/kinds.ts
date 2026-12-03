@@ -329,7 +329,7 @@ export const CORE_IC_PIN_OPEN_COLLECTOR = 2;
  * `14 + 2k` (dL). A kind absent here has no tail.
  */
 export const CORE_IC_DELAY_PAIRS: Readonly<Record<string, readonly string[]>> = {
-  "74ls157": ["strobe"],
+  "74ls157": ["strobe", "select"],
   "74ls153": ["strobe"],
   "74ls245": ["oeEnable", "oeDisable"],
   "74ls161": ["clkQ", "clrQ", "clkRco", "entRco"],
@@ -529,7 +529,7 @@ function w1dShape(logic: number, params: number, blob: number, slots: number): C
 /**
  * A combinational IC's shape: `vcc`, `gnd`, then `logic` pins; one digital
  * slot per output-capable pin. `pairs` is the kind's own delay-tail pair
- * count (0 for a plain W1c kind; 74ls157: 1, 74ls245: 2 — `CORE_IC_DELAY_PAIRS`),
+ * count (0 for a plain W1c kind; 74ls157: 2 (R167), 74ls245: 2 — `CORE_IC_DELAY_PAIRS`),
  * adding `2 * pairs` params on top of the 13 plain IC params.
  */
 function icShape(logic: number, outputs: number, pairs = 0): CoreRecordShape {
@@ -568,7 +568,7 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES["74ls08"], icShape(12, 4)],
   [CORE_KIND_CODES["74ls32"], icShape(12, 4)],
   [CORE_KIND_CODES["74ls86"], icShape(12, 4)],
-  [CORE_KIND_CODES["74ls157"], icShape(14, 4, 1)],
+  [CORE_KIND_CODES["74ls157"], icShape(14, 4, 2)],
   [CORE_KIND_CODES["74ls283"], icShape(14, 5)],
   [CORE_KIND_CODES["74hc138"], icShape(14, 8)],
   [CORE_KIND_CODES["74hc14"], icShape(12, 6)],

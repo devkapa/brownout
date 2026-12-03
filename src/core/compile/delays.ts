@@ -8,6 +8,7 @@
  */
 
 import type { ElectricalSpecs, SwitchingPathNs } from "../../circuit/types.js";
+import { datasheetPairS } from "../../parts/datasheet-delays.js";
 import { CORE_IC_DELAY_PAIRS } from "../kinds.js";
 
 type SwitchingField = keyof SwitchingPathNs;
@@ -19,6 +20,7 @@ type SwitchingField = keyof SwitchingPathNs;
  */
 export const CORE_DELAY_PATHS: Readonly<Record<string, { path: string; h: SwitchingField; l: SwitchingField }>> = {
   strobe: { path: "strobe", h: "tplh", l: "tphl" },
+  select: { path: "select", h: "tplh", l: "tphl" },
   oeEnable: { path: "oe", h: "tpzh", l: "tpzl" },
   oeDisable: { path: "oe", h: "tphz", l: "tplz" },
   clkQ: { path: "clk_q", h: "tplh", l: "tphl" },
@@ -68,6 +70,13 @@ export function resolveDelayTail(kind: string, specs: ElectricalSpecs | undefine
   for (const pair of CORE_IC_DELAY_PAIRS[kind] ?? []) {
     const path = CORE_DELAY_PATHS[pair];
     if (!path) throw new Error(`resolveDelayTail: pair "${pair}" of ${kind} has no catalog path`);
+    // R167: the datasheet table (parts/datasheet-delays.ts) is the one source both engines read; the catalog's
+    // switching_ns only fills a pair the table does not cover.
+    const table = datasheetPairS(kind, pair);
+    if (table) {
+      tail.push(table[0], table[1]);
+      continue;
+    }
     const h = figureS(specs, path.path, path.h);
     const l = figureS(specs, path.path, path.l);
     tail.push(h ?? l ?? fallbackS, l ?? h ?? fallbackS);

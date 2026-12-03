@@ -51,19 +51,29 @@ fn delay_set(ic: &IcRecord, reads: &[bool], last_reads: Option<&[bool]>, output_
             DelaySet { lh: ic.delay, hl: ic.delay, zh, zl, hz, lz }
         }
         kinds::IC_74LS157 => {
+            // R167: each identified cause times the move with its own datasheet path (strobe pair 0, select pair 1,
+            // A/B data param 12) and the latest of them wins per direction; no identified cause (the first powered
+            // evaluation, or a move with no read change) is the data path.
             let (strobe_h, strobe_l) = ic.delays[0]; // strobe: dH release, dL force
+            let (sel_h, sel_l) = ic.delays.get(1).copied().unwrap_or((ic.delay, ic.delay));
             let changed = |i: usize| last_reads.is_some_and(|lr| lr[i] != reads[i]);
-            let oe_changed = changed(1);
-            let sel_changed = changed(0);
             let group = output_index; // 1y..4y -> groups 0..3, README's icPinMap order
-            let data_changed = changed(2 + group * 3) || changed(3 + group * 3);
-            let (lh, hl) = if oe_changed && (sel_changed || data_changed) {
-                (strobe_h.max(ic.delay), strobe_l.max(ic.delay))
-            } else if oe_changed {
-                (strobe_h, strobe_l)
-            } else {
-                (ic.delay, ic.delay)
+            let mut lh: Option<f64> = None;
+            let mut hl: Option<f64> = None;
+            let mut cause = |h: f64, l: f64| {
+                lh = Some(lh.map_or(h, |v: f64| v.max(h)));
+                hl = Some(hl.map_or(l, |v: f64| v.max(l)));
             };
+            if changed(1) {
+                cause(strobe_h, strobe_l);
+            }
+            if changed(0) {
+                cause(sel_h, sel_l);
+            }
+            if changed(2 + group * 3) || changed(3 + group * 3) {
+                cause(ic.delay, ic.delay);
+            }
+            let (lh, hl) = (lh.unwrap_or(ic.delay), hl.unwrap_or(ic.delay));
             // The 157 never goes HIZ (Q-O64): these fields are unread by
             // `fsm::pick` for this kind, kept at the neutral param-12 figure
             // rather than left meaningless.
@@ -367,6 +377,27 @@ mod tests {
         // Group 1's own data did not change, only the shared /oe: strobe alone.
         let expected_group1 = DelaySet { lh: 13e-9, hl: 14e-9, zh: 20e-9, zl: 20e-9, hz: 20e-9, lz: 20e-9 };
         assert_eq!(reqs[1], DriverRequest::Level { driver: DriverId(1), level: Mode::Low, delays: expected_group1 });
+    }
+
+    #[test]
+    fn mux157_r167_select_has_its_own_pair_and_the_latest_cause_wins() {
+        // R167: strobe 13/14, select 15/18, A/B data (param 12) 9 ns -- SN74LS157 typicals.
+        let ic = ic_with(crate::kinds::IC_74LS157, 9e-9, vec![(13e-9, 14e-9), (15e-9, 18e-9)]);
+        let drivers = [DriverId(0)];
+        let result = [Some(true)];
+        let req = |last: [bool; 14], reads: [bool; 14]| match driver_requests(&ic, &drivers, &result, &reads, Some(&last))[0] {
+            DriverRequest::Level { delays, .. } => (delays.lh, delays.hl),
+            ref other => panic!("expected a Level request, got {other:?}"),
+        };
+        let base = levels157(false, false, [(false, true); 4]);
+        // select alone: the select path.
+        assert_eq!(req(base, levels157(true, false, [(false, true); 4])), (15e-9, 18e-9));
+        // data alone: param 12.
+        assert_eq!(req(base, levels157(false, false, [(true, true), (false, true), (false, true), (false, true)])), (9e-9, 9e-9));
+        // select and strobe together: the later per direction.
+        assert_eq!(req(base, levels157(true, true, [(false, true); 4])), (15e-9, 18e-9));
+        // no read change: the data path.
+        assert_eq!(req(base, base), (9e-9, 9e-9));
     }
 
     #[test]

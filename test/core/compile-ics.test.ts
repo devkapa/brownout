@@ -44,6 +44,7 @@ import {
 } from "../../src/core/kinds.js";
 import { BUNDLED_DEFAULT_PARTS, resetPartLibrary, setPartLibrary } from "../../src/parts/part-library.js";
 import type { PartDefinition } from "../../src/circuit/types.js";
+import { datasheetDataDelayS, datasheetPairS } from "../../src/parts/datasheet-delays.js";
 
 // ---- small circuit-building helpers, local to this file (mirrors
 // compile.test.ts / compile-passives.test.ts's own conventions — this worker
@@ -197,11 +198,11 @@ describe.each(IC_KINDS)("%s — every default-parts.json part", (kind) => {
         expect(dev.params[CORE_IC_PARAM.famFlags]).toBe(expected);
       });
 
-      it("nominal/ioMax/delay match classic's own field reads and propagationDelayForComponent", () => {
+      it("nominal/ioMax/delay match classic's own field reads and propagationDelayForComponent (R167: the table's data path first)", () => {
         expect(dev.params[CORE_IC_PARAM.nominal]).toBe(specs?.vcc_range?.nominal ?? 5);
         const ioMaxRaw = specs?.io_max;
         expect(dev.params[CORE_IC_PARAM.ioMax]).toBe(ioMaxRaw != null && ioMaxRaw > 0 ? ioMaxRaw : 0);
-        expect(dev.params[CORE_IC_PARAM.delay]).toBe(propagationDelayForComponent(comp));
+        expect(dev.params[CORE_IC_PARAM.delay]).toBe(datasheetDataDelayS(comp.kind) ?? propagationDelayForComponent(comp));
       });
 
       it("thresholds (vil/vih, vS=5 and vS=3.3): the contract formula applied to the compiled params matches thresholdsFor exactly", () => {
@@ -276,26 +277,29 @@ describe.each(IC_KINDS)("%s — every default-parts.json part", (kind) => {
  * per-entry with a tolerance). */
 const NS = (n: number) => n * 1e-9;
 
-describe("74ls157/74ls245 delay tail", () => {
-  it("74ls157's strobe pair resolves to the catalog's own tplh/tphl (13/14 ns)", () => {
+describe("74ls157/74ls245 delay tail (R167: the datasheet table first)", () => {
+  it("74ls157: strobe 13/14 and select 15/18 ns from the table; param 12 is the A/B data path, 9 ns", () => {
     const p157 = partsFor("74ls157")[0]!;
     const c = poweredIcCircuit(icComponent("u1", p157), 5);
     const decoded = decodeProgram(compileOk(c).program);
     const dev = decoded.devices.find((d) => d.kindCode === CORE_KIND_CODE["74ls157"])!;
-    expect(dev.params).toHaveLength(15);
-    expect(dev.params.slice(13)).toEqual([NS(13), NS(14)]);
+    expect(dev.params).toHaveLength(17);
+    expect(dev.params.slice(13)).toEqual([NS(13), NS(14), NS(15), NS(18)]);
+    expect(dev.params.slice(13)).toEqual([...datasheetPairS("74ls157", "strobe")!, ...datasheetPairS("74ls157", "select")!]);
+    expect(dev.params[CORE_IC_PARAM.delay]).toBe(NS(9));
   });
 
-  it("74ls245's oeEnable/oeDisable pairs resolve to the catalog's own tpzh/tpzl/tphz/tplz (25/27, 15/15 ns)", () => {
+  it("74ls245: oeEnable 25/27 and oeDisable 15/15 ns from the table; param 12 is the A<->B data path, 8 ns", () => {
     const p245 = partsFor("74ls245")[0]!;
     const c = poweredIcCircuit(icComponent("u1", p245), 5);
     const decoded = decodeProgram(compileOk(c).program);
     const dev = decoded.devices.find((d) => d.kindCode === CORE_KIND_CODE["74ls245"])!;
     expect(dev.params).toHaveLength(17);
     expect(dev.params.slice(13)).toEqual([NS(25), NS(27), NS(15), NS(15)]);
+    expect(dev.params[CORE_IC_PARAM.delay]).toBe(NS(8));
   });
 
-  it("falls back to param 12 (the package delay), both directions, when the 157's switching_ns is removed", () => {
+  it("the table wins over a 157 whose catalog switching_ns is removed (no fallback to param 12)", () => {
     const p157 = partsFor("74ls157")[0]!;
     const stripped: PartDefinition = structuredClone(p157);
     delete stripped.electrical_specs?.switching_ns;
@@ -304,15 +308,14 @@ describe("74ls157/74ls245 delay tail", () => {
       const c = poweredIcCircuit(icComponent("u1", stripped), 5);
       const decoded = decodeProgram(compileOk(c).program);
       const dev = decoded.devices.find((d) => d.kindCode === CORE_KIND_CODE["74ls157"])!;
-      const delay = dev.params[CORE_IC_PARAM.delay]!;
-      expect(delay).toBeGreaterThan(0);
-      expect(dev.params.slice(13)).toEqual([delay, delay]);
+      expect(dev.params[CORE_IC_PARAM.delay]).toBe(datasheetDataDelayS("74ls157"));
+      expect(dev.params.slice(13)).toEqual([...datasheetPairS("74ls157", "strobe")!, ...datasheetPairS("74ls157", "select")!]);
     } finally {
       resetPartLibrary();
     }
   });
 
-  it("falls back to param 12, every pair and direction, when the 245's switching_ns is removed", () => {
+  it("the table wins over a 245 whose catalog switching_ns is removed (no fallback to param 12)", () => {
     const p245 = partsFor("74ls245")[0]!;
     const stripped: PartDefinition = structuredClone(p245);
     delete stripped.electrical_specs?.switching_ns;
@@ -321,9 +324,8 @@ describe("74ls157/74ls245 delay tail", () => {
       const c = poweredIcCircuit(icComponent("u1", stripped), 5);
       const decoded = decodeProgram(compileOk(c).program);
       const dev = decoded.devices.find((d) => d.kindCode === CORE_KIND_CODE["74ls245"])!;
-      const delay = dev.params[CORE_IC_PARAM.delay]!;
-      expect(delay).toBeGreaterThan(0);
-      expect(dev.params.slice(13)).toEqual([delay, delay, delay, delay]);
+      expect(dev.params[CORE_IC_PARAM.delay]).toBe(datasheetDataDelayS("74ls245"));
+      expect(dev.params.slice(13)).toEqual([...datasheetPairS("74ls245", "oeEnable")!, ...datasheetPairS("74ls245", "oeDisable")!]);
     } finally {
       resetPartLibrary();
     }
