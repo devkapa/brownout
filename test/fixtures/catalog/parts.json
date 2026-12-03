@@ -3685,56 +3685,11 @@
           "function": "gnd"
         },
         {
-          "id": "rco",
-          "label": "RCO",
-          "offset": {
-            "x": 80,
-            "y": 71
-          },
-          "function": "output"
-        },
-        {
-          "id": "qd",
-          "label": "QD",
-          "offset": {
-            "x": 80,
-            "y": 62
-          },
-          "function": "output"
-        },
-        {
-          "id": "qc",
-          "label": "QC",
-          "offset": {
-            "x": 80,
-            "y": 53
-          },
-          "function": "output"
-        },
-        {
-          "id": "qb",
-          "label": "QB",
-          "offset": {
-            "x": 80,
-            "y": 44
-          },
-          "function": "output"
-        },
-        {
-          "id": "qa",
-          "label": "QA",
-          "offset": {
-            "x": 80,
-            "y": 35
-          },
-          "function": "output"
-        },
-        {
           "id": "/load",
           "label": "/LOAD",
           "offset": {
             "x": 80,
-            "y": 26
+            "y": 71
           },
           "function": "load"
         },
@@ -3743,9 +3698,54 @@
           "label": "ENT",
           "offset": {
             "x": 80,
-            "y": 17
+            "y": 62
           },
           "function": "enable"
+        },
+        {
+          "id": "qd",
+          "label": "QD",
+          "offset": {
+            "x": 80,
+            "y": 53
+          },
+          "function": "output"
+        },
+        {
+          "id": "qc",
+          "label": "QC",
+          "offset": {
+            "x": 80,
+            "y": 44
+          },
+          "function": "output"
+        },
+        {
+          "id": "qb",
+          "label": "QB",
+          "offset": {
+            "x": 80,
+            "y": 35
+          },
+          "function": "output"
+        },
+        {
+          "id": "qa",
+          "label": "QA",
+          "offset": {
+            "x": 80,
+            "y": 26
+          },
+          "function": "output"
+        },
+        {
+          "id": "rco",
+          "label": "RCO",
+          "offset": {
+            "x": 80,
+            "y": 17
+          },
+          "function": "output"
         },
         {
           "id": "vcc",
@@ -3896,26 +3896,26 @@
           "function": "gnd"
         },
         {
-          "id": "/clr",
-          "label": "/CLR",
+          "id": "g1",
+          "label": "G1",
           "offset": {
             "x": 80,
             "y": 71
           },
-          "function": "reset"
+          "function": "enable"
         },
         {
-          "id": "d1",
-          "label": "D1",
+          "id": "g2",
+          "label": "G2",
           "offset": {
             "x": 80,
             "y": 62
           },
-          "function": "input"
+          "function": "enable"
         },
         {
-          "id": "d2",
-          "label": "D2",
+          "id": "d4",
+          "label": "D4",
           "offset": {
             "x": 80,
             "y": 53
@@ -3932,8 +3932,8 @@
           "function": "input"
         },
         {
-          "id": "d4",
-          "label": "D4",
+          "id": "d2",
+          "label": "D2",
           "offset": {
             "x": 80,
             "y": 35
@@ -3941,22 +3941,22 @@
           "function": "input"
         },
         {
-          "id": "g1",
-          "label": "G1",
+          "id": "d1",
+          "label": "D1",
           "offset": {
             "x": 80,
             "y": 26
           },
-          "function": "enable"
+          "function": "input"
         },
         {
-          "id": "g2",
-          "label": "G2",
+          "id": "/clr",
+          "label": "CLR",
           "offset": {
             "x": 80,
             "y": 17
           },
-          "function": "enable"
+          "function": "reset"
         },
         {
           "id": "vcc",
@@ -4105,29 +4105,20 @@
           "function": "gnd"
         },
         {
-          "id": "d3",
-          "label": "D3",
-          "offset": {
-            "x": 80,
-            "y": 71
-          },
-          "function": "input"
-        },
-        {
           "id": "/o3",
           "label": "/O3",
           "offset": {
             "x": 80,
-            "y": 62
+            "y": 71
           },
           "function": "tri_state"
         },
         {
-          "id": "d4",
-          "label": "D4",
+          "id": "d3",
+          "label": "D3",
           "offset": {
             "x": 80,
-            "y": 53
+            "y": 62
           },
           "function": "input"
         },
@@ -4136,9 +4127,18 @@
           "label": "/O4",
           "offset": {
             "x": 80,
-            "y": 44
+            "y": 53
           },
           "function": "tri_state"
+        },
+        {
+          "id": "d4",
+          "label": "D4",
+          "offset": {
+            "x": 80,
+            "y": 44
+          },
+          "function": "input"
         },
         {
           "id": "a3",
@@ -5153,11 +5153,20 @@
           "function": "gnd"
         },
         {
+          "id": "q7",
+          "label": "Q7",
+          "offset": {
+            "x": 80,
+            "y": 71
+          },
+          "function": "output"
+        },
+        {
           "id": "ds",
           "label": "DS",
           "offset": {
             "x": 80,
-            "y": 71
+            "y": 62
           },
           "function": "input"
         },
@@ -5166,7 +5175,7 @@
           "label": "D0",
           "offset": {
             "x": 80,
-            "y": 62
+            "y": 53
           },
           "function": "input"
         },
@@ -5175,7 +5184,7 @@
           "label": "D1",
           "offset": {
             "x": 80,
-            "y": 53
+            "y": 44
           },
           "function": "input"
         },
@@ -5184,7 +5193,7 @@
           "label": "D2",
           "offset": {
             "x": 80,
-            "y": 44
+            "y": 35
           },
           "function": "input"
         },
@@ -5193,18 +5202,9 @@
           "label": "D3",
           "offset": {
             "x": 80,
-            "y": 35
-          },
-          "function": "input"
-        },
-        {
-          "id": "q7",
-          "label": "Q7",
-          "offset": {
-            "x": 80,
             "y": 26
           },
-          "function": "output"
+          "function": "input"
         },
         {
           "id": "cp_inh",
@@ -5825,31 +5825,31 @@
           "function": "input"
         },
         {
-          "id": "/oe",
-          "label": "/OE",
+          "id": "io0",
+          "label": "I/O0",
           "offset": {
             "x": 0,
             "y": 71
           },
-          "function": "enable"
+          "function": "io"
         },
         {
-          "id": "a10",
-          "label": "A10",
+          "id": "io1",
+          "label": "I/O1",
           "offset": {
             "x": 0,
             "y": 79
           },
-          "function": "input"
+          "function": "io"
         },
         {
-          "id": "/ce",
-          "label": "/CE",
+          "id": "io2",
+          "label": "I/O2",
           "offset": {
             "x": 0,
             "y": 87
           },
-          "function": "enable"
+          "function": "io"
         },
         {
           "id": "gnd",
@@ -5861,38 +5861,11 @@
           "function": "gnd"
         },
         {
-          "id": "io0",
-          "label": "I/O0",
-          "offset": {
-            "x": 80,
-            "y": 95
-          },
-          "function": "io"
-        },
-        {
-          "id": "io1",
-          "label": "I/O1",
-          "offset": {
-            "x": 80,
-            "y": 87
-          },
-          "function": "io"
-        },
-        {
-          "id": "io2",
-          "label": "I/O2",
-          "offset": {
-            "x": 80,
-            "y": 79
-          },
-          "function": "io"
-        },
-        {
           "id": "io3",
           "label": "I/O3",
           "offset": {
             "x": 80,
-            "y": 71
+            "y": 95
           },
           "function": "io"
         },
@@ -5901,7 +5874,7 @@
           "label": "I/O4",
           "offset": {
             "x": 80,
-            "y": 63
+            "y": 87
           },
           "function": "io"
         },
@@ -5910,7 +5883,7 @@
           "label": "I/O5",
           "offset": {
             "x": 80,
-            "y": 55
+            "y": 79
           },
           "function": "io"
         },
@@ -5919,7 +5892,7 @@
           "label": "I/O6",
           "offset": {
             "x": 80,
-            "y": 47
+            "y": 71
           },
           "function": "io"
         },
@@ -5928,16 +5901,52 @@
           "label": "I/O7",
           "offset": {
             "x": 80,
-            "y": 39
+            "y": 63
           },
           "function": "io"
+        },
+        {
+          "id": "/ce",
+          "label": "/CE",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "enable"
+        },
+        {
+          "id": "a10",
+          "label": "A10",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "/oe",
+          "label": "/OE",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "enable"
+        },
+        {
+          "id": "/we",
+          "label": "/WE",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "enable"
         },
         {
           "id": "a9",
           "label": "A9",
           "offset": {
             "x": 80,
-            "y": 31
+            "y": 23
           },
           "function": "input"
         },
@@ -5946,18 +5955,9 @@
           "label": "A8",
           "offset": {
             "x": 80,
-            "y": 23
-          },
-          "function": "input"
-        },
-        {
-          "id": "/we",
-          "label": "/WE",
-          "offset": {
-            "x": 80,
             "y": 15
           },
-          "function": "enable"
+          "function": "input"
         },
         {
           "id": "vcc",
@@ -6133,31 +6133,31 @@
           "function": "input"
         },
         {
-          "id": "/oe",
-          "label": "/OE",
+          "id": "io0",
+          "label": "I/O0",
           "offset": {
             "x": 0,
             "y": 87
           },
-          "function": "enable"
+          "function": "io"
         },
         {
-          "id": "a10",
-          "label": "A10",
+          "id": "io1",
+          "label": "I/O1",
           "offset": {
             "x": 0,
             "y": 95
           },
-          "function": "input"
+          "function": "io"
         },
         {
-          "id": "/ce",
-          "label": "/CE",
+          "id": "io2",
+          "label": "I/O2",
           "offset": {
             "x": 0,
             "y": 103
           },
-          "function": "enable"
+          "function": "io"
         },
         {
           "id": "gnd",
@@ -6169,38 +6169,11 @@
           "function": "gnd"
         },
         {
-          "id": "io0",
-          "label": "I/O0",
-          "offset": {
-            "x": 80,
-            "y": 111
-          },
-          "function": "io"
-        },
-        {
-          "id": "io1",
-          "label": "I/O1",
-          "offset": {
-            "x": 80,
-            "y": 103
-          },
-          "function": "io"
-        },
-        {
-          "id": "io2",
-          "label": "I/O2",
-          "offset": {
-            "x": 80,
-            "y": 95
-          },
-          "function": "io"
-        },
-        {
           "id": "io3",
           "label": "I/O3",
           "offset": {
             "x": 80,
-            "y": 87
+            "y": 111
           },
           "function": "io"
         },
@@ -6209,7 +6182,7 @@
           "label": "I/O4",
           "offset": {
             "x": 80,
-            "y": 79
+            "y": 103
           },
           "function": "io"
         },
@@ -6218,7 +6191,7 @@
           "label": "I/O5",
           "offset": {
             "x": 80,
-            "y": 71
+            "y": 95
           },
           "function": "io"
         },
@@ -6227,7 +6200,7 @@
           "label": "I/O6",
           "offset": {
             "x": 80,
-            "y": 63
+            "y": 87
           },
           "function": "io"
         },
@@ -6236,16 +6209,52 @@
           "label": "I/O7",
           "offset": {
             "x": 80,
-            "y": 55
+            "y": 79
           },
           "function": "io"
+        },
+        {
+          "id": "/ce",
+          "label": "/CE",
+          "offset": {
+            "x": 80,
+            "y": 71
+          },
+          "function": "enable"
+        },
+        {
+          "id": "a10",
+          "label": "A10",
+          "offset": {
+            "x": 80,
+            "y": 63
+          },
+          "function": "input"
+        },
+        {
+          "id": "/oe",
+          "label": "/OE",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "enable"
+        },
+        {
+          "id": "a11",
+          "label": "A11",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
         },
         {
           "id": "a9",
           "label": "A9",
           "offset": {
             "x": 80,
-            "y": 47
+            "y": 39
           },
           "function": "input"
         },
@@ -6254,22 +6263,13 @@
           "label": "A8",
           "offset": {
             "x": 80,
-            "y": 39
+            "y": 31
           },
           "function": "input"
         },
         {
           "id": "a13",
           "label": "A13",
-          "offset": {
-            "x": 80,
-            "y": 31
-          },
-          "function": "input"
-        },
-        {
-          "id": "a11",
-          "label": "A11",
           "offset": {
             "x": 80,
             "y": 23
