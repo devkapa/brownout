@@ -70,12 +70,13 @@ impl DelaySet {
 pub enum DriverStage {
     #[default]
     Logic,
-    Ne555Out,
-    Ne555Dis,
     /// An MCU board pin's pull-up (W4-AVR P2, classic `AVR_PULLUP_R`): a
     /// committed HIGH stamps `1 / PULLUP_R` to the board's `5v` node (the
     /// sagging supply node, not a fixed level); anything else stamps nothing.
+    /// Next to `Logic` so a match arm taking both is one range test.
     Pullup,
+    Ne555Out,
+    Ne555Dis,
 }
 
 /// Classic `AVR_PULLUP_R` (sim-engine.ts), ohms.
@@ -827,9 +828,9 @@ impl crate::snapshot::HeapBytes for DriverStage {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         match self {
             DriverStage::Logic => 0,
+            DriverStage::Pullup => 0,
             DriverStage::Ne555Out => 0,
             DriverStage::Ne555Dis => 0,
-            DriverStage::Pullup => 0,
         }
     }
 }

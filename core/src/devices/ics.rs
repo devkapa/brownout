@@ -750,8 +750,14 @@ fn family_requests_into(device_index: usize, output_drivers: &[DriverId], out: &
 /// `input-pullup` pin to `5v` through 35 kohm, and leaves an input alone;
 /// an unpowered one stamps nothing (`ic_driver_branches`' power gate), so
 /// its requests are not refreshed while it is off.
+///
+/// Cold and out of line (W4AVR-6): inlined, it grew `evaluate_impl`, which
+/// every logic IC runs, by ~3.4 KB of wasm, and V8 compiled the larger
+/// function into more machine instructions on the logic-IC path.
 #[cfg(feature = "avr")]
 #[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
 fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], device_index: usize, power: &IcPower, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
     use crate::mcu::avr::board::BOARD_PINS;
     use crate::mcu::avr::gpio::PinState;

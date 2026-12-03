@@ -300,8 +300,11 @@ impl IcRecord {
                 vcc_max: f64::INFINITY,
                 ttl: false,
                 cmos_ratio: false,
-                vil: None,
-                vih: None,
+                // Never read as levels (`ic_power`'s board branch sets the
+                // thresholds); `Some` so `power::threshold_kinks` finds no
+                // kink for a board on its generic path.
+                vil: Some(0.0),
+                vih: Some(0.0),
                 schmitt: None,
                 nominal: p[kinds::board_param::VCC],
                 io_max: None,

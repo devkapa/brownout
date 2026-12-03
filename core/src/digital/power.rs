@@ -37,6 +37,13 @@ pub struct IcPower {
     pub weight: f64,
 }
 
+/// [`ic_power`], called rather than inlined, for the one site measured to run
+/// faster so (`sag_power`, W4AVR-6).
+#[inline(never)]
+pub fn ic_power_out_of_line(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
+    ic_power(ic, v_vcc, v_gnd)
+}
+
 /// The output-stage driver resistance floor, and the value used whenever
 /// there is no `io_max` to derive one from (spec §1.3: `GATE_R_OUT`,
 /// sim-engine.ts:985).
@@ -184,6 +191,11 @@ pub fn hold_onto(power: &mut IcPower, ic: &IcRecord, v_vcc: f64, v_gnd: f64, hol
 /// callers read them off whatever voltage vector the pins' nodes sit in;
 /// this function does no node lookups of its own. This is the free verdict:
 /// a site that can see the hold table calls [`ic_power_held`].
+///
+/// `#[inline]`: W4AVR-6 found the board branch (feature `avr`) tipped LLVM into
+/// calling this out of line at every solver site, ~0.5 % more wasm work for a
+/// catalog SAP-1 that holds no board; the hint keeps it inlined as before.
+#[inline]
 pub fn ic_power(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
     // The gate is tested on the raw, unclamped difference (sim-engine.ts
     // :5001, :5005-5008): a reversed supply simply reads as unpowered, with
@@ -304,11 +316,11 @@ fn thresholds_for(ic: &IcRecord, vs: f64) -> (f64, f64) {
 /// to scale: past them each generic threshold is affine in `vs`, and a
 /// crossing solved under a moving supply must not step across one (Rails
 /// point 4), the first `n` of the array. None when both levels are fixed.
+///
+/// An MCU board's one threshold is linear in `vs`, with no clamp to kink: its
+/// record carries `vil`/`vih` (unused otherwise) so the generic path below
+/// answers none without a board test in the rail's per-IC loop (W4AVR-6).
 pub fn threshold_kinks(ic: &IcRecord) -> ([f64; 2], usize) {
-    if super::is_mcu_board(ic.kind) {
-        // A board's one threshold is linear in `vs`, with no clamp to kink.
-        return ([0.0; 2], 0);
-    }
     if ic.cmos_ratio {
         return ([0.2 / 0.3, 0.4 / 0.7], 2);
     }

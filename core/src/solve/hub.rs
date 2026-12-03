@@ -5144,13 +5144,12 @@ fn may_draw_from_rail(driver: &Driver, ic: &digital::IcRecord, rail: usize, free
         return false;
     }
     let target = match driver.stage {
-        DriverStage::Logic => match driver.committed() {
+        // A pull-up is the logic arm's high half: it commits only HIGH or
+        // Hi-Z and is never open-collector (`devices::ics`' board drivers),
+        // so one arm answers both with no extra test per driver (W4AVR-6).
+        DriverStage::Logic | DriverStage::Pullup => match driver.committed() {
             Some(Mode::High) if !driver.open_collector => ic.vcc.node,
             Some(Mode::Low) => ic.gnd.node,
-            _ => return false,
-        },
-        DriverStage::Pullup => match driver.committed() {
-            Some(Mode::High) => ic.vcc.node,
             _ => return false,
         },
         DriverStage::Ne555Out | DriverStage::Ne555Dis => return true,

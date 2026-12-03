@@ -2705,7 +2705,14 @@ impl PartitionedSolver {
         if let Some(p) = e.const_power {
             return if hold.is_free() { p } else { IcPower { powered: digital::power::verdict(ic, f64::NAN, f64::NAN, hold), weight: hold.kind.weight(), ..p } };
         }
-        digital::power::ic_power_held(ic, self.slow_voltage(ic.vcc.node, now), self.slow_voltage(ic.gnd.node, now), hold)
+        // Out of line, as LLVM left it before `ic_power` took `#[inline]`
+        // (W4AVR-6: inlined here, the battery SAP-1 ran ~0.03 % more).
+        let (v_vcc, v_gnd) = (self.slow_voltage(ic.vcc.node, now), self.slow_voltage(ic.gnd.node, now));
+        let mut power = digital::power::ic_power_out_of_line(ic, v_vcc, v_gnd);
+        if !hold.is_free() {
+            digital::power::hold_onto(&mut power, ic, v_vcc, v_gnd, hold);
+        }
+        power
     }
 
     /// Cell `cell`'s commanded direction, if a target, and its pin's voltage
