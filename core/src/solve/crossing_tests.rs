@@ -740,3 +740,59 @@ fn a_555_where_the_held_lines_bound_binds_meets_r128_and_the_bands_worst_period(
     eprintln!("binding boards: cadence worst single {worst_single:.3e} (board {} at host {:e}), worst mean {worst_mean:.3e}; the band (9e9aa01) worst single {band_worst:.3e}; the cadence worse on {worse_than_band} of 72", at.0, at.1);
     assert!(worst_single <= band_worst, "the cadence's worst single period over the binding boards {worst_single:.3e} (board {} at host {:e}) against the 10 uV band's {band_worst:.3e}", at.0, at.1);
 }
+
+#[test]
+fn n20_an_owed_rail_slope_reads_what_its_rail_loop_left_bit_for_bit() {
+    // N20 item 2 (N18V finding 2): R165's rail slope is owed at each rail
+    // loop and computed at its first read, from the state as it is then.
+    // EDGE2 plans a watching hub partition's trial again after the rail
+    // loop (`handle_dynamic_event_with`), and a gate chase holds the rail's
+    // ICs after it (`hold_on_rail`): both write what the slope reads before
+    // the publish reads it, so each first seals the slope the rail loop
+    // left (`seal_rail_slope`). The astable above (its LED load) on the cell
+    // with a 10 uF rail capacitor, forced stepped, at 1 us and 10 us host
+    // stops to 6 ms (four periods): every published value bit for bit what
+    // the eager slope (N17's, computed at each rail loop:
+    // `RAIL_SLOPE_EAGER`) publishes. With the seals off a debug build counts
+    // the reads that found another slope than their rail loop's.
+    let mut d = astable(0.5, 2e-5, 0.9, Some(400.0), true);
+    d.push(c(9, 1, 0, 10e-6));
+    let mut p = prog(7, d);
+    p.options.force_stepped = true;
+    let run = |host: f64, eager: bool, seal: bool| {
+        super::hub::RAIL_SLOPE_EAGER.with(|c| c.set(eager));
+        super::hub::RAIL_SLOPE_NO_SEAL.with(|c| c.set(!seal));
+        super::hub::RAIL_SLOPE_READS.with(|c| c.set([0; 5]));
+        super::hub::RAIL_SLOPE_STALE.with(|c| c.set(0));
+        let mut e = Engine::load(&p).unwrap();
+        let mut out = Vec::new();
+        for t in stops(host, 6e-3) {
+            let r = e.advance(t);
+            out.push((t, r.is_ok(), e.voltages().iter().chain(e.currents()).map(|x| x.to_bits()).collect::<Vec<_>>()));
+            if r.is_err() {
+                break;
+            }
+        }
+        super::hub::RAIL_SLOPE_EAGER.with(|c| c.set(false));
+        super::hub::RAIL_SLOPE_NO_SEAL.with(|c| c.set(false));
+        (out, super::hub::RAIL_SLOPE_READS.with(|c| c.get()), super::hub::RAIL_SLOPE_STALE.with(|c| c.get()))
+    };
+    let differ = |a: &[(f64, bool, Vec<u64>)], b: &[(f64, bool, Vec<u64>)]| a.iter().zip(b).filter(|(a, b)| a.2 != b.2).count();
+    for host in [1e-6, 1e-5] {
+        let (eager, ..) = run(host, true, true);
+        let (lazy, cl, stale) = run(host, false, true);
+        let (open, _, stale_open) = run(host, false, false);
+        println!(
+            "N20 item 2 host {host:e}: {} stops; lazy slope reads {cl:?}, stale reads {stale}; seals off: stale reads {stale_open}, {} stops off the eager run",
+            lazy.len(),
+            differ(&eager, &open)
+        );
+        assert!(cl[0] > 0, "the lazy run reads the slope: {cl:?}");
+        assert_eq!(stale, 0, "host {host:e}: a sealed run read a stale slope");
+        assert_eq!(eager.len(), lazy.len());
+        for (a, b) in eager.iter().zip(&lazy) {
+            assert!(a.1 && b.1, "at {:e}: an advance failed", a.0);
+            assert!(a.2 == b.2, "host {host:e} at {:e}: the lazy slope published other values than the eager one", a.0);
+        }
+    }
+}

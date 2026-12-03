@@ -5964,6 +5964,8 @@ impl PartitionedSolver {
                 // call since has cleared. So a supply that the replan's
                 // `sync_supplies` commits at `now` is listed, though `p` is
                 // the only one named below.
+                // N20 item 2: the owed rail slope is the rail loop's.
+                self.seal_rail_slope();
                 self.begin_dynamic_writes_list(&[p]);
                 self.stepped.restore_plan_start(p);
                 let planned = self.stepped.replan(&[p], now, &drivers, &drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers);

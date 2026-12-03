@@ -1481,13 +1481,14 @@ fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_w
 /// capacitor (device 1, 10 uF) and a switch (device 5) putting 10 ohm (node
 /// 3, device 4) across it, and a forced-stepped hub partition behind
 /// device 2 (a resistor from the rail into node 2) whose only state is not
-/// an esr-0 capacitor: `Esr` 1 ohm into 10 uF with esr 0.1 ohm; `Ind` 10
+/// an esr-0 capacitor: `Esr(esr)` 1 ohm into 10 uF with that esr (N18: 0.1
+/// ohm; N20 item 4: 1e-7 ohm, `esr C` 1 ps); `Ind` 10
 /// ohm into 1 mH to ground; `Coupled` 10 ohm into winding 1 of a coupled
 /// pair (1 mH, 1 mH, k 0.9; device 3), winding 2 (node 4) closed by 10 ohm
 /// (device 6).
 #[derive(Clone, Copy, Debug)]
 enum N18Kind {
-    Esr,
+    Esr(f64),
     Ind,
     Coupled,
 }
@@ -1501,8 +1502,8 @@ fn n18_board(kind: N18Kind) -> Program {
     let mut d = vec![battery(0, 1, 0, N18_E, N18_R), capacitor(1, 1, 0, N18_CR, 0.0), resistor(4, 3, 0, N18_RL), switch(5, 1, 3, false)];
     let pins = |ns: &[usize]| ns.iter().map(|&n| pin(n)).collect::<Vec<_>>();
     let nodes = match kind {
-        N18Kind::Esr => {
-            d.extend([resistor(2, 1, 2, 1.0), capacitor(3, 2, 0, 10e-6, 0.1)]);
+        N18Kind::Esr(esr) => {
+            d.extend([resistor(2, 1, 2, 1.0), capacitor(3, 2, 0, 10e-6, esr)]);
             4
         }
         N18Kind::Ind => {
@@ -1540,13 +1541,13 @@ fn n18_rate(kind: N18Kind, ts: f64, t: f64, y: &[f64], rail: Option<f64>) -> (f6
     let g_l = if t >= ts { 1.0 / N18_RL } else { 0.0 };
     let (l1, l2) = (1e-3f64, 1e-3f64);
     let m = 0.9 * (l1 * l2).sqrt();
-    let rp = 1.1;
+    let rp = if let N18Kind::Esr(esr) = kind { 1.0 + esr } else { 0.0 };
     let u = rail.unwrap_or(match kind {
-        N18Kind::Esr => (e + (r / rp) * y[0]) / (1.0 + r / rp + r * g_l),
+        N18Kind::Esr(_) => (e + (r / rp) * y[0]) / (1.0 + r / rp + r * g_l),
         _ => (e - r * y[0]) / (1.0 + r * g_l),
     });
     let (i, di, dy) = match kind {
-        N18Kind::Esr => {
+        N18Kind::Esr(_) => {
             let i = (u - y[0]) / rp;
             let dvc = i / 10e-6;
             (i, -dvc / (rp + r / (1.0 + r * g_l)), vec![dvc])
@@ -1630,16 +1631,24 @@ fn n18_check(kind: N18Kind, ts: f64, t_end: f64, hosts: &[f64]) {
     // N17V F1: `hub_draw_rate` read a state row only where an esr-0
     // capacitor sits, so a partition whose state is an esr capacitor's
     // charge or a winding's current read a draw rate of 0 (N15's two-stamp
-    // code read 0 too: ship-logs/n18/NOTES.md). Two checks at every stop:
-    // (1) the slope itself: the reading against the exact law
-    // ([`n18_rate`]) at the committed state `hub_draw_rate` read and the
-    // present rail, within W0; (2) against the truth (the algebraic rail's
-    // `C_r du/dt` by RK4, [`n18_truth`]) within W0 widened by how far that
-    // law at that state and rail is from the truth: the stepped state's and
-    // the rail's own error, which this change does not touch (read through
-    // the rate's own law: a winding's `i'` is a difference of near-equal
-    // terms, so its relative error is not the current's, `n15_bound`'s
-    // proxy). A slope of 0, or one missing a state's rate, fails both.
+    // code read 0 too: ship-logs/n18/NOTES.md). The check, at every stop:
+    // the slope itself, the reading against the exact law ([`n18_rate`], a
+    // derivation of its own, not the core's stamp) at the committed state
+    // `hub_draw_rate` read (`DRAW_RATE_STATE`, a copy of the slots it read,
+    // not of anything it computed) and the present rail, within W0. A slope
+    // of 0, or one missing a state's rate, fails it.
+    // N20 item 3 (N18V finding 1): the comparison with the truth (the
+    // algebraic rail's `C_r du/dt` by RK4, [`n18_truth`]) is printed, not
+    // asserted. Any bound on it that admits the stepped state's own error
+    // (which this code does not touch) is at least `|law - truth|`, the
+    // law at that state against the truth, and then it follows from the
+    // check above by the triangle inequality: no evidence of its own. The
+    // bound that would not follow, N17's LED test's (each partition's own
+    // relative error in the current it draws, times its share), does not
+    // bound a winding's `i'`, a difference of near-equal terms whose
+    // relative error is not the current's (N18: it failed there on a right
+    // slope). The stepped state's own accuracy is the stepped integrator's
+    // tests' to pin.
     let mut over = Vec::new();
     for &host in hosts {
         let run = n18_run(kind, host, ts, t_end);
@@ -1661,7 +1670,7 @@ fn n18_check(kind: N18Kind, ts: f64, t_end: f64, hosts: &[f64]) {
             }
         }
         println!(
-            "N18 {kind:?} host {host:e}: {} stops; against the law at its state worst {:.3} W0 at {:e}; against the truth worst {:.3} of the bound at {:e} ({:.5e} against {:.5e}, the law {:.5e})",
+            "N18 {kind:?} host {host:e}: {} stops; against the law at its state worst {:.3} W0 at {:e}; against the truth (information) worst {:.3} of W0 + |law - truth| at {:e} ({:.5e} against {:.5e}, the law {:.5e})",
             run.len(),
             worst_law.0,
             worst_law.1,
@@ -1671,8 +1680,8 @@ fn n18_check(kind: N18Kind, ts: f64, t_end: f64, hosts: &[f64]) {
             worst.3,
             worst.4
         );
-        if worst_law.0 > 1.0 || worst.0 > 1.0 {
-            over.push(format!("host {host:e}: {:.3} W0 against the law at {:e}; {:.3} of the bound against the truth at {:e}", worst_law.0, worst_law.1, worst.0, worst.1));
+        if worst_law.0 > 1.0 {
+            over.push(format!("host {host:e}: {:.3} W0 against the law at {:e}", worst_law.0, worst_law.1));
         }
     }
     assert!(over.is_empty(), "{kind:?}: {over:#?}");
@@ -1680,7 +1689,20 @@ fn n18_check(kind: N18Kind, ts: f64, t_end: f64, hosts: &[f64]) {
 
 #[test]
 fn n18_an_esr_capacitor_in_a_stepped_hub_partition_moves_the_rails_slope_against_rk4() {
-    n18_check(N18Kind::Esr, 20e-6, 80e-6, &[1e-6, 1e-5]);
+    n18_check(N18Kind::Esr(0.1), 20e-6, 80e-6, &[1e-6, 1e-5]);
+}
+
+#[test]
+fn n20_an_esr_capacitor_whose_esr_c_is_one_picosecond_reads_its_rate_as_its_companion_stamps_it() {
+    // N20 item 4 (N18V finding 3): `hub_draw_rate` stamps an esr capacitor
+    // over `DRAW_RATE_H` = 1 ps as `g = 1 / (esr + h / C)`, and
+    // `state_forcing` read its source's motion in the continuous limit
+    // (`1 / esr`); where `esr C` is ~1 ps the two differ ~2x (the Jacobian
+    // holds `C / 2h`, the forcing `C / h`), and the slope read ~2x the law.
+    // 10 uF with esr 1e-7 ohm: `esr C` = 1 ps. The law at the state read
+    // ([`n18_rate`], `R' = 1 + esr`) within W0 at every stop, as N18's.
+    let esr = 1e-12 / 10e-6;
+    n18_check(N18Kind::Esr(esr), 20e-6, 80e-6, &[1e-6, 1e-5]);
 }
 
 #[test]
@@ -1787,6 +1809,10 @@ fn n16_census_of_r165_chord_fallbacks_on_the_corpus() {
                     err = Some(x);
                     break;
                 }
+                // N20 item 2: the readout too, the slope's last readers (a
+                // debug build's `rail_slope` asserts the first read of each
+                // owed slope is the one its rail loop left).
+                std::hint::black_box(e.currents());
             }
             let c = hub::RAIL_SLOPE_READS.with(|c| c.get());
             if c.iter().any(|&x| x > 0) || err.is_some() {

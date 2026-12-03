@@ -2593,13 +2593,20 @@ fn stamp_step_but_ideal_caps(
 /// right-hand side of a stepped partition's stamp at the nodes `x` (the
 /// rail as `ext`), per second, its nodes held: `d b / dt` in
 /// `stamp_two_terminal`'s convention (a branch current `a -> b` growing at
-/// `di` moves `b[a]` by `-di` and `b[b]` by `+di`), `size` long. Read in the
-/// continuous limit, with no `1 / h`: an esr capacitor's charge moves its
-/// branch current `(v - vc) / esr` at `-i / (esr C)`; a winding's current
-/// moves at `(v - dcr i) / L`, a coupled pair's by `L^-1 (v - dcr i)`.
-/// [`SteppedSolver::hub_draw_rate`] adds it to its motion, where the
-/// companions over 1 ps carry these rates only inside the landing's
-/// residual, which it does not read as a motion.
+/// `di` moves `b[a]` by `-di` and `b[b]` by `+di`), `size` long. Read with
+/// no `1 / h`: a winding's current moves at `(v - dcr i) / L`, a coupled
+/// pair's by `L^-1 (v - dcr i)` (their companions' conductance, `h / L`,
+/// vanishes with `h`); an esr capacitor's charge moves the companion's
+/// source `g vc` at `g i / C`, `i = g (v - vc)` the branch current the
+/// companion carries at the landed nodes, `g = 1 / (esr + h / C)` the
+/// conductance it stamps in the Jacobian over `h` = [`DRAW_RATE_H`] (N20
+/// item 4, N18V finding 3: the continuous limit, `1 / esr` in both, read
+/// ~2x the motion where `esr C` is ~1 ps, against a Jacobian holding
+/// `C / 2h` and nodes the landing moved along that companion; this is that
+/// limit wherever `esr C >> h`, and the esr-0 capacitor's own state row's
+/// as `esr` goes to 0). [`SteppedSolver::hub_draw_rate`] adds it to its
+/// motion, where the companions over 1 ps carry these rates only inside the
+/// landing's residual, which it does not read as a motion.
 fn state_forcing(shape: &DynShape, vc: &[f64], x: &[f64], bnd: &Bnd, size: usize) -> Vec<f64> {
     let mut f = vec![0.0; size];
     let mut branch = |pa: &DynPin, pb: &DynPin, di: f64| {
@@ -2616,8 +2623,9 @@ fn state_forcing(shape: &DynShape, vc: &[f64], x: &[f64], bnd: &Bnd, size: usize
         if cap.esr == 0.0 {
             continue;
         }
-        let i = (across(&cap.pins[0], &cap.pins[1]) - vc[k]) / cap.esr;
-        branch(&cap.pins[0], &cap.pins[1], -i / (cap.esr * cap.c));
+        let g = 1.0 / (cap.esr + DRAW_RATE_H / cap.c);
+        let i = g * (across(&cap.pins[0], &cap.pins[1]) - vc[k]);
+        branch(&cap.pins[0], &cap.pins[1], -g * i / cap.c);
     }
     let nc = shape.capacitors.len();
     for (k, ind) in shape.inductors.iter().enumerate() {

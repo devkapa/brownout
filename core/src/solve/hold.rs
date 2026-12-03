@@ -838,6 +838,8 @@ impl PartitionedSolver {
     /// failing step returns. The other rail ICs keep their reading through
     /// the probes and their hold after them.
     pub(super) fn hold_on_rail(&mut self, now: f64, drivers: &[Driver], readers: &mut Vec<DeviceId>, a: &[usize], err: String) -> Result<(), String> {
+        // N20 item 2: the owed rail slope is the rail loop's, not the hold's.
+        self.seal_rail_slope();
         let rail_ics: Vec<usize> = self.hub.as_ref().expect("a hub").rail_ics.iter().map(|&pos| self.ics[pos as usize].0).collect();
         let before: Vec<PowerHold> = rail_ics.iter().map(|&d| self.power_hold(d)).collect();
         // R74's landing (`rail_loop`) puts the state back if its powered

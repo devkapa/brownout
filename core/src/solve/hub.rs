@@ -2351,7 +2351,16 @@ impl PartitionedSolver {
             } else {
                 None
             };
-            rails::RailSlope::Owed { at: now, cache: std::cell::Cell::new(None), check }
+            let cache = std::cell::Cell::new(None);
+            // N20 item 2: a test's eager twin (`RAIL_SLOPE_EAGER`) fills the
+            // cache here, as N17 computed it, for a lazy run to match.
+            #[cfg(test)]
+            if RAIL_SLOPE_EAGER.with(|c| c.get()) {
+                let census = RAIL_SLOPE_READS.with(|c| c.get());
+                cache.set(Some(self.rail_end_slope(now, drivers)));
+                RAIL_SLOPE_READS.with(|c| c.set(census));
+            }
+            rails::RailSlope::Owed { at: now, cache, check }
         } else {
             rails::RailSlope::Unread
         };
@@ -2371,8 +2380,16 @@ impl PartitionedSolver {
         }
         let slope = self.rail_end_slope(*at, &self.driver_snapshot);
         if let Some(check) = check {
+            let same = check.map(f64::to_bits) == slope.map(f64::to_bits);
+            // N20 item 2: a test with the seals off counts the stale reads
+            // instead (`RAIL_SLOPE_NO_SEAL`).
+            #[cfg(test)]
+            let same = same || {
+                RAIL_SLOPE_STALE.with(|c| c.set(c.get() + 1));
+                RAIL_SLOPE_NO_SEAL.with(|c| c.get())
+            };
             debug_assert!(
-                check.map(f64::to_bits) == slope.map(f64::to_bits),
+                same,
                 "the rail slope read at {at} ({slope:?}) is not the one its rail loop left ({check:?}): something it reads moved in between"
             );
         }
@@ -2382,6 +2399,27 @@ impl PartitionedSolver {
         }
         cache.set(Some(slope));
         slope
+    }
+
+    /// N20 item 2 (N18V finding 2): computes the slope the last rail loop
+    /// left owed, if no reader has, before a write to what it reads that
+    /// runs after that rail loop and before the publish reads it (EDGE2's
+    /// replan of a watching hub partition's trial, a gate chase's hold on
+    /// the rail's ICs): the slope is then the one the rail loop left, as N17
+    /// computed it there, not one read off the state those writes leave.
+    /// Each runs at a crossing or a chase, not at every rail loop.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn seal_rail_slope(&self) {
+        #[cfg(test)]
+        if RAIL_SLOPE_NO_SEAL.with(|c| c.get()) {
+            return;
+        }
+        #[cfg(test)]
+        let census = RAIL_SLOPE_READS.with(|c| c.get());
+        let _ = self.rail_slope();
+        #[cfg(test)]
+        RAIL_SLOPE_READS.with(|c| c.set(census));
     }
 
     /// R165 (N15): the cell's rail slope `du/dt` at the end of the stepped
@@ -5125,6 +5163,14 @@ fn may_draw_from_rail(driver: &Driver, ic: &digital::IcRecord, rail: usize, free
 /// `LAZY_I_LIMIT / C`]`.
 #[cfg(test)]
 thread_local! {
+    /// N20 item 2: compute each rail slope at its rail loop (N17's eager
+    /// slope), the twin a lazy run is compared with bit for bit.
+    pub(crate) static RAIL_SLOPE_EAGER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// N20 item 2: [`PartitionedSolver::seal_rail_slope`] off, to show what
+    /// a read past those writes found (`RAIL_SLOPE_STALE` counts the reads
+    /// whose slope was not the one their rail loop left).
+    pub(crate) static RAIL_SLOPE_NO_SEAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static RAIL_SLOPE_STALE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static RAIL_SLOPE_READS: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 
