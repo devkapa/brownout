@@ -120,8 +120,9 @@ function triangle(): SimCircuit {
 
 describe("bench_psu does not sink current, through auto", () => {
   it("a 4.9 V PSU on a USB-powered Uno's 5V pin lets go instead of sinking 0.194 A", () => {
-    // arduino_uno is no core kind: the runner never offers the core this
-    // board, and classic lets go.
+    // W4-AVR P2 implements the Uno on the core, so this file's widened
+    // kind set offers it the board; the USB supply would sink the PSU's
+    // current at load, so the core declines and classic lets go.
     const circuit: SimCircuit = {
       components: [
         { id: "u", kind: "arduino_uno", pins: cloneArduinoUnoPins().map((p) => ({ id: p.id })), params: { vcc: 5, usb_power: 1 } },
@@ -134,7 +135,7 @@ describe("bench_psu does not sink current, through auto", () => {
     };
     const { runner, allConverged } = run(circuit);
     expect(runner.activeEngine).toBe("classic");
-    expect(runner.engineFallbackReasons).toContain("unsupported-kind:arduino_uno");
+    expect(runner.engineFallbackReasons).toEqual(["bench-psu-back-driven"]);
     expect(allConverged).toBe(true);
     expect(Math.abs(delivered(runner, "p"))).toBeLessThan(1e-6);
     expect(netOf(runner, "u", "5v")).toBeCloseTo(4.98117, 4);
