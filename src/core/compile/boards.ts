@@ -15,15 +15,17 @@
  * (an internal node `m` between them, topology.ts), and every board has its
  * idle load `_stampBoardIdleLoad`: a resistor `5v`-`gnd` of
  * `max(0.01, vcc / idleCurrent)` while `idleCurrent > 0`. The Nano's USB path
- * (host R into VUSB, then a Schottky into `5v`) needs a second internal node
- * and a junction record; it is declined until that lands.
+ * is the same source behind `NANO_USB_HOST_R` into a second internal node VUSB,
+ * then its Schottky D1 into `5v` as a `led` record (`nanoSchottkyParams`).
+ * The board's `elementI` is the USB source record's current alone (classic
+ * publishes `x[k]` of the `:usb` branch), readout.ts.
  */
 
 import { parseIntelHex } from "../../sim/engine/arduino.js";
-import { CORE_KIND_CODES } from "../kinds.js";
+import { CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
 import type { ProgramPinInput } from "../format.js";
 import type { KindCompileContext, SimComponent } from "./seam.js";
-import { deadBandHashPrefix, openPinHashPrefix } from "./topology.js";
+import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix } from "./topology.js";
 
 export const BOARD_KINDS: ReadonlySet<string> = new Set(["arduino_uno", "arduino_nano"]);
 
@@ -31,6 +33,15 @@ export const BOARD_KINDS: ReadonlySet<string> = new Set(["arduino_uno", "arduino
 const IDLE_CURRENT_A: Readonly<Record<string, number>> = { arduino_uno: 0.045, arduino_nano: 0.02 };
 /** Classic unoUsbPathResistance(false): host 0.2 + polyfuse 0.15 + FET 0.07 ohm. */
 const UNO_USB_PATH_R = 0.2 + 0.15 + 0.07;
+/** Classic NANO_USB_HOST_R: the host 0.2 ohm plus D1's lumped bulk 0.07 ohm. */
+const NANO_USB_HOST_R = 0.2 + 0.07;
+/** Classic NANO_USB_SCHOTTKY_IS / _N and SCHOTTKY_FIT_VT_25C (the MBR0520LT1 fit, at 25 C whatever the ambient). */
+const NANO_SCHOTTKY_IS = 2.4e-6;
+const NANO_SCHOTTKY_N = 1.0;
+const SCHOTTKY_FIT_VT = 0.025693;
+/** core/src/devices/led.rs `K_B_OVER_Q` and `NOMINAL_TEMP_C` (classic's own). */
+const K_B_OVER_Q = 8.617_333_262_145e-5;
+const NOMINAL_TEMP_C = 25;
 /** The ATmega328P's flash in program words (the record's cap). */
 const BOARD_FLASH_WORDS = 16384;
 
@@ -42,13 +53,30 @@ export function boardLogicPins(kind: string): string[] {
   return kind === "arduino_nano" ? [...DIGITAL, ...ANALOG, "a6", "a7"] : [...DIGITAL, ...ANALOG];
 }
 
-/** Whether `component` owns the internal USB node (topology.ts): a USB-powered Uno. */
-export function boardHasUsbNode(component: SimComponent): boolean {
-  return component.kind === "arduino_uno" && Number(component.params.usb_power ?? 1) !== 0;
+function internalPin(node: number, componentId: string, tag: string): ProgramPinInput {
+  return { node, open: false, openHigh: false, openHash: openPinHashPrefix(componentId, tag), deadHash: deadBandHashPrefix(componentId, tag) };
 }
 
-function usbNodePin(node: number, componentId: string): ProgramPinInput {
-  return { node, open: false, openHigh: false, openHash: openPinHashPrefix(componentId, "\u0000usb"), deadHash: deadBandHashPrefix(componentId, "\u0000usb") };
+/**
+ * The Nano's D1 as `led` params: classic stamps `stampDiodeShockley(Is 2.4e-6, n 1.0, Vt 0.025693)` with the default
+ * `vSat = 40 n Vt`, at that Vt whatever the ambient. The core's junction law (led.rs `JunctionLaw::at`) takes
+ * `vtn = n * thermal_voltage(ambient)` and, with `isSet`, `Is = saturation_current_at_temperature(is, ambient, n)`, so
+ * `n` is classic's `n Vt` over this ambient's Vt and `is` is 2.4e-6 over that law's own scale factor (1 at 25 C, where
+ * `is` is exact). `vf` 0 floors at 50 mV, far under `35 vtn`, so `vsat = 40 vtn` as classic; `iRated` 0 is no damage
+ * limit (classic never fails D1). No thermal record: its junction stays at the ambient.
+ */
+export function nanoSchottkyParams(ambientC: number): number[] {
+  const t = Math.max(ambientC + 273.15, 1);
+  const tNom = NOMINAL_TEMP_C + 273.15;
+  const n = (NANO_SCHOTTKY_N * SCHOTTKY_FIT_VT) / (K_B_OVER_Q * t);
+  const nn = Math.max(n, 0.1);
+  const exponent = Math.min(80, Math.max(-80, (1.11 / (nn * K_B_OVER_Q)) * (1 / tNom - 1 / t)));
+  const scale = Math.pow(t / tNom, 3 / nn) * Math.exp(exponent);
+  const params = new Array<number>(CORE_LED_PARAM_COUNT).fill(0);
+  params[CORE_LED_PARAM.n] = n;
+  params[CORE_LED_PARAM.isSet] = 1;
+  params[CORE_LED_PARAM.is] = NANO_SCHOTTKY_IS / scale;
+  return params;
 }
 
 /** A board pin is never open: the board's own supply and drivers are on it, and classic reads it as a node. */
@@ -65,10 +93,6 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
     return;
   }
   const usb = Number(component.params.usb_power ?? 1) !== 0;
-  if (kind === "arduino_nano" && usb) {
-    ctx.reasons.add(`unsupported:${component.id}:nano-usb-supply`);
-    return;
-  }
   const vcc = Number(component.params.vcc ?? 5);
   const idle = Math.max(0, Number(component.params.idleCurrent ?? IDLE_CURRENT_A[kind]));
   if (!Number.isFinite(vcc) || !(vcc > 0) || !Number.isFinite(idle)) {
@@ -106,9 +130,17 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   if (usb) {
     const m = ctx.built.internalNodes.get(component.id);
     if (m === undefined) throw new Error(`compileBoardKind: ${component.id} has no USB node`);
-    const mPin = usbNodePin(m, component.id);
+    const mPin = internalPin(m, component.id, "\u0000usb");
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.voltage_source, componentIndex, pins: [mPin, gnd], params: [vcc] });
-    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, v5], params: [UNO_USB_PATH_R] });
+    if (kind === "arduino_uno") {
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, v5], params: [UNO_USB_PATH_R] });
+    } else {
+      const vusb = ctx.built.internalNodes.get(nanoVusbNodeKey(component.id));
+      if (vusb === undefined) throw new Error(`compileBoardKind: ${component.id} has no VUSB node`);
+      const vusbPin = internalPin(vusb, component.id, "\u0000vusb");
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, vusbPin], params: [NANO_USB_HOST_R] });
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.led, componentIndex, pins: [vusbPin, v5], params: nanoSchottkyParams(ctx.ambientC) });
+    }
   }
   if (idle > 0) {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / idle)] });

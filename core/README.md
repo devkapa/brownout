@@ -243,8 +243,12 @@ image as program words (`parseIntelHex`, little-endian). The board publishes no
 digital slot yet (`slotBase` carried, unread). Pins classic never stamps (`vin`,
 `3v3`, `aref`, `io_ref`, `reset`) are not in the record. The supply is ordinary
 records the compiler adds (compile/boards.ts): the Uno's USB branch a
-`voltage_source` behind `0.42` ohm through an internal node, the idle load a
-`resistor` `5v`-`gnd`. Semantics: powered while `v(5v) - v(gnd) > 3.0`; outputs 50 ohm
+`voltage_source` behind `0.42` ohm through an internal node; the Nano's the same
+source behind `0.27` ohm into a second internal node VUSB, then its Schottky D1
+into `5v` as a `led` record (`isSet` 1, `n` and `is` scaled so the junction is
+classic's `Is 2.4e-6, n 1.0, Vt 0.025693` at any ambient, `vf` 0, `iRated` 0 for no
+damage limit, no thermal record); the idle load a `resistor` `5v`-`gnd`. The
+board's `elementI` is its USB source's current alone (0 with `usbPower` 0). Semantics: powered while `v(5v) - v(gnd) > 3.0`; outputs 50 ohm
 to `5v`/`gnd`; an `input-pullup` pin 35 kohm to `5v` (driver stage `Pullup`); a pin
 reads HIGH when its absolute volts are `>= 0.6 * (v(5v) - v(gnd))`; the program
 runs ahead to its next stop, a device timer.

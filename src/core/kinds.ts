@@ -60,7 +60,7 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "seg7_cc",
   "seg7_ca",
   "ne555",
-  // W4-AVR P2: the MCU boards compile (compile/boards.ts; the Nano declines while USB-powered); routing unchanged.
+  // W4-AVR P2: the MCU boards compile (compile/boards.ts); routing unchanged.
   "arduino_uno",
   "arduino_nano",
   // W1f: the sources (codes 20-25). The compiler adds a `section_anchor`

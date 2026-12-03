@@ -214,6 +214,9 @@ export interface CompiledDevice {
   /** A `resistor` record an MCU board's supply adds (compile/boards.ts): its ohms. Classic rates none of them, so its
    *  rating record (every resistor needs one once any is present) never trips. */
   readonly boardResistorR?: number;
+  /** An MCU board's record that is not its USB `voltage_source`: classic's board `elementI` is that source's branch
+   *  current alone, so readout.ts leaves these records out of the board's sum. */
+  readonly boardNonUsbRecord?: true;
 }
 
 /** A component with a code 91 record: what `getThermalState` composes classic's readout from. */
@@ -400,8 +403,16 @@ export function compileCircuit(
     for (const reason of slowPhysicsDeclines(component)) reasons.add(reason);
     writer.addDevice(input);
     const pinIds = pinIdsOfRecord(component, input);
-    const boardR = BOARD_KINDS.has(component.kind) && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
-    devices.push({ componentId: component.id, kind: component.kind, ...(pinIds ? { pinIds } : {}), ...(boardR !== undefined ? { boardResistorR: boardR } : {}) });
+    const board = BOARD_KINDS.has(component.kind);
+    const boardR = board && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
+    const boardNonUsb = board && input.kindCode !== CORE_KIND_CODES.voltage_source;
+    devices.push({
+      componentId: component.id,
+      kind: component.kind,
+      ...(pinIds ? { pinIds } : {}),
+      ...(boardR !== undefined ? { boardResistorR: boardR } : {}),
+      ...(boardNonUsb ? { boardNonUsbRecord: true as const } : {}),
+    });
   };
 
   // What a W1h kind's compiler module reads and writes (compile/seam.ts).
