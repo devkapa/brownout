@@ -102,3 +102,56 @@ fn pin_echo_reads_d2_through_the_circuit_and_echoes_it_on_d13() {
         assert_eq!(d13_high(&e), high, "step {k} holds");
     }
 }
+
+/// P3-a: a board's power window is the strict 3 V verdict with no ceiling:
+/// its floor is the least `f64` above 3.0 and nothing infinite comes out.
+#[test]
+fn a_board_s_power_window_is_its_strict_3_v_verdict() {
+    let mut board = dev(kinds::ARDUINO_UNO, 0, &[1, 0], vec![5.0, 1.0, 0.045]);
+    board.pins.extend((0..20).map(|i| pin(2 + i)));
+    board.blob = vec![0.0; 21];
+    let ic = crate::digital::IcRecord::from_device(&board);
+    let (lo, hi) = crate::digital::levels::power_window(&ic);
+    assert_eq!(hi, None);
+    assert!(lo.is_finite() && lo > 3.0 && lo == f64::from_bits(3.0f64.to_bits() + 1));
+    assert!(!crate::digital::power::powered(&ic, 3.0, 0.0));
+    assert!(crate::digital::power::powered(&ic, lo, 0.0));
+    assert_eq!(crate::digital::levels::nearer_power_edge(&ic, 1e9), lo);
+}
+
+/// P3-a: a supply ramping up through 3 V (5 V behind 10 ohm into 1 mF, the
+/// board's idle load across it) powers the board up at the crossing instant:
+/// blink's first D13 edges come that long after the board's own.
+#[test]
+fn a_supply_ramp_through_3_v_powers_the_board_up_at_the_crossing_instant() {
+    let mut p = uno(BLINK);
+    // The board's 5v (node 1) is fed by a ramp now, not the fixed source.
+    p.devices[2] = dev(kinds::VOLTAGE_SOURCE, 2, &[23, 0], vec![5.0]);
+    p.devices.push(dev(kinds::RESISTOR, 25, &[23, 1], vec![10.0]));
+    p.devices.push(dev(kinds::CAPACITOR, 26, &[1, 0], vec![1e-3, 0.0, 0.0]));
+    p.node_count = 24;
+    let r_idle: f64 = 5.0 / 0.045;
+    let v_th = 5.0 * r_idle / (r_idle + 10.0);
+    let tau = 10.0 * r_idle / (r_idle + 10.0) * 1e-3;
+    let t_up = -tau * (1.0 - 3.0 / v_th).ln();
+    let mut b = AvrBoard::new(hex_words(BLINK));
+    while b.advance((1.2 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let first_high = b.take_edges().into_iter().find(|x| x.pin == 13 && x.state == PinState::High).expect("blink drives D13 HIGH").cycle as f64 / CLOCK_HZ;
+    // The instant each first holds, bisected over fresh engines (one
+    // advance each, so no step grid lands on it by construction).
+    let first = |holds: &dyn Fn(&Engine) -> bool| {
+        let (mut a, mut b) = (0.0f64, t_up + first_high + 1e-3);
+        while b - a > 1e-10 {
+            let m = 0.5 * (a + b);
+            let mut e = Engine::load(&p).unwrap();
+            e.advance(m).unwrap();
+            if holds(&e) { b = m } else { a = m }
+        }
+        b
+    };
+    let up = first(&|e| e.voltages()[1] > 3.0);
+    // Loose: the engine integrates the RC; the exact claim is the next one.
+    assert!((up - t_up).abs() < 1e-3 * t_up, "the RC ramp crosses 3 V at {up}, analytically {t_up}");
+    let high = first(&d13_high);
+    assert!((high - (up + first_high)).abs() < 1e-9, "blink's first HIGH at {high}: the board's own {first_high} after power-up at {up}");
+}

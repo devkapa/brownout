@@ -1502,7 +1502,9 @@ impl PartitionedSolver {
             if ic.vcc.open || ic.gnd.open || !self.power_hold(*d).is_free() {
                 continue;
             }
-            let (lo, hi) = (ic.vcc_min * 0.9, ic.vcc_max * 1.1);
+            // A board has no ceiling (P3-a): its floor stands in, no new edge.
+            let (lo, hi) = digital::levels::power_window(ic);
+            let hi = hi.unwrap_or(lo);
             let edges = match (ic.vcc.node == hub.node, ic.gnd.node == hub.node) {
                 (true, false) => [self.voltages[ic.gnd.node] + lo, self.voltages[ic.gnd.node] + hi],
                 (false, true) => [self.voltages[ic.vcc.node] - hi, self.voltages[ic.vcc.node] - lo],
@@ -1533,15 +1535,17 @@ impl PartitionedSolver {
             if ic.vcc.open || ic.gnd.open || !self.power_hold(*d).is_free() {
                 continue;
             }
-            let (lo, hi) = (ic.vcc_min * 0.9, ic.vcc_max * 1.1);
+            let (lo, hi) = digital::levels::power_window(ic);
             match (ic.vcc.node == rail, ic.gnd.node == rail) {
                 (true, false) => {
                     let g = self.voltages[ic.gnd.node];
-                    out.extend([g + lo, g + hi]);
+                    out.push(g + lo);
+                    out.extend(hi.map(|hi| g + hi));
                 }
                 (false, true) => {
                     let c = self.voltages[ic.vcc.node];
-                    out.extend([c - hi, c - lo]);
+                    out.extend(hi.map(|hi| c - hi));
+                    out.push(c - lo);
                 }
                 _ => {}
             }
@@ -3171,7 +3175,7 @@ impl PartitionedSolver {
                 }
                 let (lo, hi) = digital::levels::power_window(ic);
                 windows.push(vg + lo);
-                windows.push(vg + hi);
+                windows.extend(hi.map(|hi| vg + hi));
             }
         }
         sort_dedup_memo(SORT_WINDOWS, windows)
@@ -4062,7 +4066,7 @@ impl PartitionedSolver {
             // power window (W1c points 1a and 4).
             let hold = self.power_hold(d as usize);
             let (lo, hi) = digital::levels::power_window(ic);
-            let edges: Vec<f64> = if hold.is_free() { vec![lo, hi] } else { hold.release.map(|r| r.level).into_iter().collect() };
+            let edges: Vec<f64> = if hold.is_free() { std::iter::once(lo).chain(hi).collect() } else { hold.release.map(|r| r.level).into_iter().collect() };
             if ic.vcc.node == node {
                 thresholds.extend(edges.iter().map(|e| vg + e));
             }
@@ -4525,7 +4529,9 @@ impl PartitionedSolver {
             if ic.vcc.open || ic.gnd.open || !self.power_hold(*d).is_free() {
                 continue;
             }
-            let (lo, hi) = (ic.vcc_min * 0.9, ic.vcc_max * 1.1);
+            // A board has no ceiling (P3-a): its floor stands in, no new edge.
+            let (lo, hi) = digital::levels::power_window(ic);
+            let hi = hi.unwrap_or(lo);
             let rails = match (ic.vcc.node == node, ic.gnd.node == node) {
                 (true, false) => [self.voltages[ic.gnd.node] + lo, self.voltages[ic.gnd.node] + hi],
                 (false, true) => [self.voltages[ic.vcc.node] - hi, self.voltages[ic.vcc.node] - lo],

@@ -337,7 +337,7 @@ pub(crate) fn release_after(ic: &digital::IcRecord, v_on: f64, v_off: f64, now: 
     let eta = |edge: f64| rails::REACHED_REL * edge.abs().max(1.0);
     if v_on < lo {
         Some(Release { level: lo + (v_off - v_on).max(0.0) + 2.0 * eta(lo), rising: true, margin: 2.0 * eta(lo), since: now })
-    } else if v_on > hi {
+    } else if let Some(hi) = hi.filter(|&hi| v_on > hi) {
         Some(Release { level: hi - (v_on - v_off).max(0.0) - 2.0 * eta(hi), rising: false, margin: 2.0 * eta(hi), since: now })
     } else {
         None
@@ -362,10 +362,10 @@ pub(crate) fn held_off(ic: &digital::IcRecord, v_on: f64, v_off: f64, now: f64) 
     let release = release_after(ic, v_on, v_off, now).unwrap_or_else(|| {
         let (lo, hi) = digital::levels::power_window(ic);
         let eta = |edge: f64| rails::REACHED_REL * edge.abs().max(1.0);
-        if v_on - lo <= hi - v_on {
-            Release { level: lo + 2.0 * eta(lo), rising: true, margin: 2.0 * eta(lo), since: now }
-        } else {
+        if let Some(hi) = hi.filter(|&hi| !(v_on - lo <= hi - v_on)) {
             Release { level: hi - 2.0 * eta(hi), rising: false, margin: 2.0 * eta(hi), since: now }
+        } else {
+            Release { level: lo + 2.0 * eta(lo), rising: true, margin: 2.0 * eta(lo), since: now }
         }
     });
     PowerHold { kind: HoldKind::Off, release: Some(release) }
@@ -481,8 +481,12 @@ pub(crate) fn edge_levels(edges: &[f64], floor: bool) -> Vec<Vec<usize>> {
 pub(crate) fn group_edge<'a>(ics: impl Iterator<Item = &'a digital::IcRecord>, floor: bool, near: f64) -> f64 {
     let mut best = f64::NAN;
     for ic in ics {
-        let (lo, hi) = digital::levels::power_window(ic);
-        let e = if floor { lo } else { hi };
+        // At a ceiling, a chip with none (a board, P3-a) offers no edge.
+        let e = match digital::levels::power_window(ic) {
+            (lo, _) if floor => lo,
+            (_, Some(hi)) => hi,
+            (_, None) => continue,
+        };
         let better = |a: f64, b: f64| (a - near).abs() < (b - near).abs() || ((a - near).abs() == (b - near).abs() && if floor { a > b } else { a < b });
         if best.is_nan() || better(e, best) {
             best = e;
@@ -2032,11 +2036,12 @@ impl PartitionedSolver {
         }
         let ic = &self.ics[self.ic_position[d] as usize].1;
         let s = supply(ic, &self.voltages);
-        let (lo, hi) = digital::levels::power_window(ic);
-        if (s - lo).abs() <= (s - hi).abs() {
+        let lo = digital::levels::power_window(ic).0;
+        let edge = digital::levels::nearer_power_edge(ic, s);
+        if edge == lo {
             lo - s
         } else {
-            s - hi
+            s - edge
         }
     }
 
@@ -2176,12 +2181,7 @@ impl PartitionedSolver {
     /// IC `d`'s window edge nearer supply `s`.
     fn slide_edge_at(&self, d: usize, s: f64) -> f64 {
         let ic = &self.ics[self.ic_position[d] as usize].1;
-        let (lo, hi) = digital::levels::power_window(ic);
-        if (s - lo).abs() <= (s - hi).abs() {
-            lo
-        } else {
-            hi
-        }
+        digital::levels::nearer_power_edge(ic, s)
     }
 
     /// The residual a slide is solved to: the reached width of the edge or
@@ -2192,8 +2192,7 @@ impl PartitionedSolver {
         }
         let ic = &self.ics[self.ic_position[d] as usize].1;
         let s = supply(ic, &self.voltages);
-        let (lo, hi) = digital::levels::power_window(ic);
-        let edge = if (s - lo).abs() <= (s - hi).abs() { lo } else { hi };
+        let edge = digital::levels::nearer_power_edge(ic, s);
         rails::REACHED_REL * edge.abs().max(1.0)
     }
 
