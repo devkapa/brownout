@@ -194,7 +194,7 @@ export function failureFromRecord(record: CoreSlowRecord, names: RecordNames): {
       // ahead of `kind` in its literal (PA:983-990).
       if (record.pin >= 0) {
         const recordKind = names.devices[record.device]?.kind;
-        if (recordKind !== undefined && recordKind !== "resistor_array") {
+        if (recordKind !== undefined && recordKind !== "resistor_array" && recordKind !== "resistor_array_sip") {
           throw new Error(`records: resistor_overload pin ${record.pin} on device ${record.device}, a ${recordKind}, not a resistor_array`);
         }
         const channel = record.pin + 1;

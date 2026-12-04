@@ -6369,6 +6369,84 @@
       }
     },
     {
+      "uid": "resistor-array-sip",
+      "kind": "resistor_array_sip",
+      "default_params": {
+        "resistance": 10000
+      },
+      "pin_layout": [
+        {
+          "id": "a1",
+          "offset": {
+            "x": 0,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b1",
+          "offset": {
+            "x": 19,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a2",
+          "offset": {
+            "x": 38,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b2",
+          "offset": {
+            "x": 57,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a3",
+          "offset": {
+            "x": 76,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b3",
+          "offset": {
+            "x": 95,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a4",
+          "offset": {
+            "x": 114,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b4",
+          "offset": {
+            "x": 133,
+            "y": 0
+          },
+          "function": "passive"
+        }
+      ],
+      "electrical_specs": {
+        "p_max": 0.3,
+        "notes": "Bourns 4608X-102 isolated network (bourns.com/data/global/pdfs/4600X.pdf): four resistors, each across two adjacent pins (1-2, 3-4, 5-6, 7-8 = a1-b1 .. a4-b4). 0.30 W per resistor and 1.00 W per 8-pin package at 70 °C; the simulator rates each channel at 0.30 W and does not enforce the package limit. Tolerance ±2 %, TCR ±100 ppm/°C. All four share the single `resistance` param.",
+        "value_tol": 0.02
+      }
+    },
+    {
       "uid": "cap-ceramic",
       "kind": "capacitor",
       "default_params": {

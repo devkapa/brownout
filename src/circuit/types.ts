@@ -89,6 +89,10 @@ export const COMPONENT_KINDS = [
   "ptc_fuse",
   "ferrite_bead",
   "resistor_array",
+  // Bourns 4608X-102: the same four isolated channels in an 8-pin SIP. Its own
+  // kind only because the editor lays it out in one row; the engines treat it
+  // exactly as resistor_array.
+  "resistor_array_sip",
   // W4.1 — analog op-amp ICs
   "lm358",
   "mcp6002",

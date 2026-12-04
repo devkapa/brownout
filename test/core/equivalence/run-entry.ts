@@ -445,7 +445,7 @@ const TRAPEZOID_REFERENCE_STEP_S = 1e-5;
 // it forces a current, so it is a source of the group, already in the cone through its pin on the group's net.
 const TRAPEZOID_PASSIVE_KINDS = new Set([
   "resistor", "capacitor", "switch", "push_button", "spdt_switch", "push_dpdt", "dip_switch", "fuse", "ptc_fuse",
-  "potentiometer", "trimmer", "thermistor", "resistor_array", "ldr", "ferrite_bead",
+  "potentiometer", "trimmer", "thermistor", "resistor_array", "resistor_array_sip", "ldr", "ferrite_bead",
 ]);
 const SOURCE_KINDS = new Set(["voltage_source", "bench_psu", "battery_pack", "pulse_source", "pulse_gen", "clock", "clock_gen"]);
 const isLedKind = (kind: string) => /led|seg7|bargraph/.test(kind);

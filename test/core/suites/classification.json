@@ -12799,6 +12799,103 @@
           "reason": "P0-MAG: a crystal compiles to Cs, Ls and C0 around an internal node (R56 3), stepped like any capacitor and winding. Ran through the adapter and passed."
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/resistor-array-sip.test.ts",
+      "cases": [
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "carries exactly the DIP array's four channel currents",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "fails an overloaded channel on its own against the datasheet's 0.30 W",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "does not fail a channel at 0.25 W, which fails the DIP's 0.125 W",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "is the 4608X-102: kind resistor_array_sip, 10 kohm, 0.30 W per channel, +/-2 %",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "puts pins 1-8 in one row as a1 b1 a2 b2 a3 b3 a4 b4 (each resistor across two adjacent pins)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "resolves a SIP with no catalogUid to its own rating, and leaves the DIP's alone",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "is admitted wherever the DIP array is",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "compiles to the DIP array's record, carrying the SIP's own 0.30 W",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls the core compiler directly; its record is the point, and the portable cases above run the SIP on the core.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "names a SIP channel's overload ch<n>, as the DIP's",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        }
+      ]
     }
   ],
   "unwired": [

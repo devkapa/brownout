@@ -1442,7 +1442,7 @@ const DIGITAL_UPDATE_KINDS = new Set<string>([
 /** Components that participate in the latched failure/damage pass. */
 const PASSIVE_FAILURE_UPDATE_KINDS = new Set<string>([
   "28c16", "bicolor_led", "fuse", "led", "potentiometer", "ptc_fuse",
-  "resistor", "resistor_array", "rgb_led", "trimmer", "uln2003",
+  "resistor", "resistor_array", "resistor_array_sip", "rgb_led", "trimmer", "uln2003",
 ]);
 
 /**
@@ -1456,7 +1456,7 @@ const STATIC_IDEAL_SOURCE_KINDS = new Set<string>([
 
 const FULL_STATIC_STAMP_KINDS = new Set<string>([
   "resistor", "switch", "push_button", "spdt_switch", "push_dpdt",
-  "dip_switch", "potentiometer", "trimmer", "ldr", "resistor_array",
+  "dip_switch", "potentiometer", "trimmer", "ldr", "resistor_array", "resistor_array_sip",
   "ferrite_bead",
 ]);
 
@@ -5721,7 +5721,7 @@ export class SimEngine {
           currents.push(Math.max(0, shockleyDiodeCurrent(vd, Is, N_LED, vt, vSat)));
         }
         result[comp.id] = currents;
-      } else if (comp.kind === "resistor_array") {
+      } else if (comp.kind === "resistor_array" || comp.kind === "resistor_array_sip") {
         // Per-channel currents [ch1, ch2, ch3, ch4] — each channel is ai<->bi.
         // The renderer can use these to display individual channel loads.
         const rArrCh = Math.max(1, Number(comp.params.resistance ?? 10000));

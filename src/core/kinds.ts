@@ -86,6 +86,7 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "potentiometer",
   "trimmer",
   "resistor_array",
+  "resistor_array_sip",
   // W1h H3b: the signal generator (code 27) in its three forms and eight shapes (spec 8.12).
   "signal_gen",
   // W1h slice 2 (P0-IC), landed and not promoted (no CORE_SUPPORTED_KINDS entry until a verifier has been over the
@@ -183,6 +184,7 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "potentiometer",
   "trimmer",
   "resistor_array",
+  "resistor_array_sip",
   "ldr",
   "ferrite_bead",
   "push_dpdt",

@@ -108,6 +108,13 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     phases: [settle(0.01), set("vcc", { voltage: 3.3 }, 0.01), set("vcc", { voltage: 5 }, 0.01)],
   },
   {
+    // The same circuit on the SIP-8 (Bourns 4608X-102): one stamp, its own catalog rating.
+    kind: "resistor_array_sip", pkg: "P0-SG", cite: `${LS}resistor-array-sip.test.ts: carries exactly the DIP array's four channel currents`,
+    parts: [V("vcc", 5), ["ra", "resistor_array_sip", { resistance: 10000 }], R("rl", 4700)],
+    nets: [["vcc.pos", "ra.a1", "ra.a2", "ra.a3"], ["ra.b1", "gnd", "vcc.neg"], ["ra.b2", "rl.a"], ["rl.b", "gnd"], ["ra.b3", "ra.a4"], ["ra.b4", "gnd"]],
+    phases: [settle(0.01), set("vcc", { voltage: 3.3 }, 0.01), set("vcc", { voltage: 5 }, 0.01)],
+  },
+  {
     kind: "ldr", pkg: "P0-SG", cite: `${LS}environment.test.ts: LDR voltage divider (params.lux, the per-part stimulus)`,
     parts: [V("vcc", 5), R("rf", 10000), ["ldr1", "ldr", { rDark: 1000000, rLight: 500, lux: 10 }]],
     nets: [["vcc.pos", "rf.a"], ["rf.b", "ldr1.a"], ["ldr1.b", "vcc.neg", "gnd"]],
