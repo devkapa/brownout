@@ -2,7 +2,7 @@
 //! same program, inputs and cycles must give the same machine state and the
 //! same edges whichever way it is advanced.
 
-use super::board::{reads_pin_register, AvrBoard, Edge, Stop};
+use super::board::{reads_pin_register, AvrBoard, Edge, Stop, starts_adc};
 use super::gpio::PinState;
 use super::harness::{state_record, STATE_WORDS};
 use super::instr::avr_instruction;
@@ -34,6 +34,7 @@ fn run_ahead(board: &mut AvrBoard, end: u64) -> (u64, u64) {
             Stop::Deadline => return (edges, reads),
             Stop::Edge => edges += 1,
             Stop::InputRead => reads += 1,
+            Stop::AdcStart => {}
         }
     }
 }
@@ -105,7 +106,7 @@ fn echo_lazy_inputs_match_eager_inputs() {
     loop {
         match lazy.advance(end, true) {
             Stop::Deadline => break,
-            Stop::Edge => {}
+            Stop::Edge | Stop::AdcStart => {}
             Stop::InputRead => {
                 reads += 1;
                 let c = lazy.cpu.cycles;
@@ -143,4 +144,22 @@ fn reads_pin_register_decodes_every_addressing_form() {
     b.cpu.set16(30, 0x2a);
     assert!(at(&mut b, 6));
     assert!(!at(&mut b, 7));
+}
+
+/// A store that sets ADSC in ADCSRA stops the board before it runs (the ADC
+/// samples inside that write); one that leaves ADSC clear does not.
+#[test]
+fn adc_start_stops_before_the_store_that_sets_adsc() {
+    // ldi r17,0x87 ; sts ADCSRA,r17 ; ldi r16,0xC7 ; sts ADCSRA,r16 ; st Z,r16 ; rjmp .-2
+    let prog = vec![0xE817, 0x9310, 0x007A, 0xEC07, 0x9300, 0x007A, 0x8300, 0xCFFF];
+    let mut b = AvrBoard::new(prog);
+    assert_eq!(b.advance(1_000, true), Stop::AdcStart, "ADEN alone starts nothing");
+    assert_eq!(b.cpu.pc, 4);
+    assert!(starts_adc(&b.cpu));
+    assert_eq!(b.advance(1_000, true), Stop::Deadline, "the store runs once cleared; ST Z at 0 is not ADCSRA");
+    b.cpu.pc = 6;
+    b.cpu.set16(30, 0x7a);
+    assert!(starts_adc(&b.cpu), "ST Z with Z = ADCSRA and ADSC set");
+    b.cpu.data[16] = 0x87;
+    assert!(!starts_adc(&b.cpu), "ADSC clear");
 }

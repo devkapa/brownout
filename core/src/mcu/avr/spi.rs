@@ -33,6 +33,7 @@ pub enum SpiReply {
     Host,
 }
 
+#[derive(Clone)]
 pub struct Spi {
     pub freq_hz: u32,
     pub transmission_active: bool,
@@ -174,5 +175,19 @@ impl crate::snapshot::HeapBytes for SpiReply {
             SpiReply::After(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             SpiReply::Host => 0,
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Spi {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.freq_hz, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.transmission_active, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reply, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sent, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.interrupt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.started, w); }
+        n
     }
 }

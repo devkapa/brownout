@@ -32,7 +32,7 @@ impl Rig {
     /// the cycles it took.
     fn exec_at(&mut self, at: i32, words: &[u16]) -> u64 {
         for (i, w) in words.iter().enumerate() {
-            self.cpu.prog[at as usize + i] = *w;
+            std::rc::Rc::make_mut(&mut self.cpu.prog)[at as usize + i] = *w;
         }
         self.cpu.pc = at;
         let before = self.cpu.cycles;
@@ -535,9 +535,9 @@ fn sbi_cbi_and_the_skip_family() {
         for cond_true in [false, true] {
             rig.cpu.data[0x20 + 3] = if cond_true { 4 } else { 0 };
             for (next, size) in [(&one_word[..], 1u64), (&two_word[..], 2)] {
-                rig.cpu.prog[1] = next[0];
+                std::rc::Rc::make_mut(&mut rig.cpu.prog)[1] = next[0];
                 if next.len() > 1 {
-                    rig.cpu.prog[2] = next[1];
+                    std::rc::Rc::make_mut(&mut rig.cpu.prog)[2] = next[1];
                 }
                 let cycles = rig.exec(&[enc]);
                 let skips = cond_true == set_cond_true;
@@ -550,7 +550,7 @@ fn sbi_cbi_and_the_skip_family() {
         for bit_set in [false, true] {
             rig.set_reg(10, if bit_set { 0x20 } else { 0 });
             for (next, size) in [(&one_word[..], 1u64), (&two_word[..], 2)] {
-                rig.cpu.prog[1] = next[0];
+                std::rc::Rc::make_mut(&mut rig.cpu.prog)[1] = next[0];
                 let cycles = rig.exec(&[base | (10 << 4) | 5]);
                 let skips = bit_set == skip_when_set;
                 assert_eq!(cycles, if skips { 1 + size } else { 1 }, "{name}");
@@ -560,7 +560,7 @@ fn sbi_cbi_and_the_skip_family() {
     // CPSE
     rig.set_reg(1, 9);
     rig.set_reg(2, 9);
-    rig.cpu.prog[1] = 0x940c; // JMP (two words)
+    std::rc::Rc::make_mut(&mut rig.cpu.prog)[1] = 0x940c; // JMP (two words)
     assert_eq!(rig.exec(&[two_reg(0x1000, 1, 2)]), 3);
     assert_eq!(rig.cpu.pc, 3);
     rig.set_reg(2, 8);
@@ -570,7 +570,7 @@ fn sbi_cbi_and_the_skip_family() {
     for first in [0x9000u16, 0x9200, 0x940e, 0x940c, 0x95fe & 0, 0x9001] {
         rig.set_reg(1, 1);
         rig.set_reg(2, 1);
-        rig.cpu.prog[1] = first;
+        std::rc::Rc::make_mut(&mut rig.cpu.prog)[1] = first;
         let cycles = rig.exec(&[two_reg(0x1000, 1, 2)]);
         let two = matches!(first, 0x9000 | 0x9200 | 0x940e | 0x940c);
         assert_eq!(cycles, if two { 3 } else { 2 }, "skip over {first:#06x}");
@@ -630,7 +630,7 @@ fn call_ret_reti_use_two_stack_bytes_on_a_16_bit_pc() {
     assert_eq!(rig.cpu.data[0x08ff], 0x02);
     assert_eq!(rig.cpu.data[0x08fe], 0x01);
     // RET
-    rig.cpu.prog[0x1234] = 0x9508;
+    std::rc::Rc::make_mut(&mut rig.cpu.prog)[0x1234] = 0x9508;
     rig.cpu.pc = 0x1234;
     let before = rig.cpu.cycles;
     avr_instruction(&mut rig.cpu);
@@ -658,7 +658,7 @@ fn call_ret_reti_use_two_stack_bytes_on_a_16_bit_pc() {
     // RETI: 4 cycles and sets I.
     rig.set_sreg(0);
     rig.cpu.pc = 0x0abc;
-    rig.cpu.prog[0x0abc] = 0x9518;
+    std::rc::Rc::make_mut(&mut rig.cpu.prog)[0x0abc] = 0x9518;
     let before = rig.cpu.cycles;
     avr_instruction(&mut rig.cpu);
     assert_eq!(rig.cpu.cycles - before, 4);
@@ -672,8 +672,8 @@ fn a_22_bit_pc_pushes_three_bytes_and_reaches_eijmp_eicall() {
     let mut cpu = Cpu::new(vec![0; 0x20001], 8192);
     assert!(cpu.pc22_bits);
     cpu.set_sp(0x08ff);
-    cpu.prog[0x100] = 0x940e | 1; // CALL, k bit 16
-    cpu.prog[0x101] = 0x0010;
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x100] = 0x940e | 1; // CALL, k bit 16
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x101] = 0x0010;
     cpu.pc = 0x100;
     let c0 = cpu.cycles;
     avr_instruction(&mut cpu);
@@ -681,7 +681,7 @@ fn a_22_bit_pc_pushes_three_bytes_and_reaches_eijmp_eicall() {
     assert_eq!(cpu.pc, 0x10010);
     assert_eq!(cpu.sp(), 0x08fc);
     assert_eq!(&cpu.data[0x08fd..=0x08ff], &[0x00, 0x01, 0x02]);
-    cpu.prog[0x10010] = 0x9508; // RET
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x10010] = 0x9508; // RET
     let c0 = cpu.cycles;
     avr_instruction(&mut cpu);
     assert_eq!(cpu.cycles - c0, 5);
@@ -689,7 +689,7 @@ fn a_22_bit_pc_pushes_three_bytes_and_reaches_eijmp_eicall() {
     // EIJMP: EIND:Z.
     cpu.data[ADDR_EIND] = 1;
     cpu.set16(30, 0x0100);
-    cpu.prog[0x200] = 0x9419;
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x200] = 0x9419;
     cpu.pc = 0x200;
     let c0 = cpu.cycles;
     avr_instruction(&mut cpu);
@@ -697,7 +697,7 @@ fn a_22_bit_pc_pushes_three_bytes_and_reaches_eijmp_eicall() {
     assert_eq!(cpu.pc, 0x10100);
     // EICALL
     cpu.set_sp(0x08ff);
-    cpu.prog[0x300] = 0x9519;
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x300] = 0x9519;
     cpu.pc = 0x300;
     let c0 = cpu.cycles;
     avr_instruction(&mut cpu);
@@ -840,8 +840,8 @@ fn push_pop_in_out_and_the_core_registers() {
 fn lpm_and_elpm_read_program_bytes() {
     let mut rig = Rig::new();
     // Program memory is little-endian words: byte 2n is the low byte.
-    rig.cpu.prog[0x100] = 0xbeef;
-    rig.cpu.prog[0x101] = 0x1234;
+    std::rc::Rc::make_mut(&mut rig.cpu.prog)[0x100] = 0xbeef;
+    std::rc::Rc::make_mut(&mut rig.cpu.prog)[0x101] = 0x1234;
     rig.set_pair(30, 0x200); // byte address of word 0x100
     assert_eq!(rig.exec(&[0x95c8]), 3); // LPM -> r0
     assert_eq!(rig.reg(0), 0xef);
@@ -1117,7 +1117,7 @@ fn reti_returns_and_reenables_interrupts() {
     rig.cpu.tick();
     assert_eq!(rig.cpu.pc, 0x20);
     assert_eq!(rig.sreg() & I, 0);
-    rig.cpu.prog[0x20] = 0x9518; // RETI
+    std::rc::Rc::make_mut(&mut rig.cpu.prog)[0x20] = 0x9518; // RETI
     avr_instruction(&mut rig.cpu);
     assert_eq!(rig.cpu.pc, 0x50);
     assert_eq!(rig.sreg() & I, I);
@@ -1199,7 +1199,7 @@ fn rig_sanity_a_tiny_program_runs_to_the_expected_state() {
     // ldi r16, 5; ldi r17, 3; add r16, r17; mov r2, r16; rjmp .-1 (loop on the rjmp)
     let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
     let prog = [0xe005u16, 0xe013, 0x0f01, 0x2e20, 0xcfff];
-    cpu.prog[..prog.len()].copy_from_slice(&prog);
+    std::rc::Rc::make_mut(&mut cpu.prog)[..prog.len()].copy_from_slice(&prog);
     for _ in 0..4 {
         avr_instruction(&mut cpu);
         cpu.tick();
@@ -1279,7 +1279,7 @@ fn reference_quirk_interrupt_costs_two_cycles_and_follows_sei_at_once() {
     cpu.set_sp(0x08ff);
     cpu.data[0x6e] = 1;
     cpu.set_interrupt_flag(irq(0x20));
-    cpu.prog[0] = 0x9478; // SEI
+    std::rc::Rc::make_mut(&mut cpu.prog)[0] = 0x9478; // SEI
     cpu.pc = 0;
     avr_instruction(&mut cpu);
     let c = cpu.cycles;

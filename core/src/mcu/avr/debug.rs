@@ -5,7 +5,11 @@
 //! none of it. Addresses are program byte addresses, as DWARF line tables
 //! give them; a board pauses before running the instruction there.
 
-use std::collections::HashSet;
+// A BTreeSet, not a HashSet: this module is in every `avr` build (the shipped
+// wasm) though nothing there calls it, and a second SipHash user moved LLVM's
+// inlining of every `HashMap<usize, _>` lookup in the solver out of line
+// (W4AVR-6: ~0.7 % more wasm work for a battery SAP-1 that holds no board).
+use std::collections::BTreeSet;
 
 use super::cpu::Cpu;
 use super::instr::avr_instruction;
@@ -16,8 +20,8 @@ pub const DATA_SPACE_BYTES: usize = 0x900;
 
 #[derive(Default)]
 pub struct Debugger {
-    pub breakpoints: HashSet<u32>,
-    step_stops: Option<HashSet<u32>>,
+    pub breakpoints: BTreeSet<u32>,
+    step_stops: Option<BTreeSet<u32>>,
     step_min_sp: u16,
     paused_at: Option<u32>,
 }

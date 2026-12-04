@@ -623,6 +623,7 @@ mod tests {
             vcc_max: 5.5,
             ttl: true,
             cmos_ratio: false,
+            plain: true,
             vil: Some(0.8),
             vih: Some(2.0),
             schmitt: None,

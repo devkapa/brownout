@@ -1,0 +1,148 @@
+/**
+ * The MCU boards (W4-AVR P2, core/README.md "MCU boards"): `arduino_uno`
+ * (code 100) and `arduino_nano` (101). The board record carries the pins
+ * classic stamps (`5v`, `gnd`, `d0..d13`, `a0..a5`, and the Nano's analog-only
+ * `a6 a7`), params `[vcc, usb_power, idle_current]` and the blob
+ * `[slotBase, pinFlags x L, flash words...]`: the hex parsed to the 16384
+ * program words of the ATmega328P's flash (`parseIntelHex`, zero-filled;
+ * classic's buffer is 32768 words, the upper half always zero).
+ * Pins classic never stamps (`vin`, `3v3`, `aref`, `io_ref`, `reset`) are not
+ * in the record; `gnd2` and `reset2` are net unions (graph.ts), not stamps.
+ *
+ * The supply is existing records, no new solver physics (classic `stamp`,
+ * case "arduino_uno"): with `usb_power` on, the Uno's USB branch is a
+ * `voltage_source` of `vcc` behind `unoUsbPathResistance(false)` into `5v`
+ * (an internal node `m` between them, topology.ts), and every board has its
+ * idle load `_stampBoardIdleLoad`: a resistor `5v`-`gnd` of
+ * `max(0.01, vcc / idleCurrent)` while `idleCurrent > 0`. The Nano's USB path
+ * is the same source behind `NANO_USB_HOST_R` into a second internal node VUSB,
+ * then its Schottky D1 into `5v` as a `led` record (`nanoSchottkyParams`).
+ * The board's `elementI` is the USB source record's current alone (classic
+ * publishes `x[k]` of the `:usb` branch), readout.ts.
+ */
+
+import { parseIntelHex } from "../../sim/engine/arduino.js";
+import { CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
+import type { ProgramPinInput } from "../format.js";
+import type { KindCompileContext, SimComponent } from "./seam.js";
+import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix } from "./topology.js";
+
+export const BOARD_KINDS: ReadonlySet<string> = new Set(["arduino_uno", "arduino_nano"]);
+
+/** Classic MCU_BOARD_IDLE_CURRENT_A. */
+const IDLE_CURRENT_A: Readonly<Record<string, number>> = { arduino_uno: 0.045, arduino_nano: 0.02 };
+/** Classic unoUsbPathResistance(false): host 0.2 + polyfuse 0.15 + FET 0.07 ohm. */
+const UNO_USB_PATH_R = 0.2 + 0.15 + 0.07;
+/** Classic NANO_USB_HOST_R: the host 0.2 ohm plus D1's lumped bulk 0.07 ohm. */
+const NANO_USB_HOST_R = 0.2 + 0.07;
+/** Classic NANO_USB_SCHOTTKY_IS / _N and SCHOTTKY_FIT_VT_25C (the MBR0520LT1 fit, at 25 C whatever the ambient). */
+const NANO_SCHOTTKY_IS = 2.4e-6;
+const NANO_SCHOTTKY_N = 1.0;
+const SCHOTTKY_FIT_VT = 0.025693;
+/** core/src/devices/led.rs `K_B_OVER_Q` and `NOMINAL_TEMP_C` (classic's own). */
+const K_B_OVER_Q = 8.617_333_262_145e-5;
+const NOMINAL_TEMP_C = 25;
+/** The ATmega328P's flash in program words (the record's cap). */
+const BOARD_FLASH_WORDS = 16384;
+
+const DIGITAL = Array.from({ length: 14 }, (_, i) => `d${i}`);
+const ANALOG = Array.from({ length: 6 }, (_, i) => `a${i}`);
+
+/** The board's logic pins in record order. */
+export function boardLogicPins(kind: string): string[] {
+  return kind === "arduino_nano" ? [...DIGITAL, ...ANALOG, "a6", "a7"] : [...DIGITAL, ...ANALOG];
+}
+
+function internalPin(node: number, componentId: string, tag: string): ProgramPinInput {
+  return { node, open: false, openHigh: false, openHash: openPinHashPrefix(componentId, tag), deadHash: deadBandHashPrefix(componentId, tag) };
+}
+
+/**
+ * The Nano's D1 as `led` params: classic stamps `stampDiodeShockley(Is 2.4e-6, n 1.0, Vt 0.025693)` with the default
+ * `vSat = 40 n Vt`, at that Vt whatever the ambient. The core's junction law (led.rs `JunctionLaw::at`) takes
+ * `vtn = n * thermal_voltage(ambient)` and, with `isSet`, `Is = saturation_current_at_temperature(is, ambient, n)`, so
+ * `n` is classic's `n Vt` over this ambient's Vt and `is` is 2.4e-6 over that law's own scale factor (1 at 25 C, where
+ * `is` is exact). `vf` 0 floors at 50 mV, far under `35 vtn`, so `vsat = 40 vtn` as classic; `iRated` 0 is no damage
+ * limit (classic never fails D1). No thermal record: its junction stays at the ambient.
+ */
+export function nanoSchottkyParams(ambientC: number): number[] {
+  const t = Math.max(ambientC + 273.15, 1);
+  const tNom = NOMINAL_TEMP_C + 273.15;
+  const n = (NANO_SCHOTTKY_N * SCHOTTKY_FIT_VT) / (K_B_OVER_Q * t);
+  const nn = Math.max(n, 0.1);
+  const exponent = Math.min(80, Math.max(-80, (1.11 / (nn * K_B_OVER_Q)) * (1 / tNom - 1 / t)));
+  const scale = Math.pow(t / tNom, 3 / nn) * Math.exp(exponent);
+  const params = new Array<number>(CORE_LED_PARAM_COUNT).fill(0);
+  params[CORE_LED_PARAM.n] = n;
+  params[CORE_LED_PARAM.isSet] = 1;
+  params[CORE_LED_PARAM.is] = NANO_SCHOTTKY_IS / scale;
+  return params;
+}
+
+/** A board pin is never open: the board's own supply and drivers are on it, and classic reads it as a node. */
+function boardPin(ctx: KindCompileContext, component: SimComponent, pinId: string): ProgramPinInput {
+  return { ...ctx.pin(component.kind, component.id, pinId), open: false, openHigh: false };
+}
+
+export function compileBoardKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const kind = component.kind;
+  const declared = new Set(component.pins.map((p) => p.id));
+  const logic = boardLogicPins(kind);
+  if (![..."5v gnd".split(" "), ...logic].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const usb = Number(component.params.usb_power ?? 1) !== 0;
+  const vcc = Number(component.params.vcc ?? 5);
+  const idle = Math.max(0, Number(component.params.idleCurrent ?? IDLE_CURRENT_A[kind]));
+  if (!Number.isFinite(vcc) || !(vcc > 0) || !Number.isFinite(idle)) {
+    ctx.reasons.add(`malformed:${component.id}:non-finite-board-params`);
+    return;
+  }
+  const hex = String(component.params.hex ?? "");
+  let flash: Uint8Array;
+  try {
+    flash = parseIntelHex(hex);
+  } catch {
+    ctx.reasons.add(`malformed:${component.id}:hex`);
+    return;
+  }
+  // classic's image is avr8js's 32768-word buffer; the ATmega328P has 16384
+  // words of flash, the record's cap, so a hex reaching past it declines.
+  const words: number[] = [];
+  for (let i = 0; i + 1 < flash.length; i += 2) words.push(flash[i]! | (flash[i + 1]! << 8));
+  if (words.slice(BOARD_FLASH_WORDS).some((w) => w !== 0)) {
+    ctx.reasons.add(`malformed:${component.id}:hex-past-flash`);
+    return;
+  }
+  words.length = Math.min(words.length, BOARD_FLASH_WORDS);
+
+  const v5 = boardPin(ctx, component, "5v");
+  const gnd = boardPin(ctx, component, "gnd");
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES[kind as "arduino_uno" | "arduino_nano"],
+    componentIndex,
+    pins: [v5, gnd, ...logic.map((id) => boardPin(ctx, component, id))],
+    params: [vcc, usb ? 1 : 0, idle],
+    // The board publishes no digital slot in P2: the base is carried, unread.
+    blob: [ctx.digitalSlots.count, ...logic.map(() => 0), ...words],
+  });
+  if (usb) {
+    const m = ctx.built.internalNodes.get(component.id);
+    if (m === undefined) throw new Error(`compileBoardKind: ${component.id} has no USB node`);
+    const mPin = internalPin(m, component.id, "\u0000usb");
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.voltage_source, componentIndex, pins: [mPin, gnd], params: [vcc] });
+    if (kind === "arduino_uno") {
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, v5], params: [UNO_USB_PATH_R] });
+    } else {
+      const vusb = ctx.built.internalNodes.get(nanoVusbNodeKey(component.id));
+      if (vusb === undefined) throw new Error(`compileBoardKind: ${component.id} has no VUSB node`);
+      const vusbPin = internalPin(vusb, component.id, "\u0000vusb");
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, vusbPin], params: [NANO_USB_HOST_R] });
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.led, componentIndex, pins: [vusbPin, v5], params: nanoSchottkyParams(ctx.ambientC) });
+    }
+  }
+  if (idle > 0) {
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / idle)] });
+  }
+}

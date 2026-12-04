@@ -70,6 +70,7 @@ pub enum TwiEvent {
     ReadByte { ack: bool },
 }
 
+#[derive(Clone)]
 pub struct Twi {
     pub freq_hz: u32,
     pub busy: bool,
@@ -443,5 +444,23 @@ impl crate::snapshot::HeapBytes for TwiEvent {
             TwiEvent::WriteByte(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             TwiEvent::ReadByte { ack } => crate::snapshot::HeapBytes::heap_bytes(ack, w),
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Twi {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.freq_hz, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.busy, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.handler, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.interrupt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_cycle, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.timed_steps, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.timed_hash, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stop_ended, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.addressed, w); }
+        n
     }
 }

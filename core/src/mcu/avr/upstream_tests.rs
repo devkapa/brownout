@@ -218,7 +218,7 @@ pub(super) fn load(cpu: &mut Cpu, lines: &[&str]) {
     let mut at = 0;
     for l in lines {
         for w in asm_line(l) {
-            cpu.prog[at] = w;
+            std::rc::Rc::make_mut(&mut cpu.prog)[at] = w;
             at += 1;
         }
     }
@@ -226,7 +226,7 @@ pub(super) fn load(cpu: &mut Cpu, lines: &[&str]) {
 
 fn set_prog_byte(cpu: &mut Cpu, i: usize, v: u8) {
     let w = cpu.prog[i >> 1];
-    cpu.prog[i >> 1] = if i & 1 == 0 { (w & 0xff00) | v as u16 } else { (w & 0x00ff) | ((v as u16) << 8) };
+    std::rc::Rc::make_mut(&mut cpu.prog)[i >> 1] = if i & 1 == 0 { (w & 0xff00) | v as u16 } else { (w & 0x00ff) | ((v as u16) << 8) };
 }
 
 // ---- cpu.spec.ts, by hand -------------------------------------------------------------
@@ -1018,7 +1018,7 @@ fn execute_lds_r5_0x150_instruction() {
 fn execute_lpm_instruction() {
     let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
     load(&mut cpu, &["LPM"]);
-    cpu.prog[0x40] = 0xa0;
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x40] = 0xa0;
     cpu.data[Z] = 0x80;
     avr_instruction(&mut cpu);
     assert_eq!(cpu.pc, 1);
@@ -1032,7 +1032,7 @@ fn execute_lpm_instruction() {
 fn execute_lpm_r2_z_instruction() {
     let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
     load(&mut cpu, &["LPM r2, Z"]);
-    cpu.prog[0x40] = 0xa0;
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x40] = 0xa0;
     cpu.data[Z] = 0x80;
     avr_instruction(&mut cpu);
     assert_eq!(cpu.pc, 1);
@@ -1046,7 +1046,7 @@ fn execute_lpm_r2_z_instruction() {
 fn execute_lpm_r1_z_instruction() {
     let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
     load(&mut cpu, &["LPM r1, Z+"]);
-    cpu.prog[0x40] = 0xa0;
+    std::rc::Rc::make_mut(&mut cpu.prog)[0x40] = 0xa0;
     cpu.data[Z] = 0x80;
     avr_instruction(&mut cpu);
     assert_eq!(cpu.pc, 1);

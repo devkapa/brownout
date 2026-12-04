@@ -67,7 +67,14 @@ pub struct IcRecord {
     pub vcc_min: f64,
     pub vcc_max: f64,
     pub ttl: bool,
+    /// Set on an MCU board's record too (W4AVR-8): `power::thresholds_for`
+    /// and `threshold_kinks` ask for a board only inside this branch, so a
+    /// logic IC's path carries no board test.
     pub cmos_ratio: bool,
+    /// Both supply pins wired and not a board (W4AVR-8): `power::powered`'s
+    /// verdict is then the window, one byte tested where `!vcc.open &&
+    /// !gnd.open` tested two; anything else is a board's rule or unpowered.
+    pub plain: bool,
     pub vil: Option<f64>,
     pub vih: Option<f64>,
     /// `(vtPlus, vtMinus)` for a Schmitt part.
@@ -106,7 +113,15 @@ pub fn is_ne555(kind: u32) -> bool {
 /// Whether `kind` is any IC with an `IcRecord`: combinational, sequential,
 /// memory or the NE555. W1c's call sites that meant "an IC" use this.
 pub fn is_ic(kind: u32) -> bool {
-    is_combinational_ic(kind) || is_sequential_ic(kind) || is_memory_ic(kind) || is_ne555(kind)
+    is_combinational_ic(kind) || is_sequential_ic(kind) || is_memory_ic(kind) || is_ne555(kind) || is_mcu_board(kind)
+}
+
+/// Whether `kind` is an MCU board (codes 100-101, W4-AVR P2): an IC-family
+/// device whose supply is `5v`/`gnd` and whose logic pins are both read and
+/// driven by the running program (`devices::ics`, `Family::Avr`). Always
+/// false without the `avr` feature, where the codes have no shape.
+pub fn is_mcu_board(kind: u32) -> bool {
+    cfg!(feature = "avr") && matches!(kind, kinds::ARDUINO_UNO | kinds::ARDUINO_NANO)
 }
 
 /// Whether `kind` is one of the W1c combinational IC codes.
@@ -138,7 +153,7 @@ pub fn is_combinational_ic(kind: u32) -> bool {
 /// driven only (its address/data lines are separate read pins), so it is
 /// NOT included here.
 pub fn is_read_and_driven(kind: u32) -> bool {
-    matches!(kind, kinds::IC_74LS245 | kinds::IC_28C16 | kinds::IC_28C256)
+    matches!(kind, kinds::IC_74LS245 | kinds::IC_28C16 | kinds::IC_28C256) || is_mcu_board(kind)
 }
 
 // ---- output_capable: every IC kind's driver footprint ---------------------
@@ -174,6 +189,9 @@ const OUT_189: [usize; 4] = [10, 11, 12, 13];
 const OUT_28C16: [usize; 8] = [14, 15, 16, 17, 18, 19, 20, 21];
 /// 28c256: `a0..a14 /oe /ce /we` (0-17, `r`), `io0..io7` (18-25, `o`/`r`).
 const OUT_28C256: [usize; 8] = [18, 19, 20, 21, 22, 23, 24, 25];
+/// An MCU board: `d0..d13 a0..a5` (0-19, `o`/`r`); the Nano's `a6 a7` (20-21)
+/// are analog-only and have no driver.
+const OUT_BOARD: [usize; 20] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 
 // NE555 logic indices, in the record's pin order after `8` and `1`
 // (core/README.md, "NE555 record"). `digital::ne555` re-exports them under
@@ -223,6 +241,7 @@ pub fn output_capable(kind: u32) -> &'static [usize] {
         kinds::IC_28C16 => &OUT_28C16,
         kinds::IC_28C256 => &OUT_28C256,
         kinds::NE555 => &OUT_555,
+        kinds::ARDUINO_UNO | kinds::ARDUINO_NANO if is_mcu_board(kind) => &OUT_BOARD,
         // The W1h modules answer for their own kinds, `&[]` for any other.
         _ => match shift::output_capable(kind) {
             [] => match counters::output_capable(kind) {
@@ -274,16 +293,48 @@ impl IcRecord {
             }
         };
         let p = &device.params;
+        if is_mcu_board(device.kind) {
+            // A board's params are `[vcc, usb_power, idle_current]`, not the
+            // IC table: its power window and thresholds are its own
+            // (`power::powered`/`ic_power`'s board branch), its outputs
+            // classic's plain 50 ohm, and the params ride along in `extra`.
+            return IcRecord {
+                kind: device.kind,
+                vcc: pin(0, 0),
+                gnd: pin(1, 0),
+                logic: (2..device.pins.len()).map(|i| pin(i, device.blob[i - 1] as u32)).collect(),
+                vcc_min: 0.0,
+                vcc_max: f64::INFINITY,
+                ttl: false,
+                // Not a CMOS part: the branch where `power` asks for a board
+                // (its one threshold, no kinks), off every logic IC's path.
+                cmos_ratio: true,
+                // A board's verdict is its own (`power::powered`).
+                plain: false,
+                // Never read: `power::thresholds_for` answers a board first.
+                vil: None,
+                vih: None,
+                schmitt: None,
+                nominal: p[kinds::board_param::VCC],
+                io_max: None,
+                delay: 0.0,
+                slot_base: device.blob[0] as usize,
+                delays: Vec::new(),
+                extra: p.clone(),
+            };
+        }
         let fam = p[ic_param::FAM_FLAGS] as u32;
+        let (vcc, gnd) = (pin(0, 0), pin(1, 0));
         IcRecord {
             kind: device.kind,
-            vcc: pin(0, 0),
-            gnd: pin(1, 0),
+            vcc,
+            gnd,
             logic: (2..device.pins.len()).map(|i| pin(i, device.blob[i - 1] as u32)).collect(),
             vcc_min: p[ic_param::VCC_MIN],
             vcc_max: p[ic_param::VCC_MAX],
             ttl: fam & kinds::FAM_TTL != 0,
             cmos_ratio: fam & kinds::FAM_CMOS_RATIO != 0,
+            plain: !vcc.open && !gnd.open,
             vil: (p[ic_param::VIL_FIXED] == 1.0).then_some(p[ic_param::VIL]),
             vih: (p[ic_param::VIH_FIXED] == 1.0).then_some(p[ic_param::VIH]),
             schmitt: (p[ic_param::SCHMITT] == 1.0).then_some((p[ic_param::VT_PLUS], p[ic_param::VT_MINUS])),
@@ -389,6 +440,7 @@ impl crate::snapshot::HeapBytes for IcRecord {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vcc_max, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ttl, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cmos_ratio, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.plain, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vil, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vih, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.schmitt, w); }

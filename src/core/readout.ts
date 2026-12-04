@@ -72,7 +72,7 @@ interface ElementIPlan {
   readonly keys: CompiledCircuit["elementIKeys"];
   /** Per device record: the sum slot it adds into, or -1 when it adds into none (not a published key, or the crystal's Ls record). */
   readonly dst: Int32Array;
-  /** Per device record: 1 when it is the component's first record. */
+  /** Per device record: 1 when it is the first record that adds into its sum slot. */
   readonly first: Uint8Array;
   /** Per `elementIKeys` entry: its sum slot. */
   readonly keySlot: Int32Array;
@@ -94,11 +94,16 @@ function elementIPlanOf(compiled: CompiledCircuit): ElementIPlan {
   const dst = new Int32Array(compiled.devices.length);
   const first = new Uint8Array(compiled.devices.length);
   const recordsSeen = new Map<string, number>();
+  const slotSeeded = new Set<number>();
   compiled.devices.forEach((device, i) => {
     const seen = recordsSeen.get(device.componentId) ?? 0;
     recordsSeen.set(device.componentId, seen + 1);
-    first[i] = seen === 0 ? 1 : 0;
-    dst[i] = device.kind === "crystal" && seen === CRYSTAL_LS_RECORD ? -1 : (slotOf.get(device.componentId) ?? -1);
+    // An MCU board publishes its USB source's current alone (compile/boards.ts); with no USB record it reads 0.
+    const skip = (device.kind === "crystal" && seen === CRYSTAL_LS_RECORD) || device.boardNonUsbRecord === true;
+    const slot = skip ? -1 : (slotOf.get(device.componentId) ?? -1);
+    dst[i] = slot;
+    first[i] = slot >= 0 && !slotSeeded.has(slot) ? 1 : 0;
+    if (slot >= 0) slotSeeded.add(slot);
   });
   const plan: ElementIPlan = { devices: compiled.devices, keys: compiled.elementIKeys, dst, first, keySlot, sums: new Float64Array(slotOf.size) };
   elementIPlans.set(compiled, plan);

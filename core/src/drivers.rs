@@ -70,9 +70,20 @@ impl DelaySet {
 pub enum DriverStage {
     #[default]
     Logic,
+    /// An MCU board pin's pull-up (W4-AVR P2, classic `AVR_PULLUP_R`): a
+    /// committed HIGH stamps `1 / PULLUP_R` to the board's `5v` node (the
+    /// sagging supply node, not a fixed level); anything else stamps nothing.
+    /// Placed so every hot test stays one compare (W4AVR-6/7): `Logic` is 0
+    /// (the rail's per-driver walk tests it alone), `Logic | Pullup` (a
+    /// branch to a supply pin) is `< 2`, and `Pullup | Ne555Dis` (no sag
+    /// target) is the odd ones.
+    Pullup,
     Ne555Out,
     Ne555Dis,
 }
+
+/// Classic `AVR_PULLUP_R` (sim-engine.ts), ohms.
+pub const PULLUP_R: f64 = 35_000.0;
 
 /// The pure inertial-cancellation FSM (spec section 2.4) and the token
 /// bookkeeping that lets a superseded `Commit` event be recognised and
@@ -820,6 +831,7 @@ impl crate::snapshot::HeapBytes for DriverStage {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         match self {
             DriverStage::Logic => 0,
+            DriverStage::Pullup => 0,
             DriverStage::Ne555Out => 0,
             DriverStage::Ne555Dis => 0,
         }

@@ -63,7 +63,7 @@ pub const EV_USART_RX_END: u32 = EV_BASE + 0x28;
 /// Peripheral state. Empty until `attach_arduino_peripherals`; the hook
 /// tables are indexed by data address and hold `(kind << 8) | index`, 0 for
 /// no hook (the reference's `readHooks`/`writeHooks`).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Periph {
     pub attached: bool,
     pub hook_w: Vec<u16>,
@@ -100,9 +100,12 @@ pub struct IoHit {
     pub write: bool,
 }
 
+#[derive(Clone)]
 pub struct Cpu {
-    /// Program memory, little-endian 16-bit words.
-    pub prog: Vec<u16>,
+    /// Program memory, little-endian 16-bit words. Shared: flash never
+    /// changes (SPM is a no-op in the reference), so a clone (the kernel's
+    /// per-instant journal of a board) copies only SRAM and peripherals.
+    pub prog: std::rc::Rc<Vec<u16>>,
     /// Registers, I/O space and SRAM.
     pub data: Vec<u8>,
     /// The program counter in words. Signed because the reference holds -1
@@ -127,7 +130,7 @@ impl Cpu {
     pub fn new(prog: Vec<u16>, sram_bytes: usize) -> Self {
         let pc22_bits = prog.len() * 2 > 0x20000;
         let mut cpu = Cpu {
-            prog,
+            prog: std::rc::Rc::new(prog),
             data: vec![0; sram_bytes + REGISTER_SPACE],
             pc: 0,
             cycles: 0,
@@ -427,12 +430,58 @@ impl crate::snapshot::HeapBytes for ClockEvent {
     }
 }
 
+impl crate::snapshot::HeapBytes for Periph {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.attached, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.hook_w, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.hook_r, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ports, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.timers, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.usart, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spi, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.twi, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.eeprom, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.bus, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.listening, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.log_overrides, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.overrides, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_reads, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for IoHit {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.address, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.write, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Cpu {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.prog, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.data, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cycles, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pc22_bits, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending_interrupts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.next_interrupt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.max_interrupt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.clock_events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.io_trap, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.io_hit, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.watchdog_resets, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.p, w); }
         n
     }
 }

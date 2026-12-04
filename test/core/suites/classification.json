@@ -6726,59 +6726,39 @@
         {
           "describe": "Arduino Uno board integration",
           "name": "powers the 5V header from USB when USB power is on",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4-AVR P2: arduino_uno compiles to the core (compile/boards.ts, Family::Avr; implemented, unpromoted under R168). Ran through the adapter and passed."
         },
         {
           "describe": "Arduino Uno board integration",
           "name": "leaves the 5V header unpowered when USB power is off",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4-AVR P2: arduino_uno compiles to the core (compile/boards.ts, Family::Avr; implemented, unpromoted under R168). Ran through the adapter and passed."
         },
         {
           "describe": "Arduino Uno board integration",
           "name": "does not drive Arduino output pins while unpowered",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4-AVR P2: arduino_uno compiles to the core (compile/boards.ts, Family::Avr; implemented, unpromoted under R168). Ran through the adapter and passed."
         },
         {
           "describe": "Arduino Uno board integration",
           "name": "runs from an external 5V source when USB power is off",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "arduino_uno",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, voltage_source, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4-AVR P2: arduino_uno compiles to the core (compile/boards.ts, Family::Avr; implemented, unpromoted under R168). Ran through the adapter and passed."
         },
         {
           "describe": "Arduino Uno board integration",
@@ -6854,30 +6834,20 @@
         {
           "describe": "Arduino Nano board integration",
           "name": "powers the 5V header from USB when USB power is on",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "arduino_nano"
           ],
-          "reason": "Builds arduino_nano, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4-AVR P2: arduino_nano compiles to the core (compile/boards.ts, Family::Avr; implemented, unpromoted under R168). Ran through the adapter and passed."
         },
         {
           "describe": "Arduino Nano board integration",
           "name": "blinks D13 with the same sketch the Uno uses (shared ATmega328P core)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "arduino_nano"
           ],
-          "reason": "Builds arduino_nano, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4-AVR P2: arduino_nano compiles to the core (compile/boards.ts, Family::Avr; implemented, unpromoted under R168). Ran through the adapter and passed."
         },
         {
           "describe": "Arduino Nano board integration",

@@ -337,6 +337,7 @@ pub unsafe extern "C" fn avr_board_advance(b: *mut AvrBoard, end_cycle: f64, sto
         Stop::Deadline => 0,
         Stop::Edge => 1,
         Stop::InputRead => 2,
+        Stop::AdcStart => 3,
     }
 }
 

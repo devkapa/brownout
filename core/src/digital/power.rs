@@ -37,19 +37,52 @@ pub struct IcPower {
     pub weight: f64,
 }
 
+/// [`ic_power`], called rather than inlined, for the one site measured to run
+/// faster so (`sag_power`, W4AVR-6).
+#[inline(never)]
+pub fn ic_power_out_of_line(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
+    ic_power(ic, v_vcc, v_gnd)
+}
+
 /// The output-stage driver resistance floor, and the value used whenever
 /// there is no `io_max` to derive one from (spec §1.3: `GATE_R_OUT`,
 /// sim-engine.ts:985).
 const GATE_R_OUT: f64 = 50.0;
+
+/// An MCU board runs while `v(5v) - v(gnd)` is strictly above this.
+const BOARD_POWERED_V: f64 = 3.0;
 
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
 /// digital-slot readout asks it of every IC at every completed instant) skips
 /// the thresholds and the output resistance `ic_power` also derives;
 /// `ic_power` itself calls this, so the two cannot drift apart.
+///
+/// One test before the window (W4AVR-8): `ic.plain` is "both supply pins
+/// wired and not a board", so a logic IC's verdict asks one byte where it
+/// asked two (`vcc.open`, `gnd.open`) before boards existed, and a board's
+/// rule costs nothing on that path.
+#[inline]
 pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
     let v_supply_raw = v_vcc - v_gnd;
-    !ic.vcc.open && !ic.gnd.open && v_supply_raw >= ic.vcc_min * 0.9 && v_supply_raw <= ic.vcc_max * 1.1
+    if ic.plain {
+        return v_supply_raw >= ic.vcc_min * 0.9 && v_supply_raw <= ic.vcc_max * 1.1;
+    }
+    // Classic `_arduinoPowered`: strictly above 3 V, no upper bound
+    // (supply_overvoltage is a later phase's failure, not a power gate),
+    // whatever its pins. Anything else here has an open supply pin.
+    is_board(ic) && v_supply_raw > BOARD_POWERED_V
+}
+
+/// Whether `ic` is an MCU board's record: [`super::is_mcu_board`] as one
+/// compare, since no other kind with an `IcRecord` has a code of 100 or more
+/// (`kinds.rs`: the ICs end at 91, the boards' block is 100-109). Asked only
+/// off the logic ICs' path: past `!ic.plain` and inside `cmos_ratio`'s
+/// branch, which a board's record sets (W4AVR-8).
+#[inline(always)]
+fn is_board(ic: &IcRecord) -> bool {
+    debug_assert_eq!(cfg!(feature = "avr") && ic.kind >= crate::kinds::ARDUINO_UNO, super::is_mcu_board(ic.kind));
+    cfg!(feature = "avr") && ic.kind >= crate::kinds::ARDUINO_UNO
 }
 
 /// What a power hold (W1c point 1a, classic's H8) makes of an IC's verdict.
@@ -176,12 +209,22 @@ pub fn hold_onto(power: &mut IcPower, ic: &IcRecord, v_vcc: f64, v_gnd: f64, hol
 /// callers read them off whatever voltage vector the pins' nodes sit in;
 /// this function does no node lookups of its own. This is the free verdict:
 /// a site that can see the hold table calls [`ic_power_held`].
+///
+/// `#[inline(always)]`: W4AVR-6 found the board branch (feature `avr`) tipped
+/// LLVM into calling this out of line at every solver site, ~0.5 % more wasm
+/// work for a catalog SAP-1 that holds no board; W4AVR-7 saw the `#[inline]`
+/// hint give way again under a reshaped body, so it is `always` now. The one
+/// site measured faster with a call calls [`ic_power_out_of_line`].
+#[inline(always)]
 pub fn ic_power(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
     // The gate is tested on the raw, unclamped difference (sim-engine.ts
     // :5001, :5005-5008): a reversed supply simply reads as unpowered, with
     // no separate reverse-polarity mode. `minV*0.9`/`maxV*1.1` are computed
     // in f64 at run time, never folded into a decimal constant, per the
     // contract's explicit note (spec §1.3).
+    // No board test on a logic IC's path (W4AVR-8): the verdict's is past
+    // `ic.plain`, the thresholds' inside the `cmos_ratio` branch; otherwise
+    // base's body and order.
     let v_supply_raw = v_vcc - v_gnd;
     let powered = powered(ic, v_vcc, v_gnd);
     let vs = v_supply_raw.max(0.0);
@@ -194,7 +237,7 @@ pub fn ic_power(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
         _ => GATE_R_OUT,
     };
 
-    let (vil, vih) = thresholds_for(ic, vs);
+    let (vil, vih) = thresholds_for(ic, vs, v_gnd);
 
     // The Schmitt pair ships from the compiler unscaled (`IcRecord.schmitt`
     // is `(vtPlus, vtMinus)` at the catalog's nominal supply); scale by
@@ -276,8 +319,17 @@ pub fn r_out_curve(ic: &IcRecord) -> SupplyCurve {
 /// marked it so (`IcRecord.vil`/`vih` is `Some` — README's IC-params list,
 /// params 3-6) and falls back to the shared generic formula when not,
 /// whether or not the *other* threshold happened to be fixed.
-fn thresholds_for(ic: &IcRecord, vs: f64) -> (f64, f64) {
+///
+/// An MCU board's record sets `cmos_ratio` (W4AVR-8), so its test is asked
+/// only inside that branch: classic `_sampleArduinoInputs` reads the ABSOLUTE
+/// pin volts against `0.6 * (v(5v) - v(gnd))`, one threshold (no dead band);
+/// the levels read `v - v_gnd`, so it is carried relative to gnd.
+fn thresholds_for(ic: &IcRecord, vs: f64, v_gnd: f64) -> (f64, f64) {
     if ic.cmos_ratio {
+        if is_board(ic) {
+            let vth = 0.6 * vs - v_gnd;
+            return (vth, vth);
+        }
         return (f64::max(0.2, 0.3 * vs), f64::max(0.4, 0.7 * vs));
     }
     let vil = ic.vil.unwrap_or_else(|| f64::max(0.8, 0.3 * vs));
@@ -289,8 +341,15 @@ fn thresholds_for(ic: &IcRecord, vs: f64) -> (f64, f64) {
 /// to scale: past them each generic threshold is affine in `vs`, and a
 /// crossing solved under a moving supply must not step across one (Rails
 /// point 4), the first `n` of the array. None when both levels are fixed.
+///
+/// An MCU board's one threshold is linear in `vs`, with no clamp to kink:
+/// none, answered inside the `cmos_ratio` branch its record sets (W4AVR-8),
+/// so a logic IC's path in the rail's per-IC loop has no board test.
 pub fn threshold_kinks(ic: &IcRecord) -> ([f64; 2], usize) {
     if ic.cmos_ratio {
+        if is_board(ic) {
+            return ([0.0; 2], 0);
+        }
         return ([0.2 / 0.3, 0.4 / 0.7], 2);
     }
     // At most two, in this order; an array, as the rail asks for every IC's
@@ -329,6 +388,7 @@ mod tests {
             vcc_max: 5.25,
             ttl: true,
             cmos_ratio: false,
+            plain: true,
             vil: None,
             vih: None,
             schmitt: None,
@@ -401,9 +461,11 @@ mod tests {
     fn unpowered_when_a_supply_pin_is_open() {
         let mut ic = base_ic();
         ic.vcc.open = true;
+        ic.plain = false;
         assert!(!ic_power(&ic, 5.0, 0.0).powered, "vcc open");
         let mut ic2 = base_ic();
         ic2.gnd.open = true;
+        ic2.plain = false;
         assert!(!ic_power(&ic2, 5.0, 0.0).powered, "gnd open");
     }
 

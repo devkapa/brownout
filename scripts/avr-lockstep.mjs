@@ -59,7 +59,7 @@ const argOf = (name, fallback) => { const i = argv.indexOf(`--${name}`); return 
 const flag = (name) => argv.includes(`--${name}`);
 if (flag("help")) { console.log(fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 24).join("\n")); process.exit(0); }
 if (flag("build")) {
-  const r = spawnSync("cargo", ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "avr", "--target-dir", targetDir, "-j", process.env.CARGO_BUILD_JOBS || "3"], { cwd: coreDir, stdio: "inherit" });
+  const r = spawnSync("cargo", ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "avr-test", "--target-dir", targetDir, "-j", process.env.CARGO_BUILD_JOBS || "3"], { cwd: coreDir, stdio: "inherit" });
   if (r.status !== 0) { console.error("avr-lockstep: cargo build failed"); process.exit(1); }
   if (argv.length === 1) process.exit(0);
 }
@@ -166,7 +166,7 @@ const jsDecode = buildJsDecoder();
 const wasmBytes = fs.readFileSync(opt.wasm);
 const wasm = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), { env: { bo_host_now_ms: () => 0 } }).exports;
 for (const f of ["avr_create", "avr_run", "avr_state", "avr_decode_name"]) {
-  if (typeof wasm[f] !== "function") { console.error(`${opt.wasm} has no ${f}: build it with --features avr`); process.exit(2); }
+  if (typeof wasm[f] !== "function") { console.error(`${opt.wasm} has no ${f}: build it with --features avr-test`); process.exit(2); }
 }
 const STATE_WORDS = wasm.avr_state_words();
 const rustDecode = (op) => {

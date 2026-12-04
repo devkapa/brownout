@@ -61,6 +61,7 @@ pub struct PinChangeConfig {
     pub offset: u8,
 }
 
+#[derive(Clone)]
 pub struct PortConfig {
     pub pin: u16,
     pub ddr: u16,
@@ -114,6 +115,7 @@ pub fn is_ported_register(a: u16) -> bool {
         | 0x3f..=0x42 | 0x4c..=0x4e | 0xb8..=0xbd | 0xc0..=0xc2 | 0xc4..=0xc6)
 }
 
+#[derive(Clone)]
 pub struct Port {
     /// Constructed (`new AVRIOPort`); the others are placeholders.
     pub attached: bool,
@@ -487,6 +489,39 @@ impl crate::snapshot::HeapBytes for PinChangeConfig {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.interrupt, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.offset, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for PortConfig {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ddr, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.port, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_change, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.external, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Port {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.attached, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.config, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.override_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.override_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_ddr, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_pin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.open_collector, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ext_ints, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pcint, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ext_clock, w); }
         n
     }
 }

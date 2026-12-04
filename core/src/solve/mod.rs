@@ -2113,6 +2113,7 @@ pub(crate) fn pin_voltage_global(pin: &DynPin, voltages: &[f64]) -> f64 {
 /// device index — `PartitionedSolver`'s single canonical, mutable copy of
 /// every switch-family device's live state) when present, `stamped.params`
 /// (the load-time snapshot, correct forever for a resistor) otherwise.
+#[inline]
 pub(crate) fn live_params_for<'a>(stamped: &'a DynStamped, live_params: &'a HashMap<usize, Vec<f64>>) -> &'a [f64] {
     live_params.get(&stamped.params_key).map(|v| v.as_slice()).unwrap_or(&stamped.params)
 }
@@ -2257,6 +2258,10 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
         return [None, None];
     }
     match driver.stage {
+        // Two ways, as before boards (W4AVR-10): base's `Logic` arm, every
+        // other stage through one helper. Sharing the logic arm with the
+        // pull-up, or a third arm here, cost the SAP-1 ~0.2 % under TurboFan
+        // in `stamp_ics_into`, which wasm counts do not show.
         DriverStage::Logic => {
             let branch = match driver.committed() {
                 Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, power.weight / power.r_out)),
@@ -2265,8 +2270,24 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
             };
             [branch, None]
         }
-        DriverStage::Ne555Out | DriverStage::Ne555Dis => digital::ne555::branches(driver.stage, driver.committed(), power, driver, ic),
+        _ => stage_branches(power, driver, ic),
     }
+}
+
+/// [`ic_driver_branches`] for every stage but `Logic`: a 555's two, and an
+/// MCU board pin's pull-up, which commits only HIGH or Hi-Z and stamps
+/// `1 / PULLUP_R` to the board's `5v` node while HIGH.
+#[inline]
+fn stage_branches(power: &digital::power::IcPower, driver: &Driver, ic: &digital::IcRecord) -> [Option<(usize, f64)>; 2] {
+    if driver.stage == DriverStage::Pullup {
+        let branch = match driver.committed() {
+            Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, power.weight / crate::drivers::PULLUP_R)),
+            Some(Mode::Low) => Some((ic.gnd.node, power.weight / crate::drivers::PULLUP_R)),
+            _ => None,
+        };
+        return [branch, None];
+    }
+    digital::ne555::branches(driver.stage, driver.committed(), power, driver, ic)
 }
 
 /// The conductances [`ic_driver_branches`] stamps for `driver`, slot by
@@ -2290,6 +2311,10 @@ fn unweighted_driver_curves(driver: &Driver, ic: &digital::IcRecord) -> [Option<
         DriverStage::Logic => match driver.committed() {
             Some(Mode::High) if !driver.open_collector => [Some(digital::power::r_out_curve(ic)), None],
             Some(Mode::Low) => [Some(digital::power::r_out_curve(ic)), None],
+            _ => [None, None],
+        },
+        DriverStage::Pullup => match driver.committed() {
+            Some(Mode::High) => [Some(digital::power::SupplyCurve::constant(1.0 / crate::drivers::PULLUP_R)), None],
             _ => [None, None],
         },
         DriverStage::Ne555Out | DriverStage::Ne555Dis => digital::ne555::branch_curves(driver.stage, driver.committed()),
@@ -2573,6 +2598,28 @@ pub(crate) fn stamp_ics_into_dyn(
     ic_elements(now, drivers, ics, node_owner, bnd, p_idx, x, |pa, pb, g, ieq| stamp_two_terminal(size, a, b, pa, pb, g, ieq, bnd));
 }
 
+/// `ic_elements`' node lookups, out of its closures and forced inline: W4AVR-6
+/// found the closures called out of line (~1 % more wasm work for a battery
+/// SAP-1) once the `avr` feature's code shifted LLVM's inlining; the answers
+/// are the closures' own.
+#[inline(always)]
+fn owner_pin(node_owner: &HashMap<usize, (usize, usize)>, p_idx: usize, node: usize) -> DynPin {
+    match node_owner.get(&node) {
+        Some(&(p, l)) if p == p_idx => DynPin { local: Some(l), node },
+        _ => DynPin { local: None, node },
+    }
+}
+
+/// See [`owner_pin`]: `in_partition(node)` of `ic_elements`.
+#[inline(always)]
+fn owns_node(by_list: bool, owned: &[usize], node_owner: &HashMap<usize, (usize, usize)>, p_idx: usize, node: usize) -> bool {
+    if by_list {
+        owned.binary_search(&node).is_ok()
+    } else {
+        matches!(node_owner.get(&node), Some(&(p, _)) if p == p_idx)
+    }
+}
+
 /// [`stamp_ics_into_dyn`]'s walk, handing each two-terminal branch it
 /// stamps (`pin_a`, `pin_b`, `g`, `ieq`, [`stamp_two_terminal`]'s
 /// convention) to `each`: the stamp itself, or a hub refinement's residual
@@ -2588,12 +2635,7 @@ pub(crate) fn ic_elements(now: f64, drivers: &[Driver], ics: &[(usize, digital::
     // A node that is not free in `p_idx` is read through the live boundary:
     // partition.rs's union rule guarantees it is not free in another
     // partition.
-    let resolve = |node: usize| -> DynPin {
-        match node_owner.get(&node) {
-            Some(&(p, l)) if p == p_idx => DynPin { local: Some(l), node },
-            _ => DynPin { local: None, node },
-        }
-    };
+    let resolve = |node: usize| -> DynPin { owner_pin(node_owner, p_idx, node) };
     // `in_partition(node)` is `node_owner[node].0 == p_idx`. The `touches`
     // test below asks it about every driver, floating pin and supply node of
     // every IC, and a SipHash lookup for each dominated this function. The
@@ -2609,13 +2651,7 @@ pub(crate) fn ic_elements(now: f64, drivers: &[Driver], ics: &[(usize, digital::
         owned.extend(node_owner.iter().filter(|(_, &(p, _))| p == p_idx).map(|(&n, _)| n));
         owned.sort_unstable();
     }
-    let in_partition = |node: usize| {
-        if by_list {
-            owned.binary_search(&node).is_ok()
-        } else {
-            matches!(node_owner.get(&node), Some(&(p, _)) if p == p_idx)
-        }
-    };
+    let in_partition = |node: usize| owns_node(by_list, &owned, node_owner, p_idx, node);
 
     // Which ICs have a driver on one of this partition's nodes (their
     // positions in `ics`, sorted), in one pass over the drivers rather than

@@ -42,7 +42,7 @@ export interface CoreNodeBuild {
   nodeCount: number;
   /**
    * Internal solver nodes (W1h, spec 7.15): the crystal's motional midpoint `m`, keyed by the owning component's id
-   * (each internal kind has one node today). They sit AFTER every net row, at `nodeCount`, `nodeCount + 1`, ... in
+   * (a USB-powered Nano has a second one, VUSB, under `nanoVusbNodeKey`). They sit AFTER every net row, at `nodeCount`, `nodeCount + 1`, ... in
    * circuit order, so every net keeps classic's node number. They are not nets: `netIdOfNode` stops at `nodeCount`,
    * so no readout (`netV`, probes) can name one, and the section-anchor pass walks `nodeCount` only, so none can be
    * a section's anchor. Empty for a circuit with no crystal.
@@ -54,6 +54,17 @@ export interface CoreNodeBuild {
 
 /** The kinds that own an internal node (classic's `internalNodes` hook), in the same circuit order classic allocates them. */
 const INTERNAL_NODE_KINDS: ReadonlySet<string> = new Set(["crystal"]);
+
+/** Whether `component` owns an internal node: a crystal, or a USB-powered board (compile/boards.ts). */
+function hasInternalNode(component: SimCircuit["components"][number]): boolean {
+  if (INTERNAL_NODE_KINDS.has(component.kind)) return true;
+  return (component.kind === "arduino_uno" || component.kind === "arduino_nano") && Number(component.params.usb_power ?? 1) !== 0;
+}
+
+/** The key of a USB-powered Nano's second internal node, VUSB (compile/boards.ts): after its `m`, before the next part's. */
+export function nanoVusbNodeKey(componentId: string): string {
+  return `${componentId}\u0000vusb`;
+}
 
 export function buildCoreNodes(circuit: SimCircuit): CoreNodeBuild {
   const nets = buildNets(circuit);
@@ -84,9 +95,10 @@ export function buildCoreNodes(circuit: SimCircuit): CoreNodeBuild {
   // A component with fewer than two pins stamps nothing in classic, and the compiler declines it, so it gets no node.
   const internalNodes = new Map<string, number>();
   for (const component of circuit.components) {
-    if (!INTERNAL_NODE_KINDS.has(component.kind) || component.pins.length < 2) continue;
+    if (!hasInternalNode(component) || component.pins.length < 2) continue;
     if (internalNodes.has(component.id)) continue; // a duplicate id is declined (sources.ts), and shares the node
     internalNodes.set(component.id, netIdOfNode.length + internalNodes.size);
+    if (component.kind === "arduino_nano") internalNodes.set(nanoVusbNodeKey(component.id), netIdOfNode.length + internalNodes.size);
   }
 
   return {
