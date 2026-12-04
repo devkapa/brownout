@@ -19,7 +19,7 @@ fn run(host: &mut BoardHost, end: f64, pin: usize, power: impl Fn(f64) -> bool, 
     let mut now = 0.0;
     let mut extra = extra.to_vec();
     loop {
-        host.service(now, power(now), |p| level(now, p), |_| 0.0);
+        host.service(now, power(now), |p| level(now, p), |_| Some(0.0));
         if host.shown(pin) != last {
             last = host.shown(pin);
             out.push((now, last));
@@ -74,4 +74,38 @@ fn an_input_read_takes_the_level_at_its_instant() {
     let high = got.iter().find(|e| e.1 == PinState::High).expect("D13 goes high");
     assert!(high.0 >= 0.02 && high.0 < 0.0201, "D13 follows D2 within one loop pass: {got:?}");
     assert!(got.iter().all(|e| e.0 >= 0.02 || e.1 != PinState::High));
+}
+
+/// P3-c: the kernel journals a board by cloning its family state every
+/// instant, so the clone must share the flash (and the per-word read table
+/// built from it) rather than copy 32 KB.
+#[test]
+fn a_cloned_board_shares_its_flash() {
+    let host = BoardHost::new(hex_words(BLINK), 0.0);
+    let copy = host.clone();
+    assert!(std::rc::Rc::ptr_eq(&host.board.cpu.prog, &copy.board.cpu.prog));
+    assert!(host.board.shares_read_table(&copy.board));
+}
+
+/// P3-c: an ADC channel the host has no volts for (the Uno's a6/a7) is never
+/// set, as classic never sets it.
+#[test]
+fn an_unbonded_adc_channel_is_left_alone() {
+    // ldi r17,0x87 ; sts ADCSRA,r17 ; ldi r16,0xC7 ; sts ADCSRA,r16 ; rjmp .-2:
+    // one conversion started on channel 0, then a spin.
+    let prog = vec![0xE817, 0x9310, 0x007A, 0xEC07, 0x9300, 0x007A, 0xCFFF];
+    let mut host = BoardHost::new(prog, 0.0);
+    host.board.cpu.set_adc_channel(6, 1.25);
+    let seen = std::cell::Cell::new(0);
+    let mut now = 0.0;
+    while now < 0.01 {
+        host.service(now, true, |_| false, |ch| {
+            seen.set(seen.get() + 1);
+            (ch < 6).then_some(0.5)
+        });
+        now = host.next_time().unwrap_or(now + 1e-3).max(now + 1e-6);
+    }
+    assert!(seen.get() > 0, "the program starts a conversion");
+    assert_eq!(host.board.cpu.p.adc.as_ref().unwrap().channel_values[6], 1.25);
+    assert_eq!(host.board.cpu.p.adc.as_ref().unwrap().channel_values[0], 0.5);
 }

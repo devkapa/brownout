@@ -114,6 +114,13 @@ impl AvrBoard {
         AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind }
     }
 
+    /// Whether `other` shares this board's per-word read table (a clone
+    /// does: flash never changes).
+    #[cfg(test)]
+    pub fn shares_read_table(&self, other: &AvrBoard) -> bool {
+        std::rc::Rc::ptr_eq(&self.read_kind, &other.read_kind)
+    }
+
     /// The drive state of board pin `pin` as of the last instruction run.
     pub fn drive_state(&self, pin: usize) -> PinState {
         self.drive[pin]
