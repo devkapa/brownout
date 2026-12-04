@@ -510,20 +510,20 @@ impl IcEvaluator {
             return;
         }
 
+        // An MCU board: one cold call, before the power cache the logic ICs
+        // share below (W4AVR-10: inlined after it, the board's arm cost the
+        // SAP-1 under TurboFan though no board is on it).
+        #[cfg(feature = "avr")]
+        if matches!(entry.family, Family::Avr(_)) {
+            avr_dispatch(entry, hold, now, voltages, live, out);
+            return;
+        }
+
         let (v_vcc, v_gnd) = (voltages[ic.vcc.node], voltages[ic.gnd.node]);
         let key = (v_vcc.to_bits(), v_gnd.to_bits());
         if entry.power_key != Some(key) {
             entry.power = digital::power::ic_power(ic, v_vcc, v_gnd);
             entry.power_key = Some(key);
-        }
-        #[cfg(feature = "avr")]
-        if let Family::Avr(state) = &mut entry.family {
-            let mut power = entry.power;
-            if !hold.is_free() {
-                digital::power::hold_onto(&mut power, ic, v_vcc, v_gnd, hold);
-            }
-            avr_evaluate(state, ic, &entry.output_drivers, entry.device_index, &power, now, voltages, live, out);
-            return;
         }
         // The cache holds the free verdict; a hold overrides it (W1c point
         // 1a).
@@ -735,6 +735,27 @@ fn family_requests_into(device_index: usize, output_drivers: &[DriverId], out: &
         push_level(reqs, live, driver, level, delays);
     }
     reqs.extend(out.timers.iter().map(|&(at, tag)| DriverRequest::Timer { device: DeviceId(device_index as u32), at, tag }));
+}
+
+/// [`IcEvaluator::evaluate_impl`] for an MCU board: the shared power cache,
+/// the hold, then [`avr_evaluate`].
+#[cfg(feature = "avr")]
+#[cold]
+#[inline(never)]
+fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+    let ic = &entry.record;
+    let (v_vcc, v_gnd) = (voltages[ic.vcc.node], voltages[ic.gnd.node]);
+    let key = (v_vcc.to_bits(), v_gnd.to_bits());
+    if entry.power_key != Some(key) {
+        entry.power = digital::power::ic_power(ic, v_vcc, v_gnd);
+        entry.power_key = Some(key);
+    }
+    let mut power = entry.power;
+    if !hold.is_free() {
+        digital::power::hold_onto(&mut power, ic, v_vcc, v_gnd, hold);
+    }
+    let Family::Avr(state) = &mut entry.family else { unreachable!("avr_dispatch is called for a board") };
+    avr_evaluate(state, ic, &entry.output_drivers, entry.device_index, &power, now, voltages, live, out);
 }
 
 /// An MCU board's evaluation (W4-AVR P2): brings the board to `now` with

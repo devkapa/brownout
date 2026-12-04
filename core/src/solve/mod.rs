@@ -2258,20 +2258,36 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
         return [None, None];
     }
     match driver.stage {
-        // A pull-up is the logic arm's high half through `PULLUP_R`: it
-        // commits only HIGH or Hi-Z and is never open-collector
-        // (`devices::ics`' board drivers), so one arm answers both (W4AVR-6).
-        DriverStage::Logic | DriverStage::Pullup => {
-            let r = if driver.stage == DriverStage::Pullup { crate::drivers::PULLUP_R } else { power.r_out };
+        // Two ways, as before boards (W4AVR-10): base's `Logic` arm, every
+        // other stage through one helper. Sharing the logic arm with the
+        // pull-up, or a third arm here, cost the SAP-1 ~0.2 % under TurboFan
+        // in `stamp_ics_into`, which wasm counts do not show.
+        DriverStage::Logic => {
             let branch = match driver.committed() {
-                Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, power.weight / r)),
-                Some(Mode::Low) => Some((ic.gnd.node, power.weight / r)),
+                Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, power.weight / power.r_out)),
+                Some(Mode::Low) => Some((ic.gnd.node, power.weight / power.r_out)),
                 _ => None,
             };
             [branch, None]
         }
-        DriverStage::Ne555Out | DriverStage::Ne555Dis => digital::ne555::branches(driver.stage, driver.committed(), power, driver, ic),
+        _ => stage_branches(power, driver, ic),
     }
+}
+
+/// [`ic_driver_branches`] for every stage but `Logic`: a 555's two, and an
+/// MCU board pin's pull-up, which commits only HIGH or Hi-Z and stamps
+/// `1 / PULLUP_R` to the board's `5v` node while HIGH.
+#[inline]
+fn stage_branches(power: &digital::power::IcPower, driver: &Driver, ic: &digital::IcRecord) -> [Option<(usize, f64)>; 2] {
+    if driver.stage == DriverStage::Pullup {
+        let branch = match driver.committed() {
+            Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, power.weight / crate::drivers::PULLUP_R)),
+            Some(Mode::Low) => Some((ic.gnd.node, power.weight / crate::drivers::PULLUP_R)),
+            _ => None,
+        };
+        return [branch, None];
+    }
+    digital::ne555::branches(driver.stage, driver.committed(), power, driver, ic)
 }
 
 /// The conductances [`ic_driver_branches`] stamps for `driver`, slot by
