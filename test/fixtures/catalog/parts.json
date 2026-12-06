@@ -3685,56 +3685,11 @@
           "function": "gnd"
         },
         {
-          "id": "rco",
-          "label": "RCO",
-          "offset": {
-            "x": 80,
-            "y": 71
-          },
-          "function": "output"
-        },
-        {
-          "id": "qd",
-          "label": "QD",
-          "offset": {
-            "x": 80,
-            "y": 62
-          },
-          "function": "output"
-        },
-        {
-          "id": "qc",
-          "label": "QC",
-          "offset": {
-            "x": 80,
-            "y": 53
-          },
-          "function": "output"
-        },
-        {
-          "id": "qb",
-          "label": "QB",
-          "offset": {
-            "x": 80,
-            "y": 44
-          },
-          "function": "output"
-        },
-        {
-          "id": "qa",
-          "label": "QA",
-          "offset": {
-            "x": 80,
-            "y": 35
-          },
-          "function": "output"
-        },
-        {
           "id": "/load",
           "label": "/LOAD",
           "offset": {
             "x": 80,
-            "y": 26
+            "y": 71
           },
           "function": "load"
         },
@@ -3743,9 +3698,54 @@
           "label": "ENT",
           "offset": {
             "x": 80,
-            "y": 17
+            "y": 62
           },
           "function": "enable"
+        },
+        {
+          "id": "qd",
+          "label": "QD",
+          "offset": {
+            "x": 80,
+            "y": 53
+          },
+          "function": "output"
+        },
+        {
+          "id": "qc",
+          "label": "QC",
+          "offset": {
+            "x": 80,
+            "y": 44
+          },
+          "function": "output"
+        },
+        {
+          "id": "qb",
+          "label": "QB",
+          "offset": {
+            "x": 80,
+            "y": 35
+          },
+          "function": "output"
+        },
+        {
+          "id": "qa",
+          "label": "QA",
+          "offset": {
+            "x": 80,
+            "y": 26
+          },
+          "function": "output"
+        },
+        {
+          "id": "rco",
+          "label": "RCO",
+          "offset": {
+            "x": 80,
+            "y": 17
+          },
+          "function": "output"
         },
         {
           "id": "vcc",
@@ -3896,26 +3896,26 @@
           "function": "gnd"
         },
         {
-          "id": "/clr",
-          "label": "/CLR",
+          "id": "g1",
+          "label": "G1",
           "offset": {
             "x": 80,
             "y": 71
           },
-          "function": "reset"
+          "function": "enable"
         },
         {
-          "id": "d1",
-          "label": "D1",
+          "id": "g2",
+          "label": "G2",
           "offset": {
             "x": 80,
             "y": 62
           },
-          "function": "input"
+          "function": "enable"
         },
         {
-          "id": "d2",
-          "label": "D2",
+          "id": "d4",
+          "label": "D4",
           "offset": {
             "x": 80,
             "y": 53
@@ -3932,8 +3932,8 @@
           "function": "input"
         },
         {
-          "id": "d4",
-          "label": "D4",
+          "id": "d2",
+          "label": "D2",
           "offset": {
             "x": 80,
             "y": 35
@@ -3941,22 +3941,22 @@
           "function": "input"
         },
         {
-          "id": "g1",
-          "label": "G1",
+          "id": "d1",
+          "label": "D1",
           "offset": {
             "x": 80,
             "y": 26
           },
-          "function": "enable"
+          "function": "input"
         },
         {
-          "id": "g2",
-          "label": "G2",
+          "id": "/clr",
+          "label": "CLR",
           "offset": {
             "x": 80,
             "y": 17
           },
-          "function": "enable"
+          "function": "reset"
         },
         {
           "id": "vcc",
@@ -4105,29 +4105,20 @@
           "function": "gnd"
         },
         {
-          "id": "d3",
-          "label": "D3",
-          "offset": {
-            "x": 80,
-            "y": 71
-          },
-          "function": "input"
-        },
-        {
           "id": "/o3",
           "label": "/O3",
           "offset": {
             "x": 80,
-            "y": 62
+            "y": 71
           },
           "function": "tri_state"
         },
         {
-          "id": "d4",
-          "label": "D4",
+          "id": "d3",
+          "label": "D3",
           "offset": {
             "x": 80,
-            "y": 53
+            "y": 62
           },
           "function": "input"
         },
@@ -4136,9 +4127,18 @@
           "label": "/O4",
           "offset": {
             "x": 80,
-            "y": 44
+            "y": 53
           },
           "function": "tri_state"
+        },
+        {
+          "id": "d4",
+          "label": "D4",
+          "offset": {
+            "x": 80,
+            "y": 44
+          },
+          "function": "input"
         },
         {
           "id": "a3",
@@ -5153,11 +5153,20 @@
           "function": "gnd"
         },
         {
+          "id": "q7",
+          "label": "Q7",
+          "offset": {
+            "x": 80,
+            "y": 71
+          },
+          "function": "output"
+        },
+        {
           "id": "ds",
           "label": "DS",
           "offset": {
             "x": 80,
-            "y": 71
+            "y": 62
           },
           "function": "input"
         },
@@ -5166,7 +5175,7 @@
           "label": "D0",
           "offset": {
             "x": 80,
-            "y": 62
+            "y": 53
           },
           "function": "input"
         },
@@ -5175,7 +5184,7 @@
           "label": "D1",
           "offset": {
             "x": 80,
-            "y": 53
+            "y": 44
           },
           "function": "input"
         },
@@ -5184,7 +5193,7 @@
           "label": "D2",
           "offset": {
             "x": 80,
-            "y": 44
+            "y": 35
           },
           "function": "input"
         },
@@ -5193,18 +5202,9 @@
           "label": "D3",
           "offset": {
             "x": 80,
-            "y": 35
-          },
-          "function": "input"
-        },
-        {
-          "id": "q7",
-          "label": "Q7",
-          "offset": {
-            "x": 80,
             "y": 26
           },
-          "function": "output"
+          "function": "input"
         },
         {
           "id": "cp_inh",
@@ -5825,31 +5825,31 @@
           "function": "input"
         },
         {
-          "id": "/oe",
-          "label": "/OE",
+          "id": "io0",
+          "label": "I/O0",
           "offset": {
             "x": 0,
             "y": 71
           },
-          "function": "enable"
+          "function": "io"
         },
         {
-          "id": "a10",
-          "label": "A10",
+          "id": "io1",
+          "label": "I/O1",
           "offset": {
             "x": 0,
             "y": 79
           },
-          "function": "input"
+          "function": "io"
         },
         {
-          "id": "/ce",
-          "label": "/CE",
+          "id": "io2",
+          "label": "I/O2",
           "offset": {
             "x": 0,
             "y": 87
           },
-          "function": "enable"
+          "function": "io"
         },
         {
           "id": "gnd",
@@ -5861,38 +5861,11 @@
           "function": "gnd"
         },
         {
-          "id": "io0",
-          "label": "I/O0",
-          "offset": {
-            "x": 80,
-            "y": 95
-          },
-          "function": "io"
-        },
-        {
-          "id": "io1",
-          "label": "I/O1",
-          "offset": {
-            "x": 80,
-            "y": 87
-          },
-          "function": "io"
-        },
-        {
-          "id": "io2",
-          "label": "I/O2",
-          "offset": {
-            "x": 80,
-            "y": 79
-          },
-          "function": "io"
-        },
-        {
           "id": "io3",
           "label": "I/O3",
           "offset": {
             "x": 80,
-            "y": 71
+            "y": 95
           },
           "function": "io"
         },
@@ -5901,7 +5874,7 @@
           "label": "I/O4",
           "offset": {
             "x": 80,
-            "y": 63
+            "y": 87
           },
           "function": "io"
         },
@@ -5910,7 +5883,7 @@
           "label": "I/O5",
           "offset": {
             "x": 80,
-            "y": 55
+            "y": 79
           },
           "function": "io"
         },
@@ -5919,7 +5892,7 @@
           "label": "I/O6",
           "offset": {
             "x": 80,
-            "y": 47
+            "y": 71
           },
           "function": "io"
         },
@@ -5928,16 +5901,52 @@
           "label": "I/O7",
           "offset": {
             "x": 80,
-            "y": 39
+            "y": 63
           },
           "function": "io"
+        },
+        {
+          "id": "/ce",
+          "label": "/CE",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "enable"
+        },
+        {
+          "id": "a10",
+          "label": "A10",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "/oe",
+          "label": "/OE",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "enable"
+        },
+        {
+          "id": "/we",
+          "label": "/WE",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "enable"
         },
         {
           "id": "a9",
           "label": "A9",
           "offset": {
             "x": 80,
-            "y": 31
+            "y": 23
           },
           "function": "input"
         },
@@ -5946,18 +5955,9 @@
           "label": "A8",
           "offset": {
             "x": 80,
-            "y": 23
-          },
-          "function": "input"
-        },
-        {
-          "id": "/we",
-          "label": "/WE",
-          "offset": {
-            "x": 80,
             "y": 15
           },
-          "function": "enable"
+          "function": "input"
         },
         {
           "id": "vcc",
@@ -6133,31 +6133,31 @@
           "function": "input"
         },
         {
-          "id": "/oe",
-          "label": "/OE",
+          "id": "io0",
+          "label": "I/O0",
           "offset": {
             "x": 0,
             "y": 87
           },
-          "function": "enable"
+          "function": "io"
         },
         {
-          "id": "a10",
-          "label": "A10",
+          "id": "io1",
+          "label": "I/O1",
           "offset": {
             "x": 0,
             "y": 95
           },
-          "function": "input"
+          "function": "io"
         },
         {
-          "id": "/ce",
-          "label": "/CE",
+          "id": "io2",
+          "label": "I/O2",
           "offset": {
             "x": 0,
             "y": 103
           },
-          "function": "enable"
+          "function": "io"
         },
         {
           "id": "gnd",
@@ -6169,38 +6169,11 @@
           "function": "gnd"
         },
         {
-          "id": "io0",
-          "label": "I/O0",
-          "offset": {
-            "x": 80,
-            "y": 111
-          },
-          "function": "io"
-        },
-        {
-          "id": "io1",
-          "label": "I/O1",
-          "offset": {
-            "x": 80,
-            "y": 103
-          },
-          "function": "io"
-        },
-        {
-          "id": "io2",
-          "label": "I/O2",
-          "offset": {
-            "x": 80,
-            "y": 95
-          },
-          "function": "io"
-        },
-        {
           "id": "io3",
           "label": "I/O3",
           "offset": {
             "x": 80,
-            "y": 87
+            "y": 111
           },
           "function": "io"
         },
@@ -6209,7 +6182,7 @@
           "label": "I/O4",
           "offset": {
             "x": 80,
-            "y": 79
+            "y": 103
           },
           "function": "io"
         },
@@ -6218,7 +6191,7 @@
           "label": "I/O5",
           "offset": {
             "x": 80,
-            "y": 71
+            "y": 95
           },
           "function": "io"
         },
@@ -6227,7 +6200,7 @@
           "label": "I/O6",
           "offset": {
             "x": 80,
-            "y": 63
+            "y": 87
           },
           "function": "io"
         },
@@ -6236,16 +6209,52 @@
           "label": "I/O7",
           "offset": {
             "x": 80,
-            "y": 55
+            "y": 79
           },
           "function": "io"
+        },
+        {
+          "id": "/ce",
+          "label": "/CE",
+          "offset": {
+            "x": 80,
+            "y": 71
+          },
+          "function": "enable"
+        },
+        {
+          "id": "a10",
+          "label": "A10",
+          "offset": {
+            "x": 80,
+            "y": 63
+          },
+          "function": "input"
+        },
+        {
+          "id": "/oe",
+          "label": "/OE",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "enable"
+        },
+        {
+          "id": "a11",
+          "label": "A11",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
         },
         {
           "id": "a9",
           "label": "A9",
           "offset": {
             "x": 80,
-            "y": 47
+            "y": 39
           },
           "function": "input"
         },
@@ -6254,22 +6263,13 @@
           "label": "A8",
           "offset": {
             "x": 80,
-            "y": 39
+            "y": 31
           },
           "function": "input"
         },
         {
           "id": "a13",
           "label": "A13",
-          "offset": {
-            "x": 80,
-            "y": 31
-          },
-          "function": "input"
-        },
-        {
-          "id": "a11",
-          "label": "A11",
           "offset": {
             "x": 80,
             "y": 23
@@ -7547,13 +7547,139 @@
       },
       "bom": {
         "bomFamily": "resistor-array",
-        "genericName": "10 kΩ isolated resistor array DIP-8 (Bourns 4608X-101-103LF or equivalent)",
+        "genericName": "10 kΩ isolated resistor array DIP-8 (Bourns 4108R-1-103LF or equivalent)",
         "package": "DIP-8",
         "mounting": "through-hole",
         "breadboardFriendly": true,
         "ratings": "10 kΩ ±5%, 125 mW per element",
         "commonSubstitutions": ["4× individual 10 kΩ resistors (electrically identical, larger footprint)"],
         "beginnerDescription": "Four resistors in one DIP-8 chip — convenient when you need the same resistance value on multiple lines without filling your breadboard with individual resistors."
+      }
+    },
+    {
+      "uid": "resistor-array-sip",
+      "name": "Resistor Array",
+      "description": "Bourns 4608X-102: four isolated resistors in an 8-pin single-in-line (SIP) package, all sharing one value. Each resistor sits across two neighbouring pins: a1–b1 is pins 1–2, a2–b2 pins 3–4, a3–b3 pins 5–6, a4–b4 pins 7–8. The dot on the body marks pin 1.",
+      "kind": "resistor_array_sip",
+      "category": "passive",
+      "width": 152,
+      "height": 44,
+      "keywords": [
+        "resistor network",
+        "sip resistor network",
+        "resistor array",
+        "isolated resistors",
+        "4608X"
+      ],
+      "default_params": {
+        "resistance": 10000
+      },
+      "paramUnits": {
+        "resistance": "Ω"
+      },
+      "paramTypes": {
+        "resistance": "number"
+      },
+      "paramLabels": {
+        "resistance": "Resistance (each)"
+      },
+      "paramHelp": {
+        "resistance": "All four resistors in the pack share this value."
+      },
+      "pin_layout": [
+        {
+          "id": "a1",
+          "label": "a1",
+          "offset": {
+            "x": 0,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b1",
+          "label": "b1",
+          "offset": {
+            "x": 19,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a2",
+          "label": "a2",
+          "offset": {
+            "x": 38,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b2",
+          "label": "b2",
+          "offset": {
+            "x": 57,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a3",
+          "label": "a3",
+          "offset": {
+            "x": 76,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b3",
+          "label": "b3",
+          "offset": {
+            "x": 95,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a4",
+          "label": "a4",
+          "offset": {
+            "x": 114,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b4",
+          "label": "b4",
+          "offset": {
+            "x": 133,
+            "y": 0
+          },
+          "function": "passive"
+        }
+      ],
+      "applications": "Pull-up or pull-down resistor banks on I2C/SPI data buses, keyboard matrix lines, LED array current limiting. All four resistors share the `resistance` param. Each a–b pair is fully isolated (no common pin), unlike a bussed network, which ties every resistor to pin 1.",
+      "electrical_specs": {
+        "p_max": 0.3,
+        "notes": "Bourns 4608X-102 isolated network (bourns.com/data/global/pdfs/4600X.pdf): 0.30 W per resistor and 1.00 W per 8-pin package at 70 °C; the simulator rates each channel at 0.30 W and does not enforce the package limit. Tolerance ±2 %, TCR ±100 ppm/°C. All four share the single `resistance` param.",
+        "value_tol": 0.02
+      },
+      "bom": {
+        "bomFamily": "resistor-array-sip",
+        "genericName": "10 kΩ isolated resistor network, 8-pin SIP (Bourns 4608X-102-103LF or equivalent)",
+        "package": "SIP-8",
+        "mounting": "through-hole",
+        "breadboardFriendly": true,
+        "orientationNotes": "The dot on the body marks pin 1. Resistors are pins 1–2, 3–4, 5–6 and 7–8. A bussed network (Bourns -101) looks the same but ties every resistor to pin 1, so check for -102 or \"isolated\".",
+        "ratings": "10 kΩ ±2 %, 300 mW per element, 1 W per package",
+        "tolerance": "±2 %",
+        "commonSubstitutions": [
+          "4× individual 10 kΩ resistors (electrically identical, larger footprint)",
+          "Any 10 kΩ 8-pin SIP isolated (not bussed) network with 4 resistors"
+        ],
+        "beginnerDescription": "Four resistors in one slim 8-pin strip: plug it into one row of the breadboard and each pair of neighbouring pins is one resistor."
       }
     },
     {

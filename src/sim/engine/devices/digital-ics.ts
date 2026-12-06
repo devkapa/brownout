@@ -63,6 +63,8 @@ import type {
   DeviceContext,
   DeviceModel,
   McuInputEdges,
+  McuReplayKey,
+  McuReplaySink,
   McuStepShadow,
 } from "../device-registry.js";
 import { stampAcAdmittance, type AcStampSurface } from "../ac-system.js";
@@ -181,6 +183,10 @@ function acStampDigitalOutput(
  * follow the outputs the part's state gives, and when a write moves them,
  * the move is applied as a further write of its own, since on hardware it
  * arrives a propagation delay later.
+ *
+ * With `report` (EDGEIC), the part's output levels are reported after the
+ * walk's start and after every write, keyed by the write's group, so a part
+ * downstream replays them in time order (DeviceContext.mcuReplaySink).
  */
 function replayMcuWrites(
   edges: McuInputEdges,
@@ -189,15 +195,17 @@ function replayMcuWrites(
   solved: (pin: string) => 0 | 1,
   onWrite: (before: Readonly<Record<string, 0 | 1>>, after: Readonly<Record<string, 0 | 1>>) => void,
   feedback?: OwnOutputFeedback,
+  report?: McuReplayReport,
 ): Record<string, 0 | 1> {
   let current: Record<string, 0 | 1> = { ...levels };
   for (const pin of pins) {
     if (current[pin] === undefined) current[pin] = edges.start[pin] ?? solved(pin);
   }
+  report?.sink.record(null, report.outputs(current));
   // A part whose outputs feed its inputs can chase itself (an asynchronous
   // reset that clears its own trigger settles in two passes); the bound
   // stops a ring that would oscillate forever.
-  const settle = (): void => {
+  const settle = (key: McuReplayKey | null): void => {
     if (!feedback) return;
     for (let pass = 0; pass < 8; pass++) {
       const outputs = feedback.outputs(current);
@@ -211,21 +219,41 @@ function replayMcuWrites(
       if (!next) return;
       onWrite(current, next);
       current = next;
+      report?.sink.record(key, report.outputs(current));
     }
   };
   // An edge the last solve-paced read had not yet seen through the part's
   // own outputs is still owed, so it is applied before the MCU's writes.
-  settle();
-  for (const group of edges.groups) {
+  settle(null);
+  for (let g = 0; g < edges.groups.length; g++) {
     const next = { ...current };
-    for (const { pin, level } of group) {
+    for (const { pin, level } of edges.groups[g]!) {
       if (level !== null) next[pin] = level;
     }
     onWrite(current, next);
     current = next;
-    settle();
+    const key = edges.keys?.[g] ?? null;
+    report?.sink.record(key, report.outputs(current));
+    settle(key);
   }
   return current;
+}
+
+/** Where replayMcuWrites reports a part's outputs, and how to read them (EDGEIC). */
+interface McuReplayReport {
+  readonly sink: McuReplaySink;
+  /** The levels the part's outputs drive for its current state; a pin it does not drive is left out. */
+  readonly outputs: (levels: Readonly<Record<string, 0 | 1>>) => Record<string, 0 | 1>;
+}
+
+/** replayMcuWrites's report for `comp`, or undefined when no part reads its outputs (EDGEIC). */
+function replayReport(
+  ctx: DeviceContext,
+  comp: DeviceComponent,
+  outputs: McuReplayReport["outputs"],
+): McuReplayReport | undefined {
+  const sink = ctx.mcuReplaySink?.(comp);
+  return sink ? { sink, outputs } : undefined;
 }
 
 /** A part's inputs that share a net with its own outputs (replayMcuWrites). */
@@ -502,6 +530,13 @@ function replay161McuEdges(
   const edges = ctx.mcuInputEdges?.(comp, LS161_EDGE_PINS);
   if (!edges) return null;
   let count = st.count ?? 0;
+  const outputs = (inputs: Readonly<Record<string, 0 | 1>>): Record<string, 0 | 1> => ({
+    qa: (count & 1) as 0 | 1,
+    qb: ((count >> 1) & 1) as 0 | 1,
+    qc: ((count >> 2) & 1) as 0 | 1,
+    qd: ((count >> 3) & 1) as 0 | 1,
+    rco: count === 15 && inputs.ent ? 1 : 0,
+  });
   const feedbackPins = ownOutputNets(ctx, comp, LS161_EDGE_PINS, LS161_OUTPUT_PINS);
   const levels = replayMcuWrites(
     edges,
@@ -516,22 +551,17 @@ function replay161McuEdges(
         else if (before.enp && before.ent) count = (count + 1) & 0xf;
       }
     },
-    feedbackPins.size === 0 ? undefined : {
-      pins: feedbackPins,
-      outputs: (inputs) => ({
-        qa: (count & 1) as 0 | 1,
-        qb: ((count >> 1) & 1) as 0 | 1,
-        qc: ((count >> 2) & 1) as 0 | 1,
-        qd: ((count >> 3) & 1) as 0 | 1,
-        rco: count === 15 && inputs.ent ? 1 : 0,
-      }),
-    },
+    feedbackPins.size === 0 ? undefined : { pins: feedbackPins, outputs },
+    replayReport(ctx, comp, outputs),
   );
   return { state: { ...st, count, lastClk: levels.clk }, levels, feedbackPins };
 }
 
+const LS161_REPLAY = { inputs: LS161_EDGE_PINS, outputs: LS161_OUTPUT_PINS } as const;
+
 export const ls161Model: DeviceModel = {
   kinds: ["74ls161"],
+  mcuReplay: () => LS161_REPLAY,
   stamp: (ctx, comp, xGuess, _h) => {
     const power = ctx.icPowerInfo(comp, xGuess);
     if (!power.powered) return;
@@ -618,6 +648,10 @@ function replay173McuEdges(
   const edges = ctx.mcuInputEdges?.(comp, LS173_EDGE_PINS);
   if (!edges) return null;
   let q: number[] = [st.q1 ?? 0, st.q2 ?? 0, st.q3 ?? 0, st.q4 ?? 0];
+  const outputs = (inputs: Readonly<Record<string, 0 | 1>>): Record<string, 0 | 1> =>
+    inputs.m || inputs.n
+      ? {}
+      : { q1: q[0] ? 1 : 0, q2: q[1] ? 1 : 0, q3: q[2] ? 1 : 0, q4: q[3] ? 1 : 0 };
   const feedbackPins = ownOutputNets(ctx, comp, LS173_EDGE_PINS, LS173_OUTPUT_PINS);
   const levels = replayMcuWrites(
     edges,
@@ -630,13 +664,8 @@ function replay173McuEdges(
         q = [before.d1, before.d2, before.d3, before.d4];
       }
     },
-    feedbackPins.size === 0 ? undefined : {
-      pins: feedbackPins,
-      outputs: (inputs): Record<string, 0 | 1> =>
-        inputs.m || inputs.n
-          ? {}
-          : { q1: q[0] ? 1 : 0, q2: q[1] ? 1 : 0, q3: q[2] ? 1 : 0, q4: q[3] ? 1 : 0 },
-    },
+    feedbackPins.size === 0 ? undefined : { pins: feedbackPins, outputs },
+    replayReport(ctx, comp, outputs),
   );
   return {
     state: { ...st, q1: q[0]!, q2: q[1]!, q3: q[2]!, q4: q[3]!, lastClk: levels.clk },
@@ -645,8 +674,11 @@ function replay173McuEdges(
   };
 }
 
+const LS173_REPLAY = { inputs: LS173_EDGE_PINS, outputs: LS173_OUTPUT_PINS } as const;
+
 export const ls173Model: DeviceModel = {
   kinds: ["74ls173"],
+  mcuReplay: () => LS173_REPLAY,
   stamp: (ctx, comp, xGuess, _h) => {
     const power = ctx.icPowerInfo(comp, xGuess);
     if (!power.powered) return;
@@ -777,6 +809,8 @@ export const ls189Model: DeviceModel = {
 // The 74HC595 inputs an MCU's sub-step pulses can reach. /OE only gates the
 // output stage, which the stamp reads afresh at every solve.
 const HC595_EDGE_PINS = ["srclk", "rclk", "ser", "/srclr"] as const;
+const HC595_Q_PINS = ["qa", "qb", "qc", "qd", "qe", "qf", "qg", "qh"] as const;
+const HC595_REPLAY = { inputs: HC595_EDGE_PINS, outputs: [...HC595_Q_PINS, "qh2"] } as const;
 
 /**
  * Clock a 74HC595 through the edges an MCU drove onto it during its last
@@ -797,6 +831,14 @@ function replay595McuEdges(
   if (!edges) return null;
   let shift = st.shift ?? 0;
   let latch = st.latch ?? 0;
+  // QH' drives whatever /OE says; QA-QH only while /OE is low (hc595Model.stamp).
+  let oeHigh: boolean | undefined;
+  const report = replayReport(ctx, comp, () => {
+    const out: Record<string, 0 | 1> = { qh2: ((shift >> 7) & 1) as 0 | 1 };
+    oeHigh ??= ctx.logicHigh(comp, "/oe", x, power);
+    if (!oeHigh) for (let b = 0; b < 8; b++) out[HC595_Q_PINS[b]!] = ((latch >> b) & 1) as 0 | 1;
+    return out;
+  });
   const levels = replayMcuWrites(
     edges,
     HC595_EDGE_PINS,
@@ -808,6 +850,8 @@ function replay595McuEdges(
       if (!after["/srclr"]) shift = 0;
       if (after.rclk && !before.rclk) latch = beforeWrite;
     },
+    undefined,
+    report,
   );
   return {
     state: { ...st, shift, latch, lastSRCLK: levels.srclk, lastRCLK: levels.rclk },
@@ -818,6 +862,7 @@ function replay595McuEdges(
 
 export const hc595Model: DeviceModel = {
   kinds: ["74hc595"],
+  mcuReplay: () => HC595_REPLAY,
   stamp: (ctx, comp, xGuess, _h) => {
     const power = ctx.icPowerInfo(comp, xGuess);
     if (!power.powered) return;
@@ -967,6 +1012,7 @@ function replay165McuEdges(
       pins: feedbackPins,
       outputs: () => clocking.outputs(),
     },
+    replayReport(ctx, comp, () => clocking.outputs()),
   );
   return { state: clocking.state(levels), levels, feedbackPins };
 }
@@ -1013,8 +1059,11 @@ function build165StepShadow(args: {
   };
 }
 
+const HC165_REPLAY = { inputs: HC165_EDGE_PINS, outputs: HC165_OUTPUT_PINS } as const;
+
 export const hc165Model: DeviceModel = {
   kinds: ["74hc165"],
+  mcuReplay: () => HC165_REPLAY,
   // H11 readback: shadow the register inside an MCU step that clocks it, so
   // the program's own reads (shiftIn) see the level each write produced.
   mcuStepShadow: {
@@ -1106,6 +1155,12 @@ function replay74McuEdges(
       qn[n] = q[n] ? 0 : 1;
     }
   };
+  const outputs = (): Record<string, 0 | 1> => ({
+    q1: q[1] ? 1 : 0,
+    q1_n: qn[1] ? 1 : 0,
+    q2: q[2] ? 1 : 0,
+    q2_n: qn[2] ? 1 : 0,
+  });
   const feedbackPins = ownOutputNets(ctx, comp, HC74_EDGE_PINS, HC74_OUTPUT_PINS);
   const levels = replayMcuWrites(
     edges,
@@ -1117,15 +1172,8 @@ function replay74McuEdges(
       flipFlop(1, before, after);
       flipFlop(2, before, after);
     },
-    feedbackPins.size === 0 ? undefined : {
-      pins: feedbackPins,
-      outputs: (): Record<string, 0 | 1> => ({
-        q1: q[1] ? 1 : 0,
-        q1_n: qn[1] ? 1 : 0,
-        q2: q[2] ? 1 : 0,
-        q2_n: qn[2] ? 1 : 0,
-      }),
-    },
+    feedbackPins.size === 0 ? undefined : { pins: feedbackPins, outputs },
+    replayReport(ctx, comp, outputs),
   );
   return {
     state: { ...st, q1: q[1]!, q1n: qn[1]!, lastClk1: levels.clk1, q2: q[2]!, q2n: qn[2]!, lastClk2: levels.clk2 },
@@ -1134,8 +1182,11 @@ function replay74McuEdges(
   };
 }
 
+const HC74_REPLAY = { inputs: HC74_EDGE_PINS, outputs: HC74_OUTPUT_PINS } as const;
+
 export const hc74Model: DeviceModel = {
   kinds: ["74hc74"],
+  mcuReplay: () => HC74_REPLAY,
   stamp: (ctx, comp, xGuess, _h) => {
     // Dual D flip-flop — stamp COMMITTED Q outputs from icState.
     // Async PRE_n / CLR_n can override from the stamp path when asserted
@@ -1300,6 +1351,11 @@ function replay4017McuEdges(
   const edges = ctx.mcuInputEdges?.(comp, CD4017_EDGE_PINS);
   if (!edges) return null;
   let count = st.count ?? 0;
+  const outputs = (): Record<string, 0 | 1> => {
+    const out: Record<string, 0 | 1> = { co: count < 5 ? 1 : 0 };
+    for (let i = 0; i <= 9; i++) out[`q${i}`] = count === i ? 1 : 0;
+    return out;
+  };
   const feedbackPins = ownOutputNets(ctx, comp, CD4017_EDGE_PINS, CD4017_OUTPUT_PINS);
   const levels = replayMcuWrites(
     edges,
@@ -1310,20 +1366,17 @@ function replay4017McuEdges(
       if (after.reset) count = 0;
       else if (after.clk && !before.clk && !before.clkinh && !before.reset) count = (count + 1) % 10;
     },
-    feedbackPins.size === 0 ? undefined : {
-      pins: feedbackPins,
-      outputs: () => {
-        const outputs: Record<string, 0 | 1> = { co: count < 5 ? 1 : 0 };
-        for (let i = 0; i <= 9; i++) outputs[`q${i}`] = count === i ? 1 : 0;
-        return outputs;
-      },
-    },
+    feedbackPins.size === 0 ? undefined : { pins: feedbackPins, outputs },
+    replayReport(ctx, comp, outputs),
   );
   return { state: { ...st, count, lastClk: levels.clk }, levels, feedbackPins };
 }
 
+const CD4017_REPLAY = { inputs: CD4017_EDGE_PINS, outputs: CD4017_OUTPUT_PINS } as const;
+
 export const cd4017Model: DeviceModel = {
   kinds: ["cd4017"],
+  mcuReplay: () => CD4017_REPLAY,
   stamp: (ctx, comp, xGuess, _h) => {
     // Decade counter — stamp COMMITTED one-hot outputs from icState.
     const power = ctx.icPowerInfo(comp, xGuess);
@@ -1620,8 +1673,67 @@ export const cd4060Model: DeviceModel = {
   },
 };
 
+// The EEPROM pins an MCU's sub-step pulses can reach, and the ones a write
+// latches (EDGEIC): the controls, every address pin and IO0-IO7.
+const EEPROM_EDGE_PINS: Readonly<Record<"28c16" | "28c256", readonly string[]>> = {
+  "28c16": ["/we", "/ce", "/oe", ...Array.from({ length: 11 }, (_, i) => `a${i}`), ...Array.from({ length: 8 }, (_, i) => `io${i}`)],
+  "28c256": ["/we", "/ce", "/oe", ...Array.from({ length: 15 }, (_, i) => `a${i}`), ...Array.from({ length: 8 }, (_, i) => `io${i}`)],
+};
+const EEPROM_REPLAY = {
+  "28c16": { inputs: EEPROM_EDGE_PINS["28c16"], outputs: [] },
+  "28c256": { inputs: EEPROM_EDGE_PINS["28c256"], outputs: [] },
+} as const;
+
+/**
+ * Latch the writes an MCU's pulses made on a 28C16/28C256 during its last
+ * step (replayMcuWrites, EDGEIC). A digitalWrite(LOW) then digitalWrite(HIGH)
+ * on /WE is a pulse of a few microseconds, inside one MCU step, so the
+ * step-end read below saw /WE high at both ends and never latched it. A
+ * rising /WE with /CE low and /OE high, or a rising /CE with /WE low and /OE
+ * high, latches the address and data from before its write (an address
+ * from a 595 that the same step latched is replayed in time order), through
+ * the same SDP filter and only while no write cycle is running. The cycle is
+ * timed from the step's end, as the step-end latch's is. Returns the levels
+ * the walk ended on, or null when no MCU edge reached the part.
+ */
+function replayEepromMcuEdges(
+  ctx: DeviceContext,
+  comp: DeviceComponent,
+  x: Float64Array,
+  power: IcPowerInfo,
+  st: EepromState,
+): Record<string, 0 | 1> | null {
+  const kind = comp.kind as "28c16" | "28c256";
+  const pins = EEPROM_EDGE_PINS[kind];
+  const edges = ctx.mcuInputEdges?.(comp, pins);
+  if (!edges) return null;
+  const addrBits = kind === "28c16" ? 11 : 15;
+  return replayMcuWrites(
+    edges,
+    pins,
+    { "/we": st.lastWeHigh ? 1 : 0, "/ce": st.lastCeHigh ? 1 : 0 },
+    (pin) => (ctx.logicHigh(comp, pin, x, power) ? 1 : 0),
+    (before, after) => {
+      const weLatch = after["/we"] && !before["/we"] && !before["/ce"] && before["/oe"];
+      const ceLatch = after["/ce"] && !before["/ce"] && !before["/we"] && before["/oe"];
+      if (!(weLatch || ceLatch) || st.writeCompletesAt !== null) return;
+      let addr = 0;
+      for (let i = 0; i < addrBits; i++) if (before[`a${i}`]) addr |= 1 << i;
+      let data = 0;
+      for (let b = 0; b < 8; b++) if (before[`io${b}`]) data |= 1 << b;
+      if (consumeEepromWrite(st, addr, data)) {
+        st.pendingAddr = addr;
+        st.pendingByte = data;
+        st.writeCompletesAt = ctx.simTime() + EEPROM_T_WC[kind];
+        st.pollReads = 0;
+      }
+    },
+  );
+}
+
 export const eepromModel: DeviceModel = {
   kinds: ["28c16", "28c256"],
+  mcuReplay: (comp) => EEPROM_REPLAY[comp.kind as "28c16" | "28c256"],
   stamp: (ctx, comp, xGuess, _h) => {
     const power = ctx.icPowerInfo(comp, xGuess);
     if (!power.powered) return;
@@ -1685,6 +1797,15 @@ export const eepromModel: DeviceModel = {
       st.pendingAddr = null;
       st.pendingByte = null;
       st.pollReads = 0;
+    }
+
+    // An MCU's pulses inside its last step come first (EDGEIC). They leave
+    // /WE and /CE where the MCU left them, so the step-end read below finds
+    // an edge only on a control the MCU does not drive.
+    const replayed = replayEepromMcuEdges(ctx, comp, x, power, st);
+    if (replayed) {
+      st.lastWeHigh = replayed["/we"] === 1;
+      st.lastCeHigh = replayed["/ce"] === 1;
     }
 
     const weRising = weHigh && !st.lastWeHigh;

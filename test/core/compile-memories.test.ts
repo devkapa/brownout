@@ -124,8 +124,10 @@ function fnv1aOfProgram(program: ArrayLike<number>): number {
   }
   return h;
 }
-/** The bare-189 circuit of the "byte for byte" case below, compiled at ee9396d (the commit before the core compiled a preload). */
-const NO_PRELOAD_PROGRAM_FNV = 3340331966;
+/** The bare-189 circuit of the "byte for byte" case below, compiled at ee9396d (the commit before the core compiled a preload).
+ * Re-pinned when the 74ls189's pin_layout moved to data-sheet order: the program lists pins by catalog position, so the hash
+ * changed (was 3340331966); pin ids and the preload logic are unchanged. */
+const NO_PRELOAD_PROGRAM_FNV = 3286752986;
 
 afterAll(() => resetPartLibrary());
 

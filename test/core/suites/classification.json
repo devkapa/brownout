@@ -12799,6 +12799,103 @@
           "reason": "P0-MAG: a crystal compiles to Cs, Ls and C0 around an internal node (R56 3), stepped like any capacitor and winding. Ran through the adapter and passed."
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/resistor-array-sip.test.ts",
+      "cases": [
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "carries exactly the DIP array's four channel currents",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "fails an overloaded channel on its own against the datasheet's 0.30 W",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "does not fail a channel at 0.25 W, which fails the DIP's 0.125 W",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "is the 4608X-102: kind resistor_array_sip, 10 kohm, 0.30 W per channel, +/-2 %",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "puts pins 1-8 in one row as a1 b1 a2 b2 a3 b3 a4 b4 (each resistor across two adjacent pins)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "resolves a SIP with no catalogUid to its own rating, and leaves the DIP's alone",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "is admitted wherever the DIP array is",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "compiles to the DIP array's record, carrying the SIP's own 0.30 W",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls the core compiler directly; its record is the point, and the portable cases above run the SIP on the core.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "names a SIP channel's overload ch<n>, as the DIP's",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        }
+      ]
     }
   ],
   "unwired": [
@@ -19841,6 +19938,216 @@
           "blockedBy": [
             "P0-IC",
             "W7-R"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-edge-ordered-ics.test.ts",
+      "cases": [
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c16: every byte of eeprom_we_pulse lands, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c256: every byte of eeprom_we_pulse lands, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "28c256",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c16: every byte lands under the host's adaptive stepping",
+          "status": "not-yet",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "two chips hold 0xE1 and 0x5C, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "two chips hold 0xE1 and 0x5C, stepping 20 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 20 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "the chain is order-independent: the far chip listed first still sees the near chip's QH'",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips under the host's adaptive stepping",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "an EEPROM programmer: shiftOut() address through two 595s, digitalWrite() data and /WE",
+          "name": "writes the whole image and leaves the 595s on the last address",
+          "status": "not-yet",
+          "kinds": [
+            "28c16",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "two 74LS161s in a synchronous cascade (RCO into the next ENT and ENP) count 20 clock pulses of one MCU step",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74ls161, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "a 74HC74 ripple stage clocked by another chip's Q (no MCU pin of its own) toggles on every rise inside the step",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc74, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "a 74HC165 loads a byte a 74HC595 latched earlier in the same MCU step",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
           ]
         }
       ]

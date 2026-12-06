@@ -2154,50 +2154,10 @@
           "function": "gnd"
         },
         {
-          "id": "rco",
-          "offset": {
-            "x": 80,
-            "y": 71
-          },
-          "function": "output"
-        },
-        {
-          "id": "qd",
-          "offset": {
-            "x": 80,
-            "y": 62
-          },
-          "function": "output"
-        },
-        {
-          "id": "qc",
-          "offset": {
-            "x": 80,
-            "y": 53
-          },
-          "function": "output"
-        },
-        {
-          "id": "qb",
-          "offset": {
-            "x": 80,
-            "y": 44
-          },
-          "function": "output"
-        },
-        {
-          "id": "qa",
-          "offset": {
-            "x": 80,
-            "y": 35
-          },
-          "function": "output"
-        },
-        {
           "id": "/load",
           "offset": {
             "x": 80,
-            "y": 26
+            "y": 71
           },
           "function": "load"
         },
@@ -2205,9 +2165,49 @@
           "id": "ent",
           "offset": {
             "x": 80,
-            "y": 17
+            "y": 62
           },
           "function": "enable"
+        },
+        {
+          "id": "qd",
+          "offset": {
+            "x": 80,
+            "y": 53
+          },
+          "function": "output"
+        },
+        {
+          "id": "qc",
+          "offset": {
+            "x": 80,
+            "y": 44
+          },
+          "function": "output"
+        },
+        {
+          "id": "qb",
+          "offset": {
+            "x": 80,
+            "y": 35
+          },
+          "function": "output"
+        },
+        {
+          "id": "qa",
+          "offset": {
+            "x": 80,
+            "y": 26
+          },
+          "function": "output"
+        },
+        {
+          "id": "rco",
+          "offset": {
+            "x": 80,
+            "y": 17
+          },
+          "function": "output"
         },
         {
           "id": "vcc",
@@ -2323,23 +2323,23 @@
           "function": "gnd"
         },
         {
-          "id": "/clr",
+          "id": "g1",
           "offset": {
             "x": 80,
             "y": 71
           },
-          "function": "reset"
+          "function": "enable"
         },
         {
-          "id": "d1",
+          "id": "g2",
           "offset": {
             "x": 80,
             "y": 62
           },
-          "function": "input"
+          "function": "enable"
         },
         {
-          "id": "d2",
+          "id": "d4",
           "offset": {
             "x": 80,
             "y": 53
@@ -2355,7 +2355,7 @@
           "function": "input"
         },
         {
-          "id": "d4",
+          "id": "d2",
           "offset": {
             "x": 80,
             "y": 35
@@ -2363,20 +2363,20 @@
           "function": "input"
         },
         {
-          "id": "g1",
+          "id": "d1",
           "offset": {
             "x": 80,
             "y": 26
           },
-          "function": "enable"
+          "function": "input"
         },
         {
-          "id": "g2",
+          "id": "/clr",
           "offset": {
             "x": 80,
             "y": 17
           },
-          "function": "enable"
+          "function": "reset"
         },
         {
           "id": "vcc",
@@ -2490,26 +2490,18 @@
           "function": "gnd"
         },
         {
-          "id": "d3",
+          "id": "/o3",
           "offset": {
             "x": 80,
             "y": 71
           },
-          "function": "input"
-        },
-        {
-          "id": "/o3",
-          "offset": {
-            "x": 80,
-            "y": 62
-          },
           "function": "tri_state"
         },
         {
-          "id": "d4",
+          "id": "d3",
           "offset": {
             "x": 80,
-            "y": 53
+            "y": 62
           },
           "function": "input"
         },
@@ -2517,9 +2509,17 @@
           "id": "/o4",
           "offset": {
             "x": 80,
-            "y": 44
+            "y": 53
           },
           "function": "tri_state"
+        },
+        {
+          "id": "d4",
+          "offset": {
+            "x": 80,
+            "y": 44
+          },
+          "function": "input"
         },
         {
           "id": "a3",
@@ -3483,15 +3483,15 @@
           "function": "gnd"
         },
         {
-          "id": "ds",
+          "id": "q7",
           "offset": {
             "x": 80,
             "y": 71
           },
-          "function": "input"
+          "function": "output"
         },
         {
-          "id": "d0",
+          "id": "ds",
           "offset": {
             "x": 80,
             "y": 62
@@ -3499,7 +3499,7 @@
           "function": "input"
         },
         {
-          "id": "d1",
+          "id": "d0",
           "offset": {
             "x": 80,
             "y": 53
@@ -3507,7 +3507,7 @@
           "function": "input"
         },
         {
-          "id": "d2",
+          "id": "d1",
           "offset": {
             "x": 80,
             "y": 44
@@ -3515,7 +3515,7 @@
           "function": "input"
         },
         {
-          "id": "d3",
+          "id": "d2",
           "offset": {
             "x": 80,
             "y": 35
@@ -3523,12 +3523,12 @@
           "function": "input"
         },
         {
-          "id": "q7",
+          "id": "d3",
           "offset": {
             "x": 80,
             "y": 26
           },
-          "function": "output"
+          "function": "input"
         },
         {
           "id": "cp_inh",
@@ -4748,28 +4748,28 @@
           "function": "input"
         },
         {
-          "id": "/oe",
+          "id": "io0",
           "offset": {
             "x": 0,
             "y": 71
           },
-          "function": "enable"
+          "function": "io"
         },
         {
-          "id": "a10",
+          "id": "io1",
           "offset": {
             "x": 0,
             "y": 79
           },
-          "function": "input"
+          "function": "io"
         },
         {
-          "id": "/ce",
+          "id": "io2",
           "offset": {
             "x": 0,
             "y": 87
           },
-          "function": "enable"
+          "function": "io"
         },
         {
           "id": "gnd",
@@ -4780,7 +4780,7 @@
           "function": "gnd"
         },
         {
-          "id": "io0",
+          "id": "io3",
           "offset": {
             "x": 80,
             "y": 95
@@ -4788,7 +4788,7 @@
           "function": "io"
         },
         {
-          "id": "io1",
+          "id": "io4",
           "offset": {
             "x": 80,
             "y": 87
@@ -4796,7 +4796,7 @@
           "function": "io"
         },
         {
-          "id": "io2",
+          "id": "io5",
           "offset": {
             "x": 80,
             "y": 79
@@ -4804,7 +4804,7 @@
           "function": "io"
         },
         {
-          "id": "io3",
+          "id": "io6",
           "offset": {
             "x": 80,
             "y": 71
@@ -4812,7 +4812,7 @@
           "function": "io"
         },
         {
-          "id": "io4",
+          "id": "io7",
           "offset": {
             "x": 80,
             "y": 63
@@ -4820,39 +4820,39 @@
           "function": "io"
         },
         {
-          "id": "io5",
+          "id": "/ce",
           "offset": {
             "x": 80,
             "y": 55
           },
-          "function": "io"
+          "function": "enable"
         },
         {
-          "id": "io6",
+          "id": "a10",
           "offset": {
             "x": 80,
             "y": 47
           },
-          "function": "io"
+          "function": "input"
         },
         {
-          "id": "io7",
+          "id": "/oe",
           "offset": {
             "x": 80,
             "y": 39
           },
-          "function": "io"
+          "function": "enable"
         },
         {
-          "id": "a9",
+          "id": "/we",
           "offset": {
             "x": 80,
             "y": 31
           },
-          "function": "input"
+          "function": "enable"
         },
         {
-          "id": "a8",
+          "id": "a9",
           "offset": {
             "x": 80,
             "y": 23
@@ -4860,12 +4860,12 @@
           "function": "input"
         },
         {
-          "id": "/we",
+          "id": "a8",
           "offset": {
             "x": 80,
             "y": 15
           },
-          "function": "enable"
+          "function": "input"
         },
         {
           "id": "vcc",
@@ -4999,28 +4999,28 @@
           "function": "input"
         },
         {
-          "id": "/oe",
+          "id": "io0",
           "offset": {
             "x": 0,
             "y": 87
           },
-          "function": "enable"
+          "function": "io"
         },
         {
-          "id": "a10",
+          "id": "io1",
           "offset": {
             "x": 0,
             "y": 95
           },
-          "function": "input"
+          "function": "io"
         },
         {
-          "id": "/ce",
+          "id": "io2",
           "offset": {
             "x": 0,
             "y": 103
           },
-          "function": "enable"
+          "function": "io"
         },
         {
           "id": "gnd",
@@ -5031,7 +5031,7 @@
           "function": "gnd"
         },
         {
-          "id": "io0",
+          "id": "io3",
           "offset": {
             "x": 80,
             "y": 111
@@ -5039,7 +5039,7 @@
           "function": "io"
         },
         {
-          "id": "io1",
+          "id": "io4",
           "offset": {
             "x": 80,
             "y": 103
@@ -5047,7 +5047,7 @@
           "function": "io"
         },
         {
-          "id": "io2",
+          "id": "io5",
           "offset": {
             "x": 80,
             "y": 95
@@ -5055,7 +5055,7 @@
           "function": "io"
         },
         {
-          "id": "io3",
+          "id": "io6",
           "offset": {
             "x": 80,
             "y": 87
@@ -5063,7 +5063,7 @@
           "function": "io"
         },
         {
-          "id": "io4",
+          "id": "io7",
           "offset": {
             "x": 80,
             "y": 79
@@ -5071,31 +5071,31 @@
           "function": "io"
         },
         {
-          "id": "io5",
+          "id": "/ce",
           "offset": {
             "x": 80,
             "y": 71
           },
-          "function": "io"
+          "function": "enable"
         },
         {
-          "id": "io6",
+          "id": "a10",
           "offset": {
             "x": 80,
             "y": 63
           },
-          "function": "io"
+          "function": "input"
         },
         {
-          "id": "io7",
+          "id": "/oe",
           "offset": {
             "x": 80,
             "y": 55
           },
-          "function": "io"
+          "function": "enable"
         },
         {
-          "id": "a9",
+          "id": "a11",
           "offset": {
             "x": 80,
             "y": 47
@@ -5103,7 +5103,7 @@
           "function": "input"
         },
         {
-          "id": "a8",
+          "id": "a9",
           "offset": {
             "x": 80,
             "y": 39
@@ -5111,7 +5111,7 @@
           "function": "input"
         },
         {
-          "id": "a13",
+          "id": "a8",
           "offset": {
             "x": 80,
             "y": 31
@@ -5119,7 +5119,7 @@
           "function": "input"
         },
         {
-          "id": "a11",
+          "id": "a13",
           "offset": {
             "x": 80,
             "y": 23
@@ -6366,6 +6366,84 @@
         "p_max": 0.125,
         "notes": "4 isolated resistors, each rated 125 mW (0.5 W total package). Tolerance ±5% (same as individual resistors). All four share the single `resistance` param.",
         "value_tol": 0.05
+      }
+    },
+    {
+      "uid": "resistor-array-sip",
+      "kind": "resistor_array_sip",
+      "default_params": {
+        "resistance": 10000
+      },
+      "pin_layout": [
+        {
+          "id": "a1",
+          "offset": {
+            "x": 0,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b1",
+          "offset": {
+            "x": 19,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a2",
+          "offset": {
+            "x": 38,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b2",
+          "offset": {
+            "x": 57,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a3",
+          "offset": {
+            "x": 76,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b3",
+          "offset": {
+            "x": 95,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a4",
+          "offset": {
+            "x": 114,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b4",
+          "offset": {
+            "x": 133,
+            "y": 0
+          },
+          "function": "passive"
+        }
+      ],
+      "electrical_specs": {
+        "p_max": 0.3,
+        "notes": "Bourns 4608X-102 isolated network (bourns.com/data/global/pdfs/4600X.pdf): four resistors, each across two adjacent pins (1-2, 3-4, 5-6, 7-8 = a1-b1 .. a4-b4). 0.30 W per resistor and 1.00 W per 8-pin package at 70 °C; the simulator rates each channel at 0.30 W and does not enforce the package limit. Tolerance ±2 %, TCR ±100 ppm/°C. All four share the single `resistance` param.",
+        "value_tol": 0.02
       }
     },
     {

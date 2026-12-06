@@ -808,6 +808,7 @@ export function compileCircuit(
       case "potentiometer":
       case "trimmer":
       case "resistor_array":
+      case "resistor_array_sip":
       case "ldr":
       case "push_dpdt":
       case "current_source":

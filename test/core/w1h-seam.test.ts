@@ -215,8 +215,10 @@ describe("W1h compiler dispatch", () => {
     const modules = [VARIABLE_KINDS, MAGNETICS_KINDS, SIGNAL_GEN_KINDS, SHIFT_KINDS, COUNTER_KINDS, DECODER_KINDS];
     const owned = modules.flatMap((set) => [...set]);
     expect(new Set(owned).size).toBe(owned.length);
-    expect(new Set(owned)).toEqual(new Set([...W1H_KINDS, "ferrite_bead", "crystal"]));
+    // The SIP array, like the bead, has no code of its own: it compiles to resistor_array's record.
+    expect(new Set(owned)).toEqual(new Set([...W1H_KINDS, "ferrite_bead", "crystal", "resistor_array_sip"]));
     expect(VARIABLE_KINDS.has("ferrite_bead")).toBe(true);
+    expect(VARIABLE_KINDS.has("resistor_array_sip")).toBe(true);
     expect(MAGNETICS_KINDS.has("crystal")).toBe(true);
   });
 
