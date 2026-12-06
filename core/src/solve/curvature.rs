@@ -137,16 +137,15 @@ pub(crate) struct RailDriver {
     pub vs: f64,
     pub curve: crate::digital::power::SupplyCurve,
     /// The supply differences its IC is powered over (W1c point 1): a kink
-    /// outside them is never reached while it stamps. A board's has no
-    /// ceiling (P3-a).
-    pub window: (f64, Option<f64>),
+    /// outside them is never reached while it stamps.
+    pub window: (f64, f64),
 }
 
 impl RailDriver {
     /// How far the supply can move before the conductance kinks while the IC
     /// is powered, or infinity.
     fn kink_distance(&self) -> f64 {
-        self.curve.kinks.iter().filter(|&&k| k >= self.window.0 && self.window.1.is_none_or(|hi| k <= hi)).map(|k| (k - self.vs).abs()).fold(f64::INFINITY, f64::min)
+        self.curve.kinks.iter().filter(|&&k| k >= self.window.0 && k <= self.window.1).map(|k| (k - self.vs).abs()).fold(f64::INFINITY, f64::min)
     }
 }
 

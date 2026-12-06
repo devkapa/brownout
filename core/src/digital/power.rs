@@ -57,6 +57,11 @@ const BOARD_POWERED_V: f64 = 3.0;
 /// verdict at the crossing instant (P3-a).
 pub const BOARD_POWER_FLOOR: f64 = f64::from_bits(BOARD_POWERED_V.to_bits() + 1);
 
+/// A board record's `vcc_min`: the one `f64` whose `* 0.9` is exactly
+/// [`BOARD_POWER_FLOOR`], so `levels::power_window` stays base's multiply
+/// (W4AVR-14; pinned by the kernel test on the board's window).
+pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x400a_aaaa_aaaa_aaac);
+
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
 /// digital-slot readout asks it of every IC at every completed instant) skips

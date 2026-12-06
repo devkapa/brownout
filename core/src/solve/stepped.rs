@@ -1445,10 +1445,9 @@ fn solve_own_two_state(
     let local = |node: usize| ic_ctx.node_owner.get(&node).filter(|&&(p, _)| p == ic_ctx.p_idx).map(|&(_, l)| l);
     let read = |x: &[f64], node: usize| local(node).map_or_else(|| bnd_on.get(node), |l| x[l]);
     let lo = group.iter().map(|g| digital::levels::power_window(g.1).0).fold(f64::NEG_INFINITY, f64::max);
-    // A board has no ceiling (P3-a): a group of boards alone is at its floor.
-    let hi = group.iter().filter_map(|g| digital::levels::power_window(g.1).1).reduce(f64::min);
+    let hi = group.iter().map(|g| digital::levels::power_window(g.1).1).fold(f64::INFINITY, f64::min);
     let start = read(x_from, ic.vcc.node) - read(x_from, ic.gnd.node);
-    let floor = ic_ctx.entry_floor.unwrap_or(hi.is_none_or(|hi| (start - lo).abs() <= (start - hi).abs()));
+    let floor = ic_ctx.entry_floor.unwrap_or((start - lo).abs() <= (start - hi).abs());
     let edge = crate::solve::hold::group_edge(group.iter().map(|g| g.1), floor, start);
     // The pin: `z[row] - z[other] = rhs`.
     let (row, other, rhs) = match (local(ic.vcc.node), local(ic.gnd.node)) {
@@ -3235,8 +3234,8 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
             _ => None,
         });
         let s = charged.unwrap_or_else(|| read(&seed.x, ic.vcc.node)) - v_gnd;
-        let lo = digital::levels::power_window(ic).0;
-        let edge = digital::levels::nearer_power_edge(ic, s);
+        let (lo, hi) = digital::levels::power_window(ic);
+        let edge = if (s - lo).abs() <= (s - hi).abs() { lo } else { hi };
         if (s - edge).abs() > CROSS_TOLERANCE_V {
             continue;
         }
@@ -3247,11 +3246,11 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
             .ics
             .iter()
             .filter(|(m, mic)| ic_ctx.bnd.hold(*m).is_free() && ic_ctx.slides.get(*m).copied().unwrap_or(false) && !mic.vcc.open && !mic.gnd.open && (mic.vcc.node, mic.gnd.node) == (ic.vcc.node, ic.gnd.node))
-            // At a ceiling, a chip with none (a board, P3-a) is no mate.
-            .filter(|(_, mic)| floor || digital::levels::power_window(mic).1.is_some())
+            // At a ceiling, a chip with none (a board's is infinite, P3-a) is no mate.
+            .filter(|(_, mic)| floor || digital::levels::power_window(mic).1 < f64::INFINITY)
             .map(|(m, mic)| (*m, mic))
             .collect();
-        let edges: Vec<f64> = mates.iter().filter_map(|&(_, mic)| if floor { Some(digital::levels::power_window(mic).0) } else { digital::levels::power_window(mic).1 }).collect();
+        let edges: Vec<f64> = mates.iter().map(|&(_, mic)| if floor { digital::levels::power_window(mic).0 } else { digital::levels::power_window(mic).1 }).collect();
         let level = crate::solve::hold::edge_levels(&edges, floor).into_iter().find(|l| l.iter().any(|&i| mates[i].0 == d)).unwrap_or_default();
         let group: Vec<usize> = level.iter().map(|&i| mates[i].0).collect();
         let edge = crate::solve::hold::group_edge(level.iter().map(|&i| mates[i].1), floor, s);
@@ -3408,15 +3407,15 @@ fn slide_levels_step(
     if !starving.iter().all(|&(d, v)| may(d, ic_of(d)) && (v < digital::levels::power_window(ic_of(d)).0) == floor) {
         return None;
     }
-    // At a ceiling, a chip with none (a board, P3-a) is no candidate; a
-    // starving one is below its floor, so `floor` holds for it.
-    let cand: Vec<usize> = gated.iter().filter(|&&(d, ic)| is_starving(d) || (ic_ctx.bnd.hold(d).is_free() && may(d, ic))).filter(|&&(_, ic)| floor || digital::levels::power_window(ic).1.is_some()).map(|g| g.0).collect();
+    // At a ceiling, a chip with none (a board's is infinite, P3-a) is no
+    // candidate; a starving one is below its floor, so `floor` holds for it.
+    let cand: Vec<usize> = gated.iter().filter(|&&(d, ic)| is_starving(d) || (ic_ctx.bnd.hold(d).is_free() && may(d, ic))).filter(|&&(_, ic)| floor || digital::levels::power_window(ic).1 < f64::INFINITY).map(|g| g.0).collect();
     let edges: Vec<f64> = cand
         .iter()
-        .filter_map(|&d| {
+        .map(|&d| {
             let (lo, hi) = digital::levels::power_window(ic_of(d));
             if floor {
-                Some(lo)
+                lo
             } else {
                 hi
             }
@@ -7190,11 +7189,11 @@ impl SteppedSolver {
                     .filter_map(|&(_, ic)| {
                         let (s0, s1) = (supply(&x0, ic), supply(&accepted.x, ic));
                         let (lo, hi) = digital::levels::power_window(ic);
-                        let edges = std::iter::once(lo).chain(hi);
+                        let edges = [lo, hi];
                         if s1 > s0 {
-                            edges.filter(|&e| s0 < e && e <= s1).fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.min(e)))).map(|e| Cross::Edge(ic, e, true))
+                            edges.iter().copied().filter(|&e| s0 < e && e <= s1).fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.min(e)))).map(|e| Cross::Edge(ic, e, true))
                         } else {
-                            edges.filter(|&e| s1 < e && e <= s0).fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.max(e)))).map(|e| Cross::Edge(ic, e, false))
+                            edges.iter().copied().filter(|&e| s1 < e && e <= s0).fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.max(e)))).map(|e| Cross::Edge(ic, e, false))
                         }
                     })
                     .collect();

@@ -104,7 +104,8 @@ fn pin_echo_reads_d2_through_the_circuit_and_echoes_it_on_d13() {
 }
 
 /// P3-a: a board's power window is the strict 3 V verdict with no ceiling:
-/// its floor is the least `f64` above 3.0 and nothing infinite comes out.
+/// its floor is the least `f64` above 3.0 (base's `vcc_min * 0.9`, W4AVR-14)
+/// and its ceiling infinite, which every edge list skips.
 #[test]
 fn a_board_s_power_window_is_its_strict_3_v_verdict() {
     let mut board = dev(kinds::ARDUINO_UNO, 0, &[1, 0], vec![5.0, 1.0, 0.045]);
@@ -112,11 +113,13 @@ fn a_board_s_power_window_is_its_strict_3_v_verdict() {
     board.blob = vec![0.0; 21];
     let ic = crate::digital::IcRecord::from_device(&board);
     let (lo, hi) = crate::digital::levels::power_window(&ic);
-    assert_eq!(hi, None);
+    assert_eq!(hi, f64::INFINITY);
     assert!(lo.is_finite() && lo > 3.0 && lo == f64::from_bits(3.0f64.to_bits() + 1));
+    assert_eq!(lo, crate::digital::power::BOARD_POWER_FLOOR);
     assert!(!crate::digital::power::powered(&ic, 3.0, 0.0));
     assert!(crate::digital::power::powered(&ic, lo, 0.0));
-    assert_eq!(crate::digital::levels::nearer_power_edge(&ic, 1e9), lo);
+    // The nearer edge of any finite supply is the floor.
+    assert!((1e9f64 - lo).abs() <= (1e9f64 - hi).abs());
 }
 
 /// P3-a: a supply ramping up through 3 V (5 V behind 10 ohm into 1 mF, the

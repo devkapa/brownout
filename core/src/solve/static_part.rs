@@ -2509,9 +2509,8 @@ impl StaticPartitionSolver {
         let (k, d) = group[0];
         let ic = self.ics[k as usize].1.clone();
         let members: Vec<digital::IcRecord> = group.iter().map(|&(k, _)| self.ics[k as usize].1.clone()).collect();
-        let windows: Vec<(f64, Option<f64>)> = members.iter().map(digital::levels::power_window).collect();
-        // A board has no ceiling (P3-a): a group of boards alone is at its floor.
-        let (lo, hi) = (windows.iter().map(|w| w.0).fold(f64::NEG_INFINITY, f64::max), windows.iter().filter_map(|w| w.1).reduce(f64::min));
+        let windows: Vec<(f64, f64)> = members.iter().map(digital::levels::power_window).collect();
+        let (lo, hi) = (windows.iter().map(|w| w.0).fold(f64::NEG_INFINITY, f64::max), windows.iter().map(|w| w.1).fold(f64::INFINITY, f64::min));
         // The edge it slides on: the one the hold procedure entered it at
         // (`entry_edge`: its powered supply past it), else the one nearer
         // its supply as published, or as the solve that entered the slide
@@ -2524,7 +2523,7 @@ impl StaticPartitionSolver {
             Some((at, floor)) if group.iter().any(|&(_, d)| d == at) => floor,
             other => {
                 self.entry_edge = other;
-                hi.is_none_or(|hi| (published - lo).abs() <= (published - hi).abs())
+                (published - lo).abs() <= (published - hi).abs()
             }
         };
         let edge = crate::solve::hold::group_edge(members.iter(), floor, published);
@@ -2768,15 +2767,15 @@ impl StaticPartitionSolver {
         if !starving.iter().all(|&(k, v)| may(self, k) && (v < digital::levels::power_window(&ic_of(self, k)).0) == floor) {
             return None;
         }
-        // At a ceiling, a chip with none (a board, P3-a) is no candidate; a
-        // starving one is below its floor, so `floor` holds for it.
-        let cand: Vec<usize> = (0..gated.len()).filter(|&k| is_starving(k) || (before[k].is_free() && may(self, k))).filter(|&k| floor || digital::levels::power_window(&ic_of(self, k)).1.is_some()).collect();
+        // At a ceiling, a chip with none (a board's is infinite, P3-a) is no
+        // candidate; a starving one is below its floor, so `floor` holds for it.
+        let cand: Vec<usize> = (0..gated.len()).filter(|&k| is_starving(k) || (before[k].is_free() && may(self, k))).filter(|&k| floor || digital::levels::power_window(&ic_of(self, k)).1 < f64::INFINITY).collect();
         let edges: Vec<f64> = cand
             .iter()
-            .filter_map(|&k| {
+            .map(|&k| {
                 let (lo, hi) = digital::levels::power_window(&ic_of(self, k));
                 if floor {
-                    Some(lo)
+                    lo
                 } else {
                     hi
                 }

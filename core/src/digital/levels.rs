@@ -126,30 +126,16 @@ fn reads_through_schmitt(ic: &IcRecord, pin: &IcPin) -> bool {
 /// record alone, so a partition can register the crossing watch on its
 /// `vcc`/`gnd` nodes without first computing a full [`IcPower`].
 ///
-/// The ceiling is `None` for an MCU board (P3-a): its verdict is strictly
-/// above 3 V with no upper bound (`power::powered`), so its window is the
-/// one floor [`super::power::BOARD_POWER_FLOOR`], the least `f64` above
-/// 3.0, where `v >= floor` is exactly `v > 3.0`. No caller may put an
-/// infinite edge in a threshold list or hold arithmetic.
-#[inline(always)]
-pub fn power_window(ic: &IcRecord) -> (f64, Option<f64>) {
-    if ic.plain || !super::power::is_board(ic) {
-        debug_assert!((ic.vcc_min * 0.9).is_finite() && (ic.vcc_max * 1.1).is_finite(), "an IC's power window is finite");
-        (ic.vcc_min * 0.9, Some(ic.vcc_max * 1.1))
-    } else {
-        (super::power::BOARD_POWER_FLOOR, None)
-    }
-}
-
-/// The edge of `ic`'s power window nearer supply `s` (the floor on a tie,
-/// and always the floor of a window with no ceiling).
-#[inline]
-pub fn nearer_power_edge(ic: &IcRecord, s: f64) -> f64 {
-    match power_window(ic) {
-        // Negated, not `>`: a NaN supply picks the ceiling, as it always did.
-        (lo, Some(hi)) if !((s - lo).abs() <= (s - hi).abs()) => hi,
-        (lo, _) => lo,
-    }
+/// An MCU board's verdict is strictly above 3 V with no upper bound (P3-a):
+/// its record's `vcc_min` is [`super::power::BOARD_VCC_MIN`], so its floor
+/// is [`super::power::BOARD_POWER_FLOOR`] (`v >= floor` is exactly
+/// `v > 3.0`), and its `vcc_max` is infinite, so its ceiling is too. Kept
+/// as one multiply, no branch: a logic IC's window compiles as it did
+/// before boards (W4AVR-14). An infinite ceiling decides every nearer-edge
+/// and crossing test the way "no ceiling" would; each site that registers
+/// an edge in a list skips it.
+pub fn power_window(ic: &IcRecord) -> (f64, f64) {
+    (ic.vcc_min * 0.9, ic.vcc_max * 1.1)
 }
 
 #[cfg(test)]
@@ -336,7 +322,7 @@ mod tests {
         ls.vcc_max = 5.25;
         let (lo, hi) = power_window(&ls);
         assert!((lo - 4.275).abs() < 1e-12);
-        assert!((hi.unwrap() - 5.775).abs() < 1e-12);
+        assert!((hi - 5.775).abs() < 1e-12);
 
         // HC: 2.0/6.0 -> 1.8/6.6.
         let mut hc = ic_with(true, None);
@@ -344,7 +330,7 @@ mod tests {
         hc.vcc_max = 6.0;
         let (lo, hi) = power_window(&hc);
         assert!((lo - 1.8).abs() < 1e-12);
-        assert!((hi.unwrap() - 6.6).abs() < 1e-12);
+        assert!((hi - 6.6).abs() < 1e-12);
 
         // CMOS-4000: 3.0/15.0 -> 2.7/16.5.
         let mut cmos = ic_with(true, None);
@@ -352,7 +338,7 @@ mod tests {
         cmos.vcc_max = 15.0;
         let (lo, hi) = power_window(&cmos);
         assert!((lo - 2.7).abs() < 1e-12);
-        assert!((hi.unwrap() - 16.5).abs() < 1e-12);
+        assert!((hi - 16.5).abs() < 1e-12);
     }
     #[test]
     fn read_plain_into_reads_every_pin_exactly_as_read_does() {
