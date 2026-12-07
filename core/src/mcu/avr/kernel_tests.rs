@@ -158,3 +158,28 @@ fn a_supply_ramp_through_3_v_powers_the_board_up_at_the_crossing_instant() {
     let high = first(&d13_high);
     assert!((high - (up + first_high)).abs() < 1e-9, "blink's first HIGH at {high}: the board's own {first_high} after power-up at {up}");
 }
+
+const INT_EDGES: &str = include_str!("../../../../test/sim/engine/__fixtures__/int_edges.hex");
+
+/// P3b: the kernel's crossing watch on an interrupt input. D2 charges
+/// through 1 kohm into 1 uF (a Stepped partition) when its source steps to
+/// 5 V; INT0 (RISING, empty loop) answers at the 3 V crossing, so D13 rises
+/// one ISR latency after it, not at the board's next 1 ms horizon.
+#[test]
+fn an_int0_input_is_watched_and_interrupts_at_its_crossing() {
+    let mut p = uno(INT_EDGES);
+    p.devices.push(dev(kinds::CAPACITOR, 25, &[4, 0], vec![1e-6, 0.0, 0.0]));
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(0.05).unwrap();
+    assert!(!d13_high(&e));
+    let t0 = 0.05;
+    e.set_params(&[(1, 0, 5.0)]).unwrap();
+    // 1 kohm || 1 Mohm into 1 uF, toward 5 V * 1M / (1M + 1k).
+    let r: f64 = 1000.0 * 1e6 / (1e6 + 1000.0);
+    let v_inf: f64 = 5.0 * 1e6 / (1e6 + 1000.0);
+    let cross = t0 - r * 1e-6 * (1.0 - 3.0 / v_inf).ln();
+    e.advance(cross - 2e-6).unwrap();
+    assert!(!d13_high(&e), "before the crossing at {cross}");
+    e.advance(cross + 20e-6).unwrap();
+    assert!(d13_high(&e), "the ISR answered the crossing at {cross} within 20 us");
+}

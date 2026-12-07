@@ -286,6 +286,11 @@ pub enum DriverRequest {
     /// is evaluated in the very delta its `Timer` pops — the EEPROM's
     /// pending-write completion is the one producer today.
     Timer { device: DeviceId, at: f64, tag: u64 },
+    /// W4-AVR P3b: the MCU board `device` wants crossing watches on exactly
+    /// the board pins in `pins` (`PartitionSolver::set_board_watches`): its
+    /// inputs an enabled external or pin-change interrupt can see. Sent only
+    /// when the set changes.
+    BoardWatches { device: DeviceId, pins: u32 },
 }
 
 /// Evaluates one reader (a device with at least one input) once per delta.
@@ -649,7 +654,7 @@ fn one_request_per_level_driver(requests: &[DriverRequest]) -> bool {
     let named = |r: &DriverRequest| match *r {
         DriverRequest::Level { driver, .. } => Some((driver, true)),
         DriverRequest::Reset { driver } => Some((driver, false)),
-        DriverRequest::Timer { .. } => None,
+        DriverRequest::Timer { .. } | DriverRequest::BoardWatches { .. } => None,
     };
     requests.iter().enumerate().all(|(i, r)| match named(r) {
         None => true,
@@ -1312,6 +1317,10 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             }
             DriverRequest::Timer { device, at, tag } => {
                 self.heap.push(at, EventKind::Timer { device, tag });
+                None
+            }
+            DriverRequest::BoardWatches { device, pins } => {
+                self.solver.set_board_watches(device, pins);
                 None
             }
         }
@@ -4433,6 +4442,7 @@ impl crate::snapshot::HeapBytes for DriverRequest {
             DriverRequest::Level { driver, level, delays } => crate::snapshot::HeapBytes::heap_bytes(driver, w) + crate::snapshot::HeapBytes::heap_bytes(level, w) + crate::snapshot::HeapBytes::heap_bytes(delays, w),
             DriverRequest::Reset { driver } => crate::snapshot::HeapBytes::heap_bytes(driver, w),
             DriverRequest::Timer { device, at, tag } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(at, w) + crate::snapshot::HeapBytes::heap_bytes(tag, w),
+            DriverRequest::BoardWatches { device, pins } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(pins, w),
         }
     }
 }

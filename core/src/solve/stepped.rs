@@ -5684,6 +5684,33 @@ impl SteppedSolver {
         true
     }
 
+    /// Whether `reader` already watches `node` (W4-AVR P3b: a board's
+    /// interrupt watches come and go with its firmware's configuration).
+    #[cfg(feature = "avr")]
+    pub fn watches_node(&self, node: usize, reader: DeviceId) -> bool {
+        let Some(&(p_idx, local)) = self.node_owner.get(&node) else {
+            return false;
+        };
+        self.partitions[&p_idx].watches.get(&local).is_some_and(|w| w.iter().any(|(r, _)| *r == reader))
+    }
+
+    /// Drops `reader`'s watches on `node`, and the node's entry once none is
+    /// left, so a partition with no watch is again exactly one that never had
+    /// one (`part.watches.is_empty()` steers the step plan).
+    #[cfg(feature = "avr")]
+    pub fn unwatch_node(&mut self, node: usize, reader: DeviceId) {
+        let Some(&(p_idx, local)) = self.node_owner.get(&node) else {
+            return;
+        };
+        let part = self.partitions.get_mut(&p_idx).expect("node_owner and partitions built together");
+        if let Some(w) = part.watches.get_mut(&local) {
+            w.retain(|(r, _)| *r != reader);
+            if w.is_empty() {
+                part.watches.remove(&local);
+            }
+        }
+    }
+
     /// Records that the watch on `node` reads `supply_node` for its
     /// thresholds (`solve::register_ic_read_pin_watches`). Only a supply in
     /// ANOTHER Stepped partition matters: one in the same partition comes out

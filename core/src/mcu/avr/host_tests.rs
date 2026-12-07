@@ -109,3 +109,86 @@ fn an_unbonded_adc_channel_is_left_alone() {
     assert_eq!(host.board.cpu.p.adc.as_ref().unwrap().channel_values[6], 1.25);
     assert_eq!(host.board.cpu.p.adc.as_ref().unwrap().channel_values[0], 0.5);
 }
+
+const INT_EDGES: &str = include_str!("../../../../test/sim/engine/__fixtures__/int_edges.hex");
+const PCINT_B: &str = include_str!("../../../../test/sim/engine/__fixtures__/pcint_b.hex");
+
+/// Serves `host` at its own timers until `end`, with `level(t, pin)` the
+/// circuit, plus one extra service at `cross` (the instant a kernel crossing
+/// watch would evaluate the board); returns each shown change of `pin`.
+fn run_crossing(host: &mut BoardHost, end: f64, cross: f64, pin: usize, level: impl Fn(f64, usize) -> bool) -> Vec<(f64, PinState)> {
+    run(host, end, pin, |_| true, level, &[cross])
+}
+
+/// P3b: INT0 on D2 (RISING, D4/D5 pulled up) with an empty loop: the program
+/// never reads D2, so only the interrupt can answer it. A rise inside the
+/// board's run-ahead window is replayed to its instant: the ISR's D13 edge
+/// follows the rise by the interrupt latency, not by up to the 1 ms horizon.
+#[test]
+fn an_int0_rise_inside_the_run_ahead_is_taken_at_its_instant() {
+    let cross = 0.0503217;
+    let mut host = BoardHost::new(hex_words(INT_EDGES), 0.0);
+    let edges = run_crossing(&mut host, 0.06, cross, 13, |t, p| match p {
+        2 => t >= cross,
+        4 | 5 => true,
+        _ => false,
+    });
+    assert_eq!(host.board.interrupt_inputs(), 1 << 2, "INT0 enabled on D2, an input");
+    let highs: Vec<f64> = edges.iter().filter(|e| e.1 == PinState::High).map(|e| e.0).collect();
+    assert_eq!(highs.len(), 1, "one rise, one interrupt: {edges:?}");
+    let lag = highs[0] - cross;
+    assert!(lag > 0.0 && lag < 20e-6, "the ISR's D13 edge {lag} s after the rise");
+}
+
+/// P3b: the same rise with D5 grounded (FALLING): no interrupt; the fall
+/// after it is one.
+#[test]
+fn int0_falling_ignores_the_rise_and_takes_the_fall() {
+    let (up, down) = (0.0302, 0.0451);
+    let mut host = BoardHost::new(hex_words(INT_EDGES), 0.0);
+    let mut extra = vec![up, down];
+    let mut now = 0.0;
+    let mut highs = Vec::new();
+    let mut last = host.shown(13);
+    while now <= 0.05 {
+        host.service(now, true, |p| match p { 2 => now >= up && now < down, 4 => true, _ => false }, |_| Some(0.0));
+        if host.shown(13) != last {
+            last = host.shown(13);
+            highs.push(now);
+        }
+        let next = host.next_time().unwrap();
+        now = if extra.first().is_some_and(|&x| x <= next) { extra.remove(0) } else { next };
+    }
+    // pinMode(13, OUTPUT) is the first change (Input to Low); then the ISR's.
+    highs.retain(|&t| t > up);
+    assert_eq!(highs.len(), 1, "only the fall interrupts: {highs:?}");
+    assert!(highs[0] > down && highs[0] - down < 20e-6, "{highs:?}");
+}
+
+/// P3b: a pin-change interrupt on D8 (PB0) toggles D7 at each change, both
+/// directions, each at its instant.
+#[test]
+fn a_pcint_on_port_b_answers_each_change_at_its_instant() {
+    let (up, down) = (0.0201234, 0.0337);
+    let mut host = BoardHost::new(hex_words(PCINT_B), 0.0);
+    assert_eq!(host.board.interrupt_inputs(), 0, "nothing enabled before setup runs");
+    let mut extra = vec![up, down];
+    let mut now = 0.0;
+    let mut changes = Vec::new();
+    let mut last = host.shown(7);
+    while now <= 0.04 {
+        host.service(now, true, |p| p == 8 && now >= up && now < down, |_| Some(0.0));
+        if host.shown(7) != last {
+            last = host.shown(7);
+            changes.push(now);
+        }
+        let next = host.next_time().unwrap();
+        now = if extra.first().is_some_and(|&x| x <= next) { extra.remove(0) } else { next };
+    }
+    assert_eq!(host.board.interrupt_inputs(), 1 << 8, "PCINT0 on D8");
+    // pinMode(7, OUTPUT) is a drive change too; the ISR's toggles follow.
+    let isr: Vec<f64> = changes.into_iter().filter(|&t| t > up).collect();
+    assert_eq!(isr.len(), 2, "{isr:?}");
+    assert!(isr[0] - up > 0.0 && isr[0] - up < 20e-6, "{isr:?}");
+    assert!(isr[1] - down > 0.0 && isr[1] - down < 20e-6, "{isr:?}");
+}

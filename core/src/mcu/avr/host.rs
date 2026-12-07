@@ -36,6 +36,15 @@ struct Pending {
     stop: Stop,
 }
 
+/// W4-AVR P3b: the board as it stood before its last run-ahead, kept while
+/// an interrupt can see an input, so a crossing inside the run-ahead window
+/// can be replayed to its instant. `produced`: the edges that run made.
+#[derive(Clone)]
+struct Checkpoint {
+    board: AvrBoard,
+    produced: usize,
+}
+
 #[derive(Clone)]
 pub struct BoardHost {
     pub board: AvrBoard,
@@ -51,6 +60,9 @@ pub struct BoardHost {
     queued: Vec<(f64, u8, PinState)>,
     /// `Some(t)`: unpowered since `t`.
     off_since: Option<f64>,
+    /// The level last given to each board pin's input (bit per pin).
+    given: u32,
+    checkpoint: Option<Box<Checkpoint>>,
 }
 
 impl std::fmt::Debug for BoardHost {
@@ -67,7 +79,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -121,6 +133,7 @@ impl BoardHost {
                 e.0 += shift;
             }
         }
+        self.take_inputs(now, &level);
         let mut changed = self.show_due(now);
         loop {
             match self.pending {
@@ -129,7 +142,9 @@ impl BoardHost {
                     Stop::InputRead => {
                         for pin in 0..BOARD_PINS {
                             if matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
-                                self.board.set_input(pin, level(pin));
+                                let v = level(pin);
+                                self.board.set_input(pin, v);
+                                self.given = (self.given & !(1 << pin)) | (u32::from(v) << pin);
                             }
                         }
                     }
@@ -148,8 +163,13 @@ impl BoardHost {
                 None => {}
             }
             let end = self.cycle_at(now).max(self.board.cpu.cycles) + HORIZON_CYCLES;
+            self.checkpoint = (self.board.interrupt_inputs() != 0).then(|| Box::new(Checkpoint { board: self.board.clone(), produced: 0 }));
             let stop = self.board.advance(end, true);
-            for e in self.board.take_edges() {
+            let edges = self.board.take_edges();
+            if let Some(cp) = self.checkpoint.as_mut() {
+                cp.produced = edges.len();
+            }
+            for e in edges {
                 let at = self.time_of(e.cycle);
                 self.queued.push((at, e.pin, e.state));
             }
@@ -162,6 +182,77 @@ impl BoardHost {
             changed |= self.show_due(now);
         }
         changed
+    }
+
+    /// W4-AVR P3b: gives the board the input levels of `now` that changed
+    /// since it last had them. A pin no interrupt can see just takes its new
+    /// level (nothing in the program can tell when, short of a PINx read,
+    /// which stops and takes every level anyway), so its PINx bit is current
+    /// when an interrupt starts watching it and the first watched change is
+    /// a real edge. A pin an interrupt sees (`AvrBoard::interrupt_inputs`)
+    /// changed at `now`, a crossing the kernel's watch puts at its instant:
+    /// the board is replayed from its checkpoint to `now`'s cycle and given
+    /// the level there, so the port raises EIFR/PCIFR as avr8js's `setPin`
+    /// does and the AVR takes the interrupt at the next instruction boundary.
+    /// Without a checkpoint that old (the interrupt was enabled inside the
+    /// last run-ahead) the level is given where the board stands.
+    fn take_inputs(&mut self, now: f64, level: &impl Fn(usize) -> bool) {
+        let watched = self.board.interrupt_inputs();
+        let mut crossed = 0u32;
+        for pin in 0..BOARD_PINS {
+            if !matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
+                continue;
+            }
+            let v = level(pin);
+            if v == (self.given & (1 << pin) != 0) {
+                continue;
+            }
+            if watched & (1 << pin) != 0 {
+                crossed |= 1 << pin;
+            } else {
+                self.board.set_input(pin, v);
+                self.given ^= 1 << pin;
+            }
+        }
+        if crossed == 0 {
+            return;
+        }
+        let target = self.cycle_at(now);
+        if self.board.cpu.cycles > target {
+            if self.checkpoint.as_ref().is_some_and(|cp| cp.board.cpu.cycles <= target) {
+                let cp = *self.checkpoint.take().expect("checked just above");
+                // Every queued edge came from that last run-ahead (each
+                // earlier one was due, so shown); the replay makes them
+                // again in order, and the first `shown` already are.
+                let shown = cp.produced.saturating_sub(self.queued.len());
+                self.board = cp.board;
+                self.queued.clear();
+                let stop = self.board.advance(target, false);
+                for e in self.board.take_edges().into_iter().skip(shown) {
+                    let at = self.time_of(e.cycle);
+                    self.queued.push((at, e.pin, e.state));
+                }
+                let at = self.time_of(self.board.cpu.cycles);
+                self.pending = match stop {
+                    Stop::InputRead | Stop::AdcStart => Some(Pending { at, stop }),
+                    _ => None,
+                };
+                // Levels given since the checkpoint went with the discarded
+                // run; give them again here (a watched one re-raises the
+                // flag it had raised there).
+                for pin in 0..BOARD_PINS {
+                    if crossed & (1 << pin) == 0 && matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
+                        self.board.set_input(pin, self.given & (1 << pin) != 0);
+                    }
+                }
+            }
+        }
+        for pin in 0..BOARD_PINS {
+            if crossed & (1 << pin) != 0 {
+                self.board.set_input(pin, level(pin));
+                self.given ^= 1 << pin;
+            }
+        }
     }
 
     /// Whether the board is unpowered (its clock stopped).
@@ -192,6 +283,16 @@ impl crate::snapshot::HeapBytes for Pending {
     }
 }
 
+impl crate::snapshot::HeapBytes for Checkpoint {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.produced, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for BoardHost {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -203,6 +304,8 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shown, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.queued, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.given, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
         n
     }
 }

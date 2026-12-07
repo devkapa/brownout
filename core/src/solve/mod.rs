@@ -776,6 +776,12 @@ pub trait PartitionSolver {
         &[]
     }
 
+    /// W4-AVR P3b: the MCU board at `device` wants a crossing watch on
+    /// exactly the board pins set in `pins` (bit `n` = board pin `n`): the
+    /// inputs an enabled INT0/INT1 or pin-change interrupt can see. Default:
+    /// a solver with no watches ignores it.
+    fn set_board_watches(&mut self, _device: DeviceId, _pins: u32) {}
+
     /// A flag that reads `true` exactly while [`Self::power_holds`] is not
     /// empty, shared with the kernel at its construction: the kernel reads
     /// it instead of calling through the trait object at every delta pass
@@ -1100,6 +1106,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn power_holds(&self) -> &[digital::power::PowerHold] {
         (**self).power_holds()
+    }
+
+    fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
+        (**self).set_board_watches(device, pins)
     }
 
     fn holds_flag(&self) -> Option<Rc<std::cell::Cell<bool>>> {
@@ -4194,6 +4204,48 @@ impl PartitionedSolver {
     /// `stepped::find_crossing`), and registering unconditionally avoids
     /// re-deriving which of a Schmitt part's two directions versus a plain
     /// part's four actually matter.
+    /// W4-AVR P3b: sets the board at `device`'s crossing watches to the
+    /// board pins in `pins`. Only a Stepped partition's pin is watched (every
+    /// dynamic partition holding a board pin is stepped,
+    /// `digital::is_read_and_driven`); a Static node moves only at events,
+    /// whose re-solve already evaluates the board (`node_ic_readers`), and a
+    /// fixed one never moves. The threshold is the board's read level,
+    /// `0.6 * (v(5v) - v(gnd))` (`levels::watch_thresholds`' board branch),
+    /// recomputed from the live voltages as every IC watch's is.
+    #[cfg(feature = "avr")]
+    fn board_watches(&mut self, device: DeviceId, pins: u32) {
+        let Some((_, ic)) = self.ics.iter().find(|(d, _)| *d == device.0 as usize).cloned() else { return };
+        for pin in 0..crate::mcu::avr::board::BOARD_PINS.min(ic.logic.len()) {
+            let node = ic.logic[pin].node;
+            let stepped = self.local_index.get(node).copied().flatten().and_then(|(p, _)| self.partition_kinds.get(p).copied()) == Some(PartitionKind::Stepped);
+            if !stepped {
+                continue;
+            }
+            let want = pins & (1 << pin) != 0;
+            if want == self.stepped.watches_node(node, device) {
+                continue;
+            }
+            if !want {
+                self.stepped.unwatch_node(node, device);
+                continue;
+            }
+            let (vcc_node, gnd_node, pin_for_watch, ic_for_watch) = (ic.vcc.node, ic.gnd.node, ic.logic[pin], ic.clone());
+            self.stepped.watch_node(
+                node,
+                device,
+                Box::new(move |voltages: &[f64]| {
+                    let power = digital::power::ic_power(&ic_for_watch, voltages[vcc_node], voltages[gnd_node]);
+                    digital::levels::watch_thresholds(&ic_for_watch, &power, &pin_for_watch)
+                        .iter()
+                        .flat_map(|&value| [Threshold { value, rising: true }, Threshold { value, rising: false }])
+                        .collect()
+                }),
+            );
+            self.stepped.add_supply_dependency(node, vcc_node);
+            self.stepped.add_supply_dependency(node, gnd_node);
+        }
+    }
+
     fn register_ic_read_pin_watches(&mut self) {
         for i in 0..self.ics.len() {
             let (device_index, ic) = self.ics[i].clone();
@@ -6922,6 +6974,11 @@ impl PartitionSolver for PartitionedSolver {
 
     fn power_holds(&self) -> &[digital::power::PowerHold] {
         self.power_holds_slice()
+    }
+
+    #[cfg(feature = "avr")]
+    fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
+        self.board_watches(device, pins);
     }
 
     fn holds_flag(&self) -> Option<Rc<std::cell::Cell<bool>>> {

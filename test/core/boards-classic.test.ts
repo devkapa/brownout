@@ -225,3 +225,102 @@ describe("MCU boards on the core vs classic", () => {
     }
   });
 });
+
+/**
+ * W4-AVR P3b: interrupts on board inputs and the ADC tap, against classic. The interrupt sketches have empty loops,
+ * so the core sees D2/D8 only through its crossing watch (classic sets every input each step); each ISR edge shows
+ * one classic step later, or in the same step when the ISR latency carries the core's edge past a step boundary.
+ */
+describe("MCU board interrupts and ADC on the core vs classic", () => {
+  const capacitor = (id: string, farads: number): Part =>
+    ({ id, kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: farads } }) as Part;
+
+  function sameEdges(run: Run, pins: string[], atLeast: number): number {
+    let total = 0;
+    for (const pin of pins) {
+      const net = run.core0.getNetIdForPin("U1", pin)!;
+      const core = edges(run.core, net);
+      const classic = edges(run.classic, net);
+      expect(core.length, pin).toBeGreaterThanOrEqual(atLeast);
+      expect(classic.length, pin).toBe(core.length);
+      const lags = classic.map((k, e) => k - core[e]!);
+      lags.forEach((lag, e) => expect([0, 1], `${pin} edge ${e}: lags ${lags.join(" ")}`).toContain(lag));
+      total += core.length;
+    }
+    return total;
+  }
+
+  const modes = [
+    { mode: "RISING", strap: [] as Wire[], d13: 5 },
+    { mode: "FALLING", strap: [wire("U1", "d5", "RS", "a"), wire("RS", "b", "U1", "gnd")], d13: 5 },
+    { mode: "CHANGE", strap: [wire("U1", "d4", "RS", "a"), wire("RS", "b", "U1", "gnd")], d13: 10 },
+  ];
+  for (const kind of ["arduino_uno", "arduino_nano"] as Board[]) {
+    for (const { mode, strap, d13 } of modes) {
+      it(`${kind}: attachInterrupt(D2, ${mode}) counts a 50 Hz clock's edges as classic does`, () => {
+        // A strap is 1 kohm to gnd (LOW against the 35 kohm pull-up); it sits unwired for RISING.
+        const parts = [clock("CK2", 50, 0.00135), resistor("R13", 1000), resistor("RS", 1000)];
+        const wires = [wire("CK2", "out", "U1", "d2"), wire("CK2", "gnd", "U1", "gnd"), wire("U1", "d13", "R13", "a"), wire("R13", "b", "U1", "gnd"), ...strap];
+        const run = runBoth(boardCircuit(kind, hexOf("int_edges"), parts, wires), 2000);
+        const answered = sameEdges(run, ["d13", "d12"], 0);
+        expect(edges(run.core, run.core0.getNetIdForPin("U1", "d13")!).length).toBeGreaterThanOrEqual(d13);
+        const worst = worstAligned(run, true);
+        expect(worst.skipped).toBeLessThanOrEqual(2 * answered + 40);
+        expect(worst.v, worst.where).toBeLessThan(1);
+        expect(worst.i, worst.where).toBeLessThan(1);
+      });
+    }
+
+    it(`${kind}: a PCINT on D8 (port B) toggles D7 at each clock change as classic does`, () => {
+      const parts = [clock("CK8", 40, 0.00215)];
+      const wires = [wire("CK8", "out", "U1", "d8"), wire("CK8", "gnd", "U1", "gnd")];
+      const run = runBoth(boardCircuit(kind, hexOf("pcint_b"), parts, wires), 2000);
+      sameEdges(run, ["d7"], 12);
+    });
+  }
+
+  /** The 10-bit sample adc_bits shows on D2-D11, per frame. */
+  function samples(run: Run, frames: Frame[]): number[] {
+    const nets = ["d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11"].map((p) => run.core0.getNetIdForPin("U1", p)!);
+    return frames.map((f) => nets.reduce((v, net, bit) => v | ((f.netV[net]! > 2.5 ? 1 : 0) << bit), 0));
+  }
+
+  /** Core frame `k` against classic frame `k + 1`, where both held their sample over the frame before. */
+  function worstLsb(run: Run): { worst: number; compared: number; where: string } {
+    const core = samples(run, run.core);
+    const classic = samples(run, run.classic);
+    let worst = 0;
+    let compared = 0;
+    let where = "";
+    for (let k = 20; k + 1 < core.length; k++) {
+      if (core[k] !== core[k - 1] || classic[k + 1] !== classic[k]) continue;
+      compared++;
+      const d = Math.abs(core[k]! - classic[k + 1]!);
+      if (d > worst) [worst, where] = [d, `step ${k}: core ${core[k]} classic ${classic[k + 1]}`];
+    }
+    return { worst, compared, where };
+  }
+
+  for (const kind of ["arduino_uno", "arduino_nano"] as Board[]) {
+    it(`${kind}: analogRead of a 10k/22k divider matches classic within 1 LSB`, () => {
+      const parts = [resistor("RA", 10000), resistor("RB", 22000)];
+      const wires = [wire("U1", "5v", "RA", "a"), wire("RA", "b", "U1", "a0"), wire("U1", "a0", "RB", "a"), wire("RB", "b", "U1", "gnd")];
+      const run = runBoth(boardCircuit(kind, hexOf("adc_bits"), parts, wires), 400);
+      const { worst, compared, where } = worstLsb(run);
+      expect(compared).toBeGreaterThan(300);
+      expect(worst, where).toBeLessThanOrEqual(1);
+      expect(samples(run, run.core).at(-1)).toBeGreaterThan(600);
+    });
+
+    it(`${kind}: analogRead of an RC charging node (100k into 10 uF) matches classic within 1 LSB`, () => {
+      const parts = [resistor("RC", 100000), capacitor("C1", 10e-6)];
+      const wires = [wire("U1", "5v", "RC", "a"), wire("RC", "b", "U1", "a0"), wire("U1", "a0", "C1", "a"), wire("C1", "b", "U1", "gnd")];
+      const run = runBoth(boardCircuit(kind, hexOf("adc_bits"), parts, wires), 2000);
+      const { worst, compared, where } = worstLsb(run);
+      expect(compared).toBeGreaterThan(1000);
+      expect(worst, where).toBeLessThanOrEqual(1);
+      const s = samples(run, run.core);
+      expect(s.at(-1)! - s[50]!).toBeGreaterThan(100);
+    });
+  }
+});

@@ -67,6 +67,9 @@ struct AvrState {
     host: crate::mcu::avr::host::BoardHost,
     armed: Option<f64>,
     tag: u64,
+    /// W4-AVR P3b: the board pins last asked to be watched
+    /// (`DriverRequest::BoardWatches`).
+    watched: u32,
 }
 
 impl Clone for Family {
@@ -791,6 +794,11 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         None => None,
     };
     state.host.service(now, power.powered, level, adc);
+    let watch = state.host.board.interrupt_inputs();
+    if watch != state.watched {
+        state.watched = watch;
+        out.push(DriverRequest::BoardWatches { device: DeviceId(device_index as u32), pins: watch });
+    }
     if !power.powered {
         state.armed = None;
         return;
@@ -819,7 +827,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
 #[cfg(feature = "avr")]
 fn board_family(device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    Family::Avr(Box::new(AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0 }))
+    Family::Avr(Box::new(AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0 }))
 }
 
 #[cfg(not(feature = "avr"))]
@@ -3080,6 +3088,7 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.host, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.armed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tag, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.watched, w); }
         n
     }
 }

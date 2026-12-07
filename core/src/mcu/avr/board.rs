@@ -132,6 +132,30 @@ impl AvrBoard {
         self.cpu.set_input_bit(port, bit, level);
     }
 
+    /// W4-AVR P3b: the board pins (bit per pin) whose level change an
+    /// interrupt sees, as of the last instruction run: an input (Input or
+    /// InputPullUp) with its INT0/INT1 enabled in EIMSK, or with its PCMSKn
+    /// bit set. avr8js raises PCIFR on a masked pin's change whatever PCICR
+    /// holds (`toggleInterrupt`), so the flag is kept on time even before
+    /// the sketch enables the group.
+    pub fn interrupt_inputs(&self) -> u32 {
+        let data = &self.cpu.data;
+        let mut mask = 0;
+        for pin in 0..BOARD_PINS {
+            if !matches!(self.drive[pin], PinState::Input | PinState::InputPullUp) {
+                continue;
+            }
+            let (port, bit) = port_bit(pin);
+            let cfg = super::gpio::port_config(port as usize);
+            let ext = cfg.external[bit as usize].is_some_and(|e| data[e.eimsk as usize] & (1 << e.index) != 0);
+            let pc = cfg.pin_change.is_some_and(|pc| pc.mask & (1 << bit) != 0 && data[pc.pcmsk as usize] & (1 << (bit + pc.offset)) != 0);
+            if ext || pc {
+                mask |= 1 << pin;
+            }
+        }
+        mask
+    }
+
     /// The edges since the last call, in the order the program made them.
     pub fn take_edges(&mut self) -> Vec<Edge> {
         std::mem::take(&mut self.edges)
