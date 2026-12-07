@@ -5684,6 +5684,12 @@ impl SteppedSolver {
         true
     }
 
+    /// W4AVR-16 test probe: the suppliers `node`'s partition reads.
+    #[cfg(all(test, feature = "avr"))]
+    pub(crate) fn debug_supply_deps(&self, node: usize) -> usize {
+        self.node_owner.get(&node).map_or(0, |&(p, _)| self.partitions[&p].supply_deps.len())
+    }
+
     /// Whether `reader` already watches `node` (W4-AVR P3b: a board's
     /// interrupt watches come and go with its firmware's configuration).
     #[cfg(feature = "avr")]
@@ -5708,6 +5714,11 @@ impl SteppedSolver {
             if w.is_empty() {
                 part.watches.remove(&local);
             }
+        }
+        // W4AVR-16 (0c): every supplier came in with a watch
+        // (`add_supply_dependency`), so with the last watch gone none is left.
+        if part.watches.is_empty() {
+            part.supply_deps.clear();
         }
     }
 

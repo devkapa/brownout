@@ -183,3 +183,52 @@ fn an_int0_input_is_watched_and_interrupts_at_its_crossing() {
     e.advance(cross + 20e-6).unwrap();
     assert!(d13_high(&e), "the ISR answered the crossing at {cross} within 20 us");
 }
+
+/// W4AVR-16 (0a): a watch change inside an instant that fails is rolled back
+/// with it. The board's `watched` goes back with its family; before the fix
+/// the solver kept the change, so a rolled-back disable left D2 unwatched
+/// while the board believed it watched, and the pin never fired again.
+#[test]
+fn a_rolled_back_watch_change_puts_the_solver_s_watch_back() {
+    use crate::events::DeviceId;
+    use crate::solve::PartitionSolver;
+    let mut p = uno(INT_EDGES);
+    p.devices.push(dev(kinds::CAPACITOR, 25, &[4, 0], vec![1e-6, 0.0, 0.0]));
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(0.05).unwrap();
+    let s = e.debug_solver_concrete_mut();
+    assert!(s.debug_board_watch(4, DeviceId(0)).0, "INT0 enabled watches D2");
+    let token = s.begin_instant();
+    s.set_board_watches(DeviceId(0), 0);
+    assert!(!s.debug_board_watch(4, DeviceId(0)).0);
+    s.rollback_instant(token);
+    assert!(s.debug_board_watch(4, DeviceId(0)).0, "the rolled-back disable is undone");
+    e.set_params(&[(1, 0, 5.0)]).unwrap();
+    e.advance(0.06).unwrap();
+    assert!(d13_high(&e), "the ISR still answers D2");
+}
+
+/// W4AVR-16 (0c): the last board watch leaving a partition takes the
+/// suppliers its watches brought. A board's pins share its 5v/gnd partition,
+/// so its own watches bring none; the supplier here is planted the way a
+/// watch adds one (`add_supply_dependency`), on a forced-stepped RC that is a
+/// partition of its own.
+#[test]
+fn unwatching_a_board_pin_drops_the_supplier_its_watch_added() {
+    use crate::events::DeviceId;
+    use crate::solve::PartitionSolver;
+    let mut p = uno(INT_EDGES);
+    p.devices.push(dev(kinds::CAPACITOR, 25, &[4, 0], vec![1e-6, 0.0, 0.0]));
+    p.node_count = 25;
+    p.devices.push(dev(kinds::RESISTOR, 26, &[1, 24], vec![1000.0]));
+    p.devices.push(dev(kinds::CAPACITOR, 27, &[24, 0], vec![1e-6, 0.0, 0.0]));
+    p.options.force_stepped = true;
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(0.05).unwrap();
+    let s = e.debug_solver_concrete_mut();
+    assert_ne!(s.partition_of_node(4), s.partition_of_node(24));
+    s.debug_add_supplier(4, 24);
+    assert_eq!(s.debug_board_watch(4, DeviceId(0)), (true, 1), "D2 watched, reading node 24's partition");
+    s.set_board_watches(DeviceId(0), 0);
+    assert_eq!(s.debug_board_watch(4, DeviceId(0)), (false, 0), "no watch, no supplier");
+}

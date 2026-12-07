@@ -192,3 +192,35 @@ fn a_pcint_on_port_b_answers_each_change_at_its_instant() {
     assert!(isr[0] - up > 0.0 && isr[0] - up < 20e-6, "{isr:?}");
     assert!(isr[1] - down > 0.0 && isr[1] - down < 20e-6, "{isr:?}");
 }
+
+/// W4AVR-16 (0d), information only: what one run-ahead checkpoint (a board
+/// clone, flash shared) costs.
+#[test]
+#[ignore]
+fn checkpoint_clone_cost() {
+    let host = BoardHost::new(hex_words(INT_EDGES), 0.0);
+    let n = 200_000;
+    let t = std::time::Instant::now();
+    let mut keep = 0usize;
+    for _ in 0..n {
+        let c = std::hint::black_box(host.board.clone());
+        keep += c.cpu.data.len();
+    }
+    let ns = t.elapsed().as_nanos() as f64 / n as f64;
+    eprintln!("CLONE {ns:.1} ns per board clone (data {} B, {keep})", host.board.cpu.data.len());
+}
+
+/// W4AVR-16 (0d), information only: a busy Nano (D3 echoed on D13, so it
+/// stops at every read) with and without INT0 attached, host time per
+/// simulated second. The difference is the checkpoint clones.
+#[test]
+#[ignore]
+fn busy_nano_interrupt_checkpoint_cost() {
+    for (name, hex) in [("noint", include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex")), ("int", include_str!("../../../../test/sim/engine/__fixtures__/busy_int.hex"))] {
+        let mut host = BoardHost::new(hex_words(hex), 0.0);
+        run(&mut host, 0.05, 13, |_| true, |_, _| false, &[]);
+        let t = std::time::Instant::now();
+        let edges = run(&mut host, 0.55, 13, |_| true, |now, p| p == 3 && (now * 1000.0) as u64 % 2 == 1, &[]);
+        eprintln!("BUSY {name}: {:.1} ms per sim s, {} D13 edges", t.elapsed().as_secs_f64() * 2000.0, edges.len());
+    }
+}

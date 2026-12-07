@@ -3468,6 +3468,14 @@ pub struct PartitionedSolver {
     /// stepped solver while a ramp runs. A window holds the `Rc` it found.
     wave: Rc<live::RampEval>,
     w_wave: Option<Rc<live::RampEval>>,
+    /// W4-AVR P3b: each board's crossing-watch set as last asked
+    /// (`set_board_watches`), and its pre-image at the first change inside a
+    /// rollback window: the stepped watches are not in the stepped journal,
+    /// so a failed instant puts the sets back through this.
+    #[cfg(feature = "avr")]
+    board_sets: Vec<(DeviceId, u32)>,
+    #[cfg(feature = "avr")]
+    w_board_sets: Option<Vec<(DeviceId, u32)>>,
     /// waveform source -> the forest entries under it, resolution order;
     /// and every partition reading a node under it.
     wave_entries: crate::shared::Shared<[Vec<u32>]>,
@@ -4013,6 +4021,10 @@ impl PartitionedSolver {
             bill_log: Vec::new(),
             wave: Rc::new(live::RampEval::default()),
             w_wave: None,
+            #[cfg(feature = "avr")]
+            board_sets: Vec::new(),
+            #[cfg(feature = "avr")]
+            w_board_sets: None,
             wave_entries: Vec::new().into(),
             wave_parts: Vec::new().into(),
             node_parts: Vec::new().into(),
@@ -4214,6 +4226,43 @@ impl PartitionedSolver {
     /// recomputed from the live voltages as every IC watch's is.
     #[cfg(feature = "avr")]
     fn board_watches(&mut self, device: DeviceId, pins: u32) {
+        if self.window && self.w_board_sets.is_none() {
+            self.w_board_sets = Some(self.board_sets.clone());
+        }
+        match self.board_sets.iter_mut().find(|(d, _)| *d == device) {
+            Some(entry) => entry.1 = pins,
+            None => self.board_sets.push((device, pins)),
+        }
+        self.apply_board_watches(device, pins);
+    }
+
+    /// W4AVR-16 test probes: whether the board at `device` watches `node`,
+    /// and how many suppliers `node`'s stepped partition reads.
+    #[cfg(test)]
+    pub(crate) fn debug_board_watch(&self, node: usize, device: DeviceId) -> (bool, usize) {
+        (self.stepped.watches_node(node, device), self.stepped.debug_supply_deps(node))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_add_supplier(&mut self, node: usize, supply_node: usize) {
+        self.stepped.add_supply_dependency(node, supply_node);
+    }
+
+    /// W4AVR-16 (0a): puts back the board watch sets a failed instant
+    /// changed (the board's `watched` goes back with its family, so the two
+    /// agree again).
+    #[cfg(feature = "avr")]
+    fn rollback_board_watches(&mut self) {
+        let Some(old) = self.w_board_sets.take() else { return };
+        let now = std::mem::replace(&mut self.board_sets, old);
+        for (device, _) in now {
+            let pins = self.board_sets.iter().find(|(d, _)| *d == device).map_or(0, |e| e.1);
+            self.apply_board_watches(device, pins);
+        }
+    }
+
+    #[cfg(feature = "avr")]
+    fn apply_board_watches(&mut self, device: DeviceId, pins: u32) {
         let Some((_, ic)) = self.ics.iter().find(|(d, _)| *d == device.0 as usize).cloned() else { return };
         for pin in 0..crate::mcu::avr::board::BOARD_PINS.min(ic.logic.len()) {
             let node = ic.logic[pin].node;
@@ -6587,6 +6636,10 @@ impl PartitionSolver for PartitionedSolver {
             e.w_saved = None;
         }
         self.w_wave = None;
+        #[cfg(feature = "avr")]
+        {
+            self.w_board_sets = None;
+        }
     }
 
     /// Undoes the logs newest first (a slot written twice ends at its first
@@ -6664,6 +6717,8 @@ impl PartitionSolver for PartitionedSolver {
             self.sync_ramps();
             self.sync_wave_state();
         }
+        #[cfg(feature = "avr")]
+        self.rollback_board_watches();
         if self.source_set {
             self.sync_static_fixed();
             self.rejudge_const_power();
@@ -8300,6 +8355,8 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.bill_log, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wave, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.w_wave, w); }
+        #[cfg(feature = "avr")] { n += crate::snapshot::HeapBytes::heap_bytes(&self.board_sets, w); }
+        #[cfg(feature = "avr")] { n += crate::snapshot::HeapBytes::heap_bytes(&self.w_board_sets, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wave_entries, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wave_parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_parts, w); }

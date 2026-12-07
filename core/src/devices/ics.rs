@@ -933,6 +933,13 @@ impl DeviceEvaluator for IcEvaluator {
             entry.family = family;
             entry.last_reads = last_reads;
             entry.family_slots = family_slots;
+            // W4AVR-16 (0a): the solver's board watches are not in this
+            // snapshot, so the board sends its set again at its next
+            // evaluation (no set is all ones: a board has 20 pins).
+            #[cfg(feature = "avr")]
+            if let Family::Avr(state) = &mut entry.family {
+                state.watched = u32::MAX;
+            }
         }
         // Whatever the snapshot held may differ from what was last published.
         for at in 0..self.ics.len() {
