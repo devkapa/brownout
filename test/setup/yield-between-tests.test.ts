@@ -6,7 +6,7 @@
  * has waited out its 60 s timeout behind them fails the run with `Timeout calling "onTaskUpdate"` (CI, 2026-12-06).
  */
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { MessageChannel } from "node:worker_threads";
 
 describe("the event loop between tests", () => {
@@ -26,5 +26,18 @@ describe("the event loop between tests", () => {
 
   it("has read it before the next test starts", () => {
     expect(delivered).toBe(true);
+  });
+});
+
+describe("the yield under fake timers", () => {
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
+  // vitest fakes setImmediate by default, so a yield through the global one would wait forever (until the 10 s hook
+  // timeout) after a test that left fake timers on. The yield holds the real one.
+  it("still ends after a test that leaves fake timers on", () => {
+    vi.useFakeTimers();
+    expect(vi.isFakeTimers()).toBe(true);
   });
 });

@@ -37650,6 +37650,14 @@
           "kinds": [],
           "reason": "guards the shared vitest setup (test/setup/yield-between-tests.ts); no engine. Nothing for gate 1 to run; the case stays in `pnpm test` as written.",
           "disposition": "engine-independent"
+        },
+        {
+          "describe": "the yield under fake timers",
+          "name": "still ends after a test that leaves fake timers on",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "guards the shared vitest setup (test/setup/yield-between-tests.ts); no engine. Nothing for gate 1 to run; the case stays in `pnpm test` as written.",
+          "disposition": "engine-independent"
         }
       ]
     }

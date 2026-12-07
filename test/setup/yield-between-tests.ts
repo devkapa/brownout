@@ -15,8 +15,13 @@ import { afterEach } from "vitest";
  * A timer would resume in the timers phase, before the poll phase. The cost is two loop turns a test.
  *
  * This bounds the wait to one test's own run time, so a single synchronous test must still finish in under 60 s.
+ *
+ * The real `setImmediate`, held at load: `vi.useFakeTimers()` fakes the global one by default, and a test that left
+ * fake timers on would otherwise hang this hook until its timeout.
  */
+const realSetImmediate = globalThis.setImmediate;
+
 afterEach(async () => {
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => realSetImmediate(resolve));
+  await new Promise<void>((resolve) => realSetImmediate(resolve));
 });
