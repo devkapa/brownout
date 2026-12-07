@@ -10,7 +10,7 @@ export default defineConfig({
     include: ["test/**/*.slow.test.ts"],
     environment: "node",
     globalSetup: ["test/setup/build-core.ts"],
-    setupFiles: ["test/setup/register-mcu-modules.ts"],
+    setupFiles: ["test/setup/register-mcu-modules.ts", "test/setup/yield-between-tests.ts"],
     testTimeout: 900_000,
   },
 });

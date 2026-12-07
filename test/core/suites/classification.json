@@ -37631,6 +37631,27 @@
           ]
         }
       ]
+    },
+    {
+      "file": "test/setup/yield-between-tests.test.ts",
+      "cases": [
+        {
+          "describe": "the event loop between tests",
+          "name": "posts a message, as the main process posts an RPC reply",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "guards the shared vitest setup (test/setup/yield-between-tests.ts); no engine. Nothing for gate 1 to run; the case stays in `pnpm test` as written.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "the event loop between tests",
+          "name": "has read it before the next test starts",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "guards the shared vitest setup (test/setup/yield-between-tests.ts); no engine. Nothing for gate 1 to run; the case stays in `pnpm test` as written.",
+          "disposition": "engine-independent"
+        }
+      ]
     }
   ]
 }
