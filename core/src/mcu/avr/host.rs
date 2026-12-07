@@ -103,7 +103,7 @@ impl BoardHost {
     /// `now`, and runs ahead to the next stop. Returns whether a shown drive
     /// state changed. Idempotent within one instant: a second call at the
     /// same `now` finds nothing due.
-    pub fn service(&mut self, now: f64, powered: bool, level: impl Fn(usize) -> bool, adc_volts: impl Fn(usize) -> f64) -> bool {
+    pub fn service(&mut self, now: f64, powered: bool, level: impl Fn(usize) -> bool, adc_volts: impl Fn(usize) -> Option<f64>) -> bool {
         if !powered {
             if self.off_since.is_none() {
                 self.off_since = Some(now);
@@ -134,8 +134,13 @@ impl BoardHost {
                         }
                     }
                     Stop::AdcStart => {
+                        // A channel with no pin (the Uno's a6/a7 are not
+                        // bonded out) is never set, as classic never sets
+                        // it: it keeps avr8js's default `channelValues`.
                         for ch in 0..8 {
-                            self.board.cpu.set_adc_channel(ch, adc_volts(ch));
+                            if let Some(v) = adc_volts(ch) {
+                                self.board.cpu.set_adc_channel(ch, v);
+                            }
                         }
                     }
                     Stop::Edge | Stop::Deadline => {}

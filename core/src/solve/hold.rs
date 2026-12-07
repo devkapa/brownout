@@ -483,6 +483,10 @@ pub(crate) fn group_edge<'a>(ics: impl Iterator<Item = &'a digital::IcRecord>, f
     for ic in ics {
         let (lo, hi) = digital::levels::power_window(ic);
         let e = if floor { lo } else { hi };
+        // At a ceiling, a chip with none (a board's is infinite, P3-a) offers no edge.
+        if e == f64::INFINITY {
+            continue;
+        }
         let better = |a: f64, b: f64| (a - near).abs() < (b - near).abs() || ((a - near).abs() == (b - near).abs() && if floor { a > b } else { a < b });
         if best.is_nan() || better(e, best) {
             best = e;

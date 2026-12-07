@@ -303,7 +303,9 @@ impl IcRecord {
                 vcc: pin(0, 0),
                 gnd: pin(1, 0),
                 logic: (2..device.pins.len()).map(|i| pin(i, device.blob[i - 1] as u32)).collect(),
-                vcc_min: 0.0,
+                // The window's floor is the strict 3 V verdict, its ceiling
+                // none (`levels::power_window`, P3-a).
+                vcc_min: power::BOARD_VCC_MIN,
                 vcc_max: f64::INFINITY,
                 ttl: false,
                 // Not a CMOS part: the branch where `power` asks for a board

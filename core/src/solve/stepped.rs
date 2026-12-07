@@ -3246,6 +3246,8 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
             .ics
             .iter()
             .filter(|(m, mic)| ic_ctx.bnd.hold(*m).is_free() && ic_ctx.slides.get(*m).copied().unwrap_or(false) && !mic.vcc.open && !mic.gnd.open && (mic.vcc.node, mic.gnd.node) == (ic.vcc.node, ic.gnd.node))
+            // At a ceiling, a chip with none (a board's is infinite, P3-a) is no mate.
+            .filter(|(_, mic)| floor || digital::levels::power_window(mic).1 < f64::INFINITY)
             .map(|(m, mic)| (*m, mic))
             .collect();
         let edges: Vec<f64> = mates.iter().map(|&(_, mic)| if floor { digital::levels::power_window(mic).0 } else { digital::levels::power_window(mic).1 }).collect();
@@ -3405,7 +3407,9 @@ fn slide_levels_step(
     if !starving.iter().all(|&(d, v)| may(d, ic_of(d)) && (v < digital::levels::power_window(ic_of(d)).0) == floor) {
         return None;
     }
-    let cand: Vec<usize> = gated.iter().filter(|&&(d, ic)| is_starving(d) || (ic_ctx.bnd.hold(d).is_free() && may(d, ic))).map(|g| g.0).collect();
+    // At a ceiling, a chip with none (a board's is infinite, P3-a) is no
+    // candidate; a starving one is below its floor, so `floor` holds for it.
+    let cand: Vec<usize> = gated.iter().filter(|&&(d, ic)| is_starving(d) || (ic_ctx.bnd.hold(d).is_free() && may(d, ic))).filter(|&&(_, ic)| floor || digital::levels::power_window(ic).1 < f64::INFINITY).map(|g| g.0).collect();
     let edges: Vec<f64> = cand
         .iter()
         .map(|&d| {

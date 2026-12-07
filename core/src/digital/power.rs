@@ -52,6 +52,16 @@ const GATE_R_OUT: f64 = 50.0;
 /// An MCU board runs while `v(5v) - v(gnd)` is strictly above this.
 const BOARD_POWERED_V: f64 = 3.0;
 
+/// The least `f64` above [`BOARD_POWERED_V`]: a board's power-window floor
+/// (`levels::power_window`), so a crossing watch there flips the strict
+/// verdict at the crossing instant (P3-a).
+pub const BOARD_POWER_FLOOR: f64 = f64::from_bits(BOARD_POWERED_V.to_bits() + 1);
+
+/// A board record's `vcc_min`: the one `f64` whose `* 0.9` is exactly
+/// [`BOARD_POWER_FLOOR`], so `levels::power_window` stays base's multiply
+/// (W4AVR-14; pinned by the kernel test on the board's window).
+pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x400a_aaaa_aaaa_aaac);
+
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
 /// digital-slot readout asks it of every IC at every completed instant) skips
@@ -80,7 +90,7 @@ pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
 /// off the logic ICs' path: past `!ic.plain` and inside `cmos_ratio`'s
 /// branch, which a board's record sets (W4AVR-8).
 #[inline(always)]
-fn is_board(ic: &IcRecord) -> bool {
+pub(crate) fn is_board(ic: &IcRecord) -> bool {
     debug_assert_eq!(cfg!(feature = "avr") && ic.kind >= crate::kinds::ARDUINO_UNO, super::is_mcu_board(ic.kind));
     cfg!(feature = "avr") && ic.kind >= crate::kinds::ARDUINO_UNO
 }

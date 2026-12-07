@@ -1508,7 +1508,8 @@ impl PartitionedSolver {
                 (false, true) => [self.voltages[ic.vcc.node] - hi, self.voltages[ic.vcc.node] - lo],
                 _ => continue,
             };
-            for e in edges.into_iter().filter(|&e| dir * e < v.abs()) {
+            // A board's ceiling is infinite (P3-a): no edge there.
+            for e in edges.into_iter().filter(|&e| dir * e < v.abs() && e.is_finite()) {
                 match best.as_mut() {
                     Some((b, list)) if (dir * e - dir * *b).abs() <= rails::REACHED_REL * e.abs().max(1.0) => list.push(*d),
                     Some((b, _)) if dir * e < dir * *b => {}
@@ -1536,12 +1537,19 @@ impl PartitionedSolver {
             let (lo, hi) = (ic.vcc_min * 0.9, ic.vcc_max * 1.1);
             match (ic.vcc.node == rail, ic.gnd.node == rail) {
                 (true, false) => {
+                    // A board's ceiling is infinite (P3-a): no edge there.
                     let g = self.voltages[ic.gnd.node];
-                    out.extend([g + lo, g + hi]);
+                    out.push(g + lo);
+                    if hi < f64::INFINITY {
+                        out.push(g + hi);
+                    }
                 }
                 (false, true) => {
                     let c = self.voltages[ic.vcc.node];
-                    out.extend([c - hi, c - lo]);
+                    if hi < f64::INFINITY {
+                        out.push(c - hi);
+                    }
+                    out.push(c - lo);
                 }
                 _ => {}
             }
@@ -3174,7 +3182,14 @@ impl PartitionedSolver {
                 windows.push(vg + hi);
             }
         }
-        sort_dedup_memo(SORT_WINDOWS, windows)
+        // A board's ceiling is infinite (P3-a): sorted last, it is dropped
+        // here rather than tested per IC in the loop, which every battery
+        // rail step runs (W4AVR-14: the per-IC test cost the SAP-1 0.1 %).
+        let mut windows = sort_dedup_memo(SORT_WINDOWS, windows);
+        if windows.last() == Some(&f64::INFINITY) {
+            windows.pop();
+        }
+        windows
     }
 
     /// The threshold functions of the implied trajectory at `now`.
@@ -4062,7 +4077,14 @@ impl PartitionedSolver {
             // power window (W1c points 1a and 4).
             let hold = self.power_hold(d as usize);
             let (lo, hi) = digital::levels::power_window(ic);
-            let edges: Vec<f64> = if hold.is_free() { vec![lo, hi] } else { hold.release.map(|r| r.level).into_iter().collect() };
+            // A board's ceiling is infinite (P3-a): no threshold there.
+            let edges: Vec<f64> = if !hold.is_free() {
+                hold.release.map(|r| r.level).into_iter().collect()
+            } else if hi < f64::INFINITY {
+                vec![lo, hi]
+            } else {
+                vec![lo]
+            };
             if ic.vcc.node == node {
                 thresholds.extend(edges.iter().map(|e| vg + e));
             }
@@ -4531,7 +4553,8 @@ impl PartitionedSolver {
                 (false, true) => [self.voltages[ic.vcc.node] - hi, self.voltages[ic.vcc.node] - lo],
                 _ => continue,
             };
-            edges.extend(rails.iter().map(|&u| (dir * u, *d)).filter(|&(w, _)| w <= top && w > floor));
+            // A board's ceiling is infinite (P3-a): no rail there.
+            edges.extend(rails.iter().filter(|u| u.is_finite()).map(|&u| (dir * u, *d)).filter(|&(w, _)| w <= top && w > floor));
         }
         if edges.is_empty() && floor > f64::NEG_INFINITY {
             return Ok(());

@@ -787,8 +787,8 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     let logic = &ic.logic;
     let level = |pin: usize| voltages[logic[pin].node] >= vth;
     let adc = |ch: usize| match logic.get(14 + ch) {
-        Some(p) => voltages[p.node].clamp(0.0, vs),
-        None => 0.0,
+        Some(p) => Some(voltages[p.node].clamp(0.0, vs)),
+        None => None,
     };
     state.host.service(now, power.powered, level, adc);
     if !power.powered {

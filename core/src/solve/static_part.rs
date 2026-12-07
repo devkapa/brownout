@@ -2767,7 +2767,9 @@ impl StaticPartitionSolver {
         if !starving.iter().all(|&(k, v)| may(self, k) && (v < digital::levels::power_window(&ic_of(self, k)).0) == floor) {
             return None;
         }
-        let cand: Vec<usize> = (0..gated.len()).filter(|&k| is_starving(k) || (before[k].is_free() && may(self, k))).collect();
+        // At a ceiling, a chip with none (a board's is infinite, P3-a) is no
+        // candidate; a starving one is below its floor, so `floor` holds for it.
+        let cand: Vec<usize> = (0..gated.len()).filter(|&k| is_starving(k) || (before[k].is_free() && may(self, k))).filter(|&k| floor || digital::levels::power_window(&ic_of(self, k)).1 < f64::INFINITY).collect();
         let edges: Vec<f64> = cand
             .iter()
             .map(|&k| {
