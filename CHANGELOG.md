@@ -1,5 +1,15 @@
 # brownout
 
+## 0.9.0
+
+### Minor Changes
+
+- dc7a9f5: A new component kind, `resistor_array_sip`, with its catalog part `resistor-array-sip`: the Bourns 4608X-102 isolated resistor network, an 8-pin SIP whose four resistors each sit across two adjacent pins (`a1`-`b1` to `a4`-`b4`). Both engines run it exactly as `resistor_array` (the same four channels, the same per-channel overload and the same core record), so it only differs in its rating: 0.30 W per resistor and ±2 % from the datasheet, against the DIP array's 0.125 W and ±5 %. Existing `resistor_array` circuits are unchanged.
+
+### Patch Changes
+
+- 04a348e: On the classic engine, chips clocked by an Arduino or Pico now see each other's outputs change in the middle of an MCU step, in time order. Before, a chip whose input was another chip's output read that input as it stood before the step, so in a 74HC595 chain fed by `shiftOut()` only the first chip got the right bits (the second held 0x00 where it should have held 0x5C), an EEPROM addressed by 595s was written at the address from before the latch pulse, and a 74HC165 loading a 595's outputs, a 74LS161 cascade (RCO into the next counter's ENT/ENP) and a 74HC74 ripple stage missed what happened inside the step. The 28C16 and 28C256 now also replay an MCU's pin edges: a `/WE` pulse from `digitalWrite(LOW)` then `digitalWrite(HIGH)` lasts a few microseconds and was almost always missed, so most bytes an EEPROM programmer sketch wrote never landed. Circuits without such a chain step exactly as before. The Rust/WASM core already handled both cases.
+
 ## 0.8.0
 
 ### Minor Changes
