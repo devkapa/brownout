@@ -267,3 +267,66 @@ fn unwatching_a_board_pin_drops_the_supplier_its_watch_added() {
     s.set_board_watches(DeviceId(0), 0);
     assert_eq!(s.debug_board_watch(4, DeviceId(0)), (false, 0), "no watch, no supplier");
 }
+
+/// The reload carry (W4-AVR P3b, item 2): `uno(hex)` loaded at `t` with the
+/// records `taken` off another engine.
+fn reloaded(hex: &str, t: f64, taken: &[f64]) -> Engine {
+    let mut p = uno(hex);
+    p.options.start_time = t;
+    p.carry = taken.to_vec();
+    Engine::load(&p).unwrap()
+}
+
+fn d13_trace(e: &mut Engine, from: f64, to: f64) -> Vec<bool> {
+    let mut out = Vec::new();
+    let mut t = from;
+    while t < to {
+        e.advance(t).unwrap();
+        out.push(d13_high(e));
+        t += 0.01;
+    }
+    out
+}
+
+#[test]
+fn a_reload_with_the_same_hex_carries_the_running_board() {
+    let mut whole = Engine::load(&uno(BLINK)).unwrap();
+    let mut first = Engine::load(&uno(BLINK)).unwrap();
+    first.advance(0.73).unwrap();
+    let taken = first.carry_take().unwrap().to_vec();
+    assert_eq!(super::host::carried_held(), 1, "the take stashes the board");
+    let mut carried = reloaded(BLINK, 0.73, &taken);
+    assert_eq!(super::host::carried_held(), 0, "the load claims it");
+    drop(first);
+    let want = d13_trace(&mut whole, 0.74, 2.3);
+    assert_eq!(d13_trace(&mut carried, 0.74, 2.3), want, "the carried board runs on as the one never reloaded");
+    // Cold, the program restarts at the reload: its toggles move by 0.73 s.
+    let mut cold = reloaded(BLINK, 0.73, &[]);
+    assert_ne!(d13_trace(&mut cold, 0.74, 2.3), want);
+}
+
+#[test]
+fn a_reload_with_another_hex_or_no_record_starts_the_board_cold() {
+    let mut first = Engine::load(&uno(BLINK)).unwrap();
+    first.advance(0.73).unwrap();
+    let taken = first.carry_take().unwrap().to_vec();
+    let mut other = reloaded(PIN_ECHO, 0.73, &taken);
+    let mut cold = reloaded(PIN_ECHO, 0.73, &[]);
+    assert_eq!(d13_trace(&mut other, 0.74, 1.5), d13_trace(&mut cold, 0.74, 1.5));
+    // A second take drops the first's board; dropping the engine, its own.
+    first.carry_take().unwrap();
+    assert_eq!(super::host::carried_held(), 1);
+    drop(first);
+    assert_eq!(super::host::carried_held(), 0, "a take nobody loads is released with its engine");
+}
+
+#[test]
+fn a_snapshot_restores_the_board_with_the_circuit() {
+    let mut e = Engine::load(&uno(BLINK)).unwrap();
+    e.advance(0.37).unwrap();
+    let snap = e.snapshot();
+    let want = d13_trace(&mut e, 0.38, 1.9);
+    e.restore(&snap);
+    assert_eq!(d13_trace(&mut e, 0.38, 1.9), want);
+    assert_eq!(super::host::carried_held(), 0, "a snapshot stashes nothing");
+}

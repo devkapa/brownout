@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { CoreEngine } from "../../src/core/engine.js";
+import { CORE_KIND_CODES, CORE_RECORD_SHAPES } from "../../src/core/kinds.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 
@@ -323,4 +324,63 @@ describe("MCU board interrupts and ADC on the core vs classic", () => {
       expect(s.at(-1)! - s[50]!).toBeGreaterThan(100);
     });
   }
+});
+
+describe("MCU board carried across a reload (W4-AVR P3b item 2)", () => {
+  // Classic keeps a running board through a reload and reboots it only on a new hex (SE:3416); usb_power is not
+  // live, its toggle is such a reload (orchestrator ruling, option (a)).
+  function reloadRun(edit: (c: SimCircuit) => SimCircuit, at: number, steps: number): Run {
+    const parts = [resistor("R13", 1000)];
+    const wires = [wire("U1", "d13", "R13", "a"), wire("R13", "b", "U1", "gnd")];
+    const before = boardCircuit("arduino_uno", hexOf("blink"), parts, wires);
+    const classic = new SimEngine();
+    classic.load(before);
+    const core = new CoreEngine();
+    core.load(before);
+    const out: Run = { classic: [], core: [], core0: core };
+    for (let i = 1; i <= steps; i++) {
+      if (i === at) {
+        const after = edit(before);
+        classic.load(after);
+        core.load(after);
+      }
+      classic.step(H);
+      core.advance(i * H);
+      out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() } });
+      out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() } });
+    }
+    return out;
+  }
+  // Classic's edge lands a step after the core's (step-then-read), so an edge in the last steps is in one list only.
+  const d13Edges = (run: Run, frames: Frame[]) => edges(frames, run.core0.getNetIdForPin("U1", "d13")!).filter((k) => k < frames.length - 2);
+  // blink toggles D13 every 12.5 ms (125 steps); a reload at a whole number of periods would hide a reboot.
+  const AT = 3060;
+
+  it("an edit elsewhere keeps the board running: blink's toggles stay where classic's are", () => {
+    const run = reloadRun((c) => ({ ...c, components: [...c.components, resistor("RX", 4700)] }), AT, 11000);
+    const core = d13Edges(run, run.core);
+    const classic = d13Edges(run, run.classic);
+    expect(core.length).toBeGreaterThanOrEqual(2);
+    expect(classic.length).toBe(core.length);
+    classic.forEach((k, e) => expect([0, 1], `edge ${e}: ${classic.join(" ")} vs ${core.join(" ")}`).toContain(k - core[e]!));
+  });
+
+  it("a new hex reboots the board, as classic's does", () => {
+    // blink from a cold start at the reload: its toggles move by the reload's place in its period, on both.
+    const run = reloadRun((c) => ({ ...c, components: c.components.map((p) => (p.id === "U1" ? { ...p, params: { ...p.params, hex: `${p.params.hex}\n` } } : p)) }), AT, 11000);
+    const core = d13Edges(run, run.core);
+    // Classic's rebooted board drives a step late: the reset's input-low shows in the reload's frame only (a
+    // one-frame pulse, the reboot's mark); the core's board has set D13 again 4 us into that step.
+    const raw = d13Edges(run, run.classic);
+    expect(raw.slice(raw.indexOf(AT - 1), raw.indexOf(AT - 1) + 2)).toEqual([AT - 1, AT]);
+    const classic = raw.filter((k, j) => raw[j + 1] !== k + 1 && raw[j - 1] !== k - 1);
+    expect(classic.length).toBe(core.length);
+    classic.forEach((k, e) => expect([0, 1], `edge ${e}: ${classic.join(" ")} vs ${core.join(" ")}`).toContain(k - core[e]!));
+    const keptRun = reloadRun((c) => ({ ...c, components: [...c.components, resistor("RX", 4700)] }), AT, 11000);
+    expect(d13Edges(keptRun, keptRun.core)).not.toEqual(core);
+  });
+
+  it("usb_power is no live param on the core", () => {
+    for (const kind of ["arduino_uno", "arduino_nano"] as const) expect(CORE_RECORD_SHAPES.get(CORE_KIND_CODES[kind])!.liveParams).toEqual([]);
+  });
 });

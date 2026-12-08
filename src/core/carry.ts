@@ -25,7 +25,11 @@
  *   cold on every reload (N5 item 2);
  * - a battery's charge only onto the same authored charge and catalog part;
  * - a limited PSU's regime by id; a thermal model's temperature only onto
- *   the same catalog part and profile, the device's other slow state by id.
+ *   the same catalog part and profile, the device's other slow state by id;
+ * - an MCU board's token (the whole running board, held in the core) by id,
+ *   onto the same kind with the same hex or an empty one (classic's reload
+ *   keeps the running `ArduinoMcu` unless a new hex is uploaded, SE:3416);
+ *   a `usb_power` toggle is such a reload.
  * A family or version this side does not know is dropped (the new device
  * starts cold).
  */
@@ -48,6 +52,7 @@ export const CARRY_FAMILY = {
   coupled: 9,
   thermistor: 10,
   kernelCharge: 11,
+  board: 12,
 } as const;
 
 /** Every family's layout version this side reads. */
@@ -184,13 +189,28 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
   const carriedById = new Set<string>();
   // A crystal is several device records under one id (compile/magnetics.ts): each carries onto the record at its own place.
   const recordsOf = (s: CarrySource, id: string) => s.compiled.devices.flatMap((d, i) => (d.componentId === id ? [i] : []));
+  // So is an MCU board (the board and its rails' parts, each with its own slow record): by id alone they would all
+  // land on the last record, the board's token on a rail and the rails' records on one device twice.
+  const placesOf = (s: CarrySource) => {
+    const m = new Map<string, number[]>();
+    s.compiled.devices.forEach((d, i) => {
+      const list = m.get(d.componentId);
+      if (list) list.push(i);
+      else m.set(d.componentId, [i]);
+    });
+    return m;
+  };
+  const fromPlaces = placesOf(from);
+  const toPlaces = placesOf(to);
 
   for (const r of records) {
     if (!KNOWN.has(r.family) || r.version !== CARRY_VERSION) continue;
     const old = from.compiled.devices[r.device];
     if (!old || !isComponent(old.componentId)) continue;
     const id = old.componentId;
-    const at = newIndex.get(id);
+    const places = fromPlaces.get(id)!;
+    const newPlaces = toPlaces.get(id);
+    const at = places.length > 1 ? (newPlaces?.length === places.length ? newPlaces[places.indexOf(r.device)] : undefined) : newIndex.get(id);
     const next = at === undefined ? undefined : to.compiled.devices[at];
     if (at === undefined || !next) continue;
     const sameKind = next.kind === old.kind;
@@ -250,6 +270,12 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
         if (sameKind && a && b && authoredBatteryCharge(a) === authoredBatteryCharge(b) && (a.catalogUid ?? null) === (b.catalogUid ?? null)) {
           out.push({ ...r, device: at });
         }
+        break;
+      }
+      case CARRY_FAMILY.board: {
+        const before = String(componentOf(from, id)?.params.hex ?? "");
+        const after = String(componentOf(to, id)?.params.hex ?? "");
+        if (sameKind && (after === before || after === "")) out.push({ ...r, device: at });
         break;
       }
       case CARRY_FAMILY.psu:

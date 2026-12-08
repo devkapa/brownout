@@ -664,6 +664,22 @@ impl IcEvaluator {
         use crate::carry;
         let (mut drivers, mut timers) = (Vec::new(), Vec::new());
         for r in carry::records(block)? {
+            // A board carried onto the same program comes back whole (the
+            // host maps it onto the same id, kind and hex); onto other
+            // flash, or with its token no longer held, it starts cold. An
+            // empty hex keeps the old program, as classic's reload does.
+            #[cfg(feature = "avr")]
+            if carry::known(&r) && r.family == carry::FAMILY_BOARD {
+                if let Some(Family::Avr(state)) = self.ics.iter_mut().find(|e| e.device_index == r.device).map(|e| &mut e.family) {
+                    if let Some(host) = crate::mcu::avr::host::claim_carried(r.values[0] as u32) {
+                        let fresh = &state.host.board.cpu.prog;
+                        if fresh.is_empty() || **fresh == *host.board.cpu.prog {
+                            state.host = host;
+                        }
+                    }
+                }
+                continue;
+            }
             if !carry::known(&r) || r.family != carry::FAMILY_IC {
                 continue;
             }
@@ -695,8 +711,7 @@ impl IcEvaluator {
                     }
                 }
                 Family::Ne555(state) => state.out_high = carry::ic::bit_of(seed.family[0])?,
-                // `carry_take` writes no board record (its AVR state is not
-                // carried before P3): a board always starts cold.
+                // A board's record is `FAMILY_BOARD` (above), never an IC's.
                 #[cfg(feature = "avr")]
                 Family::Avr(_) => continue,
             }
@@ -1205,8 +1220,12 @@ impl DeviceEvaluator for IcEvaluator {
         entries.sort_by_key(|e| e.device_index);
         let mut v = Vec::new();
         for entry in entries {
+            // A board's record is a token for the whole board, stashed in
+            // the module (`carry::FAMILY_BOARD`): no IC layout.
             #[cfg(feature = "avr")]
-            if matches!(entry.family, Family::Avr(_)) {
+            if let Family::Avr(state) = &entry.family {
+                let token = crate::mcu::avr::host::stash_carried(state.host.clone());
+                crate::carry::push(out, entry.device_index, crate::carry::FAMILY_BOARD, &[f64::from(token)]);
                 continue;
             }
             v.clear();
@@ -1336,7 +1355,9 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         } else if digital::is_ne555(record.kind) {
             Family::Ne555(digital::ne555::Ne555State::power_on())
         } else if digital::is_mcu_board(record.kind) {
-            board_family(device, record.logic.len(), kernel.time())
+            // The kernel clock is still 0 here (it settles at start_time
+            // after registration); a board loaded by a reload powers up then.
+            board_family(device, record.logic.len(), program.options.start_time)
         } else {
             Family::Combinational { schmitt_state: vec![false; record.logic.len()] }
         };
