@@ -4238,12 +4238,12 @@ impl PartitionedSolver {
 
     /// W4AVR-16 test probes: whether the board at `device` watches `node`,
     /// and how many suppliers `node`'s stepped partition reads.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "avr"))]
     pub(crate) fn debug_board_watch(&self, node: usize, device: DeviceId) -> (bool, usize) {
         (self.stepped.watches_node(node, device), self.stepped.debug_supply_deps(node))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "avr"))]
     pub(crate) fn debug_add_supplier(&mut self, node: usize, supply_node: usize) {
         self.stepped.add_supply_dependency(node, supply_node);
     }
