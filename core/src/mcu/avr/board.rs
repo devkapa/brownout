@@ -117,6 +117,24 @@ const IRQ_CHECK: u8 = 8;
 const EIMSK: i32 = 0x3d;
 const PCMSK: [i32; 3] = [0x6b, 0x6c, 0x6d];
 
+/// W4AVR-17 (0d): `copy_from` is a clone into the target's buffers (a
+/// host's checkpoint is refreshed, not reallocated, every run-ahead). The
+/// destructuring is exhaustive, so a new field will not compile until it
+/// is listed here; derived `clone_from` would allocate a whole clone.
+impl AvrBoard {
+    pub fn copy_from(&mut self, src: &Self) {
+        let AvrBoard { cpu, drive, edges, read_cleared, read_kind, irq_mask, irq_regs } = src;
+        self.cpu.copy_from(cpu);
+        self.drive = *drive;
+        self.edges.clone_from(edges);
+        self.read_cleared = *read_cleared;
+        if !std::rc::Rc::ptr_eq(&self.read_kind, read_kind) {
+            self.read_kind = read_kind.clone();
+        }
+        self.irq_mask = *irq_mask;
+        self.irq_regs = *irq_regs;
+    }
+}
 
 impl AvrBoard {
     /// `new ArduinoMcu(hex)`'s machine from little-endian program words.

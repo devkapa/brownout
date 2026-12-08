@@ -63,6 +63,20 @@ pub struct BoardHost {
     /// The level last given to each board pin's input (bit per pin).
     given: u32,
     checkpoint: Option<Box<Checkpoint>>,
+    /// W4AVR-17 (0d): a retired checkpoint's storage, refreshed in place
+    /// (`AvrBoard::copy_from`) for the next one.
+    spare: CheckpointSpare,
+}
+
+/// The storage behind `BoardHost.spare`. It holds no state the host reads,
+/// so a clone of the host (the engine's snapshots) leaves it behind.
+#[derive(Default)]
+struct CheckpointSpare(Option<Box<Checkpoint>>);
+
+impl Clone for CheckpointSpare {
+    fn clone(&self) -> Self {
+        CheckpointSpare(None)
+    }
 }
 
 impl std::fmt::Debug for BoardHost {
@@ -79,7 +93,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None) }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -163,7 +177,19 @@ impl BoardHost {
                 None => {}
             }
             let end = self.cycle_at(now).max(self.board.cpu.cycles) + HORIZON_CYCLES;
-            self.checkpoint = (self.board.interrupt_inputs() != 0).then(|| Box::new(Checkpoint { board: self.board.clone(), produced: 0 }));
+            if self.board.interrupt_inputs() != 0 {
+                let cp = match self.checkpoint.take().or_else(|| self.spare.0.take()) {
+                    Some(mut cp) => {
+                        cp.board.copy_from(&self.board);
+                        cp.produced = 0;
+                        cp
+                    }
+                    None => Box::new(Checkpoint { board: self.board.clone(), produced: 0 }),
+                };
+                self.checkpoint = Some(cp);
+            } else if let Some(cp) = self.checkpoint.take() {
+                self.spare.0 = Some(cp);
+            }
             let stop = self.board.advance(end, true);
             let edges = self.board.take_edges();
             if let Some(cp) = self.checkpoint.as_mut() {
@@ -223,12 +249,13 @@ impl BoardHost {
         let target = self.cycle_at(now);
         if self.board.cpu.cycles > target {
             if self.checkpoint.as_ref().is_some_and(|cp| cp.board.cpu.cycles <= target) {
-                let cp = *self.checkpoint.take().expect("checked just above");
+                let mut cp = self.checkpoint.take().expect("checked just above");
                 // Every queued edge came from that last run-ahead (each
                 // earlier one was due, so shown); the replay makes them
                 // again in order, and the first `shown` already are.
                 let shown = cp.produced.saturating_sub(self.queued.len());
-                self.board = cp.board;
+                std::mem::swap(&mut self.board, &mut cp.board);
+                self.spare.0 = Some(cp);
                 self.queued.clear();
                 let stop = self.board.advance(target, false);
                 for e in self.board.take_edges().into_iter().skip(shown) {
@@ -309,6 +336,16 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_since, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.given, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spare, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for CheckpointSpare {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.0, w); }
         n
     }
 }
