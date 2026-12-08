@@ -184,6 +184,41 @@ fn an_int0_input_is_watched_and_interrupts_at_its_crossing() {
     assert!(d13_high(&e), "the ISR answered the crossing at {cross} within 20 us");
 }
 
+/// W4AVR-17 (0b): a crossing just after the sketch enables INT0 is taken
+/// at its instant. `attachInterrupt` sets EIMSK at t_w, 2 ms into setup,
+/// inside a run-ahead that began with no interrupt input (so no checkpoint);
+/// the cap is sized so D2's 3 V crossing is 30 us after t_w. Before the
+/// board stopped at that store, the crossing was given where the run-ahead
+/// stood, up to a horizon (1 ms) late.
+#[test]
+fn a_crossing_just_after_int0_is_enabled_is_taken_at_its_instant() {
+    // t_w from the program alone, one instruction at a time: the cycle the
+    // EIMSK store runs, with the straps (D4, D5) read HIGH as the circuit
+    // gives them (35 kohm pull-up against 1 Mohm), so the mode is RISING.
+    let mut b = AvrBoard::new(hex_words(INT_EDGES));
+    b.set_input(4, true);
+    b.set_input(5, true);
+    while b.interrupt_inputs() == 0 {
+        let end = b.cpu.cycles + 1;
+        b.advance(end, false);
+        assert!(b.cpu.cycles < (0.01 * CLOCK_HZ) as u64, "INT0 is enabled 2 ms into setup");
+    }
+    let t_w = b.cpu.cycles as f64 / CLOCK_HZ;
+    assert!(t_w > 2e-3 && t_w < 2.2e-3, "{t_w}");
+    let r: f64 = 1000.0 * 1e6 / (1e6 + 1000.0);
+    let v_inf: f64 = 5.0 * 1e6 / (1e6 + 1000.0);
+    let tau = (t_w + 30e-6) / -(1.0 - 3.0 / v_inf).ln();
+    let mut p = uno(INT_EDGES);
+    p.devices[1].params[0] = 5.0;
+    p.devices.push(dev(kinds::CAPACITOR, 25, &[4, 0], vec![tau / r, 0.0, 0.0]));
+    let cross = t_w + 30e-6;
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(cross - 2e-6).unwrap();
+    assert!(!d13_high(&e), "before the crossing at {cross}");
+    e.advance(cross + 20e-6).unwrap();
+    assert!(d13_high(&e), "the ISR answered the crossing at {cross} (INT0 enabled at {t_w}) within 20 us");
+}
+
 /// W4AVR-16 (0a): a watch change inside an instant that fails is rolled back
 /// with it. The board's `watched` goes back with its family; before the fix
 /// the solver kept the change, so a rolled-back disable left D2 unwatched

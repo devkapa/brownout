@@ -158,7 +158,7 @@ impl BoardHost {
                             }
                         }
                     }
-                    Stop::Edge | Stop::Deadline => {}
+                    Stop::Edge | Stop::Deadline | Stop::Watch => {}
                 },
                 None => {}
             }
@@ -194,8 +194,11 @@ impl BoardHost {
     /// the board is replayed from its checkpoint to `now`'s cycle and given
     /// the level there, so the port raises EIFR/PCIFR as avr8js's `setPin`
     /// does and the AVR takes the interrupt at the next instruction boundary.
-    /// Without a checkpoint that old (the interrupt was enabled inside the
-    /// last run-ahead) the level is given where the board stands.
+    /// A run-ahead stops where its interrupt inputs change (`Stop::Watch`,
+    /// or the `Edge` of a pin turned input), so a watched pin always has a
+    /// checkpoint from the instant its watch began; without one that old
+    /// (a replay, which does not stop there) the level is given where the
+    /// board stands.
     fn take_inputs(&mut self, now: f64, level: &impl Fn(usize) -> bool) {
         let watched = self.board.interrupt_inputs();
         let mut crossed = 0u32;

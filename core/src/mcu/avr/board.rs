@@ -76,6 +76,13 @@ pub enum Stop {
     /// The next instruction stores to ADCSRA with ADSC set: set the ADC
     /// channel volts (`cpu.set_adc_channel`) and call `advance` again.
     AdcStart,
+    /// W4AVR-17 (0b): the last instruction changed `interrupt_inputs` (a
+    /// store to EIMSK or PCMSKn) without changing a drive state, so the
+    /// host can checkpoint here and the circuit's watch starts at this
+    /// cycle, not at the end of a run-ahead that already covers the next
+    /// crossing. A DDRx store that turns a pin into an input is an `Edge`
+    /// stop already, which serves the same purpose.
+    Watch,
 }
 
 #[derive(Clone)]
@@ -93,12 +100,23 @@ pub struct AvrBoard {
     /// never changes (SPM is a no-op in the reference), so the decode at PC
     /// is done once, not once per instruction.
     read_kind: std::rc::Rc<Vec<u8>>,
+    /// `interrupt_inputs` as of the last instruction run, and the EIMSK
+    /// (INT0/INT1 bits), PCMSK0, PCMSK1 and PCMSK2 bytes it was worked out
+    /// from: an IRQ_CHECK store recomputes it only when one of those moved.
+    irq_mask: u32,
+    irq_regs: [u8; 4],
 }
 
 const READ_NEVER: u8 = 0;
 const READ_PIN: u8 = 1;
 const READ_POINTER: u8 = 2;
 const STORE_CHECK: u8 = 4;
+/// A store that can reach EIMSK or PCMSKn: OUT, SBI or CBI on EIMSK, an STS
+/// to EIMSK or PCMSKn, or a store through a pointer.
+const IRQ_CHECK: u8 = 8;
+const EIMSK: i32 = 0x3d;
+const PCMSK: [i32; 3] = [0x6b, 0x6c, 0x6d];
+
 
 impl AvrBoard {
     /// `new ArduinoMcu(hex)`'s machine from little-endian program words.
@@ -111,7 +129,15 @@ impl AvrBoard {
             *d = cpu.pin_state(port as usize, bit);
         }
         let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
-        AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind }
+        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 4] };
+        board.irq_regs = board.irq_registers();
+        board.irq_mask = board.interrupt_inputs();
+        board
+    }
+
+    fn irq_registers(&self) -> [u8; 4] {
+        let d = &self.cpu.data;
+        [d[EIMSK as usize] & 3, d[PCMSK[0] as usize], d[PCMSK[1] as usize], d[PCMSK[2] as usize]]
     }
 
     /// Whether `other` shares this board's per-word read table (a clone
@@ -189,8 +215,20 @@ impl AvrBoard {
             self.read_cleared = false;
             avr_instruction(&mut self.cpu);
             self.cpu.tick();
-            if !self.cpu.p.events.is_empty() && self.collect_edges() && stop_at_edges {
-                return Stop::Edge;
+            let edged = !self.cpu.p.events.is_empty() && self.collect_edges();
+            let stored = kind & IRQ_CHECK != 0 && {
+                let regs = self.irq_registers();
+                let moved = regs != self.irq_regs;
+                self.irq_regs = regs;
+                moved
+            };
+            if edged || stored {
+                let mask = self.interrupt_inputs();
+                let changed = mask != self.irq_mask;
+                self.irq_mask = mask;
+                if stop_at_edges && (edged || changed) {
+                    return if edged { Stop::Edge } else { Stop::Watch };
+                }
             }
         }
     }
@@ -234,10 +272,16 @@ fn read_kind(cpu: &Cpu, pc: i32) -> u8 {
         Op::Lds => cpu.word(pc + 1).map_or(READ_NEVER, |a| fixed(a as i32)),
         Op::Ldx | Op::LdxInc | Op::LdxDec | Op::Ldy | Op::LdyInc | Op::LdyDec | Op::Lddy | Op::Ldz
         | Op::LdzInc | Op::LdzDec | Op::Lddz | Op::Pop => READ_POINTER,
-        Op::Lac | Op::Las | Op::Lat | Op::Xch => READ_POINTER | STORE_CHECK,
-        Op::Sts => cpu.word(pc + 1).map_or(READ_NEVER, |a| if a as i32 == ADCSRA { STORE_CHECK } else { READ_NEVER }),
+        Op::Lac | Op::Las | Op::Lat | Op::Xch => READ_POINTER | STORE_CHECK | IRQ_CHECK,
+        Op::Sts => cpu.word(pc + 1).map_or(READ_NEVER, |a| match a as i32 {
+            ADCSRA => STORE_CHECK,
+            a if a == EIMSK || PCMSK.contains(&a) => IRQ_CHECK,
+            _ => READ_NEVER,
+        }),
+        Op::Out => if ((o & 0xf) | ((o & 0x600) >> 5)) + 32 == EIMSK { IRQ_CHECK } else { READ_NEVER },
+        Op::Sbi | Op::Cbi => if ((o & 0xf8) >> 3) + 32 == EIMSK { IRQ_CHECK } else { READ_NEVER },
         Op::Stx | Op::StxInc | Op::StxDec | Op::Sty | Op::StyInc | Op::StyDec | Op::Stdy | Op::Stz
-        | Op::StzInc | Op::StzDec | Op::Stdz => STORE_CHECK,
+        | Op::StzInc | Op::StzDec | Op::Stdz => STORE_CHECK | IRQ_CHECK,
         _ => READ_NEVER,
     }
 }
@@ -330,6 +374,7 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::Edge => 0,
             Stop::InputRead => 0,
             Stop::AdcStart => 0,
+            Stop::Watch => 0,
         }
     }
 }
@@ -343,6 +388,8 @@ impl crate::snapshot::HeapBytes for AvrBoard {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.edges, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_cleared, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_kind, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_regs, w); }
         n
     }
 }

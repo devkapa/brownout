@@ -118,6 +118,7 @@ for (const image of images) {
     const stop = wasm.avr_board_advance(b, endCycle, 1);
     if (stop === 0) break;
     if (stop === 1) { edges++; continue; }
+    if (stop === 4) continue; // interrupt inputs changed: nothing to give
     if (stop === 3) { adcs++; continue; } // ADC start: no channel volts in this comparison (classic's stay 0 too)
     reads++;
     const now = wasm.avr_board_cycles(b);
