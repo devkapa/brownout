@@ -117,11 +117,12 @@ pub fn is_ic(kind: u32) -> bool {
 }
 
 /// Whether `kind` is a board part's electrical side (W4AVR-30: the DHT,
-/// `kinds::DHT`): an IC-family record with no logic output, whose one driver
-/// is its power-gated supply load (`devices::ics`, `Family::Part`). Always
-/// false without the `avr` feature.
+/// `kinds::DHT`; W4AVR-33: the BMP280, `kinds::BMP280`): an IC-family record
+/// with no logic output, whose one driver is its power-gated supply load
+/// (`devices::ics`, `Family::Part`). One compare (the block is contiguous).
+/// Always false without the `avr` feature.
 pub fn is_board_part(kind: u32) -> bool {
-    cfg!(feature = "avr") && kind == kinds::DHT
+    cfg!(feature = "avr") && kind.wrapping_sub(kinds::DHT) <= kinds::BMP280 - kinds::DHT
 }
 
 /// Whether `kind` is an MCU board (codes 100-101, W4-AVR P2): an IC-family

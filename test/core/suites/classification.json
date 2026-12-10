@@ -6913,6 +6913,41 @@
       ]
     },
     {
+      "file": "test/sim/engine/bmp280-engine.test.ts",
+      "cases": [
+        {
+          "describe": "BMP280 on a board's I2C bus",
+          "name": "reads the ambient temperature and pressure through Adafruit_BMP280",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bmp280"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and bmp280 compile to the core (compile/boards.ts: Family::Avr, the bmp280 on the board's I2C bus and its supply load; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "BMP280 on a board's I2C bus",
+          "name": "follows a parameter changed while the sketch runs, at the next conversion",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bmp280"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and bmp280 compile to the core (compile/boards.ts: Family::Avr, the bmp280 on the board's I2C bus and its supply load; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "BMP280 on a board's I2C bus",
+          "name": "is not found when its SDA goes elsewhere, or without power",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bmp280"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and bmp280 compile to the core (compile/boards.ts: Family::Avr, the bmp280 on the board's I2C bus and its supply load; implemented, unpromoted under R168). Ran through the adapter and passed."
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/catalog-identity.test.ts",
       "cases": [
         {
@@ -29061,62 +29096,6 @@
           "kinds": [],
           "reason": "Builds no circuit through SimEngine: it drives the Bmp280 sensor model's I2C interface directly, so there is nothing to run on the core (the core's own port, core/src/mcu/avr/bmp280.rs, is held to this model by the lock-step harness and has its own cases in parts_tests.rs).",
           "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/bmp280-engine.test.ts",
-      "cases": [
-        {
-          "describe": "BMP280 on a board's I2C bus",
-          "name": "reads the ambient temperature and pressure through Adafruit_BMP280",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bmp280"
-          ],
-          "reason": "Builds arduino_uno and bmp280, neither on the core yet; the BMP280 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/bmp280.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the bmp280 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "BMP280 on a board's I2C bus",
-          "name": "follows a parameter changed while the sketch runs, at the next conversion",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bmp280"
-          ],
-          "reason": "Builds arduino_uno and bmp280, neither on the core yet; the BMP280 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/bmp280.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the bmp280 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "BMP280 on a board's I2C bus",
-          "name": "is not found when its SDA goes elsewhere, or without power",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bmp280"
-          ],
-          "reason": "Builds arduino_uno and bmp280, neither on the core yet; the BMP280 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/bmp280.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the bmp280 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
         }
       ]
     },

@@ -65,6 +65,12 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W4AVR-30 (compile/boards.ts compileDhtKind, Family::Part's power-gated supply load, the sensor on its board's pin fed power, power-up time and ambient by avr_evaluate), routing unchanged. It rides the boards: unpromoted while they are.",
   },
+  {
+    kind: "bmp280",
+    ruling: "R168",
+    reason:
+      "Implemented by W4AVR-33 (compile/boards.ts compileBmp280Kind, Family::Part's power-gated 15 kohm supply load, the sensor on its board's I2C bus fed power and ambient by avr_evaluate through the replay log), routing unchanged. It rides the boards: unpromoted while they are.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */

@@ -31,6 +31,7 @@
 
 import { ARDUINO_IO_PINS, parseIntelHex } from "../../sim/engine/arduino.js";
 import { dhtAmbient } from "../../sim/engine/devices/dht.js";
+import { bmp280Ambient } from "../../sim/engine/devices/bmp280.js";
 import { icBaseParams } from "./ics.js";
 import { CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
 import type { ProgramPinInput } from "../format.js";
@@ -212,5 +213,44 @@ export function compileDhtKind(ctx: KindCompileContext, component: SimComponent,
     pins: [vcc, gnd, data],
     params: [...icBaseParams(component), variant, humidity, celsius],
     blob: [ctx.digitalSlots.count, 0, board, boardPin],
+  });
+}
+
+/** Classic sim-engine.ts `I2C_PINS`: the board pins a TWI target's SDA and SCL must share nets with. */
+const BOARD_I2C_PINS = { sda: "a4", scl: "a5" } as const;
+
+/**
+ * The BMP280 module (W4AVR-33), as classic's devices/bmp280.ts and `_routeI2cBuses` have it: a `bmp280` record
+ * `[vcc, gnd]` (SDA and SCL carry no circuit on classic either) whose one driver is its 15 kohm VCC-GND supply load
+ * while its IC power window holds (`Family::Part`), the address and ambient in its params, and the board link
+ * `[board component + 1]` in its blob: the first board, in circuit order, whose A4 shares SDA's net and A5 SCL's.
+ * That board puts the sensor on its I2C bus and feeds it power and the ambient. Classic puts it on every such board;
+ * a BMP280 shared by two boards is on the first only here.
+ */
+export function compileBmp280Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["vcc", "gnd", "sda", "scl"].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const address = Number(component.params.address ?? 0x77) & 0x7f;
+  const { celsius, pascals } = bmp280Ambient(component.params);
+  const vcc = ctx.pin(component.kind, component.id, "vcc");
+  const gnd = ctx.pin(component.kind, component.id, "gnd");
+  const sda = ctx.pin(component.kind, component.id, "sda");
+  const scl = ctx.pin(component.kind, component.id, "scl");
+  // Classic `sameNet`: both pins wired and on one net that is not the ground's.
+  const on = (pin: { open: boolean; node: number }, c: SimComponent, id: string): boolean => {
+    if (pin.open || pin.node === 0 || !c.pins.some((p) => p.id === id)) return false;
+    const p = ctx.pin(c.kind, c.id, id);
+    return !p.open && p.node === pin.node;
+  };
+  const board = ctx.circuit.components.findIndex((c) => BOARD_KINDS.has(c.kind) && on(sda, c, BOARD_I2C_PINS.sda) && on(scl, c, BOARD_I2C_PINS.scl)) + 1;
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.bmp280,
+    componentIndex,
+    pins: [vcc, gnd],
+    params: [...icBaseParams(component), address, celsius, pascals],
+    blob: [ctx.digitalSlots.count, board],
   });
 }

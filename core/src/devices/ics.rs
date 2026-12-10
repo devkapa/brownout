@@ -82,6 +82,22 @@ struct AvrState {
     /// W4AVR-30: the DHTs on this board's pins (`kinds::DHT` records naming
     /// it), in program order.
     parts: Vec<PartLink>,
+    /// W4AVR-33: the BMP280s on this board's I2C bus (`kinds::BMP280`
+    /// records naming it), in program order: `cpu.p.parts.i2c[k]` is
+    /// `buses[k]`'s sensor.
+    buses: Vec<BusLink>,
+}
+
+/// A BMP280 record's link to its board's bus (W4AVR-33): its own IC record
+/// (supply nodes and power window), its address and the ambient its params
+/// set.
+#[cfg(feature = "avr")]
+#[derive(Clone, Debug)]
+struct BusLink {
+    ic: digital::IcRecord,
+    address: u8,
+    celsius: f64,
+    pascals: f64,
 }
 
 /// A DHT record's link to its board (W4AVR-30): its own IC record (supply
@@ -794,7 +810,7 @@ fn family_requests_into(device_index: usize, output_drivers: &[DriverId], out: &
 #[inline(never)]
 fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
     if matches!(entry.family, Family::Part) {
-        // The DHT's supply load: LOW is its 10 kohm `vcc` to `gnd`, which
+        // A board part's supply load: LOW is its `vcc` to `gnd` load, which
         // `ic_driver_branches`' power gate stamps only while it is powered.
         push_level(out, live, entry.output_drivers[0], Mode::Low, DelaySet::uniform(0.0));
         return;
@@ -846,7 +862,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         Some(p) => Some(voltages[p.node].clamp(0.0, vs)),
         None => None,
     };
-    if !state.parts.is_empty() {
+    if !state.parts.is_empty() || !state.buses.is_empty() {
         update_parts(state, now, voltages);
     }
     state.host.service(now, power.powered, level, adc);
@@ -931,6 +947,36 @@ fn update_parts(state: &mut AvrState, now: f64, voltages: &[f64]) {
         // W4AVR-32: through the host, which logs it for a replay.
         state.host.give_dht(&given);
     }
+    // W4AVR-33: classic bmp280.ts `updateDigital`: power back is a power-on
+    // reset (but not within the instant it went, as the DHT's), then the
+    // ambient. Through the host's replay log, as the DHT's.
+    for (k, link) in state.buses.iter().enumerate() {
+        use crate::mcu::avr::{bmp280::Bmp280Given, parts::I2cPart};
+        let Some(I2cPart::Bmp280(b)) = state.host.board.cpu.p.parts.i2c.get(k) else { continue };
+        let powered = digital::power::verdict(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node], PowerHold::FREE);
+        let (mut reset, mut off_at) = (false, b.off_at);
+        if powered && !b.powered {
+            reset = off_at != Some(now);
+            off_at = None;
+        } else if !powered && b.powered {
+            off_at = Some(now);
+        }
+        let given = Bmp280Given { index: k as u8, reset, powered, off_at, celsius: link.celsius, pascals: link.pascals };
+        state.host.give_bmp280(&given);
+    }
+}
+
+/// The board's BMP280s from the program (W4AVR-33): every `kinds::BMP280`
+/// record whose blob names `board_component`.
+#[cfg(feature = "avr")]
+fn board_buses(program: &Program, board_component: usize) -> Vec<BusLink> {
+    use kinds::bmp280_param::*;
+    program
+        .devices
+        .iter()
+        .filter(|d| d.kind == kinds::BMP280 && d.blob[1] as usize == board_component + 1)
+        .map(|d| BusLink { ic: digital::IcRecord::from_device(d), address: d.params[ADDRESS] as u8, celsius: d.params[CELSIUS], pascals: d.params[PASCALS] })
+        .collect()
 }
 
 /// The board's DHTs from the program (W4AVR-30): every `kinds::DHT` record
@@ -955,8 +1001,23 @@ fn board_parts(program: &Program, board_component: usize) -> Vec<PartLink> {
 /// starts new and unpowered.
 #[cfg(feature = "avr")]
 fn attach_parts(state: &mut AvrState) {
-    use crate::mcu::avr::{dht::DhtSensor, parts::PinSlot};
+    use crate::mcu::avr::{bmp280::Bmp280, dht::DhtSensor, parts::{I2cPart, PinSlot}};
     let cpu = &mut state.host.board.cpu;
+    // W4AVR-33: the bus (classic `setI2cBus`): a BMP280 at an address one
+    // was already at keeps its state (classic keeps it by the part's id),
+    // the k-th at an address taking the old k-th there; any other starts
+    // new and unpowered.
+    if !(state.buses.is_empty() && cpu.p.parts.i2c.is_empty()) {
+        let mut old: Vec<Option<I2cPart>> = std::mem::take(&mut cpu.p.parts.i2c).into_iter().map(Some).collect();
+        cpu.p.parts.i2c = state
+            .buses
+            .iter()
+            .map(|l| {
+                let kept = old.iter_mut().find(|o| matches!(o, Some(I2cPart::Bmp280(b)) if b.address == l.address)).and_then(Option::take);
+                kept.unwrap_or_else(|| I2cPart::Bmp280(Bmp280::new(l.address)))
+            })
+            .collect();
+    }
     if state.parts.is_empty() && cpu.p.parts.pins.is_empty() {
         return;
     }
@@ -976,13 +1037,16 @@ fn attach_parts(state: &mut AvrState) {
 #[cfg(feature = "avr")]
 fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index) };
+    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
 
-/// Classic dht.ts `SUPPLY_OHMS`: the module's behavioural supply load.
-const DHT_SUPPLY_OHMS: f64 = 10_000.0;
+/// A board part's behavioural supply load: classic dht.ts `SUPPLY_OHMS`,
+/// bmp280.ts `MODULE_OHMS` (W4AVR-33).
+fn part_supply_ohms(kind: u32) -> f64 {
+    if kind == kinds::BMP280 { 15_000.0 } else { 10_000.0 }
+}
 
 #[cfg(feature = "avr")]
 fn part_family() -> Family {
@@ -1517,14 +1581,15 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             partitions.push(partition);
             output_drivers.push(kernel.add_driver(driver, partition));
         }
-        // A board part's supply load (W4AVR-30, classic dht.ts SUPPLY_OHMS):
+        // A board part's supply load (W4AVR-30, classic dht.ts SUPPLY_OHMS;
+        // W4AVR-33, bmp280.ts MODULE_OHMS):
         // a `Pullup` driver on its `vcc` carrying its own conductance, which
         // commits LOW (to its `gnd`) while its power window holds.
         if digital::is_board_part(record.kind) {
             let partition = kernel.solver().partition_of_node(record.vcc.node).or_else(|| kernel.solver().partition_of_node(record.gnd.node));
             let mut driver = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
             driver.stage = DriverStage::Pullup;
-            driver.conductance = 1.0 / DHT_SUPPLY_OHMS;
+            driver.conductance = 1.0 / part_supply_ohms(record.kind);
             output_drivers.push(kernel.add_driver(driver, partition));
         }
         // An MCU board's pull-ups (`DriverStage::Pullup`): one more driver per
@@ -3317,6 +3382,20 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watched, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.buses, w); }
+        n
+    }
+}
+
+#[cfg(feature = "avr")]
+impl crate::snapshot::HeapBytes for BusLink {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.address, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.celsius, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pascals, w); }
         n
     }
 }

@@ -135,6 +135,26 @@ pub struct Bmp280 {
     // The raw readings for the ambient values they were last computed for.
     raw_for: (f64, f64),
     raw: (i64, i64),
+    /// W4AVR-33: when the kernel last saw it lose power, while it stays
+    /// off (`devices::ics::update_parts`): power back within that instant is
+    /// no outage. Not the reference's: not in [`Bmp280::state_words`].
+    pub off_at: Option<f64>,
+}
+
+/// W4AVR-33: what the kernel gives a board's BMP280 at an evaluation (its
+/// power window's verdict and the ambient its params set), as one value the
+/// board host logs on its checkpoint, so a replay gives it again at the
+/// cycle the run did (`BoardHost::give_bmp280`), as [`super::dht::DhtGiven`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bmp280Given {
+    /// The sensor's place on the bus (`BoardParts::i2c`).
+    pub index: u8,
+    /// Power-on reset first (it came up, and not within the instant it went).
+    pub reset: bool,
+    pub powered: bool,
+    pub off_at: Option<f64>,
+    pub celsius: f64,
+    pub pascals: f64,
 }
 
 impl Bmp280 {
@@ -159,6 +179,7 @@ impl Bmp280 {
             shadow: None,
             raw_for: (f64::NAN, f64::NAN),
             raw: (0, 0),
+            off_at: None,
         };
         b.reset();
         b
@@ -187,6 +208,12 @@ impl Bmp280 {
         self.advance(board_s);
         self.celsius = celsius;
         self.pascals = pascals;
+    }
+
+    /// W4AVR-33: `given` changes what this sensor does (or what the next
+    /// update decides from), so it goes on the replay log.
+    pub fn changed_by(&self, given: &Bmp280Given) -> bool {
+        given.reset || given.powered != self.powered || given.off_at != self.off_at || given.celsius != self.celsius || given.pascals != self.pascals
     }
 
     pub fn mode(&self) -> u8 {
@@ -435,6 +462,21 @@ impl crate::snapshot::HeapBytes for Bmp280 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shadow, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.raw_for, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.raw, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_at, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Bmp280Given {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.index, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.powered, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.celsius, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pascals, w); }
         n
     }
 }

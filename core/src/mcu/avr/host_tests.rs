@@ -575,3 +575,29 @@ fn a_rewind_keeps_the_dht_power_and_ambient_given_since_its_checkpoint() {
     let dht = &host.board.cpu.p.parts.pins[0].dht;
     assert_eq!((dht.powered, dht.humidity, dht.generation), (true, 71.5, gen));
 }
+
+/// W4AVR-33: a BMP280's power and ambient given since a checkpoint survive
+/// the rewind (and a replay past them), as the DHT's do.
+#[test]
+fn a_rewind_keeps_the_bmp280_power_and_ambient_given_since_its_checkpoint() {
+    use super::bmp280::{Bmp280, Bmp280Given};
+    use super::parts::I2cPart;
+    let mut host = BoardHost::new(hex_words(BLINK), 0.0);
+    host.board.cpu.p.parts.i2c.push(I2cPart::Bmp280(Bmp280::new(0x77)));
+    let now = 1e-4;
+    host.service(0.0, true, |_| false, |_| Some(0.0));
+    host.service(now, true, |_| false, |_| Some(0.0));
+    let ahead = host.board.cpu.cycles;
+    assert!(ahead > (now * CLOCK_HZ) as u64, "the board ran ahead of {now}: {ahead}");
+    host.give_bmp280(&Bmp280Given { index: 0, reset: true, powered: true, off_at: None, celsius: -12.5, pascals: 90000.0 });
+    // Typed input at `now` brings the board back to `now`'s cycle.
+    host.serial_input(now, b"x");
+    assert!(host.board.cpu.cycles < ahead, "rewound: {} vs {ahead}", host.board.cpu.cycles);
+    let I2cPart::Bmp280(b) = &host.board.cpu.p.parts.i2c[0] else { unreachable!() };
+    assert_eq!((b.powered, b.celsius, b.pascals), (true, -12.5, 90000.0));
+    // A replay run past the update gives it at its cycle as well.
+    host.service(2e-3, true, |_| false, |_| Some(0.0));
+    host.serial_input(2e-3, b"y");
+    let I2cPart::Bmp280(b) = &host.board.cpu.p.parts.i2c[0] else { unreachable!() };
+    assert_eq!((b.powered, b.celsius, b.pascals), (true, -12.5, 90000.0));
+}

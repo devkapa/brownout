@@ -15,7 +15,7 @@
 //! the circuit's level) from clock events, so a sketch timing the line by
 //! counting loop iterations reads it as from the chip.
 
-use super::bmp280::Bmp280;
+use super::bmp280::{Bmp280, Bmp280Given};
 use super::cpu::{Cpu, EV_BASE};
 use super::dht::{DhtAction, DhtGiven, DhtSensor};
 use super::gpio::PinState;
@@ -347,6 +347,21 @@ impl Cpu {
         dht.off_at = given.off_at;
         dht.powered_for = given.powered_for;
         dht.set_ambient(given.humidity, given.celsius);
+    }
+
+    /// W4AVR-33: the BMP280 at `given.index` on the bus takes what the
+    /// kernel gave it, in classic bmp280.ts `updateDigital`'s order: a
+    /// power-on reset, the power, then the ambient (conversions already due
+    /// run first with the values they measured, on this board's clock).
+    pub fn give_bmp280(&mut self, given: &Bmp280Given) {
+        let t = self.board_seconds();
+        let Some(I2cPart::Bmp280(b)) = self.p.parts.i2c.get_mut(given.index as usize) else { return };
+        if given.reset {
+            b.reset();
+        }
+        b.powered = given.powered;
+        b.off_at = given.off_at;
+        b.set_ambient(given.celsius, given.pascals, t);
     }
 
     /// The DHT in pin slot `slot` power-on resets, letting go of its pin.

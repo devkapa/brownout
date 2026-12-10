@@ -101,6 +101,15 @@ pub const ARDUINO_NANO: u32 = 101;
 /// `avr` feature.
 pub const DHT: u32 = 95;
 
+/// W4AVR-33: the BMP280 module, the second board part: an IC-family record
+/// `[vcc, gnd]` (its SDA and SCL carry no circuit, as on classic) whose
+/// params are the 13 IC params then [`bmp280_param`]'s, and whose blob is
+/// `[slotBase, board]`: `board` is the component index + 1 of the board
+/// whose A4 and A5 share nets with its SDA and SCL (classic
+/// `_routeI2cBuses`), 0 on no bus. That board puts the sensor on its I2C
+/// bus (`mcu::avr::parts`). Only with the `avr` feature.
+pub const BMP280: u32 = 96;
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -422,6 +431,31 @@ pub mod dht_param {
     pub const HUMIDITY: usize = 14;
     pub const CELSIUS: usize = 15;
     pub const COUNT: usize = 16;
+}
+
+/// A BMP280 record's params after the 13 IC params (W4AVR-33), in order.
+pub mod bmp280_param {
+    /// The 7-bit I2C address (classic `params.address`, 0x77 by default).
+    pub const ADDRESS: usize = 13;
+    /// The ambient temperature (degC) and pressure (Pa) the next conversion
+    /// measures (classic `bmp280Ambient`, already clamped to the range).
+    pub const CELSIUS: usize = 14;
+    pub const PASCALS: usize = 15;
+    pub const COUNT: usize = 16;
+}
+
+/// A BMP280 record: [`ic_check`]'s rules, a 7-bit address and the blob's
+/// board link as a non-negative integer.
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn bmp280_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    ic_check(pin_count, params, blob)?;
+    if !is_code_in(params[bmp280_param::ADDRESS], 0x7f) {
+        return Err(format!("address must be an integer in [0, 127], got {}", params[bmp280_param::ADDRESS]));
+    }
+    if !is_code_in(blob[1], u32::MAX) {
+        return Err(format!("board link must be a component index + 1, got {}", blob[1]));
+    }
+    Ok(())
 }
 
 /// A DHT record: [`ic_check`]'s rules, `variant` 22 or 11, and the blob's
@@ -1008,6 +1042,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::Exact(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::Exact(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RESISTOR, name: "resistor", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: resistor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: VOLTAGE_SOURCE, name: "voltage_source", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: no_checks, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: CAPACITOR, name: "capacitor", pins: 2, pins_max: 2, params: 3, blob: BlobShape::Exact(0), check: capacitor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
