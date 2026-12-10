@@ -56,6 +56,12 @@ enum Family {
     /// asked for. Dispatched specially in `evaluate`, as the 555 is.
     #[cfg(feature = "avr")]
     Avr(Box<AvrState>),
+    /// W4AVR-30: a board part's electrical side (the DHT): its one driver is
+    /// the supply load, requested LOW once and gated by the part's own power
+    /// window in `solve::ic_driver_branches`; the sensor itself lives on the
+    /// board (`AvrState::parts`). Dispatched with the board, cold.
+    #[cfg(feature = "avr")]
+    Part,
 }
 
 /// An MCU board's family state (`Family::Avr`): the board in simulated time
@@ -73,6 +79,23 @@ struct AvrState {
     /// W4AVR-25: whether the last evaluation saw the supply past its
     /// absolute maximum (`DriverRequest::SupplyOvervoltage`).
     over: bool,
+    /// W4AVR-30: the DHTs on this board's pins (`kinds::DHT` records naming
+    /// it), in program order.
+    parts: Vec<PartLink>,
+}
+
+/// A DHT record's link to its board (W4AVR-30): its own IC record (supply
+/// nodes and power window, classic `icPowerInfo`), the board pin its DATA
+/// shares a net with, and the ambient its params set.
+#[cfg(feature = "avr")]
+#[derive(Clone, Debug)]
+struct PartLink {
+    ic: digital::IcRecord,
+    port: u8,
+    bit: u8,
+    variant: u8,
+    humidity: f64,
+    celsius: f64,
 }
 
 impl Clone for Family {
@@ -84,6 +107,8 @@ impl Clone for Family {
             Family::Ne555(state) => Family::Ne555(state.clone()),
             #[cfg(feature = "avr")]
             Family::Avr(state) => Family::Avr(state.clone()),
+            #[cfg(feature = "avr")]
+            Family::Part => Family::Part,
         }
     }
 
@@ -242,7 +267,7 @@ fn slot_writes(
             }
         }
         #[cfg(feature = "avr")]
-        Family::Avr(_) => {}
+        Family::Avr(_) | Family::Part => {}
         Family::Sequential(_) | Family::Memory(_) | Family::Ne555(_) => {
             for (i, &value) in family_slots.iter().enumerate() {
                 let value = if powered { value } else { f64::NAN };
@@ -520,7 +545,7 @@ impl IcEvaluator {
         // share below (W4AVR-10: inlined after it, the board's arm cost the
         // SAP-1 under TurboFan though no board is on it).
         #[cfg(feature = "avr")]
-        if matches!(entry.family, Family::Avr(_)) {
+        if matches!(entry.family, Family::Avr(_) | Family::Part) {
             avr_dispatch(entry, hold, now, voltages, live, out);
             return;
         }
@@ -623,7 +648,7 @@ impl IcEvaluator {
             // Returned above, before any read or `last_reads` write.
             Family::Ne555(_) => unreachable!("a 555 is dispatched at the top of `evaluate`"),
             #[cfg(feature = "avr")]
-            Family::Avr(_) => unreachable!("a board is dispatched before the IC power gate"),
+            Family::Avr(_) | Family::Part => unreachable!("a board or board part is dispatched before the IC power gate"),
         }
         if slots_changed && !entry.dirty {
             entry.dirty = true;
@@ -678,6 +703,9 @@ impl IcEvaluator {
                         let fresh = &state.host.board.cpu.prog;
                         if fresh.is_empty() || **fresh == *host.board.cpu.prog {
                             state.host = host;
+                            // The carried board's parts are the old
+                            // program's; this one's go on (W4AVR-30).
+                            attach_parts(state);
                         }
                     }
                 }
@@ -714,9 +742,10 @@ impl IcEvaluator {
                     }
                 }
                 Family::Ne555(state) => state.out_high = carry::ic::bit_of(seed.family[0])?,
-                // A board's record is `FAMILY_BOARD` (above), never an IC's.
+                // A board's record is `FAMILY_BOARD` (above), never an IC's;
+                // a board part carries nothing (its sensor rides the board).
                 #[cfg(feature = "avr")]
-                Family::Avr(_) => continue,
+                Family::Avr(_) | Family::Part => continue,
             }
             entry.last_reads = seed.reads;
             entry.family_slots.copy_from_slice(seed.slots);
@@ -764,6 +793,12 @@ fn family_requests_into(device_index: usize, output_drivers: &[DriverId], out: &
 #[cold]
 #[inline(never)]
 fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+    if matches!(entry.family, Family::Part) {
+        // The DHT's supply load: LOW is its 10 kohm `vcc` to `gnd`, which
+        // `ic_driver_branches`' power gate stamps only while it is powered.
+        push_level(out, live, entry.output_drivers[0], Mode::Low, DelaySet::uniform(0.0));
+        return;
+    }
     let ic = &entry.record;
     let (v_vcc, v_gnd) = (voltages[ic.vcc.node], voltages[ic.gnd.node]);
     let key = (v_vcc.to_bits(), v_gnd.to_bits());
@@ -811,6 +846,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         Some(p) => Some(voltages[p.node].clamp(0.0, vs)),
         None => None,
     };
+    if !state.parts.is_empty() {
+        update_parts(state, now, voltages);
+    }
     state.host.service(now, power.powered, level, adc);
     // Classic `_checkMcuSupplyOvervoltage` (W4AVR-25): the supply past the
     // ATmega328P's absolute maximum latches `supply_overvoltage`, stamping
@@ -858,16 +896,104 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
 #[cfg(feature = "avr")]
 use crate::digital::power::BOARD_SUPPLY_ABS_MAX;
 
+/// Classic dht.ts `updateDigital`, at the board's evaluation (W4AVR-30):
+/// each DHT's power from its own window on this delta's voltages (reset on
+/// power-up, `poweredFor` from then), and its ambient. Classic runs it at
+/// every accepted step; a board comes back to the kernel at least every
+/// `HORIZON_CYCLES` (1 ms), so the 1 s power-up gate is late by at most that.
+#[cfg(feature = "avr")]
+#[cold]
+#[inline(never)]
+fn update_parts(state: &mut AvrState, now: f64, voltages: &[f64]) {
+    let cpu = &mut state.host.board.cpu;
+    for link in &state.parts {
+        let Some(slot) = cpu.p.parts.pins.iter().position(|s| s.port == link.port && s.bit == link.bit) else { continue };
+        // Classic `icPowerInfo`'s window on the step's voltages. A loss
+        // and return within one instant (a delta's unsettled voltages, as
+        // at a reload) is no outage, as the board's own `service` takes it.
+        let powered = digital::power::verdict(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node], PowerHold::FREE);
+        let was = cpu.p.parts.pins[slot].dht.powered;
+        if powered && !was {
+            if cpu.p.parts.pins[slot].dht.off_at != Some(now) {
+                cpu.reset_dht(slot);
+                cpu.p.parts.pins[slot].dht.since = now;
+            }
+            cpu.p.parts.pins[slot].dht.off_at = None;
+        } else if !powered && was {
+            cpu.p.parts.pins[slot].dht.off_at = Some(now);
+        }
+        cpu.set_dht_powered(slot, powered);
+        let dht = &mut cpu.p.parts.pins[slot].dht;
+        // A rewound clock starts over, as classic's `Math.min`.
+        dht.since = dht.since.min(now);
+        dht.powered_for = if powered { now - dht.since } else { 0.0 };
+        dht.set_ambient(link.humidity, link.celsius);
+    }
+}
+
+/// The board's DHTs from the program (W4AVR-30): every `kinds::DHT` record
+/// whose blob names `board_component`.
+#[cfg(feature = "avr")]
+fn board_parts(program: &Program, board_component: usize) -> Vec<PartLink> {
+    use kinds::dht_param::*;
+    program
+        .devices
+        .iter()
+        .filter(|d| d.kind == kinds::DHT && d.blob[2] as usize == board_component + 1)
+        .map(|d| {
+            let (port, bit) = crate::mcu::avr::parts::pin_port_bit(d.blob[3] as usize);
+            PartLink { ic: digital::IcRecord::from_device(d), port, bit, variant: d.params[VARIANT] as u8, humidity: d.params[HUMIDITY], celsius: d.params[CELSIUS] }
+        })
+        .collect()
+}
+
+/// Puts the board's DHTs on its pins (classic `setPinTargets`, run at every
+/// load): a sensor already on the same pin with the same variant keeps its
+/// state (classic keeps it by the part's id across an edit), any other
+/// starts new and unpowered.
+#[cfg(feature = "avr")]
+fn attach_parts(state: &mut AvrState) {
+    use crate::mcu::avr::{dht::DhtSensor, parts::PinSlot};
+    let cpu = &mut state.host.board.cpu;
+    if state.parts.is_empty() && cpu.p.parts.pins.is_empty() {
+        return;
+    }
+    let slots = state
+        .parts
+        .iter()
+        .map(|l| {
+            let kept = cpu.p.parts.pins.iter().find(|s| s.port == l.port && s.bit == l.bit && s.dht.variant == l.variant).map(|s| s.dht.clone());
+            PinSlot { port: l.port, bit: l.bit, dht: kept.unwrap_or_else(|| DhtSensor::new(l.variant)) }
+        })
+        .collect();
+    cpu.set_pin_targets(slots);
+}
+
 /// A board's family state from its record: the flash words after the pin
 /// flags, the board powered (and its clock started) from `start`.
 #[cfg(feature = "avr")]
-fn board_family(device: &Device, logic_len: usize, start: f64) -> Family {
+fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    Family::Avr(Box::new(AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false }))
+    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index) };
+    attach_parts(&mut state);
+    Family::Avr(Box::new(state))
+}
+
+/// Classic dht.ts `SUPPLY_OHMS`: the module's behavioural supply load.
+const DHT_SUPPLY_OHMS: f64 = 10_000.0;
+
+#[cfg(feature = "avr")]
+fn part_family() -> Family {
+    Family::Part
 }
 
 #[cfg(not(feature = "avr"))]
-fn board_family(_: &Device, _: usize, _: f64) -> Family {
+fn part_family() -> Family {
+    unreachable!("no board part kind has a shape without the avr feature")
+}
+
+#[cfg(not(feature = "avr"))]
+fn board_family(_: &Program, _: &Device, _: usize, _: f64) -> Family {
     unreachable!("no MCU board kind has a shape without the avr feature")
 }
 
@@ -1263,6 +1389,10 @@ impl DeviceEvaluator for IcEvaluator {
                 crate::carry::push(out, entry.device_index, crate::carry::FAMILY_BOARD, &[f64::from(token)]);
                 continue;
             }
+            #[cfg(feature = "avr")]
+            if matches!(entry.family, Family::Part) {
+                continue;
+            }
             v.clear();
             v.push(f64::from(entry.record.kind));
             let tag_at = v.len();
@@ -1283,7 +1413,7 @@ impl DeviceEvaluator for IcEvaluator {
                     ic::NE555
                 }
                 #[cfg(feature = "avr")]
-                Family::Avr(_) => unreachable!("skipped above"),
+                Family::Avr(_) | Family::Part => unreachable!("skipped above"),
             };
             match &entry.last_reads {
                 Some(reads) => {
@@ -1302,6 +1432,15 @@ impl DeviceEvaluator for IcEvaluator {
             }
             crate::carry::push(out, entry.device_index, crate::carry::FAMILY_IC, &v);
         }
+    }
+
+    #[cfg(feature = "avr")]
+    fn take_board_serial(&mut self, device: usize, out: &mut Vec<u8>) -> bool {
+        let Some(Family::Avr(state)) = self.ics.iter_mut().find(|e| e.device_index == device).map(|e| &mut e.family) else { return false };
+        if let Some(u) = state.host.board.cpu.p.usart.as_mut() {
+            out.extend(u.tx.drain(..));
+        }
+        true
     }
 
     #[cfg(test)]
@@ -1369,6 +1508,16 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             partitions.push(partition);
             output_drivers.push(kernel.add_driver(driver, partition));
         }
+        // A board part's supply load (W4AVR-30, classic dht.ts SUPPLY_OHMS):
+        // a `Pullup` driver on its `vcc` carrying its own conductance, which
+        // commits LOW (to its `gnd`) while its power window holds.
+        if digital::is_board_part(record.kind) {
+            let partition = kernel.solver().partition_of_node(record.vcc.node).or_else(|| kernel.solver().partition_of_node(record.gnd.node));
+            let mut driver = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
+            driver.stage = DriverStage::Pullup;
+            driver.conductance = 1.0 / DHT_SUPPLY_OHMS;
+            output_drivers.push(kernel.add_driver(driver, partition));
+        }
         // An MCU board's pull-ups (`DriverStage::Pullup`): one more driver per
         // output-capable pin, after the outputs, in the same pin order.
         if digital::is_mcu_board(record.kind) {
@@ -1394,7 +1543,9 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         } else if digital::is_mcu_board(record.kind) {
             // The kernel clock is still 0 here (it settles at start_time
             // after registration); a board loaded by a reload powers up then.
-            board_family(device, record.logic.len(), program.options.start_time)
+            board_family(program, device, record.logic.len(), program.options.start_time)
+        } else if digital::is_board_part(record.kind) {
+            part_family()
         } else {
             Family::Combinational { schmitt_state: vec![false; record.logic.len()] }
         };
@@ -3141,6 +3292,7 @@ impl crate::snapshot::HeapBytes for Family {
             Family::Memory(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Family::Ne555(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             #[cfg(feature = "avr")] Family::Avr(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            #[cfg(feature = "avr")] Family::Part => 0,
         }
     }
 }
@@ -3155,6 +3307,22 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tag, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watched, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
+        n
+    }
+}
+
+#[cfg(feature = "avr")]
+impl crate::snapshot::HeapBytes for PartLink {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.port, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.bit, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.variant, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.humidity, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.celsius, w); }
         n
     }
 }

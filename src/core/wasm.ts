@@ -216,6 +216,14 @@ export interface CoreExports {
    */
   bo_engine_device_state_ptr(h: number): number;
   /**
+   * W4AVR-30: drains an MCU board's serial output (the bytes its program
+   * wrote since the last drain) into the device-state buffer, one byte a
+   * value, and returns the count; `-8` for a device that is no board.
+   * Optional, out of the required list: a module from before it (an
+   * identity base) still loads, and reads no serial output.
+   */
+  bo_engine_board_serial?(h: number, device: number): number;
+  /**
    * Classic's `resetFailures()`, applied as one event at the current time:
    * `0`; `-4` or `-7` when the re-solve at that instant fails, and then the
    * reset rolls back; `-5` with no program loaded (core/README.md's C ABI v2

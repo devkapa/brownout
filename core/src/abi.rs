@@ -451,6 +451,23 @@ pub extern "C" fn bo_engine_device_state(h: u32, device: u32) -> i32 {
     }
 }
 
+/// W4AVR-30: drains MCU board `device`'s serial output (the bytes its
+/// program wrote since the last drain) into the device-state buffer, one
+/// byte a value, and returns their count; read them with
+/// [`bo_engine_device_state_ptr`]. `-8` for a device that is no board, `-5`
+/// with no program loaded.
+#[no_mangle]
+pub extern "C" fn bo_engine_board_serial(h: u32, device: u32) -> i32 {
+    let handles = HANDLES.get();
+    match slot_mut(handles, h) {
+        Some(HandleState::Loaded(engine, _)) => match engine.take_board_serial(device) {
+            Ok(values) => values.len() as i32,
+            Err(err) => fail(&err),
+        },
+        _ => fail(&BoError::bad_handle(format!("engine handle {h}: unknown or no program loaded"))),
+    }
+}
+
 /// The buffer from the last [`bo_engine_device_state`] collect. Valid until
 /// the next call on this engine.
 #[no_mangle]

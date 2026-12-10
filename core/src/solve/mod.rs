@@ -2296,6 +2296,16 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
     }
 }
 
+/// A powered board part's own current (W4AVR-30): the DHT's supply load,
+/// `(v(vcc) - v(gnd)) / 10 kohm` (classic dht.ts `updateCurrent`). Cold:
+/// asked of no logic IC.
+#[cold]
+#[inline(never)]
+fn board_part_current(power: &digital::power::IcPower, ic: &digital::IcRecord, ids: &[u32], drivers: &[Driver], voltages: &[f64]) -> f64 {
+    let v = voltages[ic.vcc.node] - voltages[ic.gnd.node];
+    ids.iter().map(|&id| power.weight * drivers[id as usize].conductance * v).sum()
+}
+
 /// [`ic_driver_branches`] for every stage but `Logic`: a 555's two, and an
 /// MCU board pin's pull-up, which commits only HIGH or Hi-Z (LOW from a
 /// datum pull-up's `5v` end, `devices::ics::datum_pullup`) and stamps
@@ -2303,9 +2313,12 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
 #[inline]
 fn stage_branches(power: &digital::power::IcPower, driver: &Driver, ic: &digital::IcRecord) -> [Option<(usize, f64)>; 2] {
     if driver.stage == DriverStage::Pullup {
+        // A board part's supply load (W4AVR-30, the DHT's 10 kohm) carries
+        // its own conductance; a board pin's pull-up leaves it 0.
+        let g = if driver.conductance > 0.0 { power.weight * driver.conductance } else { power.weight / crate::drivers::PULLUP_R };
         let branch = match driver.committed() {
-            Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, power.weight / crate::drivers::PULLUP_R)),
-            Some(Mode::Low) => Some((ic.gnd.node, power.weight / crate::drivers::PULLUP_R)),
+            Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, g)),
+            Some(Mode::Low) => Some((ic.gnd.node, g)),
             _ => None,
         };
         return [branch, None];
@@ -2339,7 +2352,7 @@ fn unweighted_driver_curves(driver: &Driver, ic: &digital::IcRecord) -> [Option<
         // LOW is a datum pull-up seen from its `5v` end (devices::ics
         // `datum_pullup`, W4AVR-23).
         DriverStage::Pullup => match driver.committed() {
-            Some(Mode::High | Mode::Low) => [Some(digital::power::SupplyCurve::constant(1.0 / crate::drivers::PULLUP_R)), None],
+            Some(Mode::High | Mode::Low) => [Some(digital::power::SupplyCurve::constant(if driver.conductance > 0.0 { driver.conductance } else { 1.0 / crate::drivers::PULLUP_R })), None],
             _ => [None, None],
         },
         DriverStage::Ne555Out | DriverStage::Ne555Dis => digital::ne555::branch_curves(driver.stage, driver.committed()),
@@ -5000,6 +5013,9 @@ impl PartitionedSolver {
             let power = digital::power::ic_power_held(ic, self.voltages[ic.vcc.node], self.voltages[ic.gnd.node], self.power_hold(*device_index));
             if !power.powered {
                 continue;
+            }
+            if digital::is_board_part(ic.kind) {
+                currents[*device_index] = board_part_current(&power, ic, &self.ic_driver_ids[pos], drivers, &self.voltages);
             }
             // Ruling R103 (b): a sliding chip's stamps (scaled by its duty)
             // carry current only in its powered state, so a pin beside it

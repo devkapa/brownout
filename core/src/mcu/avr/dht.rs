@@ -79,6 +79,14 @@ pub struct DhtSensor {
     /// This part's answer has its pin pulled low (the reference's `holding`),
     /// so losing power or resetting lets that go and nothing else.
     pub holding: bool,
+    /// W4AVR-30: when the kernel last found it come up powered, in
+    /// simulated seconds (classic's `poweredSince`): it rides with the board
+    /// across a reload, as classic's WeakMap entry rides with the sensor.
+    pub since: f64,
+    /// W4AVR-30: the instant the kernel last found it lose power. A power
+    /// loss and return within one instant (a delta's unsettled voltages,
+    /// as at a reload) is no outage: classic judges power once a step.
+    pub off_at: Option<f64>,
 }
 
 impl DhtSensor {
@@ -97,6 +105,8 @@ impl DhtSensor {
             answer_id: 0,
             measured_at: None,
             holding: false,
+            since: 0.0,
+            off_at: None,
         }
     }
 
@@ -240,6 +250,8 @@ impl crate::snapshot::HeapBytes for DhtSensor {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.answer_id, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.measured_at, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.holding, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_at, w); }
         n
     }
 }

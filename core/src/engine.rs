@@ -185,6 +185,10 @@ impl DeviceEvaluator for WithSources {
         self.inner.ic_evaluations()
     }
 
+    fn take_board_serial(&mut self, device: usize, out: &mut Vec<u8>) -> bool {
+        self.inner.take_board_serial(device, out)
+    }
+
     fn seed_memory(&mut self, device: usize, words: &[f64]) -> Result<(), String> {
         self.inner.seed_memory(device, words)
     }
@@ -734,6 +738,19 @@ impl Engine {
                 Err(BoError::invalid_argument(format!("device_state: device {device} has no device state")))
             }
         }
+    }
+
+    /// `bo_engine_board_serial` (W4AVR-30): drains MCU board `device`'s
+    /// serial output into the device-state buffer, one byte a value. Fails
+    /// (`-8`, buffer emptied) for a device that is no board.
+    pub fn take_board_serial(&mut self, device: u32) -> Result<&[f64], BoError> {
+        let mut bytes = Vec::new();
+        self.state_buf.clear();
+        if !self.kernel.evaluator_mut().take_board_serial(device as usize, &mut bytes) {
+            return Err(BoError::invalid_argument(format!("board_serial: device {device} is no MCU board")));
+        }
+        self.state_buf.extend(bytes.iter().map(|&b| f64::from(b)));
+        Ok(&self.state_buf)
     }
 
     /// The buffer from the last [`Self::device_state`] collect.

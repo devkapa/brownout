@@ -63,6 +63,8 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // W4-AVR P2: the MCU boards compile (compile/boards.ts); routing unchanged.
   "arduino_uno",
   "arduino_nano",
+  // W4AVR-30 (W4-AVR P4b): the DHT on a board pin (compile/boards.ts `compileDhtKind`).
+  "dht",
   // W1f: the sources (codes 20-25). The compiler adds a `section_anchor`
   // record (code 26) for each isolated section on its own; it is never a
   // component kind.
@@ -275,6 +277,8 @@ export const CORE_KIND_CODES = {
   // MCU boards (block 100-109; 102-109 reserved), W4-AVR P2: core/README.md "MCU boards".
   arduino_uno: 100,
   arduino_nano: 101,
+  // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
+  dht: 95,
 } as const;
 
 export type CoreKindCodeName = keyof typeof CORE_KIND_CODES;
@@ -547,6 +551,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.resistor, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 22, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
   [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 24, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
+  // `[vcc, gnd, data]`, the 13 IC params then `[variant, humidity, celsius]`, blob `[slotBase, dataFlags, board + 1, boardPin]`.
+  [CORE_KIND_CODES.dht, { pins: 3, pinsMax: 3, params: CORE_IC_PARAM_COUNT + 3, blob: { exact: 4 }, liveParams: [] }],
   [CORE_KIND_CODES.voltage_source, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],
   [CORE_KIND_CODES.capacitor, { pins: 2, pinsMax: 2, params: 3, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.switch, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],

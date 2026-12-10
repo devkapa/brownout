@@ -496,6 +496,14 @@ pub trait DeviceEvaluator {
         0.0
     }
 
+    /// W4AVR-30: moves MCU board `device`'s serial output (the bytes its
+    /// program has written, `ArduinoMcu`'s TX ring; the board runs ahead, so
+    /// up to its next stop) into `out`. `false` for a device that is no
+    /// board. Default: no boards.
+    fn take_board_serial(&mut self, _device: usize, _out: &mut Vec<u8>) -> bool {
+        false
+    }
+
     /// `bo_engine_seed_memory` (W1d, owner decision 2): mutate this
     /// evaluator's own state for `device` (a device-record index) to hold
     /// `words`, or decline with a message naming why (the wrong kind, a
@@ -615,6 +623,10 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
 
     fn ic_evaluations(&self) -> f64 {
         (**self).ic_evaluations()
+    }
+
+    fn take_board_serial(&mut self, device: usize, out: &mut Vec<u8>) -> bool {
+        (**self).take_board_serial(device, out)
     }
 
     fn seed_memory(&mut self, device: usize, words: &[f64]) -> Result<(), String> {

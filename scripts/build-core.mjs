@@ -66,6 +66,8 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "bo_engine_eeprom_updates_ptr",
   "bo_engine_device_state",
   "bo_engine_device_state_ptr",
+  // W4AVR-30: an MCU board's serial output (core/README.md, "MCU boards").
+  "bo_engine_board_serial",
   "bo_engine_reset_failures",
   "bo_engine_records",
   "bo_engine_records_ptr",

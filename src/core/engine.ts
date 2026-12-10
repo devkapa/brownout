@@ -1274,6 +1274,31 @@ export class CoreEngine implements EngineReadout {
     return this._netV;
   }
 
+  /**
+   * Board id -> the serial output its program wrote since the last drain (classic `drainSerialOutput`, W4AVR-30).
+   * A board runs ahead of the engine's time by up to its next stop, so bytes may lead classic's by that much.
+   */
+  drainSerialOutput(): Record<string, string> {
+    const compiled = this._requireLoaded();
+    const out: Record<string, string> = {};
+    const seen = new Set<string>();
+    compiled.devices.forEach((device, index) => {
+      if ((device.kind !== "arduino_uno" && device.kind !== "arduino_nano") || seen.has(device.componentId)) return;
+      // The board's own record is its component's first (compile/boards.ts).
+      seen.add(device.componentId);
+      const text = coreCall((exports) => {
+        if (!exports.bo_engine_board_serial) return "";
+        const len = exports.bo_engine_board_serial(this._handle, index);
+        if (len < 0) throw new CoreLoadError(`bo_engine_board_serial failed for "${device.componentId}" (code ${len}): ${readCoreErrorMessage(exports)}`);
+        if (len === 0) return "";
+        const bytes = copyF64(exports, exports.bo_engine_device_state_ptr(this._handle) >>> 0, len);
+        return String.fromCharCode(...bytes);
+      });
+      if (text) out[device.componentId] = text;
+    });
+    return out;
+  }
+
   /** Component id -> amps. LIVE record, same caveat as getNetV(). */
   getElementI(): Record<string, number> {
     this._requireLoaded();

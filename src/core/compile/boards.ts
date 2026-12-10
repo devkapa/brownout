@@ -29,7 +29,9 @@
  * publishes `x[k]` of the `:usb` branch), readout.ts.
  */
 
-import { parseIntelHex } from "../../sim/engine/arduino.js";
+import { ARDUINO_IO_PINS, parseIntelHex } from "../../sim/engine/arduino.js";
+import { dhtAmbient } from "../../sim/engine/devices/dht.js";
+import { icBaseParams } from "./ics.js";
 import { CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
 import type { ProgramPinInput } from "../format.js";
 import type { KindCompileContext, SimComponent } from "./seam.js";
@@ -161,4 +163,54 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   if (idle > 0) {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / idle)] });
   }
+}
+
+/** Classic dht.ts `PULL_UP_OHMS`: the module's DATA-to-VCC resistor, there whether or not it is supplied. */
+const DHT_PULL_UP_OHMS = 10_000;
+
+/**
+ * The DHT11/DHT22 module (W4AVR-30), as classic's dht.ts and `_routeI2cBuses` have it:
+ *  - the 10 kohm DATA-VCC pull-up, a `resistor` record while both pins are wired (classic skips an open pin);
+ *  - a `dht` record `[vcc, gnd, data]`: its supply load (10 kohm VCC-GND while its IC power window holds, the
+ *    core's `Family::Part`) and the board link `[board component + 1, board pin]` in its blob: the first board,
+ *    in circuit order, with an I/O pin (`ARDUINO_IO_PINS`, the record's logic-pin order) on DATA's net. That
+ *    board attaches the sensor to the pin and feeds it power, power-up time and the ambient params. Classic
+ *    attaches one sensor to every such board; a DHT shared by two boards is on the first only here.
+ */
+export function compileDhtKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["vcc", "gnd", "data"].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const variant = Number(component.params.variant ?? 22) === 11 ? 11 : 22;
+  const { humidity, celsius } = dhtAmbient(component.params);
+  const vcc = ctx.pin(component.kind, component.id, "vcc");
+  const gnd = ctx.pin(component.kind, component.id, "gnd");
+  const data = ctx.pin(component.kind, component.id, "data");
+  let board = 0;
+  let boardPin = 0;
+  if (!data.open && data.node !== 0) {
+    ctx.circuit.components.some((c, index) => {
+      if (!BOARD_KINDS.has(c.kind)) return false;
+      const at = ARDUINO_IO_PINS.findIndex((id) => {
+        if (!c.pins.some((p) => p.id === id)) return false;
+        const p = ctx.pin(c.kind, c.id, id);
+        return !p.open && p.node === data.node;
+      });
+      if (at < 0) return false;
+      [board, boardPin] = [index + 1, at];
+      return true;
+    });
+  }
+  if (!vcc.open && !data.open) {
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [data, vcc], params: [DHT_PULL_UP_OHMS] });
+  }
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.dht,
+    componentIndex,
+    pins: [vcc, gnd, data],
+    params: [...icBaseParams(component), variant, humidity, celsius],
+    blob: [ctx.digitalSlots.count, 0, board, boardPin],
+  });
 }

@@ -115,7 +115,8 @@ pub fn board_pin(port: u8, bit: u8) -> Option<usize> {
     }
 }
 
-fn pin_port_bit(pin: usize) -> (u8, u8) {
+/// The port and bit of Arduino pin `pin` (0-19), [`board_pin`]'s inverse.
+pub fn pin_port_bit(pin: usize) -> (u8, u8) {
     match pin {
         0..=7 => (2, pin as u8),
         8..=13 => (0, pin as u8 - 8),
