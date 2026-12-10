@@ -1,0 +1,151 @@
+{
+ "components": [
+  {
+   "id": "U1",
+   "kind": "arduino_uno",
+   "catalogUid": "ic-arduino-uno",
+   "pins": [
+    {
+     "id": "5v"
+    },
+    {
+     "id": "gnd"
+    },
+    {
+     "id": "d0"
+    },
+    {
+     "id": "d1"
+    },
+    {
+     "id": "d2"
+    },
+    {
+     "id": "d3"
+    },
+    {
+     "id": "d4"
+    },
+    {
+     "id": "d5"
+    },
+    {
+     "id": "d6"
+    },
+    {
+     "id": "d7"
+    },
+    {
+     "id": "d8"
+    },
+    {
+     "id": "d9"
+    },
+    {
+     "id": "d10"
+    },
+    {
+     "id": "d11"
+    },
+    {
+     "id": "d12"
+    },
+    {
+     "id": "d13"
+    },
+    {
+     "id": "a0"
+    },
+    {
+     "id": "a1"
+    },
+    {
+     "id": "a2"
+    },
+    {
+     "id": "a3"
+    },
+    {
+     "id": "a4"
+    },
+    {
+     "id": "a5"
+    }
+   ],
+   "params": {
+    "vcc": 5,
+    "hex": ":1000000000E204B905B980E593EC81509040E9F72E\n:1000100010E015B980E593EC81509040E9F7F2CFFC\n:00000001FF",
+    "usb_power": 1
+   }
+  },
+  {
+   "id": "G",
+   "kind": "ground",
+   "pins": [
+    {
+     "id": "gnd"
+    }
+   ],
+   "params": {}
+  },
+  {
+   "id": "R_d13",
+   "kind": "resistor",
+   "catalogUid": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 220
+   }
+  },
+  {
+   "id": "LED_d13",
+   "kind": "led",
+   "catalogUid": "led-red",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "k"
+    }
+   ],
+   "params": {
+    "color": "red",
+    "vf": 1.8
+   }
+  }
+ ],
+ "wires": [
+  {
+   "from_component": "U1",
+   "from_pin": "gnd",
+   "to_component": "G",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d13",
+   "to_component": "R_d13",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "R_d13",
+   "from_pin": "b",
+   "to_component": "LED_d13",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "LED_d13",
+   "from_pin": "k",
+   "to_component": "U1",
+   "to_pin": "gnd"
+  }
+ ]
+}

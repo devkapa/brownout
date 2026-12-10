@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: analogWrite on every PWM pin",
+  "durationS": 1
+}

@@ -1,0 +1,412 @@
+{
+ "components": [
+  {
+   "id": "U1",
+   "kind": "arduino_nano",
+   "catalogUid": "ic-arduino-nano",
+   "pins": [
+    {
+     "id": "5v"
+    },
+    {
+     "id": "gnd"
+    },
+    {
+     "id": "d0"
+    },
+    {
+     "id": "d1"
+    },
+    {
+     "id": "d2"
+    },
+    {
+     "id": "d3"
+    },
+    {
+     "id": "d4"
+    },
+    {
+     "id": "d5"
+    },
+    {
+     "id": "d6"
+    },
+    {
+     "id": "d7"
+    },
+    {
+     "id": "d8"
+    },
+    {
+     "id": "d9"
+    },
+    {
+     "id": "d10"
+    },
+    {
+     "id": "d11"
+    },
+    {
+     "id": "d12"
+    },
+    {
+     "id": "d13"
+    },
+    {
+     "id": "a0"
+    },
+    {
+     "id": "a1"
+    },
+    {
+     "id": "a2"
+    },
+    {
+     "id": "a3"
+    },
+    {
+     "id": "a4"
+    },
+    {
+     "id": "a5"
+    },
+    {
+     "id": "a6"
+    },
+    {
+     "id": "a7"
+    }
+   ],
+   "params": {
+    "vcc": 5,
+    "hex": ":100000000C945C000C946E000C946E000C946E00CA\r\n:100010000C946E000C946E000C946E000C946E00A8\r\n:100020000C946E000C946E000C946E000C946E0098\r\n:100030000C946E000C946E000C946E000C946E0088\r\n:100040000C9423010C946E000C946E000C946E00C2\r\n:100050000C946E000C946E000C946E000C946E0068\r\n:100060000C946E000C946E00000000080002010069\r\n:100070000003040700000000000000000000000072\r\n:10008000250028002B0000000000240027002A0083\r\n:10009000040404040404040402020202020203032E\r\n:1000A0000303030301020408102040800102040836\r\n:1000B000102001020408102011241FBECFEFD8E049\r\n:1000C000DEBFCDBF21E0A0E0B1E001C01D92A930AC\r\n:1000D000B207E1F70E946D010C94E5010C94000059\r\n:1000E00090E0FC01EC55FF4F249180579F4FFC019D\r\n:1000F0008491882399F090E0880F991FFC01EA57BA\r\n:10010000FF4FA591B491FC01E458FF4F8591949164\r\n:100110008FB7F894EC91E22BEC938FBF089590E0A9\r\n:10012000FC01E859FF4F2491FC01EC55FF4F34913D\r\n:10013000FC01E057FF4FE491EE23C9F0222339F090\r\n:10014000233001F1A8F4213019F1223029F1F0E037\r\n:10015000EE0FFF1FE458FF4FA591B4918FB7F894AD\r\n:10016000EC91611126C030953E233C938FBF0895DA\r\n:100170002730A9F02830C9F0243049F78091800059\r\n:100180008F7D03C0809180008F7780938000DFCFC8\r\n:1001900084B58F7784BDDBCF84B58F7DFBCF809115\r\n:1001A000B0008F778093B000D2CF8091B0008F7D68\r\n:1001B000F9CF3E2BDACFE82FF0E0E859FF4FE4917A\r\n:1001C000E33029F150F4E130C1F0E230D9F0603889\r\n:1001D0007105BCF560E00C948F00E73011F1E83058\r\n:1001E00041F1E430A1F7809180008062809380002B\r\n:1001F00070938B0060938A00089584B5806884BDF5\r\n:1002000067BD089584B5806284BD68BD08958091FE\r\n:1002100080008068809380007093890060938800DC\r\n:1002200008958091B00080688093B0006093B3001F\r\n:1002300008958091B00080628093B0006093B40014\r\n:10024000089561E0C8CF1F920F920FB60F9211244C\r\n:100250002F933F938F939F93AF93BF93809105010B\r\n:1002600090910601A0910701B0910801309104011D\r\n:1002700023E0230F2D3758F50196A11DB11D2093C2\r\n:1002800004018093050190930601A0930701B093A8\r\n:1002900008018091000190910101A0910201B091AB\r\n:1002A00003010196A11DB11D8093000190930101EE\r\n:1002B000A0930201B0930301BF91AF919F918F91E1\r\n:1002C0003F912F910F900FBE0F901F90189526E829\r\n:1002D000230F0296A11DB11DD2CF789484B5826000\r\n:1002E00084BD84B5816084BD85B5826085BD85B5DA\r\n:1002F000816085BD80916E00816080936E00109258\r\n:1003000081008091810082608093810080918100D2\r\n:100310008160809381008091800081608093800063\r\n:100320008091B10084608093B1008091B0008160C1\r\n:100330008093B00080917A00846080937A008091ED\r\n:100340007A00826080937A0080917A008160809345\r\n:100350007A0080917A00806880937A001092C100C0\r\n:1003600083E00E94700060E470E083E00E94DB00A4\r\n:1003700085E00E94700060E870E085E00E94DB008C\r\n:1003800086E00E94700060E086E00E948F0089E0B5\r\n:100390000E94700060EC70E089E00E94DB008AE05F\r\n:1003A0000E94700061E08AE00E948F008BE00E9452\r\n:1003B000700060E270E08BE00E94DB00C0E0D0E003\r\n:0E03C0002097F1F30E940000FBCFF894FFCFCE\r\n:00000001FF\r\n",
+    "usb_power": 1
+   }
+  },
+  {
+   "id": "G",
+   "kind": "ground",
+   "pins": [
+    {
+     "id": "gnd"
+    }
+   ],
+   "params": {}
+  },
+  {
+   "id": "R_d3",
+   "kind": "resistor",
+   "catalogUid": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 220
+   }
+  },
+  {
+   "id": "LED_d3",
+   "kind": "led",
+   "catalogUid": "led-green",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "k"
+    }
+   ],
+   "params": {
+    "color": "green",
+    "vf": 2.2
+   }
+  },
+  {
+   "id": "R_d5",
+   "kind": "resistor",
+   "catalogUid": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 220
+   }
+  },
+  {
+   "id": "LED_d5",
+   "kind": "led",
+   "catalogUid": "led-green",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "k"
+    }
+   ],
+   "params": {
+    "color": "green",
+    "vf": 2.2
+   }
+  },
+  {
+   "id": "R_d6",
+   "kind": "resistor",
+   "catalogUid": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 220
+   }
+  },
+  {
+   "id": "LED_d6",
+   "kind": "led",
+   "catalogUid": "led-green",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "k"
+    }
+   ],
+   "params": {
+    "color": "green",
+    "vf": 2.2
+   }
+  },
+  {
+   "id": "R_d9",
+   "kind": "resistor",
+   "catalogUid": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 220
+   }
+  },
+  {
+   "id": "LED_d9",
+   "kind": "led",
+   "catalogUid": "led-green",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "k"
+    }
+   ],
+   "params": {
+    "color": "green",
+    "vf": 2.2
+   }
+  },
+  {
+   "id": "R_d10",
+   "kind": "resistor",
+   "catalogUid": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 220
+   }
+  },
+  {
+   "id": "LED_d10",
+   "kind": "led",
+   "catalogUid": "led-green",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "k"
+    }
+   ],
+   "params": {
+    "color": "green",
+    "vf": 2.2
+   }
+  },
+  {
+   "id": "R_d11",
+   "kind": "resistor",
+   "catalogUid": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 220
+   }
+  },
+  {
+   "id": "LED_d11",
+   "kind": "led",
+   "catalogUid": "led-green",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "k"
+    }
+   ],
+   "params": {
+    "color": "green",
+    "vf": 2.2
+   }
+  }
+ ],
+ "wires": [
+  {
+   "from_component": "U1",
+   "from_pin": "gnd",
+   "to_component": "G",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d3",
+   "to_component": "R_d3",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "R_d3",
+   "from_pin": "b",
+   "to_component": "LED_d3",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "LED_d3",
+   "from_pin": "k",
+   "to_component": "U1",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d5",
+   "to_component": "R_d5",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "R_d5",
+   "from_pin": "b",
+   "to_component": "LED_d5",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "LED_d5",
+   "from_pin": "k",
+   "to_component": "U1",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d6",
+   "to_component": "R_d6",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "R_d6",
+   "from_pin": "b",
+   "to_component": "LED_d6",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "LED_d6",
+   "from_pin": "k",
+   "to_component": "U1",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d9",
+   "to_component": "R_d9",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "R_d9",
+   "from_pin": "b",
+   "to_component": "LED_d9",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "LED_d9",
+   "from_pin": "k",
+   "to_component": "U1",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d10",
+   "to_component": "R_d10",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "R_d10",
+   "from_pin": "b",
+   "to_component": "LED_d10",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "LED_d10",
+   "from_pin": "k",
+   "to_component": "U1",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d11",
+   "to_component": "R_d11",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "R_d11",
+   "from_pin": "b",
+   "to_component": "LED_d11",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "LED_d11",
+   "from_pin": "k",
+   "to_component": "U1",
+   "to_pin": "gnd"
+  }
+ ]
+}

@@ -1,0 +1,54 @@
+{
+  "status": "arduino-corpus",
+  "note": "devolt firmware: Button -> LEDs (D7 pulled down, pressed twice)",
+  "durationS": 3,
+  "phases": [
+    {
+      "durationS": 0.6
+    },
+    {
+      "set": [
+        {
+          "id": "SW1",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.5000000000000001
+    },
+    {
+      "set": [
+        {
+          "id": "SW1",
+          "params": {
+            "closed": 0
+          }
+        }
+      ],
+      "durationS": 0.7999999999999998
+    },
+    {
+      "set": [
+        {
+          "id": "SW1",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.3999999999999999
+    },
+    {
+      "set": [
+        {
+          "id": "SW1",
+          "params": {
+            "closed": 0
+          }
+        }
+      ],
+      "durationS": 0.7000000000000002
+    }
+  ]
+}

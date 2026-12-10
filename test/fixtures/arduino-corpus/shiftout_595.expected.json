@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "brownout original: shiftOut 0xB2 into a 595 with 8 LEDs",
+  "durationS": 1
+}

@@ -1,0 +1,15 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: busy loop with a 115200 serial echo",
+  "durationS": 2,
+  "serialIn": [
+    {
+      "t": 0.4,
+      "text": "hello\n"
+    },
+    {
+      "t": 1.2,
+      "text": "de:volt 123\n"
+    }
+  ]
+}

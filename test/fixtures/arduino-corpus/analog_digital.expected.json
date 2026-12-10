@@ -1,0 +1,60 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: A0-A5 as digital pins",
+  "durationS": 2,
+  "phases": [
+    {
+      "durationS": 0.3
+    },
+    {
+      "set": [
+        {
+          "id": "SW1",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.4
+    },
+    {
+      "set": [
+        {
+          "id": "SW2",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.5
+    },
+    {
+      "set": [
+        {
+          "id": "SW1",
+          "params": {
+            "closed": 0
+          }
+        },
+        {
+          "id": "SW3",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.4
+    },
+    {
+      "set": [
+        {
+          "id": "SW2",
+          "params": {
+            "closed": 0
+          }
+        }
+      ],
+      "durationS": 0.4
+    }
+  ]
+}

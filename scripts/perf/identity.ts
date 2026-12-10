@@ -64,6 +64,9 @@
  *   --options <a,b|all>    which load options (default all)
  *   --only <substr>        keep circuits whose name contains the substring
  *   --no-sap1 | --no-fixtures
+ *   --corpus <dir>         (repeatable) also run every <name>.sim.json in <dir>, with its
+ *                          <name>.expected.json read as test/fixtures/core's sidecars are
+ *                          (test/fixtures/arduino-corpus: W4AVR-35's boards)
  *   --candidate-advance-for <ms>  the candidate advances through
  *                          bo_engine_advance_for with this budget on a fake
  *                          clock (1 us a read; 0.002 yields every instant
@@ -137,6 +140,8 @@ interface Args {
   only?: string;
   sap1: boolean;
   fixtures: boolean;
+  /** --corpus <dir> (repeatable): more fixture folders, each read like test/fixtures/core (W4AVR-35's arduino corpus). */
+  corpusDirs: string[];
   stats: boolean;
   candidateAdvanceFor?: number;
   strictStats: boolean;
@@ -168,6 +173,7 @@ function parseArgs(argv: string[]): Args {
     options: OPTION_SETS.map((o) => o.name),
     sap1: true,
     fixtures: true,
+    corpusDirs: [],
     stats: false,
     strictStats: false,
     failFast: false,
@@ -211,6 +217,7 @@ function parseArgs(argv: string[]): Args {
     } else if (a === "--only") args.only = value();
     else if (a === "--no-sap1") args.sap1 = false;
     else if (a === "--no-fixtures") args.fixtures = false;
+    else if (a === "--corpus") args.corpusDirs.push(path.resolve(String(argv[(i += 1)])));
     else if (a === "--stats") args.stats = true;
     else if (a === "--candidate-advance-for") args.candidateAdvanceFor = Number(argv[(i += 1)]);
     else if (a === "--strict-stats") args.strictStats = true;
@@ -274,7 +281,9 @@ function jobsFor(args: Args): Job[] {
       return usage(err instanceof Error ? err.message : String(err));
     }
   }
-  const fixtureFiles = args.fixtures ? fs.readdirSync(FIXTURE_DIR).filter((f) => f.endsWith(".sim.json")).sort() : [];
+  const fixtureFiles = [...(args.fixtures ? [FIXTURE_DIR] : []), ...args.corpusDirs].flatMap((dir) =>
+    fs.readdirSync(dir).filter((f) => f.endsWith(".sim.json")).sort().map((f) => ({ dir, f })),
+  );
 
   for (const pass of passesFor(args)) {
     for (const { name, file } of boards) {
@@ -291,10 +300,10 @@ function jobsFor(args: Args): Job[] {
         });
       }
     }
-    for (const file of fixtureFiles) {
+    for (const { dir, f: file } of fixtureFiles) {
       const base = file.replace(/\.sim\.json$/, "");
-      const circuit = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, file), "utf8")) as SimCircuit;
-      const sidecarPath = path.join(FIXTURE_DIR, `${base}.expected.json`);
+      const circuit = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")) as SimCircuit;
+      const sidecarPath = path.join(dir, `${base}.expected.json`);
       const sidecar: Sidecar = fs.existsSync(sidecarPath) ? (JSON.parse(fs.readFileSync(sidecarPath, "utf8")) as Sidecar) : {};
       for (const [frameSuffix, frameS] of [["@60Hz", 1 / 60], ["@1ms", 1e-3]] as const) {
         for (const option of options) {

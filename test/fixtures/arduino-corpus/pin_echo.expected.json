@@ -1,0 +1,54 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: D2/D3 clocked, D4 button, echoes on D11-D13",
+  "durationS": 2,
+  "phases": [
+    {
+      "durationS": 0.5
+    },
+    {
+      "set": [
+        {
+          "id": "SW4",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.4
+    },
+    {
+      "set": [
+        {
+          "id": "SW4",
+          "params": {
+            "closed": 0
+          }
+        }
+      ],
+      "durationS": 0.4
+    },
+    {
+      "set": [
+        {
+          "id": "SW4",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.19999999999999996
+    },
+    {
+      "set": [
+        {
+          "id": "SW4",
+          "params": {
+            "closed": 0
+          }
+        }
+      ],
+      "durationS": 0.5
+    }
+  ]
+}
