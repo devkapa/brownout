@@ -5166,7 +5166,8 @@ fn cell_soc_after(m: &BatteryModel, state: &rails::RailState, dt: f64) -> crate:
 /// draw nothing adds nothing: a pull-up is not tested here, which keeps the
 /// logic outputs' test the one `Logic` compare it was before boards (W4AVR-7).
 fn may_draw_from_rail(driver: &Driver, ic: &digital::IcRecord, rail: usize, free: &impl Fn(usize) -> bool) -> bool {
-    if driver.node == 0 {
+    // A pull-up on the datum keeps its branch (`ic_driver_branches`, W4AVR-22).
+    if driver.node == 0 && driver.stage != DriverStage::Pullup {
         return false;
     }
     let target = match driver.stage {

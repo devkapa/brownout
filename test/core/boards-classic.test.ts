@@ -496,3 +496,67 @@ describe("MCU board PWM and tone() on the core vs classic (W4-AVR P3b PWM)", () 
     });
   }
 });
+
+/**
+ * W4AVR-22: a driver whose pin sits on the datum (wired straight to gnd). Classic stamps an INPUT_PULLUP pin's
+ * 35 kohm to the board's 5v whatever the pin's node (sim-engine.ts stampResistor), so a strapped pin draws
+ * V(5v)/35k from the supply; it drops a logic output on the reference net (`_stampDigitalOutput`'s `node < 0`
+ * return), so a HIGH output shorted to gnd draws nothing there. The core must match both.
+ */
+describe("IC driver pin on gnd vs classic (W4AVR-22)", () => {
+  const bench = (kind: Board, wires: Wire[]): SimCircuit =>
+    boardCircuit(
+      kind,
+      hexOf("int_edges"),
+      [{ id: "V1", kind: "voltage_source", pins: [{ id: "p" }, { id: "n" }], params: { voltage: 5 } } as Part],
+      [wire("V1", "p", "U1", "5v"), wire("V1", "n", "U1", "gnd"), ...wires],
+      0,
+    );
+  const strap = [wire("U1", "d4", "U1", "gnd"), wire("U1", "d5", "U1", "gnd")];
+
+  for (const kind of ["arduino_uno", "arduino_nano"] as Board[]) {
+    for (const supply of ["bench", "usb"] as const) {
+      it(`${kind} on ${supply}: two INPUT_PULLUP pins strapped to gnd draw V(5v)/35k each, as classic`, () => {
+        const make = (w: Wire[]) => (supply === "bench" ? bench(kind, w) : boardCircuit(kind, hexOf("int_edges"), [], w));
+        const meter = supply === "bench" ? "V1" : "U1";
+        const free = runBoth(make([]), 200);
+        const run = runBoth(make(strap), 200);
+        const v5 = run.core0.getNetIdForPin("U1", "5v")!;
+        const c = run.classic.at(-1)!;
+        const o = run.core.at(-1)!;
+        expect(w0I(o.elementI[meter]!, c.elementI[meter]!), `I(${meter}) core ${o.elementI[meter]} classic ${c.elementI[meter]}`).toBeLessThan(1);
+        expect(w0V(o.netV[v5]!, c.netV[v5]!), `5v core ${o.netV[v5]} classic ${c.netV[v5]}`).toBeLessThan(1);
+        // The strap's own draw, so a supply both engines ignore cannot pass this: classic's 2 * V(5v)/35k.
+        const drawCore = Math.abs(o.elementI[meter]! - free.core.at(-1)!.elementI[meter]!);
+        const drawClassic = Math.abs(c.elementI[meter]! - free.classic.at(-1)!.elementI[meter]!);
+        expect(drawClassic).toBeGreaterThan(2.6e-4);
+        expect(w0I(drawCore, drawClassic), `strap draw core ${drawCore} classic ${drawClassic}`).toBeLessThan(1);
+        expect(worstAligned(run, true).v).toBeLessThan(1);
+      });
+    }
+  }
+
+  it("a 74LS04 output driven HIGH and shorted to gnd: supply current and output node as classic (which drops it)", () => {
+    const pins = ["vcc", "gnd", "1a", "1y", "2a", "2y", "3a", "3y", "4a", "4y", "5a", "5y", "6a", "6y"];
+    const circuit = {
+      components: [
+        { id: "V1", kind: "voltage_source", pins: [{ id: "p" }, { id: "n" }], params: { voltage: 5 } },
+        { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} },
+        { id: "U2", kind: "74ls04", pins: pins.map((id) => ({ id })), params: {} },
+      ],
+      wires: [
+        wire("V1", "n", "G", "gnd"),
+        wire("V1", "p", "U2", "vcc"),
+        wire("U2", "gnd", "G", "gnd"),
+        wire("U2", "1a", "G", "gnd"),
+        wire("U2", "1y", "G", "gnd"),
+      ],
+    } as SimCircuit;
+    const run = runBoth(circuit, 50);
+    const c = run.classic.at(-1)!;
+    const o = run.core.at(-1)!;
+    const y = run.core0.getNetIdForPin("U2", "1y")!;
+    expect(w0I(o.elementI.V1!, c.elementI.V1!), `I(V1) core ${o.elementI.V1} classic ${c.elementI.V1}`).toBeLessThan(1);
+    expect(w0V(o.netV[y] ?? 0, c.netV[y] ?? 0), `1y core ${o.netV[y]} classic ${c.netV[y]}`).toBeLessThan(1);
+  });
+});

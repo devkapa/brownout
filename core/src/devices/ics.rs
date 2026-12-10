@@ -1339,7 +1339,10 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         if digital::is_mcu_board(record.kind) {
             for (k, &i) in outputs.iter().enumerate() {
                 let p = &record.logic[i];
-                let partition = partitions[k];
+                // A pull-up on the datum still stamps its supply-side half
+                // (`solve::ic_driver_branches`, W4AVR-22), so its commit
+                // dirties the board's `5v` partition when that is free.
+                let partition = if p.node == 0 { kernel.solver().partition_of_node(record.vcc.node) } else { partitions[k] };
                 let mut driver = Driver::new_ic_output(p.node, record.vcc.node, record.gnd.node, device_index, false);
                 driver.stage = DriverStage::Pullup;
                 output_drivers.push(kernel.add_driver(driver, partition));
