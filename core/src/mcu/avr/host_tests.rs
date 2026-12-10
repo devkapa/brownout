@@ -224,3 +224,41 @@ fn busy_nano_interrupt_checkpoint_cost() {
         eprintln!("BUSY {name}: {:.1} ms per sim s, {} D13 edges", t.elapsed().as_secs_f64() * 2000.0, edges.len());
     }
 }
+
+const PWM_LEVELS: &str = include_str!("../../../../test/sim/engine/__fixtures__/pwm_levels.hex");
+
+/// W4AVR-21: analogWrite's compare-match outputs (OCnx) reach the host as
+/// drive edges dated at their compare-match cycles: every high time and period
+/// is the timer's, to the cycle (prescaler 64; timer0 fast PWM, timers 1 and 2
+/// 8-bit phase-correct). analogWrite(0)/(255) pins never move after setup.
+/// Fast PWM's high time is OCR ticks, as avr8js (classic) computes it: the
+/// clear lands on the tick TCNT reaches OCR. The datasheet's (OCR + 1) / 256
+/// would be one tick (4 us) longer; classic is the reference (R172).
+#[test]
+fn analog_write_edges_fall_on_the_timers_compare_matches() {
+    // (pin, high cycles, period cycles)
+    let cases = [(3usize, 2 * 64 * 64, 510 * 64), (5, 128 * 64, 256 * 64), (9, 2 * 192 * 64, 510 * 64), (11, 2 * 32 * 64, 510 * 64)];
+    for (pin, high, period) in cases {
+        let mut host = BoardHost::new(hex_words(PWM_LEVELS), 0.0);
+        let edges = run(&mut host, 0.03, pin, |_| true, |_, _| false, &[]);
+        let cyc = |t: f64| (t * CLOCK_HZ).round() as i64;
+        let rises: Vec<i64> = edges.iter().filter(|e| e.1 == PinState::High).map(|e| cyc(e.0)).collect();
+        let falls: Vec<i64> = edges.iter().filter(|e| e.1 == PinState::Low).map(|e| cyc(e.0)).collect();
+        assert!(rises.len() > 10, "d{pin}: {edges:?}");
+        // Skip the first period (setup starts the counter part-way).
+        for w in rises[1..].windows(2) {
+            assert_eq!(w[1] - w[0], period, "d{pin} period, rises {rises:?}");
+        }
+        for &r in &rises[1..rises.len() - 1] {
+            let f = falls.iter().find(|&&f| f > r).copied().expect("a fall after each rise");
+            assert_eq!(f - r, high, "d{pin} high time");
+        }
+    }
+    // pinMode(OUTPUT) then digitalWrite: at most two changes, both in setup.
+    for (pin, level) in [(6usize, PinState::Low), (10, PinState::High)] {
+        let mut host = BoardHost::new(hex_words(PWM_LEVELS), 0.0);
+        let edges = run(&mut host, 0.03, pin, |_| true, |_, _| false, &[]);
+        assert!(edges.len() <= 2 && edges.iter().all(|e| e.0 < 0.002), "d{pin}: {edges:?}");
+        assert_eq!(host.shown(pin), level, "d{pin}");
+    }
+}

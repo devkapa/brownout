@@ -2285,7 +2285,8 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
 }
 
 /// [`ic_driver_branches`] for every stage but `Logic`: a 555's two, and an
-/// MCU board pin's pull-up, which commits only HIGH or Hi-Z and stamps
+/// MCU board pin's pull-up, which commits only HIGH or Hi-Z (LOW from a
+/// datum pull-up's `5v` end, `devices::ics::datum_pullup`) and stamps
 /// `1 / PULLUP_R` to the board's `5v` node while HIGH.
 #[inline]
 fn stage_branches(power: &digital::power::IcPower, driver: &Driver, ic: &digital::IcRecord) -> [Option<(usize, f64)>; 2] {
@@ -2323,8 +2324,10 @@ fn unweighted_driver_curves(driver: &Driver, ic: &digital::IcRecord) -> [Option<
             Some(Mode::Low) => [Some(digital::power::r_out_curve(ic)), None],
             _ => [None, None],
         },
+        // LOW is a datum pull-up seen from its `5v` end (devices::ics
+        // `datum_pullup`, W4AVR-23).
         DriverStage::Pullup => match driver.committed() {
-            Some(Mode::High) => [Some(digital::power::SupplyCurve::constant(1.0 / crate::drivers::PULLUP_R)), None],
+            Some(Mode::High | Mode::Low) => [Some(digital::power::SupplyCurve::constant(1.0 / crate::drivers::PULLUP_R)), None],
             _ => [None, None],
         },
         DriverStage::Ne555Out | DriverStage::Ne555Dis => digital::ne555::branch_curves(driver.stage, driver.committed()),
