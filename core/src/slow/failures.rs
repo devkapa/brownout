@@ -408,16 +408,18 @@ mod tests {
     // ---- records -------------------------------------------------------------
 
     #[test]
-    fn the_failure_codes_are_one_to_four() {
+    fn the_failure_codes_are_one_to_five() {
         assert_eq!(FailureKind::ResistorOverload.code(), 1.0);
         assert_eq!(FailureKind::FuseTripped.code(), 2.0);
         assert_eq!(FailureKind::LedFailed.code(), 3.0);
         assert_eq!(FailureKind::OutputSag.code(), 4.0);
-        for kind in [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag] {
+        // A board's supply overvoltage (W4AVR-25).
+        assert_eq!(FailureKind::SupplyOvervoltage.code(), 5.0);
+        for kind in [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag, FailureKind::SupplyOvervoltage] {
             assert_eq!(FailureKind::from_code(kind.code()), Some(kind));
         }
         assert_eq!(FailureKind::from_code(0.0), None);
-        assert_eq!(FailureKind::from_code(5.0), None);
+        assert_eq!(FailureKind::from_code(6.0), None);
     }
 
     #[test]
