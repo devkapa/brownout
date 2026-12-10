@@ -6868,6 +6868,51 @@
       ]
     },
     {
+      "file": "test/sim/engine/dht-engine.test.ts",
+      "cases": [
+        {
+          "describe": "DHT on a board pin",
+          "name": "reads a DHT22's humidity and temperature through Adafruit's DHT library, negative temperatures included",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "dht"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and dht compile to the core (compile/boards.ts: Family::Avr, the dht's pin target and supply load; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "DHT on a board pin",
+          "name": "reads a DHT11 in whole percent and tenths of a degree",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "dht"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and dht compile to the core (compile/boards.ts: Family::Avr, the dht's pin target and supply load; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "DHT on a board pin",
+          "name": "reports the measurement it made after the previous reading, so a change shows one reading late",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "dht"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and dht compile to the core (compile/boards.ts: Family::Avr, the dht's pin target and supply load; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "DHT on a board pin",
+          "name": "does not answer on another pin, or without power",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "dht"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and dht compile to the core (compile/boards.ts: Family::Avr, the dht's pin target and supply load; implemented, unpromoted under R168). Ran through the adapter and passed."
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/catalog-identity.test.ts",
       "cases": [
         {
@@ -29213,79 +29258,6 @@
           "kinds": [],
           "reason": "Builds no circuit through SimEngine: it drives ArduinoMcu's pin-target hook directly, so there is nothing to run on the core (the core's own hook, core/src/mcu/avr/parts.rs, has the same case in parts_tests.rs).",
           "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/dht-engine.test.ts",
-      "cases": [
-        {
-          "describe": "DHT on a board pin",
-          "name": "reads a DHT22's humidity and temperature through Adafruit's DHT library, negative temperatures included",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "dht"
-          ],
-          "reason": "Builds arduino_uno and dht, neither on the core yet; the DHT is a target on one of the board's pins, The core's AVR already carries the part (core/src/mcu/avr/dht.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the dht device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "DHT on a board pin",
-          "name": "reads a DHT11 in whole percent and tenths of a degree",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "dht"
-          ],
-          "reason": "Builds arduino_uno and dht, neither on the core yet; the DHT is a target on one of the board's pins, The core's AVR already carries the part (core/src/mcu/avr/dht.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the dht device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "DHT on a board pin",
-          "name": "reports the measurement it made after the previous reading, so a change shows one reading late",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "dht"
-          ],
-          "reason": "Builds arduino_uno and dht, neither on the core yet; the DHT is a target on one of the board's pins, The core's AVR already carries the part (core/src/mcu/avr/dht.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the dht device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "DHT on a board pin",
-          "name": "does not answer on another pin, or without power",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "dht"
-          ],
-          "reason": "Builds arduino_uno and dht, neither on the core yet; the DHT is a target on one of the board's pins, The core's AVR already carries the part (core/src/mcu/avr/dht.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the dht device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
         }
       ]
     },
