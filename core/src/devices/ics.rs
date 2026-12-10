@@ -826,6 +826,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
             PinState::InputPullUp => (Mode::Hiz, Mode::High),
             PinState::Input => (Mode::Hiz, Mode::Hiz),
         };
+        // A datum pull-up's driver sits on `5v` (`datum_pullup`): its LOW
+        // is the 35 kohm from `5v` to the board's `gnd`, which is the datum.
+        let pull = if matches!(pull, Mode::High) && datum_pullup(ic, pin) { Mode::Low } else { pull };
         push_level(out, live, drivers[pin], drive, delays);
         push_level(out, live, drivers[BOARD_PINS + pin], pull, delays);
     }
@@ -852,6 +855,20 @@ fn board_family(_: &Device, _: usize, _: f64) -> Family {
 
 /// Appends a `Level` request for `driver`, unless `live` (the kernel's driver
 /// table) shows the driver would ignore it (`Driver::request_is_noop`).
+/// Whether MCU board pin `pin`'s pull-up sits on the datum with the board's
+/// `gnd` there too (W4AVR-22/23). Classic stamps an `input-pullup` pin's 35
+/// kohm to `5v` whatever the pin's node, but `solve::ic_driver_branches`
+/// stamps nothing for a driver on node 0, and a test there cost the SAP-1's
+/// hot path. So this pull-up's driver registers on the board's `5v` node
+/// instead, and commits LOW (to `ic.gnd.node`, the datum) where it would
+/// commit HIGH: the same resistor, `5v` to the datum, seen from its other
+/// end, with nothing on the common driver path. A pin on the datum with the
+/// board's `gnd` elsewhere has no such end and stamps nothing, as before
+/// W4AVR-22.
+fn datum_pullup(ic: &IcRecord, pin: usize) -> bool {
+    ic.logic[pin].node == 0 && ic.gnd.node == 0 && ic.vcc.node != 0
+}
+
 fn push_level(out: &mut Vec<DriverRequest>, live: Option<&[Driver]>, driver: DriverId, level: Mode, delays: DelaySet) {
     if live.is_some_and(|live| live[driver.0 as usize].request_is_noop(level)) {
         return;
@@ -1339,11 +1356,10 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         if digital::is_mcu_board(record.kind) {
             for (k, &i) in outputs.iter().enumerate() {
                 let p = &record.logic[i];
-                // A pull-up on the datum still stamps its supply-side half
-                // (`solve::ic_driver_branches`, W4AVR-22), so its commit
-                // dirties the board's `5v` partition when that is free.
-                let partition = if p.node == 0 { kernel.solver().partition_of_node(record.vcc.node) } else { partitions[k] };
-                let mut driver = Driver::new_ic_output(p.node, record.vcc.node, record.gnd.node, device_index, false);
+                // A pull-up on the datum (W4AVR-22/23) registers from the
+                // board's `5v` end, so its commit dirties that partition.
+                let (node, partition) = if datum_pullup(&record, i) { (record.vcc.node, kernel.solver().partition_of_node(record.vcc.node)) } else { (p.node, partitions[k]) };
+                let mut driver = Driver::new_ic_output(node, record.vcc.node, record.gnd.node, device_index, false);
                 driver.stage = DriverStage::Pullup;
                 output_drivers.push(kernel.add_driver(driver, partition));
             }
