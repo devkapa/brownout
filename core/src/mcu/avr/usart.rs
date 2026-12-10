@@ -55,6 +55,10 @@ pub struct Usart {
     /// at most `tx_capacity` (`ArduinoMcu`'s ring): a board that prints
     /// forever with nothing draining must not grow without bound.
     pub tx: VecDeque<u8>,
+    /// W4AVR-24: the cycle each byte of `tx` started on the wire, in step
+    /// with `tx`, so a run-ahead board hands out only the bytes whose time
+    /// has come (`BoardHost::serial_take`).
+    pub tx_cycles: VecDeque<u64>,
     pub tx_capacity: usize,
     /// Bytes `tx` dropped, oldest first, since the board was built.
     pub tx_dropped: u64,
@@ -122,6 +126,7 @@ impl Usart {
             rx_busy: false,
             rx_byte: 0,
             tx: VecDeque::new(),
+            tx_cycles: VecDeque::new(),
             tx_capacity: SERIAL_OUTPUT_CAPACITY,
             tx_dropped: 0,
             tx_count: 0,
@@ -287,7 +292,10 @@ impl Cpu {
     /// Host side: `ArduinoMcu.drainSerialOutput()`.
     pub fn serial_drain(&mut self) -> Vec<u8> {
         match self.p.usart.as_mut() {
-            Some(u) => std::mem::take(&mut u.tx).into(),
+            Some(u) => {
+                u.tx_cycles.clear();
+                std::mem::take(&mut u.tx).into()
+            }
             None => Vec::new(),
         }
     }
@@ -530,15 +538,18 @@ impl Cpu {
     fn usart_tx_send(&mut self, value: u8) {
         let cycles = self.usart_cycles_per_char();
         self.bus_push(BusEvent::Uart { cycle: self.cycles, tx: true, value, cycles });
+        let cycle = self.cycles;
         let u = self.usart_mut();
         if u.tx_capacity == 0 {
             u.tx_dropped += 1;
         } else {
             if u.tx.len() == u.tx_capacity {
                 u.tx.pop_front();
+                u.tx_cycles.pop_front();
                 u.tx_dropped += 1;
             }
             u.tx.push_back(value);
+            u.tx_cycles.push_back(cycle);
         }
         u.tx_count += 1;
         u.tx_hash = (u.tx_hash ^ value as u32).wrapping_mul(0x01000193);
@@ -568,6 +579,7 @@ impl crate::snapshot::HeapBytes for Usart {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_busy, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_byte, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_cycles, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_capacity, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_dropped, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_count, w); }

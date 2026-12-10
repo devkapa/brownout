@@ -33,6 +33,11 @@ pub enum FailureKind {
     FuseTripped = 2,
     LedFailed = 3,
     OutputSag = 4,
+    /// W4AVR-25: an MCU board's supply past its chip's absolute maximum
+    /// (classic `_checkMcuSupplyOvervoltage`). Latched by the board's own
+    /// evaluation (`devices::ics`), not by a stress integrator; it changes
+    /// no stamp.
+    SupplyOvervoltage = 5,
 }
 
 impl FailureKind {
@@ -41,7 +46,7 @@ impl FailureKind {
     }
 
     pub fn from_code(code: f64) -> Option<FailureKind> {
-        [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag].into_iter().find(|k| k.code() == code)
+        [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag, FailureKind::SupplyOvervoltage].into_iter().find(|k| k.code() == code)
     }
 }
 
@@ -403,16 +408,18 @@ mod tests {
     // ---- records -------------------------------------------------------------
 
     #[test]
-    fn the_failure_codes_are_one_to_four() {
+    fn the_failure_codes_are_one_to_five() {
         assert_eq!(FailureKind::ResistorOverload.code(), 1.0);
         assert_eq!(FailureKind::FuseTripped.code(), 2.0);
         assert_eq!(FailureKind::LedFailed.code(), 3.0);
         assert_eq!(FailureKind::OutputSag.code(), 4.0);
-        for kind in [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag] {
+        // A board's supply overvoltage (W4AVR-25).
+        assert_eq!(FailureKind::SupplyOvervoltage.code(), 5.0);
+        for kind in [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag, FailureKind::SupplyOvervoltage] {
             assert_eq!(FailureKind::from_code(kind.code()), Some(kind));
         }
         assert_eq!(FailureKind::from_code(0.0), None);
-        assert_eq!(FailureKind::from_code(5.0), None);
+        assert_eq!(FailureKind::from_code(6.0), None);
     }
 
     #[test]
@@ -447,6 +454,7 @@ impl crate::snapshot::HeapBytes for FailureKind {
             FailureKind::FuseTripped => 0,
             FailureKind::LedFailed => 0,
             FailureKind::OutputSag => 0,
+            FailureKind::SupplyOvervoltage => 0,
         }
     }
 }

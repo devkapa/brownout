@@ -195,6 +195,14 @@ export interface CoreExports {
    */
   bo_engine_take_eeprom_updates(h: number): number;
   /**
+   * W4AVR-24: one of an MCU board's host calls on device record `device` (op 1 serial drain, 2 bus drain, 3 serial
+   * input of `lenF64` bytes at `ptr`, 4 EEPROM), returning the length in f64 of the values it gave (read them with
+   * {@link CoreExports.bo_engine_board_ptr}), or a negative code.
+   */
+  bo_engine_board_call?(h: number, device: number, op: number, ptr: number, lenF64: number): number;
+  /** The values from the last {@link CoreExports.bo_engine_board_call}, valid until the next call on this engine. */
+  bo_engine_board_ptr?(h: number): number;
+  /**
    * The buffer from the last {@link CoreExports.bo_engine_take_eeprom_updates}
    * call, valid until the next call on this engine: per EEPROM,
    * `deviceIndex, W, word x W` (the whole image packed as the ROM blob is).

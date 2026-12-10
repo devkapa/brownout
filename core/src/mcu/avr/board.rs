@@ -83,6 +83,9 @@ pub enum Stop {
     /// crossing. A DDRx store that turns a pin into an input is an `Edge`
     /// stop already, which serves the same purpose.
     Watch,
+    /// W4AVR-26: a breakpoint or step stop (`debug::Debugger`) is at PC;
+    /// the instruction there has not run. Only `advance_debug` stops so.
+    Paused,
 }
 
 #[derive(Clone)]
@@ -215,9 +218,32 @@ impl AvrBoard {
     /// (see the module comment). With `stop_at_edges` false, edges are only
     /// collected (a host that needs them dated but not acted on at once).
     pub fn advance(&mut self, end_cycle: u64, stop_at_edges: bool) -> Stop {
+        self.advance_in::<false>(end_cycle, stop_at_edges, None)
+    }
+
+    /// W4AVR-26: `advance` with `dbg`'s pause checks before each
+    /// instruction, as `ArduinoMcu.step`'s debugging loop; a separate
+    /// monomorph, so a board with no breakpoint runs the loop it always ran.
+    #[cold]
+    #[inline(never)]
+    pub fn advance_debug(&mut self, end_cycle: u64, stop_at_edges: bool, dbg: &mut super::debug::Debugger) -> Stop {
+        self.advance_in::<true>(end_cycle, stop_at_edges, Some(dbg))
+    }
+
+    #[inline(always)]
+    fn advance_in<const DEBUG: bool>(&mut self, end_cycle: u64, stop_at_edges: bool, mut dbg: Option<&mut super::debug::Debugger>) -> Stop {
         loop {
             if self.cpu.cycles >= end_cycle {
                 return Stop::Deadline;
+            }
+            // Checked once per instruction: an instruction cleared by an
+            // InputRead or AdcStart stop has passed this check already.
+            if DEBUG && !self.read_cleared {
+                if let Some(d) = dbg.as_deref() {
+                    if !d.resuming && d.hits(&self.cpu) {
+                        return Stop::Paused;
+                    }
+                }
             }
             let kind = self.read_kind.get(self.cpu.pc as usize).copied().unwrap_or(READ_NEVER);
             if kind != READ_NEVER && !self.read_cleared {
@@ -231,6 +257,11 @@ impl AvrBoard {
                 }
             }
             self.read_cleared = false;
+            if DEBUG {
+                if let Some(d) = dbg.as_deref_mut() {
+                    d.resuming = false;
+                }
+            }
             avr_instruction(&mut self.cpu);
             self.cpu.tick();
             let edged = !self.cpu.p.events.is_empty() && self.collect_edges();
@@ -393,6 +424,7 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::InputRead => 0,
             Stop::AdcStart => 0,
             Stop::Watch => 0,
+            Stop::Paused => 0,
         }
     }
 }

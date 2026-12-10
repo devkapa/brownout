@@ -71,6 +71,8 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
+import type { McuBusEvent, McuDebugSnapshot } from "../sim/engine/mcu.js";
+import { BOARD_KINDS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
   SimCircuit,
@@ -1056,6 +1058,149 @@ export class CoreEngine implements EngineReadout {
     return out;
   }
 
+  /**
+   * W4AVR-24: classic's MCU host surface on the core (SimEngine.drainSerialOutput, drainMcuBusEvents,
+   * writeSerialInput, readMcuEeprom), the board's values from `bo_engine_board_call`. The board runs ahead of the
+   * engine; it hands out only what happened by the engine's time, so a caller sees what classic's lock-stepped board
+   * gives at the same time.
+   */
+  drainSerialOutput(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [id, device] of this._boardDevices()) {
+      const bytes = this._boardCall(device, 1);
+      if (bytes.length === 0) continue;
+      let text = "";
+      for (const b of bytes) text += String.fromCharCode(b);
+      out[id] = text;
+    }
+    return out;
+  }
+
+  /** Each board's serial, I2C and SPI traffic since the last call, with each event's start `t` (classic's shape). */
+  drainMcuBusEvents(): Record<string, Array<McuBusEvent & { t: number }>> {
+    const out: Record<string, Array<McuBusEvent & { t: number }>> = {};
+    const i2cKinds = ["start", "restart", "stop", "address", "write", "read"] as const;
+    for (const [id, device] of this._boardDevices()) {
+      const raw = this._boardCall(device, 2);
+      const events: Array<McuBusEvent & { t: number }> = [];
+      for (let k = 1; k + 8 <= raw.length; k += 8) {
+        const [t, cycle, bus, a, b, c, d, cycles] = raw.subarray(k, k + 8) as unknown as number[];
+        if (bus === 0) events.push({ bus: "uart", cycle: cycle!, dir: a ? "tx" : "rx", value: b!, cycles: cycles!, t: t! });
+        else if (bus === 2) events.push({ bus: "spi", cycle: cycle!, mosi: a!, miso: b!, cycles: cycles!, t: t! });
+        else {
+          const kind = i2cKinds[a!]!;
+          if (kind === "address") events.push({ bus: "i2c", cycle: cycle!, cycles: cycles!, kind, address: b!, read: c === 1, ack: d === 1, t: t! });
+          else if (kind === "write" || kind === "read") events.push({ bus: "i2c", cycle: cycle!, cycles: cycles!, kind, value: b!, ack: d === 1, t: t! });
+          else events.push({ bus: "i2c", cycle: cycle!, cycles: cycles!, kind, t: t! });
+        }
+      }
+      if (events.length === 0) continue;
+      // Classic reports them in the order they happen (its I2C START can be logged ahead of an earlier byte).
+      events.sort((x, y) => x.cycle - y.cycle);
+      out[id] = events;
+    }
+    return out;
+  }
+
+  /** Types `text` (Latin-1, one byte per char) into a board's serial port at the engine's time. */
+  writeSerialInput(componentId: string, text: string): void {
+    const device = this._boardDevices().get(componentId);
+    if (device === undefined || text.length === 0) return;
+    const bytes = new Float64Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xff;
+    this._boardCall(device, 3, bytes);
+    this._publishReadouts();
+  }
+
+  /** A board's 1 KB EEPROM (a copy), or null for a component that is not a board. */
+  readMcuEeprom(componentId: string): Uint8Array | null {
+    const device = this._boardDevices().get(componentId);
+    return device === undefined ? null : Uint8Array.from(this._boardCall(device, 4));
+  }
+
+  /**
+   * W4AVR-26: classic's source-level debugging (SimEngine.setMcuBreakpoints, stepMcu, resumeMcu, pausedMcus,
+   * mcuDebugSnapshot, readMcuData, resetArduino). Breakpoints and step targets are program byte addresses; a board
+   * pauses before the instruction there, at the engine time that instruction is due, and runs nothing while paused
+   * while the rest of the circuit carries on. Calls that change a board take effect at the engine's time.
+   */
+  setMcuBreakpoints(componentId: string, addresses: readonly number[]): void {
+    this._boardInput(componentId, 5, Float64Array.from(addresses));
+  }
+
+  /** Resumes a paused board until it reaches one of `addresses` with its stack pointer at or above `minSp`. */
+  stepMcu(componentId: string, addresses: readonly number[], minSp: number): void {
+    this._boardInput(componentId, 6, Float64Array.from([minSp, ...addresses]));
+  }
+
+  resumeMcu(componentId: string): void {
+    this._boardInput(componentId, 7);
+  }
+
+  /** Reset (restart) the board: its clock boots at the engine's time. */
+  resetArduino(componentId: string): void {
+    this._boardInput(componentId, 11);
+  }
+
+  /** Paused boards, keyed by component id, with the address each is paused at; {} while all run. */
+  pausedMcus(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [id, device] of this._boardDevices()) {
+      const at = this._boardCall(device, 8);
+      if (at.length > 0) out[id] = at[0]!;
+    }
+    return out;
+  }
+
+  /** The board's CPU (PC as a byte address, SP, SREG, a copy of r0-r31, cycles); a running board's as it stands. */
+  mcuDebugSnapshot(componentId: string): McuDebugSnapshot | null {
+    const device = this._boardDevices().get(componentId);
+    if (device === undefined) return null;
+    const v = this._boardCall(device, 9);
+    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)) };
+  }
+
+  /** A copy of `length` bytes of the board's data space from `address`, cut short at RAMEND. */
+  readMcuData(componentId: string, address: number, length: number): Uint8Array | null {
+    const device = this._boardDevices().get(componentId);
+    return device === undefined ? null : Uint8Array.from(this._boardCall(device, 10, Float64Array.from([address, length])));
+  }
+
+  private _boardInput(componentId: string, op: number, args?: Float64Array): void {
+    const device = this._boardDevices().get(componentId);
+    if (device === undefined) return;
+    this._boardCall(device, op, args);
+    this._publishReadouts();
+  }
+
+  /** Board component id -> its board record (the first record compileBoardKind writes). */
+  private _boardDevices(): Map<string, number> {
+    const out = new Map<string, number>();
+    const compiled = this._compiled;
+    if (!compiled) return out;
+    compiled.devices.forEach((device, i) => {
+      if (BOARD_KINDS.has(device.kind) && !out.has(device.componentId)) out.set(device.componentId, i);
+    });
+    return out;
+  }
+
+  private _boardCall(device: number, op: number, args?: Float64Array): Float64Array {
+    return coreCall((exports) => {
+      // Optional in CoreExports: a core built without the `avr` feature still exports them (every device declines).
+      if (!exports.bo_engine_board_call || !exports.bo_engine_board_ptr) throw new CoreLoadError("this core has no board calls");
+      const n = args?.length ?? 0;
+      const ptr = n > 0 ? exports.bo_alloc(n) >>> 0 : 0;
+      try {
+        if (n > 0) new Float64Array(exports.memory.buffer, ptr, n).set(args!);
+        const len = exports.bo_engine_board_call(this._handle, device, op, ptr, n);
+        if (len < 0) throw new CoreLoadError(`bo_engine_board_call failed (code ${len}): ${readCoreErrorMessage(exports)}`);
+        return len === 0 ? new Float64Array(0) : copyF64(exports, exports.bo_engine_board_ptr(this._handle) >>> 0, len);
+      } finally {
+        if (n > 0) exports.bo_free(ptr, n);
+      }
+    });
+  }
+
   /** A reload's drain: every dirty image into `_eepromImages`, none handed out (the carried dirty flags hand them out of the new program). */
   private _drainEepromImages(compiled: CompiledCircuit): void {
     for (const [id, bytes] of Object.entries(this._takeEepromUpdatesRaw(compiled))) this._eepromImages.set(id, bytes);
@@ -1509,10 +1654,38 @@ export class CoreEngine implements EngineReadout {
     }
   }
 
-  /** No W0 kind drives a display (MAX7219/HD44780/micro:bit decoders arrive with the kinds that need them). Always empty (a fresh object per call — see digitalState's doc comment). */
+  /**
+   * W4AVR-34: classic's display report for the SSD1306 (devices/oled.ts `setDisplayInfo`, every committed step): each
+   * panel as its boards' copies of the controller stood at the engine's time (`bo_engine_board_call` op 12). A panel
+   * on two boards' buses shows the copy written most (the board driving it; classic shares one controller between
+   * them); a panel on none shows classic's dark, unwritten one. MAX7219/HD44780/micro:bit report nothing yet. A fresh
+   * object per call (see digitalState's doc comment).
+   */
   getDisplayState(): Record<string, DisplayInfo> {
-    this._requireLoaded();
-    return {};
+    const compiled = this._requireLoaded();
+    const out: Record<string, DisplayInfo> = {};
+    const panels = new Set(compiled.devices.filter((d) => d.kind === "ssd1306").map((d) => d.componentId));
+    if (panels.size === 0) return out;
+    const writes = new Map<string, number>();
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 12);
+      for (let k = 0; k + 5 <= raw.length; ) {
+        const [device, wrote, on, contrast, height] = raw.subarray(k, k + 5) as unknown as number[];
+        const pixels = Uint8Array.from(raw.subarray(k + 5, k + 5 + 16 * height!));
+        k += 5 + 16 * height!;
+        const id = compiled.devices[device!]?.componentId;
+        if (id === undefined || (writes.get(id) ?? -1) >= wrote!) continue;
+        writes.set(id, wrote!);
+        out[id] = { kind: "ssd1306", width: 128, height: height!, on: on === 1, contrast: contrast!, pixels };
+      }
+    }
+    for (const id of panels) {
+      if (out[id]) continue;
+      const params = this._circuit?.components.find((c) => c.id === id)?.params ?? {};
+      const height = Number(params.height ?? 64) === 32 ? 32 : 64;
+      out[id] = { kind: "ssd1306", width: 128, height, on: false, contrast: 0x7f, pixels: new Uint8Array(16 * height) };
+    }
+    return out;
   }
 
   getNetIdForPin(componentId: string, pinId: string): string | undefined {

@@ -34,7 +34,7 @@ fn run_ahead(board: &mut AvrBoard, end: u64) -> (u64, u64) {
             Stop::Deadline => return (edges, reads),
             Stop::Edge => edges += 1,
             Stop::InputRead => reads += 1,
-            Stop::AdcStart | Stop::Watch => {}
+            Stop::AdcStart | Stop::Watch | Stop::Paused => {}
         }
     }
 }
@@ -106,7 +106,7 @@ fn echo_lazy_inputs_match_eager_inputs() {
     loop {
         match lazy.advance(end, true) {
             Stop::Deadline => break,
-            Stop::Edge | Stop::AdcStart | Stop::Watch => {}
+            Stop::Edge | Stop::AdcStart | Stop::Watch | Stop::Paused => {}
             Stop::InputRead => {
                 reads += 1;
                 let c = lazy.cpu.cycles;

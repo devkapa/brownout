@@ -1,0 +1,260 @@
+/**
+ * W4AVR-26 (W4-AVR P4a): a board's debugging calls on the core vs classic (setMcuBreakpoints, stepMcu, resumeMcu,
+ * pausedMcus, mcuDebugSnapshot, readMcuData, resetArduino), and bus event times across a power loss. The core's
+ * board runs ahead of the engine; a breakpoint must stop it at classic's PC and cycle, at the engine time that cycle
+ * is due, and the time a board stands still (paused or unpowered) must move only the cycles after it.
+ * Fixture: serial_counter (Serial.print at 9600 baud) from test/sim/engine/__fixtures__.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { CoreEngine } from "../../src/core/engine.js";
+import { initCore } from "../../src/core/wasm.js";
+import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { setAvr8Module } from "../../src/sim/engine/arduino.js";
+
+const FIXTURES = join(__dirname, "../sim/engine/__fixtures__");
+const HEX = readFileSync(join(FIXTURES, "serial_counter.hex"), "utf8");
+const H = 1e-4;
+
+type Board = "arduino_uno" | "arduino_nano";
+type Part = SimCircuit["components"][number];
+type Wire = SimCircuit["wires"][number];
+type Engine = SimEngine | CoreEngine;
+
+function boardPins(kind: Board): string[] {
+  const analog = kind === "arduino_nano" ? 8 : 6;
+  return ["5v", "gnd", ...Array.from({ length: 14 }, (_, i) => `d${i}`), ...Array.from({ length: analog }, (_, i) => `a${i}`)];
+}
+const wire = (a: string, ap: string, b: string, bp: string): Wire => ({ from_component: a, from_pin: ap, to_component: b, to_pin: bp }) as Wire;
+
+/** The board, and an RC (V1 5 V through 10 k into 1 uF) the circuit keeps simulating while the board is paused. */
+function circuit(kind: Board): SimCircuit {
+  return {
+    components: [
+      { id: "U1", kind, pins: boardPins(kind).map((id) => ({ id })), params: { vcc: 5, hex: HEX, usb_power: 1 } } as Part,
+      { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
+      { id: "V1", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } } as Part,
+      { id: "R1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 10000 } } as Part,
+      { id: "C1", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-6 } } as Part,
+    ],
+    wires: [wire("U1", "gnd", "G", "gnd"), wire("V1", "neg", "G", "gnd"), wire("V1", "pos", "R1", "a"), wire("R1", "b", "C1", "a"), wire("C1", "b", "G", "gnd")],
+  } as SimCircuit;
+}
+
+/** The board powered only from V1 on its 5v pin (USB off), so V1 at 0 V is a power loss. */
+function supplied(kind: Board, volts: number, hex = HEX): SimCircuit {
+  return {
+    components: [
+      { id: "U1", kind, pins: boardPins(kind).map((id) => ({ id })), params: { vcc: 5, hex, usb_power: 0 } } as Part,
+      { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
+      { id: "V1", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: volts } } as Part,
+    ],
+    wires: [wire("U1", "gnd", "G", "gnd"), wire("V1", "neg", "G", "gnd"), wire("V1", "pos", "U1", "5v")],
+  } as SimCircuit;
+}
+
+let k = 0;
+const step = (e: Engine): void => (e instanceof SimEngine ? e.step(H) : e.advance(k * H));
+function runTo(engines: Engine[], to: number): void {
+  while (k < to) {
+    k++;
+    for (const e of engines) step(e);
+  }
+}
+
+function pair(c: SimCircuit): [SimEngine, CoreEngine] {
+  k = 0;
+  const classic = new SimEngine();
+  classic.load(c);
+  const core = new CoreEngine();
+  core.load(c);
+  return [classic, core];
+}
+
+type Uart = { cycle: number; t: number; value: number };
+const uart = (e: Engine): Uart[] => (e.drainMcuBusEvents()["U1"] ?? []).filter((x) => x.bus === "uart").map((x) => ({ cycle: x.cycle, t: x.t, value: (x as { value: number }).value }));
+
+function expectSameUart(classic: Uart[], core: Uart[], min: number): void {
+  const m = Math.min(classic.length, core.length);
+  expect(m).toBeGreaterThanOrEqual(min);
+  // Classic's one-step MCU lag: at most the byte of the last step is in one list only.
+  expect(Math.abs(classic.length - core.length), JSON.stringify([classic.length, core.length, classic.slice(0, 2), core.slice(0, 2), classic.at(-1), core.at(-1)])).toBeLessThanOrEqual(1);
+  for (let i = 0; i < m; i++) {
+    expect(core[i]!.value).toBe(classic[i]!.value);
+    expect(core[i]!.cycle).toBe(classic[i]!.cycle);
+    expect(Math.abs(core[i]!.t - classic[i]!.t), `event ${i}`).toBeLessThan(1e-12);
+  }
+}
+
+function expectSameCpu(classic: SimEngine, core: CoreEngine): void {
+  const a = classic.mcuDebugSnapshot("U1")!;
+  const b = core.mcuDebugSnapshot("U1")!;
+  expect({ ...b, registers: Array.from(b.registers) }).toEqual({ ...a, registers: Array.from(a.registers) });
+  expect(Array.from(core.readMcuData("U1", 0, 0x1000)!)).toEqual(Array.from(classic.readMcuData("U1", 0, 0x1000)!));
+  expect(Array.from(core.readMcuData("U1", 0x100, 16)!)).toEqual(Array.from(classic.readMcuData("U1", 0x100, 16)!));
+}
+
+beforeAll(async () => {
+  await initCore();
+  setAvr8Module(await import("avr8js"));
+});
+
+const BOARDS: Board[] = ["arduino_uno", "arduino_nano"];
+
+describe("MCU board debugging on the core vs classic (W4AVR-26)", () => {
+  for (const kind of BOARDS) {
+    it(`${kind}: breakpoint, pause, step, resume and reset as classic's`, () => {
+      // Landmarks: where a free-running classic board stands at 8 ms and 23 ms (inside its print loop).
+      const [probe] = pair(circuit(kind));
+      runTo([probe], 80);
+      const A = probe.mcuDebugSnapshot("U1")!.pc;
+      runTo([probe], 230);
+      const B = probe.mcuDebugSnapshot("U1")!.pc;
+
+      const [classic, core] = pair(circuit(kind));
+      const both = [classic, core];
+      for (const e of both) e.setMcuBreakpoints("U1", [A]);
+      runTo(both, 100);
+      expect(classic.pausedMcus()).toEqual({ U1: A });
+      expect(core.pausedMcus()).toEqual({ U1: A });
+      expectSameCpu(classic, core);
+      const pausedAt = core.mcuDebugSnapshot("U1")!.cycles;
+
+      // Paused: the board runs nothing, the circuit carries on (C1 charges), no serial comes out.
+      for (const e of both) e.drainSerialOutput();
+      const vBefore = core.getNetV()[core.getNetIdForPin("C1", "a")!]!;
+      runTo(both, 300);
+      expect(core.mcuDebugSnapshot("U1")!.cycles).toBe(pausedAt);
+      expect(core.pausedMcus()).toEqual({ U1: A });
+      const vAfter = core.getNetV()[core.getNetIdForPin("C1", "a")!]!;
+      expect(vAfter).toBeGreaterThan(vBefore + 0.5);
+      expect(classic.getNetV()[classic.getNetIdForPin("C1", "a")!]!).toBeGreaterThan(vBefore + 0.5);
+      expect(core.drainSerialOutput()["U1"] ?? "").toBe(classic.drainSerialOutput()["U1"] ?? "");
+      expectSameCpu(classic, core);
+
+      // Resume: past the breakpoint, and paused there next time round, at classic's cycle.
+      for (const e of both) e.resumeMcu("U1");
+      expect(core.pausedMcus()).toEqual({});
+      runTo(both, 600);
+      expect(core.pausedMcus()).toEqual(classic.pausedMcus());
+      expect(core.pausedMcus()).toEqual({ U1: A });
+      expect(core.mcuDebugSnapshot("U1")!.cycles).toBeGreaterThan(pausedAt);
+      expectSameCpu(classic, core);
+
+      // Step (breakpoints cleared): to B, at or above the current stack.
+      const sp = classic.mcuDebugSnapshot("U1")!.sp;
+      for (const e of both) {
+        e.setMcuBreakpoints("U1", []);
+        e.stepMcu("U1", [B], sp);
+      }
+      runTo(both, 900);
+      expect(core.pausedMcus()).toEqual({ U1: B });
+      expect(classic.pausedMcus()).toEqual({ U1: B });
+      expectSameCpu(classic, core);
+
+      // Resume with none set: the board runs on; its later bytes are placed after the time it lost paused.
+      for (const e of both) {
+        e.drainMcuBusEvents();
+        e.resumeMcu("U1");
+      }
+      runTo(both, 2000);
+      expect(core.pausedMcus()).toEqual({});
+      expectSameUart(uart(classic), uart(core), 30);
+
+      // A breakpoint set while the board runs (it has run ahead of the engine) applies from the engine's time.
+      for (const e of both) e.setMcuBreakpoints("U1", [A]);
+      runTo(both, 2100);
+      expect(core.pausedMcus()).toEqual({ U1: A });
+      expectSameCpu(classic, core);
+
+      // Reset: the pause ends, the breakpoint stays (paused again at the first A after boot), and the clock reboots now.
+      for (const e of both) e.resetArduino("U1");
+      expect(core.pausedMcus()).toEqual({});
+      runTo(both, 2300);
+      expect(core.pausedMcus()).toEqual({ U1: A });
+      expectSameCpu(classic, core);
+      for (const e of both) {
+        e.setMcuBreakpoints("U1", []);
+        e.resumeMcu("U1");
+        e.drainSerialOutput();
+        e.drainMcuBusEvents();
+      }
+      runTo(both, 3500);
+      expectSameUart(uart(classic), uart(core), 30);
+    });
+  }
+
+  it("a component that is not a board has no debugging", () => {
+    const [, core] = pair(circuit("arduino_uno"));
+    expect(core.mcuDebugSnapshot("R1")).toBeNull();
+    expect(core.readMcuData("R1", 0, 4)).toBeNull();
+    core.setMcuBreakpoints("R1", [0]);
+    expect(core.pausedMcus()).toEqual({});
+  });
+});
+
+describe("MCU board bus event times across a power loss (W4AVR-26)", () => {
+  for (const kind of BOARDS) {
+    it(`${kind}: an event made before the outage and drained after it keeps its time, as classic's`, () => {
+      const [classic, core] = pair(supplied(kind, 5));
+      const both = [classic, core];
+      runTo(both, 1500);
+      for (const e of both) e.load(supplied(kind, 0));
+      runTo(both, 1800);
+      for (const e of both) e.load(supplied(kind, 5));
+      runTo(both, 3000);
+      const a = uart(classic);
+      const b = uart(core);
+      // Bytes both sides of the outage, all drained after it.
+      expect(b.filter((e) => e.t < 0.15).length).toBeGreaterThan(5);
+      expect(b.filter((e) => e.t > 0.18).length).toBeGreaterThan(5);
+      expectSameUart(a, b, 20);
+    });
+
+    it(`${kind}: a board paused, resumed while unpowered and powered again loses the pause and the outage once (W4AVR-28)`, () => {
+      const [probe] = pair(supplied(kind, 5));
+      runTo([probe], 80);
+      const A = probe.mcuDebugSnapshot("U1")!.pc;
+      const [classic, core] = pair(supplied(kind, 5));
+      const both = [classic, core];
+      for (const e of both) e.setMcuBreakpoints("U1", [A]);
+      runTo(both, 100);
+      expect(core.pausedMcus()).toEqual({ U1: A });
+      for (const e of both) e.setMcuBreakpoints("U1", []);
+      runTo(both, 150);
+      for (const e of both) e.load(supplied(kind, 0));
+      runTo(both, 180);
+      for (const e of both) e.resumeMcu("U1");
+      runTo(both, 220);
+      expect(core.pausedMcus()).toEqual({});
+      for (const e of both) e.load(supplied(kind, 5));
+      runTo(both, 600);
+      expectSameCpu(classic, core);
+      const a = uart(classic);
+      const b = uart(core);
+      expect(b.filter((e) => e.t > 0.022).length).toBeGreaterThan(5);
+      expectSameUart(a, b, 10);
+    });
+
+    it(`${kind}: serial typed while unpowered lands where classic's stopped board takes it, through a rewind after power-up (W4AVR-31)`, () => {
+      const echo = readFileSync(join(FIXTURES, "serial_echo.hex"), "utf8");
+      const [classic, core] = pair(supplied(kind, 5, echo));
+      const both = [classic, core];
+      runTo(both, 203);
+      for (const e of both) e.load(supplied(kind, 0, echo));
+      runTo(both, 210);
+      for (const e of both) e.writeSerialInput("U1", "q");
+      runTo(both, 230);
+      for (const e of both) e.load(supplied(kind, 5, echo));
+      runTo(both, 231);
+      // A breakpoint set (none) rewinds a board that ran ahead to the engine's time.
+      for (const e of both) e.setMcuBreakpoints("U1", []);
+      runTo(both, 400);
+      expect(core.drainSerialOutput()["U1"]).toBe("Q");
+      expect(classic.drainSerialOutput()["U1"]).toBe("Q");
+      expectSameUart(uart(classic), uart(core), 2);
+      expectSameCpu(classic, core);
+    });
+  }
+});

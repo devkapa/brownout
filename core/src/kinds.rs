@@ -90,6 +90,34 @@ pub const THERMAL: u32 = 91;
 pub const ARDUINO_UNO: u32 = 100;
 pub const ARDUINO_NANO: u32 = 101;
 
+/// A board part's electrical side (W4AVR-30, block 95-99 under the boards'
+/// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
+/// DHT22 module, an IC-family record `[vcc, gnd, data]` whose params are the
+/// 13 IC params then [`dht_param`]'s, and whose blob is `[slotBase,
+/// dataFlags, board, boardPin]`: `board` is the board's component index + 1
+/// (0: on no board), `boardPin` the board's logic pin its DATA shares a net
+/// with (classic `_routeI2cBuses`' first `ARDUINO_IO_PINS` match). The board
+/// attaches the sensor itself (`mcu::avr::parts`) to that pin. Only with the
+/// `avr` feature.
+pub const DHT: u32 = 95;
+
+/// W4AVR-33: the BMP280 module, the second board part: an IC-family record
+/// `[vcc, gnd]` (its SDA and SCL carry no circuit, as on classic) whose
+/// params are the 13 IC params then [`bmp280_param`]'s, and whose blob is
+/// `[slotBase, board]`: `board` is the component index + 1 of the board
+/// whose A4 and A5 share nets with its SDA and SCL (classic
+/// `_routeI2cBuses`), 0 on no bus. That board puts the sensor on its I2C
+/// bus (`mcu::avr::parts`). Only with the `avr` feature.
+pub const BMP280: u32 = 96;
+
+/// W4AVR-34: the SSD1306 OLED module, the third board part: an IC-family
+/// record `[vcc, gnd]` as the BMP280's, params the 13 IC params then
+/// [`ssd1306_param`]'s, blob `[slotBase, board...]` as the BMP280's. Its
+/// supply load is two drivers: the asleep 500 kohm, and the rest of the lit
+/// 250 ohm, which the board whose copy of the controller changed it last
+/// switches (`devices::ics`). Only with the `avr` feature.
+pub const SSD1306: u32 = 97;
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -400,6 +428,98 @@ pub mod board_param {
     /// (orchestrator, option (a): classic keeps the board through it and only
     /// a hex change reboots it), not a live edit.
     pub const LIVE: &[usize] = &[];
+}
+
+/// A DHT record's params after the 13 IC params (W4AVR-30), in order.
+pub mod dht_param {
+    /// 22 or 11.
+    pub const VARIANT: usize = 13;
+    /// The ambient relative humidity (%RH) and temperature (degC) the next
+    /// measurement reads (classic `dhtAmbient`).
+    pub const HUMIDITY: usize = 14;
+    pub const CELSIUS: usize = 15;
+    pub const COUNT: usize = 16;
+}
+
+/// A BMP280 record's params after the 13 IC params (W4AVR-33), in order.
+pub mod bmp280_param {
+    /// The 7-bit I2C address (classic `params.address`, 0x77 by default).
+    pub const ADDRESS: usize = 13;
+    /// The ambient temperature (degC) and pressure (Pa) the next conversion
+    /// measures (classic `bmp280Ambient`, already clamped to the range).
+    pub const CELSIUS: usize = 14;
+    pub const PASCALS: usize = 15;
+    pub const COUNT: usize = 16;
+}
+
+/// An SSD1306 record's params after the 13 IC params (W4AVR-34), in order:
+/// classic sim-engine.ts's module build (`address ?? 0x3c`, `height` 32 or
+/// 64, `supply == "external"`).
+pub mod ssd1306_param {
+    pub const ADDRESS: usize = 13;
+    pub const HEIGHT: usize = 14;
+    /// 1: the panel's VCC is supplied from outside (no charge pump needed).
+    pub const EXTERNAL_VCC: usize = 15;
+    pub const COUNT: usize = 16;
+}
+
+/// The board links of a bus part's blob (W4AVR-34): every value after the
+/// slot base a component index + 1 (0 alone: on no bus).
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn bus_links_check(blob: &[f64]) -> Result<(), String> {
+    match blob[1..].iter().find(|&&b| !is_code_in(b, u32::MAX)) {
+        Some(b) => Err(format!("board link must be a component index + 1, got {b}")),
+        None => Ok(()),
+    }
+}
+
+/// An SSD1306 record: [`ic_check`]'s rules, a 7-bit address, a height of 32
+/// or 64, a 0/1 supply flag and the board links.
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn ssd1306_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    use ssd1306_param::*;
+    ic_check(pin_count, params, blob)?;
+    if !is_code_in(params[ADDRESS], 0x7f) {
+        return Err(format!("address must be an integer in [0, 127], got {}", params[ADDRESS]));
+    }
+    if !(params[HEIGHT] == 32.0 || params[HEIGHT] == 64.0) {
+        return Err(format!("height must be 32 or 64, got {}", params[HEIGHT]));
+    }
+    if !is_code_in(params[EXTERNAL_VCC], 1) {
+        return Err(format!("external supply must be 0 or 1, got {}", params[EXTERNAL_VCC]));
+    }
+    bus_links_check(blob)
+}
+
+/// A BMP280 record: [`ic_check`]'s rules, a 7-bit address and the blob's
+/// board link as a non-negative integer.
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn bmp280_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    ic_check(pin_count, params, blob)?;
+    if !is_code_in(params[bmp280_param::ADDRESS], 0x7f) {
+        return Err(format!("address must be an integer in [0, 127], got {}", params[bmp280_param::ADDRESS]));
+    }
+    bus_links_check(blob)
+}
+
+/// A DHT record: [`ic_check`]'s rules, `variant` 22 or 11, and the blob's
+/// board link as non-negative integers (`boardPin` one of the 20 I/O pins).
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn dht_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    ic_check(pin_count, params, blob)?;
+    if !(params[dht_param::VARIANT] == 22.0 || params[dht_param::VARIANT] == 11.0) {
+        return Err(format!("variant must be 22 or 11, got {}", params[dht_param::VARIANT]));
+    }
+    // W4AVR-34: `[board + 1, pin]` per board with an I/O pin on DATA.
+    if blob.len() % 2 != 0 {
+        return Err(format!("board links must come in (board, pin) pairs, got {} values", blob.len() - 2));
+    }
+    for pair in blob[2..].chunks(2) {
+        if !is_code_in(pair[0], u32::MAX) || !is_code_in(pair[1], 19) {
+            return Err(format!("board link must be a component index + 1 and a pin in [0, 19], got {} {}", pair[0], pair[1]));
+        }
+    }
+    Ok(())
 }
 
 /// The most flash words a board record carries (32 KiB of ATmega328P flash).
@@ -970,6 +1090,12 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::AtLeast(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: SSD1306, name: "ssd1306", pins: 2, pins_max: 2, params: ssd1306_param::COUNT, blob: BlobShape::AtLeast(2), check: ssd1306_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RESISTOR, name: "resistor", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: resistor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: VOLTAGE_SOURCE, name: "voltage_source", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: no_checks, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: CAPACITOR, name: "capacitor", pins: 2, pins_max: 2, params: 3, blob: BlobShape::Exact(0), check: capacitor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },

@@ -365,3 +365,35 @@ fn a_snapshot_restores_the_board_with_the_circuit() {
     assert_eq!(d13_trace(&mut e, 0.38, 1.9), want);
     assert_eq!(super::host::carried_held(), 0, "a snapshot stashes nothing");
 }
+
+/// W4AVR-25: the board's supply past the ATmega328P's 6.0 V latches
+/// `supply_overvoltage` (code 5) on its `5v` (pin 0) with the supply it saw,
+/// as classic `_checkMcuSupplyOvervoltage`; it stays latched once the supply
+/// comes back down, `reset_failures` clears it, and a supply at or under
+/// 6.0 V latches nothing.
+#[test]
+fn a_supply_past_6_v_latches_supply_overvoltage_until_reset() {
+    let failures = |e: &mut Engine| e.records(0).unwrap().to_vec();
+    let mut p = uno(BLINK);
+    p.devices[2].params[0] = 6.0;
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(0.01).unwrap();
+    assert!(failures(&mut e).is_empty(), "6.0 V is the limit, not past it");
+    // The supply source is device 2, its volts param 0.
+    e.set_params(&[(2, 0, 9.0)]).unwrap();
+    e.advance(0.02).unwrap();
+    let r = failures(&mut e);
+    assert_eq!(r.len(), 7, "{r:?}");
+    assert_eq!(&r[..3], &[0.0, 5.0, 0.0], "device 0, code 5, pin 0 (5v): {r:?}");
+    assert_eq!((r[4], r[5]), (9.0, 6.0), "value and limit: {r:?}");
+    assert!((0.01..=0.02).contains(&r[3]), "since at the edit: {r:?}");
+    e.set_params(&[(2, 0, 5.0)]).unwrap();
+    e.advance(0.03).unwrap();
+    assert_eq!(failures(&mut e), r, "latched once the supply is back");
+    e.reset_failures().unwrap();
+    assert!(failures(&mut e).is_empty(), "cleared by reset");
+    e.set_params(&[(2, 0, 7.0)]).unwrap();
+    e.advance(0.04).unwrap();
+    let r = failures(&mut e);
+    assert_eq!((r.len(), r[4]), (7, 7.0), "latches again after a reset: {r:?}");
+}

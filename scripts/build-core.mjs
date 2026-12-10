@@ -95,6 +95,9 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "bo_engine_charge_arm",
   "bo_engine_take_charge",
   "bo_engine_charge_ptr",
+  // W4AVR-24: an MCU board's host calls (core/README.md, "C ABI").
+  "bo_engine_board_call",
+  "bo_engine_board_ptr",
 ];
 
 function fail(message) {

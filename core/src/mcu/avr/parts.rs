@@ -15,12 +15,12 @@
 //! the circuit's level) from clock events, so a sketch timing the line by
 //! counting loop iterations reads it as from the chip.
 
-use super::bmp280::Bmp280;
+use super::bmp280::{Bmp280, Bmp280Given};
 use super::cpu::{Cpu, EV_BASE};
-use super::dht::{DhtAction, DhtSensor};
+use super::dht::{DhtAction, DhtGiven, DhtSensor};
 use super::gpio::PinState;
 use super::periph::CLOCK_HZ;
-use super::ssd1306::Ssd1306;
+use super::ssd1306::{Ssd1306, Ssd1306Given};
 
 /// A pin target's answer edge; its arg is `answer_edge_arg`'s.
 pub const EV_PIN_TARGET: u32 = EV_BASE + 0x29;
@@ -115,7 +115,8 @@ pub fn board_pin(port: u8, bit: u8) -> Option<usize> {
     }
 }
 
-fn pin_port_bit(pin: usize) -> (u8, u8) {
+/// The port and bit of Arduino pin `pin` (0-19), [`board_pin`]'s inverse.
+pub fn pin_port_bit(pin: usize) -> (u8, u8) {
     match pin {
         0..=7 => (2, pin as u8),
         8..=13 => (0, pin as u8 - 8),
@@ -329,6 +330,46 @@ impl Cpu {
             self.release_pin_slot(slot);
         }
         self.p.parts.pins[slot].dht.powered = on;
+    }
+
+    /// W4AVR-32: the DHT in `given.slot` takes what the kernel gave it.
+    pub fn give_dht(&mut self, given: &DhtGiven) {
+        let slot = given.slot as usize;
+        if slot >= self.p.parts.pins.len() {
+            return;
+        }
+        if given.reset {
+            self.reset_dht(slot);
+        }
+        self.set_dht_powered(slot, given.powered);
+        let dht = &mut self.p.parts.pins[slot].dht;
+        dht.since = given.since;
+        dht.off_at = given.off_at;
+        dht.powered_for = given.powered_for;
+        dht.set_ambient(given.humidity, given.celsius);
+    }
+
+    /// W4AVR-33: the BMP280 at `given.index` on the bus takes what the
+    /// kernel gave it, in classic bmp280.ts `updateDigital`'s order: a
+    /// power-on reset, the power, then the ambient (conversions already due
+    /// run first with the values they measured, on this board's clock).
+    /// W4AVR-34: the SSD1306 at `given.index` on the bus takes what the
+    /// kernel gave it (`Ssd1306::give`).
+    pub fn give_ssd1306(&mut self, given: &Ssd1306Given) {
+        if let Some(I2cPart::Ssd1306(d)) = self.p.parts.i2c.get_mut(given.index as usize) {
+            d.give(given);
+        }
+    }
+
+    pub fn give_bmp280(&mut self, given: &Bmp280Given) {
+        let t = self.board_seconds();
+        let Some(I2cPart::Bmp280(b)) = self.p.parts.i2c.get_mut(given.index as usize) else { return };
+        if given.reset {
+            b.reset();
+        }
+        b.powered = given.powered;
+        b.off_at = given.off_at;
+        b.set_ambient(given.celsius, given.pascals, t);
     }
 
     /// The DHT in pin slot `slot` power-on resets, letting go of its pin.

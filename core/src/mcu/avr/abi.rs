@@ -328,7 +328,7 @@ pub unsafe extern "C" fn avr_board_destroy(b: *mut AvrBoard) {
 }
 
 /// `AvrBoard::advance`: 0 deadline, 1 edge, 2 input read, 3 ADC start,
-/// 4 interrupt inputs changed.
+/// 4 interrupt inputs changed, 5 paused at a breakpoint or step.
 ///
 /// # Safety
 /// `b` from `avr_board_create`.
@@ -340,6 +340,7 @@ pub unsafe extern "C" fn avr_board_advance(b: *mut AvrBoard, end_cycle: f64, sto
         Stop::InputRead => 2,
         Stop::AdcStart => 3,
         Stop::Watch => 4,
+        Stop::Paused => 5,
     }
 }
 
