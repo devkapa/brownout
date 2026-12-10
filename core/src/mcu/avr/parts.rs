@@ -17,7 +17,7 @@
 
 use super::bmp280::Bmp280;
 use super::cpu::{Cpu, EV_BASE};
-use super::dht::{DhtAction, DhtSensor};
+use super::dht::{DhtAction, DhtGiven, DhtSensor};
 use super::gpio::PinState;
 use super::periph::CLOCK_HZ;
 use super::ssd1306::Ssd1306;
@@ -330,6 +330,23 @@ impl Cpu {
             self.release_pin_slot(slot);
         }
         self.p.parts.pins[slot].dht.powered = on;
+    }
+
+    /// W4AVR-32: the DHT in `given.slot` takes what the kernel gave it.
+    pub fn give_dht(&mut self, given: &DhtGiven) {
+        let slot = given.slot as usize;
+        if slot >= self.p.parts.pins.len() {
+            return;
+        }
+        if given.reset {
+            self.reset_dht(slot);
+        }
+        self.set_dht_powered(slot, given.powered);
+        let dht = &mut self.p.parts.pins[slot].dht;
+        dht.since = given.since;
+        dht.off_at = given.off_at;
+        dht.powered_for = given.powered_for;
+        dht.set_ambient(given.humidity, given.celsius);
     }
 
     /// The DHT in pin slot `slot` power-on resets, letting go of its pin.

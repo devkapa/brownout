@@ -905,29 +905,31 @@ use crate::digital::power::BOARD_SUPPLY_ABS_MAX;
 #[cold]
 #[inline(never)]
 fn update_parts(state: &mut AvrState, now: f64, voltages: &[f64]) {
-    let cpu = &mut state.host.board.cpu;
+    use crate::mcu::avr::dht::DhtGiven;
     for link in &state.parts {
-        let Some(slot) = cpu.p.parts.pins.iter().position(|s| s.port == link.port && s.bit == link.bit) else { continue };
+        let pins = &state.host.board.cpu.p.parts.pins;
+        let Some(slot) = pins.iter().position(|s| s.port == link.port && s.bit == link.bit) else { continue };
+        let dht = &pins[slot].dht;
         // Classic `icPowerInfo`'s window on the step's voltages. A loss
         // and return within one instant (a delta's unsettled voltages, as
         // at a reload) is no outage, as the board's own `service` takes it.
         let powered = digital::power::verdict(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node], PowerHold::FREE);
-        let was = cpu.p.parts.pins[slot].dht.powered;
-        if powered && !was {
-            if cpu.p.parts.pins[slot].dht.off_at != Some(now) {
-                cpu.reset_dht(slot);
-                cpu.p.parts.pins[slot].dht.since = now;
+        let (mut reset, mut since, mut off_at) = (false, dht.since, dht.off_at);
+        if powered && !dht.powered {
+            if off_at != Some(now) {
+                reset = true;
+                since = now;
             }
-            cpu.p.parts.pins[slot].dht.off_at = None;
-        } else if !powered && was {
-            cpu.p.parts.pins[slot].dht.off_at = Some(now);
+            off_at = None;
+        } else if !powered && dht.powered {
+            off_at = Some(now);
         }
-        cpu.set_dht_powered(slot, powered);
-        let dht = &mut cpu.p.parts.pins[slot].dht;
         // A rewound clock starts over, as classic's `Math.min`.
-        dht.since = dht.since.min(now);
-        dht.powered_for = if powered { now - dht.since } else { 0.0 };
-        dht.set_ambient(link.humidity, link.celsius);
+        since = since.min(now);
+        let powered_for = if powered { now - since } else { 0.0 };
+        let given = DhtGiven { slot: slot as u8, reset, powered, since, off_at, powered_for, humidity: link.humidity, celsius: link.celsius };
+        // W4AVR-32: through the host, which logs it for a replay.
+        state.host.give_dht(&given);
     }
 }
 

@@ -544,3 +544,34 @@ fn a_due_pause_after_the_breakpoints_are_cleared_runs_on() {
     assert!(p.is_empty(), "paused at {p:?} with no breakpoint");
     assert!(host.next_time().expect("running") > t);
 }
+
+/// W4AVR-32: a DHT's power and ambient given after the checkpoint (where
+/// the run-ahead board stands) survive a rewind to before them: the replay
+/// gives them again, as it gives the pin levels and typed serial input
+/// (W4AVR-30's residual: the checkpoint's sensor came back).
+#[test]
+fn a_rewind_keeps_the_dht_power_and_ambient_given_since_its_checkpoint() {
+    use super::dht::{DhtGiven, DhtSensor};
+    use super::parts::{pin_port_bit, PinSlot};
+    let mut host = BoardHost::new(hex_words(BLINK), 0.0);
+    let (port, bit) = pin_port_bit(2);
+    host.board.cpu.set_pin_targets(vec![PinSlot { port, bit, dht: DhtSensor::new(22) }]);
+    let now = 1e-4;
+    host.service(0.0, true, |_| false, |_| Some(0.0));
+    host.service(now, true, |_| false, |_| Some(0.0));
+    let ahead = host.board.cpu.cycles;
+    assert!(ahead > (now * CLOCK_HZ) as u64, "the board ran ahead of {now}: {ahead}");
+    let given = DhtGiven { slot: 0, reset: true, powered: true, since: now, off_at: None, powered_for: 0.0, humidity: 71.5, celsius: -7.8 };
+    host.give_dht(&given);
+    // Typed input at `now` brings the board back to `now`'s cycle.
+    host.serial_input(now, b"x");
+    assert!(host.board.cpu.cycles < ahead, "rewound: {} vs {ahead}", host.board.cpu.cycles);
+    let dht = &host.board.cpu.p.parts.pins[0].dht;
+    assert_eq!((dht.powered, dht.since, dht.humidity, dht.celsius), (true, now, 71.5, -7.8));
+    // A replay run past the update gives it at its cycle as well.
+    let gen = dht.generation;
+    host.service(2e-3, true, |_| false, |_| Some(0.0));
+    host.serial_input(2e-3, b"y");
+    let dht = &host.board.cpu.p.parts.pins[0].dht;
+    assert_eq!((dht.powered, dht.humidity, dht.generation), (true, 71.5, gen));
+}

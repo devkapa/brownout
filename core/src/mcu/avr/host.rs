@@ -22,6 +22,7 @@
 
 use super::board::{AvrBoard, Stop, BOARD_PINS};
 use super::debug::Debugger;
+use super::dht::DhtGiven;
 use super::gpio::PinState;
 
 pub const CLOCK_HZ: f64 = 16e6;
@@ -70,6 +71,8 @@ enum Given {
     Adc { mask: u8, volts: [f64; 8] },
     /// `Checkpoint::bytes[from..to]` typed on the receiver.
     Serial { from: u32, to: u32 },
+    /// W4AVR-32: a DHT's power and ambient, as the kernel gave it.
+    Dht(DhtGiven),
 }
 
 impl Checkpoint {
@@ -90,6 +93,7 @@ impl Checkpoint {
                 }
             }
             Given::Serial { from, to } => board.cpu.serial_write(&bytes[from as usize..to as usize]),
+            Given::Dht(ref dht) => board.cpu.give_dht(dht),
         }
     }
 
@@ -115,7 +119,7 @@ impl Checkpoint {
                 match g {
                     Given::Pins { .. } => pins_at = Some(at),
                     Given::Adc { .. } => adc_at = Some(at),
-                    Given::Serial { .. } => {}
+                    Given::Serial { .. } | Given::Dht(_) => {}
                 }
                 k += 1;
             }
@@ -462,6 +466,18 @@ impl BoardHost {
         self.checkpoint.as_ref().map_or(0, |cp| cp.log.len())
     }
 
+    /// W4AVR-32: a DHT on the board's pins takes `given` (its power and
+    /// ambient at this evaluation) where the board stands; a change that
+    /// matters goes on the checkpoint's log, so a replay gives it again
+    /// (before, a rewind put back the sensor the checkpoint held).
+    pub fn give_dht(&mut self, given: &DhtGiven) {
+        let changed = self.board.cpu.p.parts.pins.get(given.slot as usize).is_some_and(|s| s.dht.changed_by(given));
+        self.board.cpu.give_dht(given);
+        if changed {
+            self.log(Given::Dht(*given));
+        }
+    }
+
     /// W4AVR-28: `given` goes on the checkpoint's log at the cycle the
     /// board stands at.
     fn log(&mut self, given: Given) {
@@ -490,6 +506,15 @@ impl BoardHost {
         std::mem::swap(&mut self.board, &mut cp.board);
         self.queued.truncate(self.queued.len() - unshown);
         let stop = cp.replay(&mut self.board, target);
+        // W4AVR-32: a DHT update logged past where the replay ended went
+        // with the discarded run as well; the sensor has it from here (the
+        // kernel gave it at an instant this board's clock has not reached
+        // again, as the levels below).
+        for (c, g) in &cp.log {
+            if let (true, Given::Dht(dht)) = (*c > self.board.cpu.cycles, g) {
+                self.board.cpu.give_dht(dht);
+            }
+        }
         self.spare.0 = Some(cp);
         // W4AVR-31: replayed to the very cycle a resume left from, the
         // instruction there runs unchecked again (it is the one resumed).
@@ -870,6 +895,7 @@ impl crate::snapshot::HeapBytes for Given {
             Given::Pins { mask, levels } => crate::snapshot::HeapBytes::heap_bytes(mask, w) + crate::snapshot::HeapBytes::heap_bytes(levels, w),
             Given::Adc { mask, volts } => crate::snapshot::HeapBytes::heap_bytes(mask, w) + crate::snapshot::HeapBytes::heap_bytes(volts, w),
             Given::Serial { from, to } => crate::snapshot::HeapBytes::heap_bytes(from, w) + crate::snapshot::HeapBytes::heap_bytes(to, w),
+            Given::Dht(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
         }
     }
 }
