@@ -216,6 +216,10 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
       // The board record is the id's first (compileBoardKind writes it before the rails); a usb_power toggle adds or
       // drops rail records after it, so the count of records says nothing about where the board is.
       at = toPlaces.get(id)?.[0];
+    } else if (old.boardPtcFuse) {
+      // The Uno's F1 is compiled with USB on and off, and classic keeps its state by the board's id across a toggle
+      // (cooling at I = 0 while unplugged): onto the new program's F1, wherever the toggle put it (W4AVR-27).
+      at = toPlaces.get(id)?.find((i) => to.compiled.devices[i]!.boardPtcFuse);
     } else {
       // A rail's part onto the record at its own place, while the rails are the same; a toggle starts them cold.
       const places = fromPlaces.get(id)!;

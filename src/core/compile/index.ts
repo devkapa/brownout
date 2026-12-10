@@ -217,6 +217,9 @@ export interface CompiledDevice {
   /** An MCU board's record that is not its USB `voltage_source`: classic's board `elementI` is that source's branch
    *  current alone, so readout.ts leaves these records out of the board's sum. */
   readonly boardNonUsbRecord?: true;
+  /** The Uno's polyfuse F1 (compile/boards.ts), compiled with USB on or off: carry.ts moves its record by this
+   *  identity when a usb_power toggle changes the board's record count (W4AVR-27). */
+  readonly boardPtcFuse?: true;
 }
 
 /** A component with a code 91 record: what `getThermalState` composes classic's readout from. */
@@ -406,12 +409,14 @@ export function compileCircuit(
     const board = BOARD_KINDS.has(component.kind);
     const boardR = board && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
     const boardNonUsb = board && input.kindCode !== CORE_KIND_CODES.voltage_source;
+    const boardPtc = board && input.kindCode === CORE_KIND_CODES.ptc_fuse;
     devices.push({
       componentId: component.id,
       kind: component.kind,
       ...(pinIds ? { pinIds } : {}),
       ...(boardR !== undefined ? { boardResistorR: boardR } : {}),
       ...(boardNonUsb ? { boardNonUsbRecord: true as const } : {}),
+      ...(boardPtc ? { boardPtcFuse: true as const } : {}),
     });
   };
 

@@ -855,10 +855,8 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     state.armed = next;
 }
 
-/// The ATmega328P's absolute maximum VCC (datasheet, Absolute Maximum
-/// Ratings: -0.5 V to 6.0 V), classic `MCU_SUPPLY_ABS_MAX` for both boards.
 #[cfg(feature = "avr")]
-const BOARD_SUPPLY_ABS_MAX: f64 = 6.0;
+use crate::digital::power::BOARD_SUPPLY_ABS_MAX;
 
 /// A board's family state from its record: the flash words after the pin
 /// flags, the board powered (and its clock started) from `start`.

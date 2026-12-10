@@ -17,7 +17,10 @@
  * record of classic's `UNO_USB_PTC_R` and `UNO_USB_PTC_I_HOLD`, so it trips and
  * recovers on the slow pass's PTC as classic's `_updateUnoUsbPolyfuse` runs
  * the shared `advancePtcTrip` on the same series current (ptc.ts), and
- * `getPtcTripped()` names the board. Every board has its
+ * `getPtcTripped()` names the board. With USB off the Uno still compiles F1, both terminals on `5v` (unplugged,
+ * there is no F1 node and nothing to drive it), so it carries no current: classic keeps F1's state by the board's id while unplugged and cools it at
+ * I = 0 (W4AVR-27), so a fuse unplugged tripped is still tripped when replugged within 2 s; carry.ts moves F1's
+ * record by its own identity across the toggle. Every board has its
  * idle load `_stampBoardIdleLoad`: a resistor `5v`-`gnd` of
  * `max(0.01, vcc / idleCurrent)` while `idleCurrent > 0`. The Nano's USB path
  * is the same source behind `NANO_USB_HOST_R` into a second internal node VUSB,
@@ -152,6 +155,8 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
       ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, vusbPin], params: [NANO_USB_HOST_R] });
       ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.led, componentIndex, pins: [vusbPin, v5], params: nanoSchottkyParams(ctx.ambientC) });
     }
+  } else if (kind === "arduino_uno") {
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.ptc_fuse, componentIndex, pins: [v5, v5], params: [...UNO_USB_PTC] });
   }
   if (idle > 0) {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / idle)] });

@@ -602,6 +602,26 @@ describe("Uno polyfuse and supply overvoltage vs classic (W4AVR-25)", () => {
   const flips = (xs: boolean[]): number[] => xs.flatMap((x, k) => (k > 0 ? x !== xs[k - 1] : x) ? [k] : []);
   /** The steps after the first at which `xs` changes. */
   const changes = (xs: boolean[]): number[] => xs.flatMap((x, k) => (k > 0 && x !== xs[k - 1] ? [k] : []));
+  /**
+   * W4AVR-27: classic's supply_overvoltage `since` less the core's, which must lie in [-H, sinceSlack]. The core
+   * latches at the crossing itself (a stepped partition holding the board's supply cuts its step there); classic at
+   * the end of the H step that crossed, on its backward-Euler trajectory, which on an RC charge runs about
+   * t H / (2 tau) behind the exact one (past W0 on a fast charge). So one step, plus the engines' own 5v gap at
+   * classic's latch step, plus W0, read as time at classic's slope there. `v5` are each engine's 5v per H step.
+   */
+  const sinceSlack = (classicV5: number[], coreV5: number[], since: number): { slack: number; gap: number } => {
+    const k = Math.round(since / H) - 1;
+    const slope = (classicV5[k]! - classicV5[k - 1]!) / H;
+    const gap = Math.abs(classicV5[k]! - coreV5[k]!);
+    return { slack: H * 1.0001 + (gap + 1e-4 + 6e-3) / slope, gap };
+  };
+  const expectSinceNear = (core: number, classic: number, classicV5: number[], coreV5: number[], what: string): void => {
+    const { slack, gap } = sinceSlack(classicV5, coreV5, classic);
+    const msg = `${what} since core ${core} classic ${classic}, slack ${slack} (5v gap ${gap})`;
+    expect(gap, msg).toBeLessThan(0.05);
+    expect(classic - core, msg).toBeGreaterThanOrEqual(-H * 1.0001);
+    expect(classic - core, msg).toBeLessThanOrEqual(slack);
+  };
   const load = (ohms: number): { parts: Part[]; wires: Wire[] } => ({
     parts: [resistor("RL", ohms)],
     wires: [wire("U1", "5v", "RL", "a"), wire("RL", "b", "U1", "gnd")],
@@ -653,6 +673,41 @@ describe("Uno polyfuse and supply overvoltage vs classic (W4AVR-25)", () => {
     });
   }
 
+  // W4AVR-27: USB unplugged and replugged. Classic keeps F1's state by the board's id and cools it at I = 0 while
+  // USB is off; replugged within 2 s it is still tripped (and the default idle load keeps it hot), after 2 s it has
+  // recovered while unplugged.
+  for (const offMs of [1000, 2500]) {
+    it(`Uno: F1 tripped, USB unplugged for ${offMs} ms, replugged: F1 as classic (W4AVR-27)`, () => {
+      const { parts, wires } = load(2);
+      const s = startBoth(boardCircuit("arduino_uno", hexOf("blink"), parts, wires));
+      stepBoth(s, 600, H);
+      expect(s.tripClassic.at(-1)).toBe(true);
+      expect(s.tripCore.at(-1)).toBe(true);
+      const H2 = 1e-3;
+      const unplugged = boardCircuit("arduino_uno", hexOf("blink"), [], [], 0);
+      s.classic0.load(unplugged);
+      s.core0.load(unplugged);
+      const at = s.classic.length;
+      stepBoth(s, offMs, H2);
+      const rc = changes(s.tripClassic.slice(at - 1)).map((k) => k - 1);
+      const ro = changes(s.tripCore.slice(at - 1)).map((k) => k - 1);
+      expect(rc.length, `classic recoveries while unplugged ${rc}`).toBe(offMs > 2000 ? 1 : 0);
+      expect(ro.length, `core recoveries while unplugged ${ro} classic ${rc}`).toBe(rc.length);
+      if (rc.length) expect(Math.abs(ro[0]! - rc[0]!), `recovery step core ${ro} classic ${rc}`).toBeLessThanOrEqual(1);
+      const replugged = boardCircuit("arduino_uno", hexOf("blink"), [], []);
+      s.classic0.load(replugged);
+      s.core0.load(replugged);
+      const at2 = s.classic.length;
+      stepBoth(s, 500, H2);
+      expect(s.tripCore.slice(at2), "F1 after the replug, core vs classic").toEqual(s.tripClassic.slice(at2));
+      expect(s.tripClassic.at(-1)).toBe(offMs < 2000);
+      const after = worstAligned({ classic: s.classic.slice(at), core: s.core.slice(at), core0: s.core0 }, true);
+      expect(after.skipped).toBeLessThanOrEqual(2);
+      expect(after.v, after.where).toBeLessThan(1);
+      expect(after.i, after.where).toBeLessThan(1);
+    });
+  }
+
   it("Nano on USB, 2 ohm on 5v: no polyfuse, so nothing trips; V and I as classic", () => {
     const { parts, wires } = load(2);
     const s = startBoth(boardCircuit("arduino_nano", hexOf("blink"), parts, wires));
@@ -692,9 +747,57 @@ describe("Uno polyfuse and supply overvoltage vs classic (W4AVR-25)", () => {
         const fo = Object.values(s.core0.getFailures());
         expect(fc.length).toBe(1);
         expect(fo.length, JSON.stringify(fo)).toBe(1);
-        expect(Math.abs(fo[0]!.since - fc[0]!.since), `since core ${fo[0]!.since} classic ${fc[0]!.since}`).toBeLessThanOrEqual(H * 1.0001);
+        const k = Math.round(fc[0]!.since / H) - 1;
+        const net = Object.keys(s.classic[k]!.netV).find((n) => s.classic[k]!.netV[n] === fc[0]!.value)!;
+        expectSinceNear(fo[0]!.since, fc[0]!.since, s.classic.map((f) => f.netV[net]!), s.core.map((f) => f.netV[net]!), "");
         expect(fo[0]!.value, `value core ${fo[0]!.value} classic ${fc[0]!.value}`).toBeGreaterThan(6);
-        expect(Math.abs(fo[0]!.value - fc[0]!.value), `value core ${fo[0]!.value} classic ${fc[0]!.value}`).toBeLessThan(0.05);
+        expect(Math.abs(fo[0]!.value! - fc[0]!.value!), `value core ${fo[0]!.value} classic ${fc[0]!.value}`).toBeLessThan(0.05);
+      }
+    });
+  }
+
+  // W4AVR-27: a slow ramp through 6 V with nothing else switching: classic latches at the step 5v crosses 6.0 V; the
+  // core must not wait for the board's next service (blink's next timer, up to ~1 ms on). The core runs in 10 ms
+  // host chunks, as the app's frames do, so no host stop lands near the crossing. An RC (9 V behind 1 kohm into
+  // 100 uF, a 1 mA idle board: a Stepped partition holding the board's supply) and a bench PSU in CC (0.5 A into
+  // 10 mF, the PSU's rail) cross 6 V at about 0.13 s. "Within a step" as `expectSinceNear` reads it.
+  for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+    it(`${kind} USB off: a slow ramp through 6 V latches within a step of classic, the core in 10 ms chunks (W4AVR-27)`, () => {
+      const cap: Part = { id: "C1", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-2 } } as Part;
+      const capWires = [wire("C1", "a", "U1", "5v"), wire("C1", "b", "U1", "gnd")];
+      const rc = withIdle(
+        boardCircuit(
+          kind,
+          hexOf("blink"),
+          [{ id: "V1", kind: "voltage_source", pins: [{ id: "p" }, { id: "n" }], params: { voltage: 9 } } as Part, resistor("RS", 1000), { ...cap, params: { capacitance: 1e-4 } } as Part],
+          [wire("V1", "p", "RS", "a"), wire("RS", "b", "U1", "5v"), wire("V1", "n", "U1", "gnd"), ...capWires],
+          0,
+        ),
+        0.001,
+      );
+      const cc = boardCircuit(
+        kind,
+        hexOf("blink"),
+        [{ id: "P1", kind: "bench_psu", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 9, iLimit: 0.5 } } as Part, cap],
+        [wire("P1", "pos", "U1", "5v"), wire("P1", "neg", "U1", "gnd"), ...capWires],
+        0,
+      );
+      for (const [name, c] of [["rc", rc], ["cc", cc]] as const) {
+        // Classic and a core stepped per H give each engine's 5v trajectory; a second core in 10 ms chunks latches.
+        const s = startBoth(c);
+        stepBoth(s, 2000, H);
+        const core = new CoreEngine();
+        core.load(c);
+        for (let k = 1; k <= 20; k++) core.advance(k * 0.01);
+        const fc = Object.values(s.classic0.getFailures());
+        const fo = Object.values(core.getFailures());
+        expect(fc.map((f) => f.kind), `${name} classic`).toEqual(["supply_overvoltage"]);
+        expect(fc[0]!.since, `${name} classic crosses mid-run`).toBeGreaterThan(0.05);
+        expect(fo.map((f) => f.kind), `${name} ${JSON.stringify(fo)}`).toEqual(["supply_overvoltage"]);
+        const k = Math.round(fc[0]!.since / H) - 1;
+        const net = Object.keys(s.classic[k]!.netV).find((n) => s.classic[k]!.netV[n] === fc[0]!.value)!;
+        expectSinceNear(fo[0]!.since, fc[0]!.since, s.classic.map((f) => f.netV[net]!), s.core.map((f) => f.netV[net]!), name);
+        expect(w0V(fo[0]!.value!, fc[0]!.value!), `${name} value core ${fo[0]!.value} classic ${fc[0]!.value}`).toBeLessThan(1);
       }
     });
   }

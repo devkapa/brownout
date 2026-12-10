@@ -57,6 +57,29 @@ const BOARD_POWERED_V: f64 = 3.0;
 /// verdict at the crossing instant (P3-a).
 pub const BOARD_POWER_FLOOR: f64 = f64::from_bits(BOARD_POWERED_V.to_bits() + 1);
 
+/// The ATmega328P's absolute maximum VCC (datasheet, Absolute Maximum
+/// Ratings: -0.5 V to 6.0 V), classic `MCU_SUPPLY_ABS_MAX` for both boards:
+/// past it a board latches `supply_overvoltage` (`devices::ics`), and a
+/// stepped partition holding its supply cuts a rising step there
+/// ([`board_wake_ceiling`]). Not a power gate: [`powered`] has no ceiling.
+pub const BOARD_SUPPLY_ABS_MAX: f64 = 6.0;
+
+/// The supply level past which a rising step is cut so the board is
+/// evaluated at the crossing (W4AVR-27): [`BOARD_SUPPLY_ABS_MAX`] for a
+/// board, none (infinite) for anything else. Read only by the stepped
+/// partition's crossing cut, beside the power window, never by the power
+/// verdict or the hold machinery: a board's power window keeps its infinite
+/// ceiling (P3-a), so no hold, slide or rail edge treats 6 V as a board
+/// turning off.
+#[inline(always)]
+pub(crate) fn board_wake_ceiling(ic: &IcRecord) -> f64 {
+    if is_board(ic) {
+        BOARD_SUPPLY_ABS_MAX
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// A board record's `vcc_min`: the one `f64` whose `* 0.9` is exactly
 /// [`BOARD_POWER_FLOOR`], so `levels::power_window` stays base's multiply
 /// (W4AVR-14; pinned by the kernel test on the board's window).
