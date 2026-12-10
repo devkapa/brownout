@@ -71,6 +71,12 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W4AVR-33 (compile/boards.ts compileBmp280Kind, Family::Part's power-gated 15 kohm supply load, the sensor on its board's I2C bus fed power and ambient by avr_evaluate through the replay log), routing unchanged. It rides the boards: unpromoted while they are.",
   },
+  {
+    kind: "ssd1306",
+    ruling: "R168",
+    reason:
+      "Implemented by W4AVR-34 (compile/boards.ts compileSsd1306Kind, Family::Part's power-gated supply load, 500 kohm asleep and 250 ohm lit as its boards' copies of the controller switch it, the controller on every board whose bus it is on fed power by avr_evaluate through the replay log, its panel through CoreEngine getDisplayState), routing unchanged. It rides the boards: unpromoted while they are.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */

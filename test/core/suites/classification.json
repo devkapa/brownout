@@ -6948,6 +6948,62 @@
       ]
     },
     {
+      "file": "test/sim/engine/ssd1306-engine.test.ts",
+      "cases": [
+        {
+          "describe": "SSD1306 on a board's I2C bus",
+          "name": "acknowledges the board and shows the frame it was sent",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "ssd1306"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and ssd1306 compile to the core (compile/boards.ts: Family::Avr, the ssd1306 on the board's I2C bus, its supply load lit and asleep, its panel through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "SSD1306 on a board's I2C bus",
+          "name": "is not on the bus when its SDA and SCL go elsewhere",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "ssd1306"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and ssd1306 compile to the core (compile/boards.ts: Family::Avr, the ssd1306 on the board's I2C bus, its supply load lit and asleep, its panel through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "SSD1306 on a board's I2C bus",
+          "name": "shows what an Adafruit_SSD1306 sketch draws, built by the in-browser avr-gcc",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "ssd1306"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and ssd1306 compile to the core (compile/boards.ts: Family::Avr, the ssd1306 on the board's I2C bus, its supply load lit and asleep, its panel through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "SSD1306 on a board's I2C bus",
+          "name": "stays dark and off the bus without power",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "ssd1306"
+          ],
+          "reason": "W4-AVR P4b: arduino_uno and ssd1306 compile to the core (compile/boards.ts: Family::Avr, the ssd1306 on the board's I2C bus, its supply load lit and asleep, its panel through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "SSD1306 on a board's I2C bus",
+          "name": "takes the panel's supply from its parameter, building the module again only when that changes",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "ssd1306"
+          ],
+          "reason": "Reads classic's private _boardParts map (the module object it keeps per component id, and its externalVcc) to show it is rebuilt only when the supply parameter changes; the core keeps its controller inside the board's evaluator with no such map. What the case is about, a new module on a supply change, is held against classic in test/core/ssd1306-classic.test.ts (the height edit gives a new, dark module on both).",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/catalog-identity.test.ts",
       "cases": [
         {
@@ -28905,96 +28961,6 @@
           "kinds": [],
           "reason": "Builds no circuit through SimEngine: it drives ArduinoMcu's timed TWI with an Ssd1306 target directly, so there is nothing to run on the core (the core's timed TWI, core/src/mcu/avr/twi.rs, has the same case in parts_tests.rs).",
           "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/ssd1306-engine.test.ts",
-      "cases": [
-        {
-          "describe": "SSD1306 on a board's I2C bus",
-          "name": "acknowledges the board and shows the frame it was sent",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "ssd1306"
-          ],
-          "reason": "Builds arduino_uno and ssd1306, neither on the core yet; the SSD1306 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/ssd1306.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the ssd1306 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SSD1306 on a board's I2C bus",
-          "name": "is not on the bus when its SDA and SCL go elsewhere",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "ssd1306"
-          ],
-          "reason": "Builds arduino_uno and ssd1306, neither on the core yet; the SSD1306 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/ssd1306.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the ssd1306 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SSD1306 on a board's I2C bus",
-          "name": "shows what an Adafruit_SSD1306 sketch draws, built by the in-browser avr-gcc",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "ssd1306"
-          ],
-          "reason": "Builds arduino_uno and ssd1306, neither on the core yet; the SSD1306 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/ssd1306.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the ssd1306 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SSD1306 on a board's I2C bus",
-          "name": "stays dark and off the bus without power",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "ssd1306"
-          ],
-          "reason": "Builds arduino_uno and ssd1306, neither on the core yet; the SSD1306 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/ssd1306.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the ssd1306 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SSD1306 on a board's I2C bus",
-          "name": "takes the panel's supply from its parameter, building the module again only when that changes",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "ssd1306"
-          ],
-          "reason": "Builds arduino_uno and ssd1306, neither on the core yet; the SSD1306 is a target on the board's TWI, The core's AVR already carries the part (core/src/mcu/avr/ssd1306.rs, parts.rs; real Adafruit sketches read it in parts_tests.rs and the lock-step harness holds it to the classic model), so what waits is the ssd1306 device kind in the core engine (W4-P: supply load, power gating, display state) and W4-AVR's integration of the board.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
         }
       ]
     },

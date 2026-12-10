@@ -1654,10 +1654,38 @@ export class CoreEngine implements EngineReadout {
     }
   }
 
-  /** No W0 kind drives a display (MAX7219/HD44780/micro:bit decoders arrive with the kinds that need them). Always empty (a fresh object per call — see digitalState's doc comment). */
+  /**
+   * W4AVR-34: classic's display report for the SSD1306 (devices/oled.ts `setDisplayInfo`, every committed step): each
+   * panel as its boards' copies of the controller stood at the engine's time (`bo_engine_board_call` op 12). A panel
+   * on two boards' buses shows the copy written most (the board driving it; classic shares one controller between
+   * them); a panel on none shows classic's dark, unwritten one. MAX7219/HD44780/micro:bit report nothing yet. A fresh
+   * object per call (see digitalState's doc comment).
+   */
   getDisplayState(): Record<string, DisplayInfo> {
-    this._requireLoaded();
-    return {};
+    const compiled = this._requireLoaded();
+    const out: Record<string, DisplayInfo> = {};
+    const panels = new Set(compiled.devices.filter((d) => d.kind === "ssd1306").map((d) => d.componentId));
+    if (panels.size === 0) return out;
+    const writes = new Map<string, number>();
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 12);
+      for (let k = 0; k + 5 <= raw.length; ) {
+        const [device, wrote, on, contrast, height] = raw.subarray(k, k + 5) as unknown as number[];
+        const pixels = Uint8Array.from(raw.subarray(k + 5, k + 5 + 16 * height!));
+        k += 5 + 16 * height!;
+        const id = compiled.devices[device!]?.componentId;
+        if (id === undefined || (writes.get(id) ?? -1) >= wrote!) continue;
+        writes.set(id, wrote!);
+        out[id] = { kind: "ssd1306", width: 128, height: height!, on: on === 1, contrast: contrast!, pixels };
+      }
+    }
+    for (const id of panels) {
+      if (out[id]) continue;
+      const params = this._circuit?.components.find((c) => c.id === id)?.params ?? {};
+      const height = Number(params.height ?? 64) === 32 ? 32 : 64;
+      out[id] = { kind: "ssd1306", width: 128, height, on: false, contrast: 0x7f, pixels: new Uint8Array(16 * height) };
+    }
+    return out;
   }
 
   getNetIdForPin(componentId: string, pinId: string): string | undefined {

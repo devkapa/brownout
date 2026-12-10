@@ -69,6 +69,26 @@ pub struct Ssd1306 {
     pub com_remap: bool,
     pub entire_on: bool,
     pub inverse: bool,
+    /// W4AVR-34: when the kernel last saw it lose power, while it stays off
+    /// (`devices::ics::update_parts`), as [`super::bmp280::Bmp280::off_at`].
+    /// Not the reference's: not in [`Ssd1306::state_words`].
+    pub off_at: Option<f64>,
+    /// W4AVR-34: the bytes this board has written to it, the panel's tie
+    /// break when two boards share it (`devices::ics`). Not the reference's.
+    pub writes: u32,
+}
+
+/// W4AVR-34: what the kernel gives a board's SSD1306 at an evaluation (its
+/// power window's verdict), as one value the board host logs on its
+/// checkpoint, as [`super::bmp280::Bmp280Given`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ssd1306Given {
+    /// The panel's place on the bus (`BoardParts::i2c`).
+    pub index: u8,
+    /// Power-on reset first (it came up, and not within the instant it went).
+    pub reset: bool,
+    pub powered: bool,
+    pub off_at: Option<f64>,
 }
 
 impl Ssd1306 {
@@ -102,6 +122,8 @@ impl Ssd1306 {
             com_remap: false,
             entire_on: false,
             inverse: false,
+            off_at: None,
+            writes: 0,
         };
         s.reset();
         s
@@ -144,6 +166,7 @@ impl Ssd1306 {
     }
 
     pub fn write(&mut self, value: u8) -> bool {
+        self.writes = self.writes.wrapping_add(1);
         if self.expect_control {
             self.single = value & 0x80 != 0;
             self.data_mode = value & 0x40 != 0;
@@ -164,6 +187,21 @@ impl Ssd1306 {
     /// The status byte: bit 6 set while the display is off.
     pub fn read(&mut self) -> u8 {
         if self.display_on { 0x00 } else { 0x40 }
+    }
+
+    /// W4AVR-34: `given` changes this panel, so it goes on the replay log.
+    pub fn changed_by(&self, given: &Ssd1306Given) -> bool {
+        given.reset || given.powered != self.powered || given.off_at != self.off_at
+    }
+
+    /// W4AVR-34: classic devices/oled.ts `updateDigital`: power back is a
+    /// power-on reset, then the power.
+    pub fn give(&mut self, given: &Ssd1306Given) {
+        if given.reset {
+            self.reset();
+        }
+        self.powered = given.powered;
+        self.off_at = given.off_at;
     }
 
     pub fn lit(&self) -> bool {
@@ -363,6 +401,20 @@ impl crate::snapshot::HeapBytes for Ssd1306 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.com_remap, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.entire_on, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.inverse, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.writes, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Ssd1306Given {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.index, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.powered, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_at, w); }
         n
     }
 }

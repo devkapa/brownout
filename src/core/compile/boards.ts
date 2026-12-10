@@ -175,8 +175,9 @@ const DHT_PULL_UP_OHMS = 10_000;
  *  - a `dht` record `[vcc, gnd, data]`: its supply load (10 kohm VCC-GND while its IC power window holds, the
  *    core's `Family::Part`) and the board link `[board component + 1, board pin]` in its blob: the first board,
  *    in circuit order, with an I/O pin (`ARDUINO_IO_PINS`, the record's logic-pin order) on DATA's net. That
- *    board attaches the sensor to the pin and feeds it power, power-up time and the ambient params. Classic
- *    attaches one sensor to every such board; a DHT shared by two boards is on the first only here.
+ *    board attaches the sensor to the pin and feeds it power, power-up time and the ambient params. W4AVR-34: every
+ *    such board, a `[board + 1, pin]` pair each, as classic attaches the one sensor to each (each board here keeps
+ *    its own copy of it).
  */
 export function compileDhtKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
   const declared = new Set(component.pins.map((p) => p.id));
@@ -189,19 +190,17 @@ export function compileDhtKind(ctx: KindCompileContext, component: SimComponent,
   const vcc = ctx.pin(component.kind, component.id, "vcc");
   const gnd = ctx.pin(component.kind, component.id, "gnd");
   const data = ctx.pin(component.kind, component.id, "data");
-  let board = 0;
-  let boardPin = 0;
+  // W4AVR-34: `[board + 1, pin]` for every board with an I/O pin on DATA (classic's pin targets on each).
+  const links: number[] = [];
   if (!data.open && data.node !== 0) {
-    ctx.circuit.components.some((c, index) => {
-      if (!BOARD_KINDS.has(c.kind)) return false;
+    ctx.circuit.components.forEach((c, index) => {
+      if (!BOARD_KINDS.has(c.kind)) return;
       const at = ARDUINO_IO_PINS.findIndex((id) => {
         if (!c.pins.some((p) => p.id === id)) return false;
         const p = ctx.pin(c.kind, c.id, id);
         return !p.open && p.node === data.node;
       });
-      if (at < 0) return false;
-      [board, boardPin] = [index + 1, at];
-      return true;
+      if (at >= 0) links.push(index + 1, at);
     });
   }
   if (!vcc.open && !data.open) {
@@ -212,7 +211,7 @@ export function compileDhtKind(ctx: KindCompileContext, component: SimComponent,
     componentIndex,
     pins: [vcc, gnd, data],
     params: [...icBaseParams(component), variant, humidity, celsius],
-    blob: [ctx.digitalSlots.count, 0, board, boardPin],
+    blob: [ctx.digitalSlots.count, 0, ...(links.length > 0 ? links : [0, 0])],
   });
 }
 
@@ -223,9 +222,9 @@ const BOARD_I2C_PINS = { sda: "a4", scl: "a5" } as const;
  * The BMP280 module (W4AVR-33), as classic's devices/bmp280.ts and `_routeI2cBuses` have it: a `bmp280` record
  * `[vcc, gnd]` (SDA and SCL carry no circuit on classic either) whose one driver is its 15 kohm VCC-GND supply load
  * while its IC power window holds (`Family::Part`), the address and ambient in its params, and the board link
- * `[board component + 1]` in its blob: the first board, in circuit order, whose A4 shares SDA's net and A5 SCL's.
- * That board puts the sensor on its I2C bus and feeds it power and the ambient. Classic puts it on every such board;
- * a BMP280 shared by two boards is on the first only here.
+ * `[board component + 1 ...]` in its blob: every board whose bus it is on (`busBoards`, W4AVR-34; classic puts the
+ * one sensor on each, each board here keeps its own copy). Each puts the sensor on its bus and feeds it power and
+ * the ambient.
  */
 export function compileBmp280Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
   const declared = new Set(component.pins.map((p) => p.id));
@@ -237,6 +236,20 @@ export function compileBmp280Kind(ctx: KindCompileContext, component: SimCompone
   const { celsius, pascals } = bmp280Ambient(component.params);
   const vcc = ctx.pin(component.kind, component.id, "vcc");
   const gnd = ctx.pin(component.kind, component.id, "gnd");
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.bmp280,
+    componentIndex,
+    pins: [vcc, gnd],
+    params: [...icBaseParams(component), address, celsius, pascals],
+    blob: [ctx.digitalSlots.count, ...busBoards(ctx, component)],
+  });
+}
+
+/**
+ * W4AVR-34: the boards whose bus a TWI target is on (classic `_routeI2cBuses`): every board, in circuit order, whose
+ * A4 shares the part's SDA net and A5 its SCL net, as component index + 1; `[0]` for none.
+ */
+function busBoards(ctx: KindCompileContext, component: SimComponent): number[] {
   const sda = ctx.pin(component.kind, component.id, "sda");
   const scl = ctx.pin(component.kind, component.id, "scl");
   // Classic `sameNet`: both pins wired and on one net that is not the ground's.
@@ -245,12 +258,35 @@ export function compileBmp280Kind(ctx: KindCompileContext, component: SimCompone
     const p = ctx.pin(c.kind, c.id, id);
     return !p.open && p.node === pin.node;
   };
-  const board = ctx.circuit.components.findIndex((c) => BOARD_KINDS.has(c.kind) && on(sda, c, BOARD_I2C_PINS.sda) && on(scl, c, BOARD_I2C_PINS.scl)) + 1;
+  const boards: number[] = [];
+  ctx.circuit.components.forEach((c, index) => {
+    if (BOARD_KINDS.has(c.kind) && on(sda, c, BOARD_I2C_PINS.sda) && on(scl, c, BOARD_I2C_PINS.scl)) boards.push(index + 1);
+  });
+  return boards.length > 0 ? boards : [0];
+}
+
+/**
+ * The SSD1306 OLED module (W4AVR-34), as classic's devices/oled.ts, sim-engine.ts's module build and
+ * `_routeI2cBuses` have it: an `ssd1306` record `[vcc, gnd]` whose drivers are its supply load while its IC power
+ * window holds (500 kohm asleep, 250 ohm while the panel is lit: `Family::Part` and its boards' copies of the
+ * controller), the address, panel height and supply wiring in its params, and in its blob every board whose bus it
+ * is on (`busBoards`). Each puts the controller on its bus and feeds it power; the app reads the panel from them
+ * (CoreEngine `getDisplayState`).
+ */
+export function compileSsd1306Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["vcc", "gnd", "sda", "scl"].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const address = Number(component.params.address ?? 0x3c) & 0x7f;
+  const height = Number(component.params.height ?? 64) === 32 ? 32 : 64;
+  const externalVcc = String(component.params.supply ?? "pump") === "external" ? 1 : 0;
   ctx.addComponentDevice(component, {
-    kindCode: CORE_KIND_CODES.bmp280,
+    kindCode: CORE_KIND_CODES.ssd1306,
     componentIndex,
-    pins: [vcc, gnd],
-    params: [...icBaseParams(component), address, celsius, pascals],
-    blob: [ctx.digitalSlots.count, board],
+    pins: [ctx.pin(component.kind, component.id, "vcc"), ctx.pin(component.kind, component.id, "gnd")],
+    params: [...icBaseParams(component), address, height, externalVcc],
+    blob: [ctx.digitalSlots.count, ...busBoards(ctx, component)],
   });
 }

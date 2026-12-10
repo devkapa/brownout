@@ -110,6 +110,14 @@ pub const DHT: u32 = 95;
 /// bus (`mcu::avr::parts`). Only with the `avr` feature.
 pub const BMP280: u32 = 96;
 
+/// W4AVR-34: the SSD1306 OLED module, the third board part: an IC-family
+/// record `[vcc, gnd]` as the BMP280's, params the 13 IC params then
+/// [`ssd1306_param`]'s, blob `[slotBase, board...]` as the BMP280's. Its
+/// supply load is two drivers: the asleep 500 kohm, and the rest of the lit
+/// 250 ohm, which the board whose copy of the controller changed it last
+/// switches (`devices::ics`). Only with the `avr` feature.
+pub const SSD1306: u32 = 97;
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -444,6 +452,45 @@ pub mod bmp280_param {
     pub const COUNT: usize = 16;
 }
 
+/// An SSD1306 record's params after the 13 IC params (W4AVR-34), in order:
+/// classic sim-engine.ts's module build (`address ?? 0x3c`, `height` 32 or
+/// 64, `supply == "external"`).
+pub mod ssd1306_param {
+    pub const ADDRESS: usize = 13;
+    pub const HEIGHT: usize = 14;
+    /// 1: the panel's VCC is supplied from outside (no charge pump needed).
+    pub const EXTERNAL_VCC: usize = 15;
+    pub const COUNT: usize = 16;
+}
+
+/// The board links of a bus part's blob (W4AVR-34): every value after the
+/// slot base a component index + 1 (0 alone: on no bus).
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn bus_links_check(blob: &[f64]) -> Result<(), String> {
+    match blob[1..].iter().find(|&&b| !is_code_in(b, u32::MAX)) {
+        Some(b) => Err(format!("board link must be a component index + 1, got {b}")),
+        None => Ok(()),
+    }
+}
+
+/// An SSD1306 record: [`ic_check`]'s rules, a 7-bit address, a height of 32
+/// or 64, a 0/1 supply flag and the board links.
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn ssd1306_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    use ssd1306_param::*;
+    ic_check(pin_count, params, blob)?;
+    if !is_code_in(params[ADDRESS], 0x7f) {
+        return Err(format!("address must be an integer in [0, 127], got {}", params[ADDRESS]));
+    }
+    if !(params[HEIGHT] == 32.0 || params[HEIGHT] == 64.0) {
+        return Err(format!("height must be 32 or 64, got {}", params[HEIGHT]));
+    }
+    if !is_code_in(params[EXTERNAL_VCC], 1) {
+        return Err(format!("external supply must be 0 or 1, got {}", params[EXTERNAL_VCC]));
+    }
+    bus_links_check(blob)
+}
+
 /// A BMP280 record: [`ic_check`]'s rules, a 7-bit address and the blob's
 /// board link as a non-negative integer.
 #[cfg_attr(not(feature = "avr"), allow(dead_code))]
@@ -452,10 +499,7 @@ fn bmp280_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), St
     if !is_code_in(params[bmp280_param::ADDRESS], 0x7f) {
         return Err(format!("address must be an integer in [0, 127], got {}", params[bmp280_param::ADDRESS]));
     }
-    if !is_code_in(blob[1], u32::MAX) {
-        return Err(format!("board link must be a component index + 1, got {}", blob[1]));
-    }
-    Ok(())
+    bus_links_check(blob)
 }
 
 /// A DHT record: [`ic_check`]'s rules, `variant` 22 or 11, and the blob's
@@ -466,8 +510,14 @@ fn dht_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), Strin
     if !(params[dht_param::VARIANT] == 22.0 || params[dht_param::VARIANT] == 11.0) {
         return Err(format!("variant must be 22 or 11, got {}", params[dht_param::VARIANT]));
     }
-    if !is_code_in(blob[2], u32::MAX) || !is_code_in(blob[3], 19) {
-        return Err(format!("board link must be a component index + 1 and a pin in [0, 19], got {} {}", blob[2], blob[3]));
+    // W4AVR-34: `[board + 1, pin]` per board with an I/O pin on DATA.
+    if blob.len() % 2 != 0 {
+        return Err(format!("board links must come in (board, pin) pairs, got {} values", blob.len() - 2));
+    }
+    for pair in blob[2..].chunks(2) {
+        if !is_code_in(pair[0], u32::MAX) || !is_code_in(pair[1], 19) {
+            return Err(format!("board link must be a component index + 1 and a pin in [0, 19], got {} {}", pair[0], pair[1]));
+        }
     }
     Ok(())
 }
@@ -1041,9 +1091,11 @@ const SHAPES: &[KindShape] = &[
     #[cfg(feature = "avr")]
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
-    KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::Exact(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
-    KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::Exact(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::AtLeast(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: SSD1306, name: "ssd1306", pins: 2, pins_max: 2, params: ssd1306_param::COUNT, blob: BlobShape::AtLeast(2), check: ssd1306_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RESISTOR, name: "resistor", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: resistor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: VOLTAGE_SOURCE, name: "voltage_source", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: no_checks, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: CAPACITOR, name: "capacitor", pins: 2, pins_max: 2, params: 3, blob: BlobShape::Exact(0), check: capacitor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },

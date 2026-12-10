@@ -601,3 +601,27 @@ fn a_rewind_keeps_the_bmp280_power_and_ambient_given_since_its_checkpoint() {
     let I2cPart::Bmp280(b) = &host.board.cpu.p.parts.i2c[0] else { unreachable!() };
     assert_eq!((b.powered, b.celsius, b.pascals), (true, -12.5, 90000.0));
 }
+
+/// W4AVR-34: an SSD1306's power given since a checkpoint survives the rewind
+/// (and a replay past it), as the BMP280's does.
+#[test]
+fn a_rewind_keeps_the_ssd1306_power_given_since_its_checkpoint() {
+    use super::parts::I2cPart;
+    use super::ssd1306::{Ssd1306, Ssd1306Given};
+    let mut host = BoardHost::new(hex_words(BLINK), 0.0);
+    host.board.cpu.p.parts.i2c.push(I2cPart::Ssd1306(Ssd1306::new(0x3c, 64)));
+    let now = 1e-4;
+    host.service(0.0, true, |_| false, |_| Some(0.0));
+    host.service(now, true, |_| false, |_| Some(0.0));
+    let ahead = host.board.cpu.cycles;
+    assert!(ahead > (now * CLOCK_HZ) as u64, "the board ran ahead of {now}: {ahead}");
+    host.give_ssd1306(&Ssd1306Given { index: 0, reset: true, powered: true, off_at: None });
+    host.serial_input(now, b"x");
+    assert!(host.board.cpu.cycles < ahead, "rewound: {} vs {ahead}", host.board.cpu.cycles);
+    let I2cPart::Ssd1306(d) = &host.board.cpu.p.parts.i2c[0] else { unreachable!() };
+    assert!(d.powered);
+    host.service(2e-3, true, |_| false, |_| Some(0.0));
+    host.serial_input(2e-3, b"y");
+    let I2cPart::Ssd1306(d) = &host.board.cpu.p.parts.i2c[0] else { unreachable!() };
+    assert!(d.powered);
+}

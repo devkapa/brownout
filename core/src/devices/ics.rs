@@ -95,9 +95,23 @@ struct AvrState {
 #[derive(Clone, Debug)]
 struct BusLink {
     ic: digital::IcRecord,
+    /// W4AVR-34: `kinds::BMP280` or `kinds::SSD1306`.
+    kind: u32,
     address: u8,
     celsius: f64,
     pascals: f64,
+    /// W4AVR-34, an SSD1306's: its panel height and supply wiring (classic
+    /// builds a new module when either changes).
+    height: u8,
+    external_vcc: bool,
+    /// W4AVR-34, an SSD1306's: its device and the driver of its lit load
+    /// (`register`'s pass after every driver exists), and the lit state and
+    /// byte count this board's copy last had: a change there switches the
+    /// load (the board that changed its copy last, as the one panel classic
+    /// shares has the last write).
+    device: usize,
+    lit_driver: Option<DriverId>,
+    shown: Option<(bool, u32)>,
 }
 
 /// A DHT record's link to its board (W4AVR-30): its own IC record (supply
@@ -866,6 +880,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         update_parts(state, now, voltages);
     }
     state.host.service(now, power.powered, level, adc);
+    if !state.buses.is_empty() {
+        switch_part_loads(state, live, out);
+    }
     // Classic `_checkMcuSupplyOvervoltage` (W4AVR-25): the supply past the
     // ATmega328P's absolute maximum latches `supply_overvoltage`, stamping
     // nothing. Asked at every evaluation while it holds, and once more on
@@ -950,32 +967,74 @@ fn update_parts(state: &mut AvrState, now: f64, voltages: &[f64]) {
     // W4AVR-33: classic bmp280.ts `updateDigital`: power back is a power-on
     // reset (but not within the instant it went, as the DHT's), then the
     // ambient. Through the host's replay log, as the DHT's.
+    // W4AVR-34: an SSD1306 likewise (classic oled.ts `updateDigital`).
     for (k, link) in state.buses.iter().enumerate() {
-        use crate::mcu::avr::{bmp280::Bmp280Given, parts::I2cPart};
-        let Some(I2cPart::Bmp280(b)) = state.host.board.cpu.p.parts.i2c.get(k) else { continue };
+        use crate::mcu::avr::{bmp280::Bmp280Given, parts::I2cPart, ssd1306::Ssd1306Given};
+        let (was, off_at) = match state.host.board.cpu.p.parts.i2c.get(k) {
+            Some(I2cPart::Bmp280(b)) => (b.powered, b.off_at),
+            Some(I2cPart::Ssd1306(d)) => (d.powered, d.off_at),
+            None => continue,
+        };
         let powered = digital::power::verdict(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node], PowerHold::FREE);
-        let (mut reset, mut off_at) = (false, b.off_at);
-        if powered && !b.powered {
+        let (mut reset, mut off_at) = (false, off_at);
+        if powered && !was {
             reset = off_at != Some(now);
             off_at = None;
-        } else if !powered && b.powered {
+        } else if !powered && was {
             off_at = Some(now);
         }
-        let given = Bmp280Given { index: k as u8, reset, powered, off_at, celsius: link.celsius, pascals: link.pascals };
-        state.host.give_bmp280(&given);
+        if link.kind == kinds::SSD1306 {
+            state.host.give_ssd1306(&Ssd1306Given { index: k as u8, reset, powered, off_at });
+        } else {
+            state.host.give_bmp280(&Bmp280Given { index: k as u8, reset, powered, off_at, celsius: link.celsius, pascals: link.pascals });
+        }
     }
 }
 
-/// The board's BMP280s from the program (W4AVR-33): every `kinds::BMP280`
-/// record whose blob names `board_component`.
+/// W4AVR-34: an SSD1306's lit load (classic oled.ts `loadOhms`: 250 ohm lit,
+/// 500 kohm asleep) follows the board's copy of the controller where the
+/// board stands, switched when that copy changes (lit, or written to): with
+/// two boards on its bus, the one that changed its copy last decides, as
+/// classic's one shared panel has the last write.
+#[cfg(feature = "avr")]
+fn switch_part_loads(state: &mut AvrState, live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+    for (k, link) in state.buses.iter_mut().enumerate() {
+        let Some(driver) = link.lit_driver else { continue };
+        let Some(now) = state.host.ssd1306_lit(k) else { continue };
+        if link.shown == Some(now) {
+            continue;
+        }
+        link.shown = Some(now);
+        push_level(out, live, driver, if now.0 { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
+    }
+}
+
+/// The board's I2C parts from the program (W4AVR-33 the BMP280s, W4AVR-34
+/// the SSD1306s): every such record whose blob names `board_component`
+/// (W4AVR-34: among its boards, classic puts it on every one).
 #[cfg(feature = "avr")]
 fn board_buses(program: &Program, board_component: usize) -> Vec<BusLink> {
-    use kinds::bmp280_param::*;
+    let on = |d: &Device| d.blob[1..].iter().any(|&b| b as usize == board_component + 1);
     program
         .devices
         .iter()
-        .filter(|d| d.kind == kinds::BMP280 && d.blob[1] as usize == board_component + 1)
-        .map(|d| BusLink { ic: digital::IcRecord::from_device(d), address: d.params[ADDRESS] as u8, celsius: d.params[CELSIUS], pascals: d.params[PASCALS] })
+        .enumerate()
+        .filter(|(_, d)| (d.kind == kinds::BMP280 || d.kind == kinds::SSD1306) && on(d))
+        .map(|(device, d)| {
+            let oled = d.kind == kinds::SSD1306;
+            BusLink {
+                ic: digital::IcRecord::from_device(d),
+                kind: d.kind,
+                address: d.params[kinds::bmp280_param::ADDRESS] as u8,
+                celsius: if oled { 0.0 } else { d.params[kinds::bmp280_param::CELSIUS] },
+                pascals: if oled { 0.0 } else { d.params[kinds::bmp280_param::PASCALS] },
+                height: if oled { d.params[kinds::ssd1306_param::HEIGHT] as u8 } else { 0 },
+                external_vcc: oled && d.params[kinds::ssd1306_param::EXTERNAL_VCC] == 1.0,
+                device,
+                lit_driver: None,
+                shown: None,
+            }
+        })
         .collect()
 }
 
@@ -987,10 +1046,12 @@ fn board_parts(program: &Program, board_component: usize) -> Vec<PartLink> {
     program
         .devices
         .iter()
-        .filter(|d| d.kind == kinds::DHT && d.blob[2] as usize == board_component + 1)
-        .map(|d| {
-            let (port, bit) = crate::mcu::avr::parts::pin_port_bit(d.blob[3] as usize);
-            PartLink { ic: digital::IcRecord::from_device(d), port, bit, variant: d.params[VARIANT] as u8, humidity: d.params[HUMIDITY], celsius: d.params[CELSIUS] }
+        .filter(|d| d.kind == kinds::DHT)
+        .filter_map(|d| {
+            // W4AVR-34: `[board + 1, pin]` per board with a pin on DATA.
+            let pair = d.blob[2..].chunks(2).find(|p| p[0] as usize == board_component + 1)?;
+            let (port, bit) = crate::mcu::avr::parts::pin_port_bit(pair[1] as usize);
+            Some(PartLink { ic: digital::IcRecord::from_device(d), port, bit, variant: d.params[VARIANT] as u8, humidity: d.params[HUMIDITY], celsius: d.params[CELSIUS] })
         })
         .collect()
 }
@@ -1001,7 +1062,7 @@ fn board_parts(program: &Program, board_component: usize) -> Vec<PartLink> {
 /// starts new and unpowered.
 #[cfg(feature = "avr")]
 fn attach_parts(state: &mut AvrState) {
-    use crate::mcu::avr::{bmp280::Bmp280, dht::DhtSensor, parts::{I2cPart, PinSlot}};
+    use crate::mcu::avr::{bmp280::Bmp280, dht::DhtSensor, parts::{I2cPart, PinSlot}, ssd1306::Ssd1306};
     let cpu = &mut state.host.board.cpu;
     // W4AVR-33: the bus (classic `setI2cBus`): a BMP280 at an address one
     // was already at keeps its state (classic keeps it by the part's id),
@@ -1013,8 +1074,25 @@ fn attach_parts(state: &mut AvrState) {
             .buses
             .iter()
             .map(|l| {
-                let kept = old.iter_mut().find(|o| matches!(o, Some(I2cPart::Bmp280(b)) if b.address == l.address)).and_then(Option::take);
-                kept.unwrap_or_else(|| I2cPart::Bmp280(Bmp280::new(l.address)))
+                // W4AVR-34: an SSD1306 of another height or supply wiring is
+                // another module (classic sim-engine.ts builds it anew).
+                let kept = old
+                    .iter_mut()
+                    .find(|o| match o {
+                        Some(I2cPart::Bmp280(b)) => l.kind == kinds::BMP280 && b.address == l.address,
+                        Some(I2cPart::Ssd1306(d)) => l.kind == kinds::SSD1306 && d.address == l.address && d.height == l.height as usize && d.external_vcc == l.external_vcc,
+                        None => false,
+                    })
+                    .and_then(Option::take);
+                kept.unwrap_or_else(|| {
+                    if l.kind == kinds::SSD1306 {
+                        let mut d = Ssd1306::new(l.address, l.height as usize);
+                        d.external_vcc = l.external_vcc;
+                        I2cPart::Ssd1306(d)
+                    } else {
+                        I2cPart::Bmp280(Bmp280::new(l.address))
+                    }
+                })
             })
             .collect();
     }
@@ -1045,8 +1123,16 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
 /// A board part's behavioural supply load: classic dht.ts `SUPPLY_OHMS`,
 /// bmp280.ts `MODULE_OHMS` (W4AVR-33).
 fn part_supply_ohms(kind: u32) -> f64 {
-    if kind == kinds::BMP280 { 15_000.0 } else { 10_000.0 }
+    match kind {
+        kinds::BMP280 => 15_000.0,
+        kinds::SSD1306 => SSD1306_ASLEEP_OHMS,
+        _ => 10_000.0,
+    }
 }
+
+/// Classic devices/oled.ts `LIT_OHMS` and `ASLEEP_OHMS` (W4AVR-34).
+const SSD1306_LIT_OHMS: f64 = 250.0;
+const SSD1306_ASLEEP_OHMS: f64 = 500_000.0;
 
 #[cfg(feature = "avr")]
 fn part_family() -> Family {
@@ -1420,6 +1506,20 @@ impl DeviceEvaluator for IcEvaluator {
             self.save(at);
         }
         let Family::Avr(state) = &mut self.ics[at].family else { unreachable!("checked just above") };
+        // W4AVR-34, 12: the SSD1306s on its bus as they stood at `now`
+        // (classic `getDisplayState`'s source), per panel: its device, the
+        // bytes this board wrote it, on (and supplied), contrast, height, then the image's
+        // bytes (16 a row).
+        if op == 12 {
+            for (k, writes, powered, image) in state.host.ssd1306_images(now) {
+                let Some(link) = state.buses.get(k) else { continue };
+                // Classic oled.ts: `on` while supplied too; the pixels as the
+                // controller scans them either way.
+                out.extend_from_slice(&[link.device as f64, f64::from(writes), if powered && image.on { 1.0 } else { 0.0 }, f64::from(image.contrast), image.height as f64]);
+                out.extend(image.pixels.iter().map(|&b| f64::from(b)));
+            }
+            return Ok(false);
+        }
         state.host.call(now, op, args, out)
     }
 
@@ -1591,6 +1691,15 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             driver.stage = DriverStage::Pullup;
             driver.conductance = 1.0 / part_supply_ohms(record.kind);
             output_drivers.push(kernel.add_driver(driver, partition));
+            // W4AVR-34: an SSD1306's lit load is the asleep one and, in
+            // parallel, this rest of 250 ohm, LOW while its board's copy of
+            // the controller is lit (`switch_part_loads`).
+            if record.kind == kinds::SSD1306 {
+                let mut lit = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
+                lit.stage = DriverStage::Pullup;
+                lit.conductance = 1.0 / SSD1306_LIT_OHMS - 1.0 / SSD1306_ASLEEP_OHMS;
+                output_drivers.push(kernel.add_driver(lit, partition));
+            }
         }
         // An MCU board's pull-ups (`DriverStage::Pullup`): one more driver per
         // output-capable pin, after the outputs, in the same pin order.
@@ -1648,8 +1757,33 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             power: IcPower { powered: false, v_gnd: 0.0, vs: 0.0, r_out: 0.0, vil: 0.0, vih: 0.0, schmitt: None, weight: 1.0 },
         });
     }
+    link_lit_loads(&mut ics);
     IcEvaluator::new(ics)
 }
+
+/// W4AVR-34: each board's SSD1306 links learn their panel's lit-load driver,
+/// which exists only once every record is registered.
+#[cfg(feature = "avr")]
+fn link_lit_loads(ics: &mut [IcEntry]) {
+    let lit: Vec<(usize, DriverId)> = ics.iter().filter(|e| e.record.kind == kinds::SSD1306).filter_map(|e| Some((e.device_index, *e.output_drivers.get(1)?))).collect();
+    if lit.is_empty() {
+        return;
+    }
+    for entry in ics.iter_mut() {
+        if let Family::Avr(state) = &mut entry.family {
+            for link in state.buses.iter_mut() {
+                link.lit_driver = lit.iter().find(|(d, _)| *d == link.device).map(|&(_, id)| id);
+            }
+            // The kept-state snapshot a rollback restores carries them too.
+            if let Family::Avr(saved) = &mut entry.saved.family {
+                saved.buses.clone_from(&state.buses);
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "avr"))]
+fn link_lit_loads(_: &mut [IcEntry]) {}
 
 #[cfg(test)]
 mod tests {
@@ -3393,9 +3527,15 @@ impl crate::snapshot::HeapBytes for BusLink {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.kind, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.address, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.celsius, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pascals, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.height, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.external_vcc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lit_driver, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.shown, w); }
         n
     }
 }

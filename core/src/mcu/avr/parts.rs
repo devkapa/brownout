@@ -20,7 +20,7 @@ use super::cpu::{Cpu, EV_BASE};
 use super::dht::{DhtAction, DhtGiven, DhtSensor};
 use super::gpio::PinState;
 use super::periph::CLOCK_HZ;
-use super::ssd1306::Ssd1306;
+use super::ssd1306::{Ssd1306, Ssd1306Given};
 
 /// A pin target's answer edge; its arg is `answer_edge_arg`'s.
 pub const EV_PIN_TARGET: u32 = EV_BASE + 0x29;
@@ -353,6 +353,14 @@ impl Cpu {
     /// kernel gave it, in classic bmp280.ts `updateDigital`'s order: a
     /// power-on reset, the power, then the ambient (conversions already due
     /// run first with the values they measured, on this board's clock).
+    /// W4AVR-34: the SSD1306 at `given.index` on the bus takes what the
+    /// kernel gave it (`Ssd1306::give`).
+    pub fn give_ssd1306(&mut self, given: &Ssd1306Given) {
+        if let Some(I2cPart::Ssd1306(d)) = self.p.parts.i2c.get_mut(given.index as usize) {
+            d.give(given);
+        }
+    }
+
     pub fn give_bmp280(&mut self, given: &Bmp280Given) {
         let t = self.board_seconds();
         let Some(I2cPart::Bmp280(b)) = self.p.parts.i2c.get_mut(given.index as usize) else { return };

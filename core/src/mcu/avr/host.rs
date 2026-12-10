@@ -23,6 +23,7 @@
 use super::board::{AvrBoard, Stop, BOARD_PINS};
 use super::debug::Debugger;
 use super::bmp280::Bmp280Given;
+use super::ssd1306::{Ssd1306Given, Ssd1306Image};
 use super::dht::DhtGiven;
 use super::gpio::PinState;
 
@@ -76,6 +77,8 @@ enum Given {
     Dht(DhtGiven),
     /// W4AVR-33: a BMP280's power and ambient, as the kernel gave it.
     Bmp280(Bmp280Given),
+    /// W4AVR-34: an SSD1306's power, as the kernel gave it.
+    Ssd1306(Ssd1306Given),
 }
 
 impl Checkpoint {
@@ -98,6 +101,7 @@ impl Checkpoint {
             Given::Serial { from, to } => board.cpu.serial_write(&bytes[from as usize..to as usize]),
             Given::Dht(ref dht) => board.cpu.give_dht(dht),
             Given::Bmp280(ref bmp) => board.cpu.give_bmp280(bmp),
+            Given::Ssd1306(ref oled) => board.cpu.give_ssd1306(oled),
         }
     }
 
@@ -123,7 +127,7 @@ impl Checkpoint {
                 match g {
                     Given::Pins { .. } => pins_at = Some(at),
                     Given::Adc { .. } => adc_at = Some(at),
-                    Given::Serial { .. } | Given::Dht(_) | Given::Bmp280(_) => {}
+                    Given::Serial { .. } | Given::Dht(_) | Given::Bmp280(_) | Given::Ssd1306(_) => {}
                 }
                 k += 1;
             }
@@ -501,6 +505,40 @@ impl BoardHost {
 
     /// W4AVR-33: a BMP280 on the board's bus takes `given` where the board
     /// stands, logged when it changes the sensor, as [`Self::give_dht`].
+    /// W4AVR-34: an SSD1306 on the board's bus takes `given` where the board
+    /// stands, logged when it changes the panel, as [`Self::give_bmp280`].
+    pub fn give_ssd1306(&mut self, given: &Ssd1306Given) {
+        use super::parts::I2cPart;
+        let changed = matches!(self.board.cpu.p.parts.i2c.get(given.index as usize), Some(I2cPart::Ssd1306(d)) if d.changed_by(given));
+        self.board.cpu.give_ssd1306(given);
+        if changed {
+            self.log(Given::Ssd1306(*given));
+        }
+    }
+
+    /// W4AVR-34: each SSD1306 on the bus as it stood at `now` (a board that
+    /// ran ahead, its checkpoint replayed there, as the debug reads): its
+    /// bus place, the bytes written to it, its power and its image. Cold: the
+    /// renderer's read.
+    pub fn ssd1306_images(&self, now: f64) -> Vec<(usize, u32, bool, Ssd1306Image)> {
+        use super::parts::I2cPart;
+        let at = self.board_at(now);
+        let cpu = &at.as_ref().unwrap_or(&self.board).cpu;
+        cpu.p.parts.i2c.iter().enumerate().filter_map(|(k, d)| match d {
+            I2cPart::Ssd1306(d) => Some((k, d.writes, d.powered, d.image())),
+            _ => None,
+        }).collect()
+    }
+
+    /// W4AVR-34: whether the SSD1306 at bus place `k` is lit where the board
+    /// stands, and the bytes written to it.
+    pub fn ssd1306_lit(&self, k: usize) -> Option<(bool, u32)> {
+        match self.board.cpu.p.parts.i2c.get(k) {
+            Some(super::parts::I2cPart::Ssd1306(d)) => Some((d.lit(), d.writes)),
+            _ => None,
+        }
+    }
+
     pub fn give_bmp280(&mut self, given: &Bmp280Given) {
         use super::parts::I2cPart;
         let changed = matches!(self.board.cpu.p.parts.i2c.get(given.index as usize), Some(I2cPart::Bmp280(b)) if b.changed_by(given));
@@ -547,6 +585,7 @@ impl BoardHost {
                 match g {
                     Given::Dht(dht) => self.board.cpu.give_dht(dht),
                     Given::Bmp280(bmp) => self.board.cpu.give_bmp280(bmp),
+                    Given::Ssd1306(oled) => self.board.cpu.give_ssd1306(oled),
                     _ => {}
                 }
             }
@@ -933,6 +972,7 @@ impl crate::snapshot::HeapBytes for Given {
             Given::Serial { from, to } => crate::snapshot::HeapBytes::heap_bytes(from, w) + crate::snapshot::HeapBytes::heap_bytes(to, w),
             Given::Dht(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Given::Bmp280(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Given::Ssd1306(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
         }
     }
 }

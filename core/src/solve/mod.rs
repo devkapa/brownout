@@ -2303,7 +2303,9 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
 #[inline(never)]
 fn board_part_current(power: &digital::power::IcPower, ic: &digital::IcRecord, ids: &[u32], drivers: &[Driver], voltages: &[f64]) -> f64 {
     let v = voltages[ic.vcc.node] - voltages[ic.gnd.node];
-    ids.iter().map(|&id| power.weight * drivers[id as usize].conductance * v).sum()
+    // W4AVR-34: the first is the part's load; one after it (an SSD1306's lit
+    // rest) counts while it is switched in.
+    ids.iter().enumerate().filter(|&(k, &id)| k == 0 || drivers[id as usize].committed() == Some(crate::events::Mode::Low)).map(|(_, &id)| power.weight * drivers[id as usize].conductance * v).sum()
 }
 
 /// [`ic_driver_branches`] for every stage but `Logic`: a 555's two, and an
