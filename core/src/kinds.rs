@@ -90,6 +90,17 @@ pub const THERMAL: u32 = 91;
 pub const ARDUINO_UNO: u32 = 100;
 pub const ARDUINO_NANO: u32 = 101;
 
+/// A board part's electrical side (W4AVR-30, block 95-99 under the boards'
+/// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
+/// DHT22 module, an IC-family record `[vcc, gnd, data]` whose params are the
+/// 13 IC params then [`dht_param`]'s, and whose blob is `[slotBase,
+/// dataFlags, board, boardPin]`: `board` is the board's component index + 1
+/// (0: on no board), `boardPin` the board's logic pin its DATA shares a net
+/// with (classic `_routeI2cBuses`' first `ARDUINO_IO_PINS` match). The board
+/// attaches the sensor itself (`mcu::avr::parts`) to that pin. Only with the
+/// `avr` feature.
+pub const DHT: u32 = 95;
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -400,6 +411,31 @@ pub mod board_param {
     /// (orchestrator, option (a): classic keeps the board through it and only
     /// a hex change reboots it), not a live edit.
     pub const LIVE: &[usize] = &[];
+}
+
+/// A DHT record's params after the 13 IC params (W4AVR-30), in order.
+pub mod dht_param {
+    /// 22 or 11.
+    pub const VARIANT: usize = 13;
+    /// The ambient relative humidity (%RH) and temperature (degC) the next
+    /// measurement reads (classic `dhtAmbient`).
+    pub const HUMIDITY: usize = 14;
+    pub const CELSIUS: usize = 15;
+    pub const COUNT: usize = 16;
+}
+
+/// A DHT record: [`ic_check`]'s rules, `variant` 22 or 11, and the blob's
+/// board link as non-negative integers (`boardPin` one of the 20 I/O pins).
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn dht_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    ic_check(pin_count, params, blob)?;
+    if !(params[dht_param::VARIANT] == 22.0 || params[dht_param::VARIANT] == 11.0) {
+        return Err(format!("variant must be 22 or 11, got {}", params[dht_param::VARIANT]));
+    }
+    if !is_code_in(blob[2], u32::MAX) || !is_code_in(blob[3], 19) {
+        return Err(format!("board link must be a component index + 1 and a pin in [0, 19], got {} {}", blob[2], blob[3]));
+    }
+    Ok(())
 }
 
 /// The most flash words a board record carries (32 KiB of ATmega328P flash).
@@ -970,6 +1006,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::Exact(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RESISTOR, name: "resistor", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: resistor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: VOLTAGE_SOURCE, name: "voltage_source", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: no_checks, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: CAPACITOR, name: "capacitor", pins: 2, pins_max: 2, params: 3, blob: BlobShape::Exact(0), check: capacitor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },

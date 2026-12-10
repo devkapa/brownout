@@ -47,7 +47,7 @@ import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
-import { BOARD_KINDS, compileBoardKind } from "./boards.js";
+import { BOARD_KINDS, compileBoardKind, compileDhtKind } from "./boards.js";
 import type { KindCompileContext } from "./seam.js";
 import { compileVariableKind, VARIABLE_LIVE_PARAM_SPECS } from "./variable.js";
 import { compileMagneticsKind, MAGNETICS_LIVE_PARAM_SPECS } from "./magnetics.js";
@@ -217,6 +217,11 @@ export interface CompiledDevice {
   /** An MCU board's record that is not its USB `voltage_source`: classic's board `elementI` is that source's branch
    *  current alone, so readout.ts leaves these records out of the board's sum. */
   readonly boardNonUsbRecord?: true;
+  /** W4AVR-30: a DHT's DATA-VCC pull-up record, which its elementI leaves out (readout.ts). */
+  readonly dhtPullUp?: true;
+  /** The Uno's polyfuse F1 (compile/boards.ts), compiled with USB on or off: carry.ts moves its record by this
+   *  identity when a usb_power toggle changes the board's record count (W4AVR-27). */
+  readonly boardPtcFuse?: true;
 }
 
 /** A component with a code 91 record: what `getThermalState` composes classic's readout from. */
@@ -404,14 +409,18 @@ export function compileCircuit(
     writer.addDevice(input);
     const pinIds = pinIdsOfRecord(component, input);
     const board = BOARD_KINDS.has(component.kind);
-    const boardR = board && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
+    // A DHT's DATA pull-up (W4AVR-30) is unrated on classic too: it takes the board resistors' unreachable rating.
+    const boardR = (board || component.kind === "dht") && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
     const boardNonUsb = board && input.kindCode !== CORE_KIND_CODES.voltage_source;
+    const boardPtc = board && input.kindCode === CORE_KIND_CODES.ptc_fuse;
     devices.push({
       componentId: component.id,
       kind: component.kind,
       ...(pinIds ? { pinIds } : {}),
       ...(boardR !== undefined ? { boardResistorR: boardR } : {}),
       ...(boardNonUsb ? { boardNonUsbRecord: true as const } : {}),
+      ...(boardPtc ? { boardPtcFuse: true as const } : {}),
+      ...(component.kind === "dht" && input.kindCode === CORE_KIND_CODES.resistor ? { dhtPullUp: true as const } : {}),
     });
   };
 
@@ -845,6 +854,10 @@ export function compileCircuit(
       case "arduino_uno":
       case "arduino_nano":
         compileBoardKind(kindCtx, component, componentIndex);
+        return;
+
+      case "dht":
+        compileDhtKind(kindCtx, component, componentIndex);
         return;
 
       case "74hc595":

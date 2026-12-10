@@ -113,7 +113,15 @@ pub fn is_ne555(kind: u32) -> bool {
 /// Whether `kind` is any IC with an `IcRecord`: combinational, sequential,
 /// memory or the NE555. W1c's call sites that meant "an IC" use this.
 pub fn is_ic(kind: u32) -> bool {
-    is_combinational_ic(kind) || is_sequential_ic(kind) || is_memory_ic(kind) || is_ne555(kind) || is_mcu_board(kind)
+    is_combinational_ic(kind) || is_sequential_ic(kind) || is_memory_ic(kind) || is_ne555(kind) || is_mcu_board(kind) || is_board_part(kind)
+}
+
+/// Whether `kind` is a board part's electrical side (W4AVR-30: the DHT,
+/// `kinds::DHT`): an IC-family record with no logic output, whose one driver
+/// is its power-gated supply load (`devices::ics`, `Family::Part`). Always
+/// false without the `avr` feature.
+pub fn is_board_part(kind: u32) -> bool {
+    cfg!(feature = "avr") && kind == kinds::DHT
 }
 
 /// Whether `kind` is an MCU board (codes 100-101, W4-AVR P2): an IC-family

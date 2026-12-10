@@ -99,7 +99,11 @@ function elementIPlanOf(compiled: CompiledCircuit): ElementIPlan {
     const seen = recordsSeen.get(device.componentId) ?? 0;
     recordsSeen.set(device.componentId, seen + 1);
     // An MCU board publishes its USB source's current alone (compile/boards.ts); with no USB record it reads 0.
-    const skip = (device.kind === "crystal" && seen === CRYSTAL_LS_RECORD) || device.boardNonUsbRecord === true;
+    // A DHT publishes its supply load alone (classic dht.ts `updateCurrent`), not its DATA pull-up's resistor record.
+    const skip =
+      (device.kind === "crystal" && seen === CRYSTAL_LS_RECORD) ||
+      device.boardNonUsbRecord === true ||
+      (device.kind === "dht" && device.dhtPullUp === true);
     const slot = skip ? -1 : (slotOf.get(device.componentId) ?? -1);
     dst[i] = slot;
     first[i] = slot >= 0 && !slotSeeded.has(slot) ? 1 : 0;

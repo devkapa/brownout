@@ -334,6 +334,11 @@ export class SimEngine implements EngineReadout {
     return this._runner.readout.getElementI();
   }
 
+  /** The boards' serial output, as classic's `drainSerialOutput` (CoreEngine's board-call drain, W4AVR-24). */
+  drainSerialOutput(): Record<string, string> {
+    return (this._runner.readout as unknown as { drainSerialOutput(): Record<string, string> }).drainSerialOutput();
+  }
+
   /**
    * Classic `SimEngine.getElementChannelI()`: per-channel currents for a
    * multi-channel device (rgb_led's 3 channels, bicolor_led's 2, a 7-segment

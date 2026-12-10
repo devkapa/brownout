@@ -560,3 +560,285 @@ describe("IC driver pin on gnd vs classic (W4AVR-22)", () => {
     expect(w0V(o.netV[y] ?? 0, c.netV[y] ?? 0), `1y core ${o.netV[y]} classic ${c.netV[y]}`).toBeLessThan(1);
   });
 });
+
+/**
+ * W4AVR-25 (W4-AVR P4): the Uno's USB polyfuse F1 and the boards' supply_overvoltage, against classic. Classic trips
+ * F1 on the shared PTC model (ptc.ts: I^2t past 3 Ihold^2 0.1, 200x rNormal tripped, recovery after 2 s of low
+ * current and low tripped dissipation) on |I| of the USB branch; the Nano has no polyfuse. supply_overvoltage latches
+ * when an accepted step puts v(5v) - v(gnd) past the ATmega328P's 6.0 V and changes no stamp; classic stamps no
+ * `vin` or `3v3`, so neither is rated.
+ */
+describe("Uno polyfuse and supply overvoltage vs classic (W4AVR-25)", () => {
+  interface Seq {
+    classic: Frame[];
+    core: Frame[];
+    tripClassic: boolean[];
+    tripCore: boolean[];
+    core0: CoreEngine;
+    classic0: SimEngine;
+  }
+
+  function startBoth(circuit: SimCircuit): Seq {
+    const classic0 = new SimEngine();
+    classic0.load(circuit);
+    const core0 = new CoreEngine();
+    core0.load(circuit);
+    return { classic: [], core: [], tripClassic: [], tripCore: [], core0, classic0 };
+  }
+
+  function stepBoth(s: Seq, steps: number, h: number): void {
+    const t0 = s.core0.simTime;
+    for (let i = 1; i <= steps; i++) {
+      s.classic0.step(h);
+      s.core0.advance(t0 + i * h);
+      s.classic.push({ netV: { ...s.classic0.getNetV() }, elementI: { ...s.classic0.getElementI() } });
+      s.core.push({ netV: { ...s.core0.getNetV() }, elementI: { ...s.core0.getElementI() } });
+      s.tripClassic.push(s.classic0.getPtcTripped().has("U1"));
+      s.tripCore.push(s.core0.getPtcTripped().has("U1"));
+    }
+  }
+
+  /** The steps at which `xs` changes, a first `true` counting as a change at 0. */
+  const flips = (xs: boolean[]): number[] => xs.flatMap((x, k) => (k > 0 ? x !== xs[k - 1] : x) ? [k] : []);
+  /** The steps after the first at which `xs` changes. */
+  const changes = (xs: boolean[]): number[] => xs.flatMap((x, k) => (k > 0 && x !== xs[k - 1] ? [k] : []));
+  /**
+   * W4AVR-27: classic's supply_overvoltage `since` less the core's, which must lie in [-H, sinceSlack]. The core
+   * latches at the crossing itself (a stepped partition holding the board's supply cuts its step there); classic at
+   * the end of the H step that crossed, on its backward-Euler trajectory, which on an RC charge runs about
+   * t H / (2 tau) behind the exact one (past W0 on a fast charge). So one step, plus the engines' own 5v gap at
+   * classic's latch step, plus W0, read as time at classic's slope there. `v5` are each engine's 5v per H step.
+   */
+  const sinceSlack = (classicV5: number[], coreV5: number[], since: number): { slack: number; gap: number } => {
+    const k = Math.round(since / H) - 1;
+    const slope = (classicV5[k]! - classicV5[k - 1]!) / H;
+    const gap = Math.abs(classicV5[k]! - coreV5[k]!);
+    return { slack: H * 1.0001 + (gap + 1e-4 + 6e-3) / slope, gap };
+  };
+  const expectSinceNear = (core: number, classic: number, classicV5: number[], coreV5: number[], what: string): void => {
+    const { slack, gap } = sinceSlack(classicV5, coreV5, classic);
+    const msg = `${what} since core ${core} classic ${classic}, slack ${slack} (5v gap ${gap})`;
+    expect(gap, msg).toBeLessThan(0.05);
+    expect(classic - core, msg).toBeGreaterThanOrEqual(-H * 1.0001);
+    expect(classic - core, msg).toBeLessThanOrEqual(slack);
+  };
+  const load = (ohms: number): { parts: Part[]; wires: Wire[] } => ({
+    parts: [resistor("RL", ohms)],
+    wires: [wire("U1", "5v", "RL", "a"), wire("RL", "b", "U1", "gnd")],
+  });
+  const withIdle = (c: SimCircuit, idleCurrent: number): SimCircuit => ({
+    ...c,
+    components: c.components.map((p) => (p.id === "U1" ? ({ ...p, params: { ...p.params, idleCurrent } } as Part) : p)),
+  });
+
+  for (const idle of [undefined, 0.002]) {
+    it(`Uno on USB, 2 ohm on 5v (idle ${idle ?? "default"}): F1 trips at classic's step, the load comes off, it ${idle ? "recovers 2 s later" : "stays tripped (the idle load keeps it hot)"}`, () => {
+      const { parts, wires } = load(2);
+      let c = boardCircuit("arduino_uno", hexOf("blink"), parts, wires);
+      if (idle !== undefined) c = withIdle(c, idle);
+      const s = startBoth(c);
+      stepBoth(s, 600, H);
+      const tc = flips(s.tripClassic);
+      const to = flips(s.tripCore);
+      expect(tc.length, `classic trips ${tc}`).toBe(1);
+      expect(to.length, `core trips ${to} classic ${tc}`).toBe(1);
+      expect(Math.abs(to[0]! - tc[0]!), `trip step core ${to} classic ${tc}`).toBeLessThanOrEqual(1);
+      const worst = worstAligned({ classic: s.classic, core: s.core, core0: s.core0 }, true);
+      expect(worst.skipped).toBeLessThanOrEqual(2);
+      expect(worst.v, worst.where).toBeLessThan(1);
+      expect(worst.i, worst.where).toBeLessThan(1);
+      // The load comes off (a reload: F1's state carries by the board's id in both).
+      let off = boardCircuit("arduino_uno", hexOf("blink"), [], []);
+      if (idle !== undefined) off = withIdle(off, idle);
+      s.classic0.load(off);
+      s.core0.load(off);
+      const H2 = 1e-3;
+      const at = s.classic.length;
+      stepBoth(s, 2500, H2);
+      const rc = changes(s.tripClassic.slice(at - 1)).map((k) => k - 1);
+      const ro = changes(s.tripCore.slice(at - 1)).map((k) => k - 1);
+      if (idle === undefined) {
+        expect(rc, "classic stays tripped").toEqual([]);
+        expect(ro, "core stays tripped").toEqual([]);
+        expect(s.tripCore.at(-1)).toBe(true);
+      } else {
+        expect(rc.length, `classic recoveries ${rc}`).toBe(1);
+        expect(ro.length, `core recoveries ${ro} classic ${rc}`).toBe(1);
+        expect(Math.abs(ro[0]! - rc[0]!), `recovery step core ${ro} classic ${rc}`).toBeLessThanOrEqual(1);
+      }
+      const after = worstAligned({ classic: s.classic.slice(at), core: s.core.slice(at), core0: s.core0 }, true);
+      expect(after.skipped).toBeLessThanOrEqual(2);
+      expect(after.v, after.where).toBeLessThan(1);
+      expect(after.i, after.where).toBeLessThan(1);
+    });
+  }
+
+  // W4AVR-27: USB unplugged and replugged. Classic keeps F1's state by the board's id and cools it at I = 0 while
+  // USB is off; replugged within 2 s it is still tripped (and the default idle load keeps it hot), after 2 s it has
+  // recovered while unplugged.
+  for (const offMs of [1000, 2500]) {
+    it(`Uno: F1 tripped, USB unplugged for ${offMs} ms, replugged: F1 as classic (W4AVR-27)`, () => {
+      const { parts, wires } = load(2);
+      const s = startBoth(boardCircuit("arduino_uno", hexOf("blink"), parts, wires));
+      stepBoth(s, 600, H);
+      expect(s.tripClassic.at(-1)).toBe(true);
+      expect(s.tripCore.at(-1)).toBe(true);
+      const H2 = 1e-3;
+      const unplugged = boardCircuit("arduino_uno", hexOf("blink"), [], [], 0);
+      s.classic0.load(unplugged);
+      s.core0.load(unplugged);
+      const at = s.classic.length;
+      stepBoth(s, offMs, H2);
+      const rc = changes(s.tripClassic.slice(at - 1)).map((k) => k - 1);
+      const ro = changes(s.tripCore.slice(at - 1)).map((k) => k - 1);
+      expect(rc.length, `classic recoveries while unplugged ${rc}`).toBe(offMs > 2000 ? 1 : 0);
+      expect(ro.length, `core recoveries while unplugged ${ro} classic ${rc}`).toBe(rc.length);
+      if (rc.length) expect(Math.abs(ro[0]! - rc[0]!), `recovery step core ${ro} classic ${rc}`).toBeLessThanOrEqual(1);
+      const replugged = boardCircuit("arduino_uno", hexOf("blink"), [], []);
+      s.classic0.load(replugged);
+      s.core0.load(replugged);
+      const at2 = s.classic.length;
+      stepBoth(s, 500, H2);
+      expect(s.tripCore.slice(at2), "F1 after the replug, core vs classic").toEqual(s.tripClassic.slice(at2));
+      expect(s.tripClassic.at(-1)).toBe(offMs < 2000);
+      const after = worstAligned({ classic: s.classic.slice(at), core: s.core.slice(at), core0: s.core0 }, true);
+      expect(after.skipped).toBeLessThanOrEqual(2);
+      expect(after.v, after.where).toBeLessThan(1);
+      expect(after.i, after.where).toBeLessThan(1);
+    });
+  }
+
+  it("Nano on USB, 2 ohm on 5v: no polyfuse, so nothing trips; V and I as classic", () => {
+    const { parts, wires } = load(2);
+    const s = startBoth(boardCircuit("arduino_nano", hexOf("blink"), parts, wires));
+    stepBoth(s, 600, H);
+    expect(s.tripClassic.some(Boolean)).toBe(false);
+    expect(s.tripCore.some(Boolean)).toBe(false);
+    const worst = worstAligned({ classic: s.classic, core: s.core, core0: s.core0 }, true);
+    expect(worst.skipped).toBe(0);
+    expect(worst.v, worst.where).toBeLessThan(1);
+    expect(worst.i, worst.where).toBeLessThan(1);
+  });
+
+  for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+    it(`${kind} USB off: a supply that steps 5 -> 7 V at 5 ms, and one that charges 1000 uF past 6 V, latch at classic's step`, () => {
+      const stepped = boardCircuit(
+        kind,
+        hexOf("blink"),
+        [{ id: "CK", kind: "clock", pins: [{ id: "out" }, { id: "gnd" }], params: { frequency: 10, duty: 0.5, v_high: 7, v_low: 5, delay: 0.005 } } as Part],
+        [wire("CK", "out", "U1", "5v"), wire("CK", "gnd", "U1", "gnd")],
+        0,
+      );
+      const charged = boardCircuit(
+        kind,
+        hexOf("blink"),
+        [
+          { id: "V1", kind: "voltage_source", pins: [{ id: "p" }, { id: "n" }], params: { voltage: 9 } } as Part,
+          resistor("RS", 10),
+          { id: "C1", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-3 } } as Part,
+        ],
+        [wire("V1", "p", "RS", "a"), wire("RS", "b", "U1", "5v"), wire("V1", "n", "U1", "gnd"), wire("C1", "a", "U1", "5v"), wire("C1", "b", "U1", "gnd")],
+        0,
+      );
+      for (const c of [stepped, charged]) {
+        const s = startBoth(c);
+        stepBoth(s, 400, H);
+        const fc = Object.values(s.classic0.getFailures());
+        const fo = Object.values(s.core0.getFailures());
+        expect(fc.length).toBe(1);
+        expect(fo.length, JSON.stringify(fo)).toBe(1);
+        const k = Math.round(fc[0]!.since / H) - 1;
+        const net = Object.keys(s.classic[k]!.netV).find((n) => s.classic[k]!.netV[n] === fc[0]!.value)!;
+        expectSinceNear(fo[0]!.since, fc[0]!.since, s.classic.map((f) => f.netV[net]!), s.core.map((f) => f.netV[net]!), "");
+        expect(fo[0]!.value, `value core ${fo[0]!.value} classic ${fc[0]!.value}`).toBeGreaterThan(6);
+        expect(Math.abs(fo[0]!.value! - fc[0]!.value!), `value core ${fo[0]!.value} classic ${fc[0]!.value}`).toBeLessThan(0.05);
+      }
+    });
+  }
+
+  // W4AVR-27: a slow ramp through 6 V with nothing else switching: classic latches at the step 5v crosses 6.0 V; the
+  // core must not wait for the board's next service (blink's next timer, up to ~1 ms on). The core runs in 10 ms
+  // host chunks, as the app's frames do, so no host stop lands near the crossing. An RC (9 V behind 1 kohm into
+  // 100 uF, a 1 mA idle board: a Stepped partition holding the board's supply) and a bench PSU in CC (0.5 A into
+  // 10 mF, the PSU's rail) cross 6 V at about 0.13 s. "Within a step" as `expectSinceNear` reads it.
+  for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+    it(`${kind} USB off: a slow ramp through 6 V latches within a step of classic, the core in 10 ms chunks (W4AVR-27)`, () => {
+      const cap: Part = { id: "C1", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-2 } } as Part;
+      const capWires = [wire("C1", "a", "U1", "5v"), wire("C1", "b", "U1", "gnd")];
+      const rc = withIdle(
+        boardCircuit(
+          kind,
+          hexOf("blink"),
+          [{ id: "V1", kind: "voltage_source", pins: [{ id: "p" }, { id: "n" }], params: { voltage: 9 } } as Part, resistor("RS", 1000), { ...cap, params: { capacitance: 1e-4 } } as Part],
+          [wire("V1", "p", "RS", "a"), wire("RS", "b", "U1", "5v"), wire("V1", "n", "U1", "gnd"), ...capWires],
+          0,
+        ),
+        0.001,
+      );
+      const cc = boardCircuit(
+        kind,
+        hexOf("blink"),
+        [{ id: "P1", kind: "bench_psu", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 9, iLimit: 0.5 } } as Part, cap],
+        [wire("P1", "pos", "U1", "5v"), wire("P1", "neg", "U1", "gnd"), ...capWires],
+        0,
+      );
+      for (const [name, c] of [["rc", rc], ["cc", cc]] as const) {
+        // Classic and a core stepped per H give each engine's 5v trajectory; a second core in 10 ms chunks latches.
+        const s = startBoth(c);
+        stepBoth(s, 2000, H);
+        const core = new CoreEngine();
+        core.load(c);
+        for (let k = 1; k <= 20; k++) core.advance(k * 0.01);
+        const fc = Object.values(s.classic0.getFailures());
+        const fo = Object.values(core.getFailures());
+        expect(fc.map((f) => f.kind), `${name} classic`).toEqual(["supply_overvoltage"]);
+        expect(fc[0]!.since, `${name} classic crosses mid-run`).toBeGreaterThan(0.05);
+        expect(fo.map((f) => f.kind), `${name} ${JSON.stringify(fo)}`).toEqual(["supply_overvoltage"]);
+        const k = Math.round(fc[0]!.since / H) - 1;
+        const net = Object.keys(s.classic[k]!.netV).find((n) => s.classic[k]!.netV[n] === fc[0]!.value)!;
+        expectSinceNear(fo[0]!.since, fc[0]!.since, s.classic.map((f) => f.netV[net]!), s.core.map((f) => f.netV[net]!), name);
+        expect(w0V(fo[0]!.value!, fc[0]!.value!), `${name} value core ${fo[0]!.value} classic ${fc[0]!.value}`).toBeLessThan(1);
+      }
+    });
+  }
+
+  const psu = (id: string, voltage: number): Part => ({ id, kind: "bench_psu", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage, iLimit: 3 } }) as Part;
+  const cases: { pin: string; volts: number }[] = [
+    { pin: "5v", volts: 5.5 },
+    { pin: "5v", volts: 6 },
+    { pin: "5v", volts: 9 },
+    { pin: "vin", volts: 12 },
+    { pin: "vin", volts: 20 },
+    { pin: "3v3", volts: 5 },
+  ];
+  for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+    for (const usb of [1, 0]) {
+      for (const { pin, volts } of cases) {
+        it(`${kind} USB ${usb ? "on" : "off"}: a bench ${volts} V into ${pin}: failures, F1 and V/I as classic`, () => {
+          const c = boardCircuit(kind, hexOf("blink"), [psu("P1", volts)], [wire("P1", "pos", "U1", pin), wire("P1", "neg", "U1", "gnd")], usb);
+          const u1 = c.components[0]!;
+          if (!u1.pins.some((p) => p.id === pin)) u1.pins.push({ id: pin });
+          const s = startBoth(c);
+          stepBoth(s, 300, H);
+          const fc = s.classic0.getFailures();
+          const fo = s.core0.getFailures();
+          expect(Object.keys(fo), `core ${JSON.stringify(fo)} classic ${JSON.stringify(fc)}`).toEqual(Object.keys(fc));
+          for (const [key, want] of Object.entries(fc)) {
+            const got = fo[key]!;
+            expect(got.kind).toBe(want.kind);
+            expect(got.pinId).toBe(want.pinId);
+            expect(got.limit).toBe(want.limit);
+            expect(w0V(got.value!, want.value!), `${key} value core ${got.value} classic ${want.value}`).toBeLessThan(1);
+            expect(Math.abs(got.since - want.since), `${key} since core ${got.since} classic ${want.since}`).toBeLessThanOrEqual(H * 1.0001);
+            expect(got.message.replace(/reached [\d.]+ V/, ""), "message").toBe(want.message.replace(/reached [\d.]+ V/, ""));
+          }
+          expect(flips(s.tripCore), `F1 core vs classic ${flips(s.tripClassic)}`).toEqual(flips(s.tripClassic).map((k) => k));
+          const worst = worstAligned({ classic: s.classic, core: s.core, core0: s.core0 }, true);
+          expect(worst.skipped).toBeLessThanOrEqual(2);
+          expect(worst.v, worst.where).toBeLessThan(1);
+          expect(worst.i, worst.where).toBeLessThan(1);
+        });
+      }
+    }
+  }
+});

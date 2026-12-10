@@ -782,6 +782,14 @@ pub trait PartitionSolver {
     /// a solver with no watches ignores it.
     fn set_board_watches(&mut self, _device: DeviceId, _pins: u32) {}
 
+    /// W4AVR-25: latches `supply_overvoltage` on the MCU board `device`'s
+    /// `5v` (its record's pin 0) at `now` when `value > limit`, unless that
+    /// key is latched already (classic `_checkMcuSupplyOvervoltage`). A
+    /// latch made at `now` by an earlier delta takes this later value, or is
+    /// taken back when this one is not past `limit` (`SlowState::
+    /// resettle_latch`). Default: a solver with no slow state ignores it.
+    fn latch_supply_overvoltage(&mut self, _device: DeviceId, _now: f64, _value: f64, _limit: f64) {}
+
     /// A flag that reads `true` exactly while [`Self::power_holds`] is not
     /// empty, shared with the kernel at its construction: the kernel reads
     /// it instead of calling through the trait object at every delta pass
@@ -1110,6 +1118,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
         (**self).set_board_watches(device, pins)
+    }
+
+    fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
+        (**self).latch_supply_overvoltage(device, now, value, limit)
     }
 
     fn holds_flag(&self) -> Option<Rc<std::cell::Cell<bool>>> {
@@ -2284,6 +2296,16 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
     }
 }
 
+/// A powered board part's own current (W4AVR-30): the DHT's supply load,
+/// `(v(vcc) - v(gnd)) / 10 kohm` (classic dht.ts `updateCurrent`). Cold:
+/// asked of no logic IC.
+#[cold]
+#[inline(never)]
+fn board_part_current(power: &digital::power::IcPower, ic: &digital::IcRecord, ids: &[u32], drivers: &[Driver], voltages: &[f64]) -> f64 {
+    let v = voltages[ic.vcc.node] - voltages[ic.gnd.node];
+    ids.iter().map(|&id| power.weight * drivers[id as usize].conductance * v).sum()
+}
+
 /// [`ic_driver_branches`] for every stage but `Logic`: a 555's two, and an
 /// MCU board pin's pull-up, which commits only HIGH or Hi-Z (LOW from a
 /// datum pull-up's `5v` end, `devices::ics::datum_pullup`) and stamps
@@ -2291,9 +2313,12 @@ pub(crate) fn ic_driver_branches(power: &digital::power::IcPower, driver: &Drive
 #[inline]
 fn stage_branches(power: &digital::power::IcPower, driver: &Driver, ic: &digital::IcRecord) -> [Option<(usize, f64)>; 2] {
     if driver.stage == DriverStage::Pullup {
+        // A board part's supply load (W4AVR-30, the DHT's 10 kohm) carries
+        // its own conductance; a board pin's pull-up leaves it 0.
+        let g = if driver.conductance > 0.0 { power.weight * driver.conductance } else { power.weight / crate::drivers::PULLUP_R };
         let branch = match driver.committed() {
-            Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, power.weight / crate::drivers::PULLUP_R)),
-            Some(Mode::Low) => Some((ic.gnd.node, power.weight / crate::drivers::PULLUP_R)),
+            Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, g)),
+            Some(Mode::Low) => Some((ic.gnd.node, g)),
             _ => None,
         };
         return [branch, None];
@@ -2327,7 +2352,7 @@ fn unweighted_driver_curves(driver: &Driver, ic: &digital::IcRecord) -> [Option<
         // LOW is a datum pull-up seen from its `5v` end (devices::ics
         // `datum_pullup`, W4AVR-23).
         DriverStage::Pullup => match driver.committed() {
-            Some(Mode::High | Mode::Low) => [Some(digital::power::SupplyCurve::constant(1.0 / crate::drivers::PULLUP_R)), None],
+            Some(Mode::High | Mode::Low) => [Some(digital::power::SupplyCurve::constant(if driver.conductance > 0.0 { driver.conductance } else { 1.0 / crate::drivers::PULLUP_R })), None],
             _ => [None, None],
         },
         DriverStage::Ne555Out | DriverStage::Ne555Dis => digital::ne555::branch_curves(driver.stage, driver.committed()),
@@ -4989,6 +5014,9 @@ impl PartitionedSolver {
             if !power.powered {
                 continue;
             }
+            if digital::is_board_part(ic.kind) {
+                currents[*device_index] = board_part_current(&power, ic, &self.ic_driver_ids[pos], drivers, &self.voltages);
+            }
             // Ruling R103 (b): a sliding chip's stamps (scaled by its duty)
             // carry current only in its powered state, so a pin beside it
             // in a two-state partition reads that state's voltage.
@@ -7037,6 +7065,23 @@ impl PartitionSolver for PartitionedSolver {
     #[cfg(feature = "avr")]
     fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
         self.board_watches(device, pins);
+    }
+
+    fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
+        let key = crate::slow::LatchKey { device: device.0, code: crate::slow::failures::FailureKind::SupplyOvervoltage as u32, pin: 0 };
+        let over = value > limit;
+        match self.slow.latched().iter().find(|r| r.key() == key) {
+            // Latched at this instant from an earlier delta: the latest
+            // evaluation's voltages are the instant's own.
+            Some(r) if r.since == now && (r.value != value || !over) => {
+                self.sw().resettle_latch(key, now, over.then_some(value));
+            }
+            Some(_) => {}
+            None if over => {
+                self.sw().latch(crate::slow::LatchRecord { device: device.0, code: key.code, pin: 0, since: now, value, limit, aux: 0.0 }, false);
+            }
+            None => {}
+        }
     }
 
     fn holds_flag(&self) -> Option<Rc<std::cell::Cell<bool>>> {

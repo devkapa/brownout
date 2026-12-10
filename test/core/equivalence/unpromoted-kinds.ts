@@ -59,6 +59,12 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W4-AVR phase 2 (compile/boards.ts, Family::Avr, the USB supply through VUSB and its Schottky), routing unchanged by the phase's assignment. The same phase-3 items as the Uno keep it unpromoted: MCU input pins in the supply partition, no crossing watch on a board pin, no carried AVR state.",
   },
+  {
+    kind: "dht",
+    ruling: "R168",
+    reason:
+      "Implemented by W4AVR-30 (compile/boards.ts compileDhtKind, Family::Part's power-gated supply load, the sensor on its board's pin fed power, power-up time and ambient by avr_evaluate), routing unchanged. It rides the boards: unpromoted while they are.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */
