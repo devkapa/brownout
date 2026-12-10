@@ -193,6 +193,10 @@ impl DeviceEvaluator for WithSources {
         self.inner.take_eeprom_updates()
     }
 
+    fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
+        self.inner.board_call(device, now, op, args, out)
+    }
+
     fn clone_box(&self) -> Box<dyn DeviceEvaluator> {
         Box::new(self.clone())
     }
@@ -283,6 +287,8 @@ pub struct Engine {
     /// The last `bo_engine_device_state` collect (W1f), valid until the next
     /// call on this engine.
     state_buf: Vec<f64>,
+    /// The last `bo_engine_board_call` values (W4AVR-24), likewise.
+    board_buf: Vec<f64>,
     /// The last `bo_engine_records` collect (W1g), likewise.
     records_buf: Vec<f64>,
     /// The last `bo_engine_carry_take` collect (W2c), likewise.
@@ -693,6 +699,41 @@ impl Engine {
         })
     }
 
+    /// `bo_engine_board_call` (W4AVR-24): one of a board's host calls
+    /// (`mcu::avr::host::BoardHost::call`); the values it gives are in
+    /// [`Self::board_buffer`] until the next call. Op 3 (serial input) is
+    /// host input, published as `seed_memory` publishes; the others read.
+    pub fn board_call(&mut self, device: u32, op: u32, args: &[f64]) -> Result<&[f64], BoError> {
+        self.board_buf.clear();
+        if device as usize >= self.device_count {
+            return Err(BoError::invalid_argument(format!("board_call: device index {device} out of range")));
+        }
+        clear_search_runaway();
+        let input = op == 3;
+        let mut buf = std::mem::take(&mut self.board_buf);
+        let result = self.kernel.board_call(DeviceId(device), op, args, &mut buf, input);
+        self.board_buf = buf;
+        if input {
+            self.apply_digital_writes();
+            self.finish_readout();
+        }
+        match result {
+            Ok(()) => searched(Ok(&self.board_buf)),
+            Err(e) => {
+                self.board_buf.clear();
+                searched(Err(match e {
+                    SeedMemoryError::Rejected(msg) => BoError::invalid_argument(msg),
+                    SeedMemoryError::Kernel(e) => map_kernel_error(e),
+                }))
+            }
+        }
+    }
+
+    /// The buffer from the last [`Self::board_call`].
+    pub fn board_buffer(&self) -> &[f64] {
+        &self.board_buf
+    }
+
     /// `bo_engine_take_eeprom_updates` (W1d): collects and clears every
     /// dirty EEPROM image (`DeviceEvaluator::take_eeprom_updates`), packed
     /// `deviceIndex, W, word x W` per dirty EEPROM, in device order
@@ -1093,6 +1134,7 @@ impl Engine {
             readout: Readout::new(program.digital_slot_count, program.channel_slot_count),
             eeprom_updates: Vec::new(),
             state_buf: Vec::new(),
+            board_buf: Vec::new(),
             records_buf: Vec::new(),
             carry_buf: Vec::new(),
             board_tokens: Default::default(),
@@ -2054,6 +2096,7 @@ impl crate::snapshot::HeapBytes for Engine {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.eeprom_updates, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.state_buf, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.records_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carry_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.board_tokens, w); }

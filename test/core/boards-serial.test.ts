@@ -1,0 +1,174 @@
+/**
+ * W4AVR-24 (W4-AVR P4a): a board's serial and bus host surface on the core vs classic. The core's board runs ahead
+ * of the engine; what it hands out (serial bytes, bus events with their times, the EEPROM) must be what classic's
+ * lock-stepped ArduinoMcu gives at the same engine time, and typed serial input must arrive at the engine's time.
+ * Fixtures are the arduino-cli builds in test/sim/engine/__fixtures__ (serial_counter: Serial.print at 9600 baud;
+ * serial_echo: echo upper-cased at 115200; peripherals_ok: EEPROM.write x2, Wire, SPI, then a Serial report).
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { CoreEngine } from "../../src/core/engine.js";
+import { initCore } from "../../src/core/wasm.js";
+import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { setAvr8Module } from "../../src/sim/engine/arduino.js";
+
+const FIXTURES = join(__dirname, "../sim/engine/__fixtures__");
+const hexOf = (name: string): string => readFileSync(join(FIXTURES, `${name}.hex`), "utf8");
+const H = 1e-4;
+
+type Board = "arduino_uno" | "arduino_nano";
+type Part = SimCircuit["components"][number];
+type Wire = SimCircuit["wires"][number];
+type Engine = SimEngine | CoreEngine;
+
+function boardPins(kind: Board): string[] {
+  const analog = kind === "arduino_nano" ? 8 : 6;
+  return ["5v", "gnd", ...Array.from({ length: 14 }, (_, i) => `d${i}`), ...Array.from({ length: analog }, (_, i) => `a${i}`)];
+}
+const wire = (a: string, ap: string, b: string, bp: string): Wire => ({ from_component: a, from_pin: ap, to_component: b, to_pin: bp }) as Wire;
+
+function boardCircuit(kind: Board, hex: string, extra: Part[] = []): SimCircuit {
+  return {
+    components: [
+      { id: "U1", kind, pins: boardPins(kind).map((id) => ({ id })), params: { vcc: 5, hex, usb_power: 1 } } as Part,
+      { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
+      ...extra,
+    ],
+    wires: [wire("U1", "gnd", "G", "gnd")],
+  } as SimCircuit;
+}
+
+const step = (e: Engine, i: number): void => (e instanceof SimEngine ? e.step(H) : e.advance(i * H));
+
+/** Steps both engines to `to` (in steps of H from `from`), calling `at(i)` before each step. */
+function runTo(engines: Engine[], from: number, to: number, at?: (i: number) => void): void {
+  for (let i = from; i <= to; i++) {
+    at?.(i);
+    for (const e of engines) step(e, i);
+  }
+}
+
+beforeAll(async () => {
+  await initCore();
+  setAvr8Module(await import("avr8js"));
+});
+
+const BOARDS: Board[] = ["arduino_uno", "arduino_nano"];
+
+describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () => {
+  for (const kind of BOARDS) {
+    it(`${kind}: Serial.print bytes, their order and times (drained every 10 ms)`, () => {
+      const circuit = boardCircuit(kind, hexOf("serial_counter"));
+      const classic = new SimEngine();
+      classic.load(circuit);
+      const core = new CoreEngine();
+      core.load(circuit);
+      let textClassic = "";
+      let textCore = "";
+      const evClassic: Array<{ cycle: number; t: number; value: number }> = [];
+      const evCore: Array<{ cycle: number; t: number; value: number }> = [];
+      const drain = () => {
+        textClassic += classic.drainSerialOutput()["U1"] ?? "";
+        textCore += core.drainSerialOutput()["U1"] ?? "";
+        for (const e of classic.drainMcuBusEvents()["U1"] ?? []) if (e.bus === "uart") evClassic.push({ cycle: e.cycle, t: e.t, value: e.value });
+        for (const e of core.drainMcuBusEvents()["U1"] ?? []) if (e.bus === "uart") evCore.push({ cycle: e.cycle, t: e.t, value: e.value });
+        // Never ahead of the engine: every byte handed out has started by now.
+        if (evCore.length > 0) expect(evCore[evCore.length - 1]!.t).toBeLessThanOrEqual(core.simTime + 1e-12);
+      };
+      runTo([classic, core], 1, 3000, (i) => {
+        if (i % 100 === 0) drain();
+      });
+      drain();
+      expect(textCore.length).toBeGreaterThan(200);
+      // Classic's MCU lags one engine step: the core may hold at most the byte in that step that classic has not run.
+      const n = Math.min(textClassic.length, textCore.length);
+      expect(Math.abs(textClassic.length - textCore.length)).toBeLessThanOrEqual(1);
+      expect(textCore.slice(0, n)).toBe(textClassic.slice(0, n));
+      expect(textCore.startsWith("count 0\r\ncount 1\r\n")).toBe(true);
+      const m = Math.min(evClassic.length, evCore.length);
+      expect(m).toBeGreaterThan(200);
+      for (let k = 0; k < m; k++) {
+        expect(evCore[k]!.value).toBe(evClassic[k]!.value);
+        expect(evCore[k]!.cycle).toBe(evClassic[k]!.cycle);
+        expect(Math.abs(evCore[k]!.t - evClassic[k]!.t)).toBeLessThan(1e-12);
+      }
+    });
+
+    it(`${kind}: an echo sketch fed with writeSerialInput answers at classic's times`, () => {
+      const circuit = boardCircuit(kind, hexOf("serial_echo"));
+      const classic = new SimEngine();
+      classic.load(circuit);
+      const core = new CoreEngine();
+      core.load(circuit);
+      runTo([classic, core], 1, 400, (i) => {
+        // Typed mid-run, twice, at instants the board has run past (it runs ahead up to 1 ms).
+        if (i === 203) for (const e of [classic, core]) e.writeSerialInput("U1", "hello");
+        if (i === 331) for (const e of [classic, core]) e.writeSerialInput("U1", "ab");
+      });
+      const busClassic = classic.drainMcuBusEvents()["U1"] ?? [];
+      const busCore = core.drainMcuBusEvents()["U1"] ?? [];
+      expect(core.drainSerialOutput()["U1"]).toBe("HELLOAB");
+      expect(classic.drainSerialOutput()["U1"]).toBe("HELLOAB");
+      const pick = (es: typeof busCore) => es.map((e) => (e.bus === "uart" ? `${e.dir}:${e.value}@${e.cycle}` : `${e.bus}`));
+      expect(pick(busCore)).toEqual(pick(busClassic));
+      expect(busCore.length).toBe(14);
+      for (let k = 0; k < busCore.length; k++) expect(Math.abs(busCore[k]!.t - busClassic[k]!.t)).toBeLessThan(1e-12);
+    });
+
+    it(`${kind}: EEPROM.write, Wire and SPI: bus events, EEPROM contents and the serial report`, () => {
+      const circuit = boardCircuit(kind, hexOf("peripherals_ok"));
+      const classic = new SimEngine();
+      classic.load(circuit);
+      const core = new CoreEngine();
+      core.load(circuit);
+      runTo([classic, core], 1, 400);
+      const key = (e: object) => JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k !== "t").sort(([a], [b]) => a.localeCompare(b))));
+      const busClassic = classic.drainMcuBusEvents()["U1"] ?? [];
+      const busCore = core.drainMcuBusEvents()["U1"] ?? [];
+      expect(busCore.some((e) => e.bus === "i2c")).toBe(true);
+      expect(busCore.some((e) => e.bus === "spi")).toBe(true);
+      expect(busCore.map(key)).toEqual(busClassic.map(key));
+      for (let k = 0; k < busCore.length; k++) expect(Math.abs(busCore[k]!.t - busClassic[k]!.t)).toBeLessThan(1e-12);
+      expect(core.drainSerialOutput()["U1"]).toBe(classic.drainSerialOutput()["U1"]);
+      const eeCore = core.readMcuEeprom("U1")!;
+      const eeClassic = classic.readMcuEeprom("U1")!;
+      expect(eeCore.length).toBe(1024);
+      expect(Array.from(eeCore.subarray(0, 3))).toEqual([42, 43, 0xff]);
+      expect(Array.from(eeCore)).toEqual(Array.from(eeClassic));
+      expect(core.readMcuEeprom("G")).toBeNull();
+    });
+
+    it(`${kind}: undrained serial output and bus events survive a reload, as classic's board keeps them`, () => {
+      const before = boardCircuit(kind, hexOf("serial_counter"));
+      const after = boardCircuit(kind, hexOf("serial_counter"), [
+        { id: "RX", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 4700 } } as Part,
+      ]);
+      const classic = new SimEngine();
+      classic.load(before);
+      const core = new CoreEngine();
+      core.load(before);
+      runTo([classic, core], 1, 500);
+      // Drained once before the reload, so the marks travel with the board too.
+      const firstClassic = classic.drainSerialOutput()["U1"] ?? "";
+      const firstCore = core.drainSerialOutput()["U1"] ?? "";
+      runTo([classic, core], 501, 777);
+      classic.load(after);
+      core.load(after);
+      runTo([classic, core], 778, 1200);
+      const restClassic = classic.drainSerialOutput()["U1"] ?? "";
+      const restCore = core.drainSerialOutput()["U1"] ?? "";
+      const all = (a: string, b: string) => a + b;
+      const c = all(firstClassic, restClassic);
+      const k = all(firstCore, restCore);
+      expect(k.length).toBeGreaterThan(80);
+      expect(Math.abs(c.length - k.length)).toBeLessThanOrEqual(1);
+      expect(k.slice(0, Math.min(c.length, k.length))).toBe(c.slice(0, Math.min(c.length, k.length)));
+      const tx = (es: Array<{ bus: string; cycle: number }>) => es.filter((e) => e.bus === "uart").map((e) => e.cycle);
+      const bc = tx(classic.drainMcuBusEvents()["U1"] ?? []);
+      const bk = tx(core.drainMcuBusEvents()["U1"] ?? []);
+      expect(bk.length).toBeGreaterThan(80);
+      expect(bk.slice(0, Math.min(bc.length, bk.length))).toEqual(bc.slice(0, Math.min(bc.length, bk.length)));
+    });
+  }
+});

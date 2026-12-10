@@ -432,6 +432,37 @@ pub extern "C" fn bo_engine_eeprom_updates_ptr(h: u32) -> *const f64 {
     with_engine(h, std::ptr::null(), |e| e.eeprom_updates().as_ptr())
 }
 
+/// W4AVR-24: one of an MCU board's host calls on device `device`
+/// (`mcu::avr::host::BoardHost::call`: 1 serial drain, 2 bus drain, 3
+/// serial input with `len_f64` bytes at `ptr`, 4 EEPROM), returning the
+/// length in f64 of the values it gave (read them with
+/// [`bo_engine_board_ptr`]). `-8` for a device that is not a board or a bad
+/// op or byte, `-5` with no program loaded; op 3 can fail as `advance` does.
+#[no_mangle]
+pub extern "C" fn bo_engine_board_call(h: u32, device: u32, op: u32, ptr: *const f64, len_f64: u32) -> i32 {
+    let args: Vec<f64> = if len_f64 == 0 || ptr.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: the host wrote `len_f64` f64s at `ptr` (a `bo_alloc` buffer).
+        unsafe { std::slice::from_raw_parts(ptr, len_f64 as usize) }.to_vec()
+    };
+    let handles = HANDLES.get();
+    match slot_mut(handles, h) {
+        Some(HandleState::Loaded(engine, _)) => match engine.board_call(device, op, &args) {
+            Ok(values) => values.len() as i32,
+            Err(err) => fail(&err),
+        },
+        _ => fail(&BoError::bad_handle(format!("engine handle {h}: unknown or no program loaded"))),
+    }
+}
+
+/// The values from the last [`bo_engine_board_call`]. Valid until the next
+/// call on this engine.
+#[no_mangle]
+pub extern "C" fn bo_engine_board_ptr(h: u32) -> *const f64 {
+    with_engine(h, std::ptr::null(), |e| e.board_buffer().as_ptr())
+}
+
 /// Collects one device's runtime state into the engine's state buffer (W1f
 /// Q11; core/README.md, `bo_engine_device_state`) and returns its length in
 /// f64, which is the kind's layout length: a `bench_psu` with `iLimit = 0`

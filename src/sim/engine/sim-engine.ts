@@ -5598,6 +5598,11 @@ export class SimEngine {
     return this.state.arduinos.get(componentId)?.readData?.(address, length) ?? null;
   }
 
+  /** A board's EEPROM (a copy), or null for a component that is not a board or has none (W4AVR-24: the core's twin). */
+  readMcuEeprom(componentId: string): Uint8Array | null {
+    return this.state.arduinos.get(componentId)?.readEeprom?.() ?? null;
+  }
+
   /** Reset (restart) the simulated MCU for the given component id. */
   resetArduino(componentId: string): void {
     const mcu = this.state.arduinos.get(componentId);

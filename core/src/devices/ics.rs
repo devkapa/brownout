@@ -1197,6 +1197,22 @@ impl DeviceEvaluator for IcEvaluator {
         }
     }
 
+    /// W4AVR-24: an MCU board's host call (`BoardHost::call`). Journaled as
+    /// any change inside a kernel window is, so a rolled-back instant takes
+    /// the call back too.
+    #[cfg(feature = "avr")]
+    fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
+        let Some(at) = self.position(device) else { return Err(format!("board call: no IC registered for device {device}")) };
+        if !matches!(self.ics[at].family, Family::Avr(_)) {
+            return Err("board call: not a board".to_string());
+        }
+        if self.journaling {
+            self.save(at);
+        }
+        let Family::Avr(state) = &mut self.ics[at].family else { unreachable!("checked just above") };
+        state.host.call(now, op, args, out)
+    }
+
     /// `bo_engine_take_eeprom_updates`: collects and clears every dirty
     /// 28c16/28c256 image (`digital::memory::take_update`), packed
     /// `deviceIndex, W, word x W` per dirty EEPROM, in device (registration)

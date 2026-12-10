@@ -514,6 +514,15 @@ pub trait DeviceEvaluator {
         Vec::new()
     }
 
+    /// W4AVR-24 (`bo_engine_board_call`): one of an MCU board's host calls
+    /// (`mcu::avr::host::BoardHost::call`) at `now`, its values into `out`.
+    /// `Ok(true)`: the board changed and is evaluated again at `now`.
+    /// Default: no device is a board.
+    fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
+        let _ = (device, now, op, args, out);
+        Err("not a board".to_string())
+    }
+
     /// A boxed deep copy, for W2a's snapshots (the dyn-clone pattern: a
     /// trait object cannot require `Clone` itself). Every evaluator
     /// `Engine::load` installs overrides this; the test mocks never
@@ -617,6 +626,10 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
 
     fn take_eeprom_updates(&mut self) -> Vec<f64> {
         (**self).take_eeprom_updates()
+    }
+
+    fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
+        (**self).board_call(device, now, op, args, out)
     }
 
     fn clone_box(&self) -> Box<dyn DeviceEvaluator> {
@@ -2322,6 +2335,41 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     /// at once, and an output the new word changes requests it with the
     /// addrO pair"). Rolls back exactly like `apply_params_as_event` on
     /// `-4`/`-7`.
+    /// W4AVR-24: an MCU board's host call (`DeviceEvaluator::board_call`)
+    /// at the current time. A read (`input` false: a serial or bus drain,
+    /// the EEPROM) touches nothing else, so it neither ends the host step
+    /// nor opens a window. Input (serial bytes) is host input as a seed is:
+    /// it ends the host step, and the board is evaluated again at this
+    /// instant (it may have been brought back from its run-ahead) inside a
+    /// window, all rolled back if that fails.
+    pub fn board_call(&mut self, device: DeviceId, op: u32, args: &[f64], out: &mut Vec<f64>, input: bool) -> Result<(), SeedMemoryError> {
+        let now = self.time();
+        if !input {
+            return self.evaluator.board_call(device.0 as usize, now, op, args, out).map(|_| ()).map_err(SeedMemoryError::Rejected);
+        }
+        self.end_host_step();
+        let window = self.open_window();
+        match self.evaluator.board_call(device.0 as usize, now, op, args, out) {
+            Err(msg) => {
+                self.abandon_window(window);
+                return Err(SeedMemoryError::Rejected(msg));
+            }
+            Ok(false) => {
+                self.close_window(window);
+                return Ok(());
+            }
+            Ok(true) => {}
+        }
+        if let Err(e) = self.run_deltas(Vec::new(), vec![device], true) {
+            self.roll_back(window);
+            return Err(SeedMemoryError::Kernel(e));
+        }
+        self.close_window(window);
+        self.stalled = 0;
+        self.publish_settled();
+        Ok(())
+    }
+
     pub fn seed_memory(&mut self, device: DeviceId, words: &[f64]) -> Result<(), SeedMemoryError> {
         // R86: host input between yields ends the host step, as an edit does.
         self.end_host_step();

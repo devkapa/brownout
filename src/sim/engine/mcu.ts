@@ -144,6 +144,8 @@ export interface MicrocontrollerCore {
   drainSerialOutput?(): Uint8Array;
   /** Queues bytes to arrive on the board's main serial port. Optional, as drainSerialOutput. */
   writeSerialInput?(bytes: Uint8Array): void;
+  /** The board's EEPROM (a copy). Optional: only a board with one has it. */
+  readEeprom?(): Uint8Array;
   /** Bus traffic since the last call (optional; the Arduino core has it). */
   drainBusEvents?(): McuBusDrain;
   /**

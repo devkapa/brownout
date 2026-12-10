@@ -71,6 +71,8 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
+import type { McuBusEvent } from "../sim/engine/mcu.js";
+import { BOARD_KINDS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
   SimCircuit,
@@ -1054,6 +1056,94 @@ export class CoreEngine implements EngineReadout {
     const out = this._takeEepromUpdatesRaw(compiled);
     for (const [id, bytes] of Object.entries(out)) this._eepromImages.set(id, bytes.slice());
     return out;
+  }
+
+  /**
+   * W4AVR-24: classic's MCU host surface on the core (SimEngine.drainSerialOutput, drainMcuBusEvents,
+   * writeSerialInput, readMcuEeprom), the board's values from `bo_engine_board_call`. The board runs ahead of the
+   * engine; it hands out only what happened by the engine's time, so a caller sees what classic's lock-stepped board
+   * gives at the same time.
+   */
+  drainSerialOutput(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [id, device] of this._boardDevices()) {
+      const bytes = this._boardCall(device, 1);
+      if (bytes.length === 0) continue;
+      let text = "";
+      for (const b of bytes) text += String.fromCharCode(b);
+      out[id] = text;
+    }
+    return out;
+  }
+
+  /** Each board's serial, I2C and SPI traffic since the last call, with each event's start `t` (classic's shape). */
+  drainMcuBusEvents(): Record<string, Array<McuBusEvent & { t: number }>> {
+    const out: Record<string, Array<McuBusEvent & { t: number }>> = {};
+    const i2cKinds = ["start", "restart", "stop", "address", "write", "read"] as const;
+    for (const [id, device] of this._boardDevices()) {
+      const raw = this._boardCall(device, 2);
+      const events: Array<McuBusEvent & { t: number }> = [];
+      for (let k = 1; k + 8 <= raw.length; k += 8) {
+        const [t, cycle, bus, a, b, c, d, cycles] = raw.subarray(k, k + 8) as unknown as number[];
+        if (bus === 0) events.push({ bus: "uart", cycle: cycle!, dir: a ? "tx" : "rx", value: b!, cycles: cycles!, t: t! });
+        else if (bus === 2) events.push({ bus: "spi", cycle: cycle!, mosi: a!, miso: b!, cycles: cycles!, t: t! });
+        else {
+          const kind = i2cKinds[a!]!;
+          if (kind === "address") events.push({ bus: "i2c", cycle: cycle!, cycles: cycles!, kind, address: b!, read: c === 1, ack: d === 1, t: t! });
+          else if (kind === "write" || kind === "read") events.push({ bus: "i2c", cycle: cycle!, cycles: cycles!, kind, value: b!, ack: d === 1, t: t! });
+          else events.push({ bus: "i2c", cycle: cycle!, cycles: cycles!, kind, t: t! });
+        }
+      }
+      if (events.length === 0) continue;
+      // Classic reports them in the order they happen (its I2C START can be logged ahead of an earlier byte).
+      events.sort((x, y) => x.cycle - y.cycle);
+      out[id] = events;
+    }
+    return out;
+  }
+
+  /** Types `text` (Latin-1, one byte per char) into a board's serial port at the engine's time. */
+  writeSerialInput(componentId: string, text: string): void {
+    const device = this._boardDevices().get(componentId);
+    if (device === undefined || text.length === 0) return;
+    const bytes = new Float64Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xff;
+    this._boardCall(device, 3, bytes);
+    this._publishReadouts();
+  }
+
+  /** A board's 1 KB EEPROM (a copy), or null for a component that is not a board. */
+  readMcuEeprom(componentId: string): Uint8Array | null {
+    const device = this._boardDevices().get(componentId);
+    return device === undefined ? null : Uint8Array.from(this._boardCall(device, 4));
+  }
+
+  /** Board component id -> its board record (the first record compileBoardKind writes). */
+  private _boardDevices(): Map<string, number> {
+    const out = new Map<string, number>();
+    const compiled = this._compiled;
+    if (!compiled) return out;
+    compiled.devices.forEach((device, i) => {
+      if (BOARD_KINDS.has(device.kind) && !out.has(device.componentId)) out.set(device.componentId, i);
+    });
+    return out;
+  }
+
+  private _boardCall(device: number, op: number, args?: Float64Array): Float64Array {
+    return coreCall((exports) => {
+      // Optional in CoreExports: a core built without the `avr` feature still exports them (every device declines).
+      if (!exports.bo_engine_board_call || !exports.bo_engine_board_ptr) throw new CoreLoadError("this core has no board calls");
+      const n = args?.length ?? 0;
+      const ptr = n > 0 ? exports.bo_alloc(n) >>> 0 : 0;
+      try {
+        if (n > 0) new Float64Array(exports.memory.buffer, ptr, n).set(args!);
+        const len = exports.bo_engine_board_call(this._handle, device, op, ptr, n);
+        if (len < 0) throw new CoreLoadError(`bo_engine_board_call failed (code ${len}): ${readCoreErrorMessage(exports)}`);
+        return len === 0 ? new Float64Array(0) : copyF64(exports, exports.bo_engine_board_ptr(this._handle) >>> 0, len);
+      } finally {
+        if (n > 0) exports.bo_free(ptr, n);
+      }
+    });
   }
 
   /** A reload's drain: every dirty image into `_eepromImages`, none handed out (the carried dirty flags hand them out of the new program). */

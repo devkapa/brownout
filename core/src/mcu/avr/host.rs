@@ -66,6 +66,11 @@ pub struct BoardHost {
     /// W4AVR-17 (0d): a retired checkpoint's storage, refreshed in place
     /// (`AvrBoard::copy_from`) for the next one.
     spare: CheckpointSpare,
+    /// W4AVR-24: the last cycle whose serial output and bus events were
+    /// handed out. A replay from the checkpoint makes the events between
+    /// the checkpoint and the replay's end again; these marks drop them.
+    serial_mark: u64,
+    bus_mark: u64,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -93,7 +98,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None) }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0 }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -177,7 +182,9 @@ impl BoardHost {
                 None => {}
             }
             let end = self.cycle_at(now).max(self.board.cpu.cycles) + HORIZON_CYCLES;
-            if self.board.interrupt_inputs() != 0 {
+            // W4AVR-24: a receiver that is on can be sent bytes at any
+            // instant (`serial_input`), which replays from here too.
+            if self.board.interrupt_inputs() != 0 || self.board.cpu.usart_rx_enable() {
                 let cp = match self.checkpoint.take().or_else(|| self.spare.0.take()) {
                     Some(mut cp) => {
                         cp.board.copy_from(&self.board);
@@ -246,43 +253,165 @@ impl BoardHost {
         if crossed == 0 {
             return;
         }
-        let target = self.cycle_at(now);
-        if self.board.cpu.cycles > target {
-            if self.checkpoint.as_ref().is_some_and(|cp| cp.board.cpu.cycles <= target) {
-                let mut cp = self.checkpoint.take().expect("checked just above");
-                // Every queued edge came from that last run-ahead (each
-                // earlier one was due, so shown); the replay makes them
-                // again in order, and the first `shown` already are.
-                let shown = cp.produced.saturating_sub(self.queued.len());
-                std::mem::swap(&mut self.board, &mut cp.board);
-                self.spare.0 = Some(cp);
-                self.queued.clear();
-                let stop = self.board.advance(target, false);
-                for e in self.board.take_edges().into_iter().skip(shown) {
-                    let at = self.time_of(e.cycle);
-                    self.queued.push((at, e.pin, e.state));
-                }
-                let at = self.time_of(self.board.cpu.cycles);
-                self.pending = match stop {
-                    Stop::InputRead | Stop::AdcStart => Some(Pending { at, stop }),
-                    _ => None,
-                };
-                // Levels given since the checkpoint went with the discarded
-                // run; give them again here (a watched one re-raises the
-                // flag it had raised there).
-                for pin in 0..BOARD_PINS {
-                    if crossed & (1 << pin) == 0 && matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
-                        self.board.set_input(pin, self.given & (1 << pin) != 0);
-                    }
-                }
-            }
-        }
+        self.rewind_to(self.cycle_at(now), crossed);
         for pin in 0..BOARD_PINS {
             if crossed & (1 << pin) != 0 {
                 self.board.set_input(pin, level(pin));
                 self.given ^= 1 << pin;
             }
         }
+    }
+
+    /// Brings a board that has run past `target` back to it, by replaying
+    /// its checkpoint (when that is at or before `target`); a board with no
+    /// checkpoint that old stays where it stands. Input levels given since
+    /// the checkpoint are given again, except the pins in `skip`.
+    fn rewind_to(&mut self, target: u64, skip: u32) {
+        if self.board.cpu.cycles <= target || !self.checkpoint.as_ref().is_some_and(|cp| cp.board.cpu.cycles <= target) {
+            return;
+        }
+        let mut cp = self.checkpoint.take().expect("checked just above");
+        // Every queued edge came from that last run-ahead (each
+        // earlier one was due, so shown); the replay makes them
+        // again in order, and the first `shown` already are.
+        let shown = cp.produced.saturating_sub(self.queued.len());
+        std::mem::swap(&mut self.board, &mut cp.board);
+        self.spare.0 = Some(cp);
+        self.queued.clear();
+        let stop = self.board.advance(target, false);
+        for e in self.board.take_edges().into_iter().skip(shown) {
+            let at = self.time_of(e.cycle);
+            self.queued.push((at, e.pin, e.state));
+        }
+        let at = self.time_of(self.board.cpu.cycles);
+        self.pending = match stop {
+            Stop::InputRead | Stop::AdcStart => Some(Pending { at, stop }),
+            _ => None,
+        };
+        // Levels given since the checkpoint went with the discarded
+        // run; give them again here (a watched one re-raises the
+        // flag it had raised there).
+        for pin in 0..BOARD_PINS {
+            if skip & (1 << pin) == 0 && matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
+                self.board.set_input(pin, self.given & (1 << pin) != 0);
+            }
+        }
+    }
+
+    /// The board's cycle count at `now` as classic's lock-stepped board has
+    /// it, whose steps of `dt` are whole cycles: a time a rounding error past
+    /// a whole cycle (0.0202 s is 323200.00000000006 cycles) is that cycle.
+    fn cycle_near(&self, now: f64) -> u64 {
+        let c = ((now - self.origin_time) * CLOCK_HZ - 1e-6).ceil();
+        self.origin_cycle + if c > 0.0 { c as u64 } else { 0 }
+    }
+
+    /// The last cycle whose time has come at `now` (the same tolerance).
+    fn cycle_by(&self, now: f64) -> u64 {
+        let c = ((now - self.origin_time) * CLOCK_HZ + 1e-6).floor();
+        self.origin_cycle + if c > 0.0 { c as u64 } else { 0 }
+    }
+
+    /// W4AVR-24, `ArduinoMcu.drainSerialOutput`: the bytes the sketch sent
+    /// whose time has come at `now`, oldest first. A board that ran ahead
+    /// keeps the later ones for a later call.
+    pub fn serial_take(&mut self, now: f64) -> Vec<u8> {
+        let limit = self.cycle_by(now);
+        let mark = self.serial_mark;
+        let Some(u) = self.board.cpu.p.usart.as_mut() else { return Vec::new() };
+        let mut out = Vec::new();
+        while let Some(&c) = u.tx_cycles.front() {
+            if c > limit {
+                break;
+            }
+            u.tx_cycles.pop_front();
+            let b = u.tx.pop_front().expect("tx and tx_cycles move together");
+            if c > mark {
+                out.push(b);
+            }
+        }
+        self.serial_mark = self.serial_mark.max(limit);
+        out
+    }
+
+    /// W4AVR-24: the host calls (`DeviceEvaluator::board_call`), as flat
+    /// values: 1 serial drain (the bytes), 2 bus drain (`dropped`, then 8
+    /// values per event: t, cycle, bus, a, b, c, d, cycles; bus 0 UART
+    /// (a tx, b value), 1 I2C (a kind 0 start 1 restart 2 stop 3 address
+    /// 4 write 5 read, b address or value, c read, d ack), 2 SPI (a mosi,
+    /// b miso)), 3 serial input (`args` the bytes; returns true: evaluate
+    /// the board again), 4 EEPROM (the bytes).
+    pub fn call(&mut self, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
+        use super::bus::{BusEvent, I2cKind};
+        match op {
+            1 => out.extend(self.serial_take(now).into_iter().map(f64::from)),
+            2 => {
+                let (events, dropped) = self.bus_take(now);
+                out.push(dropped as f64);
+                for (t, e) in events {
+                    let b = |x: bool| if x { 1.0 } else { 0.0 };
+                    let row = match e {
+                        BusEvent::Uart { cycle, tx, value, cycles } => [t, cycle as f64, 0.0, b(tx), value as f64, 0.0, 0.0, cycles as f64],
+                        BusEvent::I2c { cycle, cycles, kind } => {
+                            let (k, v, r, a) = match kind {
+                                I2cKind::Start => (0.0, 0.0, 0.0, 0.0),
+                                I2cKind::Restart => (1.0, 0.0, 0.0, 0.0),
+                                I2cKind::Stop => (2.0, 0.0, 0.0, 0.0),
+                                I2cKind::Address { address, read, ack } => (3.0, address as f64, b(read), b(ack)),
+                                I2cKind::Write { value, ack } => (4.0, value as f64, 0.0, b(ack)),
+                                I2cKind::Read { value, ack } => (5.0, value as f64, 0.0, b(ack)),
+                            };
+                            [t, cycle as f64, 1.0, k, v, r, a, cycles as f64]
+                        }
+                        BusEvent::Spi { cycle, mosi, miso, cycles } => [t, cycle as f64, 2.0, mosi as f64, miso as f64, 0.0, 0.0, cycles as f64],
+                    };
+                    out.extend_from_slice(&row);
+                }
+            }
+            3 => {
+                if args.iter().any(|&v| !(0.0..=255.0).contains(&v) || v.fract() != 0.0) {
+                    return Err("serial input: each value must be a byte".to_string());
+                }
+                let bytes: Vec<u8> = args.iter().map(|&v| v as u8).collect();
+                self.serial_input(now, &bytes);
+                return Ok(true);
+            }
+            4 => out.extend(self.eeprom().into_iter().map(f64::from)),
+            _ => return Err(format!("board call: unknown op {op}")),
+        }
+        Ok(false)
+    }
+
+    /// W4AVR-24, `ArduinoMcu.drainBusEvents`: the bus events whose time has
+    /// come at `now`, each with its start time, and the board's dropped count.
+    pub fn bus_take(&mut self, now: f64) -> (Vec<(f64, super::bus::BusEvent)>, u64) {
+        let limit = self.cycle_by(now);
+        let mark = self.bus_mark;
+        let mut out = Vec::new();
+        let n = self.board.cpu.p.bus.events.iter().take_while(|e| e.cycle() <= limit).count();
+        let taken: Vec<_> = self.board.cpu.p.bus.events.drain(..n).collect();
+        for e in taken {
+            if e.cycle() > mark {
+                out.push((self.time_of(e.cycle()), e));
+            }
+        }
+        self.bus_mark = self.bus_mark.max(limit);
+        (out, self.board.cpu.bus_dropped())
+    }
+
+    /// W4AVR-24, `ArduinoMcu.writeSerialInput`: `bytes` queue on the
+    /// receiver at `now`, the board brought back there first when it has
+    /// run ahead. The caller evaluates the board again at `now`.
+    pub fn serial_input(&mut self, now: f64, bytes: &[u8]) {
+        if self.off_since.is_none() {
+            self.rewind_to(self.cycle_near(now), 0);
+        }
+        self.board.cpu.serial_write(bytes);
+    }
+
+    /// `ArduinoMcu.readEeprom`: the 1 KB EEPROM (a copy).
+    pub fn eeprom(&self) -> Vec<u8> {
+        self.board.cpu.eeprom_memory().to_vec()
     }
 
     /// Whether the board is unpowered (its clock stopped).
@@ -391,6 +520,8 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.given, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.spare, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.serial_mark, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.bus_mark, w); }
         n
     }
 }
