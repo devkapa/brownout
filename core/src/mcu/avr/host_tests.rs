@@ -349,3 +349,198 @@ fn analog_write_edges_fall_on_the_timers_compare_matches() {
         assert_eq!(host.shown(pin), level, "d{pin}");
     }
 }
+
+/// W4AVR-31: serves a board at its own timers and at `extra` instants until
+/// `end`, D3 the circuit's `level(t)`; with `rewind`, a breakpoint set (op 5,
+/// no addresses: a pure rewind to the instant) comes before every service.
+/// Returns every pin's shown changes (time, pin, state) and the longest
+/// checkpoint log seen.
+fn drive_rewinding(prog: &[u16], end: f64, extra: &[f64], level: impl Fn(f64) -> bool, rewind: bool) -> (Vec<(f64, usize, PinState)>, usize) {
+    let mut host = BoardHost::new(prog.to_vec(), 0.0);
+    let (mut out, mut most) = (Vec::new(), 0);
+    let mut last: Vec<PinState> = (0..super::board::BOARD_PINS).map(|p| host.shown(p)).collect();
+    let mut extra = extra.to_vec();
+    let mut now = 0.0;
+    loop {
+        if rewind {
+            host.call(now, 5, &[], &mut Vec::new()).unwrap();
+        }
+        host.service(now, true, |p| p == 3 && level(now), |_| Some(0.0));
+        most = most.max(host.log_len());
+        for (pin, l) in last.iter_mut().enumerate() {
+            if host.shown(pin) != *l {
+                *l = host.shown(pin);
+                out.push((now, pin, *l));
+            }
+        }
+        let next = host.next_time().expect("powered");
+        while extra.first().is_some_and(|&t| t <= now) {
+            extra.remove(0);
+        }
+        let ext = extra.first().copied().unwrap_or(f64::INFINITY);
+        now = if ext <= next { extra.remove(0) } else { next };
+        if now > end {
+            return (out, most);
+        }
+    }
+}
+
+/// W4AVR-31 (1): a rewind is invisible: the replay makes the edges the run
+/// made, and an edge queued before the checkpoint stays queued, not dropped
+/// with the run-ahead's. A timer's compare-match edge is dated at the end of
+/// the instruction whose clock tick makes it, so a rewind to a few cycles
+/// before it replays to past it (the edge queued, not yet due), the next
+/// run-ahead starts a checkpoint there, and a rewind at the edge's own
+/// instant then comes back to that checkpoint. Rewinds at every service and
+/// 1..6 cycles before every edge show every pin exactly as no rewind does
+/// (analogWrite's PWM, and a busy loop echoing D3).
+#[test]
+fn a_rewind_at_any_instant_shows_the_edges_the_run_shows() {
+    let busy = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let pwm = hex_words(PWM_LEVELS);
+    let level = |t: f64| (t * 2703.0) as u64 % 2 == 1;
+    for (prog, end) in [(&pwm, 0.0127), (&busy, 0.0127)] {
+        let (plain, _) = drive_rewinding(prog, end, &[], level, false);
+        let mut grid: Vec<f64> = plain.iter().flat_map(|e| (1..=6).rev().map(move |k| e.0 - k as f64 / CLOCK_HZ)).collect();
+        grid.sort_by(f64::total_cmp);
+        let (want, _) = drive_rewinding(prog, end, &grid, level, false);
+        let (got, _) = drive_rewinding(prog, end, &grid, level, true);
+        assert!(want.len() > 30, "edges: {}", want.len());
+        assert_eq!(got.len(), want.len());
+        assert_eq!(got, want);
+    }
+}
+
+/// W4AVR-31 (4): the checkpoint is refreshed at a run-ahead's start once its
+/// log is long, even with an edge queued, so a slow sketch given many
+/// inputs keeps a short log: at most the cap plus what one run-ahead (1 ms)
+/// is given.
+#[test]
+fn a_slow_blink_given_many_inputs_keeps_its_log_short() {
+    let prog = hex_words(BLINK);
+    let grid: Vec<f64> = (1..20000).map(|k| k as f64 * 25e-6).collect();
+    let (edges, most) = drive_rewinding(&prog, 0.4999, &grid, |t| (t * 40000.0) as u64 % 2 == 1, false);
+    assert!(most <= 64 + 41, "log {most} long, edges {edges:?}");
+}
+
+/// W4AVR-31 (2): serial input typed while unpowered lands where classic's
+/// stopped board takes it (the cycle at the power loss), not at the cycle
+/// the board had run ahead to; a rewind after power-up (a breakpoint set)
+/// to before that run-ahead's end keeps it. Echoed either way, the same.
+#[test]
+fn serial_typed_while_unpowered_survives_a_rewind_after_power_up() {
+    let prog = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/serial_echo.hex"));
+    let echo = |rewind: bool| {
+        let mut host = BoardHost::new(prog.clone(), 0.0);
+        let (off, typed, on, end) = (0.0203, 0.021, 0.023, 0.03);
+        let mut now = 0.0;
+        let mut text = Vec::new();
+        let mut events = Vec::new();
+        let mut extra = vec![off, typed, on, on + 20e-6];
+        loop {
+            let powered = !(off..on).contains(&now);
+            if now == typed {
+                host.call(now, 3, &[f64::from(b'q')], &mut Vec::new()).unwrap();
+            }
+            if rewind && now == on + 20e-6 {
+                host.call(now, 5, &[], &mut Vec::new()).unwrap();
+            }
+            host.service(now, powered, |_| false, |_| Some(0.0));
+            let mut o = Vec::new();
+            host.call(now, 1, &[], &mut o).unwrap();
+            text.extend(o.into_iter().map(|v| v as u8));
+            let mut b = Vec::new();
+            host.call(now, 2, &[], &mut b).unwrap();
+            events.extend(b[1..].chunks(8).map(|r| (r[1] as u64, r[3] == 1.0, r[4] as u8)));
+            let next = host.next_time().unwrap_or(f64::INFINITY);
+            let ext = extra.first().copied().unwrap_or(f64::INFINITY);
+            now = if ext <= next { extra.remove(0) } else { next };
+            if now > end {
+                return (text, events);
+            }
+        }
+    };
+    let plain = echo(false);
+    assert_eq!(plain.0, b"Q", "echoed: {plain:?}");
+    let rewound = echo(true);
+    assert_eq!(rewound.0, b"Q", "echoed after a rewind: {rewound:?}");
+    // The byte lands at the power loss's cycle (20.3 ms), not up to 1 ms
+    // past it: its echo starts one frame (10 bits at 115200 baud, 1389
+    // cycles) and a loop pass later.
+    let tx = plain.1.iter().find(|e| e.1 && e.2 == b'Q').expect("the echo's event").0;
+    let off = (0.0203 * CLOCK_HZ) as u64;
+    assert!(tx > off + 1389 && tx < off + 3000, "echo at cycle {tx}, power lost at {off}: {plain:?}");
+    assert_eq!(rewound, plain);
+}
+
+/// Pauses `host` on its first breakpoint hit: serves its own timers from
+/// `from` until paused. Returns the time it paused at.
+fn serve_until_paused(host: &mut BoardHost, from: f64) -> f64 {
+    let mut now = from;
+    loop {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        let mut p = Vec::new();
+        host.call(now, 8, &[], &mut p).unwrap();
+        if !p.is_empty() {
+            return now;
+        }
+        now = host.next_time().expect("powered");
+        assert!(now < 1.0, "never paused");
+    }
+}
+
+/// An address blink's loop runs again and again (its delay loop's), found by
+/// running a plain board to 10 ms.
+fn blink_loop_address() -> u32 {
+    let mut b = AvrBoard::new(hex_words(BLINK));
+    while b.advance(160_000, false) != Stop::Deadline {}
+    b.cpu.pc as u32 * 2
+}
+
+/// W4AVR-31 (5a): resumed from a breakpoint, a rewind at the resume instant
+/// (the breakpoints set again) replays to the very cycle it resumed at; the
+/// instruction there still runs unchecked, as classic's `_resuming`, so the
+/// board pauses at the breakpoint's next pass, not again where it stood.
+#[test]
+fn a_rewind_to_the_resume_cycle_does_not_pause_again_on_the_breakpoint() {
+    let a = blink_loop_address();
+    let mut host = BoardHost::new(hex_words(BLINK), 0.0);
+    host.call(0.0, 5, &[f64::from(a)], &mut Vec::new()).unwrap();
+    let t = serve_until_paused(&mut host, 0.0);
+    let mut snap = Vec::new();
+    host.call(t, 9, &[], &mut snap).unwrap();
+    let paused_cycle = snap[3];
+    let resume = t + 1e-3;
+    host.call(resume, 7, &[], &mut Vec::new()).unwrap();
+    host.service(resume, true, |_| false, |_| Some(0.0));
+    host.call(resume, 5, &[f64::from(a)], &mut Vec::new()).unwrap();
+    serve_until_paused(&mut host, resume);
+    let mut again = Vec::new();
+    host.call(resume, 9, &[], &mut again).unwrap();
+    assert!(again[3] > paused_cycle, "paused again at cycle {} (resumed at {paused_cycle})", again[3]);
+}
+
+/// W4AVR-31 (5b): the breakpoints cleared at the instant a run-ahead's pause
+/// on one falls due: classic's step checks the breakpoints it has then
+/// (none), so the board runs on.
+#[test]
+fn a_due_pause_after_the_breakpoints_are_cleared_runs_on() {
+    let a = blink_loop_address();
+    let mut probe = BoardHost::new(hex_words(BLINK), 0.0);
+    probe.call(0.0, 5, &[f64::from(a)], &mut Vec::new()).unwrap();
+    let t = serve_until_paused(&mut probe, 0.0);
+    let mut host = BoardHost::new(hex_words(BLINK), 0.0);
+    host.call(0.0, 5, &[f64::from(a)], &mut Vec::new()).unwrap();
+    let mut now = 0.0;
+    while now < t {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        now = host.next_time().expect("powered");
+    }
+    assert_eq!(now, t);
+    host.call(t, 5, &[], &mut Vec::new()).unwrap();
+    host.service(t, true, |_| false, |_| Some(0.0));
+    let mut p = Vec::new();
+    host.call(t, 8, &[], &mut p).unwrap();
+    assert!(p.is_empty(), "paused at {p:?} with no breakpoint");
+    assert!(host.next_time().expect("running") > t);
+}

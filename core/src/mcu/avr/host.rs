@@ -99,7 +99,11 @@ impl Checkpoint {
     /// of `target` that the log never served is the board's due read.
     fn replay(&self, board: &mut AvrBoard, target: u64) -> Stop {
         let mut k = 0;
-        let mut served: Option<u64> = None;
+        // W4AVR-31: the cycle a Pins entry (an InputRead's levels) and an
+        // Adc entry (an AdcStart's volts) were last given at; only that
+        // kind serves its stop (typed serial input at a read's cycle does
+        // not).
+        let (mut pins_at, mut adc_at): (Option<u64>, Option<u64>) = (None, None);
         let mut stop = Stop::Deadline;
         loop {
             let at = board.cpu.cycles;
@@ -108,10 +112,19 @@ impl Checkpoint {
                     break;
                 }
                 Self::apply(board, g, &self.bytes);
-                served = Some(at);
+                match g {
+                    Given::Pins { .. } => pins_at = Some(at),
+                    Given::Adc { .. } => adc_at = Some(at),
+                    Given::Serial { .. } => {}
+                }
                 k += 1;
             }
-            if matches!(stop, Stop::InputRead | Stop::AdcStart) && served != Some(at) {
+            let served = match stop {
+                Stop::InputRead => pins_at == Some(at),
+                Stop::AdcStart => adc_at == Some(at),
+                _ => true,
+            };
+            if !served {
                 return stop;
             }
             if at >= target {
@@ -120,6 +133,32 @@ impl Checkpoint {
             let end = self.log.get(k).map_or(target, |e| e.0.min(target));
             stop = board.advance(end, false);
         }
+    }
+}
+
+/// W4AVR-31 (3): a replay that reaches a read the run never served stops
+/// there, whatever else the log gave at that cycle (typed serial input
+/// does not serve a PIN read).
+#[cfg(test)]
+mod replay_tests {
+    use super::{Checkpoint, Given};
+    use crate::mcu::avr::board::{AvrBoard, Stop};
+    use crate::mcu::avr::periph_tests::hex_words;
+
+    #[test]
+    fn a_replay_stops_at_an_unserved_read_with_serial_input_at_its_cycle() {
+        let prog = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_serial.hex"));
+        let start = AvrBoard::new(prog);
+        let mut ahead = start.clone();
+        let read = loop {
+            if ahead.advance(1_000_000, false) == Stop::InputRead {
+                break ahead.cpu.cycles;
+            }
+        };
+        let cp = Checkpoint { board: start.clone(), produced: 0, log: vec![(read, Given::Serial { from: 0, to: 1 })], bytes: vec![b'x'] };
+        let mut board = start.clone();
+        assert_eq!(cp.replay(&mut board, read + 5000), Stop::InputRead);
+        assert_eq!(board.cpu.cycles, read);
     }
 }
 
@@ -159,6 +198,8 @@ pub struct BoardHost {
     dbg: Debugger,
     /// When the board paused (the time of the cycle it paused at).
     paused_time: f64,
+    /// W4AVR-31: the cycle the board last resumed from a pause at.
+    resumed: Option<u64>,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -186,7 +227,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0 }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -267,7 +308,10 @@ impl BoardHost {
             if self.dbg.paused_at().is_some() {
                 break;
             }
-            if let Some(p) = self.pending.filter(|p| p.stop == Stop::Paused && p.at <= now) {
+            // W4AVR-31: a pause that fell due pauses only if the board's
+            // checks still stop there (classic's step checks the breakpoints
+            // it has then); otherwise the board runs on from it.
+            if let Some(p) = self.pending.filter(|p| p.stop == Stop::Paused && p.at <= now && self.dbg.hits(&self.board.cpu)) {
                 // The board stands before the instruction it paused on; it
                 // runs nothing (and keeps no checkpoint) until resumed.
                 self.dbg.pause((self.board.cpu.pc as u32) * 2);
@@ -315,10 +359,12 @@ impl BoardHost {
             // W4AVR-28: every running board keeps a checkpoint (an input
             // crossing, typed serial input, a breakpoint or a debug read can
             // come at any instant), refreshed only when it is old: in
-            // between, the log carries it forward.
+            // between, the log carries it forward. W4AVR-31: an edge still
+            // queued does not hold a refresh off (`rewind_to` keeps the edges
+            // queued before the checkpoint), so the log's cap holds.
             let fresh = match self.checkpoint.as_ref() {
                 None => true,
-                Some(cp) => self.queued.is_empty() && (self.board.cpu.cycles >= cp.board.cpu.cycles + REFRESH_CYCLES || cp.log.len() >= REFRESH_LOG),
+                Some(cp) => self.board.cpu.cycles >= cp.board.cpu.cycles + REFRESH_CYCLES || cp.log.len() >= REFRESH_LOG,
             };
             if fresh {
                 let cp = match self.checkpoint.take().or_else(|| self.spare.0.take()) {
@@ -410,6 +456,12 @@ impl BoardHost {
         self.log(Given::Pins { mask: crossed, levels: self.given & crossed });
     }
 
+    /// The checkpoint log's length (tests: W4AVR-31's bound).
+    #[cfg(test)]
+    pub(super) fn log_len(&self) -> usize {
+        self.checkpoint.as_ref().map_or(0, |cp| cp.log.len())
+    }
+
     /// W4AVR-28: `given` goes on the checkpoint's log at the cycle the
     /// board stands at.
     fn log(&mut self, given: Given) {
@@ -427,14 +479,23 @@ impl BoardHost {
             return;
         }
         let mut cp = self.checkpoint.take().expect("checked just above");
-        // Every queued edge came from the run-aheads since the checkpoint
-        // (each earlier one was due, so shown); the replay makes them
-        // again in order, and the first `shown` already are.
-        let shown = cp.produced.saturating_sub(self.queued.len());
+        // W4AVR-31: the queue holds, oldest first, edges made before the
+        // checkpoint (a replay's last instruction past its target, or a
+        // refresh with an edge not yet due), then those of the `produced`
+        // since it that are not yet shown (none of which shows before every
+        // earlier one has). The earlier ones stay; the replay makes the
+        // later ones again in order, of which the first `shown` already are.
+        let unshown = self.queued.len().min(cp.produced);
+        let shown = cp.produced - unshown;
         std::mem::swap(&mut self.board, &mut cp.board);
-        self.queued.clear();
+        self.queued.truncate(self.queued.len() - unshown);
         let stop = cp.replay(&mut self.board, target);
         self.spare.0 = Some(cp);
+        // W4AVR-31: replayed to the very cycle a resume left from, the
+        // instruction there runs unchecked again (it is the one resumed).
+        if self.resumed == Some(self.board.cpu.cycles) {
+            self.dbg.resuming = true;
+        }
         for e in self.board.take_edges().into_iter().skip(shown) {
             let at = self.time_of(e.cycle);
             self.queued.push((at, e.pin, e.state));
@@ -646,6 +707,7 @@ impl BoardHost {
     /// caller makes at `now`.
     fn unpause(&mut self, now: f64) {
         let c = self.board.cpu.cycles;
+        self.resumed = Some(c);
         if now > self.paused_time {
             self.lose_clock(c, now);
         }
@@ -677,6 +739,7 @@ impl BoardHost {
         self.serial_mark = 0;
         self.bus_mark = 0;
         self.dbg.on_reset();
+        self.resumed = None;
         if self.off_since.is_some() {
             self.off_since = Some(now);
         }
@@ -686,9 +749,12 @@ impl BoardHost {
     /// receiver at `now`, the board brought back there first when it has
     /// run ahead. The caller evaluates the board again at `now`.
     pub fn serial_input(&mut self, now: f64, bytes: &[u8]) {
-        if self.off_since.is_none() {
-            self.rewind_to(self.cycle_near(now), 0);
-        }
+        // W4AVR-31: while unpowered, classic's board stands where the power
+        // went (it steps no more), so the bytes land there, not at the cycle
+        // this board ran ahead to (a later rewind to before that would drop
+        // them).
+        let at = self.off_since.unwrap_or(now);
+        self.rewind_to(self.cycle_near(at), 0);
         if let Some(cp) = self.checkpoint.as_mut() {
             let from = cp.bytes.len() as u32;
             cp.bytes.extend_from_slice(bytes);
@@ -827,6 +893,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.spans, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dbg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.paused_time, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.resumed, w); }
         n
     }
 }
