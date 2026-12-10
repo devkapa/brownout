@@ -90,6 +90,33 @@ pub struct Periph {
     pub adc_reads: Vec<super::adc::MuxInput>,
 }
 
+/// W4AVR-17 (0d): `copy_from` (see `AvrBoard::copy_from`).
+impl Periph {
+    pub fn copy_from(&mut self, src: &Self) {
+        let Periph { attached, hook_w, hook_r, ports, timers, adc, usart, spi, twi, eeprom, parts, bus, events, listening, log_overrides, overrides, adc_reads } = src;
+        self.attached = *attached;
+        self.hook_w.clone_from(hook_w);
+        self.hook_r.clone_from(hook_r);
+        self.ports.clone_from(ports);
+        self.timers.clone_from(timers);
+        self.adc.clone_from(adc);
+        self.usart.clone_from(usart);
+        self.spi.clone_from(spi);
+        self.twi.clone_from(twi);
+        match (&mut self.eeprom, eeprom) {
+            (Some(a), Some(b)) => a.copy_from(b),
+            (a, b) => a.clone_from(b),
+        }
+        self.parts.clone_from(parts);
+        self.bus.clone_from(bus);
+        self.events.clone_from(events);
+        self.listening = *listening;
+        self.log_overrides = *log_overrides;
+        self.overrides.clone_from(overrides);
+        self.adc_reads.clone_from(adc_reads);
+    }
+}
+
 /// The first access to a peripheral register (data address 0x20-0xff outside
 /// the CPU's own registers) since `io_trap` was switched on. The lock-step
 /// harness stops there: AVR1 has no peripherals, so past it the reference
@@ -124,6 +151,28 @@ pub struct Cpu {
     /// Count of `WDR` instructions (the reference calls `onWatchdogReset`).
     pub watchdog_resets: u64,
     pub p: Periph,
+}
+
+/// W4AVR-17 (0d): `copy_from` (see `AvrBoard::copy_from`).
+impl Cpu {
+    pub fn copy_from(&mut self, src: &Self) {
+        let Cpu { prog, data, pc, cycles, pc22_bits, pending_interrupts, next_interrupt, max_interrupt, clock_events, io_trap, io_hit, watchdog_resets, p } = src;
+        if !std::rc::Rc::ptr_eq(&self.prog, prog) {
+            self.prog = prog.clone();
+        }
+        self.data.clone_from(data);
+        self.pc = *pc;
+        self.cycles = *cycles;
+        self.pc22_bits = *pc22_bits;
+        self.pending_interrupts = *pending_interrupts;
+        self.next_interrupt = *next_interrupt;
+        self.max_interrupt = *max_interrupt;
+        self.clock_events.clone_from(clock_events);
+        self.io_trap = *io_trap;
+        self.io_hit = *io_hit;
+        self.watchdog_resets = *watchdog_resets;
+        self.p.copy_from(p);
+    }
 }
 
 impl Cpu {

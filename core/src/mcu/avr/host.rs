@@ -36,6 +36,15 @@ struct Pending {
     stop: Stop,
 }
 
+/// W4-AVR P3b: the board as it stood before its last run-ahead, kept while
+/// an interrupt can see an input, so a crossing inside the run-ahead window
+/// can be replayed to its instant. `produced`: the edges that run made.
+#[derive(Clone)]
+struct Checkpoint {
+    board: AvrBoard,
+    produced: usize,
+}
+
 #[derive(Clone)]
 pub struct BoardHost {
     pub board: AvrBoard,
@@ -51,6 +60,23 @@ pub struct BoardHost {
     queued: Vec<(f64, u8, PinState)>,
     /// `Some(t)`: unpowered since `t`.
     off_since: Option<f64>,
+    /// The level last given to each board pin's input (bit per pin).
+    given: u32,
+    checkpoint: Option<Box<Checkpoint>>,
+    /// W4AVR-17 (0d): a retired checkpoint's storage, refreshed in place
+    /// (`AvrBoard::copy_from`) for the next one.
+    spare: CheckpointSpare,
+}
+
+/// The storage behind `BoardHost.spare`. It holds no state the host reads,
+/// so a clone of the host (the engine's snapshots) leaves it behind.
+#[derive(Default)]
+struct CheckpointSpare(Option<Box<Checkpoint>>);
+
+impl Clone for CheckpointSpare {
+    fn clone(&self) -> Self {
+        CheckpointSpare(None)
+    }
 }
 
 impl std::fmt::Debug for BoardHost {
@@ -67,7 +93,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None) }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -121,6 +147,7 @@ impl BoardHost {
                 e.0 += shift;
             }
         }
+        self.take_inputs(now, &level);
         let mut changed = self.show_due(now);
         loop {
             match self.pending {
@@ -129,7 +156,9 @@ impl BoardHost {
                     Stop::InputRead => {
                         for pin in 0..BOARD_PINS {
                             if matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
-                                self.board.set_input(pin, level(pin));
+                                let v = level(pin);
+                                self.board.set_input(pin, v);
+                                self.given = (self.given & !(1 << pin)) | (u32::from(v) << pin);
                             }
                         }
                     }
@@ -143,13 +172,30 @@ impl BoardHost {
                             }
                         }
                     }
-                    Stop::Edge | Stop::Deadline => {}
+                    Stop::Edge | Stop::Deadline | Stop::Watch => {}
                 },
                 None => {}
             }
             let end = self.cycle_at(now).max(self.board.cpu.cycles) + HORIZON_CYCLES;
+            if self.board.interrupt_inputs() != 0 {
+                let cp = match self.checkpoint.take().or_else(|| self.spare.0.take()) {
+                    Some(mut cp) => {
+                        cp.board.copy_from(&self.board);
+                        cp.produced = 0;
+                        cp
+                    }
+                    None => Box::new(Checkpoint { board: self.board.clone(), produced: 0 }),
+                };
+                self.checkpoint = Some(cp);
+            } else if let Some(cp) = self.checkpoint.take() {
+                self.spare.0 = Some(cp);
+            }
             let stop = self.board.advance(end, true);
-            for e in self.board.take_edges() {
+            let edges = self.board.take_edges();
+            if let Some(cp) = self.checkpoint.as_mut() {
+                cp.produced = edges.len();
+            }
+            for e in edges {
                 let at = self.time_of(e.cycle);
                 self.queued.push((at, e.pin, e.state));
             }
@@ -162,6 +208,81 @@ impl BoardHost {
             changed |= self.show_due(now);
         }
         changed
+    }
+
+    /// W4-AVR P3b: gives the board the input levels of `now` that changed
+    /// since it last had them. A pin no interrupt can see just takes its new
+    /// level (nothing in the program can tell when, short of a PINx read,
+    /// which stops and takes every level anyway), so its PINx bit is current
+    /// when an interrupt starts watching it and the first watched change is
+    /// a real edge. A pin an interrupt sees (`AvrBoard::interrupt_inputs`)
+    /// changed at `now`, a crossing the kernel's watch puts at its instant:
+    /// the board is replayed from its checkpoint to `now`'s cycle and given
+    /// the level there, so the port raises EIFR/PCIFR as avr8js's `setPin`
+    /// does and the AVR takes the interrupt at the next instruction boundary.
+    /// A run-ahead stops where its interrupt inputs change (`Stop::Watch`,
+    /// or the `Edge` of a pin turned input), so a watched pin always has a
+    /// checkpoint from the instant its watch began; without one that old
+    /// (a replay, which does not stop there) the level is given where the
+    /// board stands.
+    fn take_inputs(&mut self, now: f64, level: &impl Fn(usize) -> bool) {
+        let watched = self.board.interrupt_inputs();
+        let mut crossed = 0u32;
+        for pin in 0..BOARD_PINS {
+            if !matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
+                continue;
+            }
+            let v = level(pin);
+            if v == (self.given & (1 << pin) != 0) {
+                continue;
+            }
+            if watched & (1 << pin) != 0 {
+                crossed |= 1 << pin;
+            } else {
+                self.board.set_input(pin, v);
+                self.given ^= 1 << pin;
+            }
+        }
+        if crossed == 0 {
+            return;
+        }
+        let target = self.cycle_at(now);
+        if self.board.cpu.cycles > target {
+            if self.checkpoint.as_ref().is_some_and(|cp| cp.board.cpu.cycles <= target) {
+                let mut cp = self.checkpoint.take().expect("checked just above");
+                // Every queued edge came from that last run-ahead (each
+                // earlier one was due, so shown); the replay makes them
+                // again in order, and the first `shown` already are.
+                let shown = cp.produced.saturating_sub(self.queued.len());
+                std::mem::swap(&mut self.board, &mut cp.board);
+                self.spare.0 = Some(cp);
+                self.queued.clear();
+                let stop = self.board.advance(target, false);
+                for e in self.board.take_edges().into_iter().skip(shown) {
+                    let at = self.time_of(e.cycle);
+                    self.queued.push((at, e.pin, e.state));
+                }
+                let at = self.time_of(self.board.cpu.cycles);
+                self.pending = match stop {
+                    Stop::InputRead | Stop::AdcStart => Some(Pending { at, stop }),
+                    _ => None,
+                };
+                // Levels given since the checkpoint went with the discarded
+                // run; give them again here (a watched one re-raises the
+                // flag it had raised there).
+                for pin in 0..BOARD_PINS {
+                    if crossed & (1 << pin) == 0 && matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
+                        self.board.set_input(pin, self.given & (1 << pin) != 0);
+                    }
+                }
+            }
+        }
+        for pin in 0..BOARD_PINS {
+            if crossed & (1 << pin) != 0 {
+                self.board.set_input(pin, level(pin));
+                self.given ^= 1 << pin;
+            }
+        }
     }
 
     /// Whether the board is unpowered (its clock stopped).
@@ -180,6 +301,60 @@ impl BoardHost {
     }
 }
 
+/// W4-AVR P3b: the boards a carry took off an engine (`carry::FAMILY_BOARD`),
+/// by token, until a load claims them or the engine that took them takes
+/// again or is dropped (`carry::BoardTokens`). By reference, as classic keeps
+/// its running `ArduinoMcu` across a reload, not as flat values: the whole
+/// board (SRAM, every peripheral, its place in time) comes back as it was.
+/// A `BTreeMap`, as the snapshot table's (no hashing on the module's paths).
+mod carried {
+    use super::BoardHost;
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+
+    thread_local! {
+        static STORE: RefCell<BTreeMap<u32, BoardHost>> = const { RefCell::new(BTreeMap::new()) };
+        static NEXT: Cell<u32> = const { Cell::new(1) };
+    }
+
+    /// Holds `host` and returns its token (never `0`, never reused).
+    pub fn stash(host: BoardHost) -> u32 {
+        let token = NEXT.with(|n| {
+            let t = n.get();
+            n.set(t.checked_add(1).expect("board carry tokens exhausted"));
+            t
+        });
+        STORE.with(|s| s.borrow_mut().insert(token, host));
+        token
+    }
+
+    /// A copy of the board under `token`; the store keeps it until the load
+    /// commits (`carry::release_loaded_boards`) or its owner releases it, so
+    /// a load that fails after seeding leaves it for a retry.
+    pub fn claim(token: u32) -> Option<BoardHost> {
+        STORE.with(|s| s.borrow().get(&token).cloned())
+    }
+
+    /// Drops the boards under `tokens` (those not claimed).
+    pub fn release(tokens: &[u32]) {
+        STORE.with(|s| {
+            let mut s = s.borrow_mut();
+            for t in tokens {
+                s.remove(t);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn held() -> usize {
+        STORE.with(|s| s.borrow().len())
+    }
+}
+
+pub use carried::{claim as claim_carried, release as release_carried, stash as stash_carried};
+#[cfg(test)]
+pub use carried::held as carried_held;
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for Pending {
@@ -188,6 +363,16 @@ impl crate::snapshot::HeapBytes for Pending {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.at, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stop, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Checkpoint {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.produced, w); }
         n
     }
 }
@@ -203,6 +388,18 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shown, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.queued, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.given, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spare, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for CheckpointSpare {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.0, w); }
         n
     }
 }

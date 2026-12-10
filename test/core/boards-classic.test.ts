@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { CoreEngine } from "../../src/core/engine.js";
+import { CORE_KIND_CODES, CORE_RECORD_SHAPES } from "../../src/core/kinds.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 
@@ -223,5 +224,186 @@ describe("MCU boards on the core vs classic", () => {
       // The idle load: 5 V / (5 V / idle current) through V1.
       expect(w0I(run.core.at(-1)!.elementI.V1!, run.classic.at(-1)!.elementI.V1!)).toBeLessThan(1);
     }
+  });
+});
+
+/**
+ * W4-AVR P3b: interrupts on board inputs and the ADC tap, against classic. The interrupt sketches have empty loops,
+ * so the core sees D2/D8 only through its crossing watch (classic sets every input each step); each ISR edge shows
+ * one classic step later, or in the same step when the ISR latency carries the core's edge past a step boundary.
+ */
+describe("MCU board interrupts and ADC on the core vs classic", () => {
+  const capacitor = (id: string, farads: number): Part =>
+    ({ id, kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: farads } }) as Part;
+
+  function sameEdges(run: Run, pins: string[], atLeast: number): number {
+    let total = 0;
+    for (const pin of pins) {
+      const net = run.core0.getNetIdForPin("U1", pin)!;
+      const core = edges(run.core, net);
+      const classic = edges(run.classic, net);
+      expect(core.length, pin).toBeGreaterThanOrEqual(atLeast);
+      expect(classic.length, pin).toBe(core.length);
+      const lags = classic.map((k, e) => k - core[e]!);
+      lags.forEach((lag, e) => expect([0, 1], `${pin} edge ${e}: lags ${lags.join(" ")}`).toContain(lag));
+      total += core.length;
+    }
+    return total;
+  }
+
+  const modes = [
+    { mode: "RISING", strap: [] as Wire[], d13: 5 },
+    { mode: "FALLING", strap: [wire("U1", "d5", "RS", "a"), wire("RS", "b", "U1", "gnd")], d13: 5 },
+    { mode: "CHANGE", strap: [wire("U1", "d4", "RS", "a"), wire("RS", "b", "U1", "gnd")], d13: 10 },
+  ];
+  for (const kind of ["arduino_uno", "arduino_nano"] as Board[]) {
+    for (const { mode, strap, d13 } of modes) {
+      it(`${kind}: attachInterrupt(D2, ${mode}) counts a 50 Hz clock's edges as classic does`, () => {
+        // A strap is 1 kohm to gnd (LOW against the 35 kohm pull-up); it sits unwired for RISING.
+        const parts = [clock("CK2", 50, 0.00135), resistor("R13", 1000), resistor("RS", 1000)];
+        const wires = [wire("CK2", "out", "U1", "d2"), wire("CK2", "gnd", "U1", "gnd"), wire("U1", "d13", "R13", "a"), wire("R13", "b", "U1", "gnd"), ...strap];
+        const run = runBoth(boardCircuit(kind, hexOf("int_edges"), parts, wires), 2000);
+        const answered = sameEdges(run, ["d13", "d12"], 0);
+        expect(edges(run.core, run.core0.getNetIdForPin("U1", "d13")!).length).toBeGreaterThanOrEqual(d13);
+        const worst = worstAligned(run, true);
+        expect(worst.skipped).toBeLessThanOrEqual(2 * answered + 40);
+        expect(worst.v, worst.where).toBeLessThan(1);
+        expect(worst.i, worst.where).toBeLessThan(1);
+      });
+    }
+
+    it(`${kind}: a PCINT on D8 (port B) toggles D7 at each clock change as classic does`, () => {
+      const parts = [clock("CK8", 40, 0.00215)];
+      const wires = [wire("CK8", "out", "U1", "d8"), wire("CK8", "gnd", "U1", "gnd")];
+      const run = runBoth(boardCircuit(kind, hexOf("pcint_b"), parts, wires), 2000);
+      sameEdges(run, ["d7"], 12);
+    });
+  }
+
+  /** The 10-bit sample adc_bits shows on D2-D11, per frame. */
+  function samples(run: Run, frames: Frame[]): number[] {
+    const nets = ["d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11"].map((p) => run.core0.getNetIdForPin("U1", p)!);
+    return frames.map((f) => nets.reduce((v, net, bit) => v | ((f.netV[net]! > 2.5 ? 1 : 0) << bit), 0));
+  }
+
+  /** Core frame `k` against classic frame `k + 1`, where both held their sample over the frame before. */
+  function worstLsb(run: Run): { worst: number; compared: number; where: string } {
+    const core = samples(run, run.core);
+    const classic = samples(run, run.classic);
+    let worst = 0;
+    let compared = 0;
+    let where = "";
+    for (let k = 20; k + 1 < core.length; k++) {
+      if (core[k] !== core[k - 1] || classic[k + 1] !== classic[k]) continue;
+      compared++;
+      const d = Math.abs(core[k]! - classic[k + 1]!);
+      if (d > worst) [worst, where] = [d, `step ${k}: core ${core[k]} classic ${classic[k + 1]}`];
+    }
+    return { worst, compared, where };
+  }
+
+  for (const kind of ["arduino_uno", "arduino_nano"] as Board[]) {
+    it(`${kind}: analogRead of a 10k/22k divider matches classic within 1 LSB`, () => {
+      const parts = [resistor("RA", 10000), resistor("RB", 22000)];
+      const wires = [wire("U1", "5v", "RA", "a"), wire("RA", "b", "U1", "a0"), wire("U1", "a0", "RB", "a"), wire("RB", "b", "U1", "gnd")];
+      const run = runBoth(boardCircuit(kind, hexOf("adc_bits"), parts, wires), 400);
+      const { worst, compared, where } = worstLsb(run);
+      expect(compared).toBeGreaterThan(300);
+      expect(worst, where).toBeLessThanOrEqual(1);
+      expect(samples(run, run.core).at(-1)).toBeGreaterThan(600);
+    });
+
+    it(`${kind}: analogRead of an RC charging node (100k into 10 uF) matches classic within 1 LSB`, () => {
+      const parts = [resistor("RC", 100000), capacitor("C1", 10e-6)];
+      const wires = [wire("U1", "5v", "RC", "a"), wire("RC", "b", "U1", "a0"), wire("U1", "a0", "C1", "a"), wire("C1", "b", "U1", "gnd")];
+      const run = runBoth(boardCircuit(kind, hexOf("adc_bits"), parts, wires), 2000);
+      const { worst, compared, where } = worstLsb(run);
+      expect(compared).toBeGreaterThan(1000);
+      expect(worst, where).toBeLessThanOrEqual(1);
+      const s = samples(run, run.core);
+      expect(s.at(-1)! - s[50]!).toBeGreaterThan(100);
+    });
+  }
+});
+
+describe("MCU board carried across a reload (W4-AVR P3b item 2)", () => {
+  // Classic keeps a running board through a reload and reboots it only on a new hex (SE:3416); usb_power is not
+  // live, its toggle is such a reload (orchestrator ruling, option (a)).
+  // `supplied` puts a 5 V source on the 5v pin, so the board runs with usb_power off too.
+  function reloadRun(edit: (c: SimCircuit) => SimCircuit, at: number, steps: number, usbPower = 1, supplied = false, kind: Board = "arduino_uno"): Run {
+    const parts = [resistor("R13", 1000)];
+    const wires = [wire("U1", "d13", "R13", "a"), wire("R13", "b", "U1", "gnd")];
+    if (supplied) {
+      parts.push({ id: "VS", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } } as Part);
+      wires.push(wire("VS", "pos", "U1", "5v"), wire("VS", "neg", "U1", "gnd"));
+    }
+    const before = boardCircuit(kind, hexOf("blink"), parts, wires, usbPower);
+    const classic = new SimEngine();
+    classic.load(before);
+    const core = new CoreEngine();
+    core.load(before);
+    const out: Run = { classic: [], core: [], core0: core };
+    for (let i = 1; i <= steps; i++) {
+      if (i === at) {
+        const after = edit(before);
+        classic.load(after);
+        core.load(after);
+      }
+      classic.step(H);
+      core.advance(i * H);
+      out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() } });
+      out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() } });
+    }
+    return out;
+  }
+  // Classic's edge lands a step after the core's (step-then-read), so an edge in the last steps is in one list only.
+  const d13Edges = (run: Run, frames: Frame[]) => edges(frames, run.core0.getNetIdForPin("U1", "d13")!).filter((k) => k < frames.length - 2);
+  // blink toggles D13 every 12.5 ms (125 steps); a reload at a whole number of periods would hide a reboot.
+  const AT = 3060;
+
+  it("an edit elsewhere keeps the board running: blink's toggles stay where classic's are", () => {
+    const run = reloadRun((c) => ({ ...c, components: [...c.components, resistor("RX", 4700)] }), AT, 11000);
+    const core = d13Edges(run, run.core);
+    const classic = d13Edges(run, run.classic);
+    expect(core.length).toBeGreaterThanOrEqual(2);
+    expect(classic.length).toBe(core.length);
+    classic.forEach((k, e) => expect([0, 1], `edge ${e}: ${classic.join(" ")} vs ${core.join(" ")}`).toContain(k - core[e]!));
+  });
+
+  it("a new hex reboots the board, as classic's does", () => {
+    // blink from a cold start at the reload: its toggles move by the reload's place in its period, on both.
+    const run = reloadRun((c) => ({ ...c, components: c.components.map((p) => (p.id === "U1" ? { ...p, params: { ...p.params, hex: `${p.params.hex}\n` } } : p)) }), AT, 11000);
+    const core = d13Edges(run, run.core);
+    // Classic's rebooted board drives a step late: the reset's input-low shows in the reload's frame only (a
+    // one-frame pulse, the reboot's mark); the core's board has set D13 again 4 us into that step.
+    const raw = d13Edges(run, run.classic);
+    expect(raw.slice(raw.indexOf(AT - 1), raw.indexOf(AT - 1) + 2)).toEqual([AT - 1, AT]);
+    const classic = raw.filter((k, j) => raw[j + 1] !== k + 1 && raw[j - 1] !== k - 1);
+    expect(classic.length).toBe(core.length);
+    classic.forEach((k, e) => expect([0, 1], `edge ${e}: ${classic.join(" ")} vs ${core.join(" ")}`).toContain(k - core[e]!));
+    const keptRun = reloadRun((c) => ({ ...c, components: [...c.components, resistor("RX", 4700)] }), AT, 11000);
+    expect(d13Edges(keptRun, keptRun.core)).not.toEqual(core);
+  });
+
+  // A usb_power toggle adds or drops the rail's records under the board's id; the board's own must still carry.
+  for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+    for (const [from, to] of [[1, 0], [0, 1]] as const) {
+      it(`${kind}: a usb_power toggle ${from} -> ${to} keeps the board running, as classic's`, () => {
+        const toggle = (c: SimCircuit): SimCircuit => ({ ...c, components: c.components.map((p) => (p.id === "U1" ? { ...p, params: { ...p.params, usb_power: to } } : p)) });
+        const run = reloadRun(toggle, AT, 6000, from, true, kind);
+        const core = d13Edges(run, run.core);
+        const classic = d13Edges(run, run.classic);
+        expect(core.filter((k) => k > AT).length).toBeGreaterThanOrEqual(2);
+        expect(classic.length).toBe(core.length);
+        classic.forEach((k, e) => expect([0, 1], `edge ${e}: ${classic.join(" ")} vs ${core.join(" ")}`).toContain(k - core[e]!));
+        // And not a reboot that happens to land near classic's edges: the same edges as a run that never toggled.
+        const still = reloadRun((c) => c, AT, 6000, from, true, kind);
+        expect(core).toEqual(d13Edges(still, still.core));
+      });
+    }
+  }
+
+  it("usb_power is no live param on the core", () => {
+    for (const kind of ["arduino_uno", "arduino_nano"] as const) expect(CORE_RECORD_SHAPES.get(CORE_KIND_CODES[kind])!.liveParams).toEqual([]);
   });
 });

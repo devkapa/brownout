@@ -36,6 +36,17 @@ pub struct Eeprom {
     pub interrupt: Interrupt,
 }
 
+/// W4AVR-17 (0d): `copy_from` (see `AvrBoard::copy_from`).
+impl Eeprom {
+    pub fn copy_from(&mut self, src: &Self) {
+        let Eeprom { memory, write_enabled_cycles, write_complete_cycles, interrupt } = src;
+        self.memory.clone_from(memory);
+        self.write_enabled_cycles = *write_enabled_cycles;
+        self.write_complete_cycles = *write_complete_cycles;
+        self.interrupt = *interrupt;
+    }
+}
+
 impl Eeprom {
     pub fn new(memory: Vec<u8>) -> Eeprom {
         Eeprom {

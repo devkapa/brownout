@@ -96,6 +96,23 @@ describe("mapCarry: classic's reload rules", () => {
     expect(mapCarry(vc, from, flipped)).toEqual([rec(deviceOf(flipped, "c9"), CARRY_FAMILY.capacitor, [-1.5])]);
   });
 
+  it("maps a non-board id with several records onto its last record, whatever the counts (only boards map by place)", () => {
+    // Today only a crystal (its own branch) and an MCU board compile to several records under one id; any other
+    // kind that comes to must keep the pre-board rule, so classic's identity holds. Synthetic: c1's record twice.
+    const twice = (s: CarrySource): CarrySource => {
+      const devices = [...s.compiled.devices];
+      devices.splice(deviceOf(s, "c1"), 0, devices[deviceOf(s, "c1")]!);
+      return { ...s, compiled: { ...s.compiled, devices } };
+    };
+    const from = twice(source(rc()));
+    const first = deviceOf(from, "c1");
+    const last = (s: CarrySource) => s.compiled.devices.map((d) => d.componentId).lastIndexOf("c1");
+    const same = twice(source(rc()));
+    expect(mapCarry([rec(first, CARRY_FAMILY.capacitor, [1.5])], from, same)).toEqual([rec(last(same), CARRY_FAMILY.capacitor, [1.5])]);
+    const one = source(rc());
+    expect(mapCarry([rec(first, CARRY_FAMILY.capacitor, [1.5])], from, one)).toEqual([rec(deviceOf(one, "c1"), CARRY_FAMILY.capacitor, [1.5])]);
+  });
+
   it("drops what has no match, an unknown family and an unknown version", () => {
     const from = source(rc());
     const to = source({ ...rc(), components: rc().components.filter((c) => c.id !== "c1"), wires: rc().wires.filter((w) => w.from_component !== "c1" && w.to_component !== "c1") });

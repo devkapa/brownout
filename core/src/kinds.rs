@@ -396,7 +396,10 @@ pub mod board_param {
     /// Classic `MCU_BOARD_IDLE_CURRENT_A` (or the component's `idleCurrent`).
     pub const IDLE_CURRENT: usize = 2;
     pub const COUNT: usize = 3;
-    pub const LIVE: &[usize] = &[USB_POWER];
+    /// None: a `usb_power` toggle is a reload that carries the running board
+    /// (orchestrator, option (a): classic keeps the board through it and only
+    /// a hex change reboots it), not a live edit.
+    pub const LIVE: &[usize] = &[];
 }
 
 /// The most flash words a board record carries (32 KiB of ATmega328P flash).

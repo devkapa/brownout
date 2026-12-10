@@ -287,6 +287,9 @@ pub struct Engine {
     records_buf: Vec<f64>,
     /// The last `bo_engine_carry_take` collect (W2c), likewise.
     carry_buf: Vec<f64>,
+    /// The boards the last carry stashed (`carry::FAMILY_BOARD`), owned
+    /// until the next take or this engine's drop.
+    board_tokens: crate::carry::BoardTokens,
     /// The last `bo_engine_acquire_take` (W2b), likewise.
     samples_buf: Vec<f64>,
     /// The last `bo_engine_take_charge` (W2b piece 4), likewise.
@@ -803,6 +806,7 @@ impl Engine {
         out.clear();
         clamped.kernel.solver().carry_take(now, &mut out);
         clamped.kernel.evaluator().carry_take(clamped.kernel.drivers(), &mut out);
+        self.board_tokens.replace(&out);
         self.carry_buf = out;
         searched(Ok(&self.carry_buf))
     }
@@ -1007,7 +1011,9 @@ impl Engine {
 
     pub fn load(program: &Program) -> Result<Engine, BoError> {
         clear_search_runaway();
-        searched(Self::load_program(program))
+        let engine = searched(Self::load_program(program))?;
+        crate::carry::release_loaded_boards(&program.carry);
+        Ok(engine)
     }
 
     /// [`Self::load`]'s build and settle.
@@ -1089,6 +1095,7 @@ impl Engine {
             state_buf: Vec::new(),
             records_buf: Vec::new(),
             carry_buf: Vec::new(),
+            board_tokens: Default::default(),
             samples_buf: Vec::new(),
             charge_buf: Vec::new(),
             stat_base: [0.0; STAT_COUNT],
@@ -2049,6 +2056,7 @@ impl crate::snapshot::HeapBytes for Engine {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.state_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.records_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carry_buf, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board_tokens, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.samples_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.charge_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stat_base, w); }
