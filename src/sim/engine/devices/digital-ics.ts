@@ -1437,6 +1437,40 @@ export const cd4017Model: DeviceModel = {
   },
 };
 
+const CD4511_EDGE_PINS = ["a", "b", "c", "d", "le"] as const;
+
+/**
+ * W4AVR-36: walk the edges an MCU drove onto a CD4511's BCD inputs and LE
+ * during its last step (replayMcuWrites). LE low is transparent, so the
+ * latch follows each write; an LE rise holds the BCD present at that edge,
+ * read from before its write. Without it the step-end read saw LE already
+ * high beside the digit the sketch wrote after latching (a few us later)
+ * and latched that one instead. Null when no MCU edge reached the part.
+ */
+function replay4511McuEdges(
+  ctx: DeviceContext,
+  comp: DeviceComponent,
+  x: Float64Array,
+  power: IcPowerInfo,
+  st: Record<string, number>,
+): McuReplay | null {
+  const edges = ctx.mcuInputEdges?.(comp, CD4511_EDGE_PINS);
+  if (!edges) return null;
+  let latchedBcd = st.latchedBcd ?? 0;
+  const bcd = (l: Readonly<Record<string, 0 | 1>>): number => (l.a ? 1 : 0) | (l.b ? 2 : 0) | (l.c ? 4 : 0) | (l.d ? 8 : 0);
+  const levels = replayMcuWrites(
+    edges,
+    CD4511_EDGE_PINS,
+    { le: st.lastLE ? 1 : 0 },
+    (pin) => (ctx.logicHigh(comp, pin, x, power) ? 1 : 0),
+    (before, after) => {
+      if (!after.le) latchedBcd = bcd(after);
+      else if (!before.le) latchedBcd = bcd(before);
+    },
+  );
+  return { state: { ...st, latchedBcd, lastLE: levels.le! }, levels, feedbackPins: new Map() };
+}
+
 export const cd4511Model: DeviceModel = {
   kinds: ["cd4511"],
   stamp: (ctx, comp, xGuess, _h) => {
@@ -1462,7 +1496,9 @@ export const cd4511Model: DeviceModel = {
     // LE HIGH: latch — outputs hold value present at LE rising edge.
     const power = ctx.icPowerInfo(comp, x);
     if (!power.powered) return;
-    const st = ctx.state.icState.get(comp.id) ?? defaultIcState("cd4511");
+    const committed = ctx.state.icState.get(comp.id) ?? defaultIcState("cd4511");
+    // An MCU's writes inside its last step come first (see hc595Model).
+    const st = replay4511McuEdges(ctx, comp, x, power, committed)?.state ?? committed;
 
     const leNow = ctx.logicHigh(comp, "le", x, power);
     const leRising = leNow && !(st.lastLE ?? 0);

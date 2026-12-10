@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "EDGEIC: three bytes into three chained 74HC595s, 24 LEDs",
+  "durationS": 1
+}

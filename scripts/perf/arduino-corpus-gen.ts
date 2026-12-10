@@ -98,6 +98,52 @@ function hc595(ser: string, srclk: string, rclk: string): { parts: Part[]; wires
   }
   return { parts, wires };
 }
+const LS161 = ["/clr", "clk", "a", "b", "c", "d", "enp", "gnd", "rco", "qd", "qc", "qb", "qa", "/load", "ent", "vcc"];
+const CD4511 = ["b", "c", "lt_n", "bl_n", "le", "d", "a", "gnd", "e_out", "d_out", "c_out", "b_out", "a_out", "g_out", "f_out", "vcc"];
+const CD4017 = ["q5", "q1", "q0", "q2", "q6", "q7", "q3", "gnd", "q8", "q4", "q9", "co", "clkinh", "clk", "reset", "vcc"];
+/** `ic`'s vcc/gnd on the board's 5v/gnd. */
+const supply = (ic: string): Wire[] => [w("U1", "5v", ic, "vcc"), w("U1", "gnd", ic, "gnd")];
+/** A CD4511 (U3; lt_n/bl_n high) on a common-cathode 7-segment through 330 ohm per segment. `inputs` wires a..d and le. */
+function seg7Via4511(inputs: Wire[]): { parts: Part[]; wires: Wire[] } {
+  const parts = [p("U3", "cd4511", CD4511, {}, "ic-cd4511"), p("DS1", "seg7_cc", ["a", "b", "c", "d", "e", "f", "g", "dp", "com", "com2"], {}, "seg7-cc")];
+  const wires = [...supply("U3"), w("U1", "5v", "U3", "lt_n"), w("U1", "5v", "U3", "bl_n"), ...inputs, w("DS1", "com", "U1", "gnd")];
+  for (const s of ["a", "b", "c", "d", "e", "f", "g"]) {
+    parts.push(p(`R_${s}`, "resistor", ["a", "b"], { resistance: 330 }, "resistor"));
+    wires.push(w("U3", `${s}_out`, `R_${s}`, "a"), w(`R_${s}`, "b", "DS1", s));
+  }
+  return { parts, wires };
+}
+/** A 74LS161 (U2, clocked by D2, /CLR on D3, counting always) into the 4511/7-segment (LE low). */
+function counter161(): { parts: Part[]; wires: Wire[] } {
+  const ctr = { parts: [p("U2", "74ls161", LS161, {}, "ic-74ls161")], wires: [...supply("U2"), w("U1", "d2", "U2", "clk"), w("U1", "d3", "U2", "/clr"),
+    w("U1", "5v", "U2", "/load"), w("U1", "5v", "U2", "enp"), w("U1", "5v", "U2", "ent"), ...["a", "b", "c", "d"].map((x) => w("U1", "gnd", "U2", x))] };
+  return join(ctr, seg7Via4511([w("U2", "qa", "U3", "a"), w("U2", "qb", "U3", "b"), w("U2", "qc", "U3", "c"), w("U2", "qd", "U3", "d"), w("U1", "gnd", "U3", "le")]));
+}
+/** A CD4017 (U2; clk D9, reset D10, clkinh low) with an LED (330 ohm) on Q0-Q4. */
+function chaser4017(): { parts: Part[]; wires: Wire[] } {
+  const parts = [p("U2", "cd4017", CD4017, {}, "ic-cd4017")];
+  const wires = [...supply("U2"), w("U1", "d9", "U2", "clk"), w("U1", "d10", "U2", "reset"), w("U1", "gnd", "U2", "clkinh")];
+  for (const q of ["q0", "q1", "q2", "q3", "q4"]) {
+    parts.push(p(`R_${q}`, "resistor", ["a", "b"], { resistance: 330 }, "resistor"), p(`LED_${q}`, "led", ["a", "k"], { color: "red", vf: 1.8 }, "led-red"));
+    wires.push(w("U2", q, `R_${q}`, "a"), w(`R_${q}`, "b", `LED_${q}`, "a"), w(`LED_${q}`, "k", "U1", "gnd"));
+  }
+  return { parts, wires };
+}
+/** Three 74HC595s chained QH' -> SER on D11/D12/D8 (EDGEIC's cascade), each with 8 LEDs. */
+function cascade595(): { parts: Part[]; wires: Wire[] } {
+  const first = hc595("d11", "d12", "d8");
+  const parts = [...first.parts];
+  const wires = [...first.wires];
+  for (const [ic, prev] of [["U4", "U2"], ["U5", "U4"]] as const) {
+    parts.push(p(ic, "74hc595", HC595, {}, "ic-74hc595"));
+    wires.push(...supply(ic), w("U1", "5v", ic, "/srclr"), w("U1", "gnd", ic, "/oe"), w(prev, "qh2", ic, "ser"), w("U1", "d12", ic, "srclk"), w("U1", "d8", ic, "rclk"));
+    for (const q of ["qa", "qb", "qc", "qd", "qe", "qf", "qg", "qh"]) {
+      parts.push(p(`R_${ic}${q}`, "resistor", ["a", "b"], { resistance: 330 }, "resistor"), p(`LED_${ic}${q}`, "led", ["a", "k"], { color: "red", vf: 1.8 }, "led-red"));
+      wires.push(w(ic, q, `R_${ic}${q}`, "a"), w(`R_${ic}${q}`, "b", `LED_${ic}${q}`, "a"), w(`LED_${ic}${q}`, "k", "U1", "gnd"));
+    }
+  }
+  return { parts, wires };
+}
 /** A 74HC165 holding 0xB2 on D0-D7 (D8 /PL, D9 CP, Q7 into D10), DS on Q7 when `feedback`, plus the 595 on D11-D13. */
 function readback(feedback: boolean): { parts: Part[]; wires: Wire[] } {
   const bits = [0, 1, 0, 0, 1, 1, 0, 1]; // d0..d7: 0xB2 with d7 the MSB
@@ -182,6 +228,14 @@ const entries: Entry[] = [
       p("RGB1", "rgb_led", ["r_a", "g_a", "b_a", "com_k"], { vf_r: 1.8, vf_g: 2.0, vf_b: 3.0 }, "led-rgb")],
     wires: [w("U1", "d3", "R_r", "a"), w("U1", "d5", "R_g", "a"), w("U1", "d6", "R_b", "a"), w("R_r", "b", "RGB1", "r_a"), w("R_g", "b", "RGB1", "g_a"), w("R_b", "b", "RGB1", "b_a"), w("RGB1", "com_k", "U1", "gnd")],
   },
+  // W4AVR-36 (phase 5b): clocked ICs and a display decoder driven by board pins, with pulses far shorter than a step.
+  { name: "counter_161_seg7", board: "arduino_uno", hex: hexOf("counter_161_seg7"), ...counter161(), durationS: 2, note: "W4-AVR: 74LS161 clocked by D2 pulses (/CLR on D3) into a CD4511 and a 7-segment" },
+  {
+    name: "bcd_4511", board: "arduino_nano", hex: hexOf("bcd_4511"), durationS: 2, note: "W4-AVR: BCD on D4-D7 into a CD4511 latched by D8, on a 7-segment",
+    ...seg7Via4511([w("U1", "d4", "U3", "a"), w("U1", "d5", "U3", "b"), w("U1", "d6", "U3", "c"), w("U1", "d7", "U3", "d"), w("U1", "d8", "U3", "le")]),
+  },
+  { name: "chaser_4017", board: "arduino_nano", hex: hexOf("chaser_4017"), ...chaser4017(), durationS: 2, note: "W4-AVR: CD4017 clocked by D9 pulses, reset on D10, LEDs on Q0-Q4" },
+  { name: "cascade_595", board: "arduino_uno", hex: hexOf("cascade_595"), ...cascade595(), durationS: 1, note: "EDGEIC: three bytes into three chained 74HC595s, 24 LEDs" },
   { name: "devolt_pwm_half", board: "arduino_nano", hex: devoltHex("apps/sim/lib/sim/engine/__fixtures__/pwm_half.hex"), ...led("d9"), durationS: 1, note: "devolt fixture: analogWrite(9, 128)" },
 ];
 

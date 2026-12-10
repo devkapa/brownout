@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: CD4017 clocked by D9 pulses, reset on D10, LEDs on Q0-Q4",
+  "durationS": 2
+}

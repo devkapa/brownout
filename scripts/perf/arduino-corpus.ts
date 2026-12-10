@@ -147,10 +147,22 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
       e.level[side] = high;
     }
   };
+  // W4AVR-36: the edges the board drove, counted from classic's per-step pin events. A pulse inside one step (a
+  // shiftOut or digitalWrite HIGH/LOW clock, a few us) never shows as a crossing of the sampled frames, yet a clocked
+  // IC it drives moves, so it earns the same frame allowance as an edge the frames do show.
+  const drivenPins = new Set(pinNets.keys());
+  const driven = new Map<string, 0 | 1>();
+  let drivenEdges = 0;
   for (let k = 1; k <= steps + 1; k++) {
     let t0 = performance.now();
     classic.step(H);
     tClassic += performance.now() - t0;
+    const mcu = (classic as unknown as { state: { arduinos: Map<string, { getStepPinEvents(): readonly { pin: string; level: 0 | 1 | null }[] }> } }).state.arduinos.get(board.id);
+    for (const ev of mcu?.getStepPinEvents() ?? []) {
+      if (ev.level === null || !drivenPins.has(ev.pin)) continue;
+      if ((driven.get(ev.pin) ?? 0) !== ev.level) drivenEdges++;
+      driven.set(ev.pin, ev.level);
+    }
     const c: Frame = { netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() } };
     drain("classic", classic);
     crossings("classic", c.netV, k);
@@ -225,9 +237,10 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   if (displays.core.length !== displays.classic.length || displayDiff >= 0) problems.push(`display state differs at reading ${displayDiff}: core ${displays.core[displayDiff]?.slice(0, 80)} classic ${displays.classic[displayDiff]?.slice(0, 80)}`);
   if (worstV > 1) problems.push(`V ${worstV.toFixed(2)} W0 (${whereV})`);
   if (worstI > 1) problems.push(`I ${worstI.toFixed(2)} W0 (${whereI})`);
-  if (skipped > 2 * edgeCount + 2) problems.push(`${skipped} frames a logic level apart (edges ${edgeCount})`);
+  const allowance = Math.max(edgeCount, drivenEdges);
+  if (skipped > 2 * allowance + 2) problems.push(`${skipped} frames a logic level apart (edges ${edgeCount}, driven ${drivenEdges})`);
   const verdict = problems.length > 0 ? "FAIL" : bitEqual && allLagOne && skipped === 0 && worstBusDt === 0 ? "IDENTICAL" : "AGREES";
-  const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step off the lag), skipped ${skipped}/${compared + skipped}, serial ${serial.core.length} B, bus ${bus.core.length} (dt ${(worstBusDt * 1e6).toFixed(1)} us), displays ${displays.core.length}`;
+  const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step off the lag), driven ${drivenEdges}, skipped ${skipped}/${compared + skipped}, serial ${serial.core.length} B, bus ${bus.core.length} (dt ${(worstBusDt * 1e6).toFixed(1)} us), displays ${displays.core.length}`;
   const detail = verdict === "FAIL" ? `${problems.slice(0, 4).join("; ")} | ${figures}` : `${figures}${worstV > 0 ? ` | worst V ${whereV}` : ""}`;
   const result: Result = { name, board: board.kind, verdict, detail, classicMs: tClassic / seconds, coreMs: tCore / seconds };
   if (TIMING) {

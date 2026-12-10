@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: 74LS161 clocked by D2 pulses (/CLR on D3) into a CD4511 and a 7-segment",
+  "durationS": 2
+}
