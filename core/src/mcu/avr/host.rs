@@ -245,6 +245,23 @@ impl BoardHost {
         }
     }
 
+    /// W4AVR-32: a bus event's time, as classic's `drainMcuBusEvents` places
+    /// it: a span starts after the cycle the board stood still at, so an
+    /// event logged at that very cycle (a byte typed while it was unpowered,
+    /// where the board stands) came before the loss and keeps the earlier
+    /// span's time. `time_of` gives that cycle the new time, as the board's
+    /// next instruction runs then.
+    fn event_time(&self, cycle: u64) -> f64 {
+        match self.spans.last() {
+            Some(&(from, t)) if cycle == self.origin_cycle => t + (cycle - from) as f64 / CLOCK_HZ,
+            _ if cycle > self.origin_cycle => self.time_of(cycle),
+            _ => match self.spans.iter().rev().find(|s| s.0 < cycle) {
+                Some(&(from, t)) => t + (cycle - from) as f64 / CLOCK_HZ,
+                None => self.time_of(cycle),
+            },
+        }
+    }
+
     /// The board stood still at `cycle`, which now runs at `time`: a new
     /// span from there (`_mcuClockLost`).
     fn lose_clock(&mut self, cycle: u64, time: f64) {
@@ -690,7 +707,7 @@ impl BoardHost {
         let taken: Vec<_> = self.board.cpu.p.bus.events.drain(..n).collect();
         for e in taken {
             if e.cycle() > mark {
-                out.push((self.time_of(e.cycle()), e));
+                out.push((self.event_time(e.cycle()), e));
             }
         }
         self.bus_mark = self.bus_mark.max(limit);

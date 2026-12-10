@@ -43,10 +43,10 @@ function circuit(kind: Board): SimCircuit {
 }
 
 /** The board powered only from V1 on its 5v pin (USB off), so V1 at 0 V is a power loss. */
-function supplied(kind: Board, volts: number): SimCircuit {
+function supplied(kind: Board, volts: number, hex = HEX): SimCircuit {
   return {
     components: [
-      { id: "U1", kind, pins: boardPins(kind).map((id) => ({ id })), params: { vcc: 5, hex: HEX, usb_power: 0 } } as Part,
+      { id: "U1", kind, pins: boardPins(kind).map((id) => ({ id })), params: { vcc: 5, hex, usb_power: 0 } } as Part,
       { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
       { id: "V1", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: volts } } as Part,
     ],
@@ -235,6 +235,26 @@ describe("MCU board bus event times across a power loss (W4AVR-26)", () => {
       const b = uart(core);
       expect(b.filter((e) => e.t > 0.022).length).toBeGreaterThan(5);
       expectSameUart(a, b, 10);
+    });
+
+    it(`${kind}: serial typed while unpowered lands where classic's stopped board takes it, through a rewind after power-up (W4AVR-31)`, () => {
+      const echo = readFileSync(join(FIXTURES, "serial_echo.hex"), "utf8");
+      const [classic, core] = pair(supplied(kind, 5, echo));
+      const both = [classic, core];
+      runTo(both, 203);
+      for (const e of both) e.load(supplied(kind, 0, echo));
+      runTo(both, 210);
+      for (const e of both) e.writeSerialInput("U1", "q");
+      runTo(both, 230);
+      for (const e of both) e.load(supplied(kind, 5, echo));
+      runTo(both, 231);
+      // A breakpoint set (none) rewinds a board that ran ahead to the engine's time.
+      for (const e of both) e.setMcuBreakpoints("U1", []);
+      runTo(both, 400);
+      expect(core.drainSerialOutput()["U1"]).toBe("Q");
+      expect(classic.drainSerialOutput()["U1"]).toBe("Q");
+      expectSameUart(uart(classic), uart(core), 2);
+      expectSameCpu(classic, core);
     });
   }
 });
