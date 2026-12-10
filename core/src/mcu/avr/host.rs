@@ -328,9 +328,11 @@ mod carried {
         token
     }
 
-    /// The board under `token`, taken out of the store.
+    /// A copy of the board under `token`; the store keeps it until the load
+    /// commits (`carry::release_loaded_boards`) or its owner releases it, so
+    /// a load that fails after seeding leaves it for a retry.
     pub fn claim(token: u32) -> Option<BoardHost> {
-        STORE.with(|s| s.borrow_mut().remove(&token))
+        STORE.with(|s| s.borrow().get(&token).cloned())
     }
 
     /// Drops the boards under `tokens` (those not claimed).

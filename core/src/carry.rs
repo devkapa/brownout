@@ -111,6 +111,19 @@ impl BoardTokens {
     }
 }
 
+/// The boards a load's `block` names leave the store once the load has
+/// committed: it seeded copies (`host::claim_carried`), so one that failed
+/// after seeding has taken nothing and a retry with the same block carries.
+pub fn release_loaded_boards(block: &[f64]) {
+    #[cfg(feature = "avr")]
+    if let Ok(rs) = records(block) {
+        let tokens: Vec<u32> = rs.iter().filter(|r| r.family == FAMILY_BOARD && !r.values.is_empty()).map(|r| r.values[0] as u32).collect();
+        crate::mcu::avr::host::release_carried(&tokens);
+    }
+    #[cfg(not(feature = "avr"))]
+    let _ = block;
+}
+
 impl Drop for BoardTokens {
     fn drop(&mut self) {
         self.release();

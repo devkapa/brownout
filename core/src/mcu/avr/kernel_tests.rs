@@ -305,6 +305,41 @@ fn a_reload_with_the_same_hex_carries_the_running_board() {
     assert_ne!(d13_trace(&mut cold, 0.74, 2.3), want);
 }
 
+/// W4AVR-20: a load that fails after it seeded the board (its settle
+/// fails: two sources at 1e308 in series make a node non-finite) leaves the
+/// board in the store, so a retry with the same records still carries it.
+#[test]
+fn a_load_that_fails_after_seeding_leaves_the_board_for_a_retry() {
+    let mut whole = Engine::load(&uno(BLINK)).unwrap();
+    let mut first = Engine::load(&uno(BLINK)).unwrap();
+    first.advance(0.73).unwrap();
+    let taken = first.carry_take().unwrap().to_vec();
+    let mut bad = uno(BLINK);
+    bad.options.start_time = 0.73;
+    bad.carry = taken.clone();
+    bad.node_count = 25;
+    bad.devices.push(dev(kinds::VOLTAGE_SOURCE, 25, &[23, 0], vec![1e308]));
+    bad.devices.push(dev(kinds::VOLTAGE_SOURCE, 26, &[24, 23], vec![1e308]));
+    assert!(Engine::load(&bad).is_err(), "the settle fails");
+    assert_eq!(super::host::carried_held(), 1, "the failed load leaves the board in the store");
+    let mut carried = reloaded(BLINK, 0.73, &taken);
+    assert_eq!(super::host::carried_held(), 0, "the load that commits claims it");
+    let want = d13_trace(&mut whole, 0.74, 2.3);
+    assert_eq!(d13_trace(&mut carried, 0.74, 2.3), want, "the retry carries the running board");
+}
+
+/// W4AVR-20: a cold board on a load at a nonzero start time powers up at
+/// that time, as classic's: its `ArduinoMcu` is built at the load with
+/// `cpu.cycles` 0 and the next step runs it one step, not the time before
+/// the load. So it runs as a board loaded at 0, shifted by the start time.
+#[test]
+fn a_cold_board_loaded_at_a_start_time_powers_up_then() {
+    let mut fresh = Engine::load(&uno(BLINK)).unwrap();
+    let mut late = reloaded(BLINK, 0.73, &[]);
+    // Samples 3 ms off blink's 12.5 ms grid, so a cycle's rounding cannot move an edge across one.
+    assert_eq!(d13_trace(&mut late, 0.733, 2.3), d13_trace(&mut fresh, 0.003, 2.3 - 0.73));
+}
+
 #[test]
 fn a_reload_with_another_hex_or_no_record_starts_the_board_cold() {
     let mut first = Engine::load(&uno(BLINK)).unwrap();

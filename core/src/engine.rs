@@ -1011,7 +1011,9 @@ impl Engine {
 
     pub fn load(program: &Program) -> Result<Engine, BoError> {
         clear_search_runaway();
-        searched(Self::load_program(program))
+        let engine = searched(Self::load_program(program))?;
+        crate::carry::release_loaded_boards(&program.carry);
+        Ok(engine)
     }
 
     /// [`Self::load`]'s build and settle.
