@@ -701,15 +701,17 @@ impl Engine {
 
     /// `bo_engine_board_call` (W4AVR-24): one of a board's host calls
     /// (`mcu::avr::host::BoardHost::call`); the values it gives are in
-    /// [`Self::board_buffer`] until the next call. Op 3 (serial input) is
-    /// host input, published as `seed_memory` publishes; the others read.
+    /// [`Self::board_buffer`] until the next call. Op 3 (serial input) and
+    /// the debugging ops that change the board (5 breakpoints, 6 step,
+    /// 7 resume, 11 reset) are host input, published as `seed_memory`
+    /// publishes; the others read.
     pub fn board_call(&mut self, device: u32, op: u32, args: &[f64]) -> Result<&[f64], BoError> {
         self.board_buf.clear();
         if device as usize >= self.device_count {
             return Err(BoError::invalid_argument(format!("board_call: device index {device} out of range")));
         }
         clear_search_runaway();
-        let input = op == 3;
+        let input = matches!(op, 3 | 5 | 6 | 7 | 11);
         let mut buf = std::mem::take(&mut self.board_buf);
         let result = self.kernel.board_call(DeviceId(device), op, args, &mut buf, input);
         self.board_buf = buf;

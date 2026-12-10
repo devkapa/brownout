@@ -225,6 +225,33 @@ fn busy_nano_interrupt_checkpoint_cost() {
     }
 }
 
+/// W4AVR-26, information only: the serial receiver's checkpoint (kept
+/// while RXEN is on, W4AVR-24) on a busy Nano (busy_noint, a read every few
+/// cycles) and an idle one (nano_idle), host ms per simulated second, best
+/// of 5. "rx" sets UCSR0B's RXEN as Serial.begin does (no byte arrives, so
+/// the checkpoint is the only difference).
+#[test]
+#[ignore]
+fn serial_receiver_checkpoint_cost() {
+    for (name, hex) in [("busy", include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex")), ("idle", include_str!("../../../../test/sim/engine/__fixtures__/nano_idle.hex"))] {
+        for rx in [false, true] {
+            let mut best = f64::INFINITY;
+            for _ in 0..5 {
+                let mut host = BoardHost::new(hex_words(hex), 0.0);
+                run(&mut host, 0.05, 13, |_| true, |_, _| false, &[]);
+                if rx {
+                    host.board.cpu.data[0xC1] |= 0x10;
+                }
+                let t = std::time::Instant::now();
+                run(&mut host, 0.55, 13, |_| true, |now, p| p == 3 && (now * 1000.0) as u64 % 2 == 1, &[]);
+                best = best.min(t.elapsed().as_secs_f64() * 2000.0);
+                assert_eq!(host.board.cpu.usart_rx_enable(), rx);
+            }
+            eprintln!("SERIALCP {name} rx={rx}: {best:.2} ms per sim s");
+        }
+    }
+}
+
 const PWM_LEVELS: &str = include_str!("../../../../test/sim/engine/__fixtures__/pwm_levels.hex");
 
 /// W4AVR-21: analogWrite's compare-match outputs (OCnx) reach the host as

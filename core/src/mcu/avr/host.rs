@@ -21,6 +21,7 @@
 //! loss by up to one engine step.
 
 use super::board::{AvrBoard, Stop, BOARD_PINS};
+use super::debug::Debugger;
 use super::gpio::PinState;
 
 pub const CLOCK_HZ: f64 = 16e6;
@@ -71,6 +72,16 @@ pub struct BoardHost {
     /// the checkpoint and the replay's end again; these marks drop them.
     serial_mark: u64,
     bus_mark: u64,
+    /// W4AVR-26: the clock's earlier spans, oldest first: (first cycle,
+    /// its time). The current span is `origin_cycle`/`origin_time`. Time
+    /// the board loses (unpowered or paused) starts a new span at the
+    /// cycle it stood still at, so a bus event made before the loss keeps
+    /// its time however late it is drained (classic `_mcuClocks`).
+    spans: Vec<(u64, f64)>,
+    /// W4AVR-26: breakpoints, step and pause (`ArduinoMcu`'s debugging).
+    dbg: Debugger,
+    /// When the board paused (the time of the cycle it paused at).
+    paused_time: f64,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -98,11 +109,28 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0 }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0 }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
-        self.origin_time + (cycle - self.origin_cycle) as f64 / CLOCK_HZ
+        if cycle >= self.origin_cycle {
+            return self.origin_time + (cycle - self.origin_cycle) as f64 / CLOCK_HZ;
+        }
+        // Cold: only an event older than the last lost time lands here.
+        match self.spans.iter().rev().find(|s| s.0 <= cycle) {
+            Some(&(from, t)) => t + (cycle - from) as f64 / CLOCK_HZ,
+            None => self.origin_time - (self.origin_cycle - cycle) as f64 / CLOCK_HZ,
+        }
+    }
+
+    /// The board stood still at `cycle`, which now runs at `time`: a new
+    /// span from there (`_mcuClockLost`).
+    fn lose_clock(&mut self, cycle: u64, time: f64) {
+        if cycle != self.origin_cycle {
+            self.spans.push((self.origin_cycle, self.origin_time));
+        }
+        self.origin_cycle = cycle;
+        self.origin_time = time;
     }
 
     /// The first cycle at or after `t`.
@@ -143,8 +171,12 @@ impl BoardHost {
         }
         if let Some(off) = self.off_since.take() {
             // The lost clock: everything not yet shown slides by the outage.
+            // Cycles before the loss keep their times (a bus event made
+            // then and drained later); the run-ahead past it slides.
             let shift = now - off;
-            self.origin_time += shift;
+            let split = self.cycle_at(off).clamp(self.origin_cycle, self.board.cpu.cycles.max(self.origin_cycle));
+            let at = self.time_of(split) + shift;
+            self.lose_clock(split, at);
             if let Some(p) = self.pending.as_mut() {
                 p.at += shift;
             }
@@ -155,6 +187,20 @@ impl BoardHost {
         self.take_inputs(now, &level);
         let mut changed = self.show_due(now);
         loop {
+            if self.dbg.paused_at().is_some() {
+                break;
+            }
+            if let Some(p) = self.pending.filter(|p| p.stop == Stop::Paused && p.at <= now) {
+                // The board stands before the instruction it paused on; it
+                // runs nothing (and keeps no checkpoint) until resumed.
+                self.dbg.pause((self.board.cpu.pc as u32) * 2);
+                self.paused_time = p.at;
+                self.pending = None;
+                if let Some(cp) = self.checkpoint.take() {
+                    self.spare.0 = Some(cp);
+                }
+                break;
+            }
             match self.pending {
                 Some(p) if p.at > now => break,
                 Some(p) => match p.stop {
@@ -177,7 +223,7 @@ impl BoardHost {
                             }
                         }
                     }
-                    Stop::Edge | Stop::Deadline | Stop::Watch => {}
+                    Stop::Edge | Stop::Deadline | Stop::Watch | Stop::Paused => {}
                 },
                 None => {}
             }
@@ -197,7 +243,12 @@ impl BoardHost {
             } else if let Some(cp) = self.checkpoint.take() {
                 self.spare.0 = Some(cp);
             }
-            let stop = self.board.advance(end, true);
+            let stop = if self.dbg.active() {
+                self.board.advance_debug(end, true, &mut self.dbg)
+            } else {
+                self.dbg.resuming = false;
+                self.board.advance(end, true)
+            };
             let edges = self.board.take_edges();
             if let Some(cp) = self.checkpoint.as_mut() {
                 cp.produced = edges.len();
@@ -306,6 +357,13 @@ impl BoardHost {
         self.origin_cycle + if c > 0.0 { c as u64 } else { 0 }
     }
 
+    /// The last cycle a drain at `now` hands out: the last whose time has
+    /// come, but never past where the board stands (a paused or unpowered
+    /// board's clock has not moved on yet: its next cycles run later).
+    fn drain_limit(&self, now: f64) -> u64 {
+        self.cycle_by(now).min(self.board.cpu.cycles)
+    }
+
     /// The last cycle whose time has come at `now` (the same tolerance).
     fn cycle_by(&self, now: f64) -> u64 {
         let c = ((now - self.origin_time) * CLOCK_HZ + 1e-6).floor();
@@ -316,7 +374,7 @@ impl BoardHost {
     /// whose time has come at `now`, oldest first. A board that ran ahead
     /// keeps the later ones for a later call.
     pub fn serial_take(&mut self, now: f64) -> Vec<u8> {
-        let limit = self.cycle_by(now);
+        let limit = self.drain_limit(now);
         let mark = self.serial_mark;
         let Some(u) = self.board.cpu.p.usart.as_mut() else { return Vec::new() };
         let mut out = Vec::new();
@@ -341,6 +399,12 @@ impl BoardHost {
     /// 4 write 5 read, b address or value, c read, d ack), 2 SPI (a mosi,
     /// b miso)), 3 serial input (`args` the bytes; returns true: evaluate
     /// the board again), 4 EEPROM (the bytes).
+    /// W4AVR-26, debugging (`ArduinoMcu`'s): 5 set breakpoints (`args` the
+    /// program byte addresses), 6 step (`args` min SP, then the addresses),
+    /// 7 resume, 11 reset, each returning true (evaluate again); 8 paused
+    /// at (the address, or nothing while running), 9 debug snapshot (pc,
+    /// sp, sreg, cycles, r0..r31), 10 read data (`args` address, length:
+    /// the bytes).
     pub fn call(&mut self, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
         use super::bus::{BusEvent, I2cKind};
         match op {
@@ -377,6 +441,47 @@ impl BoardHost {
                 return Ok(true);
             }
             4 => out.extend(self.eeprom().into_iter().map(f64::from)),
+            5 | 6 => {
+                if args.iter().any(|&v| !(0.0..=f64::from(u32::MAX)).contains(&v) || v.fract() != 0.0) {
+                    return Err("debug: addresses and the stack floor must be whole and not negative".to_string());
+                }
+                let words: Vec<u32> = args.iter().map(|&v| v as u32).collect();
+                if op == 5 {
+                    self.dbg.set_breakpoints(&words);
+                    self.debug_from(now);
+                } else {
+                    let Some((&min_sp, addresses)) = words.split_first() else { return Err("debug step: no stack floor".to_string()) };
+                    let paused = self.dbg.paused_at().is_some();
+                    self.dbg.step_to(addresses, min_sp.min(u32::from(u16::MAX)) as u16);
+                    if paused {
+                        self.unpause(now);
+                    } else {
+                        self.debug_from(now);
+                    }
+                }
+                return Ok(true);
+            }
+            7 => {
+                if self.dbg.paused_at().is_some() {
+                    self.dbg.resume();
+                    self.unpause(now);
+                }
+                return Ok(true);
+            }
+            8 => out.extend(self.dbg.paused_at().map(f64::from)),
+            9 => {
+                let cpu = &self.board.cpu;
+                out.extend_from_slice(&[f64::from(cpu.pc as u32 * 2), f64::from(cpu.sp()), f64::from(cpu.sreg()), cpu.cycles as f64]);
+                out.extend(cpu.data[..32].iter().map(|&b| f64::from(b)));
+            }
+            10 => {
+                let n = |k: usize| args.get(k).copied().unwrap_or(0.0).max(0.0).min(1e9) as usize;
+                out.extend(self.board.cpu.read_data_range(n(0), n(1)).into_iter().map(f64::from));
+            }
+            11 => {
+                self.reset(now);
+                return Ok(true);
+            }
             _ => return Err(format!("board call: unknown op {op}")),
         }
         Ok(false)
@@ -385,7 +490,7 @@ impl BoardHost {
     /// W4AVR-24, `ArduinoMcu.drainBusEvents`: the bus events whose time has
     /// come at `now`, each with its start time, and the board's dropped count.
     pub fn bus_take(&mut self, now: f64) -> (Vec<(f64, super::bus::BusEvent)>, u64) {
-        let limit = self.cycle_by(now);
+        let limit = self.drain_limit(now);
         let mark = self.bus_mark;
         let mut out = Vec::new();
         let n = self.board.cpu.p.bus.events.iter().take_while(|e| e.cycle() <= limit).count();
@@ -396,7 +501,56 @@ impl BoardHost {
             }
         }
         self.bus_mark = self.bus_mark.max(limit);
+        // Spans no event still held (nor a replay from the checkpoint) can
+        // fall in are dropped.
+        let keep = self.checkpoint.as_ref().map_or(self.bus_mark, |cp| cp.board.cpu.cycles.min(self.bus_mark));
+        let old = self.spans.iter().enumerate().take_while(|&(k, _)| self.spans.get(k + 1).map_or(self.origin_cycle, |n| n.0) <= keep).count();
+        self.spans.drain(..old);
         (out, self.board.cpu.bus_dropped())
+    }
+
+    /// Breakpoints or a step set while the board runs take effect from
+    /// `now`: a board that ran past it is brought back (its checkpoint) so
+    /// the checks run from there; with no checkpoint, from where it stands.
+    fn debug_from(&mut self, now: f64) {
+        if self.off_since.is_none() && self.dbg.paused_at().is_none() {
+            self.rewind_to(self.cycle_near(now), 0);
+        }
+    }
+
+    /// A paused board resumed at `now`: the cycle it stood at runs at `now`
+    /// (the time paused is lost, as classic's), from the evaluation the
+    /// caller makes at `now`.
+    fn unpause(&mut self, now: f64) {
+        let c = self.board.cpu.cycles;
+        if now > self.paused_time {
+            self.lose_clock(c, now);
+        }
+        self.pending = Some(Pending { at: now.max(self.paused_time), stop: Stop::Deadline });
+    }
+
+    /// `SimEngine.resetArduino`: a new machine from the same flash, its
+    /// clock booted at `now` (cycle 0), its serial and bus buffers empty,
+    /// its pins inputs; breakpoints stay, a pause and a step do not.
+    fn reset(&mut self, now: f64) {
+        self.board = AvrBoard::new((*self.board.cpu.prog).clone());
+        for (pin, s) in self.shown.iter_mut().enumerate() {
+            *s = self.board.drive_state(pin);
+        }
+        self.origin_time = now;
+        self.origin_cycle = 0;
+        self.spans.clear();
+        self.pending = Some(Pending { at: now, stop: Stop::Deadline });
+        self.queued.clear();
+        self.given = 0;
+        self.checkpoint = None;
+        self.spare.0 = None;
+        self.serial_mark = 0;
+        self.bus_mark = 0;
+        self.dbg.on_reset();
+        if self.off_since.is_some() {
+            self.off_since = Some(now);
+        }
     }
 
     /// W4AVR-24, `ArduinoMcu.writeSerialInput`: `bytes` queue on the
@@ -522,6 +676,9 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.spare, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.serial_mark, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.bus_mark, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spans, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dbg, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.paused_time, w); }
         n
     }
 }

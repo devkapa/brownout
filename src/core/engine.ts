@@ -71,7 +71,7 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
-import type { McuBusEvent } from "../sim/engine/mcu.js";
+import type { McuBusEvent, McuDebugSnapshot } from "../sim/engine/mcu.js";
 import { BOARD_KINDS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
@@ -1116,6 +1116,61 @@ export class CoreEngine implements EngineReadout {
   readMcuEeprom(componentId: string): Uint8Array | null {
     const device = this._boardDevices().get(componentId);
     return device === undefined ? null : Uint8Array.from(this._boardCall(device, 4));
+  }
+
+  /**
+   * W4AVR-26: classic's source-level debugging (SimEngine.setMcuBreakpoints, stepMcu, resumeMcu, pausedMcus,
+   * mcuDebugSnapshot, readMcuData, resetArduino). Breakpoints and step targets are program byte addresses; a board
+   * pauses before the instruction there, at the engine time that instruction is due, and runs nothing while paused
+   * while the rest of the circuit carries on. Calls that change a board take effect at the engine's time.
+   */
+  setMcuBreakpoints(componentId: string, addresses: readonly number[]): void {
+    this._boardInput(componentId, 5, Float64Array.from(addresses));
+  }
+
+  /** Resumes a paused board until it reaches one of `addresses` with its stack pointer at or above `minSp`. */
+  stepMcu(componentId: string, addresses: readonly number[], minSp: number): void {
+    this._boardInput(componentId, 6, Float64Array.from([minSp, ...addresses]));
+  }
+
+  resumeMcu(componentId: string): void {
+    this._boardInput(componentId, 7);
+  }
+
+  /** Reset (restart) the board: its clock boots at the engine's time. */
+  resetArduino(componentId: string): void {
+    this._boardInput(componentId, 11);
+  }
+
+  /** Paused boards, keyed by component id, with the address each is paused at; {} while all run. */
+  pausedMcus(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [id, device] of this._boardDevices()) {
+      const at = this._boardCall(device, 8);
+      if (at.length > 0) out[id] = at[0]!;
+    }
+    return out;
+  }
+
+  /** The board's CPU (PC as a byte address, SP, SREG, a copy of r0-r31, cycles); a running board's as it stands. */
+  mcuDebugSnapshot(componentId: string): McuDebugSnapshot | null {
+    const device = this._boardDevices().get(componentId);
+    if (device === undefined) return null;
+    const v = this._boardCall(device, 9);
+    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)) };
+  }
+
+  /** A copy of `length` bytes of the board's data space from `address`, cut short at RAMEND. */
+  readMcuData(componentId: string, address: number, length: number): Uint8Array | null {
+    const device = this._boardDevices().get(componentId);
+    return device === undefined ? null : Uint8Array.from(this._boardCall(device, 10, Float64Array.from([address, length])));
+  }
+
+  private _boardInput(componentId: string, op: number, args?: Float64Array): void {
+    const device = this._boardDevices().get(componentId);
+    if (device === undefined) return;
+    this._boardCall(device, op, args);
+    this._publishReadouts();
   }
 
   /** Board component id -> its board record (the first record compileBoardKind writes). */
