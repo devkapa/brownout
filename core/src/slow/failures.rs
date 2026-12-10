@@ -33,6 +33,11 @@ pub enum FailureKind {
     FuseTripped = 2,
     LedFailed = 3,
     OutputSag = 4,
+    /// W4AVR-25: an MCU board's supply past its chip's absolute maximum
+    /// (classic `_checkMcuSupplyOvervoltage`). Latched by the board's own
+    /// evaluation (`devices::ics`), not by a stress integrator; it changes
+    /// no stamp.
+    SupplyOvervoltage = 5,
 }
 
 impl FailureKind {
@@ -41,7 +46,7 @@ impl FailureKind {
     }
 
     pub fn from_code(code: f64) -> Option<FailureKind> {
-        [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag].into_iter().find(|k| k.code() == code)
+        [FailureKind::ResistorOverload, FailureKind::FuseTripped, FailureKind::LedFailed, FailureKind::OutputSag, FailureKind::SupplyOvervoltage].into_iter().find(|k| k.code() == code)
     }
 }
 
@@ -447,6 +452,7 @@ impl crate::snapshot::HeapBytes for FailureKind {
             FailureKind::FuseTripped => 0,
             FailureKind::LedFailed => 0,
             FailureKind::OutputSag => 0,
+            FailureKind::SupplyOvervoltage => 0,
         }
     }
 }

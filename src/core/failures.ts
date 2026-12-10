@@ -13,6 +13,8 @@
 
 import type { Net } from "../sim/engine/graph.js";
 import {
+  MCU_SUPPLY_ABS_MAX,
+  mcuSupplyOvervoltageMessage,
   missingFlybackWarning,
   railIcPowerChatterDetail,
   railIcPowerChatterMessage,
@@ -35,13 +37,12 @@ export const CORE_RECORD_STRIDE = 7;
 export const CORE_RECORD_CHANNEL = { failures: 0, warnings: 1, ptcTripped: 2, latchLog: 3 } as const;
 
 /**
- * The failure kinds the core records. Classic's other kinds stay off this
- * list: `supply_overvoltage` (0.6.8) latches on an MCU board's supply, and
- * MCU boards never compile to the core (unsupported-kind), so no core record
- * names one. Keeping the type narrow keeps `failureFromRecord`'s switch
- * exhaustive when classic adds a kind.
+ * The failure kinds the core records: since W4AVR-25 every one classic has,
+ * `supply_overvoltage` (code 5) latched by an MCU board's own evaluation.
+ * Keeping the type narrow keeps `failureFromRecord`'s switch exhaustive when
+ * classic adds a kind.
  */
-export type CoreFailureKind = Extract<SimFailureKind, "resistor_overload" | "fuse_tripped" | "led_failed" | "output_sag">;
+export type CoreFailureKind = Extract<SimFailureKind, "resistor_overload" | "fuse_tripped" | "led_failed" | "output_sag" | "supply_overvoltage">;
 
 /** Failure codes on channels 0 and 3. */
 export const CORE_FAILURE_KIND_BY_CODE: ReadonlyMap<number, CoreFailureKind> = new Map([
@@ -49,6 +50,7 @@ export const CORE_FAILURE_KIND_BY_CODE: ReadonlyMap<number, CoreFailureKind> = n
   [2, "fuse_tripped"],
   [3, "led_failed"],
   [4, "output_sag"],
+  [5, "supply_overvoltage"],
 ]);
 
 /**
@@ -231,6 +233,19 @@ export function failureFromRecord(record: CoreSlowRecord, names: RecordNames): {
           limit,
           message: outputSagMessage(componentId, pinId, high, value),
         },
+      };
+    }
+    case "supply_overvoltage": {
+      // The board record's pin 0 is its `5v` (compile/boards.ts); the rating is classic's own table.
+      const pinId = pinIdOf(names, record);
+      const boardKind = names.devices[record.device]?.kind;
+      const rating = MCU_SUPPLY_ABS_MAX[boardKind as keyof typeof MCU_SUPPLY_ABS_MAX];
+      if (rating === undefined || rating.pin !== pinId) {
+        throw new Error(`records: supply_overvoltage on device ${record.device}, a ${boardKind}, pin ${pinId}`);
+      }
+      return {
+        key: failureKey(kind, componentId, pinId),
+        failure: { componentId, kind, pinId, since, value, limit, message: mcuSupplyOvervoltageMessage(componentId, rating, value) },
       };
     }
   }

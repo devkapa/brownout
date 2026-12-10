@@ -782,6 +782,14 @@ pub trait PartitionSolver {
     /// a solver with no watches ignores it.
     fn set_board_watches(&mut self, _device: DeviceId, _pins: u32) {}
 
+    /// W4AVR-25: latches `supply_overvoltage` on the MCU board `device`'s
+    /// `5v` (its record's pin 0) at `now` when `value > limit`, unless that
+    /// key is latched already (classic `_checkMcuSupplyOvervoltage`). A
+    /// latch made at `now` by an earlier delta takes this later value, or is
+    /// taken back when this one is not past `limit` (`SlowState::
+    /// resettle_latch`). Default: a solver with no slow state ignores it.
+    fn latch_supply_overvoltage(&mut self, _device: DeviceId, _now: f64, _value: f64, _limit: f64) {}
+
     /// A flag that reads `true` exactly while [`Self::power_holds`] is not
     /// empty, shared with the kernel at its construction: the kernel reads
     /// it instead of calling through the trait object at every delta pass
@@ -1110,6 +1118,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
         (**self).set_board_watches(device, pins)
+    }
+
+    fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
+        (**self).latch_supply_overvoltage(device, now, value, limit)
     }
 
     fn holds_flag(&self) -> Option<Rc<std::cell::Cell<bool>>> {
@@ -7037,6 +7049,23 @@ impl PartitionSolver for PartitionedSolver {
     #[cfg(feature = "avr")]
     fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
         self.board_watches(device, pins);
+    }
+
+    fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
+        let key = crate::slow::LatchKey { device: device.0, code: crate::slow::failures::FailureKind::SupplyOvervoltage as u32, pin: 0 };
+        let over = value > limit;
+        match self.slow.latched().iter().find(|r| r.key() == key) {
+            // Latched at this instant from an earlier delta: the latest
+            // evaluation's voltages are the instant's own.
+            Some(r) if r.since == now && (r.value != value || !over) => {
+                self.sw().resettle_latch(key, now, over.then_some(value));
+            }
+            Some(_) => {}
+            None if over => {
+                self.sw().latch(crate::slow::LatchRecord { device: device.0, code: key.code, pin: 0, since: now, value, limit, aux: 0.0 }, false);
+            }
+            None => {}
+        }
     }
 
     fn holds_flag(&self) -> Option<Rc<std::cell::Cell<bool>>> {

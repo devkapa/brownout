@@ -42,7 +42,8 @@ export interface CoreNodeBuild {
   nodeCount: number;
   /**
    * Internal solver nodes (W1h, spec 7.15): the crystal's motional midpoint `m`, keyed by the owning component's id
-   * (a USB-powered Nano has a second one, VUSB, under `nanoVusbNodeKey`). They sit AFTER every net row, at `nodeCount`, `nodeCount + 1`, ... in
+   * (a USB-powered Nano has a second one, VUSB, under `nanoVusbNodeKey`; a USB-powered Uno's second one sits between
+   * its polyfuse F1 and the host and FET resistance, under `unoF1NodeKey`). They sit AFTER every net row, at `nodeCount`, `nodeCount + 1`, ... in
    * circuit order, so every net keeps classic's node number. They are not nets: `netIdOfNode` stops at `nodeCount`,
    * so no readout (`netV`, probes) can name one, and the section-anchor pass walks `nodeCount` only, so none can be
    * a section's anchor. Empty for a circuit with no crystal.
@@ -64,6 +65,11 @@ function hasInternalNode(component: SimCircuit["components"][number]): boolean {
 /** The key of a USB-powered Nano's second internal node, VUSB (compile/boards.ts): after its `m`, before the next part's. */
 export function nanoVusbNodeKey(componentId: string): string {
   return `${componentId}\u0000vusb`;
+}
+
+/** The key of a USB-powered Uno's second internal node, between F1 and the host and FET resistance (compile/boards.ts). */
+export function unoF1NodeKey(componentId: string): string {
+  return `${componentId}\u0000f1`;
 }
 
 export function buildCoreNodes(circuit: SimCircuit): CoreNodeBuild {
@@ -99,6 +105,7 @@ export function buildCoreNodes(circuit: SimCircuit): CoreNodeBuild {
     if (internalNodes.has(component.id)) continue; // a duplicate id is declined (sources.ts), and shares the node
     internalNodes.set(component.id, netIdOfNode.length + internalNodes.size);
     if (component.kind === "arduino_nano") internalNodes.set(nanoVusbNodeKey(component.id), netIdOfNode.length + internalNodes.size);
+    if (component.kind === "arduino_uno") internalNodes.set(unoF1NodeKey(component.id), netIdOfNode.length + internalNodes.size);
   }
 
   return {

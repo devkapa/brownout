@@ -70,6 +70,9 @@ struct AvrState {
     /// W4-AVR P3b: the board pins last asked to be watched
     /// (`DriverRequest::BoardWatches`).
     watched: u32,
+    /// W4AVR-25: whether the last evaluation saw the supply past its
+    /// absolute maximum (`DriverRequest::SupplyOvervoltage`).
+    over: bool,
 }
 
 impl Clone for Family {
@@ -809,6 +812,18 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         None => None,
     };
     state.host.service(now, power.powered, level, adc);
+    // Classic `_checkMcuSupplyOvervoltage` (W4AVR-25): the supply past the
+    // ATmega328P's absolute maximum latches `supply_overvoltage`, stamping
+    // nothing. Asked at every evaluation while it holds, and once more on
+    // the evaluation that sees it back under: the solver keeps an earlier
+    // instant's latch, settles one made this instant on the latest
+    // voltages, and `resetFailures` clearing it lets the next one in.
+    let v_supply = voltages[ic.vcc.node] - voltages[ic.gnd.node];
+    let over = v_supply > BOARD_SUPPLY_ABS_MAX;
+    if over || state.over {
+        out.push(DriverRequest::SupplyOvervoltage { device: DeviceId(device_index as u32), value: v_supply, limit: BOARD_SUPPLY_ABS_MAX });
+    }
+    state.over = over;
     let watch = state.host.board.interrupt_inputs();
     if watch != state.watched {
         state.watched = watch;
@@ -840,12 +855,17 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     state.armed = next;
 }
 
+/// The ATmega328P's absolute maximum VCC (datasheet, Absolute Maximum
+/// Ratings: -0.5 V to 6.0 V), classic `MCU_SUPPLY_ABS_MAX` for both boards.
+#[cfg(feature = "avr")]
+const BOARD_SUPPLY_ABS_MAX: f64 = 6.0;
+
 /// A board's family state from its record: the flash words after the pin
 /// flags, the board powered (and its clock started) from `start`.
 #[cfg(feature = "avr")]
 fn board_family(device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    Family::Avr(Box::new(AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0 }))
+    Family::Avr(Box::new(AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false }))
 }
 
 #[cfg(not(feature = "avr"))]
@@ -3136,6 +3156,7 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.armed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tag, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watched, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
         n
     }
 }

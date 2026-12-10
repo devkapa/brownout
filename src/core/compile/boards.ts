@@ -12,7 +12,12 @@
  * The supply is existing records, no new solver physics (classic `stamp`,
  * case "arduino_uno"): with `usb_power` on, the Uno's USB branch is a
  * `voltage_source` of `vcc` behind `unoUsbPathResistance(false)` into `5v`
- * (an internal node `m` between them, topology.ts), and every board has its
+ * (an internal node `m` between them, topology.ts): the host and FET
+ * resistance into a second internal node, then F1 (W4AVR-25) as a `ptc_fuse`
+ * record of classic's `UNO_USB_PTC_R` and `UNO_USB_PTC_I_HOLD`, so it trips and
+ * recovers on the slow pass's PTC as classic's `_updateUnoUsbPolyfuse` runs
+ * the shared `advancePtcTrip` on the same series current (ptc.ts), and
+ * `getPtcTripped()` names the board. Every board has its
  * idle load `_stampBoardIdleLoad`: a resistor `5v`-`gnd` of
  * `max(0.01, vcc / idleCurrent)` while `idleCurrent > 0`. The Nano's USB path
  * is the same source behind `NANO_USB_HOST_R` into a second internal node VUSB,
@@ -25,14 +30,16 @@ import { parseIntelHex } from "../../sim/engine/arduino.js";
 import { CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
 import type { ProgramPinInput } from "../format.js";
 import type { KindCompileContext, SimComponent } from "./seam.js";
-import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix } from "./topology.js";
+import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix, unoF1NodeKey } from "./topology.js";
 
 export const BOARD_KINDS: ReadonlySet<string> = new Set(["arduino_uno", "arduino_nano"]);
 
 /** Classic MCU_BOARD_IDLE_CURRENT_A. */
 const IDLE_CURRENT_A: Readonly<Record<string, number>> = { arduino_uno: 0.045, arduino_nano: 0.02 };
-/** Classic unoUsbPathResistance(false): host 0.2 + polyfuse 0.15 + FET 0.07 ohm. */
-const UNO_USB_PATH_R = 0.2 + 0.15 + 0.07;
+/** Classic unoUsbPathResistance less F1: host 0.2 + FET 0.07 ohm. */
+const UNO_USB_HOST_FET_R = 0.2 + 0.07;
+/** Classic UNO_USB_PTC_R and UNO_USB_PTC_I_HOLD (the MF-MSMF050-2), as `ptc_fuse` params `[rNormal, iHold]`. */
+const UNO_USB_PTC: readonly number[] = [0.15, 0.5];
 /** Classic NANO_USB_HOST_R: the host 0.2 ohm plus D1's lumped bulk 0.07 ohm. */
 const NANO_USB_HOST_R = 0.2 + 0.07;
 /** Classic NANO_USB_SCHOTTKY_IS / _N and SCHOTTKY_FIT_VT_25C (the MBR0520LT1 fit, at 25 C whatever the ambient). */
@@ -133,7 +140,11 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
     const mPin = internalPin(m, component.id, "\u0000usb");
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.voltage_source, componentIndex, pins: [mPin, gnd], params: [vcc] });
     if (kind === "arduino_uno") {
-      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, v5], params: [UNO_USB_PATH_R] });
+      const f1 = ctx.built.internalNodes.get(unoF1NodeKey(component.id));
+      if (f1 === undefined) throw new Error(`compileBoardKind: ${component.id} has no F1 node`);
+      const f1Pin = internalPin(f1, component.id, "\u0000f1");
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, f1Pin], params: [UNO_USB_HOST_FET_R] });
+      ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.ptc_fuse, componentIndex, pins: [f1Pin, v5], params: [...UNO_USB_PTC] });
     } else {
       const vusb = ctx.built.internalNodes.get(nanoVusbNodeKey(component.id));
       if (vusb === undefined) throw new Error(`compileBoardKind: ${component.id} has no VUSB node`);

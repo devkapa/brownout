@@ -230,7 +230,7 @@ impl<E: Clone> JournaledTable<E> {
 
 /// A failure key as `bo_engine_records` names it, as plain integers: the
 /// device record index, the failure code (1 `resistor_overload`, 2
-/// `fuse_tripped`, 3 `led_failed`, 4 `output_sag`) and the pin index, or `-1`
+/// `fuse_tripped`, 3 `led_failed`, 4 `output_sag`, 5 `supply_overvoltage`) and the pin index, or `-1`
 /// for none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LatchKey {
@@ -531,6 +531,35 @@ impl SlowState {
             return false;
         }
         self.book.get_mut(0).order.retain(|r| r.key() != key);
+        true
+    }
+
+    /// W4AVR-25: settles a failure an MCU board latched at `now` on the
+    /// instant's later voltages (`supply_overvoltage`): classic latches on
+    /// the accepted step, and a board evaluated inside the instant's delta
+    /// cycle can see a solution the instant then moves (a supply's limit
+    /// regime committing). `Some(value)` puts the record's value (in the
+    /// latch order and the log) to `value`; `None` takes the latch back out
+    /// of both. A record latched before `now` is left as it is: it stays
+    /// latched once the supply comes back down, as classic's. Returns
+    /// whether a record changed.
+    pub fn resettle_latch(&mut self, key: LatchKey, now: f64, value: Option<f64>) -> bool {
+        let book = self.book.get(0);
+        if !book.order.iter().any(|r| r.key() == key && r.since == now) {
+            return false;
+        }
+        let book = self.book.get_mut(0);
+        match value {
+            Some(v) => {
+                for r in book.order.iter_mut().chain(book.log.iter_mut()).filter(|r| r.key() == key && r.since == now) {
+                    r.value = v;
+                }
+            }
+            None => {
+                book.order.retain(|r| !(r.key() == key && r.since == now));
+                book.log.retain(|r| !(r.key() == key && r.since == now));
+            }
+        }
         true
     }
 

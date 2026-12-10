@@ -1304,7 +1304,7 @@ const MICROBIT_USB_PATH_R = 0.02;
 // board) latches a supply_overvoltage failure. The failure changes no stamp:
 // the engine does not know how the chip would fail, only that it is outside
 // what the datasheet allows.
-const MCU_SUPPLY_ABS_MAX: Readonly<Record<
+export const MCU_SUPPLY_ABS_MAX: Readonly<Record<
   "arduino_uno" | "arduino_nano" | "raspberry_pi_pico" | "upduino" | "microbit",
   { pin: string; chip: string; maxV: number; source: string }
 >> = {
@@ -1321,6 +1321,18 @@ const MCU_SUPPLY_ABS_MAX: Readonly<Record<
   // +3.9 V. The micro:bit V1's 3V pad is the nRF51822's VDD rail (+V_TGT).
   microbit: { pin: "3v", chip: "nRF51822", maxV: 3.9, source: "VDD" },
 };
+
+/** The supply_overvoltage message, shared with the core's records (core/failures.ts). */
+export function mcuSupplyOvervoltageMessage(
+  componentId: string,
+  rating: { pin: string; chip: string; maxV: number; source: string },
+  v: number,
+): string {
+  return (
+    `${componentId}.${rating.pin} reached ${v.toFixed(2)} V, past the ${rating.chip}'s ${rating.maxV.toFixed(rating.maxV % 1 === 0 ? 1 : 2)} V absolute maximum ${rating.source}. ` +
+    "A real chip can be damaged at this voltage; the simulator keeps running it and does not model how it would fail."
+  );
+}
 
 // S18b — see hcsr04MaxStepH()'s doc comment: a hard cap on outer step size,
 // comfortably under the fixed 250 µs TRIG-fall-to-ECHO-rise delay, applied
@@ -6848,9 +6860,7 @@ export class SimEngine {
       since: this.simTime + h,
       value: v,
       limit: rating.maxV,
-      message:
-        `${comp.id}.${rating.pin} reached ${v.toFixed(2)} V, past the ${rating.chip}'s ${rating.maxV.toFixed(rating.maxV % 1 === 0 ? 1 : 2)} V absolute maximum ${rating.source}. ` +
-        "A real chip can be damaged at this voltage; the simulator keeps running it and does not model how it would fail.",
+      message: mcuSupplyOvervoltageMessage(comp.id, rating, v),
     });
   }
 
