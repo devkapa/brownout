@@ -30,6 +30,7 @@ pub mod instr;
 pub mod interrupt;
 pub mod parts;
 pub mod periph;
+pub mod servo;
 pub mod spi;
 pub mod ssd1306;
 pub mod timer;

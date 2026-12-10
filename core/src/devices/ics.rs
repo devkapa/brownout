@@ -86,6 +86,25 @@ struct AvrState {
     /// records naming it), in program order: `cpu.p.parts.i2c[k]` is
     /// `buses[k]`'s sensor.
     buses: Vec<BusLink>,
+    /// W4AVR-40: the servos whose SIG is on this board's pins (`kinds::SERVO`
+    /// records naming it), in program order: `host.servos[k]` is
+    /// `servos[k]`'s shaft.
+    servos: Vec<ServoLink>,
+}
+
+/// A servo record's link to its board (W4AVR-40): its own IC record (SIG,
+/// `vplus` and `gnd` nodes), the board pin on SIG, its params, its device,
+/// the driver of its moving load (`register`'s pass after every driver
+/// exists), and the load this board last switched it to.
+#[cfg(feature = "avr")]
+#[derive(Clone, Debug)]
+struct ServoLink {
+    ic: digital::IcRecord,
+    pin: u8,
+    params: crate::mcu::avr::servo::ServoParams,
+    device: usize,
+    move_driver: Option<DriverId>,
+    loaded: Option<bool>,
 }
 
 /// A BMP280 record's link to its board's bus (W4AVR-33): its own IC record
@@ -883,6 +902,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     if !state.buses.is_empty() {
         switch_part_loads(state, live, out);
     }
+    let servo_next = if state.servos.is_empty() { None } else { update_servos(state, power.powered, now, voltages, live, out) };
     // Classic `_checkMcuSupplyOvervoltage` (W4AVR-25): the supply past the
     // ATmega328P's absolute maximum latches `supply_overvoltage`, stamping
     // nothing. Asked at every evaluation while it holds, and once more on
@@ -901,7 +921,13 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         out.push(DriverRequest::BoardWatches { device: DeviceId(device_index as u32), pins: watch });
     }
     if !power.powered {
-        state.armed = None;
+        // W4AVR-40: a servo supplied apart from its unpowered board still
+        // reaches its target.
+        if servo_next.is_some() && servo_next != state.armed {
+            state.tag += 1;
+            out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: servo_next.unwrap(), tag: state.tag });
+        }
+        state.armed = servo_next;
         return;
     }
     let delays = DelaySet::uniform(0.0);
@@ -918,7 +944,10 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         push_level(out, live, drivers[pin], drive, delays);
         push_level(out, live, drivers[BOARD_PINS + pin], pull, delays);
     }
-    let next = state.host.next_time();
+    let next = match (state.host.next_time(), servo_next) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     if next.is_some() && next != state.armed {
         state.tag += 1;
         out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: next.unwrap(), tag: state.tag });
@@ -1009,6 +1038,89 @@ fn switch_part_loads(state: &mut AvrState, live: Option<&[Driver]>, out: &mut Ve
     }
 }
 
+/// W4AVR-40: classic servoModel's `commitState`, on the board's cold path:
+/// each servo's shaft brought to every edge the board showed on its pin
+/// (at the edge's own time, at the speed this evaluation's supply gives),
+/// the edge decoded, then the shaft brought to `now`. A level the pin holds
+/// that no edge gave (a reload, a reset, an output turned input) is taken
+/// at `now`, as classic's `finalDrive` reconcile; an undriven pin, or one
+/// on an unpowered board, reads SIG against 2 V. The moving load switches
+/// when the shaft starts or stops moving powered. Returns the next
+/// arrival, a time the board must come back at.
+#[cfg(feature = "avr")]
+#[cold]
+#[inline(never)]
+fn update_servos(state: &mut AvrState, board_powered: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+    use crate::mcu::avr::{gpio::PinState, servo::SIG_THRESHOLD_V};
+    let heard = std::mem::take(&mut state.host.heard);
+    let mut next: Option<f64> = None;
+    for (k, link) in state.servos.iter_mut().enumerate() {
+        let shown = state.host.shown(link.pin as usize);
+        let Some(slot) = state.host.servos.get_mut(k) else { continue };
+        let p = link.params;
+        let v = |n: usize| voltages[n];
+        let supply = (v(link.ic.vcc.node) - v(link.ic.gnd.node)).max(0.0);
+        for &(t, _, ps) in heard.iter().filter(|e| e.1 == link.pin) {
+            let level = match ps {
+                PinState::High => true,
+                PinState::Low => false,
+                _ => continue,
+            };
+            slot.st.advance(&p, t, supply);
+            slot.st.edge(&p, level, t);
+        }
+        slot.st.advance(&p, now, supply);
+        let last = match shown {
+            PinState::High if board_powered => true,
+            PinState::Low if board_powered => false,
+            _ => v(link.ic.logic[0].node) - v(link.ic.gnd.node) >= SIG_THRESHOLD_V,
+        };
+        if last != slot.st.last_sig {
+            slot.st.edge(&p, last, now);
+        }
+        slot.st.settle(&p);
+        let loaded = slot.st.loaded();
+        if link.loaded != Some(loaded) {
+            link.loaded = Some(loaded);
+            if let Some(driver) = link.move_driver {
+                push_level(out, live, driver, if loaded { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
+            }
+        }
+        if let Some(t) = slot.st.arrival(&p) {
+            next = Some(next.map_or(t, |n: f64| n.min(t)));
+        }
+    }
+    next
+}
+
+/// The board's servos from the program (W4AVR-40): every `kinds::SERVO`
+/// record whose blob names `board_component`.
+#[cfg(feature = "avr")]
+fn board_servos(program: &Program, board_component: usize) -> Vec<ServoLink> {
+    use kinds::servo_param::*;
+    program
+        .devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.kind == kinds::SERVO && d.blob[2] as usize == board_component + 1)
+        .map(|(device, d)| {
+            let q = &d.params;
+            let params = crate::mcu::avr::servo::ServoParams {
+                idle_r: q[IDLE_R],
+                moving_r: q[MOVING_R],
+                nominal_v: q[NOMINAL_V],
+                min_op_v: q[MIN_OP_V],
+                min_pulse_ms: q[MIN_PULSE_MS],
+                max_pulse_ms: q[MAX_PULSE_MS],
+                min_angle: q[MIN_ANGLE],
+                max_angle: q[MAX_ANGLE],
+                max_speed: q[MAX_SPEED],
+            };
+            ServoLink { ic: digital::IcRecord::from_device(d), pin: d.blob[3] as u8, params, device, move_driver: None, loaded: None }
+        })
+        .collect()
+}
+
 /// The board's I2C parts from the program (W4AVR-33 the BMP280s, W4AVR-34
 /// the SSD1306s): every such record whose blob names `board_component`
 /// (W4AVR-34: among its boards, classic puts it on every one).
@@ -1063,6 +1175,21 @@ fn board_parts(program: &Program, board_component: usize) -> Vec<PartLink> {
 #[cfg(feature = "avr")]
 fn attach_parts(state: &mut AvrState) {
     use crate::mcu::avr::{bmp280::Bmp280, dht::DhtSensor, parts::{I2cPart, PinSlot}, ssd1306::Ssd1306};
+    // W4AVR-40: the servos, a shaft on a pin one was already on keeping
+    // its state (classic keeps `state.servos` by component id).
+    if !state.servos.is_empty() || !state.host.servos.is_empty() {
+        use crate::mcu::avr::servo::ServoSlot;
+        let mut old = std::mem::take(&mut state.host.servos);
+        state.host.servos = state
+            .servos
+            .iter()
+            .map(|l| {
+                let kept = old.iter().position(|s| s.pin == l.pin).map(|i| old.swap_remove(i).st);
+                ServoSlot { pin: l.pin, params: l.params, st: kept.unwrap_or_default() }
+            })
+            .collect();
+        state.host.heard.clear();
+    }
     let cpu = &mut state.host.board.cpu;
     // W4AVR-33: the bus (classic `setI2cBus`): a BMP280 at an address one
     // was already at keeps its state (classic keeps it by the part's id),
@@ -1115,17 +1242,19 @@ fn attach_parts(state: &mut AvrState) {
 #[cfg(feature = "avr")]
 fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index) };
+    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
 
 /// A board part's behavioural supply load: classic dht.ts `SUPPLY_OHMS`,
 /// bmp280.ts `MODULE_OHMS` (W4AVR-33).
-fn part_supply_ohms(kind: u32) -> f64 {
+/// W4AVR-40: a servo's, its idle resistor (classic `idleR`, always stamped).
+fn part_supply_ohms(kind: u32, params: &[f64]) -> f64 {
     match kind {
         kinds::BMP280 => 15_000.0,
         kinds::SSD1306 => SSD1306_ASLEEP_OHMS,
+        kinds::SERVO => params[kinds::servo_param::IDLE_R],
         _ => 10_000.0,
     }
 }
@@ -1510,6 +1639,28 @@ impl DeviceEvaluator for IcEvaluator {
         // (classic `getDisplayState`'s source), per panel: its device, the
         // bytes this board wrote it, on (and supplied), contrast, height, then the image's
         // bytes (16 a row).
+        // W4AVR-40, 13: the servos on its pins at `now` (classic
+        // `getServoState`), per servo 11 values: its device, lastSig, riseT,
+        // pulseMs, targetAngle, angle, velocity, moving, powered,
+        // supplyVoltage, loadResistance. The shaft is brought to `now` at
+        // its last solved supply (the board's last evaluation may be up to
+        // a millisecond behind).
+        if op == 13 {
+            for (link, slot) in state.servos.iter().zip(&state.host.servos) {
+                let mut st = slot.st;
+                if now > st.at {
+                    st.advance(&link.params, now, st.supply);
+                    if (st.target - st.angle).abs() <= 1e-9 {
+                        st.moving = false;
+                        st.velocity = 0.0;
+                    }
+                }
+                let load = if link.loaded == Some(true) { link.params.moving_r } else { link.params.idle_r };
+                let b = |x: bool| if x { 1.0 } else { 0.0 };
+                out.extend_from_slice(&[link.device as f64, b(st.last_sig), st.rise_t, st.pulse_ms, st.target, st.angle, st.velocity, b(st.moving), b(st.powered), st.supply, load]);
+            }
+            return Ok(false);
+        }
         if op == 12 {
             for (k, writes, powered, image) in state.host.ssd1306_images(now) {
                 let Some(link) = state.buses.get(k) else { continue };
@@ -1689,8 +1840,18 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             let partition = kernel.solver().partition_of_node(record.vcc.node).or_else(|| kernel.solver().partition_of_node(record.gnd.node));
             let mut driver = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
             driver.stage = DriverStage::Pullup;
-            driver.conductance = 1.0 / part_supply_ohms(record.kind);
+            driver.conductance = 1.0 / part_supply_ohms(record.kind, &device.params);
             output_drivers.push(kernel.add_driver(driver, partition));
+            // W4AVR-40: a servo's moving load is the idle one and, in
+            // parallel, this rest of the moving resistor, LOW while its
+            // board's copy of the shaft moves powered (`update_servos`).
+            if record.kind == kinds::SERVO {
+                use kinds::servo_param::{IDLE_R, MOVING_R};
+                let mut moving = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
+                moving.stage = DriverStage::Pullup;
+                moving.conductance = 1.0 / device.params[MOVING_R] - 1.0 / device.params[IDLE_R];
+                output_drivers.push(kernel.add_driver(moving, partition));
+            }
             // W4AVR-34: an SSD1306's lit load is the asleep one and, in
             // parallel, this rest of 250 ohm, LOW while its board's copy of
             // the controller is lit (`switch_part_loads`).
@@ -1765,7 +1926,8 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
 /// which exists only once every record is registered.
 #[cfg(feature = "avr")]
 fn link_lit_loads(ics: &mut [IcEntry]) {
-    let lit: Vec<(usize, DriverId)> = ics.iter().filter(|e| e.record.kind == kinds::SSD1306).filter_map(|e| Some((e.device_index, *e.output_drivers.get(1)?))).collect();
+    // W4AVR-40: a servo's moving load likewise.
+    let lit: Vec<(usize, DriverId)> = ics.iter().filter(|e| e.record.kind == kinds::SSD1306 || e.record.kind == kinds::SERVO).filter_map(|e| Some((e.device_index, *e.output_drivers.get(1)?))).collect();
     if lit.is_empty() {
         return;
     }
@@ -1774,9 +1936,13 @@ fn link_lit_loads(ics: &mut [IcEntry]) {
             for link in state.buses.iter_mut() {
                 link.lit_driver = lit.iter().find(|(d, _)| *d == link.device).map(|&(_, id)| id);
             }
+            for link in state.servos.iter_mut() {
+                link.move_driver = lit.iter().find(|(d, _)| *d == link.device).map(|&(_, id)| id);
+            }
             // The kept-state snapshot a rollback restores carries them too.
             if let Family::Avr(saved) = &mut entry.saved.family {
                 saved.buses.clone_from(&state.buses);
+                saved.servos.clone_from(&state.servos);
             }
         }
     }
@@ -3517,6 +3683,22 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buses, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
+        n
+    }
+}
+
+#[cfg(feature = "avr")]
+impl crate::snapshot::HeapBytes for ServoLink {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.params, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.move_driver, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.loaded, w); }
         n
     }
 }

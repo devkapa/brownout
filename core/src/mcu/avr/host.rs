@@ -219,6 +219,12 @@ pub struct BoardHost {
     paused_time: f64,
     /// W4AVR-31: the cycle the board last resumed from a pause at.
     resumed: Option<u64>,
+    /// W4AVR-40: the servos on the board's pins (`devices::ics` attaches
+    /// them), kept with the board so a reload's carried board keeps them.
+    pub servos: Vec<crate::mcu::avr::servo::ServoSlot>,
+    /// W4AVR-40: the edges shown on a servo's pin since the board's last
+    /// evaluation took them: (time, pin, state), oldest first.
+    pub heard: Vec<(f64, u8, PinState)>,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -246,7 +252,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new() }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -890,9 +896,12 @@ impl BoardHost {
     fn show_due(&mut self, now: f64) -> bool {
         let n = self.queued.iter().take_while(|e| e.0 <= now).count();
         let mut changed = false;
-        for (_, pin, state) in self.queued.drain(..n) {
+        for (at, pin, state) in self.queued.drain(..n) {
             changed |= self.shown[pin as usize] != state;
             self.shown[pin as usize] = state;
+            if !self.servos.is_empty() && self.servos.iter().any(|s| s.pin == pin) {
+                self.heard.push((at, pin, state));
+            }
         }
         changed
     }
@@ -1047,6 +1056,8 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dbg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.paused_time, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.resumed, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.heard, w); }
         n
     }
 }

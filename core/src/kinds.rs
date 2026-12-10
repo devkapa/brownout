@@ -118,6 +118,16 @@ pub const BMP280: u32 = 96;
 /// switches (`devices::ics`). Only with the `avr` feature.
 pub const SSD1306: u32 = 97;
 
+/// W4AVR-40: the hobby servo, the fourth board part: an IC-family record
+/// `[vplus, gnd, sig]` as the DHT's `[vcc, gnd, data]`, params the 13 IC
+/// params (a power window that always holds: classic stamps the idle load
+/// unpowered too) then [`servo_param`]'s, blob `[slotBase, pinFlag, board
+/// + 1, pin]`: the board whose pin drives SIG. Its supply load is two
+/// drivers: the idle resistor, and the rest of the moving one, which that
+/// board switches while its copy of the shaft moves powered
+/// (`devices::ics`). Only with the `avr` feature.
+pub const SERVO: u32 = 98;
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -461,6 +471,47 @@ pub mod ssd1306_param {
     /// 1: the panel's VCC is supplied from outside (no charge pump needed).
     pub const EXTERNAL_VCC: usize = 15;
     pub const COUNT: usize = 16;
+}
+
+/// A servo record's params after the 13 IC params (W4AVR-40), in order:
+/// classic servoModel's, its defaults applied by the compiler.
+pub mod servo_param {
+    /// `idleR` (330 ohm, at least 1).
+    pub const IDLE_R: usize = 13;
+    /// `nominalVoltage / movingCurrent` (32 ohm), or `idleR` with no
+    /// moving current.
+    pub const MOVING_R: usize = 14;
+    pub const NOMINAL_V: usize = 15;
+    pub const MIN_OP_V: usize = 16;
+    pub const MIN_PULSE_MS: usize = 17;
+    pub const MAX_PULSE_MS: usize = 18;
+    pub const MIN_ANGLE: usize = 19;
+    pub const MAX_ANGLE: usize = 20;
+    pub const MAX_SPEED: usize = 21;
+    pub const COUNT: usize = 22;
+}
+
+/// A servo record: [`ic_check`]'s rules, positive loads and nominal
+/// supply, a non-negative speed and operating minimum, and the blob's board
+/// link `[board + 1, pin]`.
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn servo_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    use servo_param::*;
+    ic_check(pin_count, params, blob)?;
+    for (i, name) in [(IDLE_R, "idleR"), (MOVING_R, "movingR"), (NOMINAL_V, "nominalVoltage")] {
+        if params[i] <= 0.0 {
+            return Err(format!("{name} must be > 0, got {}", params[i]));
+        }
+    }
+    for (i, name) in [(MIN_OP_V, "minimumOperatingVoltage"), (MAX_SPEED, "maxSpeedDegPerSecond")] {
+        if params[i] < 0.0 {
+            return Err(format!("{name} must be >= 0, got {}", params[i]));
+        }
+    }
+    if !is_code_in(blob[2], u32::MAX) || blob[2] == 0.0 || !is_code_in(blob[3], 19) {
+        return Err(format!("board link must be a component index + 1 and a pin in [0, 19], got {} {}", blob[2], blob[3]));
+    }
+    Ok(())
 }
 
 /// The board links of a bus part's blob (W4AVR-34): every value after the
@@ -1094,6 +1145,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::AtLeast(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: SERVO, name: "servo", pins: 3, pins_max: 3, params: servo_param::COUNT, blob: BlobShape::Exact(4), check: servo_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: SSD1306, name: "ssd1306", pins: 2, pins_max: 2, params: ssd1306_param::COUNT, blob: BlobShape::AtLeast(2), check: ssd1306_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RESISTOR, name: "resistor", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: resistor_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
