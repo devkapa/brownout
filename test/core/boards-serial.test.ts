@@ -116,6 +116,41 @@ describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () =>
       for (let k = 0; k < busCore.length; k++) expect(Math.abs(busCore[k]!.t - busClassic[k]!.t)).toBeLessThan(1e-12);
     });
 
+    it(`${kind}: a busy sketch with its receiver on (W4AVR-28): typed input, its echo and debug reads at classic's cycles`, () => {
+      // busy_serial: digitalWrite(13, digitalRead(3)) every pass, Serial.begin(115200) and an echo, so the board stops
+      // at every PIN read and its checkpoint's log replays them. D3 is held low: a changing level is sampled at
+      // classic's step boundaries but at the read's own instant on the core, which moves the loop's phase
+      // (host_tests covers a changing level against a plain board).
+      const circuit = boardCircuit(kind, hexOf("busy_serial"));
+      circuit.wires.push(wire("U1", "d3", "G", "gnd"));
+      const classic = new SimEngine();
+      classic.load(circuit);
+      const core = new CoreEngine();
+      core.load(circuit);
+      const reads: number[] = [];
+      runTo([classic, core], 1, 400, (i) => {
+        if (i === 203) for (const e of [classic, core]) e.writeSerialInput("U1", "hello");
+        if (i === 331) for (const e of [classic, core]) e.writeSerialInput("U1", "ab");
+        // A running board read at the engine's time (classic's lock-step position), not where the core's ran ahead to.
+        if (i % 37 === 0 && i > 1) {
+          const a = classic.mcuDebugSnapshot("U1")!;
+          const b = core.mcuDebugSnapshot("U1")!;
+          expect({ ...b, registers: Array.from(b.registers) }, `step ${i}`).toEqual({ ...a, registers: Array.from(a.registers) });
+          expect(Array.from(core.readMcuData("U1", 0, 0x900)!), `step ${i}`).toEqual(Array.from(classic.readMcuData("U1", 0, 0x900)!));
+          reads.push(i);
+        }
+      });
+      expect(reads.length).toBeGreaterThan(9);
+      expect(core.drainSerialOutput()["U1"]).toBe("helloab");
+      expect(classic.drainSerialOutput()["U1"]).toBe("helloab");
+      const busClassic = classic.drainMcuBusEvents()["U1"] ?? [];
+      const busCore = core.drainMcuBusEvents()["U1"] ?? [];
+      const pick = (es: typeof busCore) => es.map((e) => (e.bus === "uart" ? `${e.dir}:${e.value}@${e.cycle}` : `${e.bus}`));
+      expect(pick(busCore)).toEqual(pick(busClassic));
+      expect(busCore.length).toBe(14);
+      for (let k = 0; k < busCore.length; k++) expect(Math.abs(busCore[k]!.t - busClassic[k]!.t)).toBeLessThan(1e-12);
+    });
+
     it(`${kind}: EEPROM.write, Wire and SPI: bus events, EEPROM contents and the serial report`, () => {
       const circuit = boardCircuit(kind, hexOf("peripherals_ok"));
       const classic = new SimEngine();

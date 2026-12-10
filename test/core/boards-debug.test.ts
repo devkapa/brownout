@@ -211,5 +211,30 @@ describe("MCU board bus event times across a power loss (W4AVR-26)", () => {
       expect(b.filter((e) => e.t > 0.18).length).toBeGreaterThan(5);
       expectSameUart(a, b, 20);
     });
+
+    it(`${kind}: a board paused, resumed while unpowered and powered again loses the pause and the outage once (W4AVR-28)`, () => {
+      const [probe] = pair(supplied(kind, 5));
+      runTo([probe], 80);
+      const A = probe.mcuDebugSnapshot("U1")!.pc;
+      const [classic, core] = pair(supplied(kind, 5));
+      const both = [classic, core];
+      for (const e of both) e.setMcuBreakpoints("U1", [A]);
+      runTo(both, 100);
+      expect(core.pausedMcus()).toEqual({ U1: A });
+      for (const e of both) e.setMcuBreakpoints("U1", []);
+      runTo(both, 150);
+      for (const e of both) e.load(supplied(kind, 0));
+      runTo(both, 180);
+      for (const e of both) e.resumeMcu("U1");
+      runTo(both, 220);
+      expect(core.pausedMcus()).toEqual({});
+      for (const e of both) e.load(supplied(kind, 5));
+      runTo(both, 600);
+      expectSameCpu(classic, core);
+      const a = uart(classic);
+      const b = uart(core);
+      expect(b.filter((e) => e.t > 0.022).length).toBeGreaterThan(5);
+      expectSameUart(a, b, 10);
+    });
   }
 });

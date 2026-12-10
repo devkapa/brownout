@@ -37,13 +37,90 @@ struct Pending {
     stop: Stop,
 }
 
-/// W4-AVR P3b: the board as it stood before its last run-ahead, kept while
-/// an interrupt can see an input, so a crossing inside the run-ahead window
-/// can be replayed to its instant. `produced`: the edges that run made.
+/// A checkpoint is refreshed (a whole-board copy) at a run-ahead's start
+/// once it is this many cycles old, or once its log is `REFRESH_LOG` long;
+/// in between, what the board is given goes on its log (W4AVR-28).
+const REFRESH_CYCLES: u64 = 4096;
+const REFRESH_LOG: usize = 64;
+
+/// W4-AVR P3b: the board as it stood at an earlier run-ahead's start, so
+/// an interrupt input's crossing, typed serial input, a breakpoint set or a
+/// debug read at an instant the board has run past can be replayed to that
+/// instant. `produced`: the edges made since. W4AVR-28: no longer one copy
+/// per run-ahead (a busy board stops at every PIN read, +29 % for its
+/// receiver's copy alone): kept for every running board, refreshed only
+/// every `REFRESH_CYCLES`, with `log` the inputs given since (each at the
+/// cycle the board stood at), which a replay gives again at those cycles,
+/// so the replayed board is the one that ran. `bytes`: the serial input
+/// the log's `Given::Serial` entries hold.
 #[derive(Clone)]
 struct Checkpoint {
     board: AvrBoard,
     produced: usize,
+    log: Vec<(u64, Given)>,
+    bytes: Vec<u8>,
+}
+
+/// W4AVR-28: one thing a board was given, as `Checkpoint::log` keeps it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Given {
+    /// Input levels, for the pins in `mask` (bit per board pin).
+    Pins { mask: u32, levels: u32 },
+    /// ADC channel voltages, for the channels in `mask`.
+    Adc { mask: u8, volts: [f64; 8] },
+    /// `Checkpoint::bytes[from..to]` typed on the receiver.
+    Serial { from: u32, to: u32 },
+}
+
+impl Checkpoint {
+    fn apply(board: &mut AvrBoard, given: &Given, bytes: &[u8]) {
+        match *given {
+            Given::Pins { mask, levels } => {
+                for pin in 0..BOARD_PINS {
+                    if mask & (1 << pin) != 0 {
+                        board.set_input(pin, levels & (1 << pin) != 0);
+                    }
+                }
+            }
+            Given::Adc { mask, volts } => {
+                for (ch, &v) in volts.iter().enumerate() {
+                    if mask & (1 << ch) != 0 {
+                        board.cpu.set_adc_channel(ch, v);
+                    }
+                }
+            }
+            Given::Serial { from, to } => board.cpu.serial_write(&bytes[from as usize..to as usize]),
+        }
+    }
+
+    /// Runs `board` (a copy of this checkpoint's) to the first instruction
+    /// boundary at or after `target`, giving it the logged inputs at their
+    /// cycles. Returns the stop it ended on: an InputRead or AdcStart short
+    /// of `target` that the log never served is the board's due read.
+    fn replay(&self, board: &mut AvrBoard, target: u64) -> Stop {
+        let mut k = 0;
+        let mut served: Option<u64> = None;
+        let mut stop = Stop::Deadline;
+        loop {
+            let at = board.cpu.cycles;
+            while let Some((c, g)) = self.log.get(k) {
+                if *c > at {
+                    break;
+                }
+                Self::apply(board, g, &self.bytes);
+                served = Some(at);
+                k += 1;
+            }
+            if matches!(stop, Stop::InputRead | Stop::AdcStart) && served != Some(at) {
+                return stop;
+            }
+            if at >= target {
+                return Stop::Deadline;
+            }
+            let end = self.log.get(k).map_or(target, |e| e.0.min(target));
+            stop = board.advance(end, false);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -205,43 +282,56 @@ impl BoardHost {
                 Some(p) if p.at > now => break,
                 Some(p) => match p.stop {
                     Stop::InputRead => {
+                        let mut mask = 0u32;
                         for pin in 0..BOARD_PINS {
                             if matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
                                 let v = level(pin);
                                 self.board.set_input(pin, v);
                                 self.given = (self.given & !(1 << pin)) | (u32::from(v) << pin);
+                                mask |= 1 << pin;
                             }
                         }
+                        self.log(Given::Pins { mask, levels: self.given & mask });
                     }
                     Stop::AdcStart => {
                         // A channel with no pin (the Uno's a6/a7 are not
                         // bonded out) is never set, as classic never sets
                         // it: it keeps avr8js's default `channelValues`.
+                        let (mut mask, mut volts) = (0u8, [0.0; 8]);
                         for ch in 0..8 {
                             if let Some(v) = adc_volts(ch) {
                                 self.board.cpu.set_adc_channel(ch, v);
+                                mask |= 1 << ch;
+                                volts[ch] = v;
                             }
                         }
+                        self.log(Given::Adc { mask, volts });
                     }
                     Stop::Edge | Stop::Deadline | Stop::Watch | Stop::Paused => {}
                 },
                 None => {}
             }
             let end = self.cycle_at(now).max(self.board.cpu.cycles) + HORIZON_CYCLES;
-            // W4AVR-24: a receiver that is on can be sent bytes at any
-            // instant (`serial_input`), which replays from here too.
-            if self.board.interrupt_inputs() != 0 || self.board.cpu.usart_rx_enable() {
+            // W4AVR-28: every running board keeps a checkpoint (an input
+            // crossing, typed serial input, a breakpoint or a debug read can
+            // come at any instant), refreshed only when it is old: in
+            // between, the log carries it forward.
+            let fresh = match self.checkpoint.as_ref() {
+                None => true,
+                Some(cp) => self.queued.is_empty() && (self.board.cpu.cycles >= cp.board.cpu.cycles + REFRESH_CYCLES || cp.log.len() >= REFRESH_LOG),
+            };
+            if fresh {
                 let cp = match self.checkpoint.take().or_else(|| self.spare.0.take()) {
                     Some(mut cp) => {
                         cp.board.copy_from(&self.board);
                         cp.produced = 0;
+                        cp.log.clear();
+                        cp.bytes.clear();
                         cp
                     }
-                    None => Box::new(Checkpoint { board: self.board.clone(), produced: 0 }),
+                    None => Box::new(Checkpoint { board: self.board.clone(), produced: 0, log: Vec::new(), bytes: Vec::new() }),
                 };
                 self.checkpoint = Some(cp);
-            } else if let Some(cp) = self.checkpoint.take() {
-                self.spare.0 = Some(cp);
             }
             let stop = if self.dbg.active() {
                 self.board.advance_debug(end, true, &mut self.dbg)
@@ -251,7 +341,7 @@ impl BoardHost {
             };
             let edges = self.board.take_edges();
             if let Some(cp) = self.checkpoint.as_mut() {
-                cp.produced = edges.len();
+                cp.produced += edges.len();
             }
             for e in edges {
                 let at = self.time_of(e.cycle);
@@ -286,6 +376,7 @@ impl BoardHost {
     fn take_inputs(&mut self, now: f64, level: &impl Fn(usize) -> bool) {
         let watched = self.board.interrupt_inputs();
         let mut crossed = 0u32;
+        let mut plain = 0u32;
         for pin in 0..BOARD_PINS {
             if !matches!(self.board.drive_state(pin), PinState::Input | PinState::InputPullUp) {
                 continue;
@@ -299,7 +390,11 @@ impl BoardHost {
             } else {
                 self.board.set_input(pin, v);
                 self.given ^= 1 << pin;
+                plain |= 1 << pin;
             }
+        }
+        if plain != 0 {
+            self.log(Given::Pins { mask: plain, levels: self.given & plain });
         }
         if crossed == 0 {
             return;
@@ -310,6 +405,16 @@ impl BoardHost {
                 self.board.set_input(pin, level(pin));
                 self.given ^= 1 << pin;
             }
+        }
+        // A board that had not run past `now` keeps its checkpoint.
+        self.log(Given::Pins { mask: crossed, levels: self.given & crossed });
+    }
+
+    /// W4AVR-28: `given` goes on the checkpoint's log at the cycle the
+    /// board stands at.
+    fn log(&mut self, given: Given) {
+        if let Some(cp) = self.checkpoint.as_mut() {
+            cp.log.push((self.board.cpu.cycles, given));
         }
     }
 
@@ -322,14 +427,14 @@ impl BoardHost {
             return;
         }
         let mut cp = self.checkpoint.take().expect("checked just above");
-        // Every queued edge came from that last run-ahead (each
-        // earlier one was due, so shown); the replay makes them
+        // Every queued edge came from the run-aheads since the checkpoint
+        // (each earlier one was due, so shown); the replay makes them
         // again in order, and the first `shown` already are.
         let shown = cp.produced.saturating_sub(self.queued.len());
         std::mem::swap(&mut self.board, &mut cp.board);
-        self.spare.0 = Some(cp);
         self.queued.clear();
-        let stop = self.board.advance(target, false);
+        let stop = cp.replay(&mut self.board, target);
+        self.spare.0 = Some(cp);
         for e in self.board.take_edges().into_iter().skip(shown) {
             let at = self.time_of(e.cycle);
             self.queued.push((at, e.pin, e.state));
@@ -470,13 +575,15 @@ impl BoardHost {
             }
             8 => out.extend(self.dbg.paused_at().map(f64::from)),
             9 => {
-                let cpu = &self.board.cpu;
+                let at = self.board_at(now);
+                let cpu = &at.as_ref().unwrap_or(&self.board).cpu;
                 out.extend_from_slice(&[f64::from(cpu.pc as u32 * 2), f64::from(cpu.sp()), f64::from(cpu.sreg()), cpu.cycles as f64]);
                 out.extend(cpu.data[..32].iter().map(|&b| f64::from(b)));
             }
             10 => {
                 let n = |k: usize| args.get(k).copied().unwrap_or(0.0).max(0.0).min(1e9) as usize;
-                out.extend(self.board.cpu.read_data_range(n(0), n(1)).into_iter().map(f64::from));
+                let at = self.board_at(now);
+                out.extend(at.as_ref().unwrap_or(&self.board).cpu.read_data_range(n(0), n(1)).into_iter().map(f64::from));
             }
             11 => {
                 self.reset(now);
@@ -509,6 +616,22 @@ impl BoardHost {
         (out, self.board.cpu.bus_dropped())
     }
 
+    /// W4AVR-28: a running board that has run past `now`, as it stood at
+    /// `now` (classic's lock-stepped board): a copy of its checkpoint
+    /// replayed there (cold, only for a debug read). `None`: the board
+    /// itself stands there (paused, unpowered, or not ahead).
+    #[cold]
+    fn board_at(&self, now: f64) -> Option<AvrBoard> {
+        if self.off_since.is_some() || self.dbg.paused_at().is_some() {
+            return None;
+        }
+        let target = self.cycle_near(now);
+        let cp = self.checkpoint.as_ref().filter(|cp| cp.board.cpu.cycles <= target && self.board.cpu.cycles > target)?;
+        let mut board = cp.board.clone();
+        cp.replay(&mut board, target);
+        Some(board)
+    }
+
     /// Breakpoints or a step set while the board runs take effect from
     /// `now`: a board that ran past it is brought back (its checkpoint) so
     /// the checks run from there; with no checkpoint, from where it stands.
@@ -525,6 +648,12 @@ impl BoardHost {
         let c = self.board.cpu.cycles;
         if now > self.paused_time {
             self.lose_clock(c, now);
+        }
+        // W4AVR-28: resumed while unpowered, the board still stands until
+        // the power comes back; the outage it then makes up starts here,
+        // not at the power loss (the paused time is already lost above).
+        if self.off_since.is_some_and(|off| off < now) {
+            self.off_since = Some(now);
         }
         self.pending = Some(Pending { at: now.max(self.paused_time), stop: Stop::Deadline });
     }
@@ -559,6 +688,12 @@ impl BoardHost {
     pub fn serial_input(&mut self, now: f64, bytes: &[u8]) {
         if self.off_since.is_none() {
             self.rewind_to(self.cycle_near(now), 0);
+        }
+        if let Some(cp) = self.checkpoint.as_mut() {
+            let from = cp.bytes.len() as u32;
+            cp.bytes.extend_from_slice(bytes);
+            let to = cp.bytes.len() as u32;
+            cp.log.push((self.board.cpu.cycles, Given::Serial { from, to }));
         }
         self.board.cpu.serial_write(bytes);
     }
@@ -656,7 +791,20 @@ impl crate::snapshot::HeapBytes for Checkpoint {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.board, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.produced, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.log, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.bytes, w); }
         n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Given {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            Given::Pins { mask, levels } => crate::snapshot::HeapBytes::heap_bytes(mask, w) + crate::snapshot::HeapBytes::heap_bytes(levels, w),
+            Given::Adc { mask, volts } => crate::snapshot::HeapBytes::heap_bytes(mask, w) + crate::snapshot::HeapBytes::heap_bytes(volts, w),
+            Given::Serial { from, to } => crate::snapshot::HeapBytes::heap_bytes(from, w) + crate::snapshot::HeapBytes::heap_bytes(to, w),
+        }
     }
 }
 

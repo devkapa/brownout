@@ -225,15 +225,22 @@ fn busy_nano_interrupt_checkpoint_cost() {
     }
 }
 
-/// W4AVR-26, information only: the serial receiver's checkpoint (kept
-/// while RXEN is on, W4AVR-24) on a busy Nano (busy_noint, a read every few
-/// cycles) and an idle one (nano_idle), host ms per simulated second, best
-/// of 5. "rx" sets UCSR0B's RXEN as Serial.begin does (no byte arrives, so
-/// the checkpoint is the only difference).
+/// W4AVR-26/28, information only: the serial receiver on a busy Nano
+/// (busy_noint, a read every few cycles), an idle one (nano_idle) and a
+/// real busy sketch with Serial.begin(115200) (busy_serial, W4AVR-28), host
+/// ms per simulated second, best of 5. "rx" sets UCSR0B's RXEN as
+/// Serial.begin does (busy_noint/nano_idle; UBRR left 0), or keeps
+/// busy_serial's on (rx=false clears it after setup). No byte arrives, so
+/// the receiver's bookkeeping is the only difference.
 #[test]
 #[ignore]
 fn serial_receiver_checkpoint_cost() {
-    for (name, hex) in [("busy", include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex")), ("idle", include_str!("../../../../test/sim/engine/__fixtures__/nano_idle.hex"))] {
+    let cases = [
+        ("busy", include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex")),
+        ("idle", include_str!("../../../../test/sim/engine/__fixtures__/nano_idle.hex")),
+        ("busy_serial", include_str!("../../../../test/sim/engine/__fixtures__/busy_serial.hex")),
+    ];
+    for (name, hex) in cases {
         for rx in [false, true] {
             let mut best = f64::INFINITY;
             for _ in 0..5 {
@@ -241,6 +248,8 @@ fn serial_receiver_checkpoint_cost() {
                 run(&mut host, 0.05, 13, |_| true, |_, _| false, &[]);
                 if rx {
                     host.board.cpu.data[0xC1] |= 0x10;
+                } else {
+                    host.board.cpu.data[0xC1] &= !0x10;
                 }
                 let t = std::time::Instant::now();
                 run(&mut host, 0.55, 13, |_| true, |now, p| p == 3 && (now * 1000.0) as u64 % 2 == 1, &[]);
@@ -250,6 +259,57 @@ fn serial_receiver_checkpoint_cost() {
             eprintln!("SERIALCP {name} rx={rx}: {best:.2} ms per sim s");
         }
     }
+}
+
+/// W4AVR-28: a debug read (ops 9 and 10) of a running board that has run
+/// ahead is the board at the engine's instant (the first instruction
+/// boundary at or after its cycle, where classic's lock-stepped board
+/// stands): its checkpoint replayed there with the levels its log gave.
+/// busy_noint stops at every PIN read and D3 changes each millisecond, so
+/// the log carries many reads with both levels. The reference is a plain
+/// board given D3's level at each read's own time, as the host gives it.
+#[test]
+fn a_debug_read_of_a_running_board_is_the_board_at_the_engine_time() {
+    let prog = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let level = |t: f64| (t * 1000.0) as u64 % 2 == 1;
+    let reference = |target: u64| {
+        let mut b = AvrBoard::new(prog.clone());
+        while b.advance(target, false) == Stop::InputRead {
+            let v = level(b.cpu.cycles as f64 / CLOCK_HZ);
+            for pin in 0..super::board::BOARD_PINS {
+                if matches!(b.drive_state(pin), PinState::Input | PinState::InputPullUp) {
+                    b.set_input(pin, pin == 3 && v);
+                }
+            }
+        }
+        b
+    };
+    let probes: Vec<f64> = (1..60).map(|k| k as f64 * 0.000_137 + 0.000_013_3).collect();
+    let mut host = BoardHost::new(prog.clone(), 0.0);
+    let (mut now, mut next_probe, mut checked, mut ahead) = (0.0, 0, 0, 0);
+    while next_probe < probes.len() {
+        host.service(now, true, |p| p == 3 && level(now), |_| Some(0.0));
+        let next = host.next_time().expect("powered");
+        while next_probe < probes.len() && probes[next_probe] < next {
+            let t = probes[next_probe];
+            next_probe += 1;
+            if t < now {
+                continue;
+            }
+            let target = (t * CLOCK_HZ - 1e-6).ceil() as u64;
+            ahead += usize::from(host.board.cpu.cycles > target);
+            let (mut snap, mut data) = (Vec::new(), Vec::new());
+            host.call(t, 9, &[], &mut snap).unwrap();
+            host.call(t, 10, &[0.0, 2304.0], &mut data).unwrap();
+            let want = reference(target);
+            assert_eq!(snap[..4], [f64::from(want.cpu.pc as u32 * 2), f64::from(want.cpu.sp()), f64::from(want.cpu.sreg()), want.cpu.cycles as f64], "at {t}");
+            let want_data: Vec<f64> = want.cpu.read_data_range(0, 2304).into_iter().map(f64::from).collect();
+            assert_eq!(data, want_data, "at {t}");
+            checked += 1;
+        }
+        now = next;
+    }
+    assert!(checked > 40 && ahead > 40, "checked {checked}, ahead {ahead}");
 }
 
 const PWM_LEVELS: &str = include_str!("../../../../test/sim/engine/__fixtures__/pwm_levels.hex");
