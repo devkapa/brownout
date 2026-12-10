@@ -625,3 +625,41 @@ fn a_rewind_keeps_the_ssd1306_power_given_since_its_checkpoint() {
     let I2cPart::Ssd1306(d) = &host.board.cpu.p.parts.i2c[0] else { unreachable!() };
     assert!(d.powered);
 }
+
+/// W4AVR-35: a byte typed at the time of the last drain (a host that
+/// drains each frame and then types, as the app does) starts its receive
+/// at the cycle that drain handed out up to; the next drain still hands
+/// its rx event out, once, as classic's does. The drain marks dropped it:
+/// they kept only events past the mark cycle.
+#[test]
+fn a_byte_typed_right_after_a_drain_keeps_its_rx_event() {
+    let prog = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/serial_echo.hex"));
+    for typed in [0.021, 0.0213, 0.02130625] {
+        let mut host = BoardHost::new(prog.clone(), 0.0);
+        let mut now = 0.0;
+        let mut events = Vec::new();
+        let mut text = Vec::new();
+        let mut extra = vec![typed];
+        while now <= 0.03 {
+            host.service(now, true, |_| false, |_| Some(0.0));
+            let mut o = Vec::new();
+            host.call(now, 1, &[], &mut o).unwrap();
+            text.extend(o.into_iter().map(|v| v as u8));
+            let mut b = Vec::new();
+            host.call(now, 2, &[], &mut b).unwrap();
+            events.extend(b[1..].chunks(8).map(|r| (r[1] as u64, r[3] == 1.0, r[4] as u8)));
+            if now == typed {
+                host.call(now, 3, &[f64::from(b'q')], &mut Vec::new()).unwrap();
+            }
+            let next = host.next_time().unwrap_or(f64::INFINITY);
+            let ext = extra.first().copied().unwrap_or(f64::INFINITY);
+            let step = next.min(now + 1e-4);
+            now = if ext <= step { extra.remove(0) } else { step };
+        }
+        assert_eq!(text, b"Q", "typed at {typed}: echoed {text:?}");
+        let rx: Vec<_> = events.iter().filter(|e| !e.1 && e.2 == b'q').collect();
+        assert_eq!(rx.len(), 1, "typed at {typed}: the rx events {events:?}");
+        let at = (typed * CLOCK_HZ).round() as u64;
+        assert!(rx[0].0 >= at && rx[0].0 < at + 100, "typed at {typed} (cycle {at}): rx at {}", rx[0].0);
+    }
+}
