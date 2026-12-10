@@ -407,3 +407,92 @@ describe("MCU board carried across a reload (W4-AVR P3b item 2)", () => {
     for (const kind of ["arduino_uno", "arduino_nano"] as const) expect(CORE_RECORD_SHAPES.get(CORE_KIND_CODES[kind])!.liveParams).toEqual([]);
   });
 });
+
+describe("MCU board PWM and tone() on the core vs classic (W4-AVR P3b PWM)", () => {
+  const led = (id: string): Part => ({ id, kind: "led", pins: [{ id: "a" }, { id: "k" }], params: {} }) as Part;
+  /** An LED + 220 ohm from each pin to gnd. */
+  function leds(pins: string[]): { parts: Part[]; wires: Wire[] } {
+    const parts: Part[] = [];
+    const wires: Wire[] = [];
+    for (const p of pins) {
+      parts.push(resistor(`R_${p}`, 220), led(`L_${p}`));
+      wires.push(wire("U1", p, `R_${p}`, "a"), wire(`R_${p}`, "b", `L_${p}`, "a"), wire(`L_${p}`, "k", "U1", "gnd"));
+    }
+    return { parts, wires };
+  }
+
+  /** Core edges against classic's: the same count, each classic edge 0 or 1 frame after the core's. */
+  function alignedEdges(run: Run, pin: string): number[] {
+    const net = run.core0.getNetIdForPin("U1", pin)!;
+    const core = edges(run.core, net);
+    const classic = edges(run.classic, net);
+    expect(core.length, `${pin}: core ${core.slice(0, 12).join(" ")} classic ${classic.slice(0, 12).join(" ")}`).toBe(classic.length);
+    const lags = classic.map((k, e) => k - core[e]!);
+    lags.forEach((lag, e) => expect([0, 1], `${pin} edge ${e}: lags ${lags.join(" ")}`).toContain(lag));
+    return core;
+  }
+
+  /** Mean current of `id` over core frames [a, b) and classic frames [a + 1, b + 1). */
+  function meanI(run: Run, id: string, a: number, b: number): { core: number; classic: number } {
+    let core = 0;
+    let classic = 0;
+    for (let k = a; k < b; k++) {
+      core += run.core[k]!.elementI[id]!;
+      classic += run.classic[k + 1]!.elementI[id]!;
+    }
+    return { core: core / (b - a), classic: classic / (b - a) };
+  }
+
+  // [pin, timer channel, expected period in frames of 100 us, duty]
+  const pwm: [string, string, number, number][] = [
+    ["d3", "OC2B phase-correct", 1 / (16e6 / 64 / 510) / H, 64 / 255],
+    ["d5", "OC0B fast", 1 / (16e6 / 64 / 256) / H, 128 / 256],
+    ["d9", "OC1A phase-correct", 1 / (16e6 / 64 / 510) / H, 192 / 255],
+    ["d11", "OC2A phase-correct", 1 / (16e6 / 64 / 510) / H, 32 / 255],
+  ];
+  for (const kind of ["arduino_uno", "arduino_nano"] as Board[]) {
+    it(`${kind}: analogWrite drives LEDs at the timers' cycle times, mean current within W0 of classic`, () => {
+      const { parts, wires } = leds(["d3", "d5", "d6", "d9", "d10", "d11"]);
+      const run = runBoth(boardCircuit(kind, hexOf("pwm_levels"), parts, wires), 1000);
+      for (const [pin, what, period, duty] of pwm) {
+        const core = alignedEdges(run, pin);
+        // Whole periods: from the second rising edge to the last rising edge.
+        const rising = core.filter((_, e) => e % 2 === 0);
+        expect(rising.length, `${pin} ${what}`).toBeGreaterThan(10);
+        const [a, b] = [rising[1]!, rising.at(-1)!];
+        const periods = rising.length - 2;
+        expect((b - a) / periods, `${pin} ${what} period`).toBeCloseTo(period, 0);
+        const m = meanI(run, `R_${pin}`, a, b);
+        expect(w0I(m.core, m.classic), `${pin} ${what}: mean I core ${m.core} classic ${m.classic}`).toBeLessThan(1);
+        // The LED's on-current at about 5 V through 220 ohm, scaled by the duty (sampling at 100 us aliases).
+        expect(m.core / duty, `${pin} ${what}`).toBeGreaterThan(0.008);
+        expect(m.core / duty, `${pin} ${what}`).toBeLessThan(0.02);
+      }
+      // analogWrite(0) and (255) are digitalWrite LOW/HIGH: a steady level from the first frame on.
+      const d6 = run.core0.getNetIdForPin("U1", "d6")!;
+      const d10 = run.core0.getNetIdForPin("U1", "d10")!;
+      // d10 sits below 5 V by the pin's drive resistance under the LED's current; classic's does the same.
+      for (let k = 5; k + 1 < run.core.length; k++) {
+        expect(run.core[k]!.netV[d6]!, `d6 frame ${k}`).toBeLessThan(0.1);
+        expect(run.core[k]!.netV[d10]!, `d10 frame ${k}`).toBeGreaterThan(3.5);
+        expect(w0V(run.core[k]!.netV[d10]!, run.classic[k + 1]!.netV[d10]!), `d10 frame ${k}`).toBeLessThan(1);
+      }
+      expect(edges(run.core, d6).length).toBe(edges(run.classic, d6).length);
+      expect(edges(run.core, d10).length).toBe(edges(run.classic, d10).length);
+      const worst = worstAligned(run, true);
+      expect(worst.v, worst.where).toBeLessThan(1);
+      expect(worst.i, worst.where).toBeLessThan(1);
+    });
+
+    it(`${kind}: tone(8, 1000) toggles d8 at 1 kHz, edges where classic's are`, () => {
+      const { parts, wires } = leds(["d8"]);
+      const run = runBoth(boardCircuit(kind, hexOf("tone_pin"), parts, wires), 600);
+      const core = alignedEdges(run, "d8");
+      const rising = core.filter((_, e) => e % 2 === 0);
+      expect(rising.length).toBeGreaterThan(40);
+      expect((rising.at(-1)! - rising[1]!) / (rising.length - 2)).toBeCloseTo(10, 1);
+      const m = meanI(run, "R_d8", rising[1]!, rising.at(-1)!);
+      expect(w0I(m.core, m.classic), `mean I core ${m.core} classic ${m.classic}`).toBeLessThan(1);
+    });
+  }
+});
