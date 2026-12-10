@@ -69,6 +69,8 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "bmp280",
   // W4AVR-34: the SSD1306 on a board's I2C bus (compile/boards.ts `compileSsd1306Kind`).
   "ssd1306",
+  // W4AVR-40: the servo on a board pin (compile/boards.ts `compileServoKind`).
+  "servo",
   // W1f: the sources (codes 20-25). The compiler adds a `section_anchor`
   // record (code 26) for each isolated section on its own; it is never a
   // component kind.
@@ -287,6 +289,8 @@ export const CORE_KIND_CODES = {
   bmp280: 96,
   // W4AVR-34: core/src/kinds.rs `SSD1306`.
   ssd1306: 97,
+  // W4AVR-40: core/src/kinds.rs `SERVO`.
+  servo: 98,
 } as const;
 
 export type CoreKindCodeName = keyof typeof CORE_KIND_CODES;
@@ -334,6 +338,12 @@ export const CORE_IC_PARAM = {
   delay: 12,
 } as const;
 export const CORE_IC_PARAM_COUNT = 13;
+
+/**
+ * W4AVR-40: a servo record's params after the IC params (core/src/kinds.rs `servo_param`): idleR, movingR,
+ * nominalVoltage, minimumOperatingVoltage, minPulseMs, maxPulseMs, minAngle, maxAngle, maxSpeedDegPerSecond.
+ */
+export const CORE_SERVO_PARAM_COUNT = 9;
 
 /** `famFlags` bits and per-logic-pin blob flag bits (core/README.md, "IC params" and "IC blob"). */
 export const CORE_IC_FAM_TTL = 1;
@@ -567,6 +577,7 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.bmp280, { pins: 2, pinsMax: 2, params: CORE_IC_PARAM_COUNT + 3, blob: { atLeast: 2 }, liveParams: [] }],
   // W4AVR-34: `[vcc, gnd]`, the 13 IC params then `[address, height, externalVcc]`, blob as the BMP280's.
   [CORE_KIND_CODES.ssd1306, { pins: 2, pinsMax: 2, params: CORE_IC_PARAM_COUNT + 3, blob: { atLeast: 2 }, liveParams: [] }],
+  [CORE_KIND_CODES.servo, { pins: 3, pinsMax: 3, params: CORE_IC_PARAM_COUNT + CORE_SERVO_PARAM_COUNT, blob: { exact: 4 }, liveParams: [] }],
   [CORE_KIND_CODES.voltage_source, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],
   [CORE_KIND_CODES.capacitor, { pins: 2, pinsMax: 2, params: 3, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.switch, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],

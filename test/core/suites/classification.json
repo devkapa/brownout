@@ -12905,6 +12905,189 @@
           "reason": "P0-MAG: a crystal compiles to Cs, Ls and C0 around an internal node (R56 3), stepped like any capacitor and winding. Ran through the adapter and passed."
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/mcu-servo-replay.test.ts",
+      "cases": [
+        {
+          "describe": "HC-SR04 triggered by an Arduino",
+          "name": "arms from the boot pair once, not a phantom echo, when an NE555 splits the step",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "hcsr04",
+            "ne555",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, hcsr04, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-A",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "HC-SR04 triggered by an Arduino",
+          "name": "decodes the whole measurement cycle exactly as without the 555",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "hcsr04",
+            "ne555",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, hcsr04, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-A",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "HC-SR04 triggered by an Arduino",
+          "name": "still arms and fires real echoes on schedule without a 555",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "hcsr04"
+          ],
+          "reason": "Builds arduino_uno, hcsr04, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-A",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a servo driven by an Arduino",
+          "name": "is fed each MCU step's events once, not once per solve, under the split",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "ne555",
+            "resistor",
+            "servo",
+            "voltage_source"
+          ],
+          "reason": "Counts how often classic's servo decoder reads one MCU step's pin-event list (countListReads) and classic's electricalSolveCount under the 555 split: classic's replay internals. The core decodes the edges its board shows once, on the board's cold path; the decode itself runs as portable in the next case.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a servo driven by an Arduino",
+          "name": "decodes the pulse at cycle precision under the split and without a 555",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "ne555",
+            "resistor",
+            "servo",
+            "voltage_source"
+          ],
+          "reason": "W4-AVR P5b: arduino_uno and servo compile to the core (compile/boards.ts: Family::Avr, the servo's pulse decoded from the edges its board shows on SIG, its supply load idle and moving, its shaft through getServoState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "a servo and an HC-SR04 on one microcontroller",
+          "name": "each consumes the step's events exactly once under the 555 split",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "hcsr04",
+            "ne555",
+            "resistor",
+            "servo",
+            "voltage_source"
+          ],
+          "reason": "Builds hcsr04, not on the core yet (arduino_uno and servo are, W4AVR-40).",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-A",
+            "W4-E",
+            "W4-S",
+            "W4-AVR"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/servo-engine-physics.test.ts",
+      "cases": [
+        {
+          "describe": "servo engine electromechanical integration",
+          "name": "decodes an Arduino pulse at cycle precision instead of 100 us / 18 degree steps",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "servo"
+          ],
+          "reason": "W4-AVR P5b: arduino_uno and servo compile to the core (compile/boards.ts: Family::Avr, the servo's pulse decoded from the edges its board shows on SIG, its supply load idle and moving, its shaft through getServoState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "servo engine electromechanical integration",
+          "name": "decodes a target without teleporting and advances at the declared supply-scaled speed",
+          "status": "not-yet",
+          "kinds": [
+            "servo",
+            "voltage_source"
+          ],
+          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        },
+        {
+          "describe": "servo engine electromechanical integration",
+          "name": "stops below the exact model's brownout voltage while retaining the command target",
+          "status": "not-yet",
+          "kinds": [
+            "servo",
+            "voltage_source"
+          ],
+          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        },
+        {
+          "describe": "servo engine electromechanical integration",
+          "name": "draws the declared moving current through the solved supply branch",
+          "status": "not-yet",
+          "kinds": [
+            "servo",
+            "voltage_source"
+          ],
+          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        },
+        {
+          "describe": "servo engine electromechanical integration",
+          "name": "replays actual angle, velocity, and load exactly after adaptive rollback",
+          "status": "not-yet",
+          "kinds": [
+            "servo",
+            "voltage_source"
+          ],
+          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        }
+      ]
     }
   ],
   "unwired": [
@@ -20476,129 +20659,6 @@
       ]
     },
     {
-      "file": "test/sim/engine/mcu-servo-replay.test.ts",
-      "cases": [
-        {
-          "describe": "HC-SR04 triggered by an Arduino",
-          "name": "arms from the boot pair once, not a phantom echo, when an NE555 splits the step",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "capacitor",
-            "hcsr04",
-            "ne555",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, hcsr04, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "HC-SR04 triggered by an Arduino",
-          "name": "decodes the whole measurement cycle exactly as without the 555",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "capacitor",
-            "hcsr04",
-            "ne555",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, hcsr04, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "HC-SR04 triggered by an Arduino",
-          "name": "still arms and fires real echoes on schedule without a 555",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "hcsr04"
-          ],
-          "reason": "Builds arduino_uno, hcsr04, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "a servo driven by an Arduino",
-          "name": "is fed each MCU step's events once, not once per solve, under the split",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "capacitor",
-            "ne555",
-            "resistor",
-            "servo",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, servo, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-E",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "a servo driven by an Arduino",
-          "name": "decodes the pulse at cycle precision under the split and without a 555",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "capacitor",
-            "ne555",
-            "resistor",
-            "servo",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, servo, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-E",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "a servo and an HC-SR04 on one microcontroller",
-          "name": "each consumes the step's events exactly once under the 555 split",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "capacitor",
-            "hcsr04",
-            "ne555",
-            "resistor",
-            "servo",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, hcsr04, servo, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-E",
-            "W4-S",
-            "W4-AVR"
-          ]
-        }
-      ]
-    },
-    {
       "file": "test/sim/engine/mcu-usb-power-path.test.ts",
       "cases": [
         {
@@ -22738,83 +22798,6 @@
           "kinds": [],
           "reason": "Builds no circuit of a device kind through SimEngine.",
           "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/servo-engine-physics.test.ts",
-      "cases": [
-        {
-          "describe": "servo engine electromechanical integration",
-          "name": "decodes an Arduino pulse at cycle precision instead of 100 us / 18 degree steps",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "servo"
-          ],
-          "reason": "Builds arduino_uno, servo, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-E",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "servo engine electromechanical integration",
-          "name": "decodes a target without teleporting and advances at the declared supply-scaled speed",
-          "status": "not-yet",
-          "kinds": [
-            "servo",
-            "voltage_source"
-          ],
-          "reason": "Builds servo, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
-        },
-        {
-          "describe": "servo engine electromechanical integration",
-          "name": "stops below the exact model's brownout voltage while retaining the command target",
-          "status": "not-yet",
-          "kinds": [
-            "servo",
-            "voltage_source"
-          ],
-          "reason": "Builds servo, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
-        },
-        {
-          "describe": "servo engine electromechanical integration",
-          "name": "draws the declared moving current through the solved supply branch",
-          "status": "not-yet",
-          "kinds": [
-            "servo",
-            "voltage_source"
-          ],
-          "reason": "Builds servo, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
-        },
-        {
-          "describe": "servo engine electromechanical integration",
-          "name": "replays actual angle, velocity, and load exactly after adaptive rollback",
-          "status": "not-yet",
-          "kinds": [
-            "servo",
-            "voltage_source"
-          ],
-          "reason": "Builds servo, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
         }
       ]
     },

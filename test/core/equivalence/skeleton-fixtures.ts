@@ -413,14 +413,14 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     phases: [settle(0.05), set("m1", { loadTorque: 0.002 }, 0.05), set("vm", { voltage: 0 }, 0.05)],
   },
   {
-    kind: "servo", pkg: "W4-E", cite: `${LS}wave7-servo-stepper.test.ts and servo-engine-physics.test.ts: servo-sg90 on a 5 V rail with a pulse train on its signal pin`,
-    parts: [V("vcc", 5), PULSE("sigA", { per: 0.02, pw: 0.001, tr: 1e-7, tf: 1e-7 }), PULSE("sigB", { per: 0.02, pw: 0.002, tr: 1e-7, tf: 1e-7 }), ["swA", "switch", { closed: 1 }], ["swB", "switch", { closed: 0 }], ["s1", "servo"]],
-    nets: [["vcc.pos", "s1.vplus"], ["vcc.neg", "s1.gnd", "sigA.neg", "sigB.neg", "gnd"], ["sigA.pos", "swA.a"], ["sigB.pos", "swB.a"], ["swA.b", "swB.b", "s1.sig"]],
-    phases: [
-      settle(0.05),
-      { set: [{ id: "swA", params: { closed: 0 } }, { id: "swB", params: { closed: 1 } }], durationS: 0.05 },
-      { set: [{ id: "swB", params: { closed: 0 } }, { id: "swA", params: { closed: 1 } }], durationS: 0.05 },
-    ], // 1 ms then 2 ms then 1 ms command pulses, picked by two switches (a pulse source has no live params on the core)
+    kind: "servo", pkg: "W4-E", cite: `${LS}servo-engine-physics.test.ts: servo-sg90 with SIG on an Arduino Uno's D9, its supply load as its own rail moves through the 4.5 V brownout and back`,
+    // W4AVR-41: the core runs a servo only with SIG on one board's I/O pin (topology:servo-sig otherwise), so the
+    // pulse-source train this skeleton had is declined. The board here has no sketch, so SIG never pulses and the
+    // shaft rests: the both-engine comparison is the idle 330 ohm load through the outage; the pulses, the moving
+    // load and the step lag are servo-classic.test.ts's and the Arduino corpus's.
+    parts: [["u", "arduino_uno", { vcc: 5, usb_power: 1 }], V("vcc", 5), ["s1", "servo"]],
+    nets: [["vcc.pos", "s1.vplus"], ["vcc.neg", "s1.gnd", "u.gnd", "gnd"], ["u.d9", "s1.sig"]],
+    phases: [settle(0.02), set("vcc", { voltage: 4 }, 0.02), set("vcc", { voltage: 5 }, 0.02)],
   },
   {
     kind: "stepper", pkg: "W4-E", cite: `${LS}wave7-servo-stepper.test.ts: stepper-bipolar-nema17, coil A energised, then coil B`,

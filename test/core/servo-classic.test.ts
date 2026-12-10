@@ -1,0 +1,278 @@
+/**
+ * W4AVR-41 (W4-AVR phase 5b, the servo, part B): a hobby servo whose SIG is a board's pin, core against classic
+ * (compile/boards.ts `compileServoKind`, core/src/mcu/avr/servo.rs, ics.rs `update_servos`, CoreEngine
+ * `getServoState`). The sketch is classic's own servo_precision fixture (a 24,591-cycle HIGH pulse on D9 every ~12.5
+ * ms: 1.5369375 ms, 96.649 degrees), on the Uno and the Nano. Both engines step 100 us; the core's frame `k` is held
+ * against classic's `k + 1` (a board edge shows one step late on classic, the ruled MCU lag).
+ *
+ * What may differ (ship-logs NOTES, W4AVR-40 "Differences part B's judge must allow"): the shaft mid-move by up to
+ * maxSpeed * h (the core moves from the fall's instant, classic from the start of the step), the velocity (the core's
+ * is +-speed while moving, classic's travel/h of the last step), and the load on the frame either side of a switch
+ * (the core switches at the arrival instant, classic on the step after). Those frames are skipped for currents and
+ * levels; every other aligned frame is held to W0 (100 uV + 1e-3 |v|, 1 nA + 1e-3 |i|).
+ *
+ * Fail-first: SERVO_FAILFIRST=1 loads the core with servo out of the implemented kinds; every case then fails.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { CoreEngine } from "../../src/core/engine.js";
+import { CoreUnsupportedError } from "../../src/core/errors.js";
+import { CORE_IMPLEMENTED_KINDS } from "../../src/core/kinds.js";
+import { initCore } from "../../src/core/wasm.js";
+import { SimEngine, type ServoEngineState, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
+
+const H = 1e-4;
+const MAX_SPEED = 600; // deg/s, classic's default (servo-physics.ts)
+const KINDS = process.env.SERVO_FAILFIRST ? new Set([...CORE_IMPLEMENTED_KINDS].filter((k) => k !== "servo")) : CORE_IMPLEMENTED_KINDS;
+const HEX = readFileSync(join(__dirname, "../sim/engine/__fixtures__/servo_precision.hex"), "utf8");
+
+type Board = "arduino_uno" | "arduino_nano";
+type Part = SimCircuit["components"][number];
+type Wire = SimCircuit["wires"][number];
+
+const wire = (a: string, ap: string, b: string, bp: string): Wire => ({ from_component: a, from_pin: ap, to_component: b, to_pin: bp }) as Wire;
+
+function boardPins(kind: Board): string[] {
+  const analog = kind === "arduino_nano" ? 8 : 6;
+  return ["5v", "gnd", ...Array.from({ length: 14 }, (_, i) => `d${i}`), ...Array.from({ length: analog }, (_, i) => `a${i}`)];
+}
+
+const board = (id: string, kind: Board): Part => ({ id, kind, pins: boardPins(kind).map((p) => ({ id: p })), params: { vcc: 5, hex: HEX, usb_power: 1 } }) as Part;
+const servo = (params: Record<string, unknown> = {}): Part =>
+  ({ id: "SV1", kind: "servo", pins: [{ id: "sig" }, { id: "vplus" }, { id: "gnd" }], params: { idleR: 330, minPulseMs: 1, maxPulseMs: 2, minAngle: 0, maxAngle: 180, ...params } }) as Part;
+
+/**
+ * servo_precision's circuit (test/fixtures/arduino-corpus/servo_precision.sim.json): SIG on `sig` (D9 unless
+ * miswired), VPLUS on the board's 5V or, given `supplyV`, on a bench source of its own; `extra` adds a resistor
+ * across 5V (a reload that changes nothing of the servo's).
+ */
+function servoCircuit(kind: Board, { sig = "d9" as string | null, supplyV = null as number | null, extra = false } = {}): SimCircuit {
+  const components: Part[] = [board("U1", kind), { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part, servo()];
+  const wires: Wire[] = [wire("U1", "gnd", "G", "gnd"), wire("U1", "gnd", "SV1", "gnd")];
+  if (sig) wires.push(wire("U1", sig, "SV1", "sig"));
+  if (supplyV === null) wires.push(wire("U1", "5v", "SV1", "vplus"));
+  else {
+    components.push({ id: "VS", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: supplyV } } as Part);
+    wires.push(wire("VS", "pos", "SV1", "vplus"), wire("VS", "neg", "U1", "gnd"));
+  }
+  if (extra) {
+    components.push({ id: "R1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } } as Part);
+    wires.push(wire("U1", "5v", "R1", "a"), wire("U1", "gnd", "R1", "b"));
+  }
+  return { components, wires } as SimCircuit;
+}
+
+interface Frame {
+  netV: Record<string, number>;
+  elementI: Record<string, number>;
+  servo: ServoEngineState | undefined;
+}
+
+interface Run {
+  classic: Frame[];
+  core: Frame[];
+  /** The steps an edit reloaded both engines at. */
+  edits: number[];
+}
+
+/** Steps both engines to `seconds`; `edits` reloads both with a new circuit at a step. */
+function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circuit: SimCircuit }[] = []): Run {
+  const classic = new SimEngine();
+  classic.load(circuit);
+  const core = new CoreEngine();
+  core.load(circuit, KINDS);
+  const out: Run = { classic: [], core: [], edits: edits.map((e) => e.at) };
+  const steps = Math.round(seconds / H);
+  for (let i = 1; i <= steps; i++) {
+    for (const e of edits) {
+      if (e.at === i) {
+        classic.load(e.circuit);
+        core.load(e.circuit, KINDS);
+      }
+    }
+    classic.step(H);
+    core.advance(i * H);
+    const cs = classic.getServoState("SV1");
+    out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() }, servo: cs ? { ...cs } : undefined });
+    out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, servo: core.getServoState("SV1") });
+  }
+  core.dispose();
+  return out;
+}
+
+const w0V = (got: number, want: number): number => Math.abs(got - want) / (1e-4 + 1e-3 * Math.abs(want));
+const w0I = (got: number, want: number): number => Math.abs(got - want) / (1e-9 + 1e-3 * Math.abs(want));
+
+/** The steps (indices into a run's frames) at which a servo's load resistance changed from the frame before. */
+function switches(frames: Frame[]): number[] {
+  const at: number[] = [];
+  for (let k = 1; k < frames.length; k++) if (frames[k]!.servo?.loadResistance !== frames[k - 1]!.servo?.loadResistance) at.push(k);
+  return at;
+}
+
+interface Worst {
+  v: number;
+  i: number;
+  angle: number;
+  state: string[];
+  compared: number;
+  where: string;
+}
+
+/**
+ * Core frame `k` against classic's `k + 1`: the commanded pulse and target, `powered` and the shaft (within
+ * maxSpeed * h) on every pair; levels and currents to W0, skipping a pair with a net a logic level apart, the pair that
+ * straddles an edit, and the pairs within one step of a load switch on either engine.
+ */
+function worstAligned(run: Run): Worst {
+  const w: Worst = { v: 0, i: 0, angle: 0, state: [], compared: 0, where: "" };
+  const near = new Set<number>();
+  for (const s of switches(run.classic)) for (const d of [-2, -1, 0, 1]) near.add(s - 1 + d);
+  for (const s of switches(run.core)) for (const d of [-1, 0, 1]) near.add(s + d);
+  for (let k = 0; k + 1 < run.core.length; k++) {
+    if (run.edits.includes(k + 2) || run.edits.includes(k + 1)) continue;
+    const c = run.classic[k + 1]!;
+    const o = run.core[k]!;
+    const cs = c.servo;
+    const os = o.servo;
+    if (!cs || !os) {
+      if (!!cs !== !!os) w.state.push(`frame ${k}: servo state core ${!!os} classic ${!!cs}`);
+      continue;
+    }
+    if (Math.abs(os.pulseMs - cs.pulseMs) > 1e-9 && !(Number.isNaN(os.pulseMs) && Number.isNaN(cs.pulseMs))) w.state.push(`frame ${k}: pulseMs core ${os.pulseMs} classic ${cs.pulseMs}`);
+    if (Math.abs(os.targetAngle - cs.targetAngle) > 1e-9) w.state.push(`frame ${k}: target core ${os.targetAngle} classic ${cs.targetAngle}`);
+    if (os.powered !== cs.powered) w.state.push(`frame ${k}: powered core ${os.powered} classic ${cs.powered}`);
+    w.angle = Math.max(w.angle, Math.abs(os.angle - cs.angle));
+    if (near.has(k)) continue;
+    if (os.moving !== cs.moving) w.state.push(`frame ${k}: moving core ${os.moving} classic ${cs.moving}`);
+    if (Object.entries(c.netV).some(([net, want]) => Math.abs(o.netV[net]! - want) > 1)) continue;
+    w.compared++;
+    for (const [net, want] of Object.entries(c.netV)) {
+      const r = w0V(o.netV[net]!, want);
+      if (r > w.v) [w.v, w.where] = [r, `${w.where} | frame ${k} net ${net}: core ${o.netV[net]} classic ${want}`];
+    }
+    for (const [id, want] of Object.entries(c.elementI)) {
+      const r = w0I(o.elementI[id]!, want);
+      if (r > w.i) [w.i, w.where] = [r, `${w.where} | frame ${k} I(${id}): core ${o.elementI[id]} classic ${want}`];
+    }
+  }
+  return w;
+}
+
+function expectAligned(run: Run): Worst {
+  const w = worstAligned(run);
+  expect(w.state.slice(0, 5)).toEqual([]);
+  expect(w.angle).toBeLessThanOrEqual(MAX_SPEED * H + 1e-9);
+  expect(w.compared).toBeGreaterThan(run.core.length / 2);
+  expect(w.v, w.where).toBeLessThanOrEqual(1);
+  expect(w.i, w.where).toBeLessThanOrEqual(1);
+  return w;
+}
+
+/**
+ * The same load switches on both engines, the core's never after classic's and at most two steps before (measured on
+ * servo_precision: two, at the start of the move and at its arrival; a switch made by a reload lands on the same step).
+ */
+function expectSameSwitches(run: Run): void {
+  const core = switches(run.core);
+  const classic = switches(run.classic);
+  expect(core.length).toBe(classic.length);
+  core.forEach((k, n) => expect(classic[n]! - k, `switch ${n}`).toBeGreaterThanOrEqual(0));
+  core.forEach((k, n) => expect(classic[n]! - k, `switch ${n}`).toBeLessThanOrEqual(2));
+}
+
+beforeAll(async () => {
+  await initCore();
+});
+
+describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
+  for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+    it(`${kind}: servo_precision's pulse decodes to classic's target; the shaft, moving and idle current match`, () => {
+      const run = runBoth(servoCircuit(kind), 0.5);
+      const last = run.classic.at(-1)!.servo!;
+      expect(last.pulseMs).toBeCloseTo(1.5369375, 7);
+      expect(last.targetAngle).toBeCloseTo(96.64875, 5);
+      expect(last.angle).toBeCloseTo(96.64875, 5);
+      expect(run.core.at(-2)!.servo).toMatchObject({ pulseMs: last.pulseMs, targetAngle: last.targetAngle, angle: last.angle, moving: false, powered: true });
+      // The shaft moved once (one switch to the moving load, one back), and the re-measured pulses' jitter never
+      // switched it again: the same switches on both engines.
+      expect(switches(run.classic).length).toBe(2);
+      expectSameSwitches(run);
+      const currents = new Set(run.core.map((f) => f.elementI.SV1!.toPrecision(4)));
+      expect([...currents].sort()).toEqual([...new Set(run.classic.map((f) => f.elementI.SV1!.toPrecision(4)))].sort());
+      expect(Math.max(...run.core.map((f) => f.elementI.SV1!))).toBeGreaterThan(0.1); // moving: ~154 mA
+      expect(run.core.at(-2)!.elementI.SV1).toBeCloseTo(run.classic.at(-1)!.elementI.SV1!, 6); // idle: ~15 mA
+      expectAligned(run);
+    });
+
+    it(`${kind}: below 4.5 V the servo is unpowered: the target decodes, the shaft holds, the load stays idle, as classic`, () => {
+      const run = runBoth(servoCircuit(kind, { supplyV: 4 }), 0.2);
+      const last = run.classic.at(-1)!.servo!;
+      expect(last).toMatchObject({ powered: false, moving: false });
+      expect(last.targetAngle).toBeCloseTo(96.64875, 5);
+      expect(Math.abs(last.angle - last.targetAngle)).toBeGreaterThan(1);
+      expect(switches(run.classic)).toEqual([]);
+      expect(switches(run.core)).toEqual([]);
+      expect(run.core.at(-2)!.elementI.SV1).toBeCloseTo(4 / 330, 6);
+      expectAligned(run);
+    });
+
+    it(`${kind}: miswired (SIG on a pin the sketch never drives, or VPLUS on a dead 0 V rail), nothing moves, as classic`, () => {
+      for (const c of [servoCircuit(kind, { sig: "d8" }), servoCircuit(kind, { supplyV: 0 })]) {
+        const run = runBoth(c, 0.1);
+        expect(switches(run.classic)).toEqual([]);
+        expect(switches(run.core)).toEqual([]);
+        expect(run.classic.at(-1)!.servo?.moving ?? false).toBe(false);
+        expectAligned(run);
+      }
+    });
+  }
+
+  it("the shaft is carried across a reload, and a supply restored after an outage moves it, as classic", () => {
+    // Powered at 4 V (below 4.5: holds), then a reload to 5 V moves the shaft to the decoded target; a reload that adds
+    // a resistor mid-move keeps the shaft where it was on both engines.
+    const run = runBoth(servoCircuit("arduino_uno", { supplyV: 4 }), 0.3, [
+      { at: 1000, circuit: servoCircuit("arduino_uno", { supplyV: 5 }) },
+      { at: 1005, circuit: servoCircuit("arduino_uno", { supplyV: 5, extra: true }) },
+    ]);
+    expect(run.classic[998]!.servo).toMatchObject({ powered: false });
+    expect(run.classic.at(-1)!.servo).toMatchObject({ powered: true, moving: false });
+    expect(run.classic.at(-1)!.servo!.angle).toBeCloseTo(96.64875, 5);
+    expect(switches(run.classic).length).toBe(2);
+    // Across the second reload the shaft keeps moving from where it was: no jump on either engine.
+    for (const frames of [run.classic, run.core]) {
+      const step = Math.abs(frames[1004]!.servo!.angle - frames[1003]!.servo!.angle);
+      expect(step).toBeLessThanOrEqual(MAX_SPEED * H * 1.6);
+    }
+    expectSameSwitches(run);
+    expectAligned(run);
+  });
+
+  it("SIG on no board pin, or on two boards' pins, declines (topology:servo-sig), where classic runs it", () => {
+    const reasons = (c: SimCircuit): string[] => {
+      const core = new CoreEngine();
+      try {
+        core.load(c, KINDS);
+        return [];
+      } catch (error) {
+        return error instanceof CoreUnsupportedError ? [...error.reasons] : [String(error)];
+      } finally {
+        core.dispose();
+      }
+    };
+    const onSource = servoCircuit("arduino_uno", { sig: null, supplyV: 5 });
+    onSource.components.push({ id: "VG", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 0 } } as Part);
+    onSource.wires.push(wire("VG", "pos", "SV1", "sig"), wire("VG", "neg", "U1", "gnd"));
+    const twoBoards = servoCircuit("arduino_uno");
+    twoBoards.components.push(board("U2", "arduino_uno"));
+    twoBoards.wires.push(wire("U2", "gnd", "G", "gnd"), wire("U2", "d9", "SV1", "sig"));
+    for (const c of [onSource, twoBoards]) {
+      const classic = new SimEngine();
+      classic.load(c);
+      for (let i = 0; i < 10; i++) classic.step(H);
+      expect(classic.getServoState("SV1")).toBeDefined();
+      expect(reasons(c)).toEqual(["topology:servo-sig:SV1"]);
+    }
+  });
+});

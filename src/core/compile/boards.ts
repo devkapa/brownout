@@ -33,7 +33,8 @@ import { ARDUINO_IO_PINS, parseIntelHex } from "../../sim/engine/arduino.js";
 import { dhtAmbient } from "../../sim/engine/devices/dht.js";
 import { bmp280Ambient } from "../../sim/engine/devices/bmp280.js";
 import { icBaseParams } from "./ics.js";
-import { CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
+import { specsForComponent } from "../../sim/engine/sim-engine.js";
+import { CORE_IC_PARAM, CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
 import type { ProgramPinInput } from "../format.js";
 import type { KindCompileContext, SimComponent } from "./seam.js";
 import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix, unoF1NodeKey } from "./topology.js";
@@ -212,6 +213,78 @@ export function compileDhtKind(ctx: KindCompileContext, component: SimComponent,
     pins: [vcc, gnd, data],
     params: [...icBaseParams(component), variant, humidity, celsius],
     blob: [ctx.digitalSlots.count, 0, ...(links.length > 0 ? links : [0, 0])],
+  });
+}
+
+/**
+ * The hobby servo (W4AVR-40), as classic's electromech-audio.ts `servoModel` has it: a `servo` record `[vplus, gnd,
+ * sig]` whose supply load is the idle resistor (classic stamps `idleR` unpowered too, so the record's power window
+ * always holds) and, switched by the board while its copy of the shaft moves powered, the rest of
+ * `nominalVoltage / movingCurrent`; classic's params with their defaults (the catalog's `vcc_range` for the nominal
+ * and minimum supply) in its params, and the board link `[board component + 1, board pin]` in its blob: the board
+ * whose I/O pin is on SIG's net. That board decodes SIG from its own cycle-stamped edges and moves the shaft. A SIG no
+ * board pin drives, on two boards' pins, or any non-finite param: declined (classic samples such a SIG at 2 V each
+ * step, which the core does not port).
+ */
+export function compileServoKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["sig", "vplus", "gnd"].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const sig = ctx.pin(component.kind, component.id, "sig");
+  const vplus = ctx.pin(component.kind, component.id, "vplus");
+  const gnd = ctx.pin(component.kind, component.id, "gnd");
+  const links: number[] = [];
+  if (!sig.open && sig.node !== 0) {
+    ctx.circuit.components.forEach((c, index) => {
+      if (!BOARD_KINDS.has(c.kind)) return;
+      const at = ARDUINO_IO_PINS.findIndex((id) => {
+        if (!c.pins.some((p) => p.id === id)) return false;
+        const p = ctx.pin(c.kind, c.id, id);
+        return !p.open && p.node === sig.node;
+      });
+      if (at >= 0) links.push(index + 1, at);
+    });
+  }
+  if (links.length !== 2) {
+    ctx.reasons.add(`topology:servo-sig:${component.id}`);
+    return;
+  }
+  const p = component.params;
+  const specs = specsForComponent(component);
+  const idleR = Math.max(1, Number(p.idleR ?? 330));
+  const nominal = Math.max(0.1, Number(p.nominalVoltage ?? specs?.vcc_range?.nominal ?? 4.8));
+  const movingCurrent = Math.max(0, Number(p.movingCurrent ?? 0.15));
+  const movingR = movingCurrent > 0 ? Math.max(0.1, nominal / movingCurrent) : idleR;
+  const minOp = Math.max(0, Number(p.minimumOperatingVoltage ?? specs?.vcc_range?.min ?? 4.5));
+  const minAngle = Number(p.minAngle ?? 0);
+  const maxAngle = Math.max(minAngle, Number(p.maxAngle ?? 180));
+  const servo = [
+    idleR,
+    movingR,
+    nominal,
+    minOp,
+    Number(p.minPulseMs ?? 1.0),
+    Number(p.maxPulseMs ?? 2.0),
+    minAngle,
+    maxAngle,
+    Math.max(0, Number(p.maxSpeedDegPerSecond ?? p.speedDegPerSecond ?? 600)),
+  ];
+  if (!servo.every(Number.isFinite)) {
+    ctx.reasons.add(`topology:servo-params:${component.id}`);
+    return;
+  }
+  const base = icBaseParams(component);
+  // A window that always holds: the idle load is classic's whatever the supply.
+  base[CORE_IC_PARAM.vccMin] = -1e9;
+  base[CORE_IC_PARAM.vccMax] = 1e9;
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.servo,
+    componentIndex,
+    pins: [vplus, gnd, sig],
+    params: [...base, ...servo],
+    blob: [ctx.digitalSlots.count, 0, ...links],
   });
 }
 

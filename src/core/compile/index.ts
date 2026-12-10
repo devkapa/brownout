@@ -47,7 +47,7 @@ import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
-import { BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compileSsd1306Kind } from "./boards.js";
+import { BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compileServoKind, compileSsd1306Kind } from "./boards.js";
 import type { KindCompileContext } from "./seam.js";
 import { compileVariableKind, VARIABLE_LIVE_PARAM_SPECS } from "./variable.js";
 import { compileMagneticsKind, MAGNETICS_LIVE_PARAM_SPECS } from "./magnetics.js";
@@ -866,6 +866,10 @@ export function compileCircuit(
 
       case "ssd1306":
         compileSsd1306Kind(kindCtx, component, componentIndex);
+        return;
+
+      case "servo":
+        compileServoKind(kindCtx, component, componentIndex);
         return;
 
       case "74hc595":

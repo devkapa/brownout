@@ -82,6 +82,7 @@ import type { EngineReadout } from "../../../src/core/surface.js";
 import type {
   BatteryRuntimeReadout,
   SimCircuit as RealSimCircuit,
+  ServoEngineState,
   SimFailure,
   SimWarning,
   SolverDiagnosticsSnapshot,
@@ -164,6 +165,8 @@ export interface CoreSuiteSnapshot {
     readonly warnings: Record<string, SimWarning>;
     readonly displayState: Record<string, DisplayInfo>;
   };
+  /** Classic's `snapshot.servos`: each servo's `getServoState` at the save (W4AVR-41), so a case can compare a restore against it. */
+  readonly servos: Map<string, ServoEngineState>;
 }
 
 export interface CoreSuiteEngineOptions {
@@ -449,7 +452,24 @@ export class SimEngine implements EngineReadout {
         warnings: core.getWarnings(),
         displayState: core.getDisplayState(),
       }),
+      servos: this._servoStates(core),
     };
+  }
+
+  /** Every servo of the delivered circuit the core gives a state for, by component id (classic's `snapshot.servos`). */
+  private _servoStates(core: CoreEngine): Map<string, ServoEngineState> {
+    const servos = new Map<string, ServoEngineState>();
+    for (const component of this._delivered?.components ?? []) {
+      if (component.kind !== "servo") continue;
+      const state = core.getServoState(component.id);
+      if (state) servos.set(component.id, state);
+    }
+    return servos;
+  }
+
+  /** Classic `SimEngine.getServoState(id)`, for servo-engine-physics and mcu-servo-replay (W4AVR-40's CoreEngine method). */
+  getServoState(componentId: string): ServoEngineState | undefined {
+    return this._coreEngine("getServoState").getServoState(componentId);
   }
 
   /** Classic `SimEngine.restoreState(snapshot)`, the pair of {@link saveState}. */

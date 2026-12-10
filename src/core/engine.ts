@@ -77,6 +77,7 @@ import type {
   BatteryRuntimeReadout,
   SimCircuit,
   SimFailure,
+  ServoEngineState,
   SimWarning,
   ThermalRuntimeReadout,
 } from "../sim/engine/sim-engine.js";
@@ -1686,6 +1687,36 @@ export class CoreEngine implements EngineReadout {
       out[id] = { kind: "ssd1306", width: 128, height, on: false, contrast: 0x7f, pixels: new Uint8Array(16 * height) };
     }
     return out;
+  }
+
+  /**
+   * W4AVR-40: classic's `getServoState` (sim-engine.ts, the servo's committed `ServoEngineState`): the shaft as the
+   * board whose pin drives SIG has it at the engine's time (`bo_engine_board_call` op 13, 11 values a servo). A servo
+   * not on the core (declined) or not in the circuit: undefined. A fresh object per call.
+   */
+  getServoState(componentId: string): ServoEngineState | undefined {
+    const compiled = this._requireLoaded();
+    if (!compiled.devices.some((d) => d.kind === "servo" && d.componentId === componentId)) return undefined;
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 13);
+      for (let k = 0; k + 11 <= raw.length; k += 11) {
+        const v = raw.subarray(k, k + 11) as unknown as number[];
+        if (compiled.devices[v[0]!]?.componentId !== componentId) continue;
+        return {
+          lastSig: v[1] === 1 ? 1 : 0,
+          riseT: v[2]!,
+          pulseMs: v[3]!,
+          targetAngle: v[4]!,
+          angle: v[5]!,
+          velocity: v[6]!,
+          moving: v[7] === 1,
+          powered: v[8] === 1,
+          supplyVoltage: v[9]!,
+          loadResistance: v[10]!,
+        };
+      }
+    }
+    return undefined;
   }
 
   getNetIdForPin(componentId: string, pinId: string): string | undefined {
