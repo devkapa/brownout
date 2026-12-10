@@ -329,10 +329,15 @@ describe("MCU board interrupts and ADC on the core vs classic", () => {
 describe("MCU board carried across a reload (W4-AVR P3b item 2)", () => {
   // Classic keeps a running board through a reload and reboots it only on a new hex (SE:3416); usb_power is not
   // live, its toggle is such a reload (orchestrator ruling, option (a)).
-  function reloadRun(edit: (c: SimCircuit) => SimCircuit, at: number, steps: number): Run {
+  // `supplied` puts a 5 V source on the 5v pin, so the board runs with usb_power off too.
+  function reloadRun(edit: (c: SimCircuit) => SimCircuit, at: number, steps: number, usbPower = 1, supplied = false, kind: Board = "arduino_uno"): Run {
     const parts = [resistor("R13", 1000)];
     const wires = [wire("U1", "d13", "R13", "a"), wire("R13", "b", "U1", "gnd")];
-    const before = boardCircuit("arduino_uno", hexOf("blink"), parts, wires);
+    if (supplied) {
+      parts.push({ id: "VS", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } } as Part);
+      wires.push(wire("VS", "pos", "U1", "5v"), wire("VS", "neg", "U1", "gnd"));
+    }
+    const before = boardCircuit(kind, hexOf("blink"), parts, wires, usbPower);
     const classic = new SimEngine();
     classic.load(before);
     const core = new CoreEngine();
@@ -379,6 +384,24 @@ describe("MCU board carried across a reload (W4-AVR P3b item 2)", () => {
     const keptRun = reloadRun((c) => ({ ...c, components: [...c.components, resistor("RX", 4700)] }), AT, 11000);
     expect(d13Edges(keptRun, keptRun.core)).not.toEqual(core);
   });
+
+  // A usb_power toggle adds or drops the rail's records under the board's id; the board's own must still carry.
+  for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+    for (const [from, to] of [[1, 0], [0, 1]] as const) {
+      it(`${kind}: a usb_power toggle ${from} -> ${to} keeps the board running, as classic's`, () => {
+        const toggle = (c: SimCircuit): SimCircuit => ({ ...c, components: c.components.map((p) => (p.id === "U1" ? { ...p, params: { ...p.params, usb_power: to } } : p)) });
+        const run = reloadRun(toggle, AT, 6000, from, true, kind);
+        const core = d13Edges(run, run.core);
+        const classic = d13Edges(run, run.classic);
+        expect(core.filter((k) => k > AT).length).toBeGreaterThanOrEqual(2);
+        expect(classic.length).toBe(core.length);
+        classic.forEach((k, e) => expect([0, 1], `edge ${e}: ${classic.join(" ")} vs ${core.join(" ")}`).toContain(k - core[e]!));
+        // And not a reboot that happens to land near classic's edges: the same edges as a run that never toggled.
+        const still = reloadRun((c) => c, AT, 6000, from, true, kind);
+        expect(core).toEqual(d13Edges(still, still.core));
+      });
+    }
+  }
 
   it("usb_power is no live param on the core", () => {
     for (const kind of ["arduino_uno", "arduino_nano"] as const) expect(CORE_RECORD_SHAPES.get(CORE_KIND_CODES[kind])!.liveParams).toEqual([]);

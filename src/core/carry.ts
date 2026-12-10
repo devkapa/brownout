@@ -34,6 +34,7 @@
  * starts cold).
  */
 import { isRamKind, ramPreloadWords } from "../circuit/types.js";
+import { BOARD_KINDS } from "./compile/boards.js";
 import type { CompiledCircuit } from "./compile/index.js";
 import type { SimCircuit } from "../sim/engine/sim-engine.js";
 import { authoredBatteryCharge, netPairKey } from "../sim/engine/sim-engine.js";
@@ -189,8 +190,9 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
   const carriedById = new Set<string>();
   // A crystal is several device records under one id (compile/magnetics.ts): each carries onto the record at its own place.
   const recordsOf = (s: CarrySource, id: string) => s.compiled.devices.flatMap((d, i) => (d.componentId === id ? [i] : []));
-  // So is an MCU board (the board and its rails' parts, each with its own slow record): by id alone they would all
-  // land on the last record, the board's token on a rail and the rails' records on one device twice.
+  // So is an MCU board (the board, then its rails' parts, each with its own slow record): by id alone they would
+  // all land on the last record, the board's token on a rail and the rails' records on one device twice. Only a
+  // board maps by place; every other kind keeps the id's last record (newIndex), as before boards carried.
   const placesOf = (s: CarrySource) => {
     const m = new Map<string, number[]>();
     s.compiled.devices.forEach((d, i) => {
@@ -208,9 +210,18 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
     const old = from.compiled.devices[r.device];
     if (!old || !isComponent(old.componentId)) continue;
     const id = old.componentId;
-    const places = fromPlaces.get(id)!;
-    const newPlaces = toPlaces.get(id);
-    const at = places.length > 1 ? (newPlaces?.length === places.length ? newPlaces[places.indexOf(r.device)] : undefined) : newIndex.get(id);
+    let at: number | undefined;
+    if (!BOARD_KINDS.has(old.kind)) at = newIndex.get(id);
+    else if (r.family === CARRY_FAMILY.board) {
+      // The board record is the id's first (compileBoardKind writes it before the rails); a usb_power toggle adds or
+      // drops rail records after it, so the count of records says nothing about where the board is.
+      at = toPlaces.get(id)?.[0];
+    } else {
+      // A rail's part onto the record at its own place, while the rails are the same; a toggle starts them cold.
+      const places = fromPlaces.get(id)!;
+      const newPlaces = toPlaces.get(id);
+      at = newPlaces?.length === places.length ? newPlaces[places.indexOf(r.device)] : undefined;
+    }
     const next = at === undefined ? undefined : to.compiled.devices[at];
     if (at === undefined || !next) continue;
     const sameKind = next.kind === old.kind;
