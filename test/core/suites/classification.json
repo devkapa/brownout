@@ -6762,7 +6762,7 @@
           "kinds": [
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it reaches into classic's engine.state.arduinos and pokes the ArduinoMcu's private cpu (writeData to DDRD/PORTD) to set INPUT_PULLUP; no public engine API writes a board's registers (the core's board gets a pull-up only from its sketch). Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
           "disposition": "classic-internal"
         },
         {
@@ -6773,7 +6773,7 @@
             "arduino_uno",
             "resistor"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, resistor, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it reaches into classic's engine.state.arduinos and pokes the ArduinoMcu's private cpu (writeData to DDRD/PORTD) to set INPUT_PULLUP; no public engine API writes a board's registers (the core's board gets a pull-up only from its sketch). Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, resistor, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
           "disposition": "classic-internal"
         },
         {
@@ -13298,32 +13298,42 @@
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it pins readbackShadowInstalls, classic's private count of the read-back shadows its H11 machinery installs, which no public API exposes (its getIcState shift read is also getIcState parity). Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
           "disposition": "classic-internal"
         },
         {
           "describe": "an Arduino reading a 74HC165 mid-step",
           "name": "keeps the byte with DS on Q7, stepping 100 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc165",
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "an Arduino reading a 74HC165 mid-step",
           "name": "empties the register into a second pass, stepping 100 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc165",
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "an Arduino reading a 74HC165 mid-step",
@@ -13345,32 +13355,42 @@
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it pins readbackShadowInstalls, classic's private count of the read-back shadows its H11 machinery installs, which no public API exposes (its getIcState shift read is also getIcState parity). Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
           "disposition": "classic-internal"
         },
         {
           "describe": "an Arduino reading a 74HC165 mid-step",
           "name": "keeps the byte with DS on Q7, stepping 20 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc165",
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "an Arduino reading a 74HC165 mid-step",
           "name": "empties the register into a second pass, stepping 20 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc165",
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "an Arduino reading a 74HC165 mid-step",
@@ -13403,7 +13423,7 @@
             "74hc165",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, arduino_uno, not on the core yet.",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it pins readbackShadowInstalls, classic's private count of the read-back shadows its H11 machinery installs, which no public API exposes (its getIcState shift read is also getIcState parity). Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, arduino_uno, not on the core yet.",
           "disposition": "classic-internal"
         },
         {
@@ -13497,13 +13517,18 @@
         {
           "describe": "74HC595 chains clocked by shiftOut()",
           "name": "two chips hold 0xE1 and 0x5C, stepping 100 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, count, q1), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 chains clocked by shiftOut()",
@@ -13518,13 +13543,18 @@
         {
           "describe": "74HC595 chains clocked by shiftOut()",
           "name": "two chips hold 0xE1 and 0x5C, stepping 20 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, count, q1), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 chains clocked by shiftOut()",
@@ -13571,36 +13601,49 @@
         {
           "describe": "other chains of MCU-clocked chips",
           "name": "two 74LS161s in a synchronous cascade (RCO into the next ENT and ENP) count 20 clock pulses of one MCU step",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74ls161, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, count, q1), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74ls161, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other chains of MCU-clocked chips",
           "name": "a 74HC74 ripple stage clocked by another chip's Q (no MCU pin of its own) toggles on every rise inside the step",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc74",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc74, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, count, q1), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc74, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other chains of MCU-clocked chips",
           "name": "a 74HC165 loads a byte a 74HC595 latched earlier in the same MCU step",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc165",
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, count, q1), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         }
       ]
     },
@@ -13876,7 +13919,7 @@
             "arduino_uno",
             "bench_psu"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it reads classic's engine.state.ptcs map directly. The public getPtcTripped() (which devolt calls and the core answers) asks the same question, but the row does not use it. Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
           "disposition": "classic-internal"
         },
         {
@@ -13887,7 +13930,7 @@
             "arduino_uno",
             "bench_psu"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it reads classic's engine.state.ptcs map directly. The public getPtcTripped() (which devolt calls and the core answers) asks the same question, but the row does not use it. Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
           "disposition": "classic-internal"
         },
         {
@@ -14041,7 +14084,7 @@
             "arduino_uno",
             "bench_psu"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it reads classic's engine.state.ptcs map directly. The public getPtcTripped() (which devolt calls and the core answers) asks the same question, but the row does not use it. Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
           "disposition": "classic-internal"
         },
         {
@@ -14052,7 +14095,7 @@
             "arduino_uno",
             "bench_psu"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it reads classic's engine.state.ptcs map directly. The public getPtcTripped() (which devolt calls and the core answers) asks the same question, but the row does not use it. Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
           "disposition": "classic-internal"
         },
         {
@@ -14063,7 +14106,7 @@
             "arduino_uno",
             "bench_psu"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it reads classic's engine.state.ptcs map directly. The public getPtcTripped() (which devolt calls and the core answers) asks the same question, but the row does not use it. Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
           "disposition": "classic-internal"
         }
       ]
@@ -20004,13 +20047,18 @@
         {
           "describe": "74HC595 QH' daisy chain (MCU-driven)",
           "name": "fills both chips when an Arduino shifts 16 bits, one clock per step",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 QH' small-signal stage",
@@ -20656,24 +20704,34 @@
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "shows the byte shiftOut() sent, stepping 100 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "shows the byte shiftOut() sent, stepping 20 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
@@ -20689,68 +20747,98 @@
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "stores the byte from before the shift when one port write raises SRCLK and RCLK",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "stores the shifted byte when RCLK rises in a later write",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "shifts in the SER level from before a write that changes SER and raises SRCLK",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "keeps the storage register one clock behind when SRCLK and RCLK are tied",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "samples SER at the level an earlier step left it, stepping 100 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "samples SER at the level an earlier step left it, stepping 20 us",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by an Arduino",
@@ -20764,96 +20852,131 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "reason": "W4AVR-46 (re-checked, stays classic-internal): it pins electricalSolveCount stepping by 3 in a step the NE555 splits, classic's step-splitting work telemetry (devolt reads the counter only for perf telemetry, the core splits differently); its register read is also getIcState parity. Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
           "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "counts every clock pulse on a CD4017",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "arduino_uno",
             "cd4017"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, cd4017, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, cd4017, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "wraps a CD4017 at five when RESET is wired to its own Q5",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "arduino_uno",
             "cd4017"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, cd4017, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, cd4017, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "stores D on a 74HC74 clock pulse",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc74",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "counts on a two-bit ripple counter inside one 74HC74",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc74",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "counts every clock pulse on a 74LS161",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "loads a 74LS161 through /LOAD and counts on from there",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "stores D1-D4 on a 74LS173 clock pulse",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74ls173",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "loads and shifts a 74HC165 on /PL and CP pulses",
-          "status": "classic-only",
+          "status": "not-yet",
           "kinds": [
             "74hc165",
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, arduino_uno, not on the core yet.",
-          "disposition": "classic-internal"
+          "reason": "W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, latch, count, q), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read (W4AVR-44: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, arduino_uno, not on the core yet.). Runs once the core answers getIcState for these kinds.",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ],
+          "package": "W4-AVR"
         },
         {
           "describe": "74HC595 driven by a Raspberry Pi Pico",
