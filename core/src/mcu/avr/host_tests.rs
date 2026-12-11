@@ -721,3 +721,68 @@ fn a_max7219_on_the_pins_hears_the_frame_sketch() {
     }
     assert_eq!(slot.st.display(true), ([0x3c, 0x42, 0x99, 0, 0, 0, 0, 0x81], 8, true), "after {heard} edges");
 }
+
+/// W4AVR-46: a board unpowered at `off` stands there (classic's stops
+/// stepping); the cycles it ran ahead past `off` have not happened yet, so a
+/// drain after the outage hands out nothing dated past `off` (they come out,
+/// slid by the outage, once the power is back and the engine reaches them).
+/// Serial output and bus events drain the same way.
+#[test]
+fn a_drain_while_unpowered_hands_out_nothing_past_the_power_loss() {
+    const SERIAL_COUNTER: &str = include_str!("../../../../test/sim/engine/__fixtures__/serial_counter.hex");
+    let off = 0.05;
+    let mut host = BoardHost::new(hex_words(SERIAL_COUNTER), 0.0);
+    run(&mut host, 0.1, 13, |t| t < off, |_, _| false, &[off, 0.1, 0.2]);
+    assert!(host.board.cpu.cycles > (off * CLOCK_HZ) as u64, "the board ran ahead past the power loss");
+    let (events, _) = host.bus_take(0.1);
+    let bytes = host.serial_take(0.1);
+    // The plain board, run to exactly the power loss: what classic's has.
+    let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
+    while plain.advance((off * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let want = plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= (off * CLOCK_HZ) as u64).count();
+    assert!(want > 10, "the sketch prints before the power loss: {want}");
+    assert!(events.iter().all(|(t, _)| *t <= off), "an event dated past the power loss: {:?}", events.last().map(|e| e.0));
+    assert_eq!(events.len(), want);
+    assert_eq!(bytes.len(), want, "one byte per UART event");
+}
+
+/// W4AVR-46: the events held over an outage come out once the power is back,
+/// slid by its length, none lost or doubled (classic's board makes them
+/// after the outage).
+#[test]
+fn events_held_over_an_outage_come_out_slid_by_it() {
+    const SERIAL_COUNTER: &str = include_str!("../../../../test/sim/engine/__fixtures__/serial_counter.hex");
+    let (off, on, end) = (0.05, 0.08, 0.12);
+    let mut host = BoardHost::new(hex_words(SERIAL_COUNTER), 0.0);
+    run(&mut host, 0.07, 13, |t| t < off, |_, _| false, &[off, 0.07, 1.0]);
+    let (mut events, _) = host.bus_take(0.07);
+    let mut bytes = host.serial_take(0.07);
+    run_from(&mut host, on, end, &[on, end, 1.0]);
+    events.extend(host.bus_take(end).0);
+    bytes.extend(host.serial_take(end));
+    let lost = on - off;
+    let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
+    let ran = ((end - lost) * CLOCK_HZ) as u64;
+    while plain.advance(ran, false) != Stop::Deadline {}
+    let want: Vec<f64> = plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= ran).map(|e| {
+        let t = e.cycle() as f64 / CLOCK_HZ;
+        if t > off { t + lost } else { t }
+    }).collect();
+    assert_eq!(events.len(), want.len());
+    assert_eq!(bytes.len(), want.len());
+    for ((g, _), w) in events.iter().zip(&want) {
+        assert!((g - w).abs() < 1e-12, "{g} vs {w}");
+    }
+}
+
+/// `run` from `start`, powered throughout.
+fn run_from(host: &mut BoardHost, start: f64, end: f64, extra: &[f64]) {
+    let mut now = start;
+    let mut extra: Vec<f64> = extra.iter().copied().filter(|&t| t > start).collect();
+    while now <= end {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        let next = host.next_time().unwrap_or(f64::INFINITY);
+        let ext = extra.first().copied().unwrap_or(f64::INFINITY);
+        now = if ext <= next { extra.remove(0) } else { next };
+    }
+}

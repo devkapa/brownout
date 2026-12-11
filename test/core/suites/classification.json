@@ -14274,17 +14274,11 @@
         {
           "describe": "SimEngine bus events",
           "name": "dates events from the board's own clock, so time the board did not run after them does not move them",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "arduino_uno"
           ],
-          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; on the core the latest bus event is dated 0.0500750625 s after five 10 ms steps (75 us past the run's end, where the case allows 0.05 s): a board event dated past engine time, open for W4-AVR. Before: Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-46: runs on the core through the adapter. An unpowered board's drain stops at the power loss (BoardHost::drain_limit), so the events its run-ahead made past it wait for the power to come back; the core used to date the last one 0.0500750625 s here. Was: W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; on the core the latest bus event is dated 0.0500750625 s after five 10 ms steps (75 us past the run's end, where the case allows 0.05 s): a board event dated past engine time, open for W4-AVR. Before: Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration."
         },
         {
           "describe": "SimEngine bus events",

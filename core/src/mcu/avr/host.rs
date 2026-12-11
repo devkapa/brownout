@@ -648,8 +648,11 @@ impl BoardHost {
     /// The last cycle a drain at `now` hands out: the last whose time has
     /// come, but never past where the board stands (a paused or unpowered
     /// board's clock has not moved on yet: its next cycles run later).
+    /// W4AVR-46: an unpowered board stands at the power loss (classic's
+    /// steps no more); what it ran ahead past it has not happened yet and
+    /// comes out, slid by the outage, once the power is back.
     fn drain_limit(&self, now: f64) -> u64 {
-        self.cycle_by(now).min(self.board.cpu.cycles)
+        self.cycle_by(self.off_since.map_or(now, |off| off.min(now))).min(self.board.cpu.cycles)
     }
 
     /// The last cycle whose time has come at `now` (the same tolerance).
