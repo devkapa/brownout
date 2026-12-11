@@ -210,6 +210,18 @@ const BATTERY_STATE_LAYOUT = [
 const BENCH_PSU_STATE_LAYOUT = ["reg"] as const;
 /** A `bench_psu` with `iLimit = 0`, an ideal source: nothing to read, though the collect succeeds. */
 const EMPTY_STATE_LAYOUT = [] as const;
+/**
+ * W4AVR-47: the clocked ICs' registers, classic `getIcState`'s keys for each (its other keys, the clock histories
+ * and output delay slots, are not read through it). Bits read 0 or 1, registers as whole numbers.
+ */
+const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
+  "74hc595": ["shift", "latch"],
+  "74hc165": ["shift"],
+  cd4017: ["count"],
+  "74ls161": ["count"],
+  "74hc74": ["q1", "q1n", "q2"],
+  "74ls173": ["q1", "q2", "q3", "q4"],
+};
 /** A `resistor` or `led` with a code 91 record (W1g point 3); `thermalShutdown` is 0 or 1. */
 const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdown"] as const;
 
@@ -1281,12 +1293,20 @@ export class CoreEngine implements EngineReadout {
    * `{ reg }`, 0 in CV and 2 in CC. The object is fresh each call, where
    * classic hands out its live `icState` entry; mutating either was never
    * supported. A `bench_psu` with `iLimit = 0` has no regime, so `undefined`,
-   * as classic creates no entry. Every other kind is `undefined` too: classic's
-   * IC `icState` objects are not mirrored (W1f Q11). Not on `EngineReadout`,
+   * as classic creates no entry. W4AVR-47: the clocked ICs of
+   * `IC_STATE_LAYOUT` read their registers under classic's keys (a 595's
+   * `{ shift, latch }`, ...), without classic's clock histories and delay
+   * slots. Every other kind is `undefined`: the rest of classic's IC
+   * `icState` objects are not mirrored (W1f Q11). Not on `EngineReadout`,
    * for the same reason as `getBatteryState`.
    */
   getIcState(componentId: string): Record<string, number> | undefined {
     const compiled = this._requireLoaded();
+    // W4AVR-47: a clocked IC's registers, under IC_STATE_LAYOUT's names, as the evaluator committed them by the
+    // engine's time. A board's pin write is an edge at its own cycle here, where classic stamps it a step later
+    // (R172 (iv)'s one-step lag): the record at core time t is classic's after the step ending at t + h.
+    const icLayout = IC_STATE_LAYOUT[compiled.devices.find((device) => device.componentId === componentId)?.kind ?? ""];
+    if (icLayout !== undefined) return { ...this._readDeviceState(compiled, componentId, icLayout) };
     const iLimit = compiled.benchPsuLimits.get(componentId);
     if (iLimit === undefined) return undefined;
     if (!(iLimit > 0)) {

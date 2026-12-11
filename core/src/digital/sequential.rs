@@ -65,6 +65,26 @@ impl SeqState {
         }
     }
 
+    /// W4AVR-47: classic `getIcState`'s register values for the six clocked
+    /// kinds a board drives (core/README.md, `bo_engine_device_state`'s IC
+    /// layouts): a 595's `shift, latch`, a 165's `shift`, a 4017's and a
+    /// 161's `count`, a 74hc74's `q1, q1n, q2`, a 173's `q1..q4`. `false`
+    /// for the 4060 and 4511, which have no such layout. A read of the
+    /// state as committed, cold: nothing on the evaluation path calls it.
+    pub fn ic_state(&self, out: &mut Vec<f64>) -> bool {
+        use crate::carry::ic::bit;
+        match *self {
+            SeqState::Ls161 { count, .. } => out.push(f64::from(count)),
+            SeqState::Ls173 { q, .. } => out.extend(q.map(bit)),
+            SeqState::Hc74 { q1, q1n, q2, .. } => out.extend([q1, q1n, q2].map(bit)),
+            SeqState::Hc595(st) => out.extend([f64::from(st.shift), f64::from(st.latch)]),
+            SeqState::Hc165(st) => out.push(f64::from(st.shift)),
+            SeqState::Cd4017(st) => out.push(f64::from(st.count)),
+            SeqState::Cd4060(_) | SeqState::Cd4511(_) => return false,
+        }
+        true
+    }
+
     /// How many family values a sequential kind's carry record holds (`crate::carry::ic::decode` reads
     /// exactly this many after the tag).
     pub fn carry_len(kind: u32) -> usize {
@@ -511,6 +531,30 @@ mod tests {
         // clkQ, preClrQ — kept distinct (unlike the datasheet's identical
         // typicals) so a cause-selection test can tell them apart.
         ic_of(kinds::IC_74HC74, vec![(20e-9, 20e-9), (25e-9, 30e-9)])
+    }
+
+    /// W4AVR-47: `ic_state` is classic `getIcState`'s registers in the README's
+    /// order, and nothing for the 4060 and 4511.
+    #[test]
+    fn ic_state_reads_the_registers_in_the_readme_layouts() {
+        let read = |st: SeqState| {
+            let mut out = Vec::new();
+            st.ic_state(&mut out).then_some(out)
+        };
+        assert_eq!(read(SeqState::Ls161 { count: 13, last_clk: true }), Some(vec![13.0]));
+        assert_eq!(read(SeqState::Ls173 { q: [true, true, false, true], last_clk: false }), Some(vec![1.0, 1.0, 0.0, 1.0]));
+        assert_eq!(read(SeqState::Hc74 { q1: true, q1n: false, last_clk1: true, q2: false, q2n: true, last_clk2: false }), Some(vec![1.0, 0.0, 0.0]));
+        let mut hc595 = shift::Hc595State::power_on(&ic_of(kinds::IC_74HC595, Vec::new()));
+        (hc595.shift, hc595.latch) = (0xb2, 0x5c);
+        assert_eq!(read(SeqState::Hc595(hc595)), Some(vec![178.0, 92.0]));
+        let mut hc165 = shift::Hc165State::power_on(&ic_of(kinds::IC_74HC165, Vec::new()));
+        hc165.shift = 0x90;
+        assert_eq!(read(SeqState::Hc165(hc165)), Some(vec![144.0]));
+        let mut cd4017 = counters::Cd4017State::power_on(&ic_of(kinds::IC_CD4017, Vec::new()));
+        cd4017.count = 7;
+        assert_eq!(read(SeqState::Cd4017(cd4017)), Some(vec![7.0]));
+        assert_eq!(read(SeqState::Cd4060(counters::Cd4060State::power_on(&ic_of(kinds::IC_CD4060, Vec::new())))), None);
+        assert_eq!(read(SeqState::Cd4511(decoder::Cd4511State::power_on(&ic_of(kinds::IC_CD4511, Vec::new())))), None);
     }
 
     /// 161 reads, in pin order: `/clr clk /load enp ent a b c d`.

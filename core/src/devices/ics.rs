@@ -1972,6 +1972,13 @@ impl DeviceEvaluator for IcEvaluator {
     /// family values..., reads, read x reads, slots, slot x slots, drivers,
     /// (committed, pending target, pending due) x drivers]`, `reads` being
     /// `-1` before the IC's first powered evaluation.
+    fn ic_state(&self, device: usize, out: &mut Vec<f64>) -> bool {
+        match self.position(device).map(|at| &self.ics[at].family) {
+            Some(Family::Sequential(state)) => state.ic_state(out),
+            _ => false,
+        }
+    }
+
     fn carry_take(&self, drivers: &[crate::drivers::Driver], out: &mut Vec<f64>) {
         use crate::carry::ic;
         let mut entries: Vec<&IcEntry> = self.ics.iter().collect();

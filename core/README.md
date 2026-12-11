@@ -1041,7 +1041,19 @@ kind:
 | `resistor`, `led` with a code 91 record | 3 | `0 temperatureC`, `1 dissipatedPowerW`, `2 thermalShutdown` (0 or 1) (W1g point 3) |
 | `resistor`, `led` without one | 0 | none |
 | `ptc_fuse` | 3 | `0 tripped` (0 or 1), `1 tripStress`, `2 recoveryTime` (W1g point 10) |
+| `74hc595` | 2 | `0 shift`, `1 latch` (W4AVR-47: classic `getIcState`'s registers, bit 0 `qa`) |
+| `74hc165` | 1 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7) |
+| `cd4017`, `74ls161` | 1 | `0 count` |
+| `74hc74` | 3 | `0 q1`, `1 q1n`, `2 q2` (0 or 1) |
+| `74ls173` | 4 | `0 q1` .. `3 q4` (0 or 1) |
 
+- The IC rows (W4AVR-47) read the evaluator's state as committed by the
+  engine's time, cold (the solver holds no IC, so `Engine::device_state`
+  asks the evaluator after it). A board's pin write is an edge at its own
+  cycle, where classic stamps it a step later (R172 (iv)): the record at
+  core time `t` is classic's after the step ending at `t + h`
+  (`test/core/ic-state-classic.test.ts`). Classic's clock histories and
+  output delay slots are not in these layouts.
 - Every battery value is projected to the current time without committing
   it (Rails point 6; in exact mode, the held current over the time since
   the last committed step, Rails point 9), so a collect never changes the
