@@ -13095,7 +13095,7 @@
         {
           "describe": "MAX7219 driven by an Arduino",
           "name": "counts each clock edge once when an NE555 splits the step",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "capacitor",
@@ -13104,35 +13104,25 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts the MAX7219's shift-register bits through classic's getIcState (its icState) to pin classic's once-per-step event handout and classic's electricalSolveCount under the 555 split: classic's replay internals. The core decodes the edges its board shows once, on the board's cold path, and exposes no MAX7219 icState; the decode itself runs as portable in wave8-max7219's sketch case and test/core/max7219-classic.test.ts (W4AVR-39).",
+          "disposition": "classic-internal"
         },
         {
           "describe": "MAX7219 driven by an Arduino",
           "name": "counts each clock edge once without a 555",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "max7219",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts the MAX7219's shift-register bits through classic's getIcState (its icState) to pin classic's once-per-step event handout: classic's replay internals. The core decodes the edges its board shows once, on the board's cold path, and exposes no MAX7219 icState; the decode itself runs as portable in wave8-max7219's sketch case and test/core/max7219-classic.test.ts (W4AVR-39).",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a display and a clocked IC on one microcontroller",
           "name": "each consumes the step's events exactly once under the 555 split",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls161",
             "arduino_uno",
@@ -13142,13 +13132,8 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts the MAX7219's shift-register bits through classic's getIcState (its icState) to pin classic's once-per-step event handout (and the 74LS161's count, both under the 555 split, through classic's electricalSolveCount): classic's replay internals. The core decodes the edges its board shows once, on the board's cold path, and exposes no MAX7219 icState; the decode itself runs as portable in wave8-max7219's sketch case and test/core/max7219-classic.test.ts (W4AVR-39).",
+          "disposition": "classic-internal"
         },
         {
           "describe": "HD44780 driven by an Arduino",
@@ -13177,36 +13162,26 @@
         {
           "describe": "display events after the Arduino loses power",
           "name": "counts the last powered step's clocks once, then stops, after a USB unplug",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "max7219",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts the MAX7219's shift-register bits through classic's getIcState (its icState) to pin classic's once-per-step event handout, the clocks still waiting a step for their replay after a USB unplug (classic's one-step lag, 0 bits before the unplug): classic's replay internals. The core decodes the edges its board shows once, on the board's cold path, and exposes no MAX7219 icState; the decode itself runs as portable in wave8-max7219's sketch case and test/core/max7219-classic.test.ts (W4AVR-39).",
+          "disposition": "classic-internal"
         },
         {
           "describe": "display events after the Arduino loses power",
           "name": "stops replaying them even while another powered Arduino keeps stepping",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "max7219",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts the MAX7219's shift-register bits through classic's getIcState (its icState) to pin classic's once-per-step event handout, the clocks still waiting a step for their replay after a USB unplug (classic's one-step lag, 0 bits before the unplug): classic's replay internals. The core decodes the edges its board shows once, on the board's cold path, and exposes no MAX7219 icState; the decode itself runs as portable in wave8-max7219's sketch case and test/core/max7219-classic.test.ts (W4AVR-39).",
+          "disposition": "classic-internal"
         }
       ]
     },
@@ -13260,6 +13235,63 @@
             "voltage_source"
           ],
           "reason": "Leaves the HD44780's bus unwired (RS and E open): the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). A bus no board drives waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/wave8-max7219.test.ts",
+      "cases": [
+        {
+          "describe": "MAX7219 — event-path integration (Arduino Uno)",
+          "name": "decodes the max7219_frame.hex sketch display state after one 20 ms step",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "max7219"
+          ],
+          "reason": "W4-AVR P5b: arduino_uno and max7219 compile to the core (compile/boards.ts: Family::Avr, the MAX7219's frames decoded from the edges its board shows on DIN, CLK and CS, its 150 ohm supply load gated by its power window, its rows through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "MAX7219 — sampled fallback (discrete voltage sources)",
+          "name": "latches shutdown=normal after 16-bit frame 0x0C01 via one-edge-per-step sequence",
+          "status": "not-yet",
+          "kinds": [
+            "max7219",
+            "voltage_source"
+          ],
+          "reason": "Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        },
+        {
+          "describe": "MAX7219 — shutdown and power behaviour",
+          "name": "reports on=false when powered but no shutdown frame sent (default shutdown=0)",
+          "status": "not-yet",
+          "kinds": [
+            "max7219",
+            "voltage_source"
+          ],
+          "reason": "Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        },
+        {
+          "describe": "MAX7219 — shutdown and power behaviour",
+          "name": "reports on=false when unpowered (vcc disconnected — open-pin guard)",
+          "status": "not-yet",
+          "kinds": [
+            "max7219",
+            "voltage_source"
+          ],
+          "reason": "Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -18629,10 +18661,10 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds max7219, not on the core yet.",
-          "package": "W4-P",
+          "reason": "Drives the MAX7219's DIN from a source through a resistor: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
+          "package": "W4-E",
           "blockedBy": [
-            "W4-P"
+            "W4-E"
           ]
         },
         {
@@ -25928,69 +25960,6 @@
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/wave8-max7219.test.ts",
-      "cases": [
-        {
-          "describe": "MAX7219 — event-path integration (Arduino Uno)",
-          "name": "decodes the max7219_frame.hex sketch display state after one 20 ms step",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "max7219"
-          ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "MAX7219 — sampled fallback (discrete voltage sources)",
-          "name": "latches shutdown=normal after 16-bit frame 0x0C01 via one-edge-per-step sequence",
-          "status": "not-yet",
-          "kinds": [
-            "max7219",
-            "voltage_source"
-          ],
-          "reason": "Builds max7219, not on the core yet.",
-          "package": "W4-P",
-          "blockedBy": [
-            "W4-P"
-          ]
-        },
-        {
-          "describe": "MAX7219 — shutdown and power behaviour",
-          "name": "reports on=false when powered but no shutdown frame sent (default shutdown=0)",
-          "status": "not-yet",
-          "kinds": [
-            "max7219",
-            "voltage_source"
-          ],
-          "reason": "Builds max7219, not on the core yet.",
-          "package": "W4-P",
-          "blockedBy": [
-            "W4-P"
-          ]
-        },
-        {
-          "describe": "MAX7219 — shutdown and power behaviour",
-          "name": "reports on=false when unpowered (vcc disconnected — open-pin guard)",
-          "status": "not-yet",
-          "kinds": [
-            "max7219",
-            "voltage_source"
-          ],
-          "reason": "Builds max7219, not on the core yet.",
-          "package": "W4-P",
-          "blockedBy": [
-            "W4-P"
           ]
         }
       ]

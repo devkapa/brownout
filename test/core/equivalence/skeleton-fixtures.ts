@@ -481,10 +481,14 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     phases: [settle(0.02), set("vcc", { voltage: 4 }, 0.02), set("vcc", { voltage: 5 }, 0.02)],
   },
   {
-    kind: "max7219", pkg: "W4-P", cite: `${LS}wave8-max7219.test.ts: MAX7219 powered with CLK strobed and CS held`,
-    parts: [V("vcc", 5), PULSE("clk", { per: 1e-4, pw: 5e-5 }), DRIVE("din", 5), DRIVE("cs", 5), ["u1", "max7219"]],
-    nets: [["vcc.pos", "u1.vcc"], ["vcc.neg", "u1.gnd", "clk.neg", "din.neg", "cs.neg", "gnd"], ["clk.pos", "u1.clk"], ["din.pos", "u1.din"], ["cs.pos", "u1.cs"]],
-    phases: [settle(0.01), set("din", { voltage: 0 }, 0.01), set("cs", { voltage: 0 }, 0.01), set("cs", { voltage: 5 }, 0.01)],
+    kind: "max7219", pkg: "W4-P", cite: `${LS}wave8-max7219.test.ts: MAX7219 on an Arduino Uno's pins, its 150 ohm supply load as its own rail moves through the 4 V window and back`,
+    // W4AVR-39: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins (topology:max7219-bus
+    // otherwise), so the source-driven CLK strobe this skeleton had is declined. The board here has no sketch, so the
+    // lines never move: the both-engine comparison is the supply load through the outage; the decode, the display and
+    // the step lag are max7219-classic.test.ts's and the Arduino corpus's.
+    parts: [["u", "arduino_uno", { vcc: 5, usb_power: 1 }], V("vcc", 5), ["u1", "max7219"]],
+    nets: [["vcc.pos", "u1.vcc"], ["vcc.neg", "u1.gnd", "u.gnd", "gnd"], ["u.d11", "u1.din"], ["u.d13", "u1.clk"], ["u.d10", "u1.cs"]],
+    phases: [settle(0.02), set("vcc", { voltage: 3.5 }, 0.02), set("vcc", { voltage: 5 }, 0.02)],
   },
   {
     kind: "ssd1306", pkg: "W4-P", cite: `${LS}ssd1306-engine.test.ts: an SSD1306 module's supply load, lit or asleep, as its supply moves`,

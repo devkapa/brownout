@@ -288,6 +288,57 @@ export function compileServoKind(ctx: KindCompileContext, component: SimComponen
   });
 }
 
+/** W4AVR-39: a MAX7219 record's lines, in its logic-pin order (core/src/mcu/avr/max7219.rs' roles). */
+const MAX7219_LINES = ["din", "clk", "cs"] as const;
+
+/**
+ * The MAX7219 LED driver (W4AVR-39), as classic's digital-ics.ts `max7219Model` has it: a `max7219` record
+ * `[vcc, gnd, din, clk, cs]` whose one driver is its 150 ohm VCC-GND supply load while its IC power window holds
+ * (`Family::Part`), and the board link in its blob after the three pin flags: `[board component + 1, pin x3]`, each
+ * line's I/O pin on that board. That board decodes the frames from its own cycle-ordered edges (classic's
+ * `mergedDisplayEvents` replay). Declined (`topology:max7219-bus`): any line open or not on exactly one I/O pin of
+ * the one board the others are on (classic samples such a line once a step, or a floating one at random, which the
+ * core does not port).
+ */
+export function compileMax7219Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["vcc", "gnd", ...MAX7219_LINES].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const vcc = ctx.pin(component.kind, component.id, "vcc");
+  const gnd = ctx.pin(component.kind, component.id, "gnd");
+  const lines = MAX7219_LINES.map((id) => ctx.pin(component.kind, component.id, id));
+  let board = -1;
+  const pins: number[] = [];
+  for (const line of lines) {
+    const on: Array<[number, number]> = [];
+    if (!line.open && line.node !== 0) {
+      ctx.circuit.components.forEach((c, index) => {
+        if (!BOARD_KINDS.has(c.kind)) return;
+        ARDUINO_IO_PINS.forEach((id, at) => {
+          if (!c.pins.some((p) => p.id === id)) return;
+          const p = ctx.pin(c.kind, c.id, id);
+          if (!p.open && p.node === line.node) on.push([index, at]);
+        });
+      });
+    }
+    if (on.length !== 1 || (board >= 0 && on[0]![0] !== board)) {
+      ctx.reasons.add(`topology:max7219-bus:${component.id}`);
+      return;
+    }
+    board = on[0]![0];
+    pins.push(on[0]![1]);
+  }
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.max7219,
+    componentIndex,
+    pins: [vcc, gnd, ...lines],
+    params: icBaseParams(component),
+    blob: [ctx.digitalSlots.count, ...MAX7219_LINES.map(() => 0), board + 1, ...pins],
+  });
+}
+
 /** W4AVR-38: an HD44780 record's bus lines, in its logic-pin order (core/src/mcu/avr/hd44780.rs' roles). */
 const HD44780_BUS = ["rs", "e", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"] as const;
 /** core/src/mcu/avr/hd44780.rs `NO_PIN`: an open data line. */

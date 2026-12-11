@@ -89,6 +89,12 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W4AVR-38 (compile/boards.ts compileHd44780Kind, Family::Part's 200 ohm supply load gated by its power window, the bus decoded from the edges its board shows on RS, E and D0-D7, its lines through CoreEngine getDisplayState); a bus line on anything but one board's I/O pins (an open data line aside) declines (topology:hd44780-bus). Routing unchanged. It rides the boards: unpromoted while they are.",
   },
+  {
+    kind: "max7219",
+    ruling: "R168",
+    reason:
+      "Implemented by W4AVR-39 (compile/boards.ts compileMax7219Kind, Family::Part's 150 ohm supply load gated by its power window, the frames decoded from the edges its board shows on DIN, CLK and CS, its rows through CoreEngine getDisplayState); a line on anything but one board's I/O pins declines (topology:max7219-bus). Routing unchanged. It rides the boards: unpromoted while they are.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */

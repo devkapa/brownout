@@ -1659,7 +1659,7 @@ export class CoreEngine implements EngineReadout {
    * W4AVR-34: classic's display report for the SSD1306 (devices/oled.ts `setDisplayInfo`, every committed step): each
    * panel as its boards' copies of the controller stood at the engine's time (`bo_engine_board_call` op 12). A panel
    * on two boards' buses shows the copy written most (the board driving it; classic shares one controller between
-   * them); a panel on none shows classic's dark, unwritten one. MAX7219/HD44780/micro:bit report nothing yet. A fresh
+   * them); a panel on none shows classic's dark, unwritten one. The micro:bit reports nothing yet. A fresh
    * object per call (see digitalState's doc comment).
    */
   getDisplayState(): Record<string, DisplayInfo> {
@@ -1667,6 +1667,7 @@ export class CoreEngine implements EngineReadout {
     const out: Record<string, DisplayInfo> = {};
     const panels = new Set(compiled.devices.filter((d) => d.kind === "ssd1306").map((d) => d.componentId));
     this._lcdDisplays(compiled, out);
+    this._max7219Displays(compiled, out);
     if (panels.size === 0) return out;
     const writes = new Map<string, number>();
     for (const [, board] of this._boardDevices()) {
@@ -1688,6 +1689,31 @@ export class CoreEngine implements EngineReadout {
       out[id] = { kind: "ssd1306", width: 128, height, on: false, contrast: 0x7f, pixels: new Uint8Array(16 * height) };
     }
     return out;
+  }
+
+  /**
+   * W4AVR-39: classic max7219Model's display info for each MAX7219 the core runs: the rows, intensity and on its
+   * board's copy of the registers gives (`bo_engine_board_call` op 15, 12 values a chip), with the power verdict at the
+   * engine's present volts (passed in as (device, v(vcc), v(gnd)) triples); unpowered, classic shows the raw digit
+   * registers, dark.
+   */
+  private _max7219Displays(compiled: CompiledCircuit, out: Record<string, DisplayInfo>): void {
+    const mxs: number[] = [];
+    compiled.devices.forEach((d, i) => {
+      if (d.kind === "max7219") mxs.push(i);
+    });
+    if (mxs.length === 0) return;
+    const v = coreCall((exports) => copyF64(exports, exports.bo_engine_node_voltages(this._handle) >>> 0, compiled.netIdOfNode.length));
+    const volts = (id: string, pin: string) => v[compiled.pinNode.get(`${id}\u0000${pin}`) ?? -1] ?? 0;
+    const args = Float64Array.from(mxs.flatMap((i) => [i, volts(compiled.devices[i]!.componentId, "vcc"), volts(compiled.devices[i]!.componentId, "gnd")]));
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 15, args);
+      for (let k = 0; k + 12 <= raw.length; k += 12) {
+        const id = compiled.devices[raw[k]!]?.componentId;
+        if (id === undefined) continue;
+        out[id] = { kind: "max7219", rows: Array.from(raw.subarray(k + 4, k + 12)), intensity: raw[k + 3]!, on: raw[k + 2] === 1 };
+      }
+    }
   }
 
   /**
