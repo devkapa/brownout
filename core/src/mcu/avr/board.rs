@@ -108,6 +108,17 @@ pub struct AvrBoard {
     /// from: an IRQ_CHECK store recomputes it only when one of those moved.
     irq_mask: u32,
     irq_regs: [u8; 4],
+    /// W4AVR-43: the board pins (bit per pin) whose level moves only at a
+    /// kernel event that evaluates the board (`set_batch_pins`), and the
+    /// pins that are inputs (Input or InputPullUp) as of the last
+    /// instruction run. While every input is one of `batch_pins`, a PINx
+    /// read takes the levels last given, without an `InputRead` stop: any
+    /// later change of them comes with an evaluation at its own instant,
+    /// whose host rewinds a board that read past it (`BoardHost`).
+    batch_pins: u32,
+    input_mask: u32,
+    /// One past the cycle of the last read served so (0: none).
+    batched_read_end: u64,
 }
 
 const READ_NEVER: u8 = 0;
@@ -126,7 +137,7 @@ const PCMSK: [i32; 3] = [0x6b, 0x6c, 0x6d];
 /// is listed here; derived `clone_from` would allocate a whole clone.
 impl AvrBoard {
     pub fn copy_from(&mut self, src: &Self) {
-        let AvrBoard { cpu, drive, edges, read_cleared, read_kind, irq_mask, irq_regs } = src;
+        let AvrBoard { cpu, drive, edges, read_cleared, read_kind, irq_mask, irq_regs, batch_pins, input_mask, batched_read_end } = src;
         self.cpu.copy_from(cpu);
         self.drive = *drive;
         self.edges.clone_from(edges);
@@ -136,6 +147,9 @@ impl AvrBoard {
         }
         self.irq_mask = *irq_mask;
         self.irq_regs = *irq_regs;
+        self.batch_pins = *batch_pins;
+        self.input_mask = *input_mask;
+        self.batched_read_end = *batched_read_end;
     }
 }
 
@@ -150,7 +164,8 @@ impl AvrBoard {
             *d = cpu.pin_state(port as usize, bit);
         }
         let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
-        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 4] };
+        let input_mask = input_mask_of(&drive);
+        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 4], batch_pins: 0, input_mask, batched_read_end: 0 };
         board.irq_regs = board.irq_registers();
         board.irq_mask = board.interrupt_inputs();
         board
@@ -166,6 +181,20 @@ impl AvrBoard {
     #[cfg(test)]
     pub fn shares_read_table(&self, other: &AvrBoard) -> bool {
         std::rc::Rc::ptr_eq(&self.read_kind, &other.read_kind)
+    }
+
+    /// W4AVR-43: the pins whose reads may be batched (`batch_pins`).
+    pub fn set_batch_pins(&mut self, pins: u32) {
+        self.batch_pins = pins;
+    }
+
+    pub fn batch_pins(&self) -> u32 {
+        self.batch_pins
+    }
+
+    /// One past the cycle of the last PINx read served without a stop.
+    pub fn batched_read_end(&self) -> u64 {
+        self.batched_read_end
     }
 
     /// The drive state of board pin `pin` as of the last instruction run.
@@ -248,10 +277,15 @@ impl AvrBoard {
             let kind = self.read_kind.get(self.cpu.pc as usize).copied().unwrap_or(READ_NEVER);
             if kind != READ_NEVER && !self.read_cleared {
                 if kind & READ_PIN != 0 || (kind & READ_POINTER != 0 && reads_pin_register(&self.cpu)) {
-                    self.read_cleared = true;
-                    return Stop::InputRead;
-                }
-                if kind & STORE_CHECK != 0 && starts_adc(&self.cpu) {
+                    // W4AVR-43: every input's level is the one last given
+                    // until an evaluation says otherwise; the instruction
+                    // runs as if cleared by a stop (no ADC check either).
+                    if self.input_mask & !self.batch_pins != 0 {
+                        self.read_cleared = true;
+                        return Stop::InputRead;
+                    }
+                    self.batched_read_end = self.cpu.cycles + 1;
+                } else if kind & STORE_CHECK != 0 && starts_adc(&self.cpu) {
                     self.read_cleared = true;
                     return Stop::AdcStart;
                 }
@@ -293,6 +327,8 @@ impl AvrBoard {
                 let state = ev.states[bit as usize];
                 if state != self.drive[pin] {
                     self.drive[pin] = state;
+                    let bit = 1u32 << pin;
+                    self.input_mask = if matches!(state, PinState::Input | PinState::InputPullUp) { self.input_mask | bit } else { self.input_mask & !bit };
                     self.edges.push(Edge { cycle: ev.cycle, pin: pin as u8, state });
                     any = true;
                 }
@@ -300,6 +336,10 @@ impl AvrBoard {
         }
         any
     }
+}
+
+fn input_mask_of(drive: &[PinState; BOARD_PINS]) -> u32 {
+    drive.iter().enumerate().filter(|(_, d)| matches!(d, PinState::Input | PinState::InputPullUp)).fold(0, |m, (pin, _)| m | 1 << pin)
 }
 
 fn port_bit(pin: usize) -> (u8, u8) {
@@ -440,6 +480,9 @@ impl crate::snapshot::HeapBytes for AvrBoard {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_kind, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_regs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.batch_pins, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.input_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.batched_read_end, w); }
         n
     }
 }

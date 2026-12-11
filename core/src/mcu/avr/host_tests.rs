@@ -721,3 +721,74 @@ fn a_max7219_on_the_pins_hears_the_frame_sketch() {
     }
     assert_eq!(slot.st.display(true), ([0x3c, 0x42, 0x99, 0, 0, 0, 0, 0x81], 8, true), "after {heard} edges");
 }
+
+/// W4AVR-43: a host driven as the kernel drives it, with an evaluation at
+/// every change of D3's level (`changes`, or the board's own D13 edge when
+/// `feedback` wires D13 inverted back onto D3) and at every timer: each
+/// pin's shown changes (time, pin, state) and how many evaluations ran.
+fn drive_batched(prog: &[u16], end: f64, changes: &[f64], level: impl Fn(f64) -> bool, feedback: bool, batch: bool) -> (Vec<(f64, usize, PinState)>, usize) {
+    let mut host = BoardHost::new(prog.to_vec(), 0.0);
+    if batch {
+        host.set_event_pins((1 << super::board::BOARD_PINS) - 1);
+    }
+    let mut out = Vec::new();
+    let mut last: Vec<PinState> = (0..super::board::BOARD_PINS).map(|p| host.shown(p)).collect();
+    let mut changes = changes.to_vec();
+    let (mut now, mut evaluations) = (0.0, 0);
+    loop {
+        // The kernel's deltas at one instant: the board is evaluated again
+        // while what it shows moves the level it reads.
+        loop {
+            let v = if feedback { host.shown(13) != PinState::High } else { level(now) };
+            host.service(now, true, |p| p == 3 && v, |_| Some(0.0));
+            evaluations += 1;
+            let mut moved = false;
+            for (pin, l) in last.iter_mut().enumerate() {
+                if host.shown(pin) != *l {
+                    *l = host.shown(pin);
+                    out.push((now, pin, *l));
+                    moved = true;
+                }
+            }
+            if !(feedback && moved) {
+                break;
+            }
+        }
+        while changes.first().is_some_and(|&t| t <= now) {
+            changes.remove(0);
+        }
+        let next = host.next_time().expect("powered");
+        let change = changes.first().copied().unwrap_or(f64::INFINITY);
+        now = if change <= next { changes.remove(0) } else { next };
+        if now > end {
+            return (out, evaluations);
+        }
+    }
+}
+
+/// W4AVR-43: a busy loop reading inputs whose level moves only at
+/// evaluations reads without stopping, and shows every pin exactly as the
+/// board stopping at each read does: D3 changing off the cycle grid, on it,
+/// and at the instant of the board's own D13 edge (D13 wired back onto D3).
+#[test]
+fn batched_reads_show_the_edges_read_stops_show() {
+    let busy = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let echo = hex_words(PIN_ECHO);
+    let end = 0.0127;
+    let off_grid: Vec<f64> = (1..40).map(|k| k as f64 * 3.1e-4 + 7.3e-7).collect();
+    let on_grid: Vec<f64> = (1..40).map(|k| (k * 4999) as f64 / CLOCK_HZ).collect();
+    for prog in [&busy, &echo] {
+        for changes in [&off_grid, &on_grid] {
+            let level = |t: f64| changes.iter().filter(|&&c| c <= t).count() % 2 == 1;
+            let (want, stops) = drive_batched(prog, end, changes, level, false, false);
+            let (got, batched) = drive_batched(prog, end, changes, level, false, true);
+            assert!(want.len() > 30, "edges: {}", want.len());
+            assert_eq!(got, want);
+            assert!(batched * 20 < stops, "evaluations: {batched} batched, {stops} stopping");
+        }
+    }
+    let (want, _) = drive_batched(&busy, end, &[], |_| false, true, false);
+    let (got, _) = drive_batched(&busy, end, &[], |_| false, true, true);
+    assert!(want.len() > 30, "D13 oscillates through D3: {}", want.len());
+    assert_eq!(got, want);
+}

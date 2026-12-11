@@ -79,6 +79,9 @@ enum Given {
     Bmp280(Bmp280Given),
     /// W4AVR-34: an SSD1306's power, as the kernel gave it.
     Ssd1306(Ssd1306Given),
+    /// W4AVR-43: the pins whose reads the board batches from here
+    /// (`AvrBoard::set_batch_pins`), so a replay batches the reads the run did.
+    Batch(u32),
 }
 
 impl Checkpoint {
@@ -102,6 +105,7 @@ impl Checkpoint {
             Given::Dht(ref dht) => board.cpu.give_dht(dht),
             Given::Bmp280(ref bmp) => board.cpu.give_bmp280(bmp),
             Given::Ssd1306(ref oled) => board.cpu.give_ssd1306(oled),
+            Given::Batch(pins) => board.set_batch_pins(pins),
         }
     }
 
@@ -127,7 +131,7 @@ impl Checkpoint {
                 match g {
                     Given::Pins { .. } => pins_at = Some(at),
                     Given::Adc { .. } => adc_at = Some(at),
-                    Given::Serial { .. } | Given::Dht(_) | Given::Bmp280(_) | Given::Ssd1306(_) => {}
+                    Given::Serial { .. } | Given::Dht(_) | Given::Bmp280(_) | Given::Ssd1306(_) | Given::Batch(_) => {}
                 }
                 k += 1;
             }
@@ -234,6 +238,11 @@ pub struct BoardHost {
     /// W4AVR-38: the pins whose shown edges go to `heard` (the servos' SIG
     /// pins, the LCDs' bus pins and the MAX7219s' lines), one bit a pin.
     pub heard_mask: u32,
+    /// W4AVR-43: the cycle the board stood at when its latest run-ahead
+    /// began. Every edge shown so far was made before it (a run-ahead stops
+    /// at its first edge and starts again once that is due), so a level a
+    /// batched read past it should have seen is given from there.
+    ran_from: u64,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -261,7 +270,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0 }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0 }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -430,6 +439,7 @@ impl BoardHost {
                 };
                 self.checkpoint = Some(cp);
             }
+            self.ran_from = self.board.cpu.cycles;
             let stop = if self.dbg.active() {
                 self.board.advance_debug(end, true, &mut self.dbg)
             } else {
@@ -494,6 +504,16 @@ impl BoardHost {
             self.log(Given::Pins { mask: plain, levels: self.given & plain });
         }
         if crossed == 0 {
+            // W4AVR-43: a batched read at or after `now` took the old level;
+            // the board goes back to where it stood at `now` (never before
+            // its latest run-ahead's start, past the edges already shown) and
+            // takes the new one there, as a read stop due then would have.
+            if plain != 0 {
+                let target = self.cycle_at(now).max(self.ran_from);
+                if self.board.batched_read_end() > target {
+                    self.rewind_to(target, 0);
+                }
+            }
             return;
         }
         self.rewind_to(self.cycle_at(now), crossed);
@@ -568,6 +588,20 @@ impl BoardHost {
         if changed {
             self.log(Given::Bmp280(*given));
         }
+    }
+
+    /// W4AVR-43: the board pins whose level moves only at a kernel event
+    /// that evaluates the board (`PartitionSolver::board_event_node`): while
+    /// every input is one of them, the board reads without stopping.
+    pub fn set_event_pins(&mut self, pins: u32) {
+        if self.board.batch_pins() != pins {
+            self.board.set_batch_pins(pins);
+            self.log(Given::Batch(pins));
+        }
+    }
+
+    pub fn event_pins(&self) -> u32 {
+        self.board.batch_pins()
     }
 
     /// W4AVR-28: `given` goes on the checkpoint's log at the cycle the
@@ -1039,6 +1073,7 @@ impl crate::snapshot::HeapBytes for Given {
             Given::Dht(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Given::Bmp280(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Given::Ssd1306(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Given::Batch(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
         }
     }
 }
@@ -1070,6 +1105,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lcds, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.mxs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.heard_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ran_from, w); }
         n
     }
 }
