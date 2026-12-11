@@ -663,3 +663,36 @@ fn a_byte_typed_right_after_a_drain_keeps_its_rx_event() {
         assert!(rx[0].0 >= at && rx[0].0 < at + 100, "typed at {typed} (cycle {at}): rx at {}", rx[0].0);
     }
 }
+
+const HD44780_HELLO: &str = include_str!("../../../../test/sim/engine/__fixtures__/hd44780_hello.hex");
+
+/// W4AVR-38: an HD44780 on D8 (RS), D9 (E) and D4-D7 hears the
+/// LiquidCrystal sketch through the host's shown edges (`heard`) and shows
+/// classic wave8-hd44780.test.ts' closed form.
+#[test]
+fn an_lcd_on_the_pins_hears_the_hello_sketch() {
+    use super::hd44780::{Hd44780State, LcdSlot, D0, E, NO_PIN, ROLES, RS};
+    let mut host = BoardHost::new(hex_words(HD44780_HELLO), 0.0);
+    let mut pins = [NO_PIN; ROLES];
+    pins[RS] = 8;
+    pins[E] = 9;
+    for i in 4..8 {
+        pins[D0 + i] = i as u8;
+    }
+    let mut slot = LcdSlot { pins, st: Hd44780State::default() };
+    host.heard_mask = slot.mask();
+    let (mut now, mut heard) = (0.0, 0);
+    while now <= 0.2 {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        for (_, pin, ps) in host.heard.drain(..) {
+            heard += 1;
+            if let Some(r) = slot.role_of(pin) {
+                slot.st.apply(r, ps == PinState::High);
+            }
+        }
+        now = host.next_time().unwrap_or(f64::INFINITY).min(now + 1e-3);
+    }
+    let text: String = slot.st.lines().iter().map(|&c| c as char).collect();
+    assert_eq!(text, format!("Hello, World!   {}", " ".repeat(16)), "after {heard} edges");
+    assert!(slot.st.display_on && slot.st.four_bit);
+}

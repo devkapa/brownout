@@ -24,6 +24,7 @@ pub mod debug;
 pub mod dht;
 pub mod eeprom;
 pub mod gpio;
+pub mod hd44780;
 pub mod host;
 pub mod harness;
 pub mod instr;

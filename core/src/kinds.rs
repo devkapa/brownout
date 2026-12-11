@@ -128,6 +128,15 @@ pub const SSD1306: u32 = 97;
 /// (`devices::ics`). Only with the `avr` feature.
 pub const SERVO: u32 = 98;
 
+/// W4AVR-38: the HD44780 16x2 character LCD, the fifth board part: an
+/// IC-family record `[vdd, vss, rs, e, d0..d7]` (params the 13 IC params:
+/// its catalog power window gates the 200 ohm supply load, classic's
+/// `icPowerInfo`), blob `[slotBase, pinFlags x10, board + 1, pin x10]`: the
+/// board whose pins carry the bus and, per line in the record's order, its
+/// pin there (20: an open line). That board decodes the bus from the edges
+/// its host shows (`mcu::avr::hd44780`). Only with the `avr` feature.
+pub const HD44780: u32 = 99;
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -510,6 +519,21 @@ fn servo_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), Str
     }
     if !is_code_in(blob[2], u32::MAX) || blob[2] == 0.0 || !is_code_in(blob[3], 19) {
         return Err(format!("board link must be a component index + 1 and a pin in [0, 19], got {} {}", blob[2], blob[3]));
+    }
+    Ok(())
+}
+
+/// An HD44780 record (W4AVR-38): [`ic_check`]'s rules and the blob's board
+/// link: a component index + 1, then each line's pin in [0, 20] (20: open).
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn hd44780_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    ic_check(pin_count, params, blob)?;
+    let link = &blob[pin_count - 1..];
+    if !is_code_in(link[0], u32::MAX) || link[0] == 0.0 {
+        return Err(format!("board link must be a component index + 1, got {}", link[0]));
+    }
+    if let Some(bad) = link[1..].iter().find(|v| !is_code_in(**v, 20)) {
+        return Err(format!("bus pins must be board pins in [0, 19] or 20 (open), got {bad}"));
     }
     Ok(())
 }
@@ -1145,6 +1169,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::AtLeast(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: HD44780, name: "hd44780", pins: 12, pins_max: 12, params: ic_param::COUNT, blob: BlobShape::Exact(22), check: hd44780_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: SERVO, name: "servo", pins: 3, pins_max: 3, params: servo_param::COUNT, blob: BlobShape::Exact(4), check: servo_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]

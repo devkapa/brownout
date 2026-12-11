@@ -90,6 +90,23 @@ struct AvrState {
     /// records naming it), in program order: `host.servos[k]` is
     /// `servos[k]`'s shaft.
     servos: Vec<ServoLink>,
+    /// W4AVR-38: the HD44780s whose bus is on this board's pins
+    /// (`kinds::HD44780` records naming it), in program order:
+    /// `host.lcds[k]` is `lcds[k]`'s controller.
+    lcds: Vec<LcdLink>,
+}
+
+/// An HD44780 record's link to its board (W4AVR-38): its own IC record (the
+/// bus lines' nodes, its supply and power window), each line's board pin
+/// (`hd44780::NO_PIN`: open), its device, and whether the board's last
+/// evaluation found it powered.
+#[cfg(feature = "avr")]
+#[derive(Clone, Debug)]
+struct LcdLink {
+    ic: digital::IcRecord,
+    pins: [u8; crate::mcu::avr::hd44780::ROLES],
+    device: usize,
+    powered: bool,
 }
 
 /// A servo record's link to its board (W4AVR-40): its own IC record (SIG,
@@ -902,7 +919,15 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     if !state.buses.is_empty() {
         switch_part_loads(state, live, out);
     }
-    let servo_next = if state.servos.is_empty() { None } else { update_servos(state, power.powered, now, voltages, live, out) };
+    // W4AVR-38: the edges shown on a servo's or an LCD's pins since the
+    // last evaluation, its buffer handed back for the next.
+    let mut heard = std::mem::take(&mut state.host.heard);
+    let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, now, voltages, live, out) };
+    if !state.lcds.is_empty() {
+        update_lcds(state, &heard, power.powered, voltages);
+    }
+    heard.clear();
+    state.host.heard = heard;
     // Classic `_checkMcuSupplyOvervoltage` (W4AVR-25): the supply past the
     // ATmega328P's absolute maximum latches `supply_overvoltage`, stamping
     // nothing. Asked at every evaluation while it holds, and once more on
@@ -1050,9 +1075,9 @@ fn switch_part_loads(state: &mut AvrState, live: Option<&[Driver]>, out: &mut Ve
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
-fn update_servos(state: &mut AvrState, board_powered: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+#[allow(clippy::too_many_arguments)]
+fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
     use crate::mcu::avr::{gpio::PinState, servo::SIG_THRESHOLD_V};
-    let heard = std::mem::take(&mut state.host.heard);
     let mut next: Option<f64> = None;
     for (k, link) in state.servos.iter_mut().enumerate() {
         let shown = state.host.shown(link.pin as usize);
@@ -1091,6 +1116,66 @@ fn update_servos(state: &mut AvrState, board_powered: bool, now: f64, voltages: 
         }
     }
     next
+}
+
+/// W4AVR-38: classic hd44780Model's `updateDigital`, on the board's cold
+/// path. An LCD its power window finds unpowered hears nothing and keeps
+/// its state. A powered one replays each edge the board showed on its bus
+/// pins, in order (classic's event path); an evaluation that brought it no
+/// edge takes the levels instead (classic's sampled fallback): the shown
+/// HIGH/LOW of a powered board's pin, else the line's volts against the
+/// LCD's VIH. An open line keeps its level.
+#[cfg(feature = "avr")]
+#[cold]
+#[inline(never)]
+fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
+    use crate::mcu::avr::{gpio::PinState, hd44780::{NO_PIN, ROLES}};
+    for (k, link) in state.lcds.iter_mut().enumerate() {
+        let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
+        link.powered = power.powered;
+        if !power.powered || k >= state.host.lcds.len() {
+            continue;
+        }
+        let slot = &mut state.host.lcds[k];
+        let mut any = false;
+        for &(_, pin, ps) in heard {
+            if let Some(role) = slot.role_of(pin) {
+                slot.st.apply(role, ps == PinState::High);
+                any = true;
+            }
+        }
+        if any {
+            continue;
+        }
+        let pins = slot.pins;
+        let mut levels = [None; ROLES];
+        for (role, &pin) in pins.iter().enumerate() {
+            if pin < NO_PIN {
+                levels[role] = Some(if board_powered { state.host.shown(pin as usize) == PinState::High } else { voltages[link.ic.logic[role].node] - power.v_gnd >= power.vih });
+            }
+        }
+        state.host.lcds[k].st.sample(&levels);
+    }
+}
+
+/// The board's HD44780s from the program (W4AVR-38): every
+/// `kinds::HD44780` record whose blob names `board_component`.
+#[cfg(feature = "avr")]
+fn board_lcds(program: &Program, board_component: usize) -> Vec<LcdLink> {
+    use crate::mcu::avr::hd44780::ROLES;
+    program
+        .devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.kind == kinds::HD44780 && d.blob[1 + ROLES] as usize == board_component + 1)
+        .map(|(device, d)| {
+            let mut pins = [0u8; ROLES];
+            for (r, p) in pins.iter_mut().enumerate() {
+                *p = d.blob[2 + ROLES + r] as u8;
+            }
+            LcdLink { ic: digital::IcRecord::from_device(d), pins, device, powered: false }
+        })
+        .collect()
 }
 
 /// The board's servos from the program (W4AVR-40): every `kinds::SERVO`
@@ -1190,6 +1275,22 @@ fn attach_parts(state: &mut AvrState) {
             .collect();
         state.host.heard.clear();
     }
+    // W4AVR-38: the LCDs, one whose E is on a pin one's E was already on
+    // keeping its controller (classic keeps `state.lcds` by component id).
+    if !state.lcds.is_empty() || !state.host.lcds.is_empty() {
+        use crate::mcu::avr::hd44780::{LcdSlot, E};
+        let mut old = std::mem::take(&mut state.host.lcds);
+        state.host.lcds = state
+            .lcds
+            .iter()
+            .map(|l| {
+                let kept = old.iter().position(|s| s.pins[E] == l.pins[E]).map(|i| old.swap_remove(i).st);
+                LcdSlot { pins: l.pins, st: kept.unwrap_or_default() }
+            })
+            .collect();
+        state.host.heard.clear();
+    }
+    state.host.heard_mask = state.host.servos.iter().fold(0, |m, s| m | (1 << s.pin)) | state.host.lcds.iter().fold(0, |m, l| m | l.mask());
     let cpu = &mut state.host.board.cpu;
     // W4AVR-33: the bus (classic `setI2cBus`): a BMP280 at an address one
     // was already at keeps its state (classic keeps it by the part's id),
@@ -1242,7 +1343,7 @@ fn attach_parts(state: &mut AvrState) {
 #[cfg(feature = "avr")]
 fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index) };
+    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -1250,11 +1351,14 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
 /// A board part's behavioural supply load: classic dht.ts `SUPPLY_OHMS`,
 /// bmp280.ts `MODULE_OHMS` (W4AVR-33).
 /// W4AVR-40: a servo's, its idle resistor (classic `idleR`, always stamped).
+/// W4AVR-38: an HD44780's, classic's 200 ohm (gated by its power window).
 fn part_supply_ohms(kind: u32, params: &[f64]) -> f64 {
     match kind {
         kinds::BMP280 => 15_000.0,
         kinds::SSD1306 => SSD1306_ASLEEP_OHMS,
         kinds::SERVO => params[kinds::servo_param::IDLE_R],
+        // W4AVR-38: classic hd44780Model's 200 ohm while powered.
+        kinds::HD44780 => 200.0,
         _ => 10_000.0,
     }
 }
@@ -1645,6 +1749,24 @@ impl DeviceEvaluator for IcEvaluator {
         // supplyVoltage, loadResistance. The shaft is brought to `now` at
         // its last solved supply (the board's last evaluation may be up to
         // a millisecond behind).
+        // W4AVR-38, 14: the HD44780s on its pins (classic `getDisplayState`'s
+        // hd44780 entries), per LCD 35 values: its device, powered, display
+        // on, then the two lines' 16 character codes each. `args` holds
+        // (device, v(vdd), v(vss)) triples, the engine's present volts, for
+        // the power verdict; an LCD missing there takes the board's last
+        // evaluation's.
+        if op == 14 {
+            for (link, slot) in state.lcds.iter().zip(&state.host.lcds) {
+                let powered = match args.chunks(3).find(|t| t.len() == 3 && t[0] == link.device as f64) {
+                    Some(t) => digital::power::ic_power(&link.ic, t[1], t[2]).powered,
+                    None => link.powered,
+                };
+                let b = |x: bool| if x { 1.0 } else { 0.0 };
+                out.extend_from_slice(&[link.device as f64, b(powered), b(slot.st.display_on)]);
+                out.extend(slot.st.lines().iter().map(|&c| c as f64));
+            }
+            return Ok(false);
+        }
         if op == 13 {
             for (link, slot) in state.servos.iter().zip(&state.host.servos) {
                 let mut st = slot.st;
@@ -3684,6 +3806,20 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buses, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lcds, w); }
+        n
+    }
+}
+
+#[cfg(feature = "avr")]
+impl crate::snapshot::HeapBytes for LcdLink {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pins, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.powered, w); }
         n
     }
 }

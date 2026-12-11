@@ -225,6 +225,12 @@ pub struct BoardHost {
     /// W4AVR-40: the edges shown on a servo's pin since the board's last
     /// evaluation took them: (time, pin, state), oldest first.
     pub heard: Vec<(f64, u8, PinState)>,
+    /// W4AVR-38: the HD44780s whose bus is on the board's pins
+    /// (`devices::ics` attaches them), kept with the board as the servos.
+    pub lcds: Vec<crate::mcu::avr::hd44780::LcdSlot>,
+    /// W4AVR-38: the pins whose shown edges go to `heard` (the servos' SIG
+    /// pins and the LCDs' bus pins), one bit a pin.
+    pub heard_mask: u32,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -252,7 +258,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new() }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), heard_mask: 0 }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -899,7 +905,7 @@ impl BoardHost {
         for (at, pin, state) in self.queued.drain(..n) {
             changed |= self.shown[pin as usize] != state;
             self.shown[pin as usize] = state;
-            if !self.servos.is_empty() && self.servos.iter().any(|s| s.pin == pin) {
+            if self.heard_mask & (1 << pin) != 0 {
                 self.heard.push((at, pin, state));
             }
         }
@@ -1058,6 +1064,8 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.resumed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.heard, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lcds, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.heard_mask, w); }
         n
     }
 }

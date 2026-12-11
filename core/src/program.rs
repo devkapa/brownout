@@ -868,7 +868,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_kind_code_as_dedicated_error() {
-        let mut dev = vec![99.0, 0.0, 2.0];
+        // 250: no kind (99 is the HD44780 since W4AVR-38).
+        let mut dev = vec![250.0, 0.0, 2.0];
         dev.extend(simple_pin(0.0));
         dev.extend(simple_pin(1.0));
         dev.push(1.0);
