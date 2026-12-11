@@ -211,6 +211,17 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "cd4060",
   "cd4511",
   "74ls153",
+  // W4-AVR P5c (W4AVR-44): the boards and the parts that ride them. Each part's classic-comparison test passes on Uno
+  // and Nano, and the Arduino corpus is judged against classic board by board (29 AGREES); the divergences ruled
+  // acceptable are in the changeset (the one-step MCU lag, R172).
+  "arduino_uno",
+  "arduino_nano",
+  "dht",
+  "bmp280",
+  "ssd1306",
+  "servo",
+  "hd44780",
+  "max7219",
 ]);
 
 /**

@@ -309,6 +309,10 @@ describe("the kinds these fixtures prove are on the supported list", () => {
       expect(CORE_IMPLEMENTED_KINDS.has(kind), kind).toBe(true);
       expect(CORE_SUPPORTED_KINDS.has(kind), kind).toBe(true);
     }
+    // W4-AVR P5c (W4AVR-44) promoted the boards and the parts that ride them.
+    for (const kind of ["arduino_uno", "arduino_nano", "dht", "bmp280", "ssd1306", "servo", "hd44780", "max7219"]) {
+      expect(CORE_SUPPORTED_KINDS.has(kind), kind).toBe(true);
+    }
     // Every supported kind is implemented, and the implemented kinds that are NOT supported are exactly the ones named in
     // unpromoted-kinds.ts, each with its reason and ruling: a fifth unpromoted kind, or a silent promotion of one of the
     // four, fails here.

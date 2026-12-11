@@ -5837,7 +5837,7 @@
         {
           "describe": "breadboard fixture audit",
           "name": "keeps dense MNA solve time within the S11 interactive budget",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "28c16",
             "28c256",
@@ -5865,13 +5865,8 @@
             "spdt_switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core (W1f): bench_psu and clock no longer block it, but the case also loads 04-74hc595-shift-7seg (74hc595, W1h), 07-74hc165-parallel-serial-io (74hc165, W1h) and two Arduino fixtures (MCU), and its first load falls back with unsupported-kind:74hc595. It also reads lastMatrixSize and the per-step solve CPU time, classic's dense-MNA statistics; when the kinds land it is classic-only on that ground. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads lastMatrixSize and the per-step solve CPU time, classic's dense-MNA statistics, which have no core counterpart (and its Uno-as-DIP fixture falls back with topology:ic-pins:uno). Before: Verified by running against the core (W1f): bench_psu and clock no longer block it, but the case also loads 04-74hc595-shift-7seg (74hc595, W1h), 07-74hc165-parallel-serial-io (74hc165, W1h) and two Arduino fixtures (MCU), and its first load falls back with unsupported-kind:74hc595. It also reads lastMatrixSize and the per-step solve CPU time, classic's dense-MNA statistics; when the kinds land it is classic-only on that ground. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "disposition": "classic-internal"
         }
       ]
     },
@@ -6763,31 +6758,23 @@
         {
           "describe": "Arduino Uno board integration",
           "name": "stamps INPUT_PULLUP as a weak connection to the real 5 V rail",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "Arduino Uno board integration",
           "name": "forms the expected divider between INPUT_PULLUP and an external resistor",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, resistor, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, resistor, not on the core yet; the board shell is W4-S and the avr8js port W4-AVR. Verified by running against the core: load() throws CoreSuiteFellBackError.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "Arduino Nano board integration",
@@ -9842,7 +9829,7 @@
             "arduino_uno",
             "bench_psu"
           ],
-          "reason": "arduino_uno is not a core kind (W1h/W4). The case runs through auto in test/host/psu-sink-limit-auto.test.ts (unsupported-kind:arduino_uno, classic's let-go).",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back (bench-psu-back-driven): the core models no supply let-go and declines a back-driven bench supply (R116 (2), the decline-only cut); test/host/psu-sink-limit-auto.test.ts pins the auto route. Before: arduino_uno is not a core kind (W1h/W4). The case runs through auto in test/host/psu-sink-limit-auto.test.ts (unsupported-kind:arduino_uno, classic's let-go).",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -13039,7 +13026,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13053,7 +13040,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13067,7 +13054,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13081,7 +13068,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Drives the servo's SIG from a voltage source: the core runs a servo only with SIG on one board's I/O pin and declines this circuit (topology:servo-sig, W4AVR-40). A servo driven by an ideal source waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13206,7 +13193,7 @@
             "hd44780",
             "voltage_source"
           ],
-          "reason": "Drives the HD44780's bus from voltage sources: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:hd44780-bus). Before: Drives the HD44780's bus from voltage sources: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13220,7 +13207,7 @@
             "hd44780",
             "voltage_source"
           ],
-          "reason": "Drives the HD44780's bus from voltage sources: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:hd44780-bus). Before: Drives the HD44780's bus from voltage sources: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13234,7 +13221,7 @@
             "hd44780",
             "voltage_source"
           ],
-          "reason": "Leaves the HD44780's bus unwired (RS and E open): the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). A bus no board drives waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:hd44780-bus). Before: Leaves the HD44780's bus unwired (RS and E open): the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). A bus no board drives waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13263,7 +13250,7 @@
             "max7219",
             "voltage_source"
           ],
-          "reason": "Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:max7219-bus). Before: Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13277,7 +13264,7 @@
             "max7219",
             "voltage_source"
           ],
-          "reason": "Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:max7219-bus). Before: Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -13291,11 +13278,1047 @@
             "max7219",
             "voltage_source"
           ],
-          "reason": "Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:max7219-bus). Before: Drives the MAX7219's lines from voltage sources: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
           ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-165-readback.test.ts",
+      "cases": [
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "returns the byte the register held, stepping 100 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "keeps the byte with DS on Q7, stepping 100 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "empties the register into a second pass, stepping 100 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "reads the first half of a stream, stepping 100 us",
+          "status": "portable",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds 74hc165, 74hc595, arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "returns the byte the register held, stepping 20 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "keeps the byte with DS on Q7, stepping 20 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "empties the register into a second pass, stepping 20 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "reads the first half of a stream, stepping 20 us",
+          "status": "portable",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds 74hc165, 74hc595, arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "shows the byte under the host's adaptive stepping",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it drives HeadlessRunner, which picks its own engine (and reads the chip's register through getIcState, classic's per-chip record), so it stays off the adapter. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "does not shadow a 74HC165 the MCU cannot read",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "circuits the readback must not touch",
+          "name": "runs an MCU with a 74HC595 byte-identically (no 165 present)",
+          "status": "portable",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds 74hc595, arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "circuits the readback must not touch",
+          "name": "runs an MCU in isolation byte-identically",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "led",
+            "resistor"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "circuits the readback must not touch",
+          "name": "reads a 74HC165 with no MCU at step end byte-identically",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "clock_gen",
+            "voltage_source"
+          ],
+          "reason": "Builds 74hc165, not on the core yet.",
+          "package": "P0-IC",
+          "blockedBy": [
+            "P0-IC"
+          ]
+        },
+        {
+          "describe": "a Raspberry Pi Pico reading a 74HC165 mid-step",
+          "name": "shows the byte a MicroPython read loop read, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds 74hc165, 74hc595, raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "P0-IC",
+            "W7-R"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-edge-ordered-ics.test.ts",
+      "cases": [
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c16: every byte of eeprom_we_pulse lands, stepping 100 us",
+          "status": "portable",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c256: every byte of eeprom_we_pulse lands, stepping 100 us",
+          "status": "portable",
+          "kinds": [
+            "28c256",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
+          "name": "28c16: every byte lands under the host's adaptive stepping",
+          "status": "classic-only",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it drives HeadlessRunner, which picks its own engine (and reads the chip's register through getIcState, classic's per-chip record), so it stays off the adapter. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "two chips hold 0xE1 and 0x5C, stepping 100 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 100 us",
+          "status": "portable",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds 74hc595, arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "two chips hold 0xE1 and 0x5C, stepping 20 us",
+          "status": "classic-only",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 20 us",
+          "status": "portable",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds 74hc595, arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "the chain is order-independent: the far chip listed first still sees the near chip's QH'",
+          "status": "portable",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds 74hc595, arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "74HC595 chains clocked by shiftOut()",
+          "name": "three chips under the host's adaptive stepping",
+          "status": "classic-only",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it drives HeadlessRunner, which picks its own engine (and reads the chip's register through getIcState, classic's per-chip record), so it stays off the adapter. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "an EEPROM programmer: shiftOut() address through two 595s, digitalWrite() data and /WE",
+          "name": "writes the whole image and leaves the 595s on the last address",
+          "status": "portable",
+          "kinds": [
+            "28c16",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds 74hc595, arduino_uno, not on the core yet."
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "two 74LS161s in a synchronous cascade (RCO into the next ENT and ENP) count 20 clock pulses of one MCU step",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74ls161, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "a 74HC74 ripple stage clocked by another chip's Q (no MCU pin of its own) toggles on every rise inside the step",
+          "status": "classic-only",
+          "kinds": [
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc74, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "other chains of MCU-clocked chips",
+          "name": "a 74HC165 loads a byte a 74HC595 latched earlier in the same MCU step",
+          "status": "classic-only",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-rail-overvoltage.test.ts",
+      "cases": [
+        {
+          "describe": "'arduino_uno' supply overvoltage",
+          "name": "latches when 9 V back-feeds the 5v pin, naming the ATmega328P's 6.0 V absolute maximum",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'arduino_uno' supply overvoltage",
+          "name": "is quiet at 5 V on the 5v pin and on USB alone",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'arduino_uno' supply overvoltage",
+          "name": "also latches with USB power off",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'arduino_uno' supply overvoltage",
+          "name": "stays latched after the supply comes down, until failures are cleared",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'arduino_nano' supply overvoltage",
+          "name": "latches when 9 V back-feeds the 5v pin, naming the ATmega328P's 6.0 V absolute maximum",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'arduino_nano' supply overvoltage",
+          "name": "is quiet at 5 V on the 5v pin and on USB alone",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'arduino_nano' supply overvoltage",
+          "name": "also latches with USB power off",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'arduino_nano' supply overvoltage",
+          "name": "stays latched after the supply comes down, until failures are cleared",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "'raspberry_pi_pico' supply overvoltage",
+          "name": "latches when 5 V back-feeds the 3v3 pin, naming the RP2040's 3.63 V absolute maximum",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "'raspberry_pi_pico' supply overvoltage",
+          "name": "is quiet at 3.3 V on the 3v3 pin and on USB alone",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "'raspberry_pi_pico' supply overvoltage",
+          "name": "also latches with USB power off",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "'raspberry_pi_pico' supply overvoltage",
+          "name": "stays latched after the supply comes down, until failures are cleared",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-usb-power-path.test.ts",
+      "cases": [
+        {
+          "describe": "arduino_uno on USB with a PSU on the 5V pin",
+          "name": "converges at 5 V (ideal PSU) and the PSU holds the rail",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_uno on USB with a PSU on the 5V pin",
+          "name": "converges at 9 V (ideal PSU) and the rail follows the PSU",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_uno on USB with a PSU on the 5V pin",
+          "name": "converges at 5 V (PSU limited to 1 A) and the PSU holds the rail",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_uno on USB with a PSU on the 5V pin",
+          "name": "converges at 9 V (PSU limited to 1 A) and the rail follows the PSU",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_uno on USB with a PSU on the 5V pin",
+          "name": "usb_power=0 with 5 V and 9 V on the 5V pin still converges (control)",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_uno on USB with a PSU on the 5V pin",
+          "name": "9 V into VIN converges with USB on and off (control)",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_nano on USB with a PSU on the 5V pin",
+          "name": "converges at 5 V (ideal PSU) and the PSU holds the rail",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_nano on USB with a PSU on the 5V pin",
+          "name": "converges at 9 V (ideal PSU) and the rail follows the PSU",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_nano on USB with a PSU on the 5V pin",
+          "name": "converges at 5 V (PSU limited to 1 A) and the PSU holds the rail",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_nano on USB with a PSU on the 5V pin",
+          "name": "converges at 9 V (PSU limited to 1 A) and the rail follows the PSU",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_nano on USB with a PSU on the 5V pin",
+          "name": "usb_power=0 with 5 V and 9 V on the 5V pin still converges (control)",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_nano on USB with a PSU on the 5V pin",
+          "name": "9 V into VIN converges with USB on and off (control)",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "arduino_uno USB polyfuse",
+          "name": "trips on a 9 V back-feed into the 5V pin",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "arduino_uno USB polyfuse",
+          "name": "stays closed when a 5 V PSU shares the rail",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
+          "name": "converges at 3.3 V (ideal PSU)",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
+          "name": "converges at 5 V (ideal PSU): the regulator cannot sink the back-feed",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
+          "name": "converges at 3.3 V (PSU limited to 1 A)",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
+          "name": "converges at 5 V (PSU limited to 1 A): the regulator cannot sink the back-feed",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
+          "name": "usb_power=0 with 3.3 V on the 3V3 pin converges (control)",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "USB-only rails through the modelled supply path (hand values)",
+          "name": "Uno: 5 V host behind 0.2 + 0.15 + 0.07 ohm into the 45 mA idle load",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "USB-only rails through the modelled supply path (hand values)",
+          "name": "Nano: 5 V host behind 0.27 ohm and the MBR0520 Schottky into the 20 mA idle load",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3)."
+        },
+        {
+          "describe": "USB-only rails through the modelled supply path (hand values)",
+          "name": "Pico: 3.3 V regulator behind 10 mohm into the 25 mA idle load",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "raspberry_pi_pico regulator regime",
+          "name": "turns back on once the back-feeding supply is removed",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "load() seed with a supply back-feeding the Pico's 3V3 pin",
+          "name": "publishes the back-fed operating point (ideal PSU)",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "load() seed with a supply back-feeding the Pico's 3V3 pin",
+          "name": "publishes the back-fed operating point (1 A PSU)",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "arduino_uno USB polyfuse reset on unplug",
+          "name": "cools and resets while USB is unplugged, so a replug powers the board again",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "arduino_uno USB polyfuse reset on unplug",
+          "name": "is still tripped on a replug before it has had time to cool",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "arduino_uno USB polyfuse reset on unplug",
+          "name": "stays tripped while USB holds it hot through the 45 mA idle load",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it reads classic's engine.state (the ArduinoMcu map or the PTC map) directly, which has no core counterpart. Before: Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/arduino-serial.test.ts",
+      "cases": [
+        {
+          "describe": "ArduinoMcu USART",
+          "name": "transmits what Serial prints, at the baud rate, without stalling the sketch",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu USART",
+          "name": "delivers typed bytes to Serial.read()",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu USART",
+          "name": "keeps only the newest bytes when the host doesn't drain, and counts the ones it drops",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu USART",
+          "name": "holds 16 KiB of undrained output by default",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu USART",
+          "name": "starts the transmit log empty again after a reset",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu EEPROM, TWI and SPI",
+          "name": "lets EEPROM, Wire and SPI calls complete",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu EEPROM, TWI and SPI",
+          "name": "keeps EEPROM contents across a reset, as the real chip does",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "SimEngine serial",
+          "name": "reports each board's serial output once, and nothing when it is quiet",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core's AVR port models the USART (core/src/mcu/avr/usart.rs) but the host drain/write path waits for W4-AVR4's integration."
+        },
+        {
+          "describe": "SimEngine serial",
+          "name": "types into a board's serial port",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core's AVR port models the USART (core/src/mcu/avr/usart.rs) but the host drain/write path waits for W4-AVR4's integration."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/arduino-debug.test.ts",
+      "cases": [
+        {
+          "describe": "ArduinoMcu debugging",
+          "name": "pauses at a breakpoint before running the instruction there, and stays paused",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu debugging",
+          "name": "resumes past the breakpoint it stopped at and stops there again the next time round loop()",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu debugging",
+          "name": "runs as before once the breakpoints are cleared",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu debugging",
+          "name": "stops a step at the first target address reached at or above the stack floor",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu debugging",
+          "name": "does not stop a step below its stack floor",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu debugging",
+          "name": "reads the registers, stack pointer, status register and data memory",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu debugging",
+          "name": "clears a pause on reset",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "SimEngine MCU debugging",
+          "name": "reports which boards are paused and where, and resumes them",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core has the same pause contract (core/src/mcu/avr/debug.rs) but the host path waits for W4-AVR's integration."
+        },
+        {
+          "describe": "SimEngine MCU debugging",
+          "name": "steps a paused board to the next target address",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core has the same pause contract (core/src/mcu/avr/debug.rs) but the host path waits for W4-AVR's integration."
+        },
+        {
+          "describe": "SimEngine MCU debugging",
+          "name": "ignores ids that aren't boards",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core has the same pause contract (core/src/mcu/avr/debug.rs) but the host path waits for W4-AVR's integration."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/arduino-bus.test.ts",
+      "cases": [
+        {
+          "describe": "ArduinoMcu bus events",
+          "name": "records I2C, SPI and UART traffic in order, with each byte's cycle",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu bus events",
+          "name": "records received bytes as they start to arrive",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "ArduinoMcu bus events",
+          "name": "keeps the newest events when nothing drains them, and counts the rest",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "SimEngine bus events",
+          "name": "reports each board's events on the simulation's clock",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration."
+        },
+        {
+          "describe": "SimEngine bus events",
+          "name": "dates events from the board's own clock, so time the board did not run after them does not move them",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; on the core the latest bus event is dated 0.0500750625 s after five 10 ms steps (75 us past the run's end, where the case allows 0.05 s): a board event dated past engine time, open for W4-AVR. Before: Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-A",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "SimEngine bus events",
+          "name": "places events drained step by step exactly as their cycles are apart",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration."
+        },
+        {
+          "describe": "ArduinoMcu clock",
+          "name": "runs exactly the cycles its steps add up to, carrying each step's overshoot into the next",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "SimEngine bus event order",
+          "name": "reports events in the order they reach the wires, a START held for the bus-free time after a byte sent in it",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS; runs on the core through the adapter. Was: Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration."
+        },
+        {
+          "describe": "ArduinoMcu clock",
+          "name": "stops at a breakpoint the program reaches exactly where a step ends",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
+          "disposition": "engine-independent"
         }
       ]
     }
@@ -17098,163 +18121,6 @@
       ]
     },
     {
-      "file": "test/host/psu-sink-limit-auto.test.ts",
-      "cases": [
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "a 4.9 V PSU on a USB-powered Uno's 5V pin lets go instead of sinking 0.194 A",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "two ideal PSUs in parallel at 5 V and 5.5 V: the higher one carries the load",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "two ideal PSUs in parallel at the same 5 V setpoint converge and share the load",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "two 1 A limited PSUs in parallel at 5 V and 5.5 V: the higher one carries the load",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "two 1 A limited PSUs in parallel at the same 5 V setpoint converge and share the load",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "the lower PSU takes over once the higher one current-limits",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "takes the rail back each time a pulsed source stops driving it",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "pulse_gen",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu does not sink current, through auto",
-          "name": "recovers to CV when the source driving it away goes",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu let-go in the dc operating point, through auto",
-          "name": "decides the regime on the converged point: two supplies at 5 V and 5.5 V",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "resistor"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "bench_psu let-go in the dc operating point, through auto",
-          "name": "keeps the supply on through the ladder of a 555 switching an inductive load",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "bjt_npn",
-            "capacitor",
-            "inductor",
-            "ne555",
-            "resistor"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W6-A2",
-          "blockedBy": [
-            "P0-MAG",
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "bench_psu let-go and take-back are crossings inside a step, through auto",
-          "name": "keeps the last trusted state when a later segment of a crossing split fails",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "capacitor",
-            "pulse_gen",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "bench_psu let-go and take-back are crossings inside a step, through auto",
-          "name": "publishes every 1 ms endpoint in the regime the source asks for",
-          "status": "classic-only",
-          "kinds": [
-            "bench_psu",
-            "pulse_gen",
-            "resistor"
-          ],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        }
-      ]
-    },
-    {
       "file": "test/host/psu-cc-rail-guard-auto.test.ts",
       "cases": [
         {
@@ -17853,19 +18719,14 @@
         {
           "describe": "A5 MCU rejection",
           "name": "an arduino_uno circuit rejects with the documented error",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR",
-            "W6-B"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it drives the AC analysis driver, which chooses its own engine and calls classic-only loadedComponents(); an aliased SimEngine would test the adapter, not the analysis. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "A5 committed digital output default — 74hc14",
@@ -18646,7 +19507,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:hd44780-bus / max7219-bus / servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -18661,7 +19522,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Drives the MAX7219's DIN from a source through a resistor: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:hd44780-bus / max7219-bus / servo-sig). Before: Drives the MAX7219's DIN from a source through a resistor: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins and declines this circuit (topology:max7219-bus, W4AVR-39). A MAX7219 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -18676,7 +19537,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Drives the HD44780's RS from a source through a resistor: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:hd44780-bus / max7219-bus / servo-sig). Before: Drives the HD44780's RS from a source through a resistor: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -19149,18 +20010,13 @@
         {
           "describe": "74HC595 QH' daisy chain (MCU-driven)",
           "name": "fills both chips when an Arduino shifts 16 bits, one clock per step",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 QH' small-signal stage",
@@ -19801,393 +20657,111 @@
       ]
     },
     {
-      "file": "test/sim/engine/mcu-165-readback.test.ts",
-      "cases": [
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "returns the byte the register held, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "keeps the byte with DS on Q7, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "empties the register into a second pass, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "reads the first half of a stream, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "returns the byte the register held, stepping 20 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "keeps the byte with DS on Q7, stepping 20 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "empties the register into a second pass, stepping 20 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "reads the first half of a stream, stepping 20 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "shows the byte under the host's adaptive stepping",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an Arduino reading a 74HC165 mid-step",
-          "name": "does not shadow a 74HC165 the MCU cannot read",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "circuits the readback must not touch",
-          "name": "runs an MCU with a 74HC595 byte-identically (no 165 present)",
-          "status": "not-yet",
-          "kinds": [
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "circuits the readback must not touch",
-          "name": "runs an MCU in isolation byte-identically",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "led",
-            "resistor"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "circuits the readback must not touch",
-          "name": "reads a 74HC165 with no MCU at step end byte-identically",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "clock_gen",
-            "voltage_source"
-          ],
-          "reason": "Builds 74hc165, not on the core yet.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "a Raspberry Pi Pico reading a 74HC165 mid-step",
-          "name": "shows the byte a MicroPython read loop read, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds 74hc165, 74hc595, raspberry_pi_pico, not on the core yet.",
-          "package": "W7-R",
-          "blockedBy": [
-            "P0-IC",
-            "W7-R"
-          ]
-        }
-      ]
-    },
-    {
       "file": "test/sim/engine/mcu-clocked-ics.test.ts",
       "cases": [
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "shows the byte shiftOut() sent, stepping 100 us",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "shows the byte shiftOut() sent, stepping 20 us",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "shows the byte shiftOut() sent under the host's adaptive stepping",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it drives HeadlessRunner, which picks its own engine (and reads the chip's register through getIcState, classic's per-chip record), so it stays off the adapter. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "stores the byte from before the shift when one port write raises SRCLK and RCLK",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "stores the shifted byte when RCLK rises in a later write",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "shifts in the SER level from before a write that changes SER and raises SRCLK",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "keeps the storage register one clock behind when SRCLK and RCLK are tied",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "samples SER at the level an earlier step left it, stepping 100 us",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "samples SER at the level an earlier step left it, stepping 20 us",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by an Arduino",
           "name": "replays each MCU step once when an NE555 splits the step",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "arduino_uno",
@@ -20196,136 +20770,96 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc595, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "counts every clock pulse on a CD4017",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "cd4017"
           ],
-          "reason": "Builds arduino_uno, cd4017, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, cd4017, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "wraps a CD4017 at five when RESET is wired to its own Q5",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "cd4017"
           ],
-          "reason": "Builds arduino_uno, cd4017, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, cd4017, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "stores D on a 74HC74 clock pulse",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc74",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "counts on a two-bit ripple counter inside one 74HC74",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc74",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "counts every clock pulse on a 74LS161",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "loads a 74LS161 through /LOAD and counts on from there",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "stores D1-D4 on a 74LS173 clock pulse",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls173",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "other clocked chips driven by an Arduino",
           "name": "loads and shifts a 74HC165 on /PL and CP pulses",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc165",
             "arduino_uno"
           ],
-          "reason": "Builds 74hc165, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it pins classic's per-chip register record through getIcState (shift, latch, count, q) or classic's read-back shadow counters, which the core's getIcState does not expose (it returns a limited supply's { reg } only); the chips' pins agree. Before: Builds 74hc165, arduino_uno, not on the core yet.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "74HC595 driven by a Raspberry Pi Pico",
@@ -20340,810 +20874,6 @@
           "blockedBy": [
             "P0-IC",
             "W7-R"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/mcu-edge-ordered-ics.test.ts",
-      "cases": [
-        {
-          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
-          "name": "28c16: every byte of eeprom_we_pulse lands, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "28c16",
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
-          "name": "28c256: every byte of eeprom_we_pulse lands, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "28c256",
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses",
-          "name": "28c16: every byte lands under the host's adaptive stepping",
-          "status": "not-yet",
-          "kinds": [
-            "28c16",
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "74HC595 chains clocked by shiftOut()",
-          "name": "two chips hold 0xE1 and 0x5C, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "74HC595 chains clocked by shiftOut()",
-          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 100 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "74HC595 chains clocked by shiftOut()",
-          "name": "two chips hold 0xE1 and 0x5C, stepping 20 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "74HC595 chains clocked by shiftOut()",
-          "name": "three chips hold 0xE1, 0x5C and 0xB2, stepping 20 us",
-          "status": "not-yet",
-          "kinds": [
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "74HC595 chains clocked by shiftOut()",
-          "name": "the chain is order-independent: the far chip listed first still sees the near chip's QH'",
-          "status": "not-yet",
-          "kinds": [
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "74HC595 chains clocked by shiftOut()",
-          "name": "three chips under the host's adaptive stepping",
-          "status": "not-yet",
-          "kinds": [
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "an EEPROM programmer: shiftOut() address through two 595s, digitalWrite() data and /WE",
-          "name": "writes the whole image and leaves the 595s on the last address",
-          "status": "not-yet",
-          "kinds": [
-            "28c16",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "other chains of MCU-clocked chips",
-          "name": "two 74LS161s in a synchronous cascade (RCO into the next ENT and ENP) count 20 clock pulses of one MCU step",
-          "status": "not-yet",
-          "kinds": [
-            "74ls161",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74ls161, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "other chains of MCU-clocked chips",
-          "name": "a 74HC74 ripple stage clocked by another chip's Q (no MCU pin of its own) toggles on every rise inside the step",
-          "status": "not-yet",
-          "kinds": [
-            "74hc74",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc74, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "other chains of MCU-clocked chips",
-          "name": "a 74HC165 loads a byte a 74HC595 latched earlier in the same MCU step",
-          "status": "not-yet",
-          "kinds": [
-            "74hc165",
-            "74hc595",
-            "arduino_uno"
-          ],
-          "reason": "Builds 74hc165, 74hc595, arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/mcu-rail-overvoltage.test.ts",
-      "cases": [
-        {
-          "describe": "'arduino_uno' supply overvoltage",
-          "name": "latches when 9 V back-feeds the 5v pin, naming the ATmega328P's 6.0 V absolute maximum",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'arduino_uno' supply overvoltage",
-          "name": "is quiet at 5 V on the 5v pin and on USB alone",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'arduino_uno' supply overvoltage",
-          "name": "also latches with USB power off",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'arduino_uno' supply overvoltage",
-          "name": "stays latched after the supply comes down, until failures are cleared",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'arduino_nano' supply overvoltage",
-          "name": "latches when 9 V back-feeds the 5v pin, naming the ATmega328P's 6.0 V absolute maximum",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'arduino_nano' supply overvoltage",
-          "name": "is quiet at 5 V on the 5v pin and on USB alone",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'arduino_nano' supply overvoltage",
-          "name": "also latches with USB power off",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'arduino_nano' supply overvoltage",
-          "name": "stays latched after the supply comes down, until failures are cleared",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "'raspberry_pi_pico' supply overvoltage",
-          "name": "latches when 5 V back-feeds the 3v3 pin, naming the RP2040's 3.63 V absolute maximum",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "'raspberry_pi_pico' supply overvoltage",
-          "name": "is quiet at 3.3 V on the 3v3 pin and on USB alone",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "'raspberry_pi_pico' supply overvoltage",
-          "name": "also latches with USB power off",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "'raspberry_pi_pico' supply overvoltage",
-          "name": "stays latched after the supply comes down, until failures are cleared",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/mcu-usb-power-path.test.ts",
-      "cases": [
-        {
-          "describe": "arduino_uno on USB with a PSU on the 5V pin",
-          "name": "converges at 5 V (ideal PSU) and the PSU holds the rail",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno on USB with a PSU on the 5V pin",
-          "name": "converges at 9 V (ideal PSU) and the rail follows the PSU",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno on USB with a PSU on the 5V pin",
-          "name": "converges at 5 V (PSU limited to 1 A) and the PSU holds the rail",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno on USB with a PSU on the 5V pin",
-          "name": "converges at 9 V (PSU limited to 1 A) and the rail follows the PSU",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno on USB with a PSU on the 5V pin",
-          "name": "usb_power=0 with 5 V and 9 V on the 5V pin still converges (control)",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno on USB with a PSU on the 5V pin",
-          "name": "9 V into VIN converges with USB on and off (control)",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_nano on USB with a PSU on the 5V pin",
-          "name": "converges at 5 V (ideal PSU) and the PSU holds the rail",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_nano on USB with a PSU on the 5V pin",
-          "name": "converges at 9 V (ideal PSU) and the rail follows the PSU",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_nano on USB with a PSU on the 5V pin",
-          "name": "converges at 5 V (PSU limited to 1 A) and the PSU holds the rail",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_nano on USB with a PSU on the 5V pin",
-          "name": "converges at 9 V (PSU limited to 1 A) and the rail follows the PSU",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_nano on USB with a PSU on the 5V pin",
-          "name": "usb_power=0 with 5 V and 9 V on the 5V pin still converges (control)",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_nano on USB with a PSU on the 5V pin",
-          "name": "9 V into VIN converges with USB on and off (control)",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno USB polyfuse",
-          "name": "trips on a 9 V back-feed into the 5V pin",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno USB polyfuse",
-          "name": "stays closed when a 5 V PSU shares the rail",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
-          "name": "converges at 3.3 V (ideal PSU)",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
-          "name": "converges at 5 V (ideal PSU): the regulator cannot sink the back-feed",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
-          "name": "converges at 3.3 V (PSU limited to 1 A)",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
-          "name": "converges at 5 V (PSU limited to 1 A): the regulator cannot sink the back-feed",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "raspberry_pi_pico on USB with a PSU on the 3V3 pin",
-          "name": "usb_power=0 with 3.3 V on the 3V3 pin converges (control)",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "USB-only rails through the modelled supply path (hand values)",
-          "name": "Uno: 5 V host behind 0.2 + 0.15 + 0.07 ohm into the 45 mA idle load",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "USB-only rails through the modelled supply path (hand values)",
-          "name": "Nano: 5 V host behind 0.27 ohm and the MBR0520 Schottky into the 20 mA idle load",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_nano"
-          ],
-          "reason": "Builds arduino_nano, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "USB-only rails through the modelled supply path (hand values)",
-          "name": "Pico: 3.3 V regulator behind 10 mohm into the 25 mA idle load",
-          "status": "not-yet",
-          "kinds": [
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "raspberry_pi_pico regulator regime",
-          "name": "turns back on once the back-feeding supply is removed",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "load() seed with a supply back-feeding the Pico's 3V3 pin",
-          "name": "publishes the back-fed operating point (ideal PSU)",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "load() seed with a supply back-feeding the Pico's 3V3 pin",
-          "name": "publishes the back-fed operating point (1 A PSU)",
-          "status": "not-yet",
-          "kinds": [
-            "bench_psu",
-            "raspberry_pi_pico"
-          ],
-          "reason": "Builds raspberry_pi_pico, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W7-R",
-          "blockedBy": [
-            "W7-R"
-          ]
-        },
-        {
-          "describe": "arduino_uno USB polyfuse reset on unplug",
-          "name": "cools and resets while USB is unplugged, so a replug powers the board again",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno USB polyfuse reset on unplug",
-          "name": "is still tripped on a replug before it has had time to cool",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "arduino_uno USB polyfuse reset on unplug",
-          "name": "stays tripped while USB holds it hot through the 45 mA idle load",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "bench_psu"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
           ]
         }
       ]
@@ -25759,7 +25489,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -25773,7 +25503,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -25787,7 +25517,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -25801,7 +25531,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -25815,7 +25545,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -25829,7 +25559,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -25956,7 +25686,7 @@
             "servo",
             "voltage_source"
           ],
-          "reason": "Builds servo, not on the core yet.",
+          "reason": "W4AVR-44 (W4-AVR P5c): the boards and their parts joined CORE_SUPPORTED_KINDS and this case was run on the core through the adapter; it still falls back for an unsupported topology: the part is driven from discrete sources, not from a board's I/O pins, and the core places a board part only on a board's pins (decline topology:servo-sig). Before: Builds servo, not on the core yet.",
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
@@ -28403,308 +28133,6 @@
       ]
     },
     {
-      "file": "test/sim/engine/arduino-serial.test.ts",
-      "cases": [
-        {
-          "describe": "ArduinoMcu USART",
-          "name": "transmits what Serial prints, at the baud rate, without stalling the sketch",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu USART",
-          "name": "delivers typed bytes to Serial.read()",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu USART",
-          "name": "keeps only the newest bytes when the host doesn't drain, and counts the ones it drops",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu USART",
-          "name": "holds 16 KiB of undrained output by default",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu USART",
-          "name": "starts the transmit log empty again after a reset",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu EEPROM, TWI and SPI",
-          "name": "lets EEPROM, Wire and SPI calls complete",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu EEPROM, TWI and SPI",
-          "name": "keeps EEPROM contents across a reset, as the real chip does",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "SimEngine serial",
-          "name": "reports each board's serial output once, and nothing when it is quiet",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core's AVR port models the USART (core/src/mcu/avr/usart.rs) but the host drain/write path waits for W4-AVR4's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SimEngine serial",
-          "name": "types into a board's serial port",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core's AVR port models the USART (core/src/mcu/avr/usart.rs) but the host drain/write path waits for W4-AVR4's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/arduino-debug.test.ts",
-      "cases": [
-        {
-          "describe": "ArduinoMcu debugging",
-          "name": "pauses at a breakpoint before running the instruction there, and stays paused",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu debugging",
-          "name": "resumes past the breakpoint it stopped at and stops there again the next time round loop()",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu debugging",
-          "name": "runs as before once the breakpoints are cleared",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu debugging",
-          "name": "stops a step at the first target address reached at or above the stack floor",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu debugging",
-          "name": "does not stop a step below its stack floor",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu debugging",
-          "name": "reads the registers, stack pointer, status register and data memory",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu debugging",
-          "name": "clears a pause on reset",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "SimEngine MCU debugging",
-          "name": "reports which boards are paused and where, and resumes them",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core has the same pause contract (core/src/mcu/avr/debug.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SimEngine MCU debugging",
-          "name": "steps a paused board to the next target address",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core has the same pause contract (core/src/mcu/avr/debug.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SimEngine MCU debugging",
-          "name": "ignores ids that aren't boards",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core has the same pause contract (core/src/mcu/avr/debug.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/arduino-bus.test.ts",
-      "cases": [
-        {
-          "describe": "ArduinoMcu bus events",
-          "name": "records I2C, SPI and UART traffic in order, with each byte's cycle",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu bus events",
-          "name": "records received bytes as they start to arrive",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "ArduinoMcu bus events",
-          "name": "keeps the newest events when nothing drains them, and counts the rest",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "SimEngine bus events",
-          "name": "reports each board's events on the simulation's clock",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SimEngine bus events",
-          "name": "dates events from the board's own clock, so time the board did not run after them does not move them",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "SimEngine bus events",
-          "name": "places events drained step by step exactly as their cycles are apart",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "ArduinoMcu clock",
-          "name": "runs exactly the cycles its steps add up to, carrying each step's overshoot into the next",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "SimEngine bus event order",
-          "name": "reports events in the order they reach the wires, a START held for the bus-free time after a byte sent in it",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet; the core records the same bus events (core/src/mcu/avr/bus.rs) but the host path waits for W4-AVR's integration.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-A",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "ArduinoMcu clock",
-          "name": "stops at a breakpoint the program reaches exactly where a step ends",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
-          "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
       "file": "test/sim/engine/avr-bus-timing.test.ts",
       "cases": [
         {
@@ -29555,6 +28983,159 @@
           "kinds": [],
           "reason": "Builds no circuit through SimEngine: it checks a netlist with checkFpgaProgram, which runs before any engine sees the board.",
           "disposition": "engine-independent"
+        }
+      ]
+    },
+    {
+      "file": "test/host/psu-sink-limit-auto.test.ts",
+      "cases": [
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "a 4.9 V PSU on a USB-powered Uno's 5V pin lets go instead of sinking 0.194 A",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bench_psu"
+          ],
+          "reason": "W4AVR-44 (W4-AVR P5c): the Uno is supported now, and the case drives HeadlessRunner in auto mode, which picks its own engine: it pins the core declining the back-driven supply (bench-psu-back-driven) and classic letting go. Before: Builds arduino_uno, not on the core yet.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "two ideal PSUs in parallel at 5 V and 5.5 V: the higher one carries the load",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "two ideal PSUs in parallel at the same 5 V setpoint converge and share the load",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "two 1 A limited PSUs in parallel at 5 V and 5.5 V: the higher one carries the load",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "two 1 A limited PSUs in parallel at the same 5 V setpoint converge and share the load",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "the lower PSU takes over once the higher one current-limits",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "takes the rail back each time a pulsed source stops driving it",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "pulse_gen",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu does not sink current, through auto",
+          "name": "recovers to CV when the source driving it away goes",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu let-go in the dc operating point, through auto",
+          "name": "decides the regime on the converged point: two supplies at 5 V and 5.5 V",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "bench_psu let-go in the dc operating point, through auto",
+          "name": "keeps the supply on through the ladder of a 555 switching an inductive load",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "bjt_npn",
+            "capacitor",
+            "inductor",
+            "ne555",
+            "resistor"
+          ],
+          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "P0-MAG",
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "bench_psu let-go and take-back are crossings inside a step, through auto",
+          "name": "keeps the last trusted state when a later segment of a crossing split fails",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "capacitor",
+            "pulse_gen",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "bench_psu let-go and take-back are crossings inside a step, through auto",
+          "name": "publishes every 1 ms endpoint in the regime the source asks for",
+          "status": "classic-only",
+          "kinds": [
+            "bench_psu",
+            "pulse_gen",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
         }
       ]
     }

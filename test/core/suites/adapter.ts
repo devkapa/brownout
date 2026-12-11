@@ -347,6 +347,36 @@ export class SimEngine implements EngineReadout {
     return (this._runner.readout as unknown as { drainMcuBusEvents(): Record<string, Array<Record<string, unknown> & { t: number }>> }).drainMcuBusEvents();
   }
 
+  // ---- Board serial input and debugging (W4AVR-44 wires CoreEngine's board calls in for arduino-serial/-debug) ----
+
+  writeSerialInput(componentId: string, text: string): void {
+    this._coreEngine("writeSerialInput").writeSerialInput(componentId, text);
+  }
+
+  setMcuBreakpoints(componentId: string, addresses: readonly number[]): void {
+    this._coreEngine("setMcuBreakpoints").setMcuBreakpoints(componentId, addresses);
+  }
+
+  stepMcu(componentId: string, addresses: readonly number[], minSp: number): void {
+    this._coreEngine("stepMcu").stepMcu(componentId, addresses, minSp);
+  }
+
+  resumeMcu(componentId: string): void {
+    this._coreEngine("resumeMcu").resumeMcu(componentId);
+  }
+
+  pausedMcus(): Record<string, number> {
+    return this._coreEngine("pausedMcus").pausedMcus();
+  }
+
+  mcuDebugSnapshot(componentId: string): ReturnType<CoreEngine["mcuDebugSnapshot"]> {
+    return this._coreEngine("mcuDebugSnapshot").mcuDebugSnapshot(componentId);
+  }
+
+  readMcuData(componentId: string, address: number, length: number): Uint8Array | null {
+    return this._coreEngine("readMcuData").readMcuData(componentId, address, length);
+  }
+
   /**
    * Classic `SimEngine.getElementChannelI()`: per-channel currents for a
    * multi-channel device (rgb_led's 3 channels, bicolor_led's 2, a 7-segment

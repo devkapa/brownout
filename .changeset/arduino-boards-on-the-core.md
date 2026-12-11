@@ -1,0 +1,9 @@
+---
+"brownout": minor
+---
+
+The Arduino Uno and Nano, and the parts that ride their pins (`dht`, `bmp280`, `ssd1306`, `servo`, `hd44780` and `max7219`), are cleared for automatic use on the Rust/WASM core (`CORE_SUPPORTED_KINDS`): a circuit built from them and the kinds the core already ran now goes to the core under "auto" with no change on the host's side. Each part's classic-comparison test passes on both boards, and the Arduino corpus (brownout's fixture sketches and devolt's firmware) is judged against classic board by board. A part wired anywhere but a board's I/O pins (an LCD, a MAX7219 or a servo signal driven from plain sources) still declines with a `topology:` reason and runs on classic.
+
+Recorded divergences from classic, each ruled acceptable: classic's MCU acts one step after the electrical step that caused it and the core's does not, so the core's pin edges come one step earlier (R172; agreement is within W0, 100 uV + 1e-3 |v| and 1 nA + 1e-3 |i|, not bit for bit). A servo switches between its idle and moving loads 0 to 2 steps ahead of classic, which stamps the load from its committed state. An MCU input is read at the instant the instruction reads it on the core, where classic samples it at its step boundary. Part updates (a DHT's power and ambient, a part's power window) reach the board up to 1 ms late. Each board gets its own copy of a part where classic shares one object between boards. A carried reload finds an HD44780's state by a 32-bit hash of its component id, where classic uses the id itself.
+
+Classic behaviour change: a CD4511 latched by a board now replays the board's writes inside the step, as the 74HC595, 74LS161 and CD4017 do, so a sketch that raises LE and writes the next digit in the same step latches the digit written before the LE rise (classic latched the second digit).

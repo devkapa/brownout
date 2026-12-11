@@ -47,54 +47,6 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by P0-MAG, not promoted. The core is within 0.7 W0 of the RK4 truth; classic, which stamps the temperature committed a step earlier, is off by up to 415 W0 at its 1 ms step, so the plain comparison against classic fails by design. Promotion waits for a closed-form (truth) counterpart in the table, R134 (3) (a).",
   },
-  {
-    kind: "arduino_uno",
-    ruling: "R168",
-    reason:
-      "Implemented by W4-AVR phase 2 (compile/boards.ts, Family::Avr), routing unchanged by the phase's assignment. An MCU input pin still joins the board's stepped supply partition (an idle board moves the bus nets by up to 6.1 nV), there is no crossing watch on a board pin, and the AVR state is not carried; promotion waits for phase 3.",
-  },
-  {
-    kind: "arduino_nano",
-    ruling: "R168",
-    reason:
-      "Implemented by W4-AVR phase 2 (compile/boards.ts, Family::Avr, the USB supply through VUSB and its Schottky), routing unchanged by the phase's assignment. The same phase-3 items as the Uno keep it unpromoted: MCU input pins in the supply partition, no crossing watch on a board pin, no carried AVR state.",
-  },
-  {
-    kind: "dht",
-    ruling: "R168",
-    reason:
-      "Implemented by W4AVR-30 (compile/boards.ts compileDhtKind, Family::Part's power-gated supply load, the sensor on its board's pin fed power, power-up time and ambient by avr_evaluate), routing unchanged. It rides the boards: unpromoted while they are.",
-  },
-  {
-    kind: "bmp280",
-    ruling: "R168",
-    reason:
-      "Implemented by W4AVR-33 (compile/boards.ts compileBmp280Kind, Family::Part's power-gated 15 kohm supply load, the sensor on its board's I2C bus fed power and ambient by avr_evaluate through the replay log), routing unchanged. It rides the boards: unpromoted while they are.",
-  },
-  {
-    kind: "ssd1306",
-    ruling: "R168",
-    reason:
-      "Implemented by W4AVR-34 (compile/boards.ts compileSsd1306Kind, Family::Part's power-gated supply load, 500 kohm asleep and 250 ohm lit as its boards' copies of the controller switch it, the controller on every board whose bus it is on fed power by avr_evaluate through the replay log, its panel through CoreEngine getDisplayState), routing unchanged. It rides the boards: unpromoted while they are.",
-  },
-  {
-    kind: "servo",
-    ruling: "R168",
-    reason:
-      "Implemented by W4AVR-40 (compile/boards.ts compileServoKind, Family::Part's supply load, 330 ohm idle and the moving resistance switched by the board while the shaft moves powered, the pulse decoded from the edges its board shows on SIG, its shaft through CoreEngine getServoState); SIG on anything but one board's I/O pin declines (topology:servo-sig). Routing unchanged. It rides the boards: unpromoted while they are.",
-  },
-  {
-    kind: "hd44780",
-    ruling: "R168",
-    reason:
-      "Implemented by W4AVR-38 (compile/boards.ts compileHd44780Kind, Family::Part's 200 ohm supply load gated by its power window, the bus decoded from the edges its board shows on RS, E and D0-D7, its lines through CoreEngine getDisplayState); a bus line on anything but one board's I/O pins (an open data line aside) declines (topology:hd44780-bus). Routing unchanged. It rides the boards: unpromoted while they are.",
-  },
-  {
-    kind: "max7219",
-    ruling: "R168",
-    reason:
-      "Implemented by W4AVR-39 (compile/boards.ts compileMax7219Kind, Family::Part's 150 ohm supply load gated by its power window, the frames decoded from the edges its board shows on DIN, CLK and CS, its rows through CoreEngine getDisplayState); a line on anything but one board's I/O pins declines (topology:max7219-bus). Routing unchanged. It rides the boards: unpromoted while they are.",
-  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */

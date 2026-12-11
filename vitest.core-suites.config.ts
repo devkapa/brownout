@@ -157,7 +157,9 @@ export default defineConfig({
     // Awaits initCore() inside EVERY allowlisted suite file's own worker
     // context, before that file's (synchronous, unedited) `new SimEngine()`
     // calls can run -- see setup.ts's own header comment.
-    setupFiles: ["test/core/suites/setup.ts"],
+    // W4AVR-44: plus avr8js, as the main project registers it: arduino-debug's cases place their breakpoints from a
+    // classic ArduinoMcu run (an oracle, not the engine under test), which needs the module.
+    setupFiles: ["test/core/suites/setup.ts", "test/setup/register-mcu-modules.ts"],
     reporters: ["default", new CoreGateReporter(ROOT)],
   },
 });
