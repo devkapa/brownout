@@ -642,6 +642,10 @@ impl BoardHost {
                     Given::Dht(dht) => self.board.cpu.give_dht(dht),
                     Given::Bmp280(bmp) => self.board.cpu.give_bmp280(bmp),
                     Given::Ssd1306(oled) => self.board.cpu.give_ssd1306(oled),
+                    // W4AVR-45: a reload's mask (logged at the cycle the
+                    // carried board ran ahead to) is the circuit's from
+                    // here, whatever the checkpoint's board batched.
+                    Given::Batch(pins) => self.board.set_batch_pins(*pins),
                     _ => {}
                 }
             }
@@ -847,9 +851,15 @@ impl BoardHost {
             return None;
         }
         let target = self.cycle_near(now);
-        let cp = self.checkpoint.as_ref().filter(|cp| cp.board.cpu.cycles <= target && self.board.cpu.cycles > target)?;
+        let cp = self.checkpoint.as_ref().filter(|_| self.board.cpu.cycles > target)?;
         let mut board = cp.board.clone();
-        cp.replay(&mut board, target);
+        // W4AVR-45: a checkpoint past `target` was made where a rewind to it
+        // ended, at the first instruction boundary after it: that is the
+        // board at `now` (a board stopping at every read stands there
+        // itself), not the run-ahead past it.
+        if cp.board.cpu.cycles <= target {
+            cp.replay(&mut board, target);
+        }
         Some(board)
     }
 

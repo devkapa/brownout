@@ -1471,8 +1471,30 @@ const SSD1306_ASLEEP_OHMS: f64 = 500_000.0;
 #[cfg(feature = "avr")]
 fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool) {
     let Family::Avr(state) = family else { return };
-    let pins = (0..crate::mcu::avr::board::BOARD_PINS.min(record.logic.len())).filter(|&pin| event_node(record.logic[pin].node)).fold(0u32, |m, pin| m | 1 << pin);
+    // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
+    // (`avr_evaluate`), so a supply that moves between events moves every
+    // pin's level with it, a fixed one's too: such a board stops at each read.
+    let supply = event_node(record.vcc.node) && event_node(record.gnd.node);
+    let pins = if supply { (0..crate::mcu::avr::board::BOARD_PINS.min(record.logic.len())).filter(|&pin| event_node(record.logic[pin].node)).fold(0u32, |m, pin| m | 1 << pin) } else { 0 };
+    #[cfg(test)]
+    let pins = {
+        TEST_LAST_MASK.with(|m| m.set(pins));
+        if TEST_STOP_PER_READ.with(|s| s.get()) {
+            0
+        } else {
+            pins
+        }
+    };
     state.host.set_event_pins(pins);
+}
+
+// W4AVR-45 (tests): `TEST_STOP_PER_READ` makes every board registered on
+// this thread stop at each read (mask 0), the path a batched run must match;
+// `TEST_LAST_MASK` is the mask the last registration worked out.
+#[cfg(all(test, feature = "avr"))]
+thread_local! {
+    pub(crate) static TEST_STOP_PER_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static TEST_LAST_MASK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(not(feature = "avr"))]

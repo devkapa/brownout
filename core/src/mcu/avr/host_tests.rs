@@ -792,3 +792,23 @@ fn batched_reads_show_the_edges_read_stops_show() {
     assert!(want.len() > 30, "D13 oscillates through D3: {}", want.len());
     assert_eq!(got, want);
 }
+
+/// W4AVR-45 (1): a reload carrying the board onto another circuit gives it
+/// that circuit's mask at the cycle the board ran ahead to (`ics.rs`'s
+/// carry). A change at an earlier instant rewinds the board below that
+/// cycle, from a checkpoint that still holds the old program's mask; the
+/// rewound board must keep the new one (here 0: stop at every read).
+#[test]
+fn a_rewind_below_a_carried_mask_change_keeps_the_new_mask() {
+    let busy = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let mut host = BoardHost::new(busy, 0.0);
+    host.set_event_pins((1 << super::board::BOARD_PINS) - 1);
+    host.service(0.0, true, |_| false, |_| Some(0.0));
+    host.service(2.0e-3, true, |_| false, |_| Some(0.0));
+    let ahead = host.board.cpu.cycles;
+    assert!(host.board.batched_read_end() > (2.5e-3 * CLOCK_HZ) as u64, "the board read past 2.5 ms batched (it stands at {ahead})");
+    host.set_event_pins(0);
+    host.service(2.5e-3, true, |p| p == 3, |_| Some(0.0));
+    assert!(host.board.cpu.cycles < ahead, "the change at 2.5 ms rewound the board");
+    assert_eq!(host.event_pins(), 0, "the rewound board keeps the carried mask");
+}
