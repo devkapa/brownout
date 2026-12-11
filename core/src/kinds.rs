@@ -90,7 +90,7 @@ pub const THERMAL: u32 = 91;
 pub const ARDUINO_UNO: u32 = 100;
 pub const ARDUINO_NANO: u32 = 101;
 
-/// A board part's electrical side (W4AVR-30, block 95-99 under the boards'
+/// A board part's electrical side (W4AVR-30, block 94-99 under the boards'
 /// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
 /// DHT22 module, an IC-family record `[vcc, gnd, data]` whose params are the
 /// 13 IC params then [`dht_param`]'s, and whose blob is `[slotBase,
@@ -136,6 +136,19 @@ pub const SERVO: u32 = 98;
 /// pin there (20: an open line). That board decodes the bus from the edges
 /// its host shows (`mcu::avr::hd44780`). Only with the `avr` feature.
 pub const HD44780: u32 = 99;
+
+/// W4AVR-39: the MAX7219 LED driver, the sixth board part: an IC-family
+/// record `[vcc, gnd, din, clk, cs]` (params the 13 IC params: its power
+/// window gates the 150 ohm supply load, classic's `icPowerInfo`), blob
+/// `[slotBase, pinFlags x3, board + 1, pin x3]`: the board whose pins carry
+/// the three lines and each line's pin there. That board decodes the frames
+/// from the edges its host shows (`mcu::avr::max7219`). Code 94, the free
+/// code just under the DHT's 95, keeps the board parts one contiguous block
+/// (94-99) for `digital::is_board_part`'s single compare: kind codes live
+/// only in a compiled program (the TS compile writes them per load; no saved
+/// circuit or snapshot holds one), but moving five codes to make room above
+/// would touch both sides' tables for nothing. Only with the `avr` feature.
+pub const MAX7219: u32 = 94;
 
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -534,6 +547,22 @@ fn hd44780_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), S
     }
     if let Some(bad) = link[1..].iter().find(|v| !is_code_in(**v, 20)) {
         return Err(format!("bus pins must be board pins in [0, 19] or 20 (open), got {bad}"));
+    }
+    Ok(())
+}
+
+/// A MAX7219 record (W4AVR-39): [`ic_check`]'s rules and the blob's board
+/// link: a component index + 1, then each line's pin in [0, 19] (no open
+/// line: the compile declines one).
+#[cfg_attr(not(feature = "avr"), allow(dead_code))]
+fn max7219_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    ic_check(pin_count, params, blob)?;
+    let link = &blob[pin_count - 1..];
+    if !is_code_in(link[0], u32::MAX) || link[0] == 0.0 {
+        return Err(format!("board link must be a component index + 1, got {}", link[0]));
+    }
+    if let Some(bad) = link[1..].iter().find(|v| !is_code_in(**v, 19)) {
+        return Err(format!("bus pins must be board pins in [0, 19], got {bad}"));
     }
     Ok(())
 }
@@ -1171,6 +1200,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::AtLeast(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: HD44780, name: "hd44780", pins: 12, pins_max: 12, params: ic_param::COUNT, blob: BlobShape::Exact(22), check: hd44780_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(feature = "avr")]
+    KindShape { code: MAX7219, name: "max7219", pins: 5, pins_max: 5, params: ic_param::COUNT, blob: BlobShape::Exact(8), check: max7219_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: SERVO, name: "servo", pins: 3, pins_max: 3, params: servo_param::COUNT, blob: BlobShape::Exact(4), check: servo_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]

@@ -29,6 +29,7 @@ pub mod host;
 pub mod harness;
 pub mod instr;
 pub mod interrupt;
+pub mod max7219;
 pub mod parts;
 pub mod periph;
 pub mod servo;

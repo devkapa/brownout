@@ -696,3 +696,28 @@ fn an_lcd_on_the_pins_hears_the_hello_sketch() {
     assert_eq!(text, format!("Hello, World!   {}", " ".repeat(16)), "after {heard} edges");
     assert!(slot.st.display_on && slot.st.four_bit);
 }
+
+const MAX7219_FRAME: &str = include_str!("../../../../test/sim/engine/__fixtures__/max7219_frame.hex");
+
+/// W4AVR-39: the max7219_frame sketch (DIN D11, CLK D13, CS D10) on a host,
+/// its shown edges decoded by a MAX7219 slot (classic
+/// wave8-max7219.test.ts' closed form).
+#[test]
+fn a_max7219_on_the_pins_hears_the_frame_sketch() {
+    use super::max7219::{Max7219State, MxSlot};
+    let mut host = BoardHost::new(hex_words(MAX7219_FRAME), 0.0);
+    let mut slot = MxSlot { pins: [11, 13, 10], st: Max7219State::default() };
+    host.heard_mask = slot.mask();
+    let (mut now, mut heard) = (0.0, 0);
+    while now <= 0.05 {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        for (_, pin, ps) in host.heard.drain(..) {
+            heard += 1;
+            if let Some(r) = slot.role_of(pin) {
+                slot.st.apply(r, ps == PinState::High);
+            }
+        }
+        now = host.next_time().unwrap_or(f64::INFINITY).min(now + 1e-3);
+    }
+    assert_eq!(slot.st.display(true), ([0x3c, 0x42, 0x99, 0, 0, 0, 0, 0x81], 8, true), "after {heard} edges");
+}

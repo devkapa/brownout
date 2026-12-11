@@ -94,6 +94,22 @@ struct AvrState {
     /// (`kinds::HD44780` records naming it), in program order:
     /// `host.lcds[k]` is `lcds[k]`'s controller.
     lcds: Vec<LcdLink>,
+    /// W4AVR-39: the MAX7219s whose lines are on this board's pins
+    /// (`kinds::MAX7219` records naming it), in program order:
+    /// `host.mxs[k]` is `mxs[k]`'s registers.
+    mxs: Vec<MxLink>,
+}
+
+/// A MAX7219 record's link to its board (W4AVR-39): its own IC record (the
+/// lines' nodes, its supply and power window), each line's board pin, its
+/// device, and whether the board's last evaluation found it powered.
+#[cfg(feature = "avr")]
+#[derive(Clone, Debug)]
+struct MxLink {
+    ic: digital::IcRecord,
+    pins: [u8; crate::mcu::avr::max7219::ROLES],
+    device: usize,
+    powered: bool,
 }
 
 /// An HD44780 record's link to its board (W4AVR-38): its own IC record (the
@@ -926,6 +942,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     if !state.lcds.is_empty() {
         update_lcds(state, &heard, power.powered, voltages);
     }
+    if !state.mxs.is_empty() {
+        update_mxs(state, &heard, power.powered, voltages);
+    }
     heard.clear();
     state.host.heard = heard;
     // Classic `_checkMcuSupplyOvervoltage` (W4AVR-25): the supply past the
@@ -1158,6 +1177,63 @@ fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::P
     }
 }
 
+/// W4AVR-39: classic max7219Model's `updateDigital`, on the board's cold
+/// path, as `update_lcds`: unpowered (its own window) it hears nothing and
+/// keeps its registers; powered, it replays each edge the board showed on
+/// its lines in order, or takes the levels when an evaluation brought none
+/// (the shown HIGH/LOW of a powered board's pin, else the line's volts
+/// against its VIH).
+#[cfg(feature = "avr")]
+#[cold]
+#[inline(never)]
+fn update_mxs(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
+    use crate::mcu::avr::{gpio::PinState, max7219::ROLES};
+    for (k, link) in state.mxs.iter_mut().enumerate() {
+        let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
+        link.powered = power.powered;
+        if !power.powered || k >= state.host.mxs.len() {
+            continue;
+        }
+        let slot = &mut state.host.mxs[k];
+        let mut any = false;
+        for &(_, pin, ps) in heard {
+            if let Some(role) = slot.role_of(pin) {
+                slot.st.apply(role, ps == PinState::High);
+                any = true;
+            }
+        }
+        if any {
+            continue;
+        }
+        let pins = slot.pins;
+        let mut levels = [false; ROLES];
+        for (role, &pin) in pins.iter().enumerate() {
+            levels[role] = if board_powered { state.host.shown(pin as usize) == PinState::High } else { voltages[link.ic.logic[role].node] - power.v_gnd >= power.vih };
+        }
+        state.host.mxs[k].st.sample(&levels);
+    }
+}
+
+/// The board's MAX7219s from the program (W4AVR-39): every
+/// `kinds::MAX7219` record whose blob names `board_component`.
+#[cfg(feature = "avr")]
+fn board_mxs(program: &Program, board_component: usize) -> Vec<MxLink> {
+    use crate::mcu::avr::max7219::ROLES;
+    program
+        .devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.kind == kinds::MAX7219 && d.blob[1 + ROLES] as usize == board_component + 1)
+        .map(|(device, d)| {
+            let mut pins = [0u8; ROLES];
+            for (r, p) in pins.iter_mut().enumerate() {
+                *p = d.blob[2 + ROLES + r] as u8;
+            }
+            MxLink { ic: digital::IcRecord::from_device(d), pins, device, powered: false }
+        })
+        .collect()
+}
+
 /// The board's HD44780s from the program (W4AVR-38): every
 /// `kinds::HD44780` record whose blob names `board_component`.
 #[cfg(feature = "avr")]
@@ -1290,7 +1366,22 @@ fn attach_parts(state: &mut AvrState) {
             .collect();
         state.host.heard.clear();
     }
-    state.host.heard_mask = state.host.servos.iter().fold(0, |m, s| m | (1 << s.pin)) | state.host.lcds.iter().fold(0, |m, l| m | l.mask());
+    // W4AVR-39: the MAX7219s, one whose CS is on a pin one's CS was
+    // already on keeping its registers (classic keeps icState by id).
+    if !state.mxs.is_empty() || !state.host.mxs.is_empty() {
+        use crate::mcu::avr::max7219::{MxSlot, CS};
+        let mut old = std::mem::take(&mut state.host.mxs);
+        state.host.mxs = state
+            .mxs
+            .iter()
+            .map(|l| {
+                let kept = old.iter().position(|s| s.pins[CS] == l.pins[CS]).map(|i| old.swap_remove(i).st);
+                MxSlot { pins: l.pins, st: kept.unwrap_or_default() }
+            })
+            .collect();
+        state.host.heard.clear();
+    }
+    state.host.heard_mask = state.host.servos.iter().fold(0, |m, s| m | (1 << s.pin)) | state.host.lcds.iter().fold(0, |m, l| m | l.mask()) | state.host.mxs.iter().fold(0, |m, x| m | x.mask());
     let cpu = &mut state.host.board.cpu;
     // W4AVR-33: the bus (classic `setI2cBus`): a BMP280 at an address one
     // was already at keeps its state (classic keeps it by the part's id),
@@ -1343,7 +1434,7 @@ fn attach_parts(state: &mut AvrState) {
 #[cfg(feature = "avr")]
 fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index) };
+    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -1352,6 +1443,7 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
 /// bmp280.ts `MODULE_OHMS` (W4AVR-33).
 /// W4AVR-40: a servo's, its idle resistor (classic `idleR`, always stamped).
 /// W4AVR-38: an HD44780's, classic's 200 ohm (gated by its power window).
+/// W4AVR-39: a MAX7219's, classic's 150 ohm (gated the same way).
 fn part_supply_ohms(kind: u32, params: &[f64]) -> f64 {
     match kind {
         kinds::BMP280 => 15_000.0,
@@ -1359,6 +1451,8 @@ fn part_supply_ohms(kind: u32, params: &[f64]) -> f64 {
         kinds::SERVO => params[kinds::servo_param::IDLE_R],
         // W4AVR-38: classic hd44780Model's 200 ohm while powered.
         kinds::HD44780 => 200.0,
+        // W4AVR-39: classic max7219Model's 150 ohm while powered.
+        kinds::MAX7219 => 150.0,
         _ => 10_000.0,
     }
 }
@@ -1755,6 +1849,23 @@ impl DeviceEvaluator for IcEvaluator {
         // (device, v(vdd), v(vss)) triples, the engine's present volts, for
         // the power verdict; an LCD missing there takes the board's last
         // evaluation's.
+        // W4AVR-39, 15: the MAX7219s on its pins (classic `getDisplayState`'s
+        // max7219 entries), per chip 12 values: its device, powered, on,
+        // intensity, then the 8 rows as classic shows them (unpowered: the
+        // raw digit registers). `args` as op 14's.
+        if op == 15 {
+            for (link, slot) in state.mxs.iter().zip(&state.host.mxs) {
+                let powered = match args.chunks(3).find(|t| t.len() == 3 && t[0] == link.device as f64) {
+                    Some(t) => digital::power::ic_power(&link.ic, t[1], t[2]).powered,
+                    None => link.powered,
+                };
+                let (rows, intensity, on) = slot.st.display(powered);
+                let b = |x: bool| if x { 1.0 } else { 0.0 };
+                out.extend_from_slice(&[link.device as f64, b(powered), b(on), intensity as f64]);
+                out.extend(rows.iter().map(|&r| r as f64));
+            }
+            return Ok(false);
+        }
         if op == 14 {
             for (link, slot) in state.lcds.iter().zip(&state.host.lcds) {
                 let powered = match args.chunks(3).find(|t| t.len() == 3 && t[0] == link.device as f64) {
@@ -3807,6 +3918,20 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buses, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lcds, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.mxs, w); }
+        n
+    }
+}
+
+#[cfg(feature = "avr")]
+impl crate::snapshot::HeapBytes for MxLink {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pins, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.powered, w); }
         n
     }
 }

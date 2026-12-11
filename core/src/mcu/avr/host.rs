@@ -228,8 +228,11 @@ pub struct BoardHost {
     /// W4AVR-38: the HD44780s whose bus is on the board's pins
     /// (`devices::ics` attaches them), kept with the board as the servos.
     pub lcds: Vec<crate::mcu::avr::hd44780::LcdSlot>,
+    /// W4AVR-39: the MAX7219s whose lines are on the board's pins, kept with
+    /// the board as the LCDs.
+    pub mxs: Vec<crate::mcu::avr::max7219::MxSlot>,
     /// W4AVR-38: the pins whose shown edges go to `heard` (the servos' SIG
-    /// pins and the LCDs' bus pins), one bit a pin.
+    /// pins, the LCDs' bus pins and the MAX7219s' lines), one bit a pin.
     pub heard_mask: u32,
 }
 
@@ -258,7 +261,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), heard_mask: 0 }
+        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0 }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
@@ -1065,6 +1068,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.heard, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lcds, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.mxs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.heard_mask, w); }
         n
     }
