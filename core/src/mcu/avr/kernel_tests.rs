@@ -397,3 +397,280 @@ fn a_supply_past_6_v_latches_supply_overvoltage_until_reset() {
     let r = failures(&mut e);
     assert_eq!((r.len(), r[4]), (7, 7.0), "latches again after a reset: {r:?}");
 }
+
+// W4AVR-45 (R173): batched reads give what stopping at every read gives.
+// Each run below goes twice, once as loaded and once with every board's
+// batch mask forced to 0 (`ics::TEST_STOP_PER_READ`), and the two must
+// agree bit for bit on the whole board, not only the edges it shows.
+
+const BUSY_NOINT: &str = include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex");
+const BUSY_INT: &str = include_str!("../../../../test/sim/engine/__fixtures__/busy_int.hex");
+const BUSY_SERIAL: &str = include_str!("../../../../test/sim/engine/__fixtures__/busy_serial.hex");
+const ANALOG_DIGITAL: &str = include_str!("../../../../test/sim/engine/__fixtures__/analog_digital.hex");
+const PWM_LEVELS: &str = include_str!("../../../../test/sim/engine/__fixtures__/pwm_levels.hex");
+
+/// One input to a run at its instant: parameter edits, or bytes typed on a
+/// board's serial receiver.
+#[derive(Clone)]
+enum Edit {
+    Params(Vec<(u32, u32, f64)>),
+    Serial(u32, Vec<f64>),
+}
+
+fn fnv(words: &[f64]) -> u64 {
+    words.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, w| (h ^ w.to_bits()).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// What a run shows at its present: every node's voltage, and per board the
+/// CPU (op 9: pc, sp, sreg, cycles, r0-r31), a hash of its whole data space
+/// (op 10: registers, I/O and SRAM, then a hash of the CPU state over both),
+/// and the serial bytes (op 1) and bus events (op 2) it made since the last
+/// look.
+fn look(e: &mut Engine, boards: &[u32]) -> Vec<u64> {
+    let mut out: Vec<u64> = e.voltages().iter().map(|v| v.to_bits()).collect();
+    for &b in boards {
+        for op in [9u32, 1, 2] {
+            out.push(u64::MAX - u64::from(op));
+            out.extend(e.board_call(b, op, &[]).unwrap().iter().map(|v| v.to_bits()));
+        }
+        let mut data = e.board_call(b, 10, &[0.0, 4096.0]).unwrap().to_vec();
+        assert!(data.len() >= 2048, "the data space: {}", data.len());
+        // PINB, PINC, PIND are not compared: between a level's change and
+        // the next read, the board stopping at reads holds it from the
+        // cycle it stood at when given (often past the instant of a look),
+        // the batched board from the cycle it was rewound to. Every read of
+        // them is compared through what it made (registers, SRAM, edges).
+        for a in [0x23, 0x26, 0x29] {
+            data[a] = 0.0;
+        }
+        // The data space word by word (a difference names its address),
+        // then the hash of the CPU state: op 9's words and the data.
+        out.push(u64::MAX - 10);
+        out.extend(data.iter().map(|v| v.to_bits()));
+        let cpu = e.board_call(b, 9, &[]).unwrap().to_vec();
+        out.push(fnv(&cpu) ^ fnv(&data).rotate_left(1));
+    }
+    out
+}
+
+fn apply(e: &mut Engine, edit: &Edit) {
+    match edit {
+        Edit::Params(p) => e.set_params(p).unwrap(),
+        Edit::Serial(b, bytes) => {
+            e.board_call(*b, 3, bytes).unwrap();
+        }
+    }
+}
+
+/// `load` run to `end`, looked at every `step` and at each edit's instant
+/// (before the edit goes on), with the mask as loaded or forced to 0. Also
+/// the mask the last board registration worked out.
+fn run_mode(load: &dyn Fn() -> Engine, stop_per_read: bool, end: f64, step: f64, edits: &[(f64, Edit)], boards: &[u32]) -> (Vec<(f64, Vec<u64>)>, u32) {
+    crate::devices::ics::TEST_STOP_PER_READ.with(|s| s.set(stop_per_read));
+    let mut e = load();
+    crate::devices::ics::TEST_STOP_PER_READ.with(|s| s.set(false));
+    let mask = crate::devices::ics::TEST_LAST_MASK.with(|m| m.get());
+    let t0 = e.time();
+    let mut times: Vec<f64> = (1..).map(|k| t0 + k as f64 * step).take_while(|&t| t <= end).collect();
+    times.extend(edits.iter().map(|x| x.0));
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let mut out = Vec::new();
+    for t in times {
+        e.advance(t).unwrap();
+        out.push((t, look(&mut e, boards)));
+        for (_, edit) in edits.iter().filter(|x| x.0 == t) {
+            apply(&mut e, edit);
+        }
+    }
+    (out, mask)
+}
+
+/// Both runs of `load`; they must agree at every look. The batched run's
+/// mask is returned.
+fn agree(name: &str, load: &dyn Fn() -> Engine, end: f64, step: f64, edits: &[(f64, Edit)], boards: &[u32]) -> u32 {
+    let (want, _) = run_mode(load, true, end, step, edits, boards);
+    let (got, mask) = run_mode(load, false, end, step, edits, boards);
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(&want) {
+        assert!(g.1 == w.1, "{name}: batched (mask {mask:#x}) and stop-per-read runs differ first at {} s: {}", w.0, first_difference(&g.1, &w.1));
+    }
+    mask
+}
+
+/// Where two looks first differ: the word's index, and both looks from
+/// there (a voltage as volts, a board's words as the values `look` gave).
+fn first_difference(got: &[u64], want: &[u64]) -> String {
+    let k = got.iter().zip(want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
+    let show = |v: &[u64]| v.iter().skip(k).take(6).map(|&x| if x > u64::MAX - 16 { format!("op{}", u64::MAX - x) } else { format!("{}", f64::from_bits(x)) }).collect::<Vec<_>>().join(" ");
+    let mark = want[..k].iter().rposition(|&x| x > u64::MAX - 16).map_or("voltages".to_string(), |m| format!("op{} word {}", u64::MAX - want[m], k - m - 1));
+    format!("word {k} of {}/{} ({mark}): batched [{}] stop-per-read [{}]", got.len(), want.len(), show(got), show(want))
+}
+
+/// Changes of a source between 0 and 5 V: off the cycle grid, on it, and in
+/// close pairs (the second 23 us after the first, after its rewind).
+fn toggles(device: u32, first: f64, every: f64, n: usize) -> Vec<(f64, Edit)> {
+    let mut out = Vec::new();
+    for k in 0..n {
+        let t = first + k as f64 * every;
+        let t = if k % 3 == 1 { (t * CLOCK_HZ).round() / CLOCK_HZ } else { t };
+        out.push((t, Edit::Params(vec![(device, 0, if k % 2 == 0 { 5.0 } else { 0.0 })])));
+        if k % 4 == 2 {
+            out.push((t + 2.3e-5, Edit::Params(vec![(device, 0, if k % 2 == 0 { 0.0 } else { 5.0 })])));
+            out.push((t + 4.1e-5, Edit::Params(vec![(device, 0, if k % 2 == 0 { 5.0 } else { 0.0 })])));
+        }
+    }
+    out
+}
+
+/// `uno(hex)` with one more source behind 1 kohm onto each node of `pins`
+/// (board pins), devices 25, 27, ... (their resistors 26, 28, ...).
+fn uno_driven(hex: &str, pins: &[usize]) -> Program {
+    let mut p = uno(hex);
+    for (k, &pin) in pins.iter().enumerate() {
+        let n = p.node_count;
+        p.devices.push(dev(kinds::VOLTAGE_SOURCE, 25 + 2 * k, &[n, 0], vec![0.0]));
+        p.devices.push(dev(kinds::RESISTOR, 26 + 2 * k, &[n, 2 + pin], vec![1000.0]));
+        p.node_count += 1;
+    }
+    p
+}
+
+/// A busy loop echoing D3 with INT0 (CHANGE) watching D2: both change, on
+/// and off the cycle grid, alone, together and in close pairs.
+#[test]
+fn batched_reads_agree_with_read_stops_on_an_int0_board() {
+    let p = uno_driven(BUSY_INT, &[3]);
+    let mut edits = toggles(1, 1.1e-3, 7.3e-4, 24);
+    edits.extend(toggles(25, 1.3e-3, 5.9e-4, 30));
+    edits.push((9.0e-3, Edit::Params(vec![(1, 0, 5.0), (25, 0, 5.0)])));
+    edits.push((9.5e-3, Edit::Params(vec![(1, 0, 0.0), (25, 0, 0.0)])));
+    edits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mask = agree("busy_int", &|| Engine::load(&p).unwrap(), 0.022, 1e-4, &edits, &[0]);
+    assert_eq!(mask & 0b1100, 0b1100, "D2 and D3 batch: {mask:#x}");
+}
+
+/// Pins turning input, pulled up and output under the loop's reads (A4,
+/// A5), with A0, A2 and D2 changing.
+#[test]
+fn batched_reads_agree_with_read_stops_as_pins_change_mode() {
+    let p = uno_driven(ANALOG_DIGITAL, &[14, 16]);
+    let mut edits = toggles(25, 0.9e-3, 6.1e-4, 30);
+    edits.extend(toggles(27, 1.7e-3, 8.3e-4, 20));
+    edits.extend(toggles(1, 2.2e-3, 1.9e-3, 8));
+    edits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mask = agree("analog_digital", &|| Engine::load(&p).unwrap(), 0.024, 1e-4, &edits, &[0]);
+    assert_ne!(mask, 0);
+}
+
+/// Serial input typed while D3 changes: the echoed bytes (op 1) and the
+/// UART's bus events (op 2) as well as the board.
+#[test]
+fn batched_reads_agree_with_read_stops_with_serial_and_bus_events() {
+    let p = uno_driven(BUSY_SERIAL, &[3]);
+    let mut edits = toggles(25, 1.05e-3, 6.7e-4, 30);
+    for k in 0..12 {
+        edits.push((2.0e-3 + k as f64 * 1.37e-3, Edit::Serial(0, vec![f64::from(65 + k as u8), 10.0])));
+    }
+    edits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mask = agree("busy_serial", &|| Engine::load(&p).unwrap(), 0.022, 1e-4, &edits, &[0]);
+    assert_ne!(mask & 0b1000, 0);
+}
+
+/// PWM from a second board (pwm_levels: D3 at 64, D5 at 128) is what a
+/// busy_int board reads on D3 and watches with INT0 on D2: an input edge at
+/// every PWM edge, off the reading board's own grid of stops.
+#[test]
+fn batched_reads_agree_with_read_stops_on_pwm_inputs() {
+    let mut p = uno(PWM_LEVELS);
+    let base = p.node_count;
+    let mut reader = dev(kinds::ARDUINO_UNO, 40, &[1, 0], vec![5.0, 1.0, 0.045]);
+    reader.pins.extend((0..20).map(|i| pin(match i {
+        2 => 2 + 5,
+        3 => 2 + 3,
+        _ => base + i,
+    })));
+    reader.blob = vec![0.0; 21];
+    reader.blob.extend(hex_words(BUSY_INT).iter().map(|&w| f64::from(w)));
+    let reader_index = p.devices.len() as u32;
+    p.devices.push(reader);
+    for i in 0..20 {
+        p.devices.push(dev(kinds::RESISTOR, 41 + i, &[base + i, 0], vec![if i == 13 { 1000.0 } else { 1e6 }]));
+    }
+    p.node_count = base + 20;
+    let mask = agree("pwm", &|| Engine::load(&p).unwrap(), 0.02, 1e-4, &[], &[0, reader_index]);
+    assert_ne!(mask & 0b1100, 0);
+}
+
+/// W4AVR-45 (2): a board's thresholds are 0.6 of its own supply, so a pin
+/// on a fixed node reads a new level whenever that supply moves. Here a
+/// triangle (4.5 V to 5.5 V at 50 Hz, a fixed node that moves along a line
+/// between events) feeds the board while D3 sits on a fixed 3 V: D3 reads
+/// LOW while the supply is past 5 V, a crossing no event marks. Stopping at
+/// each read, the board sees it at its next read; batched, it took HIGH
+/// until its next evaluation. A stepped supply (10 ohm into 1 mF) agrees
+/// either way: its value moves only at the steps, which evaluate the board.
+#[test]
+fn batched_reads_agree_with_read_stops_on_a_moving_supply() {
+    use crate::kinds::signal_gen_param as sg;
+    let mut p = uno(BUSY_NOINT);
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_TRIANGLE as f64;
+    params[sg::AMPLITUDE] = 0.5;
+    params[sg::OFFSET] = 5.0;
+    params[sg::FREQUENCY] = 50.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    p.devices[2] = Device { kind: kinds::SIGNAL_GEN, component_index: 2, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
+    p.devices.push(dev(kinds::VOLTAGE_SOURCE, 25, &[5, 0], vec![3.0]));
+    let (stop, _) = run_mode(&|| Engine::load(&p).unwrap(), true, 0.05, 1e-3, &[], &[0]);
+    let shown: Vec<bool> = stop.iter().map(|(_, v)| f64::from_bits(v[15]) > 2.5).collect();
+    assert!(shown.iter().any(|&h| h) && shown.iter().any(|&h| !h), "D13 echoes D3 HIGH and LOW: {shown:?}");
+    let mask = agree("triangle supply", &|| Engine::load(&p).unwrap(), 0.05, 1e-3, &[], &[0]);
+    assert_eq!(mask, 0, "a board on a moving supply does not batch");
+    let mut p = uno(BUSY_NOINT);
+    p.devices[2] = dev(kinds::VOLTAGE_SOURCE, 2, &[23, 0], vec![6.0]);
+    p.devices.push(dev(kinds::RESISTOR, 25, &[23, 1], vec![10.0]));
+    p.devices.push(dev(kinds::CAPACITOR, 26, &[1, 0], vec![1e-3, 0.0, 0.0]));
+    p.devices.push(dev(kinds::VOLTAGE_SOURCE, 27, &[5, 0], vec![3.0]));
+    p.node_count = 24;
+    let mask = agree("stepped supply", &|| Engine::load(&p).unwrap(), 0.03, 2e-3, &[], &[0]);
+    assert_eq!(mask, 0, "a board on a moving supply does not batch");
+}
+
+/// W4AVR-45 (1): a reload that carries the board onto a circuit with
+/// another mask (D3 now behind 1 kohm into 1 uF, which moves between
+/// events), then a change on D2 at the reload's instant, which rewinds the
+/// board below the cycle its new mask was logged at. The rewound board
+/// keeps the new mask: it stops at its reads of D3 as the charge crosses.
+#[test]
+fn batched_reads_agree_with_read_stops_after_a_reload_changes_the_mask() {
+    let t = 0.0071;
+    let load = |stop: bool| {
+        let first = run_first(stop, t);
+        move || {
+            let mut p = uno_driven(BUSY_NOINT, &[3]);
+            p.devices.push(dev(kinds::CAPACITOR, 27, &[5, 0], vec![1e-6, 0.0, 0.0]));
+            p.options.start_time = t;
+            p.carry = first.clone();
+            Engine::load(&p).unwrap()
+        }
+    };
+    fn run_first(stop: bool, t: f64) -> Vec<f64> {
+        crate::devices::ics::TEST_STOP_PER_READ.with(|s| s.set(stop));
+        let mut e = Engine::load(&uno_driven(BUSY_NOINT, &[3])).unwrap();
+        crate::devices::ics::TEST_STOP_PER_READ.with(|s| s.set(false));
+        e.advance(t).unwrap();
+        e.carry_take().unwrap().to_vec()
+    }
+    let edits = vec![(t, Edit::Params(vec![(1, 0, 5.0), (25, 0, 5.0)])), (t + 4.0e-3, Edit::Params(vec![(25, 0, 0.0)])), (t + 6.0e-3, Edit::Params(vec![(1, 0, 0.0), (25, 0, 5.0)]))];
+    let (want, _) = run_mode(&load(true), true, t + 0.012, 5e-5, &edits, &[0]);
+    let (got, mask) = run_mode(&load(false), false, t + 0.012, 5e-5, &edits, &[0]);
+    assert_eq!(mask & 0b1000, 0, "D3 on the RC does not batch: {mask:#x}");
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(&want) {
+        assert!(g.1 == w.1, "after the reload: batched and stop-per-read runs differ first at {} s: {}", w.0, first_difference(&g.1, &w.1));
+    }
+    assert_eq!(super::host::carried_held(), 0);
+}
+

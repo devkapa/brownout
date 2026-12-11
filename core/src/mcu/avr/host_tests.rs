@@ -786,3 +786,94 @@ fn run_from(host: &mut BoardHost, start: f64, end: f64, extra: &[f64]) {
         now = if ext <= next { extra.remove(0) } else { next };
     }
 }
+
+/// W4AVR-43: a host driven as the kernel drives it, with an evaluation at
+/// every change of D3's level (`changes`, or the board's own D13 edge when
+/// `feedback` wires D13 inverted back onto D3) and at every timer: each
+/// pin's shown changes (time, pin, state) and how many evaluations ran.
+fn drive_batched(prog: &[u16], end: f64, changes: &[f64], level: impl Fn(f64) -> bool, feedback: bool, batch: bool) -> (Vec<(f64, usize, PinState)>, usize) {
+    let mut host = BoardHost::new(prog.to_vec(), 0.0);
+    if batch {
+        host.set_event_pins((1 << super::board::BOARD_PINS) - 1);
+    }
+    let mut out = Vec::new();
+    let mut last: Vec<PinState> = (0..super::board::BOARD_PINS).map(|p| host.shown(p)).collect();
+    let mut changes = changes.to_vec();
+    let (mut now, mut evaluations) = (0.0, 0);
+    loop {
+        // The kernel's deltas at one instant: the board is evaluated again
+        // while what it shows moves the level it reads.
+        loop {
+            let v = if feedback { host.shown(13) != PinState::High } else { level(now) };
+            host.service(now, true, |p| p == 3 && v, |_| Some(0.0));
+            evaluations += 1;
+            let mut moved = false;
+            for (pin, l) in last.iter_mut().enumerate() {
+                if host.shown(pin) != *l {
+                    *l = host.shown(pin);
+                    out.push((now, pin, *l));
+                    moved = true;
+                }
+            }
+            if !(feedback && moved) {
+                break;
+            }
+        }
+        while changes.first().is_some_and(|&t| t <= now) {
+            changes.remove(0);
+        }
+        let next = host.next_time().expect("powered");
+        let change = changes.first().copied().unwrap_or(f64::INFINITY);
+        now = if change <= next { changes.remove(0) } else { next };
+        if now > end {
+            return (out, evaluations);
+        }
+    }
+}
+
+/// W4AVR-43: a busy loop reading inputs whose level moves only at
+/// evaluations reads without stopping, and shows every pin exactly as the
+/// board stopping at each read does: D3 changing off the cycle grid, on it,
+/// and at the instant of the board's own D13 edge (D13 wired back onto D3).
+#[test]
+fn batched_reads_show_the_edges_read_stops_show() {
+    let busy = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let echo = hex_words(PIN_ECHO);
+    let end = 0.0127;
+    let off_grid: Vec<f64> = (1..40).map(|k| k as f64 * 3.1e-4 + 7.3e-7).collect();
+    let on_grid: Vec<f64> = (1..40).map(|k| (k * 4999) as f64 / CLOCK_HZ).collect();
+    for prog in [&busy, &echo] {
+        for changes in [&off_grid, &on_grid] {
+            let level = |t: f64| changes.iter().filter(|&&c| c <= t).count() % 2 == 1;
+            let (want, stops) = drive_batched(prog, end, changes, level, false, false);
+            let (got, batched) = drive_batched(prog, end, changes, level, false, true);
+            assert!(want.len() > 30, "edges: {}", want.len());
+            assert_eq!(got, want);
+            assert!(batched * 20 < stops, "evaluations: {batched} batched, {stops} stopping");
+        }
+    }
+    let (want, _) = drive_batched(&busy, end, &[], |_| false, true, false);
+    let (got, _) = drive_batched(&busy, end, &[], |_| false, true, true);
+    assert!(want.len() > 30, "D13 oscillates through D3: {}", want.len());
+    assert_eq!(got, want);
+}
+
+/// W4AVR-45 (1): a reload carrying the board onto another circuit gives it
+/// that circuit's mask at the cycle the board ran ahead to (`ics.rs`'s
+/// carry). A change at an earlier instant rewinds the board below that
+/// cycle, from a checkpoint that still holds the old program's mask; the
+/// rewound board must keep the new one (here 0: stop at every read).
+#[test]
+fn a_rewind_below_a_carried_mask_change_keeps_the_new_mask() {
+    let busy = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let mut host = BoardHost::new(busy, 0.0);
+    host.set_event_pins((1 << super::board::BOARD_PINS) - 1);
+    host.service(0.0, true, |_| false, |_| Some(0.0));
+    host.service(2.0e-3, true, |_| false, |_| Some(0.0));
+    let ahead = host.board.cpu.cycles;
+    assert!(host.board.batched_read_end() > (2.5e-3 * CLOCK_HZ) as u64, "the board read past 2.5 ms batched (it stands at {ahead})");
+    host.set_event_pins(0);
+    host.service(2.5e-3, true, |p| p == 3, |_| Some(0.0));
+    assert!(host.board.cpu.cycles < ahead, "the change at 2.5 ms rewound the board");
+    assert_eq!(host.event_pins(), 0, "the rewound board keeps the carried mask");
+}

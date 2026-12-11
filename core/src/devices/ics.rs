@@ -791,7 +791,11 @@ impl IcEvaluator {
                     if let Some(host) = crate::mcu::avr::host::claim_carried(r.values[0] as u32) {
                         let fresh = &state.host.board.cpu.prog;
                         if fresh.is_empty() || **fresh == *host.board.cpu.prog {
+                            // W4AVR-43: this program's event pins, not the
+                            // old one's.
+                            let pins = state.host.event_pins();
                             state.host = host;
+                            state.host.set_event_pins(pins);
                             // The carried board's parts are the old
                             // program's; this one's go on (W4AVR-30).
                             attach_parts(state);
@@ -1492,6 +1496,41 @@ fn part_supply_ohms(kind: u32, params: &[f64]) -> f64 {
 const SSD1306_LIT_OHMS: f64 = 250.0;
 const SSD1306_ASLEEP_OHMS: f64 = 500_000.0;
 
+/// W4AVR-43: the board pins whose node moves only at a kernel event that
+/// evaluates the board (`PartitionSolver::board_event_node`), whose reads
+/// the board batches while every input is one of them.
+#[cfg(feature = "avr")]
+fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool) {
+    let Family::Avr(state) = family else { return };
+    // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
+    // (`avr_evaluate`), so a supply that moves between events moves every
+    // pin's level with it, a fixed one's too: such a board stops at each read.
+    let supply = event_node(record.vcc.node) && event_node(record.gnd.node);
+    let pins = if supply { (0..crate::mcu::avr::board::BOARD_PINS.min(record.logic.len())).filter(|&pin| event_node(record.logic[pin].node)).fold(0u32, |m, pin| m | 1 << pin) } else { 0 };
+    #[cfg(test)]
+    let pins = {
+        TEST_LAST_MASK.with(|m| m.set(pins));
+        if TEST_STOP_PER_READ.with(|s| s.get()) {
+            0
+        } else {
+            pins
+        }
+    };
+    state.host.set_event_pins(pins);
+}
+
+// W4AVR-45 (tests): `TEST_STOP_PER_READ` makes every board registered on
+// this thread stop at each read (mask 0), the path a batched run must match;
+// `TEST_LAST_MASK` is the mask the last registration worked out.
+#[cfg(all(test, feature = "avr"))]
+thread_local! {
+    pub(crate) static TEST_STOP_PER_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static TEST_LAST_MASK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(not(feature = "avr"))]
+fn set_board_event_pins(_: &mut Family, _: &IcRecord, _: impl Fn(usize) -> bool) {}
+
 #[cfg(feature = "avr")]
 fn part_family() -> Family {
     Family::Part
@@ -2160,7 +2199,9 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         } else if digital::is_mcu_board(record.kind) {
             // The kernel clock is still 0 here (it settles at start_time
             // after registration); a board loaded by a reload powers up then.
-            board_family(program, device, record.logic.len(), program.options.start_time)
+            let mut family = board_family(program, device, record.logic.len(), program.options.start_time);
+            set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node));
+            family
         } else if digital::is_board_part(record.kind) {
             part_family()
         } else {

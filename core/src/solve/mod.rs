@@ -782,6 +782,14 @@ pub trait PartitionSolver {
     /// a solver with no watches ignores it.
     fn set_board_watches(&mut self, _device: DeviceId, _pins: u32) {}
 
+    /// W4AVR-43: whether node `node` moves only at an event whose re-solve
+    /// evaluates its readers, so an MCU board reading it between events may
+    /// take the level it last had (`AvrBoard`'s batched reads). False when
+    /// unknown (every mock): the board then stops at each read.
+    fn board_event_node(&self, _node: usize) -> bool {
+        false
+    }
+
     /// W4AVR-25: latches `supply_overvoltage` on the MCU board `device`'s
     /// `5v` (its record's pin 0) at `now` when `value > limit`, unless that
     /// key is latched already (classic `_checkMcuSupplyOvervoltage`). A
@@ -1118,6 +1126,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
         (**self).set_board_watches(device, pins)
+    }
+
+    fn board_event_node(&self, node: usize) -> bool {
+        (**self).board_event_node(node)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
@@ -3531,6 +3543,10 @@ pub struct PartitionedSolver {
     w_caps: Vec<CapAnchor>,
     /// node -> not free (fixed, or the rail outside exact mode).
     fixed_node: crate::shared::Shared<[bool]>,
+    /// W4AVR-43: node -> whether its value moves only at events that
+    /// re-solve it and evaluate its readers: a Static partition's node that
+    /// reads no hub rail, or a fixed node no ramp moves and not the rail.
+    board_event_node: crate::shared::Shared<[bool]>,
     /// device -> its kind code.
     device_kinds: crate::shared::Shared<[u32]>,
     /// The hub rail outside exact mode, and exact mode's hub.
@@ -3693,7 +3709,7 @@ impl PartitionedSolver {
     /// Each table this solver shares with snapshots, by address (W2a tests).
     #[cfg(test)]
     pub(crate) fn shared_tables(&self) -> Vec<(&'static str, usize)> {
-        vec![("resolved", crate::shared::Shared::addr(&self.resolved)), ("local_index", crate::shared::Shared::addr(&self.local_index)), ("partition_kinds", crate::shared::Shared::addr(&self.partition_kinds)), ("static_nodes", crate::shared::Shared::addr(&self.static_nodes)), ("static_kcl_devices", crate::shared::Shared::addr(&self.static_kcl_devices)), ("switches", crate::shared::Shared::addr(&self.switches)), ("cap_devices", crate::shared::Shared::addr(&self.cap_devices)), ("ics", crate::shared::Shared::addr(&self.ics)), ("junctions", crate::shared::Shared::addr(&self.junctions)), ("led_devices", crate::shared::Shared::addr(&self.led_devices)), ("partition_cap_devices", crate::shared::Shared::addr(&self.partition_cap_devices)), ("ic_position", crate::shared::Shared::addr(&self.ic_position)), ("kcl_position", crate::shared::Shared::addr(&self.kcl_position)), ("derived_devices", crate::shared::Shared::addr(&self.derived_devices)), ("dyn_out", crate::shared::Shared::addr(&self.dyn_out)), ("cf_parts", crate::shared::Shared::addr(&self.cf_parts)), ("stepped_parts", crate::shared::Shared::addr(&self.stepped_parts)), ("ic_driver_ids", crate::shared::Shared::addr(&self.ic_driver_ids)), ("watch_dependents", crate::shared::Shared::addr(&self.watch_dependents)), ("wave_entries", crate::shared::Shared::addr(&self.wave_entries)), ("wave_parts", crate::shared::Shared::addr(&self.wave_parts)), ("node_parts", crate::shared::Shared::addr(&self.node_parts)), ("node_watch_parts", crate::shared::Shared::addr(&self.node_watch_parts)), ("node_ic_readers", crate::shared::Shared::addr(&self.node_ic_readers)), ("node_caps", crate::shared::Shared::addr(&self.node_caps)), ("fixed_node", crate::shared::Shared::addr(&self.fixed_node)), ("device_kinds", crate::shared::Shared::addr(&self.device_kinds)), ("cc_switch", crate::shared::Shared::addr(&self.cc_switch)), ("slow_model", crate::shared::Shared::addr(&self.slow_model))]
+        vec![("resolved", crate::shared::Shared::addr(&self.resolved)), ("local_index", crate::shared::Shared::addr(&self.local_index)), ("partition_kinds", crate::shared::Shared::addr(&self.partition_kinds)), ("static_nodes", crate::shared::Shared::addr(&self.static_nodes)), ("static_kcl_devices", crate::shared::Shared::addr(&self.static_kcl_devices)), ("switches", crate::shared::Shared::addr(&self.switches)), ("cap_devices", crate::shared::Shared::addr(&self.cap_devices)), ("ics", crate::shared::Shared::addr(&self.ics)), ("junctions", crate::shared::Shared::addr(&self.junctions)), ("led_devices", crate::shared::Shared::addr(&self.led_devices)), ("partition_cap_devices", crate::shared::Shared::addr(&self.partition_cap_devices)), ("ic_position", crate::shared::Shared::addr(&self.ic_position)), ("kcl_position", crate::shared::Shared::addr(&self.kcl_position)), ("derived_devices", crate::shared::Shared::addr(&self.derived_devices)), ("dyn_out", crate::shared::Shared::addr(&self.dyn_out)), ("cf_parts", crate::shared::Shared::addr(&self.cf_parts)), ("stepped_parts", crate::shared::Shared::addr(&self.stepped_parts)), ("ic_driver_ids", crate::shared::Shared::addr(&self.ic_driver_ids)), ("watch_dependents", crate::shared::Shared::addr(&self.watch_dependents)), ("wave_entries", crate::shared::Shared::addr(&self.wave_entries)), ("wave_parts", crate::shared::Shared::addr(&self.wave_parts)), ("node_parts", crate::shared::Shared::addr(&self.node_parts)), ("node_watch_parts", crate::shared::Shared::addr(&self.node_watch_parts)), ("node_ic_readers", crate::shared::Shared::addr(&self.node_ic_readers)), ("node_caps", crate::shared::Shared::addr(&self.node_caps)), ("fixed_node", crate::shared::Shared::addr(&self.fixed_node)), ("board_event_node", crate::shared::Shared::addr(&self.board_event_node)), ("device_kinds", crate::shared::Shared::addr(&self.device_kinds)), ("cc_switch", crate::shared::Shared::addr(&self.cc_switch)), ("slow_model", crate::shared::Shared::addr(&self.slow_model))]
     }
 }
 
@@ -3726,6 +3742,14 @@ impl PartitionedSolver {
         for &p in &cc_switch {
             stepped.set_parked(p, true);
         }
+        // W4AVR-43: a node whose value moves only at an event that re-solves
+        // its readers (`board_event_node`).
+        let event_node: Vec<bool> = (0..pb.local_index.len())
+            .map(|node| match pb.local_index[node] {
+                Some((p, _)) => pb.kinds[p] == PartitionKind::Static && !pb.hub[p] && !pb.cc_switch[p],
+                None => !pb.ramp_node[node] && pb.rail.map_or(true, |r| r.rail != node),
+            })
+            .collect();
         let partition::PartitionBuild { partitions, local_index, fixed, resolved, kinds: partition_kinds, multi_capacitor_partitions, rail, live, reads, hub, rail_capacitor_kernels, .. } = pb;
 
         let node_count = program.node_count;
@@ -4068,6 +4092,7 @@ impl PartitionedSolver {
             live_caps: false,
             w_caps: Vec::new(),
             fixed_node: fixed.iter().map(|f| f.is_some()).collect(),
+            board_event_node: event_node.into(),
             device_kinds: program.devices.iter().map(|d| d.kind).collect(),
             hub: None,
             exact: None,
@@ -7076,6 +7101,10 @@ impl PartitionSolver for PartitionedSolver {
         self.board_watches(device, pins);
     }
 
+    fn board_event_node(&self, node: usize) -> bool {
+        self.board_event_node.get(node).copied().unwrap_or(false)
+    }
+
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
         let key = crate::slow::LatchKey { device: device.0, code: crate::slow::failures::FailureKind::SupplyOvervoltage as u32, pin: 0 };
         let over = value > limit;
@@ -8425,6 +8454,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_caps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.w_caps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fixed_node, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board_event_node, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.device_kinds, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exact, w); }
