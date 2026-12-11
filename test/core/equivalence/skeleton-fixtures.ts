@@ -471,10 +471,14 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     phases: [settle(0.01), set("ain1", { voltage: 0 }, 0.01), set("ain2", { voltage: 5 }, 0.01), set("ain2", { voltage: 0 }, 0.01)],
   },
   {
-    kind: "hd44780", pkg: "W4-P", cite: `${LS}wave8-hd44780.test.ts: HD44780 powered with E strobed (the decoder's write-strobe path)`,
-    parts: [V("vcc", 5), PULSE("e", { per: 1e-3, pw: 5e-4 }), DRIVE("rs", 0), ["u1", "hd44780"]],
-    nets: [["vcc.pos", "u1.vdd", "u1.a"], ["vcc.neg", "u1.vss", "u1.v0", "u1.rw", "u1.k", "e.neg", "rs.neg", "gnd"], ["e.pos", "u1.e"], ["rs.pos", "u1.rs"]],
-    phases: [settle(0.01), set("rs", { voltage: 5 }, 0.01), set("rs", { voltage: 0 }, 0.01)],
+    kind: "hd44780", pkg: "W4-P", cite: `${LS}wave8-hd44780.test.ts: HD44780 on an Arduino Uno's pins, its 200 ohm supply load as its own rail moves through the 4.5 V window and back`,
+    // W4AVR-38: the core runs an HD44780 only with its bus on one board's I/O pins (topology:hd44780-bus otherwise),
+    // so the pulse-source E strobe this skeleton had is declined. The board here has no sketch, so the bus never
+    // moves: the both-engine comparison is the supply load through the outage; the decode, the display and the step
+    // lag are hd44780-classic.test.ts's and the Arduino corpus's.
+    parts: [["u", "arduino_uno", { vcc: 5, usb_power: 1 }], V("vcc", 5), ["u1", "hd44780"]],
+    nets: [["vcc.pos", "u1.vdd", "u1.a"], ["vcc.neg", "u1.vss", "u1.v0", "u1.rw", "u1.k", "u.gnd", "gnd"], ["u.d8", "u1.rs"], ["u.d9", "u1.e"], ["u.d4", "u1.d4"], ["u.d5", "u1.d5"], ["u.d6", "u1.d6"], ["u.d7", "u1.d7"]],
+    phases: [settle(0.02), set("vcc", { voltage: 4 }, 0.02), set("vcc", { voltage: 5 }, 0.02)],
   },
   {
     kind: "max7219", pkg: "W4-P", cite: `${LS}wave8-max7219.test.ts: MAX7219 powered with CLK strobed and CS held`,

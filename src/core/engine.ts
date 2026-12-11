@@ -1666,6 +1666,7 @@ export class CoreEngine implements EngineReadout {
     const compiled = this._requireLoaded();
     const out: Record<string, DisplayInfo> = {};
     const panels = new Set(compiled.devices.filter((d) => d.kind === "ssd1306").map((d) => d.componentId));
+    this._lcdDisplays(compiled, out);
     if (panels.size === 0) return out;
     const writes = new Map<string, number>();
     for (const [, board] of this._boardDevices()) {
@@ -1687,6 +1688,34 @@ export class CoreEngine implements EngineReadout {
       out[id] = { kind: "ssd1306", width: 128, height, on: false, contrast: 0x7f, pixels: new Uint8Array(16 * height) };
     }
     return out;
+  }
+
+  /**
+   * W4AVR-38: classic hd44780Model's display info for each HD44780 the core runs: the lines its board's copy of the
+   * controller holds (`bo_engine_board_call` op 14, 35 values an LCD), printable ASCII as itself and any other code
+   * a space, dark and blank while the LCD's power window fails at the engine's present volts (passed in as
+   * (device, v(vdd), v(vss)) triples).
+   */
+  private _lcdDisplays(compiled: CompiledCircuit, out: Record<string, DisplayInfo>): void {
+    const lcds: number[] = [];
+    compiled.devices.forEach((d, i) => {
+      if (d.kind === "hd44780") lcds.push(i);
+    });
+    if (lcds.length === 0) return;
+    const v = coreCall((exports) => copyF64(exports, exports.bo_engine_node_voltages(this._handle) >>> 0, compiled.netIdOfNode.length));
+    const volts = (id: string, pin: string) => v[compiled.pinNode.get(`${id}\u0000${pin}`) ?? -1] ?? 0;
+    const args = Float64Array.from(lcds.flatMap((i) => [i, volts(compiled.devices[i]!.componentId, "vdd"), volts(compiled.devices[i]!.componentId, "vss")]));
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 14, args);
+      for (let k = 0; k + 35 <= raw.length; k += 35) {
+        const id = compiled.devices[raw[k]!]?.componentId;
+        if (id === undefined) continue;
+        const powered = raw[k + 1] === 1;
+        const line = (from: number) =>
+          powered ? String.fromCharCode(...Array.from(raw.subarray(k + 3 + from, k + 19 + from), (c) => (c >= 0x20 && c <= 0x7e ? c : 0x20))) : " ".repeat(16);
+        out[id] = { kind: "hd44780", lines: [line(0), line(16)], on: powered && raw[k + 2] === 1, cols: 16, rows: 2 };
+      }
+    }
   }
 
   /**

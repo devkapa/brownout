@@ -83,6 +83,12 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W4AVR-40 (compile/boards.ts compileServoKind, Family::Part's supply load, 330 ohm idle and the moving resistance switched by the board while the shaft moves powered, the pulse decoded from the edges its board shows on SIG, its shaft through CoreEngine getServoState); SIG on anything but one board's I/O pin declines (topology:servo-sig). Routing unchanged. It rides the boards: unpromoted while they are.",
   },
+  {
+    kind: "hd44780",
+    ruling: "R168",
+    reason:
+      "Implemented by W4AVR-38 (compile/boards.ts compileHd44780Kind, Family::Part's 200 ohm supply load gated by its power window, the bus decoded from the edges its board shows on RS, E and D0-D7, its lines through CoreEngine getDisplayState); a bus line on anything but one board's I/O pins (an open data line aside) declines (topology:hd44780-bus). Routing unchanged. It rides the boards: unpromoted while they are.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */

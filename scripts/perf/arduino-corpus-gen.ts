@@ -249,10 +249,10 @@ for (const e of entries) {
     ],
     wires: [w("U1", "gnd", "G", "gnd"), ...e.wires],
   };
-  // A board with a kind the core does not implement yet (hd44780, max7219) is declined by design: identity.ts
+  // A board with a kind the core does not implement yet (max7219) is declined by design: identity.ts
   // --corpus then requires the decline on both sides, as it does for test/fixtures/core's core-declined sidecars.
-  // The servo runs since W4AVR-40/41.
-  const declined = e.parts.some((x) => ["hd44780", "max7219"].includes(x.kind));
+  // The servo runs since W4AVR-40/41, the hd44780 since W4AVR-38.
+  const declined = e.parts.some((x) => ["max7219"].includes(x.kind));
   const sidecar = { status: declined ? "core-declined" : "arduino-corpus", note: e.note, durationS: e.durationS, ...(e.phases ? { phases: e.phases } : {}), ...(e.serialIn ? { serialIn: e.serialIn } : {}) };
   fs.writeFileSync(path.join(OUT, `${e.name}.sim.json`), `${JSON.stringify(circuit, null, 1)}\n`);
   fs.writeFileSync(path.join(OUT, `${e.name}.expected.json`), `${JSON.stringify(sidecar, null, 2)}\n`);

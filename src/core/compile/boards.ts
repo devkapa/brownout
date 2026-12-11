@@ -288,6 +288,68 @@ export function compileServoKind(ctx: KindCompileContext, component: SimComponen
   });
 }
 
+/** W4AVR-38: an HD44780 record's bus lines, in its logic-pin order (core/src/mcu/avr/hd44780.rs' roles). */
+const HD44780_BUS = ["rs", "e", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"] as const;
+/** core/src/mcu/avr/hd44780.rs `NO_PIN`: an open data line. */
+const HD44780_NO_PIN = 20;
+
+/**
+ * The HD44780 16x2 character LCD (W4AVR-38), as classic's digital-ics.ts `hd44780Model` has it: an `hd44780` record
+ * `[vdd, vss, rs, e, d0..d7]` whose one driver is its 200 ohm VDD-VSS supply load while its IC power window holds
+ * (`Family::Part`), and the board link in its blob after the ten pin flags: `[board component + 1, pin x10]`, each bus
+ * line's I/O pin on that board (20 for an open data line, which keeps its level on classic's event path). That board
+ * decodes the bus from its own cycle-ordered edges (classic's `mergedDisplayEvents` replay). Declined
+ * (`topology:hd44780-bus`): RS or E open, or any connected line not on exactly one I/O pin of the one board the others
+ * are on (classic samples such a bus once a step, or a floating E at random, which the core does not port).
+ */
+export function compileHd44780Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["vdd", "vss", ...HD44780_BUS].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const vdd = ctx.pin(component.kind, component.id, "vdd");
+  const vss = ctx.pin(component.kind, component.id, "vss");
+  const bus = HD44780_BUS.map((id) => ctx.pin(component.kind, component.id, id));
+  let board = -1;
+  const pins: number[] = [];
+  let ok = !bus[0]!.open && !bus[1]!.open;
+  for (const line of bus) {
+    if (!ok) break;
+    if (line.open) {
+      pins.push(HD44780_NO_PIN);
+      continue;
+    }
+    const on: Array<[number, number]> = [];
+    if (line.node !== 0) {
+      ctx.circuit.components.forEach((c, index) => {
+        if (!BOARD_KINDS.has(c.kind)) return;
+        ARDUINO_IO_PINS.forEach((id, at) => {
+          if (!c.pins.some((p) => p.id === id)) return;
+          const p = ctx.pin(c.kind, c.id, id);
+          if (!p.open && p.node === line.node) on.push([index, at]);
+        });
+      });
+    }
+    if (on.length !== 1 || (board >= 0 && on[0]![0] !== board)) ok = false;
+    else {
+      board = on[0]![0];
+      pins.push(on[0]![1]);
+    }
+  }
+  if (!ok) {
+    ctx.reasons.add(`topology:hd44780-bus:${component.id}`);
+    return;
+  }
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.hd44780,
+    componentIndex,
+    pins: [vdd, vss, ...bus],
+    params: icBaseParams(component),
+    blob: [ctx.digitalSlots.count, ...HD44780_BUS.map(() => 0), board + 1, ...pins],
+  });
+}
+
 /** Classic sim-engine.ts `I2C_PINS`: the board pins a TWI target's SDA and SCL must share nets with. */
 const BOARD_I2C_PINS = { sda: "a4", scl: "a5" } as const;
 

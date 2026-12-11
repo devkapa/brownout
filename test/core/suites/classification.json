@@ -13088,6 +13088,184 @@
           ]
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/mcu-display-replay.test.ts",
+      "cases": [
+        {
+          "describe": "MAX7219 driven by an Arduino",
+          "name": "counts each clock edge once when an NE555 splits the step",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "max7219",
+            "ne555",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, max7219, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-P",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "MAX7219 driven by an Arduino",
+          "name": "counts each clock edge once without a 555",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "max7219",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, max7219, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-P",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a display and a clocked IC on one microcontroller",
+          "name": "each consumes the step's events exactly once under the 555 split",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "max7219",
+            "ne555",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, max7219, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-P",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "HD44780 driven by an Arduino",
+          "name": "shows the sketch's message when an NE555 splits the steps",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "hd44780",
+            "ne555",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W4-AVR P5b: arduino_uno and hd44780 compile to the core (compile/boards.ts: Family::Avr, the HD44780's bus decoded from the edges its board shows on RS, E and D0-D7, its 200 ohm supply load gated by its power window, its lines through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "HD44780 driven by an Arduino",
+          "name": "shows the sketch's message without a 555",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "hd44780"
+          ],
+          "reason": "W4-AVR P5b: arduino_uno and hd44780 compile to the core (compile/boards.ts: Family::Avr, the HD44780's bus decoded from the edges its board shows on RS, E and D0-D7, its 200 ohm supply load gated by its power window, its lines through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "display events after the Arduino loses power",
+          "name": "counts the last powered step's clocks once, then stops, after a USB unplug",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "max7219",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, max7219, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-P",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "display events after the Arduino loses power",
+          "name": "stops replaying them even while another powered Arduino keeps stepping",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "max7219",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, max7219, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-P",
+            "W4-S",
+            "W4-AVR"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/wave8-hd44780.test.ts",
+      "cases": [
+        {
+          "describe": "HD44780 — event-path integration (Arduino Uno, 4-bit)",
+          "name": "decodes hd44780_hello.hex: lines[0]===\"Hello, World!   \", lines[1]===\" \"*16, on===true",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "hd44780"
+          ],
+          "reason": "W4-AVR P5b: arduino_uno and hd44780 compile to the core (compile/boards.ts: Family::Avr, the HD44780's bus decoded from the edges its board shows on RS, E and D0-D7, its 200 ohm supply load gated by its power window, its lines through getDisplayState; implemented, unpromoted under R168). Ran through the adapter and passed."
+        },
+        {
+          "describe": "HD44780 — sampled fallback (discrete voltage sources, 4-bit)",
+          "name": "writes 'A' to lines[0][0] and sets on=true via 4-bit strobe sequence",
+          "status": "not-yet",
+          "kinds": [
+            "hd44780",
+            "voltage_source"
+          ],
+          "reason": "Drives the HD44780's bus from voltage sources: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        },
+        {
+          "describe": "HD44780 — display-off and power behaviour",
+          "name": "reports on=false when powered but display-off command (0x08, D=0) received",
+          "status": "not-yet",
+          "kinds": [
+            "hd44780",
+            "voltage_source"
+          ],
+          "reason": "Drives the HD44780's bus from voltage sources: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        },
+        {
+          "describe": "HD44780 — display-off and power behaviour",
+          "name": "reports on=false and blank lines when VDD is open (unpowered)",
+          "status": "not-yet",
+          "kinds": [
+            "hd44780",
+            "voltage_source"
+          ],
+          "reason": "Leaves the HD44780's bus unwired (RS and E open): the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). A bus no board drives waits for W4-E.",
+          "package": "W4-E",
+          "blockedBy": [
+            "W4-E"
+          ]
+        }
+      ]
     }
   ],
   "unwired": [
@@ -18466,10 +18644,10 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds hd44780, not on the core yet.",
-          "package": "W4-P",
+          "reason": "Drives the HD44780's RS from a source through a resistor: the core runs an HD44780 only with its bus on one board's I/O pins and declines this circuit (topology:hd44780-bus, W4AVR-38). An HD44780 driven by ideal sources waits for W4-E.",
+          "package": "W4-E",
           "blockedBy": [
-            "W4-P"
+            "W4-E"
           ]
         },
         {
@@ -20338,139 +20516,6 @@
           "package": "W4-AVR",
           "blockedBy": [
             "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/mcu-display-replay.test.ts",
-      "cases": [
-        {
-          "describe": "MAX7219 driven by an Arduino",
-          "name": "counts each clock edge once when an NE555 splits the step",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "capacitor",
-            "max7219",
-            "ne555",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "MAX7219 driven by an Arduino",
-          "name": "counts each clock edge once without a 555",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "max7219",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "a display and a clocked IC on one microcontroller",
-          "name": "each consumes the step's events exactly once under the 555 split",
-          "status": "not-yet",
-          "kinds": [
-            "74ls161",
-            "arduino_uno",
-            "capacitor",
-            "max7219",
-            "ne555",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "HD44780 driven by an Arduino",
-          "name": "shows the sketch's message when an NE555 splits the steps",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "capacitor",
-            "hd44780",
-            "ne555",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, hd44780, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "HD44780 driven by an Arduino",
-          "name": "shows the sketch's message without a 555",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "hd44780"
-          ],
-          "reason": "Builds arduino_uno, hd44780, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "display events after the Arduino loses power",
-          "name": "counts the last powered step's clocks once, then stops, after a USB unplug",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "max7219",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "display events after the Arduino loses power",
-          "name": "stops replaying them even while another powered Arduino keeps stepping",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "max7219",
-            "voltage_source"
-          ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
             "W4-S",
             "W4-AVR"
           ]
@@ -25883,69 +25928,6 @@
           "package": "W4-E",
           "blockedBy": [
             "W4-E"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/wave8-hd44780.test.ts",
-      "cases": [
-        {
-          "describe": "HD44780 — event-path integration (Arduino Uno, 4-bit)",
-          "name": "decodes hd44780_hello.hex: lines[0]===\"Hello, World!   \", lines[1]===\" \"*16, on===true",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "hd44780"
-          ],
-          "reason": "Builds arduino_uno, hd44780, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-P",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "HD44780 — sampled fallback (discrete voltage sources, 4-bit)",
-          "name": "writes 'A' to lines[0][0] and sets on=true via 4-bit strobe sequence",
-          "status": "not-yet",
-          "kinds": [
-            "hd44780",
-            "voltage_source"
-          ],
-          "reason": "Builds hd44780, not on the core yet.",
-          "package": "W4-P",
-          "blockedBy": [
-            "W4-P"
-          ]
-        },
-        {
-          "describe": "HD44780 — display-off and power behaviour",
-          "name": "reports on=false when powered but display-off command (0x08, D=0) received",
-          "status": "not-yet",
-          "kinds": [
-            "hd44780",
-            "voltage_source"
-          ],
-          "reason": "Builds hd44780, not on the core yet.",
-          "package": "W4-P",
-          "blockedBy": [
-            "W4-P"
-          ]
-        },
-        {
-          "describe": "HD44780 — display-off and power behaviour",
-          "name": "reports on=false and blank lines when VDD is open (unpowered)",
-          "status": "not-yet",
-          "kinds": [
-            "hd44780",
-            "voltage_source"
-          ],
-          "reason": "Builds hd44780, not on the core yet.",
-          "package": "W4-P",
-          "blockedBy": [
-            "W4-P"
           ]
         }
       ]

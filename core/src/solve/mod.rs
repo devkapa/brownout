@@ -5014,6 +5014,11 @@ impl PartitionedSolver {
         for (pos, (device_index, ic)) in self.ics.iter().enumerate() {
             let power = digital::power::ic_power_held(ic, self.voltages[ic.vcc.node], self.voltages[ic.gnd.node], self.power_hold(*device_index));
             if !power.powered {
+                // W4AVR-38: an unpowered board part's gated load draws
+                // nothing; without this its last powered current stayed.
+                if digital::is_board_part(ic.kind) {
+                    currents[*device_index] = 0.0;
+                }
                 continue;
             }
             if digital::is_board_part(ic.kind) {
