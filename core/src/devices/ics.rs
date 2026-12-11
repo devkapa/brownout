@@ -114,21 +114,24 @@ struct MxLink {
 
 /// An HD44780 record's link to its board (W4AVR-38): its own IC record (the
 /// bus lines' nodes, its supply and power window), each line's board pin
-/// (`hd44780::NO_PIN`: open), its device, and whether the board's last
-/// evaluation found it powered.
+/// (`hd44780::NO_PIN`: open, `RAIL_PIN`: on a rail), its device, its
+/// reload key (W4AVR-42), and whether the board's last evaluation found it
+/// powered.
 #[cfg(feature = "avr")]
 #[derive(Clone, Debug)]
 struct LcdLink {
     ic: digital::IcRecord,
     pins: [u8; crate::mcu::avr::hd44780::ROLES],
     device: usize,
+    /// W4AVR-42: `LcdSlot::key`.
+    key: u32,
     powered: bool,
 }
 
 /// A servo record's link to its board (W4AVR-40): its own IC record (SIG,
 /// `vplus` and `gnd` nodes), the board pin on SIG, its params, its device,
-/// the driver of its moving load (`register`'s pass after every driver
-/// exists), and the load this board last switched it to.
+/// the drivers of its idle and moving loads (`register`'s pass after every
+/// driver exists), and the load this board last switched it to.
 #[cfg(feature = "avr")]
 #[derive(Clone, Debug)]
 struct ServoLink {
@@ -136,6 +139,10 @@ struct ServoLink {
     pin: u8,
     params: crate::mcu::avr::servo::ServoParams,
     device: usize,
+    /// W4AVR-42: the idle load's driver, which this board owns too: it is
+    /// off while the moving one is on, so the servo stamps exactly classic's
+    /// one resistor in either state.
+    idle_driver: Option<DriverId>,
     move_driver: Option<DriverId>,
     loaded: Option<bool>,
 }
@@ -876,6 +883,11 @@ fn family_requests_into(device_index: usize, output_drivers: &[DriverId], out: &
 #[inline(never)]
 fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
     if matches!(entry.family, Family::Part) {
+        // W4AVR-42: a servo's two loads are its board's to switch
+        // (`update_servos`).
+        if entry.record.kind == kinds::SERVO {
+            return;
+        }
         // A board part's supply load: LOW is its `vcc` to `gnd` load, which
         // `ic_driver_branches`' power gate stamps only while it is powered.
         push_level(out, live, entry.output_drivers[0], Mode::Low, DelaySet::uniform(0.0));
@@ -1126,6 +1138,12 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
         let loaded = slot.st.loaded();
         if link.loaded != Some(loaded) {
             link.loaded = Some(loaded);
+            // W4AVR-42: classic `servoLoadResistance` stamps one resistor,
+            // the moving one replacing the idle one: the idle load off
+            // while the moving one is on.
+            if let Some(driver) = link.idle_driver {
+                push_level(out, live, driver, if loaded { Mode::Hiz } else { Mode::Low }, DelaySet::uniform(0.0));
+            }
             if let Some(driver) = link.move_driver {
                 push_level(out, live, driver, if loaded { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
             }
@@ -1148,7 +1166,7 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
 #[cold]
 #[inline(never)]
 fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
-    use crate::mcu::avr::{gpio::PinState, hd44780::{NO_PIN, ROLES}};
+    use crate::mcu::avr::{gpio::PinState, hd44780::{NO_PIN, RAIL_PIN, ROLES}};
     for (k, link) in state.lcds.iter_mut().enumerate() {
         let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
         link.powered = power.powered;
@@ -1169,9 +1187,21 @@ fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::P
         let pins = slot.pins;
         let mut levels = [None; ROLES];
         for (role, &pin) in pins.iter().enumerate() {
-            if pin < NO_PIN {
-                levels[role] = Some(if board_powered { state.host.shown(pin as usize) == PinState::High } else { voltages[link.ic.logic[role].node] - power.v_gnd >= power.vih });
-            }
+            let volts = voltages[link.ic.logic[role].node] - power.v_gnd >= power.vih;
+            levels[role] = if pin < NO_PIN {
+                Some(match state.host.shown(pin as usize) {
+                    PinState::High if board_powered => true,
+                    PinState::Low if board_powered => false,
+                    // W4AVR-42: a pin the board does not drive (INPUT, or
+                    // INPUT_PULLUP's pull-up) reads its volts, as classic's
+                    // sampled `logicHigh` does: not LOW.
+                    _ => volts,
+                })
+            } else if pin == RAIL_PIN {
+                Some(volts)
+            } else {
+                None
+            };
         }
         state.host.lcds[k].st.sample(&levels);
     }
@@ -1249,7 +1279,7 @@ fn board_lcds(program: &Program, board_component: usize) -> Vec<LcdLink> {
             for (r, p) in pins.iter_mut().enumerate() {
                 *p = d.blob[2 + ROLES + r] as u8;
             }
-            LcdLink { ic: digital::IcRecord::from_device(d), pins, device, powered: false }
+            LcdLink { ic: digital::IcRecord::from_device(d), pins, device, key: d.pins[0].open_hash, powered: false }
         })
         .collect()
 }
@@ -1276,8 +1306,9 @@ fn board_servos(program: &Program, board_component: usize) -> Vec<ServoLink> {
                 min_angle: q[MIN_ANGLE],
                 max_angle: q[MAX_ANGLE],
                 max_speed: q[MAX_SPEED],
+                step_s: q[STEP_S],
             };
-            ServoLink { ic: digital::IcRecord::from_device(d), pin: d.blob[3] as u8, params, device, move_driver: None, loaded: None }
+            ServoLink { ic: digital::IcRecord::from_device(d), pin: d.blob[3] as u8, params, device, idle_driver: None, move_driver: None, loaded: None }
         })
         .collect()
 }
@@ -1351,17 +1382,17 @@ fn attach_parts(state: &mut AvrState) {
             .collect();
         state.host.heard.clear();
     }
-    // W4AVR-38: the LCDs, one whose E is on a pin one's E was already on
-    // keeping its controller (classic keeps `state.lcds` by component id).
+    // W4AVR-38: the LCDs, each keeping its controller (classic keeps
+    // `state.lcds` by component id; W4AVR-42: by its key, not its E pin).
     if !state.lcds.is_empty() || !state.host.lcds.is_empty() {
-        use crate::mcu::avr::hd44780::{LcdSlot, E};
+        use crate::mcu::avr::hd44780::LcdSlot;
         let mut old = std::mem::take(&mut state.host.lcds);
         state.host.lcds = state
             .lcds
             .iter()
             .map(|l| {
-                let kept = old.iter().position(|s| s.pins[E] == l.pins[E]).map(|i| old.swap_remove(i).st);
-                LcdSlot { pins: l.pins, st: kept.unwrap_or_default() }
+                let kept = old.iter().position(|s| s.key == l.key).map(|i| old.swap_remove(i).st);
+                LcdSlot { pins: l.pins, key: l.key, st: kept.unwrap_or_default() }
             })
             .collect();
         state.host.heard.clear();
@@ -2075,14 +2106,16 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             driver.stage = DriverStage::Pullup;
             driver.conductance = 1.0 / part_supply_ohms(record.kind, &device.params);
             output_drivers.push(kernel.add_driver(driver, partition));
-            // W4AVR-40: a servo's moving load is the idle one and, in
-            // parallel, this rest of the moving resistor, LOW while its
-            // board's copy of the shaft moves powered (`update_servos`).
+            // W4AVR-40: a servo's moving load, LOW while its board's copy of
+            // the shaft moves powered (`update_servos`). W4AVR-42: the whole
+            // moving resistor, the idle one off meanwhile (classic stamps
+            // one or the other): never a negative conductance, which a
+            // `movingCurrent` under idle's made of the difference.
             if record.kind == kinds::SERVO {
-                use kinds::servo_param::{IDLE_R, MOVING_R};
+                use kinds::servo_param::MOVING_R;
                 let mut moving = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
                 moving.stage = DriverStage::Pullup;
-                moving.conductance = 1.0 / device.params[MOVING_R] - 1.0 / device.params[IDLE_R];
+                moving.conductance = 1.0 / device.params[MOVING_R];
                 output_drivers.push(kernel.add_driver(moving, partition));
             }
             // W4AVR-34: an SSD1306's lit load is the asleep one and, in
@@ -2161,6 +2194,8 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
 fn link_lit_loads(ics: &mut [IcEntry]) {
     // W4AVR-40: a servo's moving load likewise.
     let lit: Vec<(usize, DriverId)> = ics.iter().filter(|e| e.record.kind == kinds::SSD1306 || e.record.kind == kinds::SERVO).filter_map(|e| Some((e.device_index, *e.output_drivers.get(1)?))).collect();
+    // W4AVR-42: and its idle load, which the board switches off under it.
+    let idle: Vec<(usize, DriverId)> = ics.iter().filter(|e| e.record.kind == kinds::SERVO).filter_map(|e| Some((e.device_index, *e.output_drivers.first()?))).collect();
     if lit.is_empty() {
         return;
     }
@@ -2171,6 +2206,7 @@ fn link_lit_loads(ics: &mut [IcEntry]) {
             }
             for link in state.servos.iter_mut() {
                 link.move_driver = lit.iter().find(|(d, _)| *d == link.device).map(|&(_, id)| id);
+                link.idle_driver = idle.iter().find(|(d, _)| *d == link.device).map(|&(_, id)| id);
             }
             // The kept-state snapshot a rollback restores carries them too.
             if let Family::Avr(saved) = &mut entry.saved.family {
@@ -3944,6 +3980,7 @@ impl crate::snapshot::HeapBytes for LcdLink {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pins, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.key, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.powered, w); }
         n
     }
@@ -3958,6 +3995,7 @@ impl crate::snapshot::HeapBytes for ServoLink {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.params, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.idle_driver, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.move_driver, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.loaded, w); }
         n

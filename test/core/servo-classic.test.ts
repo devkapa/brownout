@@ -47,8 +47,11 @@ const servo = (params: Record<string, unknown> = {}): Part =>
  * miswired), VPLUS on the board's 5V or, given `supplyV`, on a bench source of its own; `extra` adds a resistor
  * across 5V (a reload that changes nothing of the servo's).
  */
-function servoCircuit(kind: Board, { sig = "d9" as string | null, supplyV = null as number | null, extra = false } = {}): SimCircuit {
-  const components: Part[] = [board("U1", kind), { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part, servo()];
+function servoCircuit(
+  kind: Board,
+  { sig = "d9" as string | null, supplyV = null as number | null, extra = false, params = {} as Record<string, unknown> } = {},
+): SimCircuit {
+  const components: Part[] = [board("U1", kind), { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part, servo(params)];
   const wires: Wire[] = [wire("U1", "gnd", "G", "gnd"), wire("U1", "gnd", "SV1", "gnd")];
   if (sig) wires.push(wire("U1", sig, "SV1", "sig"));
   if (supplyV === null) wires.push(wire("U1", "5v", "SV1", "vplus"));
@@ -74,25 +77,30 @@ interface Run {
   core: Frame[];
   /** The steps an edit reloaded both engines at. */
   edits: number[];
+  /** The step both ran at (classic's `h`, the core's `stepS`). */
+  h: number;
 }
 
-/** Steps both engines to `seconds`; `edits` reloads both with a new circuit at a step. */
-function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circuit: SimCircuit }[] = []): Run {
+/**
+ * Steps both engines to `seconds` at step `h` (W4AVR-42: the core told the same `h`, `stepS`); `edits` reloads both
+ * with a new circuit at a step.
+ */
+function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circuit: SimCircuit }[] = [], h = H): Run {
   const classic = new SimEngine();
   classic.load(circuit);
   const core = new CoreEngine();
-  core.load(circuit, KINDS);
-  const out: Run = { classic: [], core: [], edits: edits.map((e) => e.at) };
-  const steps = Math.round(seconds / H);
+  core.load(circuit, KINDS, { stepS: h });
+  const out: Run = { classic: [], core: [], edits: edits.map((e) => e.at), h };
+  const steps = Math.round(seconds / h);
   for (let i = 1; i <= steps; i++) {
     for (const e of edits) {
       if (e.at === i) {
         classic.load(e.circuit);
-        core.load(e.circuit, KINDS);
+        core.load(e.circuit, KINDS, { stepS: h });
       }
     }
-    classic.step(H);
-    core.advance(i * H);
+    classic.step(h);
+    core.advance(i * h);
     const cs = classic.getServoState("SV1");
     out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() }, servo: cs ? { ...cs } : undefined });
     out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, servo: core.getServoState("SV1") });
@@ -108,6 +116,13 @@ const w0I = (got: number, want: number): number => Math.abs(got - want) / (1e-9 
 function switches(frames: Frame[]): number[] {
   const at: number[] = [];
   for (let k = 1; k < frames.length; k++) if (frames[k]!.servo?.loadResistance !== frames[k - 1]!.servo?.loadResistance) at.push(k);
+  return at;
+}
+
+/** The steps at which a servo's `moving` changed from the frame before. */
+function moves(frames: Frame[]): number[] {
+  const at: number[] = [];
+  for (let k = 1; k < frames.length; k++) if (frames[k]!.servo?.moving !== frames[k - 1]!.servo?.moving) at.push(k);
   return at;
 }
 
@@ -130,6 +145,10 @@ function worstAligned(run: Run): Worst {
   const near = new Set<number>();
   for (const s of switches(run.classic)) for (const d of [-2, -1, 0, 1]) near.add(s - 1 + d);
   for (const s of switches(run.core)) for (const d of [-1, 0, 1]) near.add(s + d);
+  // W4AVR-42: a move that switches no load (movingCurrent 0: the moving resistor is idleR) starts and arrives on
+  // step boundaries in classic, between them on the core: the same steps as a switch are skipped.
+  for (const s of moves(run.classic)) for (const d of [-2, -1, 0, 1]) near.add(s - 1 + d);
+  for (const s of moves(run.core)) for (const d of [-1, 0, 1]) near.add(s + d);
   for (let k = 0; k + 1 < run.core.length; k++) {
     if (run.edits.includes(k + 2) || run.edits.includes(k + 1)) continue;
     const c = run.classic[k + 1]!;
@@ -160,10 +179,10 @@ function worstAligned(run: Run): Worst {
   return w;
 }
 
-function expectAligned(run: Run): Worst {
+function expectAligned(run: Run, maxSpeed = MAX_SPEED): Worst {
   const w = worstAligned(run);
   expect(w.state.slice(0, 5)).toEqual([]);
-  expect(w.angle).toBeLessThanOrEqual(MAX_SPEED * H + 1e-9);
+  expect(w.angle).toBeLessThanOrEqual(maxSpeed * run.h + 1e-9);
   expect(w.compared).toBeGreaterThan(run.core.length / 2);
   expect(w.v, w.where).toBeLessThanOrEqual(1);
   expect(w.i, w.where).toBeLessThanOrEqual(1);
@@ -275,4 +294,64 @@ describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
       expect(reasons(c)).toEqual(["topology:servo-sig:SV1"]);
     }
   });
+});
+
+describe("W4AVR-42: the servo's load, its snap at the run's h and its unpowered draw, core vs classic", () => {
+  // Classic servoLoadResistance stamps ONE resistor: max(0.1, nominal / movingCurrent) while the shaft moves powered,
+  // idleR otherwise and with no moving current. Under ~14.5 mA (4.8 V) the moving resistor is above idleR's 330 ohm,
+  // which the core once stamped as the idle load plus a negative conductance.
+  for (const movingCurrent of [0.01, 0, undefined]) {
+    it(`movingCurrent ${movingCurrent ?? "default (0.15 A)"}: classic's one resistor, moving and idle`, () => {
+      const params = movingCurrent === undefined ? {} : { movingCurrent };
+      const run = runBoth(servoCircuit("arduino_uno", { params }), 0.05);
+      const loads = (frames: Frame[]): number[] => [...new Set(frames.map((f) => f.servo!.loadResistance))].sort((a, b) => a - b);
+      expect(loads(run.core)).toEqual(loads(run.classic));
+      expect(switches(run.classic).length).toBe(movingCurrent === 0 ? 0 : 2);
+      expectSameSwitches(run);
+      // Mid-move (the shaft travels from step ~17 to ~125): the moving draw, core frame k against classic k + 1.
+      const want = run.classic[61]!.elementI.SV1!;
+      const supply = run.classic[61]!.servo!.supplyVoltage;
+      const r = movingCurrent === undefined ? 4.8 / 0.15 : movingCurrent === 0 ? 330 : 4.8 / movingCurrent;
+      expect(want).toBeCloseTo(supply / r, 6);
+      expect(w0I(run.core[60]!.elementI.SV1!, want)).toBeLessThanOrEqual(1);
+      expectAligned(run);
+    });
+  }
+
+  // Classic finishes a move from rest in one commit when it is no longer than one step at the present speed, and never
+  // switches the load for it. servo_precision's first move is 6.64875 deg at ~1.0364 x maxSpeed (4.975 V idle):
+  // 45000 deg/s finishes it in one 2e-4 step but not one 1e-4 step; 90000 deg/s takes two 5e-5 steps but one 1e-4.
+  for (const [h, fast, fastSwitches] of [
+    [2e-4, 45_000, 0],
+    [5e-5, 90_000, 2],
+  ] as const) {
+    it(`h ${h}: servo_precision's move and its pulses' jitter switch the load as classic's`, () => {
+      const run = runBoth(servoCircuit("arduino_uno"), 0.1, [], h);
+      expect(switches(run.classic).length).toBe(2);
+      expectSameSwitches(run);
+      expectAligned(run);
+    });
+
+    it(`h ${h}: at ${fast} deg/s the move is ${fastSwitches ? "two steps, switching" : "one step, snapped"}, as classic`, () => {
+      const run = runBoth(servoCircuit("arduino_uno", { params: { maxSpeedDegPerSecond: fast } }), 0.05, [], h);
+      expect(switches(run.classic).length).toBe(fastSwitches);
+      expectSameSwitches(run);
+      expect(run.core.at(-2)!.servo!.angle).toBeCloseTo(run.classic.at(-1)!.servo!.angle, 9);
+      expectAligned(run, fast * 1.04);
+    });
+  }
+
+  // The servo's power window always holds: classic stamps idleR whatever the supply, the core's solve reading an
+  // unpowered board part's current as 0 never applies to it.
+  for (const supplyV of [0, 3, 4.4]) {
+    it(`supplied at ${supplyV} V it draws classic's idle current, on every step`, () => {
+      const run = runBoth(servoCircuit("arduino_uno", { supplyV }), 0.03);
+      for (let k = 0; k + 1 < run.core.length; k++) {
+        expect(w0I(run.core[k]!.elementI.SV1!, run.classic[k + 1]!.elementI.SV1!), `frame ${k}`).toBeLessThanOrEqual(1);
+      }
+      expect(run.classic.at(-1)!.elementI.SV1).toBeCloseTo(supplyV / 330, 9);
+      expect(run.classic.at(-1)!.servo).toMatchObject({ powered: false, moving: false });
+      expectAligned(run);
+    });
+  }
 });

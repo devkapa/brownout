@@ -40,6 +40,8 @@ export interface KindCompileContext {
   readonly openKeys: ReadonlySet<string>;
   /** `AMBIENT_C`, the circuit's ambient (`circuit.environment?.temperatureC`, else 25). */
   readonly ambientC: number;
+  /** W4AVR-42: `CompileOptions.stepS`, the classic step `h` the run mirrors (default 1e-4). */
+  readonly stepS: number;
   /** Decline reasons, deduplicated and sorted by the caller. */
   readonly reasons: Set<string>;
   readonly digitalSlots: SlotAllocator<DigitalSlotKey>;

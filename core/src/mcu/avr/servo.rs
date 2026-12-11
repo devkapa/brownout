@@ -11,12 +11,6 @@
 //! idle resistor always and the moving one while the shaft moves powered:
 //! the board switches the rest of it (`devices::ics`).
 
-/// Classic's default step (the judge's `h`): a move no longer than this at
-/// the present speed finishes inside one classic commit, so classic never
-/// switches the moving load for it (a re-measured pulse's jitter, a few
-/// cycles). The core snaps it, and does not switch either.
-pub const MIN_MOVE_S: f64 = 1e-4;
-
 /// Classic `SIG_THRESH`: a SIG no board drives is HIGH at 2 V over `gnd`.
 pub const SIG_THRESHOLD_V: f64 = 2.0;
 
@@ -33,6 +27,12 @@ pub struct ServoParams {
     pub min_angle: f64,
     pub max_angle: f64,
     pub max_speed: f64,
+    /// W4AVR-42: the classic step `h` the run mirrors (`servo_param::STEP_S`):
+    /// a move no longer than this at the present speed finishes inside one
+    /// classic commit, so classic never switches the moving load for it (a
+    /// re-measured pulse's jitter, a few cycles). The core snaps it, and does
+    /// not switch either.
+    pub step_s: f64,
 }
 
 /// Classic `ServoEngineState` (`defaultServoState`), plus the time its
@@ -118,14 +118,14 @@ impl ServoState {
     }
 
     /// After the edges: whether the shaft is moving. A move from rest that a
-    /// classic step would finish (`MIN_MOVE_S`) is made at once and never
-    /// moves it; a shaft already moving runs to its arrival.
+    /// classic step would finish is made at once and never
+    /// moves it (`step_s`); a shaft already moving runs to its arrival.
     pub fn settle(&mut self, p: &ServoParams) {
         let err = self.target - self.angle;
         let speed = p.speed(self.supply);
         if err.abs() <= 1e-9 || speed <= 0.0 {
             self.moving = false;
-        } else if !self.moving && err.abs() <= speed * MIN_MOVE_S {
+        } else if !self.moving && err.abs() <= speed * p.step_s {
             self.angle = self.target;
             self.moving = false;
         } else {
@@ -153,7 +153,7 @@ mod tests {
 
     /// Classic's defaults (electromech-audio.ts, the catalog's vcc_range).
     fn classic() -> ServoParams {
-        ServoParams { idle_r: 330.0, moving_r: 4.8 / 0.15, nominal_v: 4.8, min_op_v: 4.5, min_pulse_ms: 1.0, max_pulse_ms: 2.0, min_angle: 0.0, max_angle: 180.0, max_speed: 600.0 }
+        ServoParams { idle_r: 330.0, moving_r: 4.8 / 0.15, nominal_v: 4.8, min_op_v: 4.5, min_pulse_ms: 1.0, max_pulse_ms: 2.0, min_angle: 0.0, max_angle: 180.0, max_speed: 600.0, step_s: 1e-4 }
     }
 
     // p37-servo-classic.log (corpus servo_precision, h 100 us): supply
@@ -234,6 +234,22 @@ mod tests {
         assert_ne!(s.target, 96.649);
     }
 
+    /// W4AVR-42: the snap is one step of the run's `h`, not a fixed 1e-4: a
+    /// move from rest between one 1e-4 step and one 2e-4 step at the present
+    /// speed snaps at h 2e-4 (classic finishes it in one commit) and moves
+    /// at h 1e-4 and 5e-5 (classic takes two steps or more, switching).
+    #[test]
+    fn snap_is_one_step_of_the_runs_h() {
+        for (step_s, snaps) in [(2e-4, true), (1e-4, false), (5e-5, false)] {
+            let p = ServoParams { step_s, ..classic() };
+            let err = p.speed(IDLE_V) * 1.5e-4;
+            let mut s = ServoState { target: 90.0 + err, supply: IDLE_V, powered: true, ..ServoState::default() };
+            s.settle(&p);
+            assert_eq!(!s.moving, snaps, "h {step_s}");
+            assert_eq!(s.angle == s.target, snaps, "h {step_s}");
+        }
+    }
+
     #[test]
     fn unpowered_shaft_holds() {
         let p = classic();
@@ -263,6 +279,7 @@ impl crate::snapshot::HeapBytes for ServoParams {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.min_angle, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.max_angle, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.max_speed, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_s, w); }
         n
     }
 }

@@ -679,7 +679,7 @@ fn an_lcd_on_the_pins_hears_the_hello_sketch() {
     for i in 4..8 {
         pins[D0 + i] = i as u8;
     }
-    let mut slot = LcdSlot { pins, st: Hd44780State::default() };
+    let mut slot = LcdSlot { pins, key: 0, st: Hd44780State::default() };
     host.heard_mask = slot.mask();
     let (mut now, mut heard) = (0.0, 0);
     while now <= 0.2 {

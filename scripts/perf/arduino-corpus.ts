@@ -110,7 +110,8 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   let circuit = withOverrides(circuit0, phase0);
   const core = new CoreEngine();
   try {
-    core.load(circuit);
+    // W4AVR-42: the core told the run's h (a servo snaps a move one classic step finishes).
+    core.load(circuit, undefined, { stepS: H });
   } catch (err) {
     const msg = (err instanceof Error ? err.message : String(err)).split("\n")[0]!.slice(0, 160);
     // Only a decline the sidecar promises (a kind the core does not implement yet) is not a failure.
@@ -303,7 +304,7 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
     // The core alone, as an app frame loop would run it (1/60 s frames), the same phases and serial input.
     const app = new CoreEngine();
     let c2 = withOverrides(circuit0, phase0);
-    app.load(c2);
+    app.load(c2, undefined, { stepS: H });
     const t0 = performance.now();
     const frames = Math.round(seconds * 60);
     const times = [...work.keys()].sort((a, b) => a - b);

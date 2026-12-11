@@ -270,6 +270,8 @@ export function compileServoKind(ctx: KindCompileContext, component: SimComponen
     minAngle,
     maxAngle,
     Math.max(0, Number(p.maxSpeedDegPerSecond ?? p.speedDegPerSecond ?? 600)),
+    // W4AVR-42: the classic step the run mirrors (a move one step finishes is snapped, servo.rs `settle`).
+    ctx.stepS,
   ];
   if (!servo.every(Number.isFinite)) {
     ctx.reasons.add(`topology:servo-params:${component.id}`);
@@ -343,14 +345,33 @@ export function compileMax7219Kind(ctx: KindCompileContext, component: SimCompon
 const HD44780_BUS = ["rs", "e", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"] as const;
 /** core/src/mcu/avr/hd44780.rs `NO_PIN`: an open data line. */
 const HD44780_NO_PIN = 20;
+/** W4AVR-42: core/src/mcu/avr/hd44780.rs `RAIL_PIN`: a data line on a rail (ground, or a board's 5V, 3V3 or GND). */
+const HD44780_RAIL_PIN = 21;
+/** W4AVR-42: a board's rail pins, a data line on whose net is held at that rail. */
+const BOARD_RAIL_PINS = ["5v", "3v3", "gnd"] as const;
+
+/** W4AVR-42: whether `node` is ground or a board's rail (`BOARD_RAIL_PINS`). */
+function onRail(ctx: KindCompileContext, node: number): boolean {
+  if (node === 0) return true;
+  return ctx.circuit.components.some(
+    (c) =>
+      BOARD_KINDS.has(c.kind) &&
+      BOARD_RAIL_PINS.some((id) => {
+        if (!c.pins.some((p) => p.id === id)) return false;
+        const p = ctx.pin(c.kind, c.id, id);
+        return !p.open && p.node === node;
+      }),
+  );
+}
 
 /**
  * The HD44780 16x2 character LCD (W4AVR-38), as classic's digital-ics.ts `hd44780Model` has it: an `hd44780` record
  * `[vdd, vss, rs, e, d0..d7]` whose one driver is its 200 ohm VDD-VSS supply load while its IC power window holds
  * (`Family::Part`), and the board link in its blob after the ten pin flags: `[board component + 1, pin x10]`, each bus
- * line's I/O pin on that board (20 for an open data line, which keeps its level on classic's event path). That board
+ * line's I/O pin on that board (20 for an open data line, which keeps its level on classic's event path; W4AVR-42, 21
+ * for a data line on a rail: ground or a board's 5V, 3V3 or GND, read at its volts as classic samples it). That board
  * decodes the bus from its own cycle-ordered edges (classic's `mergedDisplayEvents` replay). Declined
- * (`topology:hd44780-bus`): RS or E open, or any connected line not on exactly one I/O pin of the one board the others
+ * (`topology:hd44780-bus`): RS or E open, or any other connected line not on exactly one I/O pin of the one board the others
  * are on (classic samples such a bus once a step, or a floating E at random, which the core does not port).
  */
 export function compileHd44780Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
@@ -381,6 +402,12 @@ export function compileHd44780Kind(ctx: KindCompileContext, component: SimCompon
           if (!p.open && p.node === line.node) on.push([index, at]);
         });
       });
+    }
+    // W4AVR-42: a data line tied to a rail (D0-D3 on GND in 4-bit use) runs on classic, its level the rail's: no board
+    // pin, its volts read on a sampled evaluation.
+    if (on.length === 0 && bus.indexOf(line) >= 2 && onRail(ctx, line.node)) {
+      pins.push(HD44780_RAIL_PIN);
+      continue;
     }
     if (on.length !== 1 || (board >= 0 && on[0]![0] !== board)) ok = false;
     else {

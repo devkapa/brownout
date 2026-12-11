@@ -123,8 +123,8 @@ pub const SSD1306: u32 = 97;
 /// params (a power window that always holds: classic stamps the idle load
 /// unpowered too) then [`servo_param`]'s, blob `[slotBase, pinFlag, board
 /// + 1, pin]`: the board whose pin drives SIG. Its supply load is two
-/// drivers: the idle resistor, and the rest of the moving one, which that
-/// board switches while its copy of the shaft moves powered
+/// drivers: the idle resistor and the moving one, which that board switches
+/// (one or the other, W4AVR-42) as its copy of the shaft moves powered
 /// (`devices::ics`). Only with the `avr` feature.
 pub const SERVO: u32 = 98;
 
@@ -510,7 +510,11 @@ pub mod servo_param {
     pub const MIN_ANGLE: usize = 19;
     pub const MAX_ANGLE: usize = 20;
     pub const MAX_SPEED: usize = 21;
-    pub const COUNT: usize = 22;
+    /// W4AVR-42: the classic step `h` the run mirrors (the compiler's
+    /// `stepS`, 1e-4 by default): a move from rest one such step finishes is
+    /// snapped (`mcu::avr::servo::ServoState::settle`).
+    pub const STEP_S: usize = 22;
+    pub const COUNT: usize = 23;
 }
 
 /// A servo record: [`ic_check`]'s rules, positive loads and nominal
@@ -520,7 +524,7 @@ pub mod servo_param {
 fn servo_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
     use servo_param::*;
     ic_check(pin_count, params, blob)?;
-    for (i, name) in [(IDLE_R, "idleR"), (MOVING_R, "movingR"), (NOMINAL_V, "nominalVoltage")] {
+    for (i, name) in [(IDLE_R, "idleR"), (MOVING_R, "movingR"), (NOMINAL_V, "nominalVoltage"), (STEP_S, "stepS")] {
         if params[i] <= 0.0 {
             return Err(format!("{name} must be > 0, got {}", params[i]));
         }
@@ -537,7 +541,8 @@ fn servo_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), Str
 }
 
 /// An HD44780 record (W4AVR-38): [`ic_check`]'s rules and the blob's board
-/// link: a component index + 1, then each line's pin in [0, 20] (20: open).
+/// link: a component index + 1, then each line's pin in [0, 21] (20: open;
+/// W4AVR-42, 21: a data line on a rail).
 #[cfg_attr(not(feature = "avr"), allow(dead_code))]
 fn hd44780_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
     ic_check(pin_count, params, blob)?;
@@ -545,8 +550,8 @@ fn hd44780_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), S
     if !is_code_in(link[0], u32::MAX) || link[0] == 0.0 {
         return Err(format!("board link must be a component index + 1, got {}", link[0]));
     }
-    if let Some(bad) = link[1..].iter().find(|v| !is_code_in(**v, 20)) {
-        return Err(format!("bus pins must be board pins in [0, 19] or 20 (open), got {bad}"));
+    if let Some(bad) = link[1..].iter().find(|v| !is_code_in(**v, 21)) {
+        return Err(format!("bus pins must be board pins in [0, 19], 20 (open) or 21 (a rail), got {bad}"));
     }
     Ok(())
 }

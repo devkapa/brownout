@@ -349,9 +349,10 @@ export const CORE_IC_PARAM_COUNT = 13;
 
 /**
  * W4AVR-40: a servo record's params after the IC params (core/src/kinds.rs `servo_param`): idleR, movingR,
- * nominalVoltage, minimumOperatingVoltage, minPulseMs, maxPulseMs, minAngle, maxAngle, maxSpeedDegPerSecond.
+ * nominalVoltage, minimumOperatingVoltage, minPulseMs, maxPulseMs, minAngle, maxAngle, maxSpeedDegPerSecond, and
+ * (W4AVR-42) the classic step `h` the run mirrors (`CompileOptions.stepS`).
  */
-export const CORE_SERVO_PARAM_COUNT = 9;
+export const CORE_SERVO_PARAM_COUNT = 10;
 
 /** `famFlags` bits and per-logic-pin blob flag bits (core/README.md, "IC params" and "IC blob"). */
 export const CORE_IC_FAM_TTL = 1;

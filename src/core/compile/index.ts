@@ -177,7 +177,16 @@ export interface CompileOptions {
    * `eepromCarryImages`). An image of the wrong size is ignored.
    */
   eepromImages?: ReadonlyMap<string, Uint8Array>;
+  /**
+   * W4AVR-42: the classic step `h` this run mirrors, seconds (default `1e-4`, classic's default step). A servo's
+   * shaft snaps a move from rest that one classic step at this `h` would finish, so it never switches the moving load
+   * for it, as classic does not (core/src/mcu/avr/servo.rs `settle`). Not finite and > 0: the default.
+   */
+  stepS?: number;
 }
+
+/** W4AVR-42: `CompileOptions.stepS`'s default, classic's default step. */
+export const DEFAULT_STEP_S = 1e-4;
 
 /** Classic's own ambient default (`sim-engine.ts`'s `NOMINAL_TEMP_C`), used when `circuit.environment?.temperatureC` is absent (or non-finite — see compileCircuit's own check, which reports that case as `malformed:circuit:non-finite-ambient` rather than letting `ProgramWriter` throw). */
 const AMBIENT_DEFAULT_C = 25;
@@ -430,6 +439,7 @@ export function compileCircuit(
     built,
     openKeys,
     ambientC,
+    stepS: typeof options.stepS === "number" && Number.isFinite(options.stepS) && options.stepS > 0 ? options.stepS : DEFAULT_STEP_S,
     reasons,
     digitalSlots,
     channelSlots,

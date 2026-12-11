@@ -24,6 +24,12 @@ pub const ROLES: usize = 10;
 /// A blob pin value meaning "on no board pin" (an open data line).
 pub const NO_PIN: u8 = 20;
 
+/// W4AVR-42: a blob pin value meaning "on a rail, no board pin" (a data line
+/// tied to GND or 5V): no edge reaches it, so it keeps its level on the
+/// replay path, and a sampled evaluation reads its volts, as classic's
+/// sampled `logicHigh` (its event path never maps a line no board drives).
+pub const RAIL_PIN: u8 = 21;
+
 /// Classic `Hd44780State`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hd44780State {
@@ -144,10 +150,16 @@ impl Hd44780State {
 
 /// An LCD on the board's pins, kept by the board's host (so a reload's
 /// carried board keeps it, as classic keeps `state.lcds` by component id):
-/// the board pin of each role ([`NO_PIN`] for an open line), and its state.
+/// the board pin of each role ([`NO_PIN`] for an open line, [`RAIL_PIN`] for
+/// one on a rail), its state, and (W4AVR-42) the key a reload carries it by.
 #[derive(Clone, Debug)]
 pub struct LcdSlot {
     pub pins: [u8; ROLES],
+    /// W4AVR-42: its component's key (the record's first pin's
+    /// `open_hash`, a function of the component id alone): classic keeps
+    /// `state.lcds` by component id, so a reload that moves E keeps the
+    /// controller and two LCDs on one E never trade theirs.
+    pub key: u32,
     pub st: Hd44780State,
 }
 
@@ -256,7 +268,7 @@ mod tests {
         pins[E] = 9;
         pins[RS] = 9;
         pins[D0 + 4] = 4;
-        let slot = LcdSlot { pins, st: Hd44780State::default() };
+        let slot = LcdSlot { pins, key: 0, st: Hd44780State::default() };
         assert_eq!(slot.role_of(9), Some(RS));
         assert_eq!(slot.role_of(4), Some(D0 + 4));
         assert_eq!(slot.role_of(5), None);
@@ -291,6 +303,7 @@ impl crate::snapshot::HeapBytes for LcdSlot {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pins, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.key, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.st, w); }
         n
     }
