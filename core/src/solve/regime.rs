@@ -43,9 +43,10 @@ pub(crate) const FLIP_MAX: u32 = 8;
 /// holds it (D-K 1.5: "then the F5/R113 hold and two-state duty machinery"),
 /// the regime it alternates with and the duty in `(0, 1)` that weights the
 /// two laws (Filippov's average, as a chip's `Duty` at its power edge). The
-/// duty is refitted at every step's end so the boundary distance there is
-/// 0; it releases into whichever pure regime its law keeps once the root
-/// leaves `[0, 1]`. `duty == 0` is a free device.
+/// duty is fitted inside every solve of a trial (W3-G3, [`fit_holds`]) so
+/// the boundary distance at its end is 0; it releases into whichever pure
+/// regime its root leaves `[0, 1]` toward, at the located crossing. `duty
+/// == 0` is a free device.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Held {
     pub regime: u8,
@@ -59,37 +60,173 @@ impl Held {
     }
 }
 
-/// W3-G2: the duty in `[0, 1]` whose solve puts the boundary distance `d`
-/// at 0, given `d0 = d(0)` and `d1 = d(1)` of opposite signs (regula falsi,
-/// Illinois): the distance is linear in the duty for a linear circuit, so it
-/// takes a solve or two. Returns the duty and the last `d`'s result.
-pub(crate) fn fit_duty<R>(d0: f64, d1: f64, mut d: impl FnMut(f64) -> Result<(f64, R), String>) -> Result<Option<(f64, R)>, String> {
-    let (mut a, mut b, mut fa, mut fb) = (0.0f64, 1.0f64, d0, d1);
-    let tol = 1e-12 * d0.abs().max(d1.abs()).max(1e-3);
-    let mut last = None;
-    let mut side = 0i8;
-    for _ in 0..60 {
-        let w = (a * fb - b * fa) / (fb - fa);
-        let (f, r) = d(w)?;
-        last = Some((w, r));
-        if f.abs() <= tol || (b - a) <= 1e-15 {
-            break;
+/// W3-G3: the gain (volts of boundary distance per unit duty) under which a
+/// hold's duty does not move its distance over the solve that fits it (a
+/// boundary on a capacitor's voltage, over the instant's `SEED_H`): that
+/// duty is kept as it is, neither fitted nor released.
+pub(crate) const GAIN_MIN: f64 = 1e-6;
+
+/// W3-G3: a flip that reverses the device's flip at the previous commit,
+/// this many times in a row (alternating over consecutive steps: a clamp
+/// overshooting its own boundary), is held instead (D-K 1.5's chatter).
+pub(crate) const CHATTER: u32 = 3;
+
+/// W3-G3: a regime device's last flip, journaled with its partition: from
+/// `from` to `to` at the commit at `at`, the `streak`-th of a run that
+/// alternates over consecutive commits.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Chatter {
+    pub device: u32,
+    pub from: u8,
+    pub to: u8,
+    pub streak: u32,
+    pub at: f64,
+}
+
+/// W3-G3: the joint fit of several holds ([`fit_holds`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Fit<R> {
+    /// Each hold's duty, in `[0, 1]` (a released one's side, 0 or 1).
+    pub w: Vec<f64>,
+    /// Each hold's first unclamped root, before any release: where the
+    /// release is located (the duty's path leaves `[0, 1]` there).
+    pub root: Vec<f64>,
+    /// `Some(true)` released into its `to` regime, `Some(false)` into its
+    /// own, `None` still held.
+    pub released: Vec<Option<bool>>,
+    /// The solve at the final duties.
+    pub r: R,
+}
+
+/// W3-G3 (D-K 1.5, item 4): the duties `w` in `[0, 1]^k` that zero every
+/// held boundary distance at once. `eval(w, released)` solves with hold `j`
+/// at duty `w[j]` (or released into the side `released[j]` names) and
+/// returns every hold's distance and the solve. Newton on a finite-
+/// difference Jacobian (the distances are affine in the duties for a linear
+/// circuit: one step). A hold whose own gain is under [`GAIN_MIN`] keeps its
+/// duty. A root past `[0, 1]` is Filippov's question: if the duty that
+/// keeps the distance at `still[j]` (its value at the solve's start: the
+/// boundary held still, `d' = 0`) is inside `[0, 1]`, the hold stands,
+/// saturated at that bound (it is still reaching its boundary, a
+/// capacitor's that the step was too short to bring back); past it too,
+/// the hold is released into that side. The others are fitted again
+/// without it. `root` is that keeping duty, where the release is located.
+pub(crate) fn fit_holds<R, E>(w0: &[f64], still: &[f64], mut eval: impl FnMut(&[f64], &[Option<bool>]) -> Result<(Vec<f64>, R), E>) -> Result<Fit<R>, E> {
+    const EPS: f64 = 1e-9;
+    let k = w0.len();
+    let mut w: Vec<f64> = w0.iter().map(|x| x.clamp(0.0, 1.0)).collect();
+    let mut released: Vec<Option<bool>> = vec![None; k];
+    let mut root = w.clone();
+    let mut first = true;
+    // Kept out of the fit: too weak to move (`GAIN_MIN`), or saturated.
+    let mut fixed = vec![false; k];
+    let inside = |x: f64| (-EPS..=1.0 + EPS).contains(&x);
+    loop {
+        let (mut d, mut r) = eval(&w, &released)?;
+        let mut last: Option<(Vec<usize>, Vec<f64>)> = None;
+        let mut outside = false;
+        for _ in 0..8 {
+            let act: Vec<usize> = (0..k).filter(|&j| released[j].is_none() && !fixed[j]).collect();
+            if act.iter().all(|&j| d[j].abs() <= 1e-9) {
+                break;
+            }
+            let n = act.len();
+            let mut jac = vec![0.0; n * n];
+            for (c, &j) in act.iter().enumerate() {
+                let s = if w[j] < 0.5 { 0.5 } else { -0.5 };
+                let mut wp = w.clone();
+                wp[j] += s;
+                let (dp, _) = eval(&wp, &released)?;
+                for (rr, &i) in act.iter().enumerate() {
+                    jac[rr * n + c] = (dp[i] - d[i]) / s;
+                }
+            }
+            if let Some(c) = (0..n).find(|&c| jac[c * n + c].abs() < GAIN_MIN) {
+                fixed[act[c]] = true;
+                continue;
+            }
+            last = Some((act.clone(), jac.clone()));
+            let mut rhs: Vec<f64> = act.iter().map(|&j| -d[j]).collect();
+            if !solve_dense(&mut jac, &mut rhs, n) {
+                last = None;
+                break;
+            }
+            for (c, &j) in act.iter().enumerate() {
+                w[j] += rhs[c];
+            }
+            if act.iter().any(|&j| !inside(w[j])) {
+                outside = true;
+                break;
+            }
+            (d, r) = eval(&w, &released)?;
         }
-        if (f < 0.0) == (fa < 0.0) {
-            (a, fa) = (w, f);
-            if side == -1 {
-                fb *= 0.5;
+        // The keeping duty: the root moved by `still` along the last
+        // Jacobian (affine distances).
+        let mut keep = w.clone();
+        if let Some((act, mut jac)) = last {
+            let mut rhs: Vec<f64> = act.iter().map(|&j| still.get(j).copied().unwrap_or(0.0)).collect();
+            if solve_dense(&mut jac, &mut rhs, act.len()) {
+                for (c, &j) in act.iter().enumerate() {
+                    keep[j] += rhs[c];
+                }
             }
-            side = -1;
-        } else {
-            (b, fb) = (w, f);
-            if side == 1 {
-                fa *= 0.5;
+        }
+        if first {
+            for j in 0..k {
+                if released[j].is_none() && !fixed[j] {
+                    root[j] = keep[j];
+                }
             }
-            side = 1;
+            first = false;
+        }
+        let out: Vec<usize> = (0..k).filter(|&j| released[j].is_none() && !fixed[j] && !inside(w[j])).collect();
+        if out.is_empty() && !outside {
+            for x in &mut w {
+                *x = x.clamp(0.0, 1.0);
+            }
+            return Ok(Fit { w, root, released, r });
+        }
+        for j in out {
+            if inside(keep[j]) {
+                fixed[j] = true;
+            } else {
+                released[j] = Some(w[j] > 1.0);
+            }
+            w[j] = w[j].clamp(0.0, 1.0);
         }
     }
-    Ok(last)
+}
+
+/// Gaussian elimination with partial pivoting of the `n x n` row-major `a`
+/// on `b` (the solution left in `b`); false when singular.
+fn solve_dense(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
+    for c in 0..n {
+        let p = (c..n).max_by(|&x, &y| a[x * n + c].abs().total_cmp(&a[y * n + c].abs())).expect("a row");
+        if a[p * n + c] == 0.0 || !a[p * n + c].is_finite() {
+            return false;
+        }
+        if p != c {
+            for j in 0..n {
+                a.swap(p * n + j, c * n + j);
+            }
+            b.swap(p, c);
+        }
+        for r in c + 1..n {
+            let f = a[r * n + c] / a[c * n + c];
+            for j in c..n {
+                a[r * n + j] -= f * a[c * n + j];
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    for c in (0..n).rev() {
+        let mut s = b[c];
+        for j in c + 1..n {
+            s -= a[c * n + j] * b[j];
+        }
+        b[c] = s / a[c * n + c];
+    }
+    true
 }
 
 /// What an accepted trial's boundary distances say about the step.
@@ -117,8 +254,8 @@ pub(crate) fn crossing_fraction(d0: f64, d1: f64) -> Option<f64> {
 
 /// Reads the distances at a step's start `d0` and end `d1` (one entry per
 /// boundary, the same layout) for a trial of length `h`: [`Crossing::Cut`]
-/// at the earliest crossing unless it is in the last `LAND` share or the
-/// cut would go under `h_floor` or `cuts` reached [`REGIME_CUTS`].
+/// at the earliest crossing (not under `h_floor`) unless it is in the last
+/// `LAND` share, the step is at `h_floor` or `cuts` reached [`REGIME_CUTS`].
 pub(crate) fn classify(d0: &[f64], d1: &[f64], h: f64, h_floor: f64, cuts: u32) -> Crossing {
     debug_assert_eq!(d0.len(), d1.len(), "one distance per boundary at each end");
     let earliest = d0.iter().zip(d1).filter_map(|(&a, &b)| crossing_fraction(a, b)).fold(f64::INFINITY, f64::min);
@@ -126,10 +263,13 @@ pub(crate) fn classify(d0: &[f64], d1: &[f64], h: f64, h_floor: f64, cuts: u32) 
         return Crossing::None;
     }
     let f = (earliest * (1.0 + OVERSHOOT)).min(1.0);
-    if earliest >= 1.0 - LAND || cuts >= REGIME_CUTS || f * h < h_floor {
+    // W3-G3: a crossing nearer the start than the floor step cuts to the
+    // floor (W3-G landed the whole step there: a flip back right after a
+    // flip, the chatter's, went a whole host step unlocated).
+    if earliest >= 1.0 - LAND || cuts >= REGIME_CUTS || h <= h_floor * (1.0 + 1e-9) {
         Crossing::Landed
     } else {
-        Crossing::Cut(f)
+        Crossing::Cut(f.max(h_floor / h))
     }
 }
 
@@ -141,6 +281,8 @@ pub(crate) struct RegimeRecord {
     pub held: Vec<Held>,
     /// The flips (and holds) the pending trial proposed, `(device, held)`.
     pub pending: Vec<(u32, Held)>,
+    /// W3-G3: each device's last flip (the chatter detector's streaks).
+    pub chatter: Vec<Chatter>,
 }
 
 #[cfg(test)]
@@ -157,14 +299,33 @@ mod tests {
         assert_eq!(classify(&[-1.0], &[1.0], 1e-3, 1e-12, REGIME_CUTS), Crossing::Landed, "out of cuts");
         assert_eq!(classify(&[-1.0], &[1.0], 1e-11, 1e-11, 0), Crossing::Landed, "at the floor");
         assert_eq!(classify(&[1.0], &[2.0], 1e-3, 1e-12, 0), Crossing::None);
+        assert_eq!(classify(&[-1e-6], &[1.0], 1e-6, 1e-8, 0), Crossing::Cut(1e-2), "a crossing under the floor cuts to the floor");
     }
 
     #[test]
-    fn g2_a_duty_fit_finds_the_root_of_a_distance_linear_in_the_duty() {
-        let (w, _) = fit_duty(0.5, -1.5, |w| Ok((0.5 - 2.0 * w, ()))).unwrap().unwrap();
-        assert!((w - 0.25).abs() < 1e-12, "{w}");
-        let (w, _) = fit_duty(-1.0, 3.0, |w: f64| Ok(((w - 0.3) * (1.0 + w), ()))).unwrap().unwrap();
-        assert!((w - 0.3).abs() < 1e-9, "a mildly nonlinear distance: {w}");
+    fn g3_a_joint_fit_zeroes_coupled_distances_and_releases_a_root_past_one() {
+        // d = A w + c, coupled: the root (0.25, 0.6).
+        let f = |w: &[f64], rel: &[Option<bool>]| -> Result<(Vec<f64>, ()), ()> {
+            let w: Vec<f64> = w.iter().zip(rel).map(|(&x, r)| r.map_or(x, |b| if b { 1.0 } else { 0.0 })).collect();
+            Ok((vec![2.0 * (w[0] - 0.25) + 0.5 * (w[1] - 0.6), 0.3 * (w[0] - 0.25) + 1.0 * (w[1] - 0.6)], ()))
+        };
+        let fit = fit_holds(&[0.5, 0.5], &[], f).unwrap();
+        assert!((fit.w[0] - 0.25).abs() < 1e-12 && (fit.w[1] - 0.6).abs() < 1e-12, "{:?}", fit.w);
+        // Root (1.4, 0.2) jointly: the first is released at 1, the second
+        // refitted alone with it there.
+        let g = |w: &[f64], rel: &[Option<bool>]| -> Result<(Vec<f64>, ()), ()> {
+            let w: Vec<f64> = w.iter().zip(rel).map(|(&x, r)| r.map_or(x, |b| if b { 1.0 } else { 0.0 })).collect();
+            Ok((vec![(w[0] - 1.4) + 0.5 * (w[1] - 0.2), 0.5 * (w[0] - 1.4) + (w[1] - 0.2)], ()))
+        };
+        let fit = fit_holds(&[0.5, 0.5], &[], g).unwrap();
+        assert_eq!(fit.released, vec![Some(true), None]);
+        assert!((fit.root[0] - 1.4).abs() < 1e-12 && (fit.w[1] - 0.4).abs() < 1e-12, "{:?} {:?}", fit.root, fit.w);
+        // Kept, saturated: the root is 1.4 but the duty that holds the
+        // distance at its start's 0.5 is 0.9 (inside): held at 1, not released.
+        let h = |w: &[f64], _: &[Option<bool>]| -> Result<(Vec<f64>, ()), ()> { Ok((vec![w[0] - 1.4], ())) };
+        let fit = fit_holds(&[0.5], &[-0.5], h).unwrap();
+        assert_eq!((fit.released.clone(), fit.w.clone()), (vec![None], vec![1.0]));
+        assert!((fit.root[0] - 0.9).abs() < 1e-12, "{:?}", fit.root);
     }
 }
 
@@ -177,6 +338,31 @@ impl crate::snapshot::HeapBytes for Held {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.regime, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.to, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.duty, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Chatter {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.from, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.to, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.streak, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.at, w); }
+        n
+    }
+}
+
+impl<R: Clone + crate::snapshot::HeapBytes> crate::snapshot::HeapBytes for Fit<R> {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.w, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.root, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.released, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.r, w); }
         n
     }
 }
@@ -198,6 +384,7 @@ impl crate::snapshot::HeapBytes for RegimeRecord {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
         n
     }
 }

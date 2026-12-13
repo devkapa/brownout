@@ -3569,6 +3569,9 @@ struct Partition {
     /// W3-G: the regimes the pending trial's end takes, `(device, regime)`;
     /// its commit holds them (`commit`).
     pend_regimes: Vec<(u32, crate::solve::regime::Held)>,
+    /// W3-G3: each regime device's last flip, the chatter detector's run
+    /// (`regime_instant`); journaled with the regimes.
+    chatter: Vec<crate::solve::regime::Chatter>,
     /// Whether this partition holds a free IC supply node (W1c contract
     /// point 3) — a build-time topology fact (`SteppedSolver::build`
     /// computes it once, from `collect_ics`/`local_index`), not part of any
@@ -3730,6 +3733,7 @@ impl Partition {
         Partition {
             regimes,
             pend_regimes: Vec::new(),
+            chatter: Vec::new(),
             shape,
             x: vec![0.0; n],
             vc: vc0, // README: "Initial vc = 0 at load"; a winding's current 0 too (Q-O29); a thermistor at its ambient.
@@ -3891,6 +3895,7 @@ impl PartitionSnapshot {
         if part.regimes {
             part.shape.kernels.as_ref().expect("a regime partition has kernels").regimes_into(&mut self.regimes.held);
             self.regimes.pending.clone_from(&part.pend_regimes);
+            self.regimes.chatter.clone_from(&part.chatter);
         }
         self.stress_watch = part.stress_watch;
         self.sens.clone_from(&part.sens);
@@ -4448,10 +4453,11 @@ impl SteppedSolver {
     }
 
     /// W3-G2: the carry's seed of regime device `device`, before the first
-    /// solve: its stepped partition holds `regime` from the load.
-    pub(crate) fn seed_regime(&mut self, device: u32, regime: u8) {
+    /// solve: its stepped partition holds `held` from the load (W3-G3: a
+    /// hold's duty with it).
+    pub(crate) fn seed_regime(&mut self, device: u32, held: crate::solve::regime::Held) {
         for part in self.partitions.values_mut().filter(|p| p.regimes) {
-            part.shape.kernels.as_mut().expect("a regime partition has kernels").set_regime(device, regime);
+            part.shape.kernels.as_mut().expect("a regime partition has kernels").set_held(device, held);
         }
     }
 
@@ -6302,6 +6308,7 @@ impl SteppedSolver {
                 if part.regimes {
                     part.shape.kernels.as_mut().expect("a regime partition has kernels").restore_regimes(&saved.regimes.held);
                     std::mem::swap(&mut part.pend_regimes, &mut saved.regimes.pending);
+                    std::mem::swap(&mut part.chatter, &mut saved.regimes.chatter);
                 }
                 part.stress_watch = saved.stress_watch;
                 saved.restore_w1f(part);
@@ -6413,6 +6420,7 @@ impl SteppedSolver {
                 if part.regimes {
                     part.shape.kernels.as_mut().expect("a regime partition has kernels").restore_regimes(&s.regimes.held);
                     part.pend_regimes = s.regimes.pending;
+                    part.chatter = s.regimes.chatter;
                 }
                 part.stress_watch = s.stress_watch;
                 part.sens = s.sens;
@@ -6525,6 +6533,7 @@ impl SteppedSolver {
         if part.regimes {
             part.shape.kernels.as_ref().expect("a regime partition has kernels").regimes_into(&mut r.held);
             r.pending.clone_from(&part.pend_regimes);
+            r.chatter.clone_from(&part.chatter);
         }
         r
     }
@@ -6539,108 +6548,112 @@ impl SteppedSolver {
 
     /// W3-G2 (D-K 1.5), on a regime partition's accepted trial, its end
     /// `t1` being where its proposals (`pend_regimes`) take effect:
-    /// - each device a hold holds has its duty refitted over the step (the
-    ///   trial re-solved in its own method, the law's two ends weighted)
-    ///   so its boundary distance at `t1` is 0, or is released into the
-    ///   pure regime its law keeps once that root leaves `[0, 1]`;
+    /// - the holds take their ends (`ends`: W3-G3 fits each hold's duty
+    ///   inside the trial, `attempt_held`, and releases it where its root
+    ///   left `[0, 1]`);
     /// - the proposals are applied and the end instant re-solved
     ///   algebraically (backward Euler over `SEED_H` from the end charges,
     ///   which hold), so an output a flip steps jumps AT the crossing, not
     ///   a step later; a re-solve that proposes again flips again, at most
     ///   `FLIP_MAX` times, and the devices still proposing past that ping-
-    ///   pong: each is held between its two regimes at the duty that puts
-    ///   its boundary at 0 (`fit_duty`), as F5/R113 holds a chip that
-    ///   alternates at its power edge at a duty.
+    ///   pong and are held, as F5/R113 holds a chip that alternates at its
+    ///   power edge at a duty;
+    /// - W3-G3 (item 3): a proposal that reverses the device's flip at the
+    ///   previous commit, the [`crate::solve::regime::CHATTER`]-th of a run
+    ///   alternating over consecutive steps, is held instead, at the duty
+    ///   that keeps its boundary distance still over a step `h` from the
+    ///   instant (Filippov's `d' = 0`: its boundary is a capacitor's, which
+    ///   the instant does not move; the next trial's fit takes it to 0);
+    /// - W3-G3 (item 4): every hold is then fitted JOINTLY at the instant
+    ///   (`held_fit`), so coupled holds each sit on their boundary.
     /// The trial's `x` becomes the instant's; what changed goes to
     /// `pend_regimes` (held from the commit), the shape keeps its committed
     /// regimes, and a change or a hold makes the next trio BE.
     #[cold]
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, method: Method, vc0: &[f64], x0: &[f64], i_prev: &[f64], accepted: &mut StepResult) -> Result<(), String> {
-        use crate::solve::regime::{fit_duty, Held, FLIP_MAX};
+    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, ends: &[(u32, crate::solve::regime::Held, f64)], accepted: &mut StepResult) -> Result<(), String> {
+        use crate::solve::regime::{Held, CHATTER, FLIP_MAX};
+        if part.pend_regimes.is_empty() && ends.is_empty() {
+            return Ok(());
+        }
         let t1 = part.t + h;
         let bnd1 = ic_ctx.bnd.at_time(ic_ctx.ramps, t1);
         let before = part.shape.kernels.as_ref().expect("a regime partition has kernels").regime_devices();
-        if part.pend_regimes.is_empty() && before.iter().all(|(_, b)| b.duty == 0.0) {
-            return Ok(());
-        }
         let mut order = Vec::new();
         part.shape.kernels.as_ref().expect("kernels").regimes_into(&mut order);
-        let mut iters = 0u64;
-        // The step's refit in the trial's own method; the instant's in BE.
-        let solve = |shape: &DynShape, at: f64, h: f64, vc: &[f64], x: &[f64], i: &[f64], iters: &mut u64| -> Result<StepResult, String> {
-            let m = if h == SEED_H { Method::Be } else { method };
-            solve_step_noting(shape, live_params, h, vc, x, i, m, iters, ic_ctx, at, false, None).map_err(|e| match e {
-                StepError::Failed(m) => m,
-                _ => format!("stepped: a regime re-solve at {t1:e} s did not converge"),
-            })
-        };
-        // The hold of `dev` between `a` and `b` over a solve from (`vc`,
-        // `x`) over `h`: the duty that zeroes its distance, or the pure
-        // regime its law keeps.
-        let hold_fit = |part: &mut Partition, dev: u32, a: u8, b: u8, h: f64, vc: &[f64], x: &[f64], i: &[f64], iters: &mut u64| -> Result<(Held, StepResult), String> {
-            let mut at = |w: f64, part: &mut Partition, iters: &mut u64| -> Result<(f64, u8, StepResult), String> {
-                let held = if w <= 0.0 { Held::pure(a) } else { Held { regime: a, to: b, duty: w } };
-                part.shape.kernels.as_mut().expect("kernels").set_held(dev, held);
-                // Over a step, the two half steps the trial's error was
-                // judged on (its `half` pair); at the instant, one solve.
-                let r = if h == SEED_H {
-                    solve(&part.shape, t1, h, vc, x, i, iters)?
-                } else {
-                    let mid = solve(&part.shape, t1 - h / 2.0, h / 2.0, vc, x, i, iters)?;
-                    solve(&part.shape, t1, h / 2.0, &mid.vc, &mid.x, &mid.i, iters)?
-                };
-                let (d, law) = part.shape.kernels.as_ref().expect("kernels").distance_of(dev, &r.x, &bnd1, if w >= 1.0 { b } else { a }).expect("a regime device");
-                Ok((d, law, r))
-            };
-            let (d0, law0, r0) = at(0.0, part, iters)?;
-            let (d1, law1, r1) = at(1.0, part, iters)?;
-            if d0 * d1 < 0.0 {
-                if let Some((w, r)) = fit_duty(d0, d1, |w| at(w, part, iters).map(|(d, _, r)| (d, r)))? {
-                    let held = Held { regime: a, to: b, duty: w };
-                    part.shape.kernels.as_mut().expect("kernels").set_held(dev, held);
-                    return Ok((held, r));
-                }
-            }
-            let (held, r) = if law1 == b || law0 != a { (Held::pure(b), r1) } else { (Held::pure(a), r0) };
-            part.shape.kernels.as_mut().expect("kernels").set_held(dev, held);
-            Ok((held, r))
-        };
-        // The holds, refitted over the step.
-        for &(dev, b) in before.iter().filter(|(_, b)| b.duty > 0.0) {
-            let (_, r) = hold_fit(part, dev, b.regime, b.to, h, vc0, x0, i_prev, &mut iters)?;
-            *accepted = r;
+        for &(dev, e, _) in ends {
+            part.shape.kernels.as_mut().expect("kernels").set_held(dev, e);
         }
-        // The flips at the end instant, its charges held.
+        let mut iters = 0u64;
+        let solve = |shape: &DynShape, at: f64, hh: f64, vc: &[f64], x: &[f64], i: &[f64], iters: &mut u64| -> Result<StepResult, StepError> { solve_step_noting(shape, live_params, hh, vc, x, i, Method::Be, iters, ic_ctx, at, false, None) };
+        let msg = |e: StepError| match e {
+            StepError::Failed(m) => m,
+            _ => format!("stepped: a regime re-solve at {t1:e} s did not converge"),
+        };
         let vc1 = accepted.vc.clone();
         let i1 = accepted.i.clone();
         let mut x = accepted.x.clone();
         let mut props: Vec<(u32, u8)> = part.pend_regimes.iter().map(|&(d, h)| (d, h.regime)).collect();
+        // The chatter: a flip back along the device's flip at the previous
+        // commit, the CHATTER-th in a row, is a hold.
+        let mut chatter: Vec<(u32, Held)> = Vec::new();
+        props.retain(|&(dev, r)| {
+            let now = before.iter().find(|d| d.0 == dev).map_or(0, |d| d.1.regime);
+            let streak = part.chatter.iter().find(|c| c.device == dev && c.at == part.t && c.to == now && c.from == r).map_or(0, |c| c.streak);
+            if streak + 1 >= CHATTER {
+                chatter.push((dev, Held { regime: now, to: r, duty: 0.5 }));
+                return false;
+            }
+            true
+        });
+        let mut new_holds = !chatter.is_empty();
+        for &(dev, hd) in &chatter {
+            part.shape.kernels.as_mut().expect("kernels").set_held(dev, hd);
+        }
         let mut flips = 0;
         while !props.is_empty() {
             if flips >= FLIP_MAX {
+                let set = part.shape.kernels.as_mut().expect("kernels");
                 for (dev, b) in std::mem::take(&mut props) {
-                    let a = part.shape.kernels.as_ref().expect("kernels").regime_devices().into_iter().find(|d| d.0 == dev).expect("a regime device").1.regime;
-                    let (_, r) = hold_fit(part, dev, a, b, SEED_H, &vc1, &x, &i1, &mut iters)?;
-                    x = r.x;
+                    let a = set.regime_devices().into_iter().find(|d| d.0 == dev).expect("a regime device").1.regime;
+                    set.set_held(dev, Held { regime: a, to: b, duty: 0.5 });
                 }
+                new_holds = true;
                 break;
             }
             for &(dev, r) in &props {
                 part.shape.kernels.as_mut().expect("kernels").set_regime(dev, r);
             }
             flips += 1;
-            x = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters)?.x;
+            x = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?.x;
             part.shape.kernels.as_ref().expect("kernels").proposals_at(&x, &bnd1, &mut props);
+        }
+        if !chatter.is_empty() {
+            let bnd_p = ic_ctx.bnd.at_time(ic_ctx.ramps, t1 + h);
+            let still: Vec<f64> = chatter.iter().map(|&(dev, hd)| part.shape.kernels.as_ref().expect("kernels").distance_of(dev, &x, &bnd1, hd.regime).expect("a regime device").0).collect();
+            let fit = held_fit(&mut part.shape, &chatter, &bnd_p, &still, &[], |s| solve(s, t1 + h, h, &vc1, &x, &i1, &mut iters)).map_err(msg)?;
+            // Kept a hold: a root past [0, 1] is released by the next
+            // trial's located crossing, not here.
+            for (j, &(dev, hd)) in chatter.iter().enumerate() {
+                let duty = fit.root[j].clamp(1e-3, 1.0 - 1e-3);
+                part.shape.kernels.as_mut().expect("kernels").set_held(dev, Held { duty, ..hd });
+            }
+        }
+        if new_holds || (flips > 0 && !ends.is_empty()) {
+            let held: Vec<(u32, Held)> = part.shape.kernels.as_ref().expect("kernels").regime_devices().into_iter().filter(|d| d.1.duty > 0.0).collect();
+            x = held_fit(&mut part.shape, &held, &bnd1, &[], &[], |s| solve(s, t1, SEED_H, &vc1, &x, &i1, &mut iters)).map_err(msg)?.r.x;
         }
         accepted.x = x;
         let set = part.shape.kernels.as_mut().expect("kernels");
         let after = set.regime_devices();
         part.pend_regimes = after.iter().zip(&before).filter(|(n, o)| n.1 != o.1).map(|(n, _)| *n).collect();
-        // A flip, a hold taken or released is a discontinuity (BE next); a
-        // duty refitted is not.
-        if after.iter().zip(&before).any(|(n, o)| n.1.regime != o.1.regime || (n.1.duty > 0.0) != (o.1.duty > 0.0)) {
+        // A flip or a hold taken is a discontinuity (BE next); a duty refitted
+        // is not, nor (W3-G3) a release the trial located: its duty reached
+        // the bound, where the held law IS the pure one it releases into, so
+        // the capacitor currents the trapezoid starts from still hold (a BE
+        // step there read the ping-pong's `a` 1.1 W0 off its law).
+        let located = |dev: u32, n: &Held| ends.iter().any(|e| e.0 == dev && e.1 == *n && e.1.duty == 0.0);
+        if after.iter().zip(&before).any(|(n, o)| (n.1.regime != o.1.regime || (n.1.duty > 0.0) != (o.1.duty > 0.0)) && !(o.1.duty > 0.0 && located(n.0, &n.1))) {
             part.pend_be_next = true;
         }
         set.restore_regimes(&order);
@@ -6656,9 +6669,26 @@ impl SteppedSolver {
         if part.regimes && !part.pend_regimes.is_empty() {
             let set = part.shape.kernels.as_mut().expect("a regime partition has kernels");
             for &(device, h) in &part.pend_regimes {
+                // W3-G3: the chatter detector's streak (`regime_instant`): a
+                // flip that reverses the device's flip at the previous
+                // commit (this step's start) extends its run.
+                let held_was = set.regime_devices().into_iter().find(|d| d.0 == device).map(|d| d.1);
+                if let Some(was) = held_was {
+                    let at = part.chatter.iter().position(|c| c.device == device);
+                    if h.duty == 0.0 && was.duty == 0.0 && was.regime != h.regime {
+                        let streak = at.map(|k| part.chatter[k]).filter(|c| c.at == part.t && c.from == h.regime && c.to == was.regime).map_or(1, |c| c.streak + 1);
+                        let c = crate::solve::regime::Chatter { device, from: was.regime, to: h.regime, streak, at: part.pend_t };
+                        match at {
+                            Some(k) => part.chatter[k] = c,
+                            None => part.chatter.push(c),
+                        }
+                    } else if let Some(k) = at {
+                        part.chatter.swap_remove(k);
+                    }
+                }
                 #[cfg(test)]
                 {
-                    let was = set.regime_devices().into_iter().find(|d| d.0 == device).map(|d| d.1);
+                    let was = held_was;
                     if was.map(|w| w.regime) != Some(h.regime) {
                         REGIME_LOG.with(|l| l.borrow_mut().push((part.pend_t, device as usize, h.regime)));
                     }
@@ -7027,8 +7057,16 @@ impl SteppedSolver {
         // The coarse member is kept only where the crossing-time cap below
         // reads it: a watching partition off a CC rail.
         let keep_coarse = !part.watches.is_empty() && ic_ctx.cc.is_none();
+        // W3-G3: a partition a hold holds solves its trials with the duties
+        // inside them (`attempt_held`); `ends` the holds' ends and roots.
+        let holding = part.regimes && !held_here && part.shape.kernels.as_ref().is_some_and(|k| k.regime_devices().iter().any(|d| d.1.duty > 0.0));
+        let mut ends: Vec<(u32, crate::solve::regime::Held, f64)> = Vec::new();
         loop {
-            let attempt = attempt_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, keep_coarse.then_some(&mut coarse_x));
+            let attempt = if holding && held_table.get().is_none() {
+                attempt_held(&mut part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, &mut ends)
+            } else {
+                attempt_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, keep_coarse.then_some(&mut coarse_x))
+            };
             match attempt {
                 Ok((step, r, mid, ringing, rest)) => {
                     let coupling = coupling_ratio(ic_ctx.cc, &step, mid.as_ref(), method, part.t + 0.5 * h, part.t + h);
@@ -7614,6 +7652,18 @@ impl SteppedSolver {
             let (mut d0, mut d1) = (Vec::new(), Vec::new());
             set.switching_at(&x0, &bnd0, &mut d0);
             set.switching_at(&accepted.x, &bnd1, &mut d1);
+            // W3-G3 (item 1): a hold's release is located as a crossing is:
+            // its duty's path, from the start's to the end's unclamped root,
+            // leaving [0, 1] (W3-G2 released at the end of the step the root
+            // left in: up to 9 % late).
+            if !ends.is_empty() {
+                let start = set.regime_devices();
+                for &(dev, _, root) in &ends {
+                    let w0 = start.iter().find(|d| d.0 == dev).map_or(0.0, |d| d.1.duty);
+                    d0.extend([w0 - 1.0, w0]);
+                    d1.extend([root - 1.0, root]);
+                }
+            }
             match crate::solve::regime::classify(&d0, &d1, h, 2.0 * H_MIN, cuts) {
                 crate::solve::regime::Crossing::Cut(f) => {
                     #[cfg(test)]
@@ -7847,7 +7897,7 @@ impl SteppedSolver {
         // W3-G2 (D-K 1.5): the trial's end re-solved under the regimes it
         // proposed, and each hold's duty refitted (`regime_instant`).
         if part.regimes && !held_here && held_table.get().is_none() {
-            Self::regime_instant(part, live_params, &ic_ctx, h, method, &vc0, &x0, &i_prev, &mut accepted)?;
+            Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
         }
         let stage_sens = accepted.stage.as_deref().map(|st| (st.h_2, st.vh.clone()));
         part.pend_x = accepted.x;
@@ -8092,6 +8142,129 @@ fn attempt_step(
         }
     }
     Ok((fine, ratio, Some(mid), ringing, rest))
+}
+
+/// W3-G3: one solve (`solve`) with the holds `held` (each `(device, its
+/// hold at the start)`) fitted jointly ([`crate::solve::regime::fit_holds`])
+/// so every held boundary distance is 0 at the solve's end (`bnd`), a hold
+/// whose root leaves `[0, 1]` released into that side. The shape is left
+/// holding the fit's end; the fit's solve and roots are returned.
+///
+/// `offset` (one per hold, or empty for 0) is the distance each is fitted
+/// to instead: the instant's own distance holds a chatter's boundary still
+/// (`regime_instant`, Filippov's `d' = 0`).
+///
+/// `still` (one per hold, or empty) is each distance at the solve's start,
+/// the keeping target that decides a release ([`crate::solve::regime::fit_holds`]).
+fn held_fit<E>(shape: &mut DynShape, held: &[(u32, crate::solve::regime::Held)], bnd: &Bnd, offset: &[f64], still: &[f64], mut solve: impl FnMut(&DynShape) -> Result<StepResult, E>) -> Result<crate::solve::regime::Fit<StepResult>, E> {
+    use crate::solve::regime::{fit_holds, Held};
+    let put = |shape: &mut DynShape, w: &[f64], rel: &[Option<bool>]| {
+        let set = shape.kernels.as_mut().expect("a regime partition has kernels");
+        for (j, &(dev, hd)) in held.iter().enumerate() {
+            set.set_held(dev, match rel[j] {
+                Some(true) => Held::pure(hd.to),
+                Some(false) => Held::pure(hd.regime),
+                None => Held { regime: hd.regime, to: hd.to, duty: w[j] },
+            });
+        }
+    };
+    let w0: Vec<f64> = held.iter().map(|h| h.1.duty).collect();
+    let fit = fit_holds(&w0, still, |w, rel| {
+        put(shape, w, rel);
+        let r = solve(shape)?;
+        let set = shape.kernels.as_ref().expect("kernels");
+        let d = held.iter().enumerate().map(|(j, &(dev, hd))| set.distance_of(dev, &r.x, bnd, hd.regime).expect("a regime device").0 - offset.get(j).copied().unwrap_or(0.0)).collect();
+        Ok((d, r))
+    })?;
+    put(shape, &fit.w, &fit.released);
+    Ok(fit)
+}
+
+/// W3-G3 (D-K 1.5, item 2): the step-doubling trio of a partition a hold
+/// holds, each of its three solves with every held duty fitted jointly
+/// ([`held_fit`]), so each held boundary distance is 0 at that solve's end
+/// and the step's error is judged on the sliding law itself (W3-G2 refitted
+/// the accepted step after its error was judged on the start's duty: the
+/// ping-pong's `a` 14 W0 off its law at 0.1 ms stops, 30 event-driven). The
+/// plain pair: no extrapolation (CAPERR2/4 read one fixed law over the
+/// step). The shape is left holding its committed regimes; `ends` gets each
+/// hold's end (fitted, or released into a pure regime) and its first
+/// unclamped root at the committed end, where the release is located.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn attempt_held(
+    shape: &mut DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    h: f64,
+    vc0: &[f64],
+    x0: &[f64],
+    i_prev: &[f64],
+    method: Method,
+    trap_run: bool,
+    shape_n: usize,
+    newton_iters: &mut u64,
+    ic_ctx: &IcStampCtx,
+    t0: f64,
+    ends: &mut Vec<(u32, crate::solve::regime::Held, f64)>,
+) -> Result<(StepResult, f64, Option<StepResult>, f64, f64), StepError> {
+    use crate::solve::regime::Held;
+    ends.clear();
+    let at_floor = h <= H_MIN * 2.01;
+    let mut order = Vec::new();
+    shape.kernels.as_ref().expect("a regime partition has kernels").regimes_into(&mut order);
+    let held: Vec<(u32, Held)> = shape.kernels.as_ref().expect("kernels").regime_devices().into_iter().filter(|d| d.1.duty > 0.0).collect();
+    let end_of = |fit: &crate::solve::regime::Fit<StepResult>, ends: &mut Vec<(u32, Held, f64)>| {
+        ends.clear();
+        for (j, &(dev, hd)) in held.iter().enumerate() {
+            let e = match fit.released[j] {
+                Some(true) => Held::pure(hd.to),
+                Some(false) => Held::pure(hd.regime),
+                None => Held { regime: hd.regime, to: hd.to, duty: fit.w[j] },
+            };
+            ends.push((dev, e, fit.root[j]));
+        }
+    };
+    let mut trio = |shape: &mut DynShape| -> Result<(StepResult, f64, Option<StepResult>, f64, f64), StepError> {
+        let bnd1 = ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h);
+        // Each hold's distance where a solve starts: the keeping target.
+        let still_at = |shape: &DynShape, x: &[f64], at: f64| -> Vec<f64> {
+            let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at);
+            let set = shape.kernels.as_ref().expect("kernels");
+            held.iter().map(|&(dev, hd)| set.distance_of(dev, x, &bnd, hd.regime).expect("a regime device").0).collect()
+        };
+        let still0 = still_at(shape, x0, t0);
+        shape.kernels.as_mut().expect("kernels").restore_regimes(&order);
+        let coarse = held_fit(shape, &held, &bnd1, &[], &still0, |s| take_step(s, live_params, h, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0 + h))?;
+        let bnd_mid = ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h / 2.0);
+        shape.kernels.as_mut().expect("kernels").restore_regimes(&order);
+        let mid = match held_fit(shape, &held, &bnd_mid, &[], &still0, |s| take_step(s, live_params, h / 2.0, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0 + h / 2.0)) {
+            Err(StepError::NoConverge) if at_floor => {
+                end_of(&coarse, ends);
+                return Ok((coarse.r, 0.0, None, 0.0, 0.0));
+            }
+            other => other?,
+        };
+        let second = IcStampCtx { cc: ic_ctx.cc.map(|cc| CcStep { cap: cc.cap.zip(mid.r.rail_q).map(|(c, (q, i))| CapStep { q, i, ..c }), ..cc }), ..*ic_ctx };
+        let still_mid = still_at(shape, &mid.r.x, t0 + h / 2.0);
+        let fine = match held_fit(shape, &held, &bnd1, &[], &still_mid, |s| take_step(s, live_params, h / 2.0, &mid.r.vc, &mid.r.x, &mid.r.i, method, newton_iters, &second, t0 + h)) {
+            Err(StepError::NoConverge) if at_floor => {
+                end_of(&coarse, ends);
+                return Ok((coarse.r, 0.0, None, 0.0, 0.0));
+            }
+            other => other?,
+        };
+        let (ratio, ringing, rest) = compare_pair(&coarse.r, &mid.r, &fine.r, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), trap_run);
+        if at_floor {
+            end_of(&coarse, ends);
+            return Ok((coarse.r, ratio, None, ringing, rest));
+        }
+        end_of(&fine, ends);
+        Ok((fine.r, ratio, Some(mid.r), ringing, rest))
+    };
+    let out = trio(shape);
+    shape.kernels.as_mut().expect("kernels").restore_regimes(&order);
+    out
 }
 
 /// CAPERR4: a linear trapezoid step past the extrapolation's stability guard
@@ -9886,6 +10059,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_be_next, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_regimes, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.holds_free_ic_supply, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub, w); }

@@ -82,7 +82,10 @@ pub const FAMILY_BOARD: u32 = 12;
 /// clamped before a reload is clamped after it), in the stepped shape and
 /// the solver's own copy. A record whose kind is not the part's (another
 /// catalog model) seeds nothing: that part loads in regime 0; a regime past
-/// the part's own kind's count is malformed.
+/// the part's own kind's count is malformed. W3-G3: a device a hold holds
+/// (D-K 1.5's ping-pong or chatter) writes `[kind, regime, to, duty]`, the
+/// regime it alternates with and the duty in `(0, 1)`, and is held from the
+/// load; a two-value record is a pure regime, as before.
 pub const FAMILY_KERNEL_REGIME: u32 = 13;
 
 /// Every family's current layout version.
@@ -380,8 +383,12 @@ pub fn kernel_record_voltages(kind: u32, values: &[f64]) -> Option<&[f64]> {
 /// A validated regime record's regime where it is the part's own (written
 /// by `kind`, a regime kind), `None` where the part's kind has moved on (it
 /// loads in regime 0).
-pub fn kernel_record_regime(kind: u32, values: &[f64]) -> Option<u8> {
-    (crate::devices::kernel::is_regime_kind(kind) && values[0] == kind as f64).then_some(values[1] as u8)
+pub(crate) fn kernel_record_regime(kind: u32, values: &[f64]) -> Option<crate::solve::regime::Held> {
+    let held = match values {
+        [_, r, to, duty, ..] => crate::solve::regime::Held { regime: *r as u8, to: *to as u8, duty: *duty },
+        _ => crate::solve::regime::Held::pure(values[1] as u8),
+    };
+    (crate::devices::kernel::is_regime_kind(kind) && values[0] == kind as f64).then_some(held)
 }
 
 /// Whether a record is one this core seeds: a family it knows, at the
@@ -449,7 +456,11 @@ pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(),
             // kind, a regime that kind has.
             FAMILY_KERNEL_REGIME => {
                 let whole = |x: f64| x.is_finite() && x >= 0.0 && x.fract() == 0.0;
-                whole(v[0]) && v[0] <= u32::MAX as f64 && whole(v[1]) && (v[0] != d.kind as f64 || v[1] < crate::devices::kernel::regime_count(d.kind) as f64)
+                let count = crate::devices::kernel::regime_count(d.kind) as f64;
+                let own = v[0] == d.kind as f64;
+                // W3-G3: a hold's `to` and its duty in (0, 1).
+                let hold = v.len() < 4 || (whole(v[2]) && (!own || v[2] < count) && v[3].is_finite() && v[3] > 0.0 && v[3] < 1.0);
+                whole(v[0]) && v[0] <= u32::MAX as f64 && whole(v[1]) && (!own || v[1] < count) && hold
             }
             FAMILY_BOARD => crate::digital::is_mcu_board(d.kind) && v[0].is_finite() && v[0] >= 1.0 && v[0].fract() == 0.0 && v[0] <= u32::MAX as f64,
             FAMILY_SLOW => {

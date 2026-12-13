@@ -288,8 +288,7 @@ fn g2_a_regime_ping_pong_is_held_at_its_duty_stable_and_released_where_one_regim
         assert_eq!(flips.len(), 1, "host {host}: one regime change, the release into the closed regime: {flips:?}");
         let (t_released, device, regime) = flips[0];
         assert_eq!((device, regime), (5, 1));
-        // Not early; the release is not located yet (it lands on the end of
-        // the step its duty's root leaves [0, 1] in: open, W3-O).
+        // Not early (W3-G3 locates it: `g3_a_ping_pong_hold_follows_...`).
         assert!(t_released >= t_rel * (1.0 - 1e-3), "host {host}: released at {t_released:e}, before the closed form's {t_rel:e}");
         // The sliding mode's law from the first sample the hold holds (the
         // step before it was solved open, `in` near 2.5 V).
@@ -300,10 +299,8 @@ fn g2_a_regime_ping_pong_is_held_at_its_duty_stable_and_released_where_one_regim
                 // Held: `in` on the threshold, `a` on the sliding mode's law.
                 assert!((v[3] - 2.0).abs() <= w0(2.0), "host {host}: held at {t:e}, in is {} V", v[3]);
                 let a_want = a_inf + (a0 - a_inf) * (-(t - t0).max(0.0) / tau).exp();
-                // Recorded, not asserted: the held steps are refitted after
-                // the trial's error was judged, so `a` drifts off the sliding
-                // law at the longer cadences (6 W0 at 0.2 ms on 0.1 ms; 2 W0
-                // on 10 us). Open for W3-O: the duty inside the trial.
+                // Recorded here; W3-G3 asserts it (the duty inside the
+                // trial): `g3_a_ping_pong_hold_follows_the_sliding_law_...`.
                 a_worst = a_worst.max((v[2] - a_want).abs() / w0(a_want));
             } else {
                 // Released: closed, `in` past the threshold on its own, `o` low.
@@ -322,3 +319,212 @@ fn g2_a_regime_ping_pong_is_held_at_its_duty_stable_and_released_where_one_regim
     run(1e-4, 2e-3, &mut e, &mut Vec::new());
     assert_eq!(e.voltages().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), at_2ms.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "a replay from inside the hold");
 }
+
+// ---- W3-G3: the hold's accuracy (release located, duty inside the trial,
+// cross-step chatter, joint holds, the duty carried) ----
+
+/// The ping-pong's closed forms: `(a_inf, tau)` held (in at 2 V), `a_rel`,
+/// `t_rel`, and `(a_inf, tau)` released (closed: `a --20.1k-- gnd`).
+fn pingpong_truth() -> ((f64, f64), f64, f64, (f64, f64)) {
+    let g = 1.0 / R + 1.0 / 1e4;
+    let held = ((VS / R + 2.0 / 1e4) / g, C / g);
+    let a_rel = 2.0 / (10_100.0 / 20_100.0);
+    let t_rel = -held.1 * (1.0 - a_rel / held.0).ln();
+    let g3 = 1.0 / R + 1.0 / 20_100.0;
+    (held, a_rel, t_rel, (VS / R / g3, C / g3))
+}
+
+/// A first-order law `a(t) = a_inf + (a0 - a_inf) e^(-(t - t0)/tau)`.
+fn law(t: f64, t0: f64, a0: f64, (a_inf, tau): (f64, f64)) -> f64 {
+    a_inf + (a0 - a_inf) * (-(t - t0) / tau).exp()
+}
+
+#[test]
+fn g3_a_ping_pong_hold_follows_the_sliding_law_and_releases_at_its_closed_form_at_six_cadences() {
+    let (held, a_rel, t_rel, closed) = pingpong_truth();
+    // The release within W0 of `a` at its rate there, in time.
+    let slope = (held.0 - a_rel) / held.1;
+    let t_tol = w0(a_rel) / slope;
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    for host in HOST_CADENCES {
+        clear_logs();
+        let mut e = Engine::load(&pingpong_board()).expect("the board loads");
+        let mut trace = Vec::new();
+        run_all(host, 3e-3, &mut e, &mut trace);
+        let flips = REGIME_LOG.with(|l| l.borrow().clone());
+        assert_eq!(flips.len(), 1, "host {host}: one regime change, the release: {flips:?}");
+        let (t_released, device, regime) = flips[0];
+        assert_eq!((device, regime), (5, 1));
+        worst.0 = worst.0.max((t_released - t_rel).abs() / t_rel);
+        // Item 1: the release is located, as a regime crossing is.
+        assert!((t_released - t_rel).abs() <= t_tol, "host {host}: released at {t_released:e}, the closed form's {t_rel:e} (+-{t_tol:e})");
+        // Item 2: `a` on the sliding law while held (from 0 V: the hold is
+        // taken at the first step) and on the closed law after it.
+        for (t, v) in &trace {
+            let a_want = if *t < t_rel { law(*t, 0.0, 0.0, held) } else { law(*t, t_rel, a_rel, closed) };
+            let off = (v[2] - a_want).abs() / w0(a_want);
+            worst.1 = worst.1.max(off);
+            assert!(off <= 1.0, "host {host}: at {t:e} a is {} V, the closed form {a_want} V ({off:.2} W0)", v[2]);
+            if *t < t_released {
+                assert!((v[3] - 2.0).abs() <= w0(2.0), "host {host}: held at {t:e}, in is {} V", v[3]);
+            }
+        }
+        println!("host {host}: released at {t_released:e} (closed form {t_rel:e}), {} refits", REGIME_HOLD_LOG.with(|l| l.borrow().len()));
+    }
+    println!("W3-G3 ping-pong: release worst {:e} of t_rel, a worst {:.3} W0 over six cadences", worst.0, worst.1);
+}
+
+/// Cross-step chatter: an INVERTING comparator (in `i`, out `o`) at 2 V,
+/// `r_out` 100 ohm, `o --10k-- i`, `0.1 uF` i-gnd. `i` charges toward 5 V
+/// through 10.1k; at 2 V the output falls, `i` turns back at once, and no
+/// flip at any instant is inconsistent (the capacitor holds `i`): it
+/// alternates step after step. The hold holds `i` at 2 V (duty 0.6), `o`
+/// at 2 V (no current in the 10k).
+fn chatter_board() -> Program {
+    let devices = vec![
+        Device { kind: TEST_COMPARATOR_KIND, component_index: 0, pins: vec![pin(1), pin(2), pin(0)], params: vec![2.0, VS, 100.0, 1.0], blob: vec![] },
+        Device { kind: kinds::RESISTOR, component_index: 1, pins: vec![pin(2), pin(1)], params: vec![1e4], blob: vec![] },
+        Device { kind: kinds::CAPACITOR, component_index: 2, pins: vec![pin(1), pin(0)], params: vec![1e-7, 0.0, 0.0], blob: vec![] },
+    ];
+    Program { carry: Vec::new(), node_count: 3, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
+}
+
+#[test]
+fn g3_a_cross_step_chatter_is_held_at_its_duty_within_w0_at_six_cadences() {
+    let tau = 10_100.0 * 1e-7;
+    let t_star = -tau * (1.0 - 2.0 / VS).ln();
+    for host in HOST_CADENCES {
+        clear_logs();
+        let mut e = Engine::load(&chatter_board()).expect("the board loads");
+        let mut trace = Vec::new();
+        let mut t = 0.0;
+        // Bounded: a chatter that is never held crawls at the floor step.
+        while t < 1.5e-3 {
+            t = if host > 0.0 { (t + host).min(1.5e-3) } else { e.next_event_time().min(1.5e-3).max(t + 1e-12) };
+            e.advance(t).expect("the board advances");
+            trace.push((t, e.voltages().to_vec()));
+            let n = REGIME_LOG.with(|l| l.borrow().len());
+            assert!(n <= 4, "host {host}: {n} flips by {t:e}: the chatter is not held");
+        }
+        let holds = REGIME_HOLD_LOG.with(|l| l.borrow().clone());
+        let first = holds.first().unwrap_or_else(|| panic!("host {host}: no hold"));
+        assert!(first.0 >= t_star * (1.0 - 1e-3) && first.0 <= t_star + 1e-4, "host {host}: held at {:e}, t* {t_star:e}", first.0);
+        // The hold reaches its boundary first (the located crossing left `i`
+        // a few uV past it: the duty saturated, `o` near a rail, Filippov's
+        // approach), within a microsecond; from there `o` is the sliding 2 V.
+        let settled = t_star + 1e-6;
+
+        for (t, v) in &trace {
+            let (i_want, o_want) = if *t < t_star {
+                let i = VS * (1.0 - (-t / tau).exp());
+                (i, i + (VS - i) * 1e4 / 10_100.0)
+            } else {
+                (2.0, 2.0)
+            };
+            assert!((v[1] - i_want).abs() <= w0(i_want), "host {host}: at {t:e} i is {} V, the closed form {i_want} V", v[1]);
+            if *t >= settled || *t < t_star * (1.0 - 1e-3) {
+                assert!((v[2] - o_want).abs() <= w0(o_want), "host {host}: at {t:e} o is {} V, the closed form {o_want} V", v[2]);
+            }
+        }
+        println!("host {host}: {} flips, held from {:e} (t* {t_star:e}) at duty {:.4}, {} refits", REGIME_LOG.with(|l| l.borrow().len()), first.0, first.2.duty, holds.len());
+    }
+}
+
+/// Two holds coupled algebraically: `5 V --1k-- a`, `1 uF` a-gnd; for each
+/// of A (2 V) and B (2.2 V) an inverting comparator (`r_out` 100 ohm) with
+/// `a --10k-- in --10k-- o`, and `inA --10k-- inB`. Both ping-pong from the
+/// start and are held, `inA` at 2 V and `inB` at 2.2 V, while `a` charges
+/// as `C a' = (5 - a)/1k - (a - 2)/10k - (a - 2.2)/10k`; A releases at
+/// `a = 1.8 + 2 (10 / 10.1)` (its output low on its own), then `inA` is a
+/// node of `a` and `inB` and B stays held past 2.5 ms.
+fn two_comparator_board() -> Program {
+    let devices = vec![
+        Device { kind: kinds::VOLTAGE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![VS], blob: vec![] },
+        Device { kind: kinds::RESISTOR, component_index: 1, pins: vec![pin(1), pin(2)], params: vec![R], blob: vec![] },
+        Device { kind: kinds::CAPACITOR, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![C, 0.0, 0.0], blob: vec![] },
+        Device { kind: kinds::RESISTOR, component_index: 3, pins: vec![pin(2), pin(3)], params: vec![1e4], blob: vec![] },
+        Device { kind: kinds::RESISTOR, component_index: 4, pins: vec![pin(3), pin(4)], params: vec![1e4], blob: vec![] },
+        Device { kind: TEST_COMPARATOR_KIND, component_index: 5, pins: vec![pin(3), pin(4), pin(0)], params: vec![2.0, VS, 100.0, 1.0], blob: vec![] },
+        Device { kind: kinds::RESISTOR, component_index: 6, pins: vec![pin(2), pin(5)], params: vec![1e4], blob: vec![] },
+        Device { kind: kinds::RESISTOR, component_index: 7, pins: vec![pin(5), pin(6)], params: vec![1e4], blob: vec![] },
+        Device { kind: TEST_COMPARATOR_KIND, component_index: 8, pins: vec![pin(5), pin(6), pin(0)], params: vec![2.2, VS, 100.0, 1.0], blob: vec![] },
+        Device { kind: kinds::RESISTOR, component_index: 9, pins: vec![pin(3), pin(5)], params: vec![1e4], blob: vec![] },
+    ];
+    Program { carry: Vec::new(), node_count: 7, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
+}
+
+#[test]
+fn g3_a_two_coupled_holds_are_fitted_jointly_and_the_first_release_is_located_at_six_cadences() {
+    let g = 1.0 / R + 2.0 / 1e4;
+    let held = ((VS / R + 4.2 / 1e4) / g, C / g);
+    let a_rel = 1.8 + 2.0 * 1e4 / 10_100.0;
+    let t_rel = -held.1 * (1.0 - a_rel / held.0).ln();
+    // Released A: inA = p a + q (a, inB at 2.2 V, and 10.1k to ground).
+    let den = 2.0 / 1e4 + 1.0 / 10_100.0;
+    let (p, q) = (1e-4 / den, 2.2e-4 / den);
+    let g2 = 1.0 / R + (1.0 - p) / 1e4 + 1.0 / 1e4;
+    let after = ((VS / R + q / 1e4 + 2.2 / 1e4) / g2, C / g2);
+    let t_tol = w0(a_rel) / ((held.0 - a_rel) / held.1);
+    for host in HOST_CADENCES {
+        clear_logs();
+        let mut e = Engine::load(&two_comparator_board()).expect("the board loads");
+        let mut trace = Vec::new();
+        run_all(host, 2.5e-3, &mut e, &mut trace);
+        let flips = REGIME_LOG.with(|l| l.borrow().clone());
+        assert_eq!(flips.iter().map(|f| (f.1, f.2)).collect::<Vec<_>>(), vec![(5, 1)], "host {host}: one change, A's release: {flips:?}");
+        let t_released = flips[0].0;
+        // Held jointly: each input on its threshold while both are held.
+        for (t, v) in trace.iter().filter(|(t, _)| *t < t_released.min(t_rel)) {
+            assert!((v[3] - 2.0).abs() <= w0(2.0) && (v[5] - 2.2).abs() <= w0(2.2), "host {host}: both held at {t:e}: inA {} V (2 V), inB {} V (2.2 V)", v[3], v[5]);
+        }
+        assert!((t_released - t_rel).abs() <= t_tol, "host {host}: A released at {t_released:e}, the closed form's {t_rel:e} (+-{t_tol:e})");
+        let mut worst: f64 = 0.0;
+        for (t, v) in &trace {
+            let a_want = if *t < t_rel { law(*t, 0.0, 0.0, held) } else { law(*t, t_rel, a_rel, after) };
+            let off = (v[2] - a_want).abs() / w0(a_want);
+            worst = worst.max(off);
+            assert!(off <= 1.0, "host {host}: at {t:e} a is {} V, the closed form {a_want} V ({off:.2} W0)", v[2]);
+            assert!((v[5] - 2.2).abs() <= w0(2.2), "host {host}: at {t:e} inB is {} V, held at 2.2 V", v[5]);
+            let ina = if *t < t_released { 2.0 } else { p * v[2] + q };
+            assert!((v[3] - ina).abs() <= w0(ina), "host {host}: at {t:e} inA is {} V, want {ina} V", v[3]);
+        }
+        println!("host {host}: A released at {t_released:e} (closed form {t_rel:e}), a worst {worst:.3} W0");
+    }
+}
+
+#[test]
+fn g3_a_hold_taken_before_a_reload_is_held_after_it_at_its_duty() {
+    let p = pingpong_board();
+    let (held, ..) = pingpong_truth();
+    let mut e = Engine::load(&p).expect("the board loads");
+    run(1e-4, 5e-4, &mut e, &mut Vec::new());
+    let carry = e.carry_take().expect("a carry").to_vec();
+    let recs = crate::carry::records(&carry).expect("a whole block");
+    let r = recs.iter().find(|r| r.family == FAMILY_KERNEL_REGIME).expect("the comparator's record (family 13)");
+    assert_eq!(r.device, 5);
+    assert!(r.values.len() == 4 && r.values[..3] == [TEST_COMPARATOR_KIND as f64, 0.0, 1.0] && r.values[3] > 0.0 && r.values[3] < 1.0, "[kind, regime, to, duty]: {:?}", r.values);
+    let mut warm = p.clone();
+    warm.carry = carry.clone();
+    clear_logs();
+    let mut w = Engine::load(&warm).expect("the carried program loads");
+    // Held from the load: `in` at 2 V before any step, `a` on the sliding
+    // law after it, no flip.
+    let v = w.voltages().to_vec();
+    assert!((v[3] - 2.0).abs() <= w0(2.0), "held at the load: in {} V", v[3]);
+    let (t0, a0) = (w.time(), v[2]);
+    let mut trace = Vec::new();
+    run_all(1e-4, t0 + 5e-4, &mut w, &mut trace);
+    assert!(REGIME_LOG.with(|l| l.borrow().is_empty()), "no flip after the reload");
+    for (t, v) in &trace {
+        let a_want = law(*t, t0, a0, held);
+        assert!((v[2] - a_want).abs() <= w0(a_want), "after the reload at {t:e}: a {} V, the sliding law {a_want} V", v[2]);
+        assert!((v[3] - 2.0).abs() <= w0(2.0), "after the reload at {t:e}: in {} V", v[3]);
+    }
+    // A duty outside (0, 1) or a `to` past the kind's regimes is malformed.
+    for (values, ok) in [(vec![TEST_COMPARATOR_KIND as f64, 0.0, 1.0, 0.5], true), (vec![TEST_COMPARATOR_KIND as f64, 0.0, 1.0, 1.5], false), (vec![TEST_COMPARATOR_KIND as f64, 0.0, 2.0, 0.5], false)] {
+        let mut q = p.clone();
+        crate::carry::push(&mut q.carry, 5, FAMILY_KERNEL_REGIME, &values);
+        assert_eq!(Engine::load(&q).is_ok(), ok, "{values:?}");
+    }
+}
+
