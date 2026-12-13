@@ -17442,6 +17442,30 @@ fn a_clamps_catch_up_steps_are_cut_like_any_plan() {
     assert!(paths.iter().any(|c| c.1), "a catch-up step was cut: {paths:?}");
 }
 
+#[test]
+fn a_catch_up_that_commits_the_pending_trial_at_its_own_instant_leaves_its_step_event_stale() {
+    // W3-D1f: a waveform edge that moves a stepped partition's boundary first
+    // brings it to the edge (`catch_up`). When the partition's pending trial
+    // ends exactly there, the catch-up commits that trial as it stands, and its
+    // `Step` event, queued at the same instant after the edge's, must go stale
+    // with it, as `replan`'s does. It stayed current, so the kernel handed it
+    // to `handle_step` with nothing pending: a debug assertion, and in the
+    // shipped wasm a commit of an empty trial and a trap (`unreachable`) in the
+    // harness's diode skeleton, whose 10 ns step from its sample 10 ns before
+    // the 12.1 ms edit landed on the edit to the bit.
+    let mut rig = Rig::load(&ramp_fed_led()).unwrap();
+    rig.advance(0.05).unwrap();
+    let s = rig.k.solver_mut();
+    let p = s.partition_of_node(2).unwrap().0 as usize;
+    let (pend_t, version) = s.stepped.pending_of(p).expect("a stepped LED partition has a live trial");
+    assert!(s.stepped.is_current(p, version));
+    let (drivers, live, voltages) = (s.driver_snapshot.clone(), s.live_params.clone(), s.voltages.clone());
+    s.stepped.catch_up(&[p], pend_t, &drivers, &live, &voltages).unwrap();
+    assert_eq!(s.stepped.time_of(p), Some(pend_t), "the catch-up committed the trial at its own instant");
+    assert!(s.stepped.pending_of(p).is_none());
+    assert!(!s.stepped.is_current(p, version), "the committed trial's Step event is stale");
+}
+
 /// Two PTC branches on one 6 V, 2 A supply, each a PTC (5 ohm, 0.5 A hold)
 /// into an LED (vf 2 V, ifMax 0.5 A) charging 1 mF across 1 ohm: nodes 2 and
 /// 4 sit in two stepped partitions (from the verifier's R80V3 board).

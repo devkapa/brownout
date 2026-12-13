@@ -6178,6 +6178,13 @@ impl SteppedSolver {
         self.partitions.get(&p_idx).map(|part| part.t)
     }
 
+    /// Partition `p_idx`'s pending trial, as its `Step` event carries it:
+    /// (`pend_t`, `version`) (tests look at it).
+    #[cfg(test)]
+    pub(crate) fn pending_of(&self, p_idx: usize) -> Option<(f64, u64)> {
+        self.partitions.get(&p_idx).filter(|part| part.has_pend).map(|part| (part.pend_t, part.version))
+    }
+
     /// Opens the rollback window (see the field): nothing is copied yet.
     pub(crate) fn begin_window(&mut self) {
         self.window = true;
@@ -6532,6 +6539,12 @@ impl SteppedSolver {
             }
             if has_pend && pend_t <= horizon + 1e-15 {
                 self.commit_partition(p_idx, drivers, live_params, voltages)?;
+                // W3-D1f: the trial's `Step` event goes stale with it, as in
+                // `replan`. A trial ending at the horizon itself (a 10 ns step
+                // from 10 ns before a waveform edge, its event queued after the
+                // edge's) was otherwise handed on to `handle_step` with nothing
+                // pending once the edge's catch-up had committed it.
+                self.partitions.get_mut(&p_idx).unwrap().version += 1;
                 continue;
             }
             self.plan_step(p_idx, horizon, drivers, live_params, voltages)?;
