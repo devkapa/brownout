@@ -124,18 +124,27 @@ export const AVR_START_UP_CYCLES = avrStartUpCycles(AVR_LOW_FUSE);
 export const AVR_START_UP_S = AVR_START_UP_CYCLES / CLOCK_HZ;
 
 /**
- * R176 (EDGEIC6): the board runs while v(5v) - v(gnd) is strictly above this; at or below it the ATmega328P is held
- * in reset. The Uno's and Nano's extended fuse is 0xFD (Arduino AVR boards 1.8.7 boards.txt: uno.bootloader.
- * extended_fuses, nano.menu.cpu.atmega328.bootloader.extended_fuses), BODLEVEL[2:0] = 101: the brown-out detector
- * resets the chip below VBOT, 2.7 V typical (2.5 min, 2.9 max; ATmega328/P datasheet Atmel-42735B 11/2016, Table
- * 32-8 BODLEVEL Fuse Coding, p.370-371). That is above the power-on reset threshold VPOT (1.5 V typical rising, 1.0 V
- * falling, Table 32-7 p.370), so with BOD enabled VBOT alone decides. The 50 mV BOD hysteresis (VHYST, Table 32-7) is
- * not modelled: one threshold at the typical VBOT. When the power returns the board resets (SimEngine.resetArduino:
- * EEPROM kept, data space zero-filled by the new core, where real SRAM holds undefined values), takes
- * AVR_START_UP_CYCLES and runs the sketch from address 0. The core's twin is core/src/digital/power.rs
- * BOARD_POWERED_V; the two must agree.
+ * R176 (EDGEIC6): the ATmega328P's brown-out trigger level VBOT on the Uno and Nano. Their extended fuse is 0xFD
+ * (Arduino AVR boards 1.8.7 boards.txt: uno.bootloader.extended_fuses, nano.menu.cpu.atmega328.bootloader.
+ * extended_fuses), BODLEVEL[2:0] = 101: VBOT 2.7 V typical (2.5 min, 2.9 max; ATmega328/P datasheet Atmel-42735B
+ * 11/2016, Table 32-8 BODLEVEL Fuse Coding, p.370-371). That is above the power-on reset threshold VPOT (1.5 V typical
+ * rising, 1.0 V falling, Table 32-7 p.370), so with BOD enabled the BOD alone decides. When the power returns the
+ * board resets (SimEngine.resetArduino: EEPROM kept, data space zero-filled by the new core, where real SRAM holds
+ * undefined values), takes AVR_START_UP_CYCLES and runs the sketch from address 0. The core's twins are in
+ * core/src/digital/power.rs (AVR_VBOT, AVR_BOD_VHYST); the two must agree bit for bit.
  */
-export const AVR_RESET_V = 2.7;
+export const AVR_VBOT = 2.7;
+/**
+ * EDGEIC6b: the BOD's hysteresis VHYST, 50 mV typical (Table 32-7 Reset, Brown-out and Internal Voltage
+ * Characteristics, p.370). Section 15.5 Brown-out Detection (p.74): VBOT+ = VBOT + VHYST/2 and VBOT- = VBOT - VHYST/2;
+ * the reset is activated when VCC falls below VBOT- and released when it rises above VBOT+. One threshold at VBOT
+ * before.
+ */
+export const AVR_BOD_VHYST = 0.05;
+/** VBOT-, 2.675 V: a board runs while v(5v) - v(gnd) is strictly above this; at or below it the BOD holds it in reset. */
+export const AVR_VBOT_MINUS = AVR_VBOT - AVR_BOD_VHYST / 2;
+/** VBOT+, 2.725 V: a board held in reset is released when its supply rises strictly above this. */
+export const AVR_VBOT_PLUS = AVR_VBOT + AVR_BOD_VHYST / 2;
 
 // Flash size for ATmega328P: 32 KiB = 0x8000 16-bit words.
 const FLASH_WORDS = 0x8000;

@@ -369,6 +369,48 @@ describe("R176 (EDGEIC6): an AVR board resets at or below VBOT and starts its sk
       });
     }
 
+    it(`${kind}: the BOD's hysteresis: a slow sag to 2.69 V runs on; held by an outage, a slow recovery to 2.71 V stays held; above VBOT+ it boots, on both engines`, () => {
+      // EDGEIC6b: ATmega328/P 42735B Table 32-7 p.370 (VHYST 50 mV), section 15.5 p.74 (VBOT- = VBOT - VHYST/2,
+      // 2.675 V; VBOT+ = VBOT + VHYST/2, 2.725 V). V1 behind 10 ohm into 1 mF (tau under 10 ms): every change is a
+      // slow sag or recovery. The board's idle load (5 V / 45 mA on the Uno, 20 mA on the Nano, classic's
+      // MCU_BOARD_IDLE_CURRENT_A) divides V1, so V1 is set for the board's supply `volts`. One threshold at 2.7 V
+      // reset the board at 2.69 V and released it at 2.71 V.
+      const rIdle = 5 / (kind === "arduino_uno" ? 0.045 : 0.02);
+      const rc = (volts: number): SimCircuit => {
+        const c = supplied(kind, (volts * (rIdle + 10)) / rIdle, BOOT);
+        c.components.push({ id: "R1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 10 } } as Part, { id: "C1", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-3 } } as Part);
+        c.wires = [wire("U1", "gnd", "G", "gnd"), wire("V1", "neg", "G", "gnd"), wire("V1", "pos", "R1", "a"), wire("R1", "b", "U1", "5v"), wire("C1", "a", "U1", "5v"), wire("C1", "b", "G", "gnd")];
+        return c;
+      };
+      const [classic, core] = pair(rc(5));
+      const both = [classic, core];
+      runTo(both, 1000);
+      for (const e of both) expect(said(e)).toBe("boot 1\r\n");
+      for (const e of both) e.load(rc(2.69));
+      runTo(both, 2000);
+      for (const e of both) e.load(rc(5));
+      runTo(both, 2000 + LEAD + 1000);
+      for (const e of both) {
+        expect(said(e), "a sag above VBOT- does not reset the board").toBe("");
+        expect(e.readMcuEeprom("U1")![0]).toBe(1);
+      }
+      const at = k;
+      for (const e of both) e.load(rc(0));
+      runTo(both, at + 1000);
+      for (const e of both) e.load(rc(2.71));
+      runTo(both, at + 1000 + LEAD + 2000);
+      for (const e of both) {
+        expect(said(e), "below VBOT+ the BOD still holds the reset").toBe("");
+        expect(e.readMcuEeprom("U1")![0]).toBe(1);
+      }
+      for (const e of both) e.load(rc(5));
+      runTo(both, at + 3000 + 2 * LEAD + 1000);
+      for (const e of both) {
+        expect(said(e), "released above VBOT+, the sketch boots again").toBe("boot 2\r\n");
+        expect(e.readMcuEeprom("U1")![0]).toBe(2);
+      }
+    });
+
     it(`${kind}: a sag to 2.8 V, above VBOT, leaves the board running on both engines`, () => {
       const [classic, core] = pair(supplied(kind, 5));
       const both = [classic, core];
