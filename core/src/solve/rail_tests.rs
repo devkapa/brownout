@@ -21125,3 +21125,49 @@ fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_nea
     let at = st.event_t.expect("a rail event");
     assert!(at <= floor.max(st.cell_until), "the rail's next solve at {at:.17}, its crossings searched only to {:.17}", st.cell_until);
 }
+
+/// RAMP4: [`pulse_fed_gate_ramped`] read at `reads` (host stops, ascending)
+/// with R178's static path on or off; each read's nodes 1 and 3, and the
+/// step-doubling trials the reads inside `(a, b)` ran.
+fn ramp4_reads(reads: &[f64], window: (f64, f64), off: bool) -> (Vec<(f64, f64, f64)>, u64) {
+    crate::solve::stepped::STATIC_WINDOW_OFF.with(|c| c.set(off));
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let mut out = Vec::new();
+    let mut trials = 0;
+    for &t in reads {
+        let before = crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get());
+        rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+        if t > window.0 && t <= window.1 {
+            trials += crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get()) - before;
+        }
+        out.push((t, rig.v(1), rig.v(3)));
+    }
+    crate::solve::stepped::STATIC_WINDOW_OFF.with(|c| c.set(false));
+    (out, trials)
+}
+
+#[test]
+fn a_stateless_ramp_reader_is_solved_statically_inside_its_windows() {
+    // R178 (RAMP4): inside a ramp window the 30 ohm feed's partition (no
+    // state) is its static solution at each instant: no step-doubling
+    // trial, and at every host read inside the window the value a 1 ns
+    // stepped reference (the stepped path, host stops every 1 ns) reads
+    // there, within W0. The fall carries the gate's supply onto its
+    // 4.275 V floor (a slide entered inside the window), the rise off it.
+    let w0 = |v: f64| 100e-6 + 1e-3 * v.abs();
+    for (a, b) in [(5.001e-3f64, 5.002e-3f64), (11.0e-3, 11.001e-3)] {
+        let mut coarse: Vec<f64> = (1..=(a / 5e-4).floor() as usize).map(|k| k as f64 * 5e-4).filter(|&t| t < a).collect();
+        coarse.push(a);
+        let reads: Vec<f64> = coarse.iter().copied().chain((1..=10).map(|k| a + k as f64 * 1e-7)).chain([b + 5e-4]).collect();
+        let mut fine: Vec<f64> = coarse.clone();
+        fine.extend((1..=1000).map(|k| a + k as f64 * 1e-9));
+        fine.push(b + 5e-4);
+        let (got, trials) = ramp4_reads(&reads, (a, b), false);
+        let (truth, _) = ramp4_reads(&fine, (a, b), true);
+        for &(t, v1, v3) in got.iter().filter(|r| r.0 > a) {
+            let &(_, r1, r3) = truth.iter().find(|r| (r.0 - t).abs() < 1e-13).unwrap();
+            assert!((v1 - r1).abs() <= w0(r1) && (v3 - r3).abs() <= w0(r3), "{t:e}: v1 {v1} vs {r1}, v3 {v3} vs {r3}");
+        }
+        assert_eq!(trials, 0, "window ({a:e}, {b:e}]: no step-doubling trial");
+    }
+}
