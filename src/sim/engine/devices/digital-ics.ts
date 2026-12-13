@@ -203,6 +203,13 @@ function replayMcuWrites(
   }
   const startOutputs = report?.outputs(current);
   if (report && startOutputs) report.sink.record(null, startOutputs);
+  // The outputs last reported (EDGEIC4: a lock-step walk reads them back).
+  let reported = startOutputs;
+  const record = (key: McuReplayKey | null): void => {
+    if (!report) return;
+    reported = report.outputs(current);
+    report.sink.record(key, reported);
+  };
   // A part whose outputs feed its inputs can chase itself (an asynchronous
   // reset that clears its own trigger settles in two passes); the bound
   // stops a ring that would oscillate forever.
@@ -220,7 +227,7 @@ function replayMcuWrites(
       if (!next) return;
       onWrite(current, next, key);
       current = next;
-      report?.sink.record(key, report.outputs(current));
+      record(key);
     }
   };
   // An edge the last solve-paced read had not yet seen through the part's
@@ -233,7 +240,7 @@ function replayMcuWrites(
     }
     onWrite(current, next, key);
     current = next;
-    report?.sink.record(key, report.outputs(current));
+    record(key);
     settle(key);
   };
   // EDGEIC4: a part in a ring hands its walk to the engine, which advances
@@ -243,7 +250,7 @@ function replayMcuWrites(
       groups: edges.groups,
       keys: edges.keys ?? [],
       startOutputs,
-      outputs: () => report.outputs(current),
+      outputs: () => reported!,
       apply,
     });
     return current;

@@ -5254,7 +5254,7 @@ export class SimEngine {
       }
     }
     if (upstreamIds.length === 0) return null;
-    type Walk = { walk: McuReplayWalk; pinsByMcuPin: Map<string, string[]>; out: Record<string, 0 | 1> };
+    type Walk = { walk: McuReplayWalk; pinsByMcuPin: Map<string, string[]>; out: Readonly<Record<string, 0 | 1>> };
     const walks = new Map<string, Walk>();
     const savedDs = this._digitalStateOut;
     const savedDisp = this._displayStateOut;
@@ -5277,7 +5277,7 @@ export class SimEngine {
         // An unpowered part runs no walk and holds its outputs.
         const walk = capture.walk as McuReplayWalk | null;
         if (walk !== null && capture.pinsByMcuPin !== null) {
-          walks.set(id, { walk, pinsByMcuPin: capture.pinsByMcuPin, out: { ...walk.startOutputs } });
+          walks.set(id, { walk, pinsByMcuPin: capture.pinsByMcuPin, out: walk.startOutputs });
         }
       }
     } finally {
@@ -5288,6 +5288,7 @@ export class SimEngine {
     let queued = new Map<string, Array<{ pin: string; level: 0 | 1 | null }>>();
     const send = (id: string, node: Walk): void => {
       const now = node.walk.outputs();
+      if (now === node.out) return;
       for (const feed of feeds.get(id) ?? []) {
         const level = now[feed.pin];
         if (level === undefined || level === node.out[feed.pin]) continue;
@@ -5295,7 +5296,7 @@ export class SimEngine {
         if (list) list.push({ pin: feed.toPin, level });
         else queued.set(feed.to, [{ pin: feed.toPin, level }]);
       }
-      for (const pin in now) node.out[pin] = now[pin]!;
+      node.out = now;
     };
     // Moves the walks made settling their own outputs before the step's first write.
     for (const [id, node] of walks) send(id, node);
@@ -5562,18 +5563,18 @@ export class SimEngine {
       this._ringRun = null;
     }
     // A member that ran no walk (unpowered) holds its outputs.
-    type Member = { walk: McuReplayWalk; g: number; queue: Array<{ key: McuReplayKey; pin: string; level: 0 | 1 }>; out: Record<string, 0 | 1> };
+    type Member = { walk: McuReplayWalk; g: number; queue: Array<{ key: McuReplayKey; pin: string; level: 0 | 1 }>; out: Readonly<Record<string, 0 | 1>> };
     const members = new Map<string, Member>();
-    for (const [id, walk] of walks) members.set(id, { walk, g: 0, queue: [], out: { ...walk.startOutputs } });
+    for (const [id, walk] of walks) members.set(id, { walk, g: 0, queue: [], out: walk.startOutputs });
     const send = (id: string, member: Member, key: McuReplayKey): void => {
       const now = member.walk.outputs();
+      if (now === member.out) return;
       for (const feed of ring.feeds.get(id) ?? []) {
         const level = now[feed.pin];
         if (level === undefined || level === member.out[feed.pin]) continue;
-        member.out[feed.pin] = level;
         members.get(feed.to)?.queue.push({ key, pin: feed.toPin, level });
       }
-      for (const pin in now) member.out[pin] = now[pin]!;
+      member.out = now;
     };
     const before = (a: McuReplayKey, b: McuReplayKey): boolean => a.cycle < b.cycle || (a.cycle === b.cycle && a.depth < b.depth);
     // Moves a member's walk made settling its own outputs before its first write.

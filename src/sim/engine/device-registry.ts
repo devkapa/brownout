@@ -158,8 +158,8 @@ export interface McuReplayWalk {
   readonly keys: ReadonlyArray<McuReplayKey>;
   /** The part's output levels when the walk began, before its own outputs settled. */
   readonly startOutputs: Readonly<Record<string, 0 | 1>>;
-  /** The part's output levels now. */
-  outputs(): Record<string, 0 | 1>;
+  /** The part's output levels now (the walk's last report; read, never change). */
+  outputs(): Readonly<Record<string, 0 | 1>>;
   /** Apply one group at `key`, as the walk's own loop does (its own-output settle included). */
   apply(group: ReadonlyArray<{ readonly pin: string; readonly level: 0 | 1 | null }>, key: McuReplayKey): void;
 }
