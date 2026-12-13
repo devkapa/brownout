@@ -290,9 +290,10 @@ describe("psuRailGate", () => {
     const gate = psuRailGate(circuit, expected.sidecar as PsuRailGateModel, 0.04);
     expect(gate.gateLowV).toBeCloseTo(4.275, 12);
     expect(gate.flips.map((f) => f.powered)).toEqual([true, false, true, false, true, false, true]);
-    // With the node shunt left out of the hand formula the asymptote moves by 4e-11 V; the crossing by far less than 1 ns.
+    // The hand formula is the step's, from the ramp's midpoint. R175 resolves the load's 1 us ramp, so the CC entry
+    // lands inside the ramp and the crossing moves by a fraction of it (2.0e-7 s), never by the ramp's length.
     const down = 0.01 + 0.5e-6 + 2e-3 * Math.log(3 / (4.275 - 2));
-    expect(Math.abs(gate.flips[1]!.t - down)).toBeLessThan(1e-12);
+    expect(Math.abs(gate.flips[1]!.t - down)).toBeLessThan(1e-6);
   });
 
   it("agrees with a brute-force RK4 rail to the integration step", () => {
