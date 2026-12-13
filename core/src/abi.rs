@@ -432,6 +432,26 @@ pub extern "C" fn bo_engine_eeprom_updates_ptr(h: u32) -> *const f64 {
     with_engine(h, std::ptr::null(), |e| e.eeprom_updates().as_ptr())
 }
 
+/// RAMUPD: collects every 74ls189 whose words changed since the last take
+/// or load, returning the buffer's length in f64 (`>= 0`, a multiple of 18:
+/// one `deviceIndex, 16, word x 16` run per changed RAM, words in true
+/// sense); `-5` with no program loaded. Optional to a host (ruling R100 (a)).
+#[no_mangle]
+pub extern "C" fn bo_engine_take_ram_updates(h: u32) -> i32 {
+    let handles = HANDLES.get();
+    match slot_mut(handles, h) {
+        Some(HandleState::Loaded(engine, _)) => engine.take_ram_updates().len() as i32,
+        _ => fail(&BoError::bad_handle(format!("engine handle {h}: unknown or no program loaded"))),
+    }
+}
+
+/// The buffer from the last [`bo_engine_take_ram_updates`] call. Valid
+/// until the next call on this engine.
+#[no_mangle]
+pub extern "C" fn bo_engine_ram_updates_ptr(h: u32) -> *const f64 {
+    with_engine(h, std::ptr::null(), |e| e.ram_updates().as_ptr())
+}
+
 /// W4AVR-24: one of an MCU board's host calls on device `device`
 /// (`mcu::avr::host::BoardHost::call`: 1 serial drain, 2 bus drain, 3
 /// serial input with `len_f64` bytes at `ptr`, 4 EEPROM), returning the

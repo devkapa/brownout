@@ -1985,6 +1985,24 @@ impl DeviceEvaluator for IcEvaluator {
     /// dirty (only a completed EEPROM write does, memories section point 5),
     /// so calling it uniformly for every memory entry costs nothing and
     /// needs no kind check of its own.
+    /// RAMUPD `bo_engine_take_ram_updates`: every 74ls189 whose words
+    /// changed since the last take or load (`digital::memory::
+    /// take_ram_update`), packed `deviceIndex, 16, word x 16` in device
+    /// (registration) order. Called by the host between advances only.
+    fn take_ram_updates(&mut self) -> Vec<f64> {
+        let mut out = Vec::new();
+        for entry in &mut self.ics {
+            if let Family::Memory(state) = &mut entry.family {
+                if let Some(words) = digital::memory::take_ram_update(state) {
+                    out.push(entry.device_index as f64);
+                    out.push(16.0);
+                    out.extend(words.iter().map(|&w| f64::from(w)));
+                }
+            }
+        }
+        out
+    }
+
     fn take_eeprom_updates(&mut self) -> Vec<f64> {
         let mut out = Vec::new();
         for entry in &mut self.ics {
@@ -2014,6 +2032,8 @@ impl DeviceEvaluator for IcEvaluator {
     fn ic_state(&self, device: usize, out: &mut Vec<f64>) -> bool {
         match self.position(device).map(|at| &self.ics[at].family) {
             Some(Family::Sequential(state)) => state.ic_state(out),
+            // RAMUPD: a 74ls189's mem0..mem15.
+            Some(Family::Memory(state)) => digital::memory::ic_state(state, out),
             _ => false,
         }
     }

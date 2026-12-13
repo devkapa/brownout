@@ -520,6 +520,14 @@ pub trait DeviceEvaluator {
         Vec::new()
     }
 
+    /// RAMUPD `bo_engine_take_ram_updates`: every 74ls189 whose words changed
+    /// since the last take or load, packed `deviceIndex, 16, word x 16`, in
+    /// device order. Default empty: only an evaluator that owns a RAM
+    /// overrides this.
+    fn take_ram_updates(&mut self) -> Vec<f64> {
+        Vec::new()
+    }
+
     /// W4AVR-24 (`bo_engine_board_call`): one of an MCU board's host calls
     /// (`mcu::avr::host::BoardHost::call`) at `now`, its values into `out`.
     /// `Ok(true)`: the board changed and is evaluated again at `now`.
@@ -641,6 +649,10 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
 
     fn take_eeprom_updates(&mut self) -> Vec<f64> {
         (**self).take_eeprom_updates()
+    }
+
+    fn take_ram_updates(&mut self) -> Vec<f64> {
+        (**self).take_ram_updates()
     }
 
     fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
