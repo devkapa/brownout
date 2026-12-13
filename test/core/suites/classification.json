@@ -5184,6 +5184,50 @@
             "resistor",
             "28c16"
           ]
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c16: a write 4.8 ms after power-on is ignored",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c16"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c16: the delay runs again when the supply comes back",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c16"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c256: a write 4.8 ms after power-on is ignored",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c256"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c256: the delay runs again when the supply comes back",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c256"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
         }
       ]
     },
@@ -6851,6 +6895,42 @@
           "kinds": [],
           "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
           "disposition": "engine-independent"
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "is 16K CK + 14 CK + 65 ms on the boards' 0xFF low fuse, the same bits as the core's",
+          "status": "classic-only",
+          "disposition": "engine-independent",
+          "kinds": [],
+          "reason": "Builds no circuit: it checks arduino.ts's start-up constants (ATmega328/P Atmel-42735B Table 13-4 p.52); the core pins the same bits in core/src/mcu/avr/kernel_tests.rs."
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "ends inside a step at a whole cycle: at h = 1e-4 the board has run 661 x 1600 - 1,056,398 cycles after step 661",
+          "status": "classic-only",
+          "disposition": "classic-internal",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "Measures classic's step against a bare TS ArduinoMcu run (classic's floor of its owed cycles); the core's twin is host_tests a_start_up_that_ends_mid_step_puts_the_first_instruction_at_a_whole_cycle, and test/core/boards-debug.test.ts holds both engines to the same cycle."
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "runs a sketch's first pin write AVR_START_UP_S after power-up on the uno",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC5: the start-up from reset is on both engines (c62fc50 core, 687dfde classic); run through the adapter."
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "runs a sketch's first pin write AVR_START_UP_S after power-up on the nano",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano"
+          ],
+          "reason": "EDGEIC5: the start-up from reset is on both engines (c62fc50 core, 687dfde classic); run through the adapter."
         }
       ]
     },
