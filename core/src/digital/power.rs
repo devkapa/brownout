@@ -49,8 +49,19 @@ pub fn ic_power_out_of_line(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
 /// sim-engine.ts:985).
 const GATE_R_OUT: f64 = 50.0;
 
-/// An MCU board runs while `v(5v) - v(gnd)` is strictly above this.
-const BOARD_POWERED_V: f64 = 3.0;
+/// An MCU board runs while `v(5v) - v(gnd)` is strictly above this; at or
+/// below it the ATmega328P is held in reset (R176, EDGEIC6; classic
+/// `AVR_RESET_V`, the two must agree). The Uno's and Nano's extended fuse is
+/// 0xFD (Arduino AVR boards 1.8.7 boards.txt: `uno.bootloader.
+/// extended_fuses`, `nano.menu.cpu.atmega328.bootloader.extended_fuses`),
+/// BODLEVEL[2:0] = 101: the brown-out detector resets the chip below VBOT,
+/// 2.7 V typical (2.5 min, 2.9 max; ATmega328/P datasheet Atmel-42735B
+/// 11/2016, Table 32-8 BODLEVEL Fuse Coding, p.370-371). That is above the
+/// power-on reset threshold VPOT (1.5 V typical rising, 1.0 V falling,
+/// Table 32-7 p.370), so with BOD enabled VBOT alone decides. The 50 mV BOD
+/// hysteresis (VHYST, Table 32-7) is not modelled: one threshold at the
+/// typical VBOT, as the verdict holds no state.
+const BOARD_POWERED_V: f64 = 2.7;
 
 /// The least `f64` above [`BOARD_POWERED_V`]: a board's power-window floor
 /// (`levels::power_window`), so a crossing watch there flips the strict
@@ -83,7 +94,7 @@ pub(crate) fn board_wake_ceiling(ic: &IcRecord) -> f64 {
 /// A board record's `vcc_min`: the one `f64` whose `* 0.9` is exactly
 /// [`BOARD_POWER_FLOOR`], so `levels::power_window` stays base's multiply
 /// (W4AVR-14; pinned by the kernel test on the board's window).
-pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x400a_aaaa_aaaa_aaac);
+pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x4008_0000_0000_0001);
 
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
@@ -101,7 +112,7 @@ pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
     if ic.plain {
         return v_supply_raw >= ic.vcc_min * 0.9 && v_supply_raw <= ic.vcc_max * 1.1;
     }
-    // Classic `_arduinoPowered`: strictly above 3 V, no upper bound
+    // Classic `_arduinoPowered`: strictly above VBOT (2.7 V), no upper bound
     // (supply_overvoltage is a later phase's failure, not a power gate),
     // whatever its pins. Anything else here has an open supply pin.
     is_board(ic) && v_supply_raw > BOARD_POWERED_V

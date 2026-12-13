@@ -95,29 +95,85 @@ fn a_board_in_the_kernel_drives_its_pins_at_the_program_s_edge_times() {
     }
 }
 
+/// The first D13 edge after `after` seconds of a fresh blink board's own
+/// clock (cycle 0 at 0 s).
+fn blink_edge_after(after: f64) -> f64 {
+    let mut b = AvrBoard::new(hex_words(BLINK));
+    while b.advance((after.max(0.0) + 2.5) as u64 * CLOCK_HZ as u64, false) != Stop::Deadline {}
+    b.take_edges().into_iter().filter(|x| x.pin == 13 && x.cycle as f64 / CLOCK_HZ > after).map(|x| x.cycle as f64 / CLOCK_HZ).next().expect("blink toggles D13")
+}
+
+/// D13 flips across `t` (it holds just before and changes just after).
+fn d13_flips_at(e: &mut Engine, t: f64) -> bool {
+    e.advance(t - 1e-6).unwrap();
+    let before = d13_high(e);
+    e.advance(t + 1e-6).unwrap();
+    d13_high(e) != before
+}
+
+/// R176 (EDGEIC6): the battery pulled and put back. Below the power-on reset
+/// threshold the ATmega328P resets; when power returns it takes the start-up
+/// from reset (AVR_START_UP_S) and runs the sketch from address 0, so blink's
+/// first edge after the outage is a fresh board's first edge, counted from
+/// the power-up (it was freeze-and-resume before: the old clock went on).
 #[test]
-fn an_outage_stops_the_board_and_its_clock_resumes_at_power_up() {
-    // Engine times are the board's own plus its start-up delay (EDGEIC5).
+fn r176_the_battery_pulled_and_restored_restarts_the_sketch_after_the_start_up() {
     const T: f64 = AVR_START_UP_S;
     let mut e = Engine::load(&uno(BLINK)).unwrap();
     e.advance(1.2 + T).unwrap();
-    // 2.9 V is not above 3 V: the board stops and stamps nothing.
-    e.set_params(&[(2, 0, 2.9)]).unwrap();
+    e.set_params(&[(2, 0, 0.0)]).unwrap();
     e.advance(1.25 + T).unwrap();
     assert!(e.voltages()[15].abs() < 1e-9, "an unpowered board drives nothing");
     e.advance(3.0 + T).unwrap();
-    assert!(e.voltages()[15].abs() < 1e-9);
     e.set_params(&[(2, 0, 5.0)]).unwrap();
-    // Off from 1.2 to 3.0: the clock lost 1.8 s, so blink's 1.5 s edge comes
-    // at 3.3 s.
-    let mut b = AvrBoard::new(hex_words(BLINK));
-    while b.advance((2.0 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
-    let after: Vec<f64> = b.take_edges().into_iter().filter(|x| x.pin == 13 && x.cycle as f64 / CLOCK_HZ > 1.2).map(|x| x.cycle as f64 / CLOCK_HZ + 1.8 + T).collect();
-    let t = after[0];
-    e.advance(t - 1e-6).unwrap();
-    let before = d13_high(&e);
-    e.advance(t + 1e-6).unwrap();
-    assert_ne!(d13_high(&e), before, "the edge at {t} after the outage");
+    // In the start-up the pins are inputs: D13 reads its 1 kohm to ground.
+    e.advance(3.0 + 1.5 * T).unwrap();
+    assert!(e.voltages()[15].abs() < 1e-6, "D13 is an input during the start-up");
+    let t = 3.0 + 2.0 * T + blink_edge_after(0.0);
+    assert!(d13_flips_at(&mut e, t), "the restarted sketch's first edge at {t}");
+}
+
+/// R176 (EDGEIC6): the boards' extended fuse 0xFD enables the brown-out
+/// detector at BODLEVEL 101, VBOT 2.7 V typical (ATmega328/P 42735B Table
+/// 32-8). A dip to 2.0 V (below VBOT, above the power-on reset threshold
+/// VPOT, 1.5 V typical rising, Table 32-7) resets the board as an outage
+/// does; a sag to 2.8 V (above VBOT) leaves it running on its own clock.
+#[test]
+fn r176_a_dip_below_the_bod_level_resets_the_board_and_a_sag_above_it_does_not() {
+    const T: f64 = AVR_START_UP_S;
+    let mut e = Engine::load(&uno(BLINK)).unwrap();
+    e.advance(1.2 + T).unwrap();
+    e.set_params(&[(2, 0, 2.0)]).unwrap();
+    e.advance(1.3 + T).unwrap();
+    e.set_params(&[(2, 0, 5.0)]).unwrap();
+    let t = 1.3 + 2.0 * T + blink_edge_after(0.0);
+    assert!(d13_flips_at(&mut e, t), "the dip restarts the sketch: first edge at {t}");
+
+    let mut e = Engine::load(&uno(BLINK)).unwrap();
+    e.advance(1.2 + T).unwrap();
+    e.set_params(&[(2, 0, 2.8)]).unwrap();
+    let t = T + blink_edge_after(1.2);
+    assert!(d13_flips_at(&mut e, t), "at 2.8 V the board runs on: its edge at {t}");
+}
+
+const BOOT_COUNT: &str = include_str!("../../../../test/sim/engine/__fixtures__/boot_count.hex");
+
+/// R176 (EDGEIC6): the EEPROM keeps its bytes through an outage (it is
+/// non-volatile; the outage resets the core only). boot_count counts its
+/// boots in EEPROM byte 0 and sets D13 from the second.
+#[test]
+fn r176_the_eeprom_survives_an_outage() {
+    const T: f64 = AVR_START_UP_S;
+    let mut e = Engine::load(&uno(BOOT_COUNT)).unwrap();
+    e.advance(0.2 + T).unwrap();
+    assert_eq!(e.board_call(0, 4, &[]).unwrap()[0], 1.0, "the first boot");
+    assert!(!d13_high(&e));
+    e.set_params(&[(2, 0, 0.0)]).unwrap();
+    e.advance(0.5 + T).unwrap();
+    e.set_params(&[(2, 0, 5.0)]).unwrap();
+    e.advance(0.7 + 2.0 * T).unwrap();
+    assert_eq!(e.board_call(0, 4, &[]).unwrap()[0], 2.0, "the EEPROM kept boot 1 and the sketch ran again");
+    assert!(d13_high(&e));
 }
 
 #[test]
@@ -136,8 +192,8 @@ fn pin_echo_reads_d2_through_the_circuit_and_echoes_it_on_d13() {
     }
 }
 
-/// P3-a: a board's power window is the strict 3 V verdict with no ceiling:
-/// its floor is the least `f64` above 3.0 (base's `vcc_min * 0.9`, W4AVR-14)
+/// P3-a: a board's power window is the strict VBOT (2.7 V, R176) verdict with no
+/// ceiling: its floor is the least `f64` above 2.7 (base's `vcc_min * 0.9`, W4AVR-14)
 /// and its ceiling infinite, which every edge list skips.
 #[test]
 fn a_board_s_power_window_is_its_strict_3_v_verdict() {
@@ -147,15 +203,15 @@ fn a_board_s_power_window_is_its_strict_3_v_verdict() {
     let ic = crate::digital::IcRecord::from_device(&board);
     let (lo, hi) = crate::digital::levels::power_window(&ic);
     assert_eq!(hi, f64::INFINITY);
-    assert!(lo.is_finite() && lo > 3.0 && lo == f64::from_bits(3.0f64.to_bits() + 1));
+    assert!(lo.is_finite() && lo > 2.7 && lo == f64::from_bits(2.7f64.to_bits() + 1));
     assert_eq!(lo, crate::digital::power::BOARD_POWER_FLOOR);
-    assert!(!crate::digital::power::powered(&ic, 3.0, 0.0));
+    assert!(!crate::digital::power::powered(&ic, 2.7, 0.0));
     assert!(crate::digital::power::powered(&ic, lo, 0.0));
     // The nearer edge of any finite supply is the floor.
     assert!((1e9f64 - lo).abs() <= (1e9f64 - hi).abs());
 }
 
-/// P3-a: a supply ramping up through 3 V (5 V behind 10 ohm into 1 mF, the
+/// P3-a: a supply ramping up through VBOT, 2.7 V (5 V behind 10 ohm into 1 mF, the
 /// board's idle load across it) powers the board up at the crossing instant:
 /// blink's first D13 edges come that long after the board's own.
 #[test]
@@ -169,7 +225,7 @@ fn a_supply_ramp_through_3_v_powers_the_board_up_at_the_crossing_instant() {
     let r_idle: f64 = 5.0 / 0.045;
     let v_th = 5.0 * r_idle / (r_idle + 10.0);
     let tau = 10.0 * r_idle / (r_idle + 10.0) * 1e-3;
-    let t_up = -tau * (1.0 - 3.0 / v_th).ln();
+    let t_up = -tau * (1.0 - 2.7 / v_th).ln();
     let mut b = AvrBoard::new(hex_words(BLINK));
     while b.advance((1.2 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
     let first_high = b.take_edges().into_iter().find(|x| x.pin == 13 && x.state == PinState::High).expect("blink drives D13 HIGH").cycle as f64 / CLOCK_HZ;
@@ -185,9 +241,9 @@ fn a_supply_ramp_through_3_v_powers_the_board_up_at_the_crossing_instant() {
         }
         b
     };
-    let up = first(&|e| e.voltages()[1] > 3.0);
+    let up = first(&|e| e.voltages()[1] > 2.7);
     // Loose: the engine integrates the RC; the exact claim is the next one.
-    assert!((up - t_up).abs() < 1e-3 * t_up, "the RC ramp crosses 3 V at {up}, analytically {t_up}");
+    assert!((up - t_up).abs() < 1e-3 * t_up, "the RC ramp crosses 2.7 V at {up}, analytically {t_up}");
     let high = first(&d13_high);
     // The start-up delay counts from the power-up (EDGEIC5).
     assert!((high - (up + AVR_START_UP_S + first_high)).abs() < 1e-9, "blink's first HIGH at {high}: the board's own {first_high} after its start-up delay from power-up at {up}");
