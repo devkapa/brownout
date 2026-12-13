@@ -455,3 +455,40 @@ describe("EEPROM runtime writes", () => {
   });
 
 });
+
+describe("EEPROM VCC sense (EDGEIC5)", () => {
+  // AT28C16 Atmel doc 0540B p.2 "Write Protection" / AT28C256 Atmel doc 0006M p.4 sec 4.6.1: below 3.8 V (typ) the
+  // write function is inhibited. /WE falls with the supply up, the supply drops to 0 V, /WE rises, the supply comes
+  // back with /WE HIGH: a frozen edge history saw a rising /WE at the power-up and wrote.
+  for (const kind of ["28c16", "28c256"] as const) {
+    it(`${kind}: a /WE that rose while VCC was below 3.8 V writes nothing`, () => {
+      const circuit = makeEepromCircuit(kind, { sdpBypass: 1 });
+      const engine = new SimEngine();
+      engine.load(circuit);
+      stepFor(engine, 6e-3);
+      driveAddr(circuit, 0x2a5);
+      driveData(circuit, 0x5a);
+      driveCe(circuit, true);
+      driveOe(circuit, false);
+      driveWe(circuit, true);
+      stepFor(engine, 100e-6);
+      source(circuit, "vcc").params.voltage = 0;
+      stepFor(engine, 100e-6);
+      driveWe(circuit, false);
+      stepFor(engine, 100e-6);
+      source(circuit, "vcc").params.voltage = 5;
+      stepFor(engine, 12e-3);
+      expect(engine.takeEepromUpdates()[EEPROM_ID]).toBeUndefined();
+    });
+
+    it(`${kind}: the same pulse with the supply up writes (control)`, () => {
+      const circuit = makeEepromCircuit(kind, { sdpBypass: 1 });
+      const engine = new SimEngine();
+      engine.load(circuit);
+      stepFor(engine, 6e-3);
+      pulseWeWrite(engine, circuit, 0x2a5, 0x5a);
+      stepFor(engine, 12e-3);
+      expect(engine.takeEepromUpdates()[EEPROM_ID]?.[0x2a5]).toBe(0x5a);
+    });
+  }
+});

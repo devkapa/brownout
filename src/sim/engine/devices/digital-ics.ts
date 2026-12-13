@@ -102,6 +102,14 @@ export const EEPROM_T_WC: Readonly<Record<"28c16" | "28c256", number>> = {
   "28c256": 10e-3,
 };
 
+// The EEPROMs' VCC sense: "When VCC is below 3.8 V (typical) the write
+// function is inhibited" (AT28C16 Atmel doc 0540B p.2 "Write Protection";
+// AT28C256 Atmel doc 0006M p.4 sec 4.6.1). The engine's power window
+// (0.9 x the 4.5 V minimum) already keeps the part off below it; what the
+// sense adds is that an edge history frozen through an outage below 3.8 V
+// is not carried to the power-up (EDGEIC5).
+export const EEPROM_WRITE_INHIBIT_V = 3.8;
+
 // 28C256 software-data-protection unlock sequence (Atmel datasheet order).
 const SDP_ENABLE: Array<[number, number]> = [
   [0x5555, 0xaa],
@@ -1870,7 +1878,18 @@ export const eepromModel: DeviceModel = {
   },
   updateDigital: (ctx, comp, x, _h) => {
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      // The VCC sense (EDGEIC5): below 3.8 V no /WE or /CE edge starts or
+      // ends a write, so the edge history does not survive the outage; it
+      // starts again as at power-on. Above it the history stays frozen.
+      const off = ctx.state.eeproms.get(comp.id);
+      if (off && power.vSupply < EEPROM_WRITE_INHIBIT_V) {
+        off.lastWeHigh = true;
+        off.lastCeHigh = true;
+        off.latchedAddr = null;
+      }
+      return;
+    }
     const st = ctx.state.eeproms.get(comp.id);
     if (!st) return;
 
