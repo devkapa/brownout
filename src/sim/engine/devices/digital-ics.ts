@@ -205,11 +205,6 @@ function replayMcuWrites(
   if (report && startOutputs) report.sink.record(null, startOutputs);
   // The outputs last reported (EDGEIC4: a lock-step walk reads them back).
   let reported = startOutputs;
-  const record = (key: McuReplayKey | null): void => {
-    if (!report) return;
-    reported = report.outputs(current);
-    report.sink.record(key, reported);
-  };
   // A part whose outputs feed its inputs can chase itself (an asynchronous
   // reset that clears its own trigger settles in two passes); the bound
   // stops a ring that would oscillate forever.
@@ -227,35 +222,45 @@ function replayMcuWrites(
       if (!next) return;
       onWrite(current, next, key);
       current = next;
-      record(key);
+      if (report) report.sink.record(key, (reported = report.outputs(current)));
     }
   };
   // An edge the last solve-paced read had not yet seen through the part's
   // own outputs is still owed, so it is applied before the MCU's writes.
   settle(null);
-  const apply = (group: McuInputEdges["groups"][number], key: McuReplayKey | null): void => {
-    const next = { ...current };
-    for (const { pin, level } of group) {
-      if (level !== null) next[pin] = level;
-    }
-    onWrite(current, next, key);
-    current = next;
-    record(key);
-    settle(key);
-  };
   // EDGEIC4: a part in a ring hands its walk to the engine, which advances
-  // the whole ring in lock-step; this pass's result is discarded.
+  // the whole ring in lock-step (each group applied as the loop below
+  // applies it); this pass's result is discarded.
   if (edges.lockStep && report && startOutputs) {
     edges.lockStep({
       groups: edges.groups,
       keys: edges.keys ?? [],
       startOutputs,
       outputs: () => reported!,
-      apply,
+      apply: (group, key) => {
+        const next = { ...current };
+        for (const { pin, level } of group) {
+          if (level !== null) next[pin] = level;
+        }
+        onWrite(current, next, key);
+        current = next;
+        report.sink.record(key, (reported = report.outputs(current)));
+        settle(key);
+      },
     });
     return current;
   }
-  for (let g = 0; g < edges.groups.length; g++) apply(edges.groups[g]!, edges.keys?.[g] ?? null);
+  for (let g = 0; g < edges.groups.length; g++) {
+    const next = { ...current };
+    for (const { pin, level } of edges.groups[g]!) {
+      if (level !== null) next[pin] = level;
+    }
+    const key = edges.keys?.[g] ?? null;
+    onWrite(current, next, key);
+    current = next;
+    if (report) report.sink.record(key, (reported = report.outputs(current)));
+    settle(key);
+  }
   return current;
 }
 
