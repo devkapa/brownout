@@ -64,13 +64,13 @@ interface Run {
    * (its last instruction ran over), by the core frame index k of the aligned pair they split (core k, classic
    * k + 1: classic shows the edge, the core shows it one frame later), with both engines' cycle at that step.
    */
-  overrun: { k: number; pin: string; cycle: number; end: number; classic: number; core: number }[];
+  overrun?: { k: number; pin: string; cycle: number; end: number; classic: number; core: number }[];
 }
 
 /** The aligned pairs (by core frame index, in [a, b)) an edge of `pin` (any pin: undefined) in classic's overrun splits. */
 function overrunSplit(run: Run, pin: string | undefined, a = 0, b = Infinity): Set<number> {
   const split = new Set<number>();
-  for (const o of run.overrun) {
+  for (const o of run.overrun ?? []) {
     if ((pin !== undefined && o.pin !== pin) || o.k < a || o.k >= b) continue;
     expect(o.core, `${o.pin} overrun edge at cycle ${o.cycle} > boundary ${o.end}: the boards' cycles`).toBe(o.classic);
     split.add(o.k);
@@ -102,7 +102,7 @@ function runBoth(circuit: SimCircuit, steps: number): Run {
     // The step's boundary cycle: what classic still owes is (end - cycles) + a fraction, so its floor is end - cycles.
     const end = mcu ? mcu.cpu.cycles + Math.floor(mcu._cyclesOwed) : 0;
     for (const ev of mcu?.getStepPinEvents() ?? []) {
-      if (ev.cycle > end) out.overrun.push({ k: i - 1, pin: ev.pin, cycle: ev.cycle, end, classic: mcu!.cpu.cycles, core: core.mcuDebugSnapshot("U1")!.cycles });
+      if (ev.cycle > end) out.overrun!.push({ k: i - 1, pin: ev.pin, cycle: ev.cycle, end, classic: mcu!.cpu.cycles, core: core.mcuDebugSnapshot("U1")!.cycles });
     }
     out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() } });
     out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() } });
