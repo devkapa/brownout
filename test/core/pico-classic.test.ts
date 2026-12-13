@@ -58,4 +58,18 @@ describe("the Pico from a board document (W7-R7d)", () => {
     expect(core.getNetV()[led]).toBeCloseTo((3.3 * 1000) / 1050, 2);
     core.dispose();
   }, 120_000);
+
+  it("drains the board's USB CDC text through drainSerialOutput, each byte once (W7-R7e)", () => {
+    const core = new CoreEngine();
+    core.load(board("print('h' + 'i')\n"), undefined, { stepS: 1e-4 });
+    core.advance(1.0);
+    const text = core.drainSerialOutput()["U1"] ?? "";
+    expect(text).toContain("MicroPython");
+    expect(text).toContain("raw REPL");
+    expect(text).toContain("OKhi\r\n");
+    expect(core.drainSerialOutput()).toEqual({});
+    core.advance(1.2);
+    expect(core.drainSerialOutput()["U1"] ?? "").not.toContain("hi");
+    core.dispose();
+  }, 120_000);
 });

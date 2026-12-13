@@ -65,3 +65,19 @@ fn micropython_moves_the_pulls_from_their_reset_state() {
     e.advance(0.8).unwrap();
     assert!((e.voltages()[GP14_NODE] - PULLED_DOWN_V).abs() < 1e-6, "the script's pull-down: {} V", e.voltages()[GP14_NODE]);
 }
+
+/// W7-R7e P4: the board's USB CDC text through the host's serial drain (board
+/// call op 1, as the AVR's): classic's `cdc.onSerialData` bytes, each once.
+#[test]
+fn the_cdc_text_drains_once_through_the_board_call() {
+    let mut e = Engine::load(&pico_doc("print('hel' + 'lo')\n", 1e-4)).unwrap();
+    e.advance(0.8).unwrap();
+    let take = |e: &mut Engine| -> String { e.board_call(0, 1, &[]).unwrap().iter().map(|&b| b as u8 as char).collect() };
+    let first = take(&mut e);
+    assert!(first.contains("MicroPython") && first.contains("raw REPL"), "the banner and raw mode: {first:?}");
+    assert!(first.contains("OKhello\r\n"), "the program's output: {first:?}");
+    assert_eq!(take(&mut e), "", "drained bytes are not given again");
+    e.advance(0.9).unwrap();
+    let rest = take(&mut e);
+    assert!(!rest.contains("hello"), "no repeat after more time: {rest:?}");
+}

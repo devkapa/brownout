@@ -2073,6 +2073,20 @@ impl DeviceEvaluator for IcEvaluator {
     #[cfg(feature = "avr")]
     fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
         let Some(at) = self.position(device) else { return Err(format!("board call: no IC registered for device {device}")) };
+        // W7-R7e: a Pico answers the serial drain (op 1) only: its USB CDC
+        // text (classic's `cdc.onSerialData`).
+        #[cfg(feature = "rp2040")]
+        if matches!(self.ics[at].family, Family::Pico(_)) {
+            if op != 1 {
+                return Err(format!("board call: op {op} is not a Pico's"));
+            }
+            if self.journaling {
+                self.save(at);
+            }
+            let Family::Pico(state) = &mut self.ics[at].family else { unreachable!("checked just above") };
+            out.extend(state.host.serial_take(now).into_iter().map(f64::from));
+            return Ok(false);
+        }
         if !matches!(self.ics[at].family, Family::Avr(_)) {
             return Err("board call: not a board".to_string());
         }

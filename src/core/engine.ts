@@ -72,7 +72,7 @@ import {
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
 import type { McuBusEvent, McuDebugSnapshot } from "../sim/engine/mcu.js";
-import { BOARD_KINDS } from "./compile/boards.js";
+import { BOARD_KINDS, MCU_BOARD_KINDS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
   SimCircuit,
@@ -1095,7 +1095,8 @@ export class CoreEngine implements EngineReadout {
    */
   drainSerialOutput(): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const [id, device] of this._boardDevices()) {
+    // W7-R7e: a Pico drains its USB CDC text (the REPL) here too; it answers no other board call.
+    for (const [id, device] of this._boardDevices(MCU_BOARD_KINDS)) {
       const bytes = this._boardCall(device, 1);
       if (bytes.length === 0) continue;
       let text = "";
@@ -1203,12 +1204,12 @@ export class CoreEngine implements EngineReadout {
   }
 
   /** Board component id -> its board record (the first record compileBoardKind writes). */
-  private _boardDevices(): Map<string, number> {
+  private _boardDevices(kinds: ReadonlySet<string> = BOARD_KINDS): Map<string, number> {
     const out = new Map<string, number>();
     const compiled = this._compiled;
     if (!compiled) return out;
     compiled.devices.forEach((device, i) => {
-      if (BOARD_KINDS.has(device.kind) && !out.has(device.componentId)) out.set(device.componentId, i);
+      if (kinds.has(device.kind) && !out.has(device.componentId)) out.set(device.componentId, i);
     });
     return out;
   }

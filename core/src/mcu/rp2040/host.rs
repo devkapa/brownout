@@ -58,6 +58,9 @@ pub struct PicoHost {
     checkpoint: Option<BoardSnapshot>,
     /// How many of `queued`'s last entries the current run-ahead made.
     ahead: usize,
+    /// W7-R7e: the board clock (ns) the CDC text is drained through; a
+    /// rewind's replay remakes bytes up to here, which are not given again.
+    serial_mark: f64,
 }
 
 impl std::fmt::Debug for PicoHost {
@@ -74,7 +77,7 @@ impl PicoHost {
             *s = board.drive_state(pin);
         }
         let origin_nanos = board.nanos();
-        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0 }
+        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0, serial_mark: f64::NEG_INFINITY }
     }
 
     pub fn time_of(&self, nanos: f64) -> f64 {
@@ -131,6 +134,17 @@ impl PicoHost {
             self.queued.push((t, e.pin, e.state));
         }
         true
+    }
+
+    /// W7-R7e: the USB CDC bytes the firmware wrote by `now` (the board
+    /// call's serial drain), each given once: only bytes the board has
+    /// already run past, and none a rewind's replay remade.
+    pub fn serial_take(&mut self, now: f64) -> Vec<u8> {
+        let limit = self.nanos_at(now).min(self.board.nanos());
+        let mark = self.serial_mark;
+        let out = self.board.take_serial(limit).into_iter().filter(|&(t, _)| t > mark).map(|(_, b)| b).collect();
+        self.serial_mark = mark.max(limit);
+        out
     }
 
     /// The drive state (`GPIOPinState`) the circuit sees on GPIO `pin`.
@@ -270,6 +284,7 @@ impl crate::snapshot::HeapBytes for PicoHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.off, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ahead, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.serial_mark, w); }
         n
     }
 }
