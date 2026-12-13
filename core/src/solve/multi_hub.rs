@@ -11,9 +11,9 @@
 //! Voltages are merged after every call that can move them, node by node from
 //! the owning section; currents and channels at `prepare_readout`, device by
 //! device (a channel slot has one writer, so the other sections hold 0 there).
-//! Still open (NOTES, W3-H H2): two rails in one component (cascades, cycles,
-//! the multi-hub charge closure), the carry across sections, and a charge
-//! observation spanning sections (served by section 0).
+//! W3-H2 closed H1's composite gaps: a carry is split by device owner, a
+//! charge spanning sections is armed on each owner and merged in armed order,
+//! records merge by latch time then device, and stat 3 counts each node once.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -37,8 +37,8 @@ pub(crate) struct MultiHubSolver {
     /// The section whose rail event `rail_current` last answered for: the
     /// kernel asks it right before `rail_event`, which names none.
     rail_section: Cell<usize>,
-    /// The section a charge observation was armed on.
-    charge_section: usize,
+    /// The armed charge's devices, in armed order: each one's section.
+    charge_armed: Vec<u32>,
     /// The bucket boundaries scheduled and not yet run, `(time bits,
     /// section)`: the kernel holds one `Bucket` event per time, and runs it
     /// on the sections that asked.
@@ -67,13 +67,23 @@ fn section_program(program: &Program, sections: &partition::HubSections, s: u32)
 
 impl MultiHubSolver {
     pub(crate) fn build(program: &Program, sections: partition::HubSections) -> Result<Self, BoError> {
-        if !program.carry.is_empty() {
-            return Err(BoError::unsupported_topology("carried state on a board with hub rails in separate sections (W3-H H1): not built"));
-        }
+        // W2c: each section seeds the records of its own devices.
+        let records = crate::carry::records(&program.carry).map_err(BoError::malformed)?;
         let mut parts = Vec::with_capacity(sections.count);
         let mut base = vec![0u32];
         for s in 0..sections.count as u32 {
-            let solver = PartitionedSolver::build(&section_program(program, &sections, s))?;
+            let mut solver = PartitionedSolver::build(&section_program(program, &sections, s))?;
+            let (mut block, mut at) = (Vec::new(), 0);
+            for r in &records {
+                let len = crate::carry::HEADER + r.values.len();
+                if sections.device_section.get(r.device) == Some(&s) {
+                    block.extend_from_slice(&program.carry[at..at + len]);
+                }
+                at += len;
+            }
+            if !block.is_empty() {
+                solver.seed_carry(&block).map_err(BoError::malformed)?;
+            }
             base.push(base[s as usize] + solver.partition_count() as u32);
             parts.push(solver);
         }
@@ -87,7 +97,7 @@ impl MultiHubSolver {
             node_section: sections.node_section.into(),
             holds: Vec::new(),
             rail_section: Cell::new(0),
-            charge_section: 0,
+            charge_armed: Vec::new(),
             buckets: Vec::new(),
         };
         m.merge_voltages();
@@ -106,8 +116,16 @@ impl MultiHubSolver {
         self.parts.iter().map(|p| p.largest_partition()).max().unwrap_or(0)
     }
 
+    /// Contract stat 3, each node from its owning section (node 0 and the
+    /// nodes no device touches from section 0): node 0 counts once.
     pub(crate) fn fixed_count(&self) -> usize {
-        self.parts.iter().map(|p| p.fixed_count()).sum()
+        (0..self.voltages.len())
+            .filter(|&n| {
+                let s = self.node_section[n];
+                let p = &self.parts[if s == u32::MAX { 0 } else { s as usize }];
+                p.local_index.get(n).is_some_and(|x| x.is_none()) && p.hub.as_ref().map(|h| h.node) != Some(n)
+            })
+            .count()
     }
 
     pub(crate) fn multi_capacitor_linear_partitions(&self) -> f64 {
@@ -351,19 +369,62 @@ impl PartitionSolver for MultiHubSolver {
         self.parts.iter_mut().for_each(|p| p.reobserve_at(now));
     }
 
+    /// Each device is armed on its own section, in the order given; a
+    /// section with none is disarmed.
     fn arm_charge(&mut self, devices: Option<&[usize]>, now: f64) {
-        // One section's devices go to that section; anything wider is served
-        // by section 0 (NOTES: open for H2).
-        let s = match devices {
-            Some(ds) if !ds.is_empty() && ds.iter().all(|&d| self.device_owner(d) == self.device_owner(ds[0])) => self.device_owner(ds[0]),
-            _ => 0,
-        };
-        self.charge_section = s;
-        self.parts[s].arm_charge(devices, now);
+        self.charge_armed = devices.unwrap_or(&[]).iter().map(|&d| self.device_owner(d) as u32).collect();
+        for s in 0..self.parts.len() {
+            let mine: Vec<usize> = devices.unwrap_or(&[]).iter().copied().filter(|&d| self.device_owner(d) == s).collect();
+            self.parts[s].arm_charge((!mine.is_empty()).then_some(&mine[..]), now);
+        }
     }
 
+    /// Every armed section's take, merged into the armed order: `[t0, t1,
+    /// blocks, final times, flags]`, `t1` the latest section's.
     fn take_charge(&mut self, now: f64, out: &mut Vec<f64>) -> bool {
-        self.parts[self.charge_section].take_charge(now, out)
+        if self.charge_armed.is_empty() {
+            return false;
+        }
+        let mut takes: Vec<Option<(Vec<f64>, Vec<usize>)>> = vec![None; self.parts.len()];
+        for s in 0..self.parts.len() {
+            if !self.charge_armed.contains(&(s as u32)) {
+                continue;
+            }
+            let widths = self.parts[s].charge_widths();
+            let mut buf = Vec::new();
+            if !self.parts[s].take_charge(now, &mut buf) {
+                return false;
+            }
+            takes[s] = Some((buf, widths));
+        }
+        out.clear();
+        let first = takes.iter().flatten().next().expect("an armed section");
+        out.push(first.0[0]);
+        out.push(takes.iter().flatten().map(|t| t.0[1]).fold(f64::NEG_INFINITY, f64::max));
+        // Per section: where its next block, final time and flag start.
+        let mut at: Vec<[usize; 4]> = takes
+            .iter()
+            .map(|t| t.as_ref().map_or([0; 4], |(_, w)| {
+                let blocks: usize = w.iter().sum();
+                [2, 2 + blocks, 2 + blocks + w.len(), 0]
+            }))
+            .collect();
+        for &s in &self.charge_armed {
+            let (buf, w) = takes[s as usize].as_ref().expect("armed");
+            let a = &mut at[s as usize];
+            let width = w[a[3]];
+            out.extend_from_slice(&buf[a[0]..a[0] + width]);
+            a[0] += width;
+            a[3] += 1;
+        }
+        for k in [1, 2] {
+            for &s in &self.charge_armed {
+                let (buf, _) = takes[s as usize].as_ref().expect("armed");
+                out.push(buf[at[s as usize][k]]);
+                at[s as usize][k] += 1;
+            }
+        }
+        true
     }
 
     fn dynamic_snapshot(&self) -> Box<dyn std::any::Any> {
@@ -590,13 +651,29 @@ impl PartitionSolver for MultiHubSolver {
         self.parts.iter_mut().fold(false, |any, p| p.take_fixed_republish() | any)
     }
 
+    /// One solver's order across sections: channel 2 (tripped PTCs) by
+    /// device; the latch-ordered channels merged by `(since, device)`, each
+    /// section's own order kept.
     fn collect_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
+        use crate::slow::failures::RECORD_LEN;
         out.clear();
         let mut known = false;
-        let mut part = Vec::new();
+        let mut lists: Vec<Vec<f64>> = Vec::with_capacity(self.parts.len());
         for p in &mut self.parts {
+            let mut part = Vec::new();
             known |= p.collect_records(channel, now, &mut part);
-            out.extend_from_slice(&part);
+            lists.push(part);
+        }
+        let mut heads = vec![0usize; lists.len()];
+        let key = |r: &[f64]| if channel == 2 { (r[0], 0.0) } else { (r[3], r[0]) };
+        loop {
+            let next = (0..lists.len()).filter(|&s| heads[s] < lists[s].len()).min_by(|&a, &b| {
+                let (ka, kb) = (key(&lists[a][heads[a]..]), key(&lists[b][heads[b]..]));
+                ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let Some(s) = next else { break };
+            out.extend_from_slice(&lists[s][heads[s]..heads[s] + RECORD_LEN]);
+            heads[s] += RECORD_LEN;
         }
         known
     }
@@ -647,8 +724,24 @@ impl PartitionSolver for MultiHubSolver {
         crate::snapshot::HeapBytes::heap_bytes(self, w)
     }
 
+    /// Each section's records of its own devices, stably by device.
     fn carry_take(&self, now: f64, out: &mut Vec<f64>) {
-        self.parts.iter().for_each(|p| p.carry_take(now, out));
+        let mut all: Vec<(usize, Vec<f64>)> = Vec::new();
+        for (s, p) in self.parts.iter().enumerate() {
+            let mut buf = Vec::new();
+            p.carry_take(now, &mut buf);
+            let records = crate::carry::records(&buf).expect("a solver's own carry");
+            let mut at = 0;
+            for r in records {
+                let len = crate::carry::HEADER + r.values.len();
+                if self.device_owner(r.device) == s {
+                    all.push((r.device, buf[at..at + len].to_vec()));
+                }
+                at += len;
+            }
+        }
+        all.sort_by_key(|(d, _)| *d);
+        all.into_iter().for_each(|(_, words)| out.extend(words));
     }
 
     #[cfg(test)]
@@ -707,7 +800,7 @@ impl crate::snapshot::HeapBytes for MultiHubSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.channels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.holds, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_section, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.charge_section, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.charge_armed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buckets, w); }
         n
     }

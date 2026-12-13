@@ -285,6 +285,12 @@ impl PartitionedSolver {
         self.local_index[a].or(self.local_index[b]).map(|(p, _)| p)
     }
 
+    /// W3-H2: each armed device's words in a take's charge block (`1 + nch`),
+    /// in armed order; empty when nothing is armed.
+    pub(super) fn charge_widths(&self) -> Vec<usize> {
+        self.charge.as_ref().map_or(Vec::new(), |st| st.devs.iter().map(|d| 1 + d.nch).collect())
+    }
+
     /// W2b piece 4: arms the charge on `devices` (`None` disarms), from
     /// `now` on. Re-arming drops what was not taken.
     pub(crate) fn arm_charge_on(&mut self, devices: Option<&[usize]>, now: f64) {

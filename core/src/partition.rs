@@ -1450,6 +1450,15 @@ pub(crate) fn hub_sections(program: &Program) -> Result<Option<HubSections>, BoE
         }
         device_section.push(s);
     }
+    // W3-H2: a pinless record naming a device (its rating, its thermal
+    // model) rides with that device's section, which alone reads it.
+    for (i, device) in program.devices.iter().enumerate() {
+        if matches!(device.kind, kinds::RATING | kinds::THERMAL) {
+            if let Some(&s) = device.params.first().and_then(|&d| device_section.get(d as usize)) {
+                device_section[i] = s;
+            }
+        }
+    }
     Ok(Some(HubSections { count, device_section, node_section }))
 }
 

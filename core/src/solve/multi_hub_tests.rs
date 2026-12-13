@@ -179,3 +179,85 @@ fn two_bench_supplies_through_cc_exit_agree_with_each_alone_at_six_cadences() {
         assert!(v[2] > 4.0 && v[5] - v[3] > 9.0, "h {h}: {v:?}");
     }
 }
+
+// ---- W3-H2: the H1 composite gaps ------------------------------------------
+
+/// Contract stat 3 counts every fixed node once: node 0 and B's anchor
+/// (node 4). The rails (1, 5) are hub rails, the rest free.
+#[test]
+fn the_fixed_node_stat_counts_node_0_once_on_a_two_section_board() {
+    let e = Engine::load(&two_sections()).unwrap();
+    assert_eq!(e.stat(crate::engine::STAT_FIXED_NODES), 2.0);
+}
+
+/// W2c's carry on a two-section board loads (it declined -3 in H1) and the
+/// carried run continues where the first left off: each node within W0 of an
+/// engine that never stopped.
+#[test]
+fn a_carry_on_a_two_section_board_loads_and_continues_the_run() {
+    let mut run = Engine::load(&two_sections()).unwrap();
+    run.advance(3e-3).unwrap();
+    let carry = run.carry_take().unwrap().to_vec();
+    assert!(!carry.is_empty());
+    let mut p = two_sections();
+    p.carry = carry;
+    let mut resumed = Engine::load(&p).expect("a carried two-section board loads");
+    let (t0, t1) = (resumed.time(), 6e-3);
+    for (n, (&got, &want)) in resumed.voltages().iter().zip(run.voltages()).enumerate() {
+        assert!((got - want).abs() <= 1e-4 + 1e-3 * want.abs(), "at the carry, node {n}: {got} vs {want}");
+    }
+    run.advance(t1).unwrap();
+    resumed.advance(t0 + (t1 - 3e-3)).unwrap();
+    for (n, (&got, &want)) in resumed.voltages().iter().zip(run.voltages()).enumerate() {
+        assert!((got - want).abs() <= 1e-4 + 1e-3 * want.abs(), "3 ms on, node {n}: {got} vs {want}");
+    }
+    // Both cells' SoC came across: neither section restarted full.
+    assert!(resumed.voltages()[1] < 9.0 && resumed.voltages()[5] - resumed.voltages()[4] < 5.0);
+}
+
+/// A charge armed on devices of both sections: each device's charge, its
+/// final time and its flag, in the armed order, against each half alone.
+#[test]
+fn a_charge_spanning_sections_is_served_by_each_devices_own_section() {
+    let mut both = Engine::load(&two_sections()).unwrap();
+    let mut a = Engine::load(&program(4, section_a(1, 0, 0))).unwrap();
+    let mut b = Engine::load(&program(3, section_b(1, 0, 0))).unwrap();
+    // B's load resistor (device 9, B-alone 3), A's LED (4, with its channel),
+    // A's RC resistor (1).
+    both.charge_arm(&[9, 4, 1]).unwrap();
+    a.charge_arm(&[4, 1]).unwrap();
+    b.charge_arm(&[3]).unwrap();
+    for e in [&mut both, &mut a, &mut b] {
+        e.advance(2e-3).unwrap();
+    }
+    let (qa, qb) = (a.take_charge().to_vec(), b.take_charge().to_vec());
+    let q = both.take_charge().to_vec();
+    // a: [t0, t1, q4, ch.., q1, fin4, fin1, f4, f1]; b: [t0, t1, q3, fin3, f3].
+    let wa = qa.len() - 2 - 4;
+    let mut want = vec![qa[0], qa[1], qb[2]];
+    want.extend_from_slice(&qa[2..2 + wa]);
+    want.extend([qb[3], qa[2 + wa], qa[3 + wa], qb[4], qa[4 + wa], qa[5 + wa]]);
+    assert_eq!(q.len(), want.len(), "{q:?} vs {want:?}");
+    for (k, (&got, &w)) in q.iter().zip(&want).enumerate() {
+        agree(got, w, &format!("charge word {k}"));
+    }
+    assert!(q[2].abs() > 0.0 && q[3].abs() > 0.0);
+}
+
+/// Two identical sections whose shunts overload at the same instant: the
+/// records come back in device order (device 2 is section 1's, device 3
+/// section 0's), as one solver latches them, not section by section.
+#[test]
+fn records_from_two_sections_come_back_in_device_order() {
+    // Each shunt's 0.25 W rating rides with its resistor's section (a
+    // pinless record joined section 0 in H1, so B's shunt had none).
+    let rating = |device: usize| Device { kind: kinds::RATING, component_index: device, pins: vec![], params: vec![device as f64, 0.25, 10.0], blob: vec![] };
+    let d = vec![battery(0, 1, 0, 9.0, 0.5, 1e-3), battery(1, 3, 2, 9.0, 0.5, 1e-3), resistor(2, 3, 2, 10.0), resistor(3, 1, 0, 10.0), anchor(4, 2), rating(2), rating(3)];
+    let mut e = Engine::load(&program(4, d)).unwrap();
+    e.advance(2.0).unwrap();
+    for channel in [0, 3] {
+        let r = e.records(channel).unwrap().to_vec();
+        let devices: Vec<f64> = r.chunks(7).map(|c| c[0]).collect();
+        assert_eq!(devices, vec![2.0, 3.0], "channel {channel}: {r:?}");
+    }
+}
