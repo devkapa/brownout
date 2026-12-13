@@ -76,6 +76,47 @@ function requireAvr8(): Avr8Module {
 
 const CLOCK_HZ = 16_000_000;
 
+/**
+ * The Uno's and Nano's low fuse, 0xFF (Arduino AVR boards 1.8.7 boards.txt, `uno.bootloader.low_fuses` and both
+ * `nano.menu.cpu.atmega328*` entries): CKSEL[3:0] = 1111, low power crystal 8.0-16.0 MHz, and SUT[1:0] = 11
+ * (ATmega328/P datasheet Atmel-42735B 11/2016, Table 31-7 p.349-350, Table 13-3 p.51). EDGEIC5.
+ */
+export const AVR_LOW_FUSE = 0xff;
+
+/**
+ * The start-up from reset a low-power-crystal low fuse selects, in seconds at CLOCK_HZ and VCC = 5.0 V:
+ * ATmega328/P Atmel-42735B Table 13-4 p.52, the row CKSEL0 and SUT[1:0] pick, start-up time plus the additional
+ * delay from reset. The 65 ms and 4.1 ms are the watchdog-oscillator time-outs (8K and 512 cycles, Table 13-2 p.50).
+ * Sec 13.2.2 p.50: from reset the start-up sequence for the clock includes both the time-out delay and the start-up
+ * time. Only CKSEL[3:1] = 100-111 (low power crystal) is modelled. The core's twin is core/src/mcu/avr/host.rs
+ * avr_start_up_s, with the same table and the same arithmetic, so the two agree exactly.
+ */
+export function avrStartUpS(lowFuse: number): number {
+  if ((lowFuse & 0x0f) >> 1 < 0b100) throw new Error("not a low power crystal CKSEL");
+  const cksel0 = lowFuse & 1;
+  const sut = (lowFuse >> 4) & 0b11;
+  // [start-up CK, reset CK, reset time-out s] per Table 13-4, indexed by CKSEL0 * 4 + SUT.
+  const rows: ReadonlyArray<readonly [number, number, number]> = [
+    [258, 14, 4.1e-3],
+    [258, 14, 65e-3],
+    [1024, 14, 0],
+    [1024, 14, 4.1e-3],
+    [1024, 14, 65e-3],
+    [16 * 1024, 14, 0],
+    [16 * 1024, 14, 4.1e-3],
+    [16 * 1024, 14, 65e-3],
+  ];
+  const [startCk, resetCk, timeOutS] = rows[cksel0 * 4 + sut]!;
+  return timeOutS + (startCk + resetCk) / CLOCK_HZ;
+}
+
+/**
+ * The board's start-up from reset on its fuses: "Crystal Oscillator, slowly rising power", 16K CK + 14 CK + 65 ms =
+ * 66.024875 ms at 16 MHz. The board runs its first cycle this long after its power-up or reset, its pins inputs
+ * until then. The core's twin is core/src/mcu/avr/host.rs AVR_START_UP_S; the two must agree exactly.
+ */
+export const AVR_START_UP_S = avrStartUpS(AVR_LOW_FUSE);
+
 // Flash size for ATmega328P: 32 KiB = 0x8000 16-bit words.
 const FLASH_WORDS = 0x8000;
 const EEPROM_BYTES = 1024;

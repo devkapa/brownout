@@ -28,9 +28,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AVR_START_UP_S } from "../../../src/sim/engine/arduino.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { HeadlessRunner } from "../../../src/host/headless.js";
-import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import { cloneArduinoUnoPins, isArduinoBoardKind } from "../../../src/circuit/arduino.js";
 import { setMcuFirmware, setRp2040Module } from "../../../src/sim/engine/mcu.js";
 import { RP2040Mcu } from "../../../src/sim/engine/rp2040.js";
 
@@ -105,7 +106,9 @@ function outputs(engine: SimEngine, id = "u595"): number {
 function runFixed(circuit: SimCircuit, h: number, durationS: number): SimEngine {
   const engine = new SimEngine();
   engine.load(circuit);
-  const steps = Math.round(durationS / h);
+  // With a board, `durationS` of the sketch's own time: its cycle 0 runs AVR_START_UP_S after the load (EDGEIC5).
+  const lead = circuit.components.some((c) => isArduinoBoardKind(c.kind)) ? AVR_START_UP_S : 0;
+  const steps = Math.round((lead + durationS) / h);
   for (let i = 0; i < steps; i++) engine.step(h);
   return engine;
 }
@@ -143,7 +146,9 @@ function runDigest(circuit: SimCircuit, h: number, durationS: number, withoutRea
   }
   engine.load(circuit);
   const digest = createHash("sha1");
-  const steps = Math.round(durationS / h);
+  // With a board, `durationS` of the sketch's own time: its cycle 0 runs AVR_START_UP_S after the load (EDGEIC5).
+  const lead = circuit.components.some((c) => isArduinoBoardKind(c.kind)) ? AVR_START_UP_S : 0;
+  const steps = Math.round((lead + durationS) / h);
   for (let i = 0; i < steps; i++) {
     engine.step(h);
     digest.update(stepRecord(engine, circuit) + "\n");
@@ -194,7 +199,7 @@ describe("an Arduino reading a 74HC165 mid-step", () => {
   it("shows the byte under the host's adaptive stepping", () => {
     const runner = new HeadlessRunner();
     runner.load(readbackBoard(HEX_FULL));
-    runner.run({ durationS: 5e-3 });
+    runner.run({ durationS: AVR_START_UP_S + 5e-3 });
     expect(outputs(runner.engine)).toBe(0xb2);
   });
 

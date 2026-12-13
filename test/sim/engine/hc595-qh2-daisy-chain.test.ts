@@ -34,6 +34,7 @@ import {
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 import rawCatalog from "../../helpers/catalog.js";
 import type { PartCatalog } from "../../../src/circuit/types.js";
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 
 const catalog = rawCatalog as unknown as PartCatalog;
 
@@ -183,7 +184,7 @@ const SHIFTED = [0x01, 0x03, 0x06, 0x0d, 0x1b, 0x36, 0x6d, 0xdb, 0xb6, 0x6d, 0xd
 
 describe("74HC595 QH' daisy chain (pulse-driven)", () => {
   it("carries the first byte sent to the far chip", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(chainBoard({
       srclk: "clk",
       rclk: "latch",
@@ -207,7 +208,7 @@ describe("74HC595 QH' daisy chain (pulse-driven)", () => {
   });
 
   it("shows QH' at the eighth-stage bit as bits shift out of it", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(board({ srclk: "clk", rclk: "later", ser: "data", sources: [clock(), data(), pulse("later", { td: 100e-3 })] }));
     // After each clock past the eighth, QH' is the SER bit from seven
     // clocks earlier — the bits shifted out so far (SHIFTED above).
@@ -226,7 +227,7 @@ describe("74HC595 QH' daisy chain (pulse-driven)", () => {
   it("keeps QH' driven while /OE disables the eight outputs", () => {
     // The OE gate sits after the storage register and gates only QA-QH
     // (SCLS041J, Table 8-1); the block diagram branches QH' off before it.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(board({
       srclk: "clk",
       rclk: "later",
@@ -242,7 +243,7 @@ describe("74HC595 QH' daisy chain (pulse-driven)", () => {
   });
 
   it("keeps QH' on the shift register when tied clocks lag the storage register", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(board({ srclk: "clk", rclk: "clk", ser: "data", sources: [clock(), data()] }));
     // After the tenth tied clock the outputs show the register from clock 9
     // (0xB6, SCLS041J section 8.1) while the shift register holds 0x6D:
@@ -326,7 +327,7 @@ function pacedShiftOut(bytes: number[]): string {
 
 describe("74HC595 QH' daisy chain (MCU-driven)", () => {
   it("fills both chips when an Arduino shifts 16 bits, one clock per step", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load({
       components: [
         {
@@ -394,7 +395,7 @@ describe("74HC595 QH' small-signal stage", () => {
     const c = 1e-6;
     const fPole = g / (2 * Math.PI * c);
 
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load({
       components: [
         { id: "vcc", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } },

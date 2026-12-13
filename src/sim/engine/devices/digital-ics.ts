@@ -102,13 +102,27 @@ export const EEPROM_T_WC: Readonly<Record<"28c16" | "28c256", number>> = {
   "28c256": 10e-3,
 };
 
-// The EEPROMs' VCC sense: "When VCC is below 3.8 V (typical) the write
+// The EEPROMs' VCC sense: "if VCC is below 3.8V (typical) the write
 // function is inhibited" (AT28C16 Atmel doc 0540B p.2 "Write Protection";
 // AT28C256 Atmel doc 0006M p.4 sec 4.6.1). The engine's power window
 // (0.9 x the 4.5 V minimum) already keeps the part off below it; what the
 // sense adds is that an edge history frozen through an outage below 3.8 V
 // is not carried to the power-up (EDGEIC5).
 export const EEPROM_WRITE_INHIBIT_V = 3.8;
+
+// The EEPROMs' VCC power-on delay: "once VCC has reached 3.8V the device
+// will automatically time out 5 ms (typical) before allowing a byte write"
+// (AT28C16 doc 0540B p.2 "Write Protection" (b); AT28C256 doc 0006M p.4 sec
+// 4.6.1 (b)). No write is accepted before EepromState.writesFrom: this
+// delay at power-on (the simulation starts at 0 with the supply up), or
+// after the supply was below the 3.8 V sense, the delay from the first
+// powered step (EDGEIC5).
+export const EEPROM_POWER_ON_DELAY_S = 5e-3;
+
+/** The time from which the part accepts a write (EDGEIC5; absent: power-on). */
+function eepromWritesFrom(st: EepromState): number {
+  return st.writesFrom ?? EEPROM_POWER_ON_DELAY_S;
+}
 
 // 28C256 software-data-protection unlock sequence (Atmel datasheet order).
 const SDP_ENABLE: Array<[number, number]> = [
@@ -1800,7 +1814,7 @@ function replayEepromMcuEdges(
       const ceLatch = after["/ce"] && !before["/ce"] && !before["/we"] && before["/oe"];
       const latched = st.latchedAddr ?? null;
       if (weLatch || ceLatch) st.latchedAddr = null;
-      if (!(weLatch || ceLatch) || st.writeCompletesAt !== null) return;
+      if (!(weLatch || ceLatch) || st.writeCompletesAt !== null || at < eepromWritesFrom(st)) return;
       const addr = latched ?? readAddr(before);
       let data = 0;
       for (let b = 0; b < 8; b++) if (before[`io${b}`]) data |= 1 << b;
@@ -1887,11 +1901,15 @@ export const eepromModel: DeviceModel = {
         off.lastWeHigh = true;
         off.lastCeHigh = true;
         off.latchedAddr = null;
+        off.writesFrom = Infinity;
       }
       return;
     }
     const st = ctx.state.eeproms.get(comp.id);
     if (!st) return;
+    // Powered again after the supply was below the 3.8 V sense: the
+    // power-on delay runs from here (EDGEIC5).
+    if (st.writesFrom === Infinity) st.writesFrom = ctx.simTime() + EEPROM_POWER_ON_DELAY_S;
 
     const oeLow = !ctx.logicHigh(comp, "/oe", x, power);
     const ceLow = !ctx.logicHigh(comp, "/ce", x, power);
@@ -1931,7 +1949,7 @@ export const eepromModel: DeviceModel = {
     const latched = st.latchedAddr ?? null;
     if (weLatch || ceLatch) st.latchedAddr = null;
 
-    if ((weLatch || ceLatch) && st.writeCompletesAt === null) {
+    if ((weLatch || ceLatch) && st.writeCompletesAt === null && ctx.simTime() >= eepromWritesFrom(st)) {
       const addr = latched ?? readAddr();
       let data = 0;
       for (let b = 0; b < 8; b++) {

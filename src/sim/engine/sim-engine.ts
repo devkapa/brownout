@@ -42,7 +42,7 @@ import {
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
 import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, pulseVoltage } from "./digital.js";
-import { ARDUINO_IO_PINS, type PinEvent } from "./arduino.js";
+import { ARDUINO_IO_PINS, AVR_START_UP_S, type PinEvent } from "./arduino.js";
 import { type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, mcuFactory } from "./mcu.js";
 import { type I2cDevice, Ssd1306 } from "./i2c-devices.js";
 import { Bmp280 } from "./bmp280.js";
@@ -563,6 +563,13 @@ export interface EepromState {
   sdpEnabled: boolean;
   sdpUnlocked: boolean;
   sdpStep: 0 | 1 | 2 | 3;
+  /**
+   * EDGEIC5, the VCC power-on delay (AT28C16 doc 0540B p.2, AT28C256 doc
+   * 0006M sec 4.6.1): no write is accepted before this time. Absent (a new
+   * part, or a snapshot from before it existed): EEPROM_POWER_ON_DELAY_S;
+   * Infinity while the supply is below the 3.8 V sense.
+   */
+  writesFrom?: number;
   dirty: boolean;
 }
 
@@ -3106,6 +3113,9 @@ export class SimEngine {
         this._mcuBootSimTime.delete(id);
       }
     }
+    for (const id of [...this._avrStartHold.keys()]) {
+      if (!circuit.components.some((c) => c.id === id && isArduinoBoardKind(c.kind))) this._avrStartHold.delete(id);
+    }
     for (const id of [...this._mcuClocks.keys()]) {
       if (!circuit.components.some((c) => c.id === id)) this._mcuClocks.delete(id);
     }
@@ -3528,7 +3538,7 @@ export class SimEngine {
               // cycle-event path can convert an absolute PinEvent.cycle into
               // absolute engine simTime (this.simTime hasn't advanced yet at
               // this point in load() — see _mcuBootSimTime declaration).
-              if (hexText) this._mcuBootSimTime.set(c.id, this.simTime);
+              if (hexText) this._avrBooted(c.id);
             }
           } else {
             this.state.arduinos.set(c.id, existing);
@@ -3537,7 +3547,7 @@ export class SimEngine {
           const built = mcuFactory(c.kind, { hex: hexText });
           if (built) {
             this.state.arduinos.set(c.id, built);
-            this._mcuBootSimTime.set(c.id, this.simTime);
+            this._avrBooted(c.id);
           }
         }
       }
@@ -5002,6 +5012,20 @@ export class SimEngine {
         if (still) this._mcuClockLost(id, mcu, still.cycles, h);
         continue;
       }
+      // EDGEIC5: an AVR board still in its start-up from reset runs nothing (its pins stay inputs); its boot time
+      // already stands that much later, so no clock is lost. The step the hold ends in runs only its rest.
+      let dt = h;
+      const hold = this._avrStartHold.get(id);
+      if (hold !== undefined) {
+        if (hold >= h) {
+          if (hold - h > 0) this._avrStartHold.set(id, hold - h);
+          else this._avrStartHold.delete(id);
+          mcu.clearStepPinEvents?.();
+          continue;
+        }
+        this._avrStartHold.delete(id);
+        dt = h - hold;
+      }
       if (recordStarts) this._mcuStepStartLevels.set(id, mcuPinLevels(mcu));
       const before = mcu.clock?.();
       // A registered clocked part this core both writes and reads gets a
@@ -5010,12 +5034,12 @@ export class SimEngine {
       // are pushed into the core's input path, so a read between two writes
       // (shiftIn) sees the level the writes produced.
       const readback = this._readbackCandidatesFor(id);
-      if (readback) this._stepMcuWithReadback(mcu, id, readback, h);
-      else mcu.step(h);
+      if (readback) this._stepMcuWithReadback(mcu, id, readback, dt);
+      else mcu.step(dt);
       // A board that is paused now ran only part of this advance, or none of it.
       if (before && mcu.pausedAt?.() != null) {
         const after = mcu.clock!();
-        this._mcuClockLost(id, mcu, after.cycles, h - (after.cycles - before.cycles) / after.hz);
+        this._mcuClockLost(id, mcu, after.cycles, dt - (after.cycles - before.cycles) / after.hz);
       }
     }
     if (recordStarts && this._mcuStepStartLevels.size > 0) this._mcuEdgesPending = true;
@@ -6064,7 +6088,9 @@ export class SimEngine {
       mcu.reset();
       // S18b — reset() rebuilds the core with its cycle counter back at 0
       // (both ArduinoMcu and RP2040Mcu), so the boot baseline moves too.
-      this._mcuBootSimTime.set(componentId, this.simTime);
+      const comp = this._componentById.get(componentId);
+      if (comp && isArduinoBoardKind(comp.kind)) this._avrBooted(componentId);
+      else this._mcuBootSimTime.set(componentId, this.simTime);
       this._mcuClocks.delete(componentId);
     }
   }
@@ -6082,6 +6108,19 @@ export class SimEngine {
    * alongside microbitDrives above.
    */
   private _mcuBootSimTime = new Map<string, number>();
+
+  /**
+   * EDGEIC5: the powered time an AVR board (Uno, Nano) still stands in its start-up from reset (AVR_START_UP_S,
+   * the ATmega328P datasheet's 16K CK + 14 CK + 65 ms on the boards' 0xFF low fuse). Set when a core boots (load,
+   * a new hex, resetArduino) and run down by powered steps only; an unpowered step loses its clock as before.
+   */
+  private _avrStartHold = new Map<string, number>();
+
+  /** A fresh AVR core: its cycle 0 runs AVR_START_UP_S of powered time from now (EDGEIC5). */
+  private _avrBooted(id: string): void {
+    this._mcuBootSimTime.set(id, this.simTime + AVR_START_UP_S);
+    this._avrStartHold.set(id, AVR_START_UP_S);
+  }
 
   /** Program-driven micro:bit edge-pin states (P0/P1/P2), pushed from the client
    *  embedded sim. Keyed by component id → { pinId → { mode, value } }. Runtime
