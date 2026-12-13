@@ -9464,142 +9464,105 @@
         {
           "describe": "transistor_overcurrent",
           "name": "latches once for a BJT carrying more than its catalog i_c_max and reports value against limit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "transistor_overcurrent",
           "name": "stays silent for a BJT at ~90% of its rating",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "transistor_overcurrent",
           "name": "latches for a MOSFET carrying more than its catalog i_c_max",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "nmos"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "transistor_overcurrent",
           "name": "stays silent for a MOSFET at ~90% of its rating",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "nmos"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "transistor_overcurrent",
           "name": "needs the over-rating to dwell: the load seed and a single step do not announce",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "transistor_overcurrent",
           "name": "does not change the solved trajectory",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "transistor_overcurrent",
           "name": "rolls back with restoreState and clears with resetFailures, re-latching afterwards",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "transistor_overcurrent",
           "name": "carries across a reload of the same component without re-announcing",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3: transistor_overcurrent and its transistors (bjt_npn, nmos) are W3 (W1g points 11 and 19.3); the core has no Rust warning producer in W1.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "W3-T2c: transistor_overcurrent has a Rust producer (settle.rs drives(), a StressDrive::Constant at rate 1 over i_c_max, recovery 0.25, dwell 1e-4 s as classic SC:690-731, latched through latch_warning so no stamp changes) and its kinds (bjt_npn, nmos) are in CORE_IMPLEMENTED_KINDS; core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "missing_flyback",
           "name": "latches at load for an inductor switched by a transistor with no diode across it",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "inductor",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3 (orchestrator ruling, W1g round 2): missing_flyback moves to W3. Every case switches its winding with a W3 transistor (bjt_npn or nmos), so none can join at W1h, whatever the inductor (W1h) or the relay and dc_motor (later waves) do; the diode in some cases is not in the W1 plan's kind table either. The facade path ships in W1g (W1g point 11).",
-          "package": "W3-T",
-          "blockedBy": [
-            "P0-MAG",
-            "W3-T"
-          ]
+          "reason": "W3-T2c: the facade derives missing_flyback with classic's own helper (src/core/failures.ts flybackTopology / WarningLedger.evaluateStatic, W1g point 11), so no Rust producer is needed; the case was blocked only on its kinds (inductor P0-MAG, diode W3-D1, bjt_npn/nmos W3-T), all in CORE_IMPLEMENTED_KINDS now. Core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "missing_flyback",
           "name": "stays silent when a diode clamps the coil, and clears once one is added",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "inductor",
@@ -9607,18 +9570,12 @@
             "bjt_npn",
             "diode"
           ],
-          "reason": "W3 (orchestrator ruling, W1g round 2): missing_flyback moves to W3. Every case switches its winding with a W3 transistor (bjt_npn or nmos), so none can join at W1h, whatever the inductor (W1h) or the relay and dc_motor (later waves) do; the diode in some cases is not in the W1 plan's kind table either. The facade path ships in W1g (W1g point 11).",
-          "package": "W3-T",
-          "blockedBy": [
-            "P0-MAG",
-            "W3-D1",
-            "W3-T"
-          ]
+          "reason": "W3-T2c: the facade derives missing_flyback with classic's own helper (src/core/failures.ts flybackTopology / WarningLedger.evaluateStatic, W1g point 11), so no Rust producer is needed; the case was blocked only on its kinds (inductor P0-MAG, diode W3-D1, bjt_npn/nmos W3-T), all in CORE_IMPLEMENTED_KINDS now. Core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "missing_flyback",
           "name": "stays silent for an inductor that nothing switches, or whose switch node carries a freewheeling diode",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "inductor",
@@ -9626,13 +9583,7 @@
             "nmos",
             "diode"
           ],
-          "reason": "W3 (orchestrator ruling, W1g round 2): missing_flyback moves to W3. Every case switches its winding with a W3 transistor (bjt_npn or nmos), so none can join at W1h, whatever the inductor (W1h) or the relay and dc_motor (later waves) do; the diode in some cases is not in the W1 plan's kind table either. The facade path ships in W1g (W1g point 11).",
-          "package": "W3-T",
-          "blockedBy": [
-            "P0-MAG",
-            "W3-D1",
-            "W3-T"
-          ]
+          "reason": "W3-T2c: the facade derives missing_flyback with classic's own helper (src/core/failures.ts flybackTopology / WarningLedger.evaluateStatic, W1g point 11), so no Rust producer is needed; the case was blocked only on its kinds (inductor P0-MAG, diode W3-D1, bjt_npn/nmos W3-T), all in CORE_IMPLEMENTED_KINDS now. Core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         },
         {
           "describe": "missing_flyback",
@@ -9655,19 +9606,14 @@
         {
           "describe": "missing_flyback",
           "name": "is re-derived and re-announced by resetFailures while the topology still holds",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "inductor",
             "resistor",
             "bjt_npn"
           ],
-          "reason": "W3 (orchestrator ruling, W1g round 2): missing_flyback moves to W3. Every case switches its winding with a W3 transistor (bjt_npn or nmos), so none can join at W1h, whatever the inductor (W1h) or the relay and dc_motor (later waves) do; the diode in some cases is not in the W1 plan's kind table either. The facade path ships in W1g (W1g point 11).",
-          "package": "W3-T",
-          "blockedBy": [
-            "P0-MAG",
-            "W3-T"
-          ]
+          "reason": "W3-T2c: the facade derives missing_flyback with classic's own helper (src/core/failures.ts flybackTopology / WarningLedger.evaluateStatic, W1g point 11), so no Rust producer is needed; the case was blocked only on its kinds (inductor P0-MAG, diode W3-D1, bjt_npn/nmos W3-T), all in CORE_IMPLEMENTED_KINDS now. Core-vs-classic records in test/core/transistor-overcurrent.test.ts."
         }
       ]
     },

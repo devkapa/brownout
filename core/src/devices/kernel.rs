@@ -1343,6 +1343,23 @@ impl KernelSet {
         out
     }
 
+    /// Device `device`'s `elementI` at the published voltages, a dynamic
+    /// device's charge currents `charge(device)` included, as
+    /// [`Self::publish_element_currents_charged`] publishes it; `None` when
+    /// it is not in the set. W3-T2c: the transistors' overcurrent warning
+    /// reads it (classic's `ctx.elementCurrent`, SC:714).
+    pub(crate) fn device_element_current(&self, device: usize, voltages: &[f64], charge: &ChargeAt) -> Option<f64> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device {
+                let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
+                let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                out = Some(p.k.element_current(&v[..p.t()], &e));
+            }
+        });
+        out
+    }
+
     /// The draw of the direct rail devices `devices` (ascending device
     /// indices) at rail `u` ([`Placed::rail_draw`]), summed in family then
     /// placement order, with its slope; `far(node, g)` per far terminal.

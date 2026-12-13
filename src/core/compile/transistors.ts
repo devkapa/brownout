@@ -7,7 +7,13 @@
  *   1e-16, 100, 1, 1, 1; the catalog's `Is = 1e-14` reaches a part only
  *   through its placed params, Q-W3-11);
  * - `earlyVoltage`: `modelParam` (rule 3): params, then the exact-uid
- *   catalog part's `default_params`, then 0 (no Early effect).
+ *   catalog part's `default_params`, then 0 (no Early effect);
+ * - `i_c_max` (W3-T2c): the overcurrent warning's limit, classic's
+ *   `ctx.electricalSpecs(comp)?.i_c_max` (SC:712, `specsForComponent`: the
+ *   catalog part's `electrical_specs`, 0.6 A on `bjt-npn` and `bjt-pnp`); 0
+ *   (no rating, no warning) when absent or not positive. Read at the load:
+ *   classic re-reads it every step, so a part library swapped mid-run is seen
+ *   by the core at the next load only.
  *
  * Pins are POSITIONAL (`pins[0]` collector, `pins[1]` base, `pins[2]`
  * emitter, SC:739-748); a part with fewer than three is declined, as classic
@@ -62,7 +68,7 @@ export function compileBjt(built: CoreNodeBuild, openKeys: ReadonlySet<string>, 
   return {
     ok: true,
     pins: [0, 1, 2].map((i) => buildPinRecord(built, openKeys, component.kind, component.id, component.pins[i]!.id)),
-    params: [values.Is, values.betaF, values.betaR, values.nF, values.nR, values.earlyVoltage],
+    params: [values.Is, values.betaF, values.betaR, values.nF, values.nR, values.earlyVoltage, transistorCurrentLimit(component)],
   };
 }
 

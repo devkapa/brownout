@@ -472,9 +472,9 @@ export const CORE_EEPROM_SIZE: Readonly<Record<string, number>> = { "28c16": 204
  */
 export const CORE_LED_PARAM = { vf: 0, n: 1, iRated: 2, isSet: 3, is: 4, burnt: 5 } as const;
 export const CORE_LED_PARAM_COUNT = 6;
-/** BJT params (W3-T1; core/src/kinds.rs `bjt_param`): pins C, B, E positional, no blob. */
-export const CORE_BJT_PARAM = { is: 0, betaF: 1, betaR: 2, nF: 3, nR: 4, earlyVoltage: 5 } as const;
-export const CORE_BJT_PARAM_COUNT = 6;
+/** BJT params (W3-T1; core/src/kinds.rs `bjt_param`): pins C, B, E positional, no blob. `iCMax` 0: no rating (W3-T2c). */
+export const CORE_BJT_PARAM = { is: 0, betaF: 1, betaR: 2, nF: 3, nR: 4, earlyVoltage: 5, iCMax: 6 } as const;
+export const CORE_BJT_PARAM_COUNT = 7;
 /** MOS params (W3-T2; core/src/kinds.rs `mos_param`): pins D, G, S positional, no blob. `iCMax` 0: no rating. */
 export const CORE_MOS_PARAM = { vto: 0, k: 1, lambda: 2, cgs: 3, cgd: 4, bodyDiodeVf: 5, iCMax: 6 } as const;
 export const CORE_MOS_PARAM_COUNT = 7;

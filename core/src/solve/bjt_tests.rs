@@ -28,7 +28,7 @@ fn resistor(ci: usize, a: usize, b: usize, r: f64) -> Device {
 
 /// The record `[is, betaF, betaR, nF, nR, earlyVoltage]`, pins C, B, E.
 fn bjt(kind: u32, ci: usize, c: usize, b: usize, e: usize, m: Model) -> Device {
-    Device { kind, component_index: ci, pins: vec![pin(c), pin(b), pin(e)], params: vec![m.is, m.bf, m.br, 1.0, 1.0, m.va], blob: vec![] }
+    Device { kind, component_index: ci, pins: vec![pin(c), pin(b), pin(e)], params: vec![m.is, m.bf, m.br, 1.0, 1.0, m.va, 0.0], blob: vec![] }
 }
 
 fn program(node_count: usize, devices: Vec<Device>) -> Program {
@@ -243,4 +243,46 @@ fn t1_pnp_emitter_on_a_rail_loads_from_a_cold_base() {
     with_cap.push(Device { kind: kinds::CAPACITOR, component_index: 5, pins: vec![pin(4), pin(0)], params: vec![1e-6, 0.0, 0.0], blob: vec![] });
     let mut e = Engine::load(&program(5, with_cap)).expect("the stage with a collector capacitor loads");
     e.advance(1e-3).expect("and advances");
+}
+
+/// W3-T2c: `transistor_overcurrent` (classic SC:690-731) on the core. The low-side
+/// NPN switch of engine-warnings.test.ts (5 V, rc 3.3 ohm, rb 100 ohm, the catalog
+/// NPN) carries about 1.45 A against `i_c_max` 0.6 A: the warning latches on channel
+/// 1 after 1e-4 s of dwell (`since` 1e-4, the integral crossing at the dwell from the
+/// load), with `value` the collector current and `limit` the rating, and the solved
+/// trajectory is the same float as without a rating. At rc 9 ohm (about 0.54 A) and
+/// with no rating it stays silent.
+#[test]
+fn t2c_transistor_overcurrent_latches_after_the_dwell_and_changes_nothing() {
+    let rated = |rc: f64, limit: f64| {
+        let mut q = bjt(kinds::BJT_NPN, 3, 2, 3, 0, CATALOG_NPN);
+        q.params[kinds::bjt_param::I_C_MAX] = limit;
+        program(4, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, rc), resistor(2, 1, 3, 100.0), q])
+    };
+    let run = |p: &Program, t: f64| {
+        let mut e = Engine::load(p).expect("the program loads");
+        let mut k = 1;
+        while (k as f64) * 1e-5 <= t + 1e-12 {
+            e.advance(k as f64 * 1e-5).expect("advances");
+            k += 1;
+        }
+        let w = e.records(1).expect("channel 1").to_vec();
+        (e.voltages().to_vec(), e.currents().to_vec(), w)
+    };
+    let (v_on, i_on, w_on) = run(&rated(3.3, 0.6), 2e-3);
+    let (v_off, i_off, w_off) = run(&rated(3.3, 0.0), 2e-3);
+    let ic = i_on[3];
+    assert!(ic > 1.3 && ic < 1.6, "Ic {ic}");
+    assert_eq!(w_off, Vec::<f64>::new(), "no rating, no warning");
+    assert_eq!(w_on.len(), 7, "one record: {w_on:?}");
+    let [device, code, pin, since, value, limit, aux] = w_on[..] else { unreachable!() };
+    assert_eq!((device, code, pin, aux), (3.0, 1.0, -1.0, 0.0));
+    assert!((since - 1e-4).abs() <= 1e-5, "since {since}");
+    assert!((value - ic).abs() <= w0i(ic), "value {value} vs Ic {ic}");
+    assert_eq!(limit, 0.6);
+    assert_eq!(v_on, v_off, "the warning changes no voltage");
+    assert_eq!(i_on, i_off, "nor any current");
+    let (_, i_90, w_90) = run(&rated(9.0, 0.6), 5e-3);
+    assert!(i_90[3] > 0.5 && i_90[3] < 0.6, "Ic {}", i_90[3]);
+    assert_eq!(w_90, Vec::<f64>::new(), "silent at ~90 %");
 }

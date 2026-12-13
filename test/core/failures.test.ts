@@ -302,8 +302,27 @@ describe("rail_ic_power_chatter: a chip sliding along its power floor (ruling R9
         detail: "Supply stuck at 4.28 V (limit 20 mA)",
       },
     });
-    expect(() => warningFromRecord(record(1, 1, -1, 0, 0, 0), names)).toThrow(/no Rust producer/);
+    // W3-T2c: transistor_overcurrent has a Rust producer; missing_flyback (the facade's) still has none.
+    expect(() => warningFromRecord(record(1, 2, -1, 0, 0, 0), names)).toThrow(/no Rust producer/);
     expect(() => warningFromRecord(record(1, 9, -1, 0, 0, 0), names)).toThrow(/no Rust producer/);
+  });
+
+  it("decodes a transistor_overcurrent record with classic's literal (SC:725-730), collector or drain by kind", () => {
+    const names: RecordNames = { devices: [{ componentId: "q1", kind: "bjt_npn" }, { componentId: "m1", kind: "pmos" }] };
+    expect(warningFromRecord(record(0, 1, -1, 1.1e-4, 1.4537, 0.6), names)).toEqual({
+      key: "transistor_overcurrent\u0000q1\u0000",
+      warning: {
+        componentId: "q1",
+        code: "transistor_overcurrent",
+        since: 1.1e-4,
+        value: 1.4537,
+        limit: 0.6,
+        message: "q1 is carrying 1454 mA of collector current against its 600 mA rating.",
+      },
+    });
+    expect(warningFromRecord(record(1, 1, -1, 2e-4, 5.5, 5), names).warning.message).toBe(
+      "m1 is carrying 5500 mA of drain current against its 5000 mA rating.",
+    );
   });
 });
 

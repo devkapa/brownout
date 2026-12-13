@@ -1,17 +1,27 @@
 //! The Rust warning channel (G2a): core/README.md, W1g kernel semantics,
 //! point 11; "C ABI", `bo_engine_records` channel 1.
 //!
-//! `transistor_overcurrent` is W3, and `missing_flyback` is a static topology
-//! check over nets, kinds and the inductance param that the facade derives
-//! with classic's own helper (point 11): neither has a Rust producer. The one
-//! producer is `rail_ic_power_chatter` (ruling R92, R53): a chip that slides
-//! along its power floor (W1c point 1a), latched in the slow state's book
-//! (`SlowState::latch_warning`) where the solver commits the slide.
+//! `missing_flyback` is a static topology check over nets, kinds and the
+//! inductance param that the facade derives with classic's own helper (point
+//! 11): it has no Rust producer. Two kinds do, each latched in the slow
+//! state's book (`SlowState::latch_warning`), which never changes a stamp:
+//! `rail_ic_power_chatter` (ruling R92, R53), a chip that slides along its
+//! power floor (W1c point 1a), where the solver commits the slide; and
+//! `transistor_overcurrent` (W3-T2c), a stress integrator on a BJT's or
+//! MOSFET's `elementI` against its `i_c_max` (solve/settle.rs `drives`).
 
-/// Warning codes of `bo_engine_records` channel 1. The first two are
-/// reserved: no kind produces either in Rust.
+/// `transistor_overcurrent`'s dwell (s) and its bleed rate under the rating,
+/// classic's `TRANSISTOR_OVERCURRENT_DWELL_S` and `_RECOVERY` (SC:696-697):
+/// `S' = 1` while `|I| > i_c_max`, else `S' = -0.25`, latched at 1e-4 s.
+pub const TRANSISTOR_OVERCURRENT_DWELL: f64 = 1e-4;
+pub const TRANSISTOR_OVERCURRENT_RECOVERY: f64 = 0.25;
+
+/// Warning codes of `bo_engine_records` channel 1. `MissingFlyback` is
+/// reserved: no kind produces it in Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarningKind {
+    /// A transistor over its catalog rating for the dwell (W3-T2c): `value`
+    /// `|elementI|` (A) at the latch, `limit` the `i_c_max`, `pin` -1, `aux` 0.
     TransistorOvercurrent = 1,
     MissingFlyback = 2,
     /// A chip sliding along its power floor (ruling R92): `value` the floor

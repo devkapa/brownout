@@ -268,7 +268,7 @@ mod tests {
     fn t1_classic_bjt_handler_golden_replays_through_the_kernel() {
         let (mut worst_ulp, mut worst_rhs) = (0u64, 0.0f64);
         for (n, &(kind, record, t_c, old, x, a_want, b_want, current, limited)) in GOLDEN_ROWS.iter().enumerate() {
-            let device = Device { kind, component_index: 0, pins: vec![pin(1), pin(2), pin(3)], params: record.to_vec(), blob: vec![] };
+            let device = Device { kind, component_index: 0, pins: vec![pin(1), pin(2), pin(3)], params: record.iter().copied().chain([0.0]).collect(), blob: vec![] }; // + i_c_max 0 (W3-T2c): the golden rows predate the slot
             assert!(crate::kinds::shape(kind).is_some_and(|s| (s.check)(3, &device.params, &[]).is_ok()), "row {n}: the record is accepted");
             assert_eq!(crate::devices::kernel::family_of(kind), Some(crate::devices::kernel::KernelFamily::Bjt), "row {n}: the kind places as the BJT kernel");
             let k = Bjt::from_device(&device, t_c);
@@ -305,7 +305,7 @@ mod tests {
     fn t1_an_open_base_stamps_and_reads_nothing() {
         let mut base = pin(2);
         base.flags = crate::program::PIN_FLAG_OPEN;
-        let device = Device { kind: kinds::BJT_NPN, component_index: 0, pins: vec![pin(1), base, pin(3)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0], blob: vec![] };
+        let device = Device { kind: kinds::BJT_NPN, component_index: 0, pins: vec![pin(1), base, pin(3)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0, 0.0], blob: vec![] };
         let k = Bjt::from_device(&device, 25.0);
         let (a, b, _, e) = stamp_of(&k, &[5.0, 0.7, 0.0]);
         assert!(a.iter().chain(&b).all(|&x| x == 0.0) && k.element_current(&[5.0, 0.7, 0.0], &e) == 0.0);
@@ -316,7 +316,7 @@ mod tests {
     /// the solve cannot move puts the emitter and collector about it.
     #[test]
     fn t1_limiting_about_a_fixed_base_gives_classic_s_junction_pair() {
-        let device = Device { kind: kinds::BJT_PNP, component_index: 0, pins: vec![pin(1), pin(2), pin(3)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0], blob: vec![] };
+        let device = Device { kind: kinds::BJT_PNP, component_index: 0, pins: vec![pin(1), pin(2), pin(3)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0, 0.0], blob: vec![] };
         let k = Bjt::from_device(&device, 25.0);
         let (old, new) = ([-5.0, -0.6, 0.0], [-5.0, -1.5, 0.0]);
         let mut classic = new;

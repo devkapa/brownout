@@ -792,7 +792,10 @@ pub mod led_param {
 /// `bjt_npn` / `bjt_pnp` params (W3-T1), classic's `bjtModel` reads
 /// resolved by the compiler (w3-classic-semantics.md 3.1): `Is` at 25 C,
 /// the two betas and emission coefficients, the Early voltage (0 or less:
-/// none).
+/// none), and (W3-T2c) the overcurrent warning's `i_c_max` (A; 0: no rating,
+/// no warning), classic's `ctx.electricalSpecs(comp)?.i_c_max` (SC:712: the
+/// catalog part's `electrical_specs.i_c_max`, e.g. `bjt-npn` 0.6 A), as
+/// `mos_param::I_C_MAX` carries it.
 pub mod bjt_param {
     pub const IS: usize = 0;
     pub const BETA_F: usize = 1;
@@ -800,7 +803,8 @@ pub mod bjt_param {
     pub const N_F: usize = 3;
     pub const N_R: usize = 4;
     pub const EARLY: usize = 5;
-    pub const COUNT: usize = 6;
+    pub const I_C_MAX: usize = 6;
+    pub const COUNT: usize = 7;
 }
 
 /// `nmos` / `pmos` params (W3-T2), classic's `mosfetModel` reads resolved
@@ -887,6 +891,9 @@ fn bjt_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
     }
     if !(params[IS] >= 0.0) {
         return Err(format!("bjt is must be >= 0, got {}", params[IS]));
+    }
+    if !(params[I_C_MAX] >= 0.0 && params[I_C_MAX].is_finite()) {
+        return Err(format!("bjt i_c_max must be finite and >= 0, got {}", params[I_C_MAX]));
     }
     Ok(())
 }
