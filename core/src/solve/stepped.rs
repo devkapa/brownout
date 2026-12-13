@@ -7787,6 +7787,58 @@ fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &
     (ratio, ringing, rest)
 }
 
+/// W3-D1c: the currents a junction partition's step-doubling pair is judged
+/// on besides its node voltages and charges, where [`compare_pair`] reads no
+/// current (`trap_run` false: an iterated partition under the default
+/// backward Euler option). Each junction's current and each capacitor's
+/// series current, coarse against fine, as `ABS_CURRENT + REL_TOL / 2 |i|`.
+/// The node's own tolerance does not hold them: a junction's current moves
+/// by `dv / VtN` of itself (2.6 % per 100 uV at n = 1, and REL_TOL of a 4 V
+/// node is 4 mV), and a capacitor's tail current of a few uA through a few
+/// hundred ohm is a few uV. Half of REL_TOL because the estimate bounds each
+/// step's error and a knee's current gathers it over the ramp: at REL_TOL the
+/// diode skeleton's d1 was 1.20 W0 off its fine reference at 78 us and the
+/// LED pair's 2.88 W0 at 115 us, at REL_TOL / 2 every sample of the
+/// fourteen junction + RC boards in fineref_tests.rs is within 0.87 W0
+/// (ship-logs/w3d1c, NOTES).
+fn junction_partition_currents(shape: &DynShape, bnd: &Bnd, coarse: &StepResult, fine: &StepResult) -> f64 {
+    let (mode, abs, rel) = junction_check_mode();
+    let mut ratio = 0.0f64;
+    if mode & 1 != 0 {
+        for j in &shape.junctions {
+            let i = |x: &[f64]| j.law.current(pin_voltage(&j.anode, x, bnd) - pin_voltage(&j.cathode, x, bnd));
+            let (ci, fi) = (i(&coarse.x), i(&fine.x));
+            ratio = ratio.max((ci - fi).abs() / (abs + rel * ci.abs().max(fi.abs())));
+        }
+    }
+    if mode & 2 != 0 {
+        for k in 0..shape.capacitors.len() {
+            let (ci, fi) = (coarse.i[k], fine.i[k]);
+            ratio = ratio.max((ci - fi).abs() / (abs + rel * ci.abs().max(fi.abs())));
+        }
+    }
+    ratio
+}
+
+#[cfg(not(test))]
+#[inline]
+fn junction_check_mode() -> (u8, f64, f64) {
+    (7, ABS_CURRENT, 0.5 * REL_TOL)
+}
+
+/// Test builds read `W3D1C_MODE` (bit 0 junction currents, bit 1 capacitor
+/// series currents, bit 2 the extrapolated TR-BDF2 commit; 0 is the step
+/// control before W3-D1c), `W3D1C_ABS` and `W3D1C_REL`, so one build
+/// measures each variant (fineref_tests.rs).
+#[cfg(test)]
+fn junction_check_mode() -> (u8, f64, f64) {
+    static MODE: std::sync::OnceLock<(u8, f64, f64)> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let read = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        (read("W3D1C_MODE", 7.0) as u8, read("W3D1C_ABS", ABS_CURRENT), read("W3D1C_REL", 0.5 * REL_TOL))
+    })
+}
+
 /// One attempt at the step-doubling trio at `h`: the result to commit, its
 /// error ratio, the first half step the committed second half continues
 /// from (`None` when the committed result is the one step over `h`), the
@@ -7846,7 +7898,20 @@ fn attempt_step(
         other => other?,
     };
 
-    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), trap_run);
+    let (mut ratio, ringing, mut rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), trap_run);
+    let junction_partition = !trap_run && !shape.junctions.is_empty();
+    if junction_partition {
+        let r = junction_partition_currents(shape, &ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h), &coarse, &fine);
+        ratio = ratio.max(r);
+        rest = rest.max(r);
+    }
+    // W3-D1c: a junction partition's TR-BDF2 pair commits its Richardson
+    // extrapolation, as a linear partition's does past the trapezoid's guard
+    // (CAPERR4; L-stable, so no rate guard). The fine half alone carried a
+    // relative error that grows step by step through an RC decay: the diode
+    // skeleton's tail after its switch closed read 1.2 W0 on the node and
+    // 4.7 W0 on c1 even with the current terms above; extrapolated, 0.02 W0.
+    let junction_extrap = junction_partition && junction_check_mode().0 & 4 != 0 && !at_floor && ic_ctx.cc.is_none() && coarse.stage.is_some() && fine.stage.is_some();
     #[cfg(test)]
     LAST_DIFF.with(|d| *d.borrow_mut() = coarse.x.iter().zip(&fine.x).map(|(c, f)| c - f).collect());
     if let Some(c) = coarse_x {
@@ -7872,6 +7937,9 @@ fn attempt_step(
             }
             return Ok((ex, ratio, Some(mid), ringing, rest));
         }
+    }
+    if junction_extrap {
+        return Ok((extrapolate_trbdf2(coarse, fine, vc0, shape_n), ratio, Some(mid), ringing, rest));
     }
     Ok((fine, ratio, Some(mid), ringing, rest))
 }
@@ -7910,6 +7978,12 @@ fn attempt_trbdf2_extrapolated(
     if let Some(c) = coarse_x {
         c.extend_from_slice(&coarse.x);
     }
+    Ok((extrapolate_trbdf2(coarse, fine, vc0, shape_n), ratio, Some(mid), 0.0, rest))
+}
+
+/// The Richardson extrapolation of a TR-BDF2 pair (CAPERR4), the fine end
+/// and the coarse step's gamma stage kept for the charge bill (CAPERR3).
+fn extrapolate_trbdf2(coarse: StepResult, fine: StepResult, vc0: &[f64], shape_n: usize) -> StepResult {
     let g = TRBDF2_GAMMA;
     let k = 1.0 / (g * (2.0 - g));
     let m = (1.0 - g) * (1.0 - g) * k;
@@ -7927,7 +8001,7 @@ fn attempt_trbdf2_extrapolated(
         ex.vc[i] += (ex.vc[i] - coarse.vc[i]) / 3.0;
         ex.i[i] += (ex.i[i] - coarse.i[i]) / 3.0;
     }
-    Ok((ex, ratio, Some(mid), 0.0, rest))
+    ex
 }
 
 /// Test log (CAPERR4): the end time of every accepted extrapolated step, and whether it was TR-BDF2.
