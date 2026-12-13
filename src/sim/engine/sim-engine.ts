@@ -42,7 +42,7 @@ import {
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
 import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, pulseVoltage } from "./digital.js";
-import { ARDUINO_IO_PINS, AVR_START_UP_S, type PinEvent } from "./arduino.js";
+import { ARDUINO_IO_PINS, AVR_START_UP_CYCLES, AVR_START_UP_S, type PinEvent } from "./arduino.js";
 import { type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, mcuFactory } from "./mcu.js";
 import { type I2cDevice, Ssd1306 } from "./i2c-devices.js";
 import { Bmp280 } from "./bmp280.js";
@@ -3113,9 +3113,6 @@ export class SimEngine {
         this._mcuBootSimTime.delete(id);
       }
     }
-    for (const id of [...this._avrStartHold.keys()]) {
-      if (!circuit.components.some((c) => c.id === id && isArduinoBoardKind(c.kind))) this._avrStartHold.delete(id);
-    }
     for (const id of [...this._mcuClocks.keys()]) {
       if (!circuit.components.some((c) => c.id === id)) this._mcuClocks.delete(id);
     }
@@ -5012,20 +5009,10 @@ export class SimEngine {
         if (still) this._mcuClockLost(id, mcu, still.cycles, h);
         continue;
       }
-      // EDGEIC5: an AVR board still in its start-up from reset runs nothing (its pins stay inputs); its boot time
-      // already stands that much later, so no clock is lost. The step the hold ends in runs only its rest.
-      let dt = h;
-      const hold = this._avrStartHold.get(id);
-      if (hold !== undefined) {
-        if (hold >= h) {
-          if (hold - h > 0) this._avrStartHold.set(id, hold - h);
-          else this._avrStartHold.delete(id);
-          mcu.clearStepPinEvents?.();
-          continue;
-        }
-        this._avrStartHold.delete(id);
-        dt = h - hold;
-      }
+      // EDGEIC5: an AVR board still in its start-up from reset runs nothing (its pins stay inputs); the core takes
+      // the hold's whole cycles off its owed ones (holdStartUp), so the step the hold ends in runs only its rest, and
+      // its boot time already stands that much later, so no clock is lost.
+      const dt = h;
       if (recordStarts) this._mcuStepStartLevels.set(id, mcuPinLevels(mcu));
       const before = mcu.clock?.();
       // A registered clocked part this core both writes and reads gets a
@@ -6110,16 +6097,13 @@ export class SimEngine {
   private _mcuBootSimTime = new Map<string, number>();
 
   /**
-   * EDGEIC5: the powered time an AVR board (Uno, Nano) still stands in its start-up from reset (AVR_START_UP_S,
-   * the ATmega328P datasheet's 16K CK + 14 CK + 65 ms on the boards' 0xFF low fuse). Set when a core boots (load,
-   * a new hex, resetArduino) and run down by powered steps only; an unpowered step loses its clock as before.
+   * A fresh AVR core (load, a new hex, resetArduino): its cycle 0 runs AVR_START_UP_CYCLES of powered time from now,
+   * the ATmega328P datasheet's 16K CK + 14 CK + 65 ms on the boards' 0xFF low fuse (EDGEIC5). The core holds the
+   * whole cycles itself (holdStartUp), run down by powered steps only; an unpowered step loses its clock as before.
    */
-  private _avrStartHold = new Map<string, number>();
-
-  /** A fresh AVR core: its cycle 0 runs AVR_START_UP_S of powered time from now (EDGEIC5). */
   private _avrBooted(id: string): void {
     this._mcuBootSimTime.set(id, this.simTime + AVR_START_UP_S);
-    this._avrStartHold.set(id, AVR_START_UP_S);
+    this.state.arduinos.get(id)?.holdStartUp?.(AVR_START_UP_CYCLES);
   }
 
   /** Program-driven micro:bit edge-pin states (P0/P1/P2), pushed from the client

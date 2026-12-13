@@ -158,6 +158,11 @@ export interface MicrocontrollerCore {
    * takes them all off.
    */
   setPinTargets?(targets: ReadonlyMap<string, PinTarget> | null): void;
+  /**
+   * EDGEIC5c (optional; the Arduino core has it): the next `cycles` whole cycles of stepped time are the start-up
+   * from reset, before the core's cycle 0.
+   */
+  holdStartUp?(cycles: number): void;
   /** CPU cycles run since the core (re)booted and its clock (optional; the Arduino core has it), to place bus events. */
   clock?(): { cycles: number; hz: number };
   /** Re-load the program image and clear runtime state. */
