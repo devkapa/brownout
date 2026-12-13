@@ -529,6 +529,25 @@ describe("P0-MAG: a thermistor's body temperature carries as classic's load() ca
     expect(mapCarry(records, from, to)).toEqual([rec(deviceOf(to, "th"), CARRY_FAMILY.kernelCharge, [4294902017, 2, 3.2, 0])]);
   });
 
+  it("maps a regime device's held regime (family 13, W3-G2) by id onto the same kind only, whatever its params", () => {
+    // `[coreKind, regime]`: the core seeds it onto its own kind and loads
+    // another kind in regime 0, so the host gates by id and host kind alone,
+    // as family 11. Before W3-G2 the family was not KNOWN here: a clamped
+    // regime device reloaded open on every reload.
+    const regime = CARRY_FAMILY.kernelRegime;
+    expect(regime).toBe(13);
+    const from = source(heater());
+    const records = [rec(deviceOf(from, "th"), regime, [4294904858, 1])];
+    const edited = heater();
+    const th = edited.components.find((c) => c.id === "th")!;
+    (th as { params: Record<string, unknown> }).params = { ...(th as { params: Record<string, unknown> }).params, rNominal: 220 };
+    const to = source(edited);
+    expect(mapCarry(records, from, to)).toEqual([rec(deviceOf(to, "th"), regime, [4294904858, 1])]);
+    expect(mapCarry(records, from, source(heater("th2")))).toEqual([]);
+    expect(mapCarry(records, from, source(heater("th", "resistor")))).toEqual([]);
+    expect(mapCarry([{ ...records[0]!, version: CARRY_VERSION + 1 }], from, to)).toEqual([]);
+  });
+
   it("load() carries the body onto the edited circuit; coldLoad() starts it at the ambient", () => {
     const core = new CoreEngine();
     const gate = new Set([...CORE_IMPLEMENTED_KINDS]);

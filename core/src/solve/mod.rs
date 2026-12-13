@@ -23,6 +23,7 @@ pub mod closed_form;
 mod curvature;
 mod hold;
 mod hub;
+pub(crate) mod regime;
 pub(crate) mod live;
 mod settle;
 pub mod modal;
@@ -62,6 +63,8 @@ mod cc_exit_tests;
 mod led_tests;
 #[cfg(test)]
 mod kernel_tests;
+#[cfg(test)]
+mod regime_tests;
 #[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
@@ -3344,6 +3347,9 @@ pub struct PartitionedSolver {
     /// KCL, its `elementI` in the device pass (D-K 1.3). Empty, and free,
     /// on a board with none.
     kernels: crate::devices::kernel::KernelSet,
+    /// W3-G: `kernels` holds a regime kind, whose held regime follows the
+    /// stepped partitions' commits ([`Self::sync_kernel_regimes`]).
+    kernel_regimes: bool,
     /// Every LED-family device, for the device pass
     /// ([`Self::publish_led_devices`]).
     led_devices: crate::shared::Shared<[LedDevice]>,
@@ -4023,6 +4029,7 @@ impl PartitionedSolver {
             largest_partition,
             multi_capacitor_linear_partitions: multi_capacitor_partitions as f64,
             junctions: junctions.into(),
+            kernel_regimes: kernels.has_regimes(),
             kernels,
             led_devices: led_devices.into(),
             array_devices: array_devices.into(),
@@ -4985,6 +4992,20 @@ impl PartitionedSolver {
     /// power computation and the actual `g*(Va-Vb)` current read off
     /// already-final values, exactly like every other term in `leaving`
     /// above them.
+    /// W3-G: the stepped partitions' committed regimes into the
+    /// program-wide copy of the kernels its KCL and readouts evaluate. A
+    /// board without a regime kernel tests one bool.
+    fn sync_kernel_regimes(&mut self) {
+        if !self.kernel_regimes {
+            return;
+        }
+        let mut held = Vec::new();
+        self.stepped.regimes_into(&mut held);
+        for (device, h) in held {
+            self.kernels.set_held(device, h);
+        }
+    }
+
     fn recompute_source_currents(&self, currents: &mut [f64], scratch: &mut (Vec<f64>, Vec<f64>), now: f64, drivers: &[Driver]) {
         // Scratch (W2a): empty between uses, so each starts zeroed here, as
         // the `fill` it replaces did on a buffer kept at node-count length.
@@ -5312,6 +5333,7 @@ impl PartitionedSolver {
         let mut channels = std::mem::take(&mut self.channels);
         let mut scratch = (self.kcl_scratch.0.take(), self.kcl_scratch.1.take());
         self.publish_fixed_pair_capacitors(&mut currents, now);
+        self.sync_kernel_regimes();
         self.recompute_source_currents(&mut currents, &mut scratch, now, &drivers);
         self.publish_ne555_currents(&mut currents, &drivers);
         self.publish_led_devices(&mut currents, &mut channels);
@@ -5987,6 +6009,7 @@ impl PartitionedSolver {
         self.ensure_ic_driver_ids(&drivers);
         let mut scratch = (self.kcl_scratch.0.take(), self.kcl_scratch.1.take());
         self.publish_fixed_pair_capacitors(&mut i, now);
+        self.sync_kernel_regimes();
         self.recompute_source_currents(&mut i, &mut scratch, now, &drivers);
         self.kcl_scratch.0.put(scratch.0);
         self.kcl_scratch.1.put(scratch.1);
@@ -8390,6 +8413,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.multi_capacitor_linear_partitions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kernels, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.kernel_regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.array_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.channels, w); }

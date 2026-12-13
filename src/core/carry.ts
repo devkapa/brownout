@@ -23,6 +23,9 @@
  *   unknowns), by id only, onto the same kind: the core refuses a family it
  *   does not know (R164), so dropping one here would load a charged part
  *   cold on every reload (N5 item 2);
+ * - a regime device's held regime (`[coreKind, regime]`, W3-G2) the same
+ *   way: the core seeds it onto its own kind only, so a clamped part comes
+ *   back clamped;
  * - a battery's charge only onto the same authored charge and catalog part;
  * - a limited PSU's regime by id; a thermal model's temperature only onto
  *   the same catalog part and profile, the device's other slow state by id;
@@ -54,6 +57,7 @@ export const CARRY_FAMILY = {
   thermistor: 10,
   kernelCharge: 11,
   board: 12,
+  kernelRegime: 13,
 } as const;
 
 /** Every family's layout version this side reads. */
@@ -277,6 +281,7 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
       // model compiled to another core kind or terminal count the core loads
       // that part cold. So by id and host kind alone, whatever the params.
       case CARRY_FAMILY.kernelCharge:
+      case CARRY_FAMILY.kernelRegime:
         if (sameKind) out.push({ ...r, device: at });
         break;
       case CARRY_FAMILY.battery: {
