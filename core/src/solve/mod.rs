@@ -23,6 +23,7 @@ pub mod closed_form;
 mod curvature;
 mod hold;
 mod hub;
+pub(crate) mod multi_hub;
 pub(crate) mod live;
 mod settle;
 pub mod modal;
@@ -72,6 +73,8 @@ mod magnetics_tests;
 mod magv_tests;
 #[cfg(test)]
 mod rail_tests;
+#[cfg(test)]
+mod multi_hub_tests;
 #[cfg(test)]
 mod signal_gen_tests;
 #[cfg(test)]

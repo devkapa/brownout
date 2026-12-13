@@ -1384,6 +1384,75 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
     Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut, u0 }))
 }
 
+/// W3-H: two hub candidates in one rail component (`hub_sections`): a
+/// cascade, a cycle or two supplies on one net, the joint rail solve of D-K
+/// 2.2 (b) stage H2, not built.
+pub(crate) const MULTI_HUB_DECLINE: &str = "more than one hub rail in one component (a cascade or a joint rail solve, W3-H H2): not built";
+
+/// W3-H H1 (D-K 2.2 (b)): a program whose hub rails sit in separate
+/// components, split into one section per hub. A component joins every pin of
+/// every device but node 0, the datum, which is fixed at 0 V and carries no
+/// coupling (a section anchor's node does join: it is its own section's
+/// datum). Hubless components and devices with every pin on node 0 ride with
+/// section 0. `None` for a program with at most one hub candidate, which loads
+/// exactly as before.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HubSections {
+    pub count: usize,
+    /// device -> its section.
+    pub device_section: Vec<u32>,
+    /// node -> its section, `u32::MAX` for node 0 and nodes no device touches.
+    pub node_section: Vec<u32>,
+}
+
+pub(crate) fn hub_sections(program: &Program) -> Result<Option<HubSections>, BoError> {
+    if program.devices.iter().filter(|d| is_hub_candidate(d)).count() < 2 {
+        return Ok(None);
+    }
+    let n = program.node_count;
+    let mut uf = UnionFind::new(n);
+    for device in &program.devices {
+        let mut pins = device.pins.iter().map(|p| p.node).filter(|&node| node != 0);
+        if let Some(first) = pins.next() {
+            for node in pins {
+                uf.union(first, node);
+            }
+        }
+    }
+    // A component's section: its hub's, in device order.
+    let mut root_section = vec![u32::MAX; n];
+    let mut count = 0usize;
+    for device in program.devices.iter().filter(|d| is_hub_candidate(d)) {
+        let rail = device.pins[0].node;
+        if rail == 0 {
+            // `classify_hub` names this one in the section's own build.
+            continue;
+        }
+        let root = uf.find(rail);
+        if root_section[root] != u32::MAX {
+            return Err(BoError::unsupported_topology(MULTI_HUB_DECLINE.to_string()));
+        }
+        root_section[root] = count as u32;
+        count += 1;
+    }
+    let mut node_section = vec![u32::MAX; n];
+    let mut device_section = Vec::with_capacity(program.devices.len());
+    for device in &program.devices {
+        let s = match device.pins.iter().map(|p| p.node).find(|&node| node != 0) {
+            Some(node) => {
+                let root = uf.find(node);
+                if root_section[root] == u32::MAX { 0 } else { root_section[root] }
+            }
+            None => 0,
+        };
+        for pin in device.pins.iter().filter(|p| p.node != 0) {
+            node_section[pin.node] = s;
+        }
+        device_section.push(s);
+    }
+    Ok(Some(HubSections { count, device_section, node_section }))
+}
+
 struct UnionFind {
     parent: Vec<usize>,
     /// Size of the tree rooted at `i`, meaningful only when `parent[i] == i`.
@@ -1885,6 +1954,17 @@ impl crate::snapshot::HeapBytes for RailTopology {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ret, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exact, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.u0, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for HubSections {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.count, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device_section, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_section, w); }
         n
     }
 }

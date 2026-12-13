@@ -1109,18 +1109,26 @@ impl Engine {
         crate::carry::validate(&program.devices, &program.carry).map_err(BoError::malformed)?;
         let with_soc = crate::carry::with_carried_soc(program);
         let program = with_soc.as_ref().unwrap_or(program);
-        let mut solver = PartitionedSolver::build(program)?;
-        if !program.carry.is_empty() {
-            solver.seed_carry(&program.carry).map_err(BoError::malformed)?;
-        }
-        let partition_count = solver.partition_count();
-        let static_solve_count = solver.static_solve_count();
-        let largest_partition = solver.largest_partition();
-        let fixed_count = solver.fixed_count();
-        let multi_capacitor_linear_partitions = solver.multi_capacitor_linear_partitions();
+        // W3-H H1: hub rails in separate components run one one-hub solver
+        // per section; a program with at most one hub never builds one.
+        let (solver, partition_count, static_solve_count, largest_partition, fixed_count, multi_capacitor_linear_partitions): (Box<dyn PartitionSolver>, _, _, _, _, _) = match crate::partition::hub_sections(program)? {
+            None => {
+                let mut solver = PartitionedSolver::build(program)?;
+                if !program.carry.is_empty() {
+                    solver.seed_carry(&program.carry).map_err(BoError::malformed)?;
+                }
+                let counts = (solver.partition_count(), solver.static_solve_count(), solver.largest_partition(), solver.fixed_count(), solver.multi_capacitor_linear_partitions());
+                (Box::new(solver), counts.0, counts.1, counts.2, counts.3, counts.4)
+            }
+            Some(sections) => {
+                let solver = crate::solve::multi_hub::MultiHubSolver::build(program, sections)?;
+                let counts = (solver.partition_count(), solver.static_solve_count(), solver.largest_partition(), solver.fixed_count(), solver.multi_capacitor_linear_partitions());
+                (Box::new(solver), counts.0, counts.1, counts.2, counts.3, counts.4)
+            }
+        };
         let all_partitions: Vec<PartitionId> = (0..partition_count as u32).map(PartitionId).collect();
 
-        let mut kernel = Kernel::new(Box::new(solver) as Box<dyn PartitionSolver>, Box::new(NoDevices) as Box<dyn DeviceEvaluator>);
+        let mut kernel = Kernel::new(solver, Box::new(NoDevices) as Box<dyn DeviceEvaluator>);
         // `ics::register` needs a live kernel to assign driver ids through
         // (`Kernel::add_driver`), so the real evaluator can only be built —
         // and installed via `set_evaluator` — AFTER `Kernel::new`, exactly
