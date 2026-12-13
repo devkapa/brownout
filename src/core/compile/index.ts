@@ -47,7 +47,7 @@ import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
-import { BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
+import { BOARD_KINDS, MCU_BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compilePicoKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
 import type { KindCompileContext } from "./seam.js";
 import { compileVariableKind, VARIABLE_LIVE_PARAM_SPECS } from "./variable.js";
 import { compileMagneticsKind, MAGNETICS_LIVE_PARAM_SPECS } from "./magnetics.js";
@@ -417,7 +417,7 @@ export function compileCircuit(
     for (const reason of slowPhysicsDeclines(component)) reasons.add(reason);
     writer.addDevice(input);
     const pinIds = pinIdsOfRecord(component, input);
-    const board = BOARD_KINDS.has(component.kind);
+    const board = MCU_BOARD_KINDS.has(component.kind);
     // A DHT's DATA pull-up (W4AVR-30) is unrated on classic too: it takes the board resistors' unreachable rating.
     const boardR = (board || component.kind === "dht") && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
     const boardNonUsb = board && input.kindCode !== CORE_KIND_CODES.voltage_source;
@@ -873,6 +873,10 @@ export function compileCircuit(
       case "arduino_uno":
       case "arduino_nano":
         compileBoardKind(kindCtx, component, componentIndex);
+        return;
+
+      case "raspberry_pi_pico":
+        compilePicoKind(kindCtx, component, componentIndex);
         return;
 
       case "dht":

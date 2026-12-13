@@ -72,6 +72,8 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // W4-AVR P2: the MCU boards compile (compile/boards.ts); routing unchanged.
   "arduino_uno",
   "arduino_nano",
+  // W7-R7d (P6): the Pico compiles (compile/boards.ts `compilePicoKind`); routing unchanged until its corpus agrees.
+  "raspberry_pi_pico",
   // W4AVR-30 (W4-AVR P4b): the DHT on a board pin (compile/boards.ts `compileDhtKind`).
   "dht",
   // W4AVR-33: the BMP280 on a board's I2C bus (compile/boards.ts `compileBmp280Kind`).
@@ -326,6 +328,7 @@ export const CORE_KIND_CODES = {
   // MCU boards (block 100-109; 102-109 reserved), W4-AVR P2: core/README.md "MCU boards".
   arduino_uno: 100,
   arduino_nano: 101,
+  raspberry_pi_pico: 102,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -626,6 +629,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.resistor, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 22, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
   [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 24, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
+  // W7-R7d: `[3v3, gnd, 27 logic pins]`, `[vcc, usb_power, idle, stepS]`, blob `[slotBase, flags x 27, n, rom x n, m, flash x m, script...]`.
+  [CORE_KIND_CODES.raspberry_pi_pico, { pins: 29, pinsMax: 29, params: 4, blob: { atLeast: 30 }, liveParams: [] }],
   // `[vcc, gnd, data]`, the 13 IC params then `[variant, humidity, celsius]`, blob `[slotBase, dataFlags, board + 1, boardPin]`.
   // W4AVR-34: blob `[slotBase, 0, (board + 1, pin) ...]`, every board with an I/O pin on DATA.
   [CORE_KIND_CODES.dht, { pins: 3, pinsMax: 3, params: CORE_IC_PARAM_COUNT + 3, blob: { atLeast: 4 }, liveParams: [] }],

@@ -64,6 +64,37 @@ pub enum Stop {
     Halt(MachineStop),
 }
 
+/// W7-R7d: classic rp2040.ts `runScript` and `pumpRepl`. Classic calls
+/// `pumpRepl` once at the end of every `step(h)`, and each step runs from
+/// where the last one's last instruction left the clock until `h` has passed
+/// (`clock.nanos - start < budget`), so the pumps fall at board-clock
+/// instants chained one step apart. While connected: until the REPL prompt
+/// `>>>` shows, a CR LF on the first pump and every 15th; at the prompt,
+/// Ctrl-C Ctrl-A (raw mode); once `raw REPL` shows, the program and Ctrl-D.
+#[derive(Clone, Debug)]
+pub struct ReplPump {
+    source: Vec<u8>,
+    step_nanos: f64,
+    /// The board clock at the end of the current step, when the next pump is due.
+    next: f64,
+    phase: u8,
+    nudges: u32,
+}
+
+impl ReplPump {
+    fn due(&self) -> Option<f64> {
+        (self.phase < 2).then_some(self.next)
+    }
+}
+
+const CTRL_A: u8 = 0x01;
+const CTRL_C: u8 = 0x03;
+const CTRL_D: u8 = 0x04;
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
 #[derive(Clone)]
 pub struct PicoBoard {
     pub m: Rp2040,
@@ -72,6 +103,7 @@ pub struct PicoBoard {
     resume_untrapped: bool,
     snaps: Snapshots,
     halted: Option<MachineStop>,
+    repl: Option<ReplPump>,
 }
 
 impl PicoBoard {
@@ -118,7 +150,7 @@ impl PicoBoard {
         let snaps = Snapshots::seal(&mut m);
         m.input_trap = true;
         m.adc_trap = true;
-        PicoBoard { m, edges: Vec::new(), resume_untrapped: false, snaps, halted: None }
+        PicoBoard { m, edges: Vec::new(), resume_untrapped: false, snaps, halted: None, repl: None }
     }
 
     pub fn nanos(&self) -> f64 {
@@ -166,6 +198,64 @@ impl PicoBoard {
         }
         self.edges.append(&mut self.m.pin_events);
         true
+    }
+
+    /// W7-R7d: queue `source` for the REPL (classic `runScript`), pumped at
+    /// the end of each classic step of `step_nanos` from the board's clock now.
+    pub fn set_script(&mut self, source: &[u8], step_nanos: f64) {
+        self.repl = Some(ReplPump { source: source.to_vec(), step_nanos, next: self.m.clock.nanos + step_nanos, phase: 0, nudges: 0 });
+    }
+
+    /// The pump's nudge count and phase (0 nudging, 1 raw mode asked, 2 fed).
+    pub fn repl_state(&self) -> Option<(u32, u8)> {
+        self.repl.as_ref().map(|r| (r.nudges, r.phase))
+    }
+
+    /// [`PicoBoard::advance`] (no edge stops) with the REPL pumped at each
+    /// classic step end on the way: what the host runs.
+    pub fn run(&mut self, end_nanos: f64) -> Stop {
+        // A step that does not move the clock forward pumps nothing (the
+        // record's check rejects one; a direct caller gets no endless loop).
+        while let Some(at) = self.repl.as_ref().filter(|r| r.step_nanos > 0.0).and_then(ReplPump::due).filter(|&at| at < end_nanos) {
+            match self.advance(at, false) {
+                Stop::Deadline => self.pump(),
+                other => return other,
+            }
+        }
+        self.advance(end_nanos, false)
+    }
+
+    /// Classic `pumpRepl`, at the clock that ended a step.
+    fn pump(&mut self) {
+        let Some(r) = self.repl.as_mut() else { return };
+        let now = self.m.clock.nanos;
+        r.next = now + r.step_nanos;
+        let cdc = &self.m.periph.cdc;
+        if !cdc.connected {
+            return;
+        }
+        let send: Vec<u8> = match r.phase {
+            0 if contains(&cdc.serial_out, b">>>") => {
+                r.phase = 1;
+                vec![CTRL_C, CTRL_A]
+            }
+            0 => {
+                let nudge = r.nudges % 15 == 0;
+                r.nudges += 1;
+                if !nudge {
+                    return;
+                }
+                vec![0x0d, 0x0a]
+            }
+            1 if contains(&cdc.serial_out, b"raw REPL") => {
+                r.phase = 2;
+                let mut v = r.source.clone();
+                v.push(CTRL_D);
+                v
+            }
+            _ => return,
+        };
+        self.m.cdc_send(&send);
     }
 
     /// Runs the program until `end_nanos` or the first stop (module doc).
@@ -261,6 +351,7 @@ impl PicoBoard {
             edges: self.edges.clone(),
             resume_untrapped: self.resume_untrapped,
             halted: self.halted,
+            repl: self.repl.clone(),
         }
     }
 
@@ -269,12 +360,16 @@ impl PicoBoard {
         self.edges = s.edges.clone();
         self.resume_untrapped = s.resume_untrapped;
         self.halted = s.halted;
+        self.repl = s.repl.clone();
     }
 
     /// W7-R7c: whether two boards were loaded from the same boot ROM and
     /// flash image (a carry across a reload keeps the board only then).
     pub fn same_image(&self, other: &PicoBoard) -> bool {
-        (std::rc::Rc::ptr_eq(&self.snaps.base, &other.snaps.base) || *self.snaps.base == *other.snaps.base) && *self.m.bootrom == *other.m.bootrom
+        // W7-R7d: and the same script (classic rebuilds the board when
+        // `params.script` changes, sim-engine.ts `load`).
+        let script = |b: &PicoBoard| b.repl.as_ref().map(|r| r.source.clone());
+        (std::rc::Rc::ptr_eq(&self.snaps.base, &other.snaps.base) || *self.snaps.base == *other.snaps.base) && *self.m.bootrom == *other.m.bootrom && script(self) == script(other)
     }
 
     /// Whether two boards share one load-time flash table.
@@ -294,6 +389,7 @@ pub struct BoardSnapshot {
     edges: Vec<PinEvent>,
     resume_untrapped: bool,
     halted: Option<MachineStop>,
+    repl: Option<ReplPump>,
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
@@ -311,6 +407,19 @@ impl crate::snapshot::HeapBytes for Stop {
     }
 }
 
+impl crate::snapshot::HeapBytes for ReplPump {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.source, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_nanos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.next, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.phase, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nudges, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for PicoBoard {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -320,6 +429,7 @@ impl crate::snapshot::HeapBytes for PicoBoard {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.resume_untrapped, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.snaps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.halted, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.repl, w); }
         n
     }
 }
@@ -332,6 +442,7 @@ impl crate::snapshot::HeapBytes for BoardSnapshot {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.edges, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.resume_untrapped, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.halted, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.repl, w); }
         n
     }
 }

@@ -30,10 +30,11 @@ const BUTTON: u32 = 1;
 /// and GP14 behind 1 kohm from a source on node 29 (device 1), present only
 /// when `button`.
 fn pico(usb: bool, button: bool) -> Program {
-    let mut board = dev(kinds::RASPBERRY_PI_PICO, 0, &[1, 0], vec![3.3, if usb { 1.0 } else { 0.0 }, 0.0]);
+    let mut board = dev(kinds::RASPBERRY_PI_PICO, 0, &[1, 0], vec![3.3, if usb { 1.0 } else { 0.0 }, 0.0, 1e-4]);
     board.pins.extend((0..kinds::PICO_LOGIC_PINS).map(|i| pin(2 + i)));
     board.blob = vec![0.0; 1 + kinds::PICO_LOGIC_PINS];
     board.blob.push(0.0);
+    board.blob.push(ECHO.len() as f64);
     board.blob.extend(ECHO.iter().map(|&w| f64::from(w)));
     let mut devices = vec![board, dev(kinds::VOLTAGE_SOURCE, 1, &[29, 0], vec![0.0]), dev(kinds::VOLTAGE_SOURCE, 2, &[1, 0], vec![3.3])];
     if button {

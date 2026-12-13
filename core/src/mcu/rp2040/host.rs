@@ -125,7 +125,7 @@ impl PicoHost {
         let end = self.nanos_at(now);
         // The run-ahead made no stop before `now` (its first is past it),
         // so the replay to `now` makes none either.
-        let _ = self.board.advance(end, false);
+        let _ = self.board.run(end);
         for e in self.board.take_edges() {
             let t = self.time_of(e.nanos).max(now);
             self.queued.push((t, e.pin, e.state));
@@ -207,7 +207,7 @@ impl PicoHost {
             let end = self.nanos_at(now + HORIZON);
             self.checkpoint = if self.board.interrupt_inputs() != 0 { Some(self.board.snapshot()) } else { None };
             self.ahead = 0;
-            let stop = self.board.advance(end, false);
+            let stop = self.board.run(end);
             let at = self.time_of(self.board.nanos());
             for e in self.board.take_edges() {
                 let t = self.time_of(e.nanos).max(now);

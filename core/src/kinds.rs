@@ -482,6 +482,15 @@ pub mod board_param {
     pub const LIVE: &[usize] = &[];
 }
 
+/// A Pico's params (W7-R7d): [`board_param`]'s three, then classic's step.
+pub mod pico_param {
+    /// Classic's step `h`, seconds: `RP2040Mcu.step(h)` pumps the REPL once
+    /// at the end of each step, so the board pumps the record's script at
+    /// that cadence on its own clock (`PicoBoard::set_script`).
+    pub const STEP_S: usize = 3;
+    pub const COUNT: usize = 4;
+}
+
 /// A DHT record's params after the 13 IC params (W4AVR-30), in order.
 pub mod dht_param {
     /// 22 or 11.
@@ -715,27 +724,50 @@ pub const PICO_BOOTROM_WORDS: usize = 4096;
 /// The most flash words a Pico record carries (2 MiB, the Pico's W25Q16JV).
 pub const PICO_FLASH_WORDS: usize = 1 << 19;
 
-/// A Pico (W7-R7 P2): `3v3`, `gnd`, then [`PICO_LOGIC_PINS`]; params as a
-/// board's (`vcc` is the regulator's setpoint, 3.3 V); the blob is
-/// `[slotBase, pinFlags x 27, n, bootrom words x n, flash words...]`, each
-/// word a u32 (the flash image from its XIP base, little-endian).
+/// A Pico (W7-R7 P2): `3v3`, `gnd`, then [`PICO_LOGIC_PINS`]; params
+/// [`pico_param`] (`vcc` is the regulator's setpoint, 3.3 V; the step is
+/// finite and > 0); the blob is `[slotBase, pinFlags x 27, n, bootrom words
+/// x n, m, flash words x m, script bytes...]`, each word a u32 (the flash
+/// image from its XIP base, little-endian), each script byte in [0, 255]
+/// (classic's `charCodeAt(i) & 0xff`; none: no program is fed).
 #[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
 fn pico_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
     let logic = pin_count.saturating_sub(2);
     let head = &blob[..=logic];
     board_flags_check(params, head)?;
+    let step = params[pico_param::STEP_S];
+    if !(step.is_finite() && step > 0.0) {
+        return Err(format!("step must be finite and > 0, got {step}"));
+    }
     let n = blob.get(1 + logic).copied().unwrap_or(-1.0);
     if !is_code_in(n, PICO_BOOTROM_WORDS as u32) {
         return Err(format!("boot ROM length must be an integer in [0, {PICO_BOOTROM_WORDS}], got {n}"));
     }
-    let rest = &blob[2 + logic..];
-    if rest.len() < n as usize || rest.len() - n as usize > PICO_FLASH_WORDS {
-        return Err(format!("expected {n} boot ROM words and at most {PICO_FLASH_WORDS} flash words, got {}", rest.len()));
+    let at = 2 + logic + n as usize;
+    let m = blob.get(at).copied().unwrap_or(-1.0);
+    if !is_code_in(m, PICO_FLASH_WORDS as u32) {
+        return Err(format!("expected {n} boot ROM words, then a flash length in [0, {PICO_FLASH_WORDS}], got {m}"));
     }
-    if let Some(bad) = rest.iter().find(|v| !is_code_in(**v, u32::MAX)) {
+    let script = at + 1 + m as usize;
+    if blob.len() < script {
+        return Err(format!("expected {m} flash words, got {}", blob.len() - at - 1));
+    }
+    if let Some(bad) = blob[2 + logic..script].iter().find(|v| !is_code_in(**v, u32::MAX)) {
         return Err(format!("boot ROM and flash words must be u32 integers, got {bad}"));
     }
+    if let Some(bad) = blob[script..].iter().find(|v| !is_code_in(**v, 255)) {
+        return Err(format!("script bytes must be integers in [0, 255], got {bad}"));
+    }
     Ok(())
+}
+
+/// A Pico record's images and script (the blob of [`pico_check`]).
+#[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
+pub fn pico_blob_parts(blob: &[f64], logic: usize) -> (&[f64], &[f64], &[f64]) {
+    let n = blob[1 + logic] as usize;
+    let at = 2 + logic + n;
+    let m = blob[at] as usize;
+    (&blob[2 + logic..at], &blob[at + 1..at + 1 + m], &blob[at + 1 + m..])
 }
 
 /// A board's params and its `[slotBase, pinFlags...]` head ([`board_check`]'s
@@ -1284,7 +1316,7 @@ const SHAPES: &[KindShape] = &[
     #[cfg(feature = "avr")]
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(all(feature = "avr", feature = "rp2040"))]
-    KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(2 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: pico_param::COUNT, blob: BlobShape::AtLeast(3 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]

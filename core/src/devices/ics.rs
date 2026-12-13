@@ -1632,14 +1632,17 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
 }
 
 /// W7-R7 P2: a Pico from its record's blob
-/// `[slotBase, pinFlags x L, n, bootrom x n, flash words...]`.
+/// `[slotBase, pinFlags x L, n, bootrom x n, m, flash x m, script...]`
+/// (W7-R7d: the script classic's `runScript` feeds, at the record's step).
 #[cfg(all(feature = "avr", feature = "rp2040"))]
 fn pico_family(device: &Device, logic_len: usize, start: f64) -> Family {
-    let n = device.blob[1 + logic_len] as usize;
     let words = |b: &[f64]| b.iter().map(|&w| w as u32).collect::<Vec<u32>>();
-    let bootrom = words(&device.blob[2 + logic_len..2 + logic_len + n]);
-    let flash = words(&device.blob[2 + logic_len + n..]);
-    let board = crate::mcu::rp2040::board::PicoBoard::from_images(&bootrom, &flash);
+    let (bootrom, flash, script) = kinds::pico_blob_parts(&device.blob, logic_len);
+    let mut board = crate::mcu::rp2040::board::PicoBoard::from_images(&words(bootrom), &words(flash));
+    if !script.is_empty() {
+        let source: Vec<u8> = script.iter().map(|&b| b as u8).collect();
+        board.set_script(&source, device.params[kinds::pico_param::STEP_S] * 1e9);
+    }
     let host = crate::mcu::rp2040::host::PicoHost::new(board, start);
     Family::Pico(Box::new(PicoState { host, armed: None, tag: 0, watched: 0, over: false }))
 }
