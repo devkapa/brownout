@@ -167,7 +167,7 @@ describe("slowPhysicsDeclines", () => {
     const icKinds = Object.entries(CORE_KIND_CODES)
       .filter(([, code]) => code >= 40 && code < 90)
       .map(([kind]) => kind);
-    expect(icKinds.length).toBe(24); // the 23 of before and the 74ls153 (P0-IC)
+    expect(icKinds.length).toBe(32); // the 23 of before, the 74ls153 (P0-IC) and the 8 HC kinds (74ls02, 74hc00/02/04/08/32/86/283)
     for (const kind of icKinds) {
       expect(slowPhysicsDeclines(part("u1", kind, []))).toEqual([]);
     }

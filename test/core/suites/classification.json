@@ -14609,6 +14609,132 @@
           ]
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/hc-family-gates.test.ts",
+      "cases": [
+        {
+          "describe": "HC quad gates: all four input combinations",
+          "name": "74LS02 quad NOR",
+          "status": "portable",
+          "kinds": [
+            "74hc00",
+            "74hc02",
+            "74hc08",
+            "74hc32",
+            "74hc86",
+            "74ls02",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC quad gates: all four input combinations",
+          "name": "74HC02 quad NOR",
+          "status": "portable",
+          "kinds": [
+            "74hc00",
+            "74hc02",
+            "74hc08",
+            "74hc32",
+            "74hc86",
+            "74ls02",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC quad gates: all four input combinations",
+          "name": "74HC00 quad NAND",
+          "status": "portable",
+          "kinds": [
+            "74hc00",
+            "74hc02",
+            "74hc08",
+            "74hc32",
+            "74hc86",
+            "74ls02",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC quad gates: all four input combinations",
+          "name": "74HC08 quad AND",
+          "status": "portable",
+          "kinds": [
+            "74hc00",
+            "74hc02",
+            "74hc08",
+            "74hc32",
+            "74hc86",
+            "74ls02",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC quad gates: all four input combinations",
+          "name": "74HC32 quad OR",
+          "status": "portable",
+          "kinds": [
+            "74hc00",
+            "74hc02",
+            "74hc08",
+            "74hc32",
+            "74hc86",
+            "74ls02",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC quad gates: all four input combinations",
+          "name": "74HC86 quad XOR",
+          "status": "portable",
+          "kinds": [
+            "74hc00",
+            "74hc02",
+            "74hc08",
+            "74hc32",
+            "74hc86",
+            "74ls02",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC hex inverter and adder",
+          "name": "74HC04 inverts each input; 1.2 V on 5A reads LOW",
+          "status": "portable",
+          "kinds": [
+            "74hc04",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC hex inverter and adder",
+          "name": "74HC283 adds 1011 + 0110 + 1 = 10010",
+          "status": "portable",
+          "kinds": [
+            "74hc283",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        },
+        {
+          "describe": "HC hex inverter and adder",
+          "name": "74HC00 drives 1 k to ground at 5 x 1000 / 1050 V (50 ohm output)",
+          "status": "portable",
+          "kinds": [
+            "74hc00",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        }
+      ]
     }
   ],
   "unwired": [

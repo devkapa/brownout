@@ -1,0 +1,189 @@
+{
+  "id": "core-hc-125-74hc04-not-all-inputs",
+  "components": [
+    {
+      "id": "gnd",
+      "kind": "ground",
+      "pins": [
+        {
+          "id": "gnd"
+        }
+      ],
+      "params": {}
+    },
+    {
+      "id": "vcc",
+      "kind": "voltage_source",
+      "pins": [
+        {
+          "id": "pos"
+        },
+        {
+          "id": "neg"
+        }
+      ],
+      "params": {
+        "voltage": 5
+      }
+    },
+    {
+      "id": "u1",
+      "kind": "74hc04",
+      "pins": [
+        {
+          "id": "1a"
+        },
+        {
+          "id": "1y"
+        },
+        {
+          "id": "2a"
+        },
+        {
+          "id": "2y"
+        },
+        {
+          "id": "3a"
+        },
+        {
+          "id": "3y"
+        },
+        {
+          "id": "gnd"
+        },
+        {
+          "id": "4y"
+        },
+        {
+          "id": "4a"
+        },
+        {
+          "id": "5y"
+        },
+        {
+          "id": "5a"
+        },
+        {
+          "id": "6y"
+        },
+        {
+          "id": "6a"
+        },
+        {
+          "id": "vcc"
+        }
+      ],
+      "params": {}
+    },
+    {
+      "id": "v_a",
+      "kind": "pulse_source",
+      "pins": [
+        {
+          "id": "pos"
+        },
+        {
+          "id": "neg"
+        }
+      ],
+      "params": {
+        "v1": 0,
+        "v2": 5,
+        "td": 0.0085,
+        "tr": 1e-06,
+        "tf": 1e-06,
+        "pw": 1,
+        "per": 0
+      }
+    },
+    {
+      "id": "v_b",
+      "kind": "pulse_source",
+      "pins": [
+        {
+          "id": "pos"
+        },
+        {
+          "id": "neg"
+        }
+      ],
+      "params": {
+        "v1": 0,
+        "v2": 5,
+        "td": 0.0025,
+        "tr": 1e-06,
+        "tf": 1e-06,
+        "pw": 0.005,
+        "per": 0.015
+      }
+    }
+  ],
+  "wires": [
+    {
+      "from_component": "vcc",
+      "from_pin": "neg",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "vcc",
+      "from_pin": "pos",
+      "to_component": "u1",
+      "to_pin": "vcc"
+    },
+    {
+      "from_component": "u1",
+      "from_pin": "gnd",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "v_a",
+      "from_pin": "neg",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "v_b",
+      "from_pin": "neg",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "v_a",
+      "from_pin": "pos",
+      "to_component": "u1",
+      "to_pin": "1a"
+    },
+    {
+      "from_component": "v_b",
+      "from_pin": "pos",
+      "to_component": "u1",
+      "to_pin": "2a"
+    },
+    {
+      "from_component": "u1",
+      "from_pin": "3a",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "vcc",
+      "from_pin": "pos",
+      "to_component": "u1",
+      "to_pin": "4a"
+    },
+    {
+      "from_component": "v_a",
+      "from_pin": "pos",
+      "to_component": "u1",
+      "to_pin": "5a"
+    },
+    {
+      "from_component": "v_b",
+      "from_pin": "pos",
+      "to_component": "u1",
+      "to_pin": "6a"
+    }
+  ]
+}

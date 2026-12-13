@@ -338,6 +338,15 @@ const AC_HIGH_Z_DEFAULT_KINDS = [
   "74hc14",
   "74hc138",
   "74ls47",
+  // HC: the 7402 quad NOR and the 74HC logic family (the same combinational stamp, high-Z inputs).
+  "74ls02",
+  "74hc00",
+  "74hc02",
+  "74hc04",
+  "74hc08",
+  "74hc32",
+  "74hc86",
+  "74hc283",
 ];
 
 describe("device registry — acStamp coverage census", () => {

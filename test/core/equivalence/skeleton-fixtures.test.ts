@@ -33,8 +33,9 @@ describe("skeleton fixtures cover the remaining kinds", () => {
   it("has a skeleton for every kind classic has and the core has not (57 at 0.7.0, 60 with ssd1306, bmp280 and dht)", () => {
     const have = new Set(SKELETONS.map((spec) => spec.kind));
     expect(remainingKinds().filter((kind) => !have.has(kind)), "a kind with no skeleton fixture").toEqual([]);
-    // 38 on the core + 57 to come = classic's 95 (plan 1.0.0 section 1.1), and ssd1306, bmp280 and dht since.
-    expect(new Set([...listRegisteredKinds(), ...ENGINE_OWNED_BOARD_KINDS]).size).toBe(98);
+    // 38 on the core + 57 to come = classic's 95 (plan 1.0.0 section 1.1), and ssd1306, bmp280 and dht since; HC adds
+    // 8 kinds to both engines at once (74ls02, 74hc00/02/04/08/32/86/283), so none of them needs a skeleton.
+    expect(new Set([...listRegisteredKinds(), ...ENGINE_OWNED_BOARD_KINDS]).size).toBe(106);
   });
 
   it("has exactly one skeleton per kind, naming its package, each in the plan's package table", () => {
