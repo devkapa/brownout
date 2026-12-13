@@ -129,6 +129,29 @@ pub fn power_lost(state: &mut MemState) -> bool {
     }
 }
 
+/// The EEPROMs' VCC sense: "When VCC is below 3.8 V (typical) the write
+/// function is inhibited" (AT28C16 Atmel doc 0540B p.2 "Write Protection";
+/// AT28C256 Atmel doc 0006M p.4 sec 4.6.1 "Hardware Data Protection").
+pub const EEPROM_WRITE_INHIBIT_V: f64 = 3.8;
+
+/// An unpowered EEPROM evaluated with edges live, its supply at `v_supply`
+/// (EDGEIC5). Below [`EEPROM_WRITE_INHIBIT_V`] no /WE or /CE edge starts or
+/// ends a write, so the write path's edge history does not survive: it
+/// starts again as at power-on (`/we` and `/ce` high, no latched address),
+/// and a /WE that rose while the supply was down is no write when the
+/// supply comes back. Between that sense and the engine's power window the
+/// history stays frozen, as every unpowered IC's does. A pending write cycle
+/// is left as it was. The 189 has no such sense and is untouched.
+pub fn eeprom_vcc_sense(state: &mut MemState, v_supply: f64) {
+    if let MemState::Eeprom(st) = state {
+        if v_supply < EEPROM_WRITE_INHIBIT_V {
+            st.last_we_high = true;
+            st.last_ce_high = true;
+            st.latched_addr = None;
+        }
+    }
+}
+
 /// Whether this is a 74ls189 with a preload whose live words are that
 /// preload, the state [`power_lost`] leaves it in.
 pub fn holds_preload(state: &MemState) -> bool {
