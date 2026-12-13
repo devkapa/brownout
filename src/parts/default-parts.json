@@ -3870,6 +3870,1110 @@
       }
     },
     {
+      "uid": "ic-74ls02",
+      "kind": "74ls02",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "1y",
+          "offset": {
+            "x": 0,
+            "y": 7
+          },
+          "function": "output"
+        },
+        {
+          "id": "1a",
+          "offset": {
+            "x": 0,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "1b",
+          "offset": {
+            "x": 0,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "2y",
+          "offset": {
+            "x": 0,
+            "y": 31
+          },
+          "function": "output"
+        },
+        {
+          "id": "2a",
+          "offset": {
+            "x": 0,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "2b",
+          "offset": {
+            "x": 0,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 55
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "3a",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "input"
+        },
+        {
+          "id": "3b",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "3y",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "output"
+        },
+        {
+          "id": "4a",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "input"
+        },
+        {
+          "id": "4b",
+          "offset": {
+            "x": 80,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "4y",
+          "offset": {
+            "x": 80,
+            "y": 15
+          },
+          "function": "output"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 7
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "vcc_range": {
+          "min": 4.75,
+          "nominal": 5,
+          "max": 5.25
+        },
+        "io_max": 0.008,
+        "logic_family": "LS-TTL",
+        "v_input": {
+          "v_il_max": 0.8,
+          "v_ih_min": 2
+        },
+        "vth_tol": 0.05,
+        "notes": "Quad 2-input NOR. Pin 1 is an OUTPUT (1Y), unlike the 7400 family's 1A: TI SN74LS02 (SDLS027) pinout. VIL 0.8 V / VIH 2 V and IOL 8 mA from its recommended operating conditions."
+      }
+    },
+    {
+      "uid": "ic-74hc00",
+      "kind": "74hc00",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "1a",
+          "offset": {
+            "x": 0,
+            "y": 7
+          },
+          "function": "input"
+        },
+        {
+          "id": "1b",
+          "offset": {
+            "x": 0,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "1y",
+          "offset": {
+            "x": 0,
+            "y": 23
+          },
+          "function": "output"
+        },
+        {
+          "id": "2a",
+          "offset": {
+            "x": 0,
+            "y": 31
+          },
+          "function": "input"
+        },
+        {
+          "id": "2b",
+          "offset": {
+            "x": 0,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "2y",
+          "offset": {
+            "x": 0,
+            "y": 47
+          },
+          "function": "output"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 55
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "3y",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "output"
+        },
+        {
+          "id": "3a",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "3b",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "4y",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "output"
+        },
+        {
+          "id": "4a",
+          "offset": {
+            "x": 80,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "4b",
+          "offset": {
+            "x": 80,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 7
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "logic_family": "HC-CMOS",
+        "vcc_range": {
+          "min": 2,
+          "nominal": 5,
+          "max": 6
+        },
+        "io_max": 0.025,
+        "v_input": {
+          "v_il_max": 1.5,
+          "v_ih_min": 3.5
+        },
+        "vth_tol": 0.05,
+        "notes": "HC-CMOS input thresholds scale with supply (0.3/0.7 x Vcc): TI datasheet VIH 3.15 V / VIL 1.35 V at VCC 4.5 V (Recommended Operating Conditions). Output: VOH 4.3 V typ at IOH -4 mA, VCC 4.5 V (about 50 ohm, Electrical Characteristics); io_max is the +/-25 mA continuous output current (Absolute Maximum Ratings). Datasheet: TI SN74HC00 (SCLS181H)."
+      }
+    },
+    {
+      "uid": "ic-74hc02",
+      "kind": "74hc02",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "1y",
+          "offset": {
+            "x": 0,
+            "y": 7
+          },
+          "function": "output"
+        },
+        {
+          "id": "1a",
+          "offset": {
+            "x": 0,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "1b",
+          "offset": {
+            "x": 0,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "2y",
+          "offset": {
+            "x": 0,
+            "y": 31
+          },
+          "function": "output"
+        },
+        {
+          "id": "2a",
+          "offset": {
+            "x": 0,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "2b",
+          "offset": {
+            "x": 0,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 55
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "3a",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "input"
+        },
+        {
+          "id": "3b",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "3y",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "output"
+        },
+        {
+          "id": "4a",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "input"
+        },
+        {
+          "id": "4b",
+          "offset": {
+            "x": 80,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "4y",
+          "offset": {
+            "x": 80,
+            "y": 15
+          },
+          "function": "output"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 7
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "logic_family": "HC-CMOS",
+        "vcc_range": {
+          "min": 2,
+          "nominal": 5,
+          "max": 6
+        },
+        "io_max": 0.025,
+        "v_input": {
+          "v_il_max": 1.5,
+          "v_ih_min": 3.5
+        },
+        "vth_tol": 0.05,
+        "notes": "Quad 2-input NOR. Pin 1 is an OUTPUT (1Y), unlike the 7400 family's 1A. HC-CMOS input thresholds scale with supply (0.3/0.7 x Vcc): TI datasheet VIH 3.15 V / VIL 1.35 V at VCC 4.5 V (Recommended Operating Conditions). Output: VOH 4.3 V typ at IOH -4 mA, VCC 4.5 V (about 50 ohm, Electrical Characteristics); io_max is the +/-25 mA continuous output current (Absolute Maximum Ratings). Datasheet: TI SN74HC02 (SCLS076G)."
+      }
+    },
+    {
+      "uid": "ic-74hc04",
+      "kind": "74hc04",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "1a",
+          "offset": {
+            "x": 0,
+            "y": 7
+          },
+          "function": "input"
+        },
+        {
+          "id": "1y",
+          "offset": {
+            "x": 0,
+            "y": 15
+          },
+          "function": "output"
+        },
+        {
+          "id": "2a",
+          "offset": {
+            "x": 0,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "2y",
+          "offset": {
+            "x": 0,
+            "y": 31
+          },
+          "function": "output"
+        },
+        {
+          "id": "3a",
+          "offset": {
+            "x": 0,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "3y",
+          "offset": {
+            "x": 0,
+            "y": 47
+          },
+          "function": "output"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 55
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "4y",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "output"
+        },
+        {
+          "id": "4a",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "5y",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "output"
+        },
+        {
+          "id": "5a",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "input"
+        },
+        {
+          "id": "6y",
+          "offset": {
+            "x": 80,
+            "y": 23
+          },
+          "function": "output"
+        },
+        {
+          "id": "6a",
+          "offset": {
+            "x": 80,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 7
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "logic_family": "HC-CMOS",
+        "vcc_range": {
+          "min": 2,
+          "nominal": 5,
+          "max": 6
+        },
+        "io_max": 0.025,
+        "v_input": {
+          "v_il_max": 1.5,
+          "v_ih_min": 3.5
+        },
+        "vth_tol": 0.05,
+        "notes": "HC-CMOS input thresholds scale with supply (0.3/0.7 x Vcc): TI datasheet VIH 3.15 V / VIL 1.35 V at VCC 4.5 V (Recommended Operating Conditions). Output: VOH 4.3 V typ at IOH -4 mA, VCC 4.5 V (about 50 ohm, Electrical Characteristics); io_max is the +/-25 mA continuous output current (Absolute Maximum Ratings). Datasheet: TI SN74HC04 (SCLS078H)."
+      }
+    },
+    {
+      "uid": "ic-74hc08",
+      "kind": "74hc08",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "1a",
+          "offset": {
+            "x": 0,
+            "y": 7
+          },
+          "function": "input"
+        },
+        {
+          "id": "1b",
+          "offset": {
+            "x": 0,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "1y",
+          "offset": {
+            "x": 0,
+            "y": 23
+          },
+          "function": "output"
+        },
+        {
+          "id": "2a",
+          "offset": {
+            "x": 0,
+            "y": 31
+          },
+          "function": "input"
+        },
+        {
+          "id": "2b",
+          "offset": {
+            "x": 0,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "2y",
+          "offset": {
+            "x": 0,
+            "y": 47
+          },
+          "function": "output"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 55
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "3y",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "output"
+        },
+        {
+          "id": "3a",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "3b",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "4y",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "output"
+        },
+        {
+          "id": "4a",
+          "offset": {
+            "x": 80,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "4b",
+          "offset": {
+            "x": 80,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 7
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "logic_family": "HC-CMOS",
+        "vcc_range": {
+          "min": 2,
+          "nominal": 5,
+          "max": 6
+        },
+        "io_max": 0.025,
+        "v_input": {
+          "v_il_max": 1.5,
+          "v_ih_min": 3.5
+        },
+        "vth_tol": 0.05,
+        "notes": "HC-CMOS input thresholds scale with supply (0.3/0.7 x Vcc): TI datasheet VIH 3.15 V / VIL 1.35 V at VCC 4.5 V (Recommended Operating Conditions). Output: VOH 4.3 V typ at IOH -4 mA, VCC 4.5 V (about 50 ohm, Electrical Characteristics); io_max is the +/-25 mA continuous output current (Absolute Maximum Ratings). Datasheet: TI SN74HC08 (SCLS081J)."
+      }
+    },
+    {
+      "uid": "ic-74hc32",
+      "kind": "74hc32",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "1a",
+          "offset": {
+            "x": 0,
+            "y": 7
+          },
+          "function": "input"
+        },
+        {
+          "id": "1b",
+          "offset": {
+            "x": 0,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "1y",
+          "offset": {
+            "x": 0,
+            "y": 23
+          },
+          "function": "output"
+        },
+        {
+          "id": "2a",
+          "offset": {
+            "x": 0,
+            "y": 31
+          },
+          "function": "input"
+        },
+        {
+          "id": "2b",
+          "offset": {
+            "x": 0,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "2y",
+          "offset": {
+            "x": 0,
+            "y": 47
+          },
+          "function": "output"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 55
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "3y",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "output"
+        },
+        {
+          "id": "3a",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "3b",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "4y",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "output"
+        },
+        {
+          "id": "4a",
+          "offset": {
+            "x": 80,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "4b",
+          "offset": {
+            "x": 80,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 7
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "logic_family": "HC-CMOS",
+        "vcc_range": {
+          "min": 2,
+          "nominal": 5,
+          "max": 6
+        },
+        "io_max": 0.025,
+        "v_input": {
+          "v_il_max": 1.5,
+          "v_ih_min": 3.5
+        },
+        "vth_tol": 0.05,
+        "notes": "HC-CMOS input thresholds scale with supply (0.3/0.7 x Vcc): TI datasheet VIH 3.15 V / VIL 1.35 V at VCC 4.5 V (Recommended Operating Conditions). Output: VOH 4.3 V typ at IOH -4 mA, VCC 4.5 V (about 50 ohm, Electrical Characteristics); io_max is the +/-25 mA continuous output current (Absolute Maximum Ratings). Datasheet: TI SN74HC32 (SCLS200F)."
+      }
+    },
+    {
+      "uid": "ic-74hc86",
+      "kind": "74hc86",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "1a",
+          "offset": {
+            "x": 0,
+            "y": 7
+          },
+          "function": "input"
+        },
+        {
+          "id": "1b",
+          "offset": {
+            "x": 0,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "1y",
+          "offset": {
+            "x": 0,
+            "y": 23
+          },
+          "function": "output"
+        },
+        {
+          "id": "2a",
+          "offset": {
+            "x": 0,
+            "y": 31
+          },
+          "function": "input"
+        },
+        {
+          "id": "2b",
+          "offset": {
+            "x": 0,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "2y",
+          "offset": {
+            "x": 0,
+            "y": 47
+          },
+          "function": "output"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 55
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "3y",
+          "offset": {
+            "x": 80,
+            "y": 55
+          },
+          "function": "output"
+        },
+        {
+          "id": "3a",
+          "offset": {
+            "x": 80,
+            "y": 47
+          },
+          "function": "input"
+        },
+        {
+          "id": "3b",
+          "offset": {
+            "x": 80,
+            "y": 39
+          },
+          "function": "input"
+        },
+        {
+          "id": "4y",
+          "offset": {
+            "x": 80,
+            "y": 31
+          },
+          "function": "output"
+        },
+        {
+          "id": "4a",
+          "offset": {
+            "x": 80,
+            "y": 23
+          },
+          "function": "input"
+        },
+        {
+          "id": "4b",
+          "offset": {
+            "x": 80,
+            "y": 15
+          },
+          "function": "input"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 7
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "logic_family": "HC-CMOS",
+        "vcc_range": {
+          "min": 2,
+          "nominal": 5,
+          "max": 6
+        },
+        "io_max": 0.025,
+        "v_input": {
+          "v_il_max": 1.5,
+          "v_ih_min": 3.5
+        },
+        "vth_tol": 0.05,
+        "notes": "HC-CMOS input thresholds scale with supply (0.3/0.7 x Vcc): TI datasheet VIH 3.15 V / VIL 1.35 V at VCC 4.5 V (Recommended Operating Conditions). Output: VOH 4.3 V typ at IOH -4 mA, VCC 4.5 V (about 50 ohm, Electrical Characteristics); io_max is the +/-25 mA continuous output current (Absolute Maximum Ratings). Datasheet: TI SN74HC86 (SCLS100F)."
+      }
+    },
+    {
+      "uid": "ic-74hc283",
+      "kind": "74hc283",
+      "default_params": {
+        "vcc": 5
+      },
+      "pin_layout": [
+        {
+          "id": "s2",
+          "offset": {
+            "x": 0,
+            "y": 8
+          },
+          "function": "output"
+        },
+        {
+          "id": "b2",
+          "offset": {
+            "x": 0,
+            "y": 17
+          },
+          "function": "input"
+        },
+        {
+          "id": "a2",
+          "offset": {
+            "x": 0,
+            "y": 26
+          },
+          "function": "input"
+        },
+        {
+          "id": "s1",
+          "offset": {
+            "x": 0,
+            "y": 35
+          },
+          "function": "output"
+        },
+        {
+          "id": "a1",
+          "offset": {
+            "x": 0,
+            "y": 44
+          },
+          "function": "input"
+        },
+        {
+          "id": "b1",
+          "offset": {
+            "x": 0,
+            "y": 53
+          },
+          "function": "input"
+        },
+        {
+          "id": "c0",
+          "offset": {
+            "x": 0,
+            "y": 62
+          },
+          "function": "input"
+        },
+        {
+          "id": "gnd",
+          "offset": {
+            "x": 0,
+            "y": 71
+          },
+          "function": "gnd"
+        },
+        {
+          "id": "c4",
+          "offset": {
+            "x": 80,
+            "y": 71
+          },
+          "function": "output"
+        },
+        {
+          "id": "s4",
+          "offset": {
+            "x": 80,
+            "y": 62
+          },
+          "function": "output"
+        },
+        {
+          "id": "b4",
+          "offset": {
+            "x": 80,
+            "y": 53
+          },
+          "function": "input"
+        },
+        {
+          "id": "a4",
+          "offset": {
+            "x": 80,
+            "y": 44
+          },
+          "function": "input"
+        },
+        {
+          "id": "s3",
+          "offset": {
+            "x": 80,
+            "y": 35
+          },
+          "function": "output"
+        },
+        {
+          "id": "a3",
+          "offset": {
+            "x": 80,
+            "y": 26
+          },
+          "function": "input"
+        },
+        {
+          "id": "b3",
+          "offset": {
+            "x": 80,
+            "y": 17
+          },
+          "function": "input"
+        },
+        {
+          "id": "vcc",
+          "offset": {
+            "x": 80,
+            "y": 8
+          },
+          "function": "vcc"
+        }
+      ],
+      "electrical_specs": {
+        "logic_family": "HC-CMOS",
+        "vcc_range": {
+          "min": 2,
+          "nominal": 5,
+          "max": 6
+        },
+        "io_max": 0.025,
+        "v_input": {
+          "v_il_max": 1.5,
+          "v_ih_min": 3.5
+        },
+        "vth_tol": 0.05,
+        "notes": "HC-CMOS input thresholds scale with supply (0.3/0.7 x Vcc): TI datasheet VIH 3.15 V / VIL 1.35 V at VCC 4.5 V (Recommended Operating Conditions). Output: VOH 4.3 V typ at IOH -4 mA, VCC 4.5 V (about 50 ohm, Electrical Characteristics); io_max is the +/-25 mA continuous output current (Absolute Maximum Ratings). Datasheet: TI CD74HC283 (SCHS176E)."
+      }
+    },
+    {
       "uid": "ic-74ls47",
       "kind": "74ls47",
       "default_params": {

@@ -1355,6 +1355,8 @@ const MICROBIT_EDGE_PIN_TO_SIM: Record<string, string> = {
 export const COMBINATIONAL_IC_KINDS = new Set<string>([
   "74ls00", "74ls04", "74ls08", "74ls32", "74ls86", "74ls157", "74ls153", "74ls283",
   "74ls245", "74hc14", "74hc138", "74ls47",
+  // HC: the 74HC logic family and the 7402 quad NOR.
+  "74ls02", "74hc00", "74hc02", "74hc04", "74hc08", "74hc32", "74hc86", "74hc283",
 ]);
 
 // Combinational kinds deliberately judged NOT provable as a single RC pole
@@ -1372,6 +1374,8 @@ export const RC_OUTPUT_EXCLUDED_COMBINATIONAL = new Set<string>([]);
 export const RC_OUTPUT_IC_KINDS = new Set<string>([
   "74ls00", "74ls04", "74ls08", "74ls32", "74ls86", "74ls157", "74ls153", "74ls283",
   "74ls245", "74hc14", "74hc138", "74ls47",
+  // HC: the 74HC logic family and the 7402 quad NOR.
+  "74ls02", "74hc00", "74hc02", "74hc04", "74hc08", "74hc32", "74hc86", "74hc283",
   "74ls161", "74ls173", "74ls189", "74hc595", "74hc165", "74hc74",
   "cd4017", "cd4511", "cd4060", "28c16", "28c256",
 ]);
@@ -1467,6 +1471,7 @@ const DIGITAL_UPDATE_KINDS = new Set<string>([
   "74ls00", "74ls04", "74ls08", "74ls153", "74ls157", "74ls161", "74ls173", "74ls189",
   "74ls245", "74ls283", "74ls32", "74ls47", "74ls86", "cd4017", "cd4060",
   "cd4511", "clock", "clock_gen", "hd44780", "l293d", "lm393", "max7219",
+  "74ls02", "74hc00", "74hc02", "74hc04", "74hc08", "74hc32", "74hc86", "74hc283",
   "ne555", "pulse_gen", "pulse_source", "tb6612", "uln2003", "uln2803",
 ]);
 
@@ -8342,7 +8347,15 @@ export class SimEngine {
       case "74ls283":
       case "74ls245":
       case "74hc14":
-      case "74hc138": {
+      case "74hc138":
+      case "74ls02":
+      case "74hc00":
+      case "74hc02":
+      case "74hc04":
+      case "74hc08":
+      case "74hc32":
+      case "74hc86":
+      case "74hc283": {
         return Object.entries(this._combinationalOutputs(comp, x, power)).map(([pinId, level]) => ({
           pinId,
           high: this._delayedOutputLevel(comp, pinId, level),

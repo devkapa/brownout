@@ -84,6 +84,19 @@ const TI283 = "TI SN74LS283 (SDLS095A, rev. Mar 1988) p4, SN54LS283/SN74LS283 sw
 const TI47 = "TI SN74LS47 (SDLS111, rev. Mar 1988) p11, SN54LS47/SN74LS47 switching characteristics, VCC 5 V, CL 15 pF, RL 665, MAX (no typical published)";
 const HC14 = "TI SN74HC14 (SCLS085L, rev. Feb 2025) p6, 5.7 Switching Characteristics - 74, 25 C, VCC 4.5 V, TYP (CL 50 pF, 6 Parameter Measurement Information)";
 const HC138 = "TI SN74HC138 (SCLS107G, rev. Oct 2021) p6, 6.9 Switching Characteristics, TA 25 C, CL 50 pF, VCC 4.5 V, TYP";
+// HC (2026-12-13): the 74HC gates, the 74HC283 and the 7402, read off the TI PDFs (text layer, columns checked against the
+// table header; the 74LS02 scan and the CD74HC283 table off page renders). HC at VCC 4.5 V, TA 25 C, TYP, CL 50 pF (the
+// sheets' Parameter Measurement Information load) unless a row says otherwise.
+const HC00 = "TI SN74HC00 (SCLS181H, rev. Aug 2021) p6, 6.7 Switching Characteristics - Commercial (74xx), 25 C, VCC 4.5 V, TYP";
+const HC02 = "TI SN74HC02 (SCLS076G, rev. Dec 2020) p6, 6.7 Switching Characteristics - Commercial (74xx), 25 C, VCC 4.5 V, TYP";
+const HC04 = "TI SN74HC04 (SCLS078H, rev. Apr 2021) p6, 6.7 Switching Characteristics - 74, 25 C, VCC 4.5 V, TYP";
+const HC08 = "TI SN74HC08 (SCLS081J, rev. Feb 2025) p6, 5.7 Switching Characteristics - 74, 25 C, VCC 4.5 V, TYP";
+const HC32 = "TI SN74HC32 (SCLS200F, rev. Apr 2021) p6, 6.8 Switching Characteristics - 74, CL 50 pF, 25 C, VCC 4.5 V, TYP";
+const HC86 = "TI SN74HC86 (SCLS100F, rev. Apr 2021) p6, 6.6 Switching Characteristics - 74, 25 C, VCC 4.5 V, TYP";
+const HC283 =
+  "TI CD74HC283 (SCHS176E, rev. Jul 2022) p6, 5.5 Switching Characteristics, HC types, 25 C, TYP at VCC 5 V, CL 15 pF " +
+  "(the sheet publishes no typical at 4.5 V / 50 pF, only MAX there: An,Bn to Sn 42, An,Bn to COUT 39; as the CD74HC173 row)";
+const TI02 = "TI SN74LS02 (SDLS027, rev. Mar 1988) p4, SN54LS02/SN74LS02 switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP";
 const TI153 = "TI SN74LS153 (SDLS055A) p5, switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP (core/spec/w1-datasheet-delays.md 10b)";
 const W1 = (part: string, section: string) => `${part}, read in W1h (core/spec/w1-datasheet-delays.md ${section})`;
 const HC74 = W1("TI SN74HC74 (SCLS094F) 6.9 Switching Characteristics, VCC 4.5 V, TYP", "3");
@@ -97,20 +110,39 @@ const hcPath = (hc: readonly [number, number], source: string, verified = true):
 
 export const DATASHEET_DELAYS: Readonly<Record<string, DatasheetPart>> = {
   // R167 phase 2 (DLY2): the logic families.
-  "00": { data: lsPath([9, 10], `${TI00}, A or B to Y, tPLH/tPHL`, true), pairs: {} },
-  "04": { data: lsPath([9, 10], `${TI04}, A to Y, tPLH/tPHL`, true), pairs: {} },
-  "08": { data: lsPath([8, 10], `${TI08}, A or B to Y, tPLH/tPHL`, true), pairs: {} },
-  "32": { data: lsPath([14, 14], `${TI32}, A or B to Y, tPLH/tPHL`, true), pairs: {} },
+  // HC: each gate's hc column is its sheet's one tpd row (A or B to Y), the same figure both ways.
+  "00": { data: { ls: [9, 10], hc: [9, 9], source: { ls: `${TI00}, A or B to Y, tPLH/tPHL`, hc: `${HC00}, tpd A or B to Y` }, verified: true }, pairs: {} },
+  "02": { data: { ls: [10, 10], hc: [9, 9], source: { ls: `${TI02}, A or B to Y, tPLH/tPHL`, hc: `${HC02}, tpd A or B to Y` }, verified: true }, pairs: {} },
+  "04": { data: { ls: [9, 10], hc: [9, 9], source: { ls: `${TI04}, A to Y, tPLH/tPHL`, hc: `${HC04}, tpd A to Y` }, verified: true }, pairs: {} },
+  "08": { data: { ls: [8, 10], hc: [10, 10], source: { ls: `${TI08}, A or B to Y, tPLH/tPHL`, hc: `${HC08}, tpd A or B to Y` }, verified: true }, pairs: {} },
+  "32": { data: { ls: [14, 14], hc: [10, 10], source: { ls: `${TI32}, A or B to Y, tPLH/tPHL`, hc: `${HC32}, tpd A or B to Y` }, verified: true }, pairs: {} },
   "86": {
-    data: lsPath([12, 10], `${TI86}, A or B to Y, other input LOW, tPLH/tPHL`, true),
+    // The HC86 publishes one tpd (no other-input rows): the 74hc86 rides param 12, no tail.
+    data: {
+      ls: [12, 10],
+      hc: [12, 12],
+      source: { ls: `${TI86}, A or B to Y, other input LOW, tPLH/tPHL`, hc: `${HC86}, tpd A or B to Y` },
+      verified: true,
+    },
     pairs: { dataOtherHigh: lsPath([20, 13], `${TI86}, A or B to Y, other input HIGH, tPLH/tPHL`, true) },
   },
   "283": {
     pairs: {
       // C0 -> sum is 16/15 and Ai/Bi -> sum 15/15: one pair, the larger per direction (within 1 ns of both rows).
       // Ai/Bi -> C4 is 11/12 and C0 -> C4 11/11: the carry pair is the Ai/Bi row (within 1 ns of the C0 row).
-      sum: lsPath([16, 15], `${TI283}, C0 or Ai/Bi to sum, tPLH/tPHL (the larger of the two rows)`, true),
-      carry: lsPath([11, 12], `${TI283}, Ai/Bi to C4, tPLH/tPHL (C0 to C4 is 11/11)`, true),
+      // HC: An,Bn to Sn 18 (CIN to S0..S3 is 13/15/16/19); An,Bn to COUT 16 (CIN to COUT is 16 too).
+      sum: {
+        ls: [16, 15],
+        hc: [18, 18],
+        source: { ls: `${TI283}, C0 or Ai/Bi to sum, tPLH/tPHL (the larger of the two rows)`, hc: `${HC283}, An,Bn to Sn, tPLH/tPHL` },
+        verified: true,
+      },
+      carry: {
+        ls: [11, 12],
+        hc: [16, 16],
+        source: { ls: `${TI283}, Ai/Bi to C4, tPLH/tPHL (C0 to C4 is 11/11)`, hc: `${HC283}, An,Bn to COUT, tPLH/tPHL` },
+        verified: true,
+      },
     },
   },
   "47": { data: lsPath([100, 100], `${TI47}, A to any output, toff/ton`, true), pairs: {} },

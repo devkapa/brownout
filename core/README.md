@@ -165,7 +165,7 @@ is dispatched; a code without a record layout is reserved and rejected as
 | Sources | 2 `voltage_source` (kept from v1), 20 `battery_pack`, 21 `bench_psu`, 22 `clock`, 23 `clock_gen`, 24 `pulse_source`, 25 `pulse_gen`, 26 `section_anchor` (synthetic: emitted by the compiler, never a component kind) |
 | LEDs and displays | 30 `led`, 31 `rgb_led`, 32 `bicolor_led`, 33 `seg7_cc`, 34 `seg7_ca` |
 | Timers | 40 `ne555` |
-| Combinational ICs | 50 `74ls00`, 51 `74ls04`, 52 `74ls08`, 53 `74ls32`, 54 `74ls86`, 55 `74ls157`, 56 `74ls283`, 57 `74hc138`, 58 `74hc14`, 59 `74ls47`, 60 `cd4511`, 61 `74ls245` |
+| Combinational ICs | 50 `74ls00`, 51 `74ls04`, 52 `74ls08`, 53 `74ls32`, 54 `74ls86`, 55 `74ls157`, 56 `74ls283`, 57 `74hc138`, 58 `74hc14`, 59 `74ls47`, 60 `cd4511`, 61 `74ls245`, 62 `74ls153`; HC: 63 `74ls02`, 64 `74hc00`, 65 `74hc02`, 66 `74hc04`, 67 `74hc08`, 68 `74hc32`, 69 `74hc86`, 77 `74hc283` (the block is full at 69; 77 is the first free code after it). Each HC kind keeps its LS counterpart's logic pins, record shape and delay tail (only the 74hc283 has one: sum, carry); the 7402s are quad gates in `1a 1b 1y` order whatever their physical pinout |
 | Sequential ICs | 70 `74ls161`, 71 `74ls173`, 72 `74hc74`, 73 `74hc595`, 74 `74hc165`, 75 `cd4017`, 76 `cd4060` |
 | Memories | 80 `74ls189`, 81 `28c16`, 82 `28c256` |
 | Slow physics | 90 `rating`, 91 `thermal` (both synthetic: emitted by the compiler, never a component kind) |

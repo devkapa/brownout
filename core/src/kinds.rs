@@ -66,6 +66,16 @@ pub const IC_74LS245: u32 = 61;
 /// P0-IC: the dual 4-to-1 multiplexer, a combinational kind with a one-pair tail like the 157. Code 62 is the next free
 /// one of the combinational range (50-61); codes 63-69 stay free.
 pub const IC_74LS153: u32 = 62;
+// HC: the 7402 quad NOR and the 74HC gates fill the combinational block (63-69);
+// the 74HC283 takes 77, the first free code after it (70-76 are sequential).
+pub const IC_74LS02: u32 = 63;
+pub const IC_74HC00: u32 = 64;
+pub const IC_74HC02: u32 = 65;
+pub const IC_74HC04: u32 = 66;
+pub const IC_74HC08: u32 = 67;
+pub const IC_74HC32: u32 = 68;
+pub const IC_74HC86: u32 = 69;
+pub const IC_74HC283: u32 = 77;
 
 pub const IC_74LS161: u32 = 70;
 pub const IC_74LS173: u32 = 71;
@@ -338,6 +348,8 @@ pub fn delay_pairs(kind: u32) -> usize {
         IC_74LS153 => 3,
         IC_74LS00 | IC_74LS04 | IC_74LS08 => 1,
         IC_74LS86 | IC_74LS283 => 2,
+        // HC: the 74HC283 times sum and carry apart (its sheet's An,Bn to Sn and to COUT rows).
+        IC_74HC283 => 2,
         IC_74LS245 => 2,
         IC_74LS161 | IC_74LS173 => 4,
         IC_74HC74 => 2,
@@ -1250,6 +1262,15 @@ const SHAPES: &[KindShape] = &[
     ic_shape!(IC_74LS47, "74ls47", 14, 7),
     ic_shape!(IC_74LS245, "74ls245", 18, 16, 2, ic_tail_check),
     ic_shape!(IC_74LS153, "74ls153", 14, 2, 3, ic_tail_check),
+    // HC: one tpd each way (param 12), except the 74HC283's sum and carry pairs.
+    ic_shape!(IC_74LS02, "74ls02", 12, 4),
+    ic_shape!(IC_74HC00, "74hc00", 12, 4),
+    ic_shape!(IC_74HC02, "74hc02", 12, 4),
+    ic_shape!(IC_74HC04, "74hc04", 12, 6),
+    ic_shape!(IC_74HC08, "74hc08", 12, 4),
+    ic_shape!(IC_74HC32, "74hc32", 12, 4),
+    ic_shape!(IC_74HC86, "74hc86", 12, 4),
+    ic_shape!(IC_74HC283, "74hc283", 14, 5, 2, ic_tail_check),
     w1d_shape!(IC_74LS161, "74ls161", 14, 21, 1 + 14, 5, seq_check),
     w1d_shape!(IC_74LS173, "74ls173", 14, 21, 1 + 14, 4, seq_check),
     w1d_shape!(IC_74HC74, "74hc74", 12, 17, 1 + 12, 4, seq_check),

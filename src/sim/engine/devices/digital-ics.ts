@@ -490,6 +490,8 @@ export const combinationalIcModel: DeviceModel = {
   kinds: [
     "74ls00", "74ls04", "74ls08", "74ls32", "74ls86", "74ls157", "74ls153",
     "74ls283", "74ls245", "74hc14", "74hc138", "74ls47",
+    // HC: the 74HC logic family and the 7402 quad NOR.
+    "74ls02", "74hc00", "74hc02", "74hc04", "74hc08", "74hc32", "74hc86", "74hc283",
   ],
   stamp: (ctx, comp, xGuess, _h) => {
     const power = ctx.icPowerInfo(comp, xGuess);

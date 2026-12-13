@@ -43,6 +43,15 @@ const KINDS: ReadonlyArray<readonly [string, number]> = [
   ["74ls47", CORE_KIND_CODES["74ls47"]],
   ["74ls245", CORE_KIND_CODES["74ls245"]],
   ["74ls153", CORE_KIND_CODES["74ls153"]],
+  // HC: the 7402 quad NOR and the 74HC logic family.
+  ["74ls02", CORE_KIND_CODES["74ls02"]],
+  ["74hc00", CORE_KIND_CODES["74hc00"]],
+  ["74hc02", CORE_KIND_CODES["74hc02"]],
+  ["74hc04", CORE_KIND_CODES["74hc04"]],
+  ["74hc08", CORE_KIND_CODES["74hc08"]],
+  ["74hc32", CORE_KIND_CODES["74hc32"]],
+  ["74hc86", CORE_KIND_CODES["74hc86"]],
+  ["74hc283", CORE_KIND_CODES["74hc283"]],
 ];
 
 interface Row {
@@ -283,7 +292,7 @@ function toRustFile(perKind: ReadonlyArray<readonly [string, Row[]]>): string {
     "//   (the i-th entry of evaluate()'s return). present_mask bit i set means",
     "//   that entry is Some; level_mask bit i is that Some's electrical level.",
     "//   A clear present bit means None, and the matching level bit is always 0.",
-    `// ${totalRows} rows total, over the 11 W1c combinational IC kinds.`,
+    `// ${totalRows} rows total, over the ${KINDS.length} combinational IC kinds.`,
     "pub const GOLDEN_ROWS: &[(u32, u32, u32, u32)] = &[",
   ];
   for (const [kindName, rows] of perKind) {
