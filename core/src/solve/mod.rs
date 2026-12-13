@@ -3773,6 +3773,11 @@ impl PartitionedSolver {
         for &p in &cc_switch {
             stepped.set_parked(p, true);
         }
+        // R178: a partition stepped only for the ramps it reads steps only
+        // inside their windows.
+        for (p, nodes) in pb.ramp_windowed.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
+            stepped.set_ramp_window(p, nodes.clone());
+        }
         // W4AVR-43: a node whose value moves only at an event that re-solves
         // its readers (`board_event_node`).
         let event_node: Vec<bool> = (0..pb.local_index.len())

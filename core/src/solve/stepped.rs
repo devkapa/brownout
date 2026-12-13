@@ -3654,6 +3654,11 @@ struct Partition {
     /// nothing steps, publishes or schedules it, and its events are stale.
     /// The owner sets it (`SteppedSolver::promote`/`demote`) and journals it.
     parked: bool,
+    /// R178: the ramping nodes it reads when it is stepped only for them
+    /// (`PartitionBuild::ramp_windowed`), empty otherwise. Outside its ramp
+    /// windows it plans no step: its solution is its static one there
+    /// ([`SteppedSolver::flat_between_ramps`]).
+    ramp_window: Vec<usize>,
     /// Within a horizon clamp (`sync_partition`): a step of it left CC at
     /// its cut, and the clamp's later steps are solved in CV.
     cc_exited: bool,
@@ -3787,6 +3792,7 @@ impl Partition {
             pend_held: false,
             rail_q: None,
             parked: false,
+            ramp_window: Vec::new(),
             cc_exited: false,
             cc_switch: false,
             pend_dense: PendDense::default(),
@@ -5162,6 +5168,33 @@ impl SteppedSolver {
         if let Some(part) = self.partitions.get_mut(&p) {
             part.parked = parked;
         }
+    }
+
+    /// R178: partition `p` is stepped only for the ramping `nodes` it reads
+    /// (`PartitionBuild::ramp_windowed`), so only inside their ramp windows.
+    pub(crate) fn set_ramp_window(&mut self, p: usize, nodes: Vec<usize>) {
+        if let Some(part) = self.partitions.get_mut(&p) {
+            part.ramp_window = nodes;
+        }
+    }
+
+    /// R178 (Sources point 3): whether partition `p`, stepped only for the
+    /// ramps it reads, stands between its ramp windows now: no ramp it reads
+    /// runs, so its boundary is flat until the next corner, whose `Source`
+    /// event catches it up and re-solves it (`source_edge_at`). With no
+    /// state of its own its solution is then its static one, held: it plans
+    /// no step and its horizon clamp moves it on unsolved. Not while the
+    /// charge or exact mode's deferred plans read its steps, on the rail, or
+    /// beside a supply that steps.
+    fn flat_between_ramps(&self, p: usize) -> bool {
+        let part = &self.partitions[&p];
+        !part.ramp_window.is_empty()
+            && !part.hub
+            && !part.on_rail
+            && part.supply_deps.is_empty()
+            && self.defer.is_none()
+            && !self.charge_on.get(p).copied().unwrap_or(false)
+            && !self.ramps.as_deref().is_some_and(|r| part.ramp_window.iter().any(|&n| r.ramping[n]))
     }
 
     /// Ruling R59 (1) (B): partition `p`'s PSU entered CC. It starts stepping
@@ -6749,6 +6782,10 @@ impl SteppedSolver {
                 committed = true;
                 continue;
             }
+            if !has_pend && self.flat_between_ramps(p_idx) {
+                self.hold_flat(p_idx, horizon);
+                break;
+            }
             self.plan_step(p_idx, horizon, drivers, live_params, voltages)?;
             self.commit_partition(p_idx, drivers, live_params, voltages)?;
         }
@@ -6761,6 +6798,22 @@ impl SteppedSolver {
             self.partitions.get_mut(&p_idx).unwrap().version += 1;
         }
         Ok(())
+    }
+
+    /// R178: brings partition `p`, flat between its ramp windows
+    /// ([`Self::flat_between_ramps`]), on to `horizon` unsolved: its state
+    /// there is its state now. The observer reads the span as flat.
+    fn hold_flat(&mut self, p: usize, horizon: f64) {
+        let dense = self.dense_on.get(p).copied().unwrap_or(false);
+        let part = self.partitions.get_mut(&p).unwrap();
+        if dense {
+            let knot = Knot { t: horizon, x: part.x.clone(), vc: part.vc.clone(), i: part.i_prev.clone(), hermite: false, stage: false, u: None, rail_i: None };
+            self.dense.push(DenseSeg { p, t0: part.t, x0: part.x.clone(), vc0: part.vc.clone(), i0: part.i_prev.clone(), knots: vec![knot], solved: Vec::new(), steady: true, affine: false, sens: None, pre_arm: false });
+        }
+        part.prev_t = part.t;
+        part.prev_x.clone_from(&part.x);
+        part.has_prev = true;
+        part.t = horizon;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6807,6 +6860,9 @@ impl SteppedSolver {
         self.sync_supplies(p_idx, now, catchup_drivers, drivers, live_params, voltages, currents, readers, visiting)?;
         if held || (self.defer.is_some() && self.partitions[&p_idx].supply_deps.iter().any(|b| self.deferred.contains(b))) {
             self.hold(p_idx);
+            return Ok(());
+        }
+        if self.flat_between_ramps(p_idx) {
             return Ok(());
         }
         self.plan_step(p_idx, f64::INFINITY, drivers, live_params, voltages)?;
@@ -7055,7 +7111,13 @@ impl SteppedSolver {
         // most in a step, a horizon on the step, never the error controller.
         let start_state = (part.h, part.changing, part.cc_exited);
         self.plan_start.insert(p_idx, start_state);
-        let mut h = part.h.min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        // R178: a partition stepped only for its ramp reads holds no state,
+        // so a step of any length is its static solution at the step's end
+        // and no error controller bounds it: inside a window it steps to the
+        // window's end at once (its crossings and the cuts below still cut
+        // it), not up from `POST_EVENT_H` by doubling.
+        let window_end = (!part.ramp_window.is_empty()).then(|| ramps.map(|r| part.ramp_window.iter().filter_map(|&n| r.node_ramp(n)).fold(f64::INFINITY, |e, (_, end)| e.min(end)))).flatten().filter(|&e| e > part.t && e.is_finite());
+        let mut h = window_end.map_or(part.h, |e| e - part.t).min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
         let mut ratio;
         let mut accepted: StepResult;
         // The first half of the accepted step-doubling pair, whose end the
@@ -10094,6 +10156,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_q, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parked, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp_window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_exited, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }

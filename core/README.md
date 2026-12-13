@@ -6232,7 +6232,23 @@ Constants, all from P3:35-38 unless marked new:
        above) is stepped, whatever it holds. It lands a step on each corner
        and restarts there at `POST_EVENT_H` with the BE anchor, as after
        any discontinuity, and each step reads the boundary at its own
-       instant. Ruling R3's second half: a nonlinear or multi-capacitor
+       instant. **A ramp-reader is stepped only inside its ramp windows**
+       (ruling R178, 2026-12-14): a reader that would be `Static` but for
+       its ramp reads (no capacitor, inductor, thermistor, junction or
+       kernel; off the hub rail; reading no sine; every IC with a pin in it
+       supplied from fixed nodes or from the partition itself) holds no
+       state, so outside the windows `[t0, t1]` of the ramps it reads,
+       where its boundary is flat, its solution is its static one. There it
+       plans no step and its horizon clamp moves it on unsolved, its
+       solution held to the bit; the corner events, which exist already,
+       catch it up and re-solve it, and inside a window it is stepped as
+       above, except that its first step reaches for the window's end at
+       once (a stateless step has no truncation error to grow `h` against;
+       crossings and every other cut still cut it). Not while the charge
+       (W2b piece 4) or exact mode's deferred plans read its steps, nor with
+       a supply that steps. Its classification is still fixed at load
+       (`Stepped`), and every other stepped partition is unchanged.
+       Ruling R3's second half: a nonlinear or multi-capacitor
        reader stays stepped and is checked against classic under the
        Richardson rules where classic converges (Equivalence harness
        rules). The rail-coupled exclusion above is F6's narrowing of R3

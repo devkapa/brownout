@@ -11842,6 +11842,49 @@ fn pulse_fed_gate() -> Program {
     ])
 }
 
+/// R178: [`pulse_fed_gate`] with its pulse's 1 us edges resolved, as R175
+/// loads it (td 1 ms, tr = tf = 1 us, pw 4 ms, per 10 ms).
+fn pulse_fed_gate_ramped() -> Program {
+    let logic = [0, 0, 3, 4, 4, 5, 0, 0, 6, 0, 0, 7];
+    program(8, vec![
+        pulse(0, 2, 0, [4.5, 5.5, 1e-3, 1e-6, 1e-6, 4e-3, 1e-2], 0),
+        source(1, 4, 0, 5.0),
+        resistor(2, 2, 1, 30.0),
+        ls00(3, 1, 0, logic, 10e-9, 1),
+        resistor(4, 3, 0, 60.0),
+        resistor(5, 4, 5, 1000.0),
+    ])
+}
+
+#[test]
+fn a_ramp_reader_is_stepped_only_inside_its_ramp_windows() {
+    // R178: the 30 ohm feed's partition (the gate's supply) holds no state
+    // and is stepped only because it reads the pulse's resolved ramps. Its
+    // steps fall inside the ramp windows [1 ms, 1.001 ms] and [5.001 ms,
+    // 5.002 ms]; between them the pulse is flat and it takes none, its
+    // supply held to the bit.
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let mut flat = Vec::new();
+    let mut windows = Vec::new();
+    let mut last = (rig.s().stepped_steps(), rig.v(1).to_bits());
+    for k in 1..=24 {
+        let t = k as f64 * 5e-4;
+        rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+        let now = (rig.s().stepped_steps(), rig.v(1).to_bits());
+        // Host steps (t - 0.5 ms, t] a ramp runs in (a ramp starting at t
+        // runs in the next one).
+        let ramp = |a: f64| a > t - 5e-4 - 1e-12 && a < t - 1e-12;
+        if [1e-3, 1.001e-3, 5.001e-3, 5.002e-3, 11e-3, 11.001e-3].iter().any(|&a| ramp(a)) {
+            windows.push((t, now.0 - last.0));
+        } else if t > 5e-4 {
+            flat.push((t, now.0 - last.0, now.1 == last.1));
+        }
+        last = now;
+    }
+    assert!(windows.iter().all(|&(_, steps)| steps > 0.0), "stepped inside each window: {windows:?}");
+    assert!(flat.iter().all(|&(_, steps, same)| steps == 0.0 && same), "no step between the windows, the supply held: {flat:?}");
+}
+
 #[test]
 fn a_gate_fed_from_a_pulse_is_held_each_low_phase_and_runs() {
     // Ruling R54 (a), F5V2 finding 1. At 4.5 V through 30 ohm the gate's
