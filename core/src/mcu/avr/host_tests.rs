@@ -929,3 +929,26 @@ fn a_start_up_that_ends_mid_step_puts_the_first_instruction_at_a_whole_cycle() {
     assert_eq!(host.cycle_at(660.0 * h), 0);
     assert_eq!(host.cycle_by(660.0 * h), 0);
 }
+
+const BOOT_COUNT: &str = include_str!("../../../../test/sim/engine/__fixtures__/boot_count.hex");
+
+/// EDGEIC6 (8c70bd4), board call op 11, `SimEngine.resetArduino`: a user
+/// reset keeps the EEPROM (non-volatile) and the parts wired to the board's
+/// pins and bus, as classic's `reset()` keeps its `eepromBackend` and its
+/// pin and TWI targets. Before, the new machine came up with an erased
+/// EEPROM and no parts. boot_count counts its boots in EEPROM byte 0.
+#[test]
+fn a_user_reset_keeps_the_eeprom_and_the_wired_parts() {
+    use super::bmp280::Bmp280;
+    use super::parts::I2cPart;
+    let mut host = BoardHost::new(hex_words(BOOT_COUNT), 0.0);
+    host.board.cpu.p.parts.i2c.push(I2cPart::Bmp280(Bmp280::new(0x77)));
+    run_from(&mut host, 0.0, 0.3, &[]);
+    assert_eq!(host.eeprom()[0], 1, "boot 1 counted");
+    let mut out = Vec::new();
+    assert!(host.call(0.3, 11, &[], &mut out).unwrap());
+    let back = 0.3 + super::host::AVR_START_UP_S + 0.3;
+    run_from(&mut host, 0.3, back, &[]);
+    assert_eq!(host.eeprom()[0], 2, "the sketch booted again and found boot 1 kept");
+    assert!(matches!(host.board.cpu.p.parts.i2c.as_slice(), [I2cPart::Bmp280(_)]), "the BMP280 is still on the bus");
+}
