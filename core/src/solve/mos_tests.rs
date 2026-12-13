@@ -253,3 +253,78 @@ fn t2_gate_charge_miller_transient_six_cadences() {
         }
     }
 }
+
+/// W3-T2c (start-up window, NOTES), the W3-D1d repro: is the load-kick miss
+/// the stepped start's step control or the MOS kernel? The Miller board above,
+/// NMOS, against RK4, inside the first 2 us, at the event cadence (the
+/// solver's own steps) and with the host forcing ever smaller steps (1e-7,
+/// 1e-8, 1e-9 s stops). Measured: the solver steps the whole kick (the
+/// discharged Cgd releasing the drain at Rd Cgd = 200 ns) at H_MIN, 10 ns,
+/// lagging RK4 by 2.6 % a step on the drain, a backward-Euler first order
+/// (`(h / tau) / 2`); 21.65 W0 at 30 ns. Forced 1 ns stops give 2.23 W0: the
+/// miss falls tenfold with the step, first order, so the kernel's law and
+/// charges converge to RK4 and the miss is the step control's (the 10 ns floor
+/// and the first-order step inside a kernel-charge kick), stepped.rs, W3-D1d's.
+/// Asserts the event cadence within W0 inside the kick: fails until then.
+#[test]
+#[ignore = "W3-D1d owns stepped.rs step control: the kernel-charge load kick is stepped at H_MIN (10 ns) to first order, 21.65 W0 off RK4 at 30 ns (W3-T2c NOTES, start-up window); run with --ignored --nocapture"]
+fn t2c_load_kick_miss_shrinks_with_the_forced_step() {
+    let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);
+    let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    let f = |vg: f64, vd: f64| {
+        let fg = (vgg - vg) / rg - G_SHUNT * vg;
+        let fd = (vdd - vd) / rd - G_SHUNT * vd - drain_current(m, 1.0, vd, vg, 0.0);
+        let u = (fg + fd) / (cext + m.cgs);
+        (u, u + fd / m.cgd)
+    };
+    let t_end = 2e-6;
+    let n = 2_000_000;
+    let h = t_end / n as f64;
+    let mut truth = vec![(0.0, 0.0)];
+    let (mut vg, mut vd) = (0.0, 0.0);
+    for _ in 0..n {
+        let k1 = f(vg, vd);
+        let k2 = f(vg + 0.5 * h * k1.0, vd + 0.5 * h * k1.1);
+        let k3 = f(vg + 0.5 * h * k2.0, vd + 0.5 * h * k2.1);
+        let k4 = f(vg + h * k3.0, vd + h * k3.1);
+        vg += h / 6.0 * (k1.0 + 2.0 * k2.0 + 2.0 * k3.0 + k4.0);
+        vd += h / 6.0 * (k1.1 + 2.0 * k2.1 + 2.0 * k3.1 + k4.1);
+        truth.push((vg, vd));
+    }
+    let at = |t: f64| {
+        let x = t / h;
+        let i = (x.floor() as usize).min(n - 1);
+        let s = x - i as f64;
+        let (a, b) = (truth[i], truth[i + 1]);
+        (a.0 + (b.0 - a.0) * s, a.1 + (b.1 - a.1) * s)
+    };
+    let p = program(5, vec![source(0, 1, 0, vgg), source(1, 4, 0, vdd), resistor(2, 1, 2, rg), Device { kind: kinds::CAPACITOR, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![cext, 0.0, 0.0], blob: vec![] }, resistor(4, 4, 3, rd), mos(kinds::NMOS, 5, 3, 2, 0, m)]);
+    let mut event_worst = 0.0;
+    for host in [0.0, 1e-7, 1e-8, 1e-9] {
+        crate::solve::stepped::ACCEPTED.with(|a| *a.borrow_mut() = Some(Vec::new()));
+        let mut e = Engine::load(&p).expect("the program loads");
+        let mut t = e.time();
+        let (mut worst, mut at_t, mut first) = (0.0f64, 0.0, Vec::new());
+        while t < t_end {
+            t = if host > 0.0 { (t + host).min(t_end) } else { e.next_event_time().min(t_end).max(t + 1e-12) };
+            e.advance(t).expect("the board advances");
+            let (wg, wd) = at(t);
+            for (node, want) in [(2, wg), (3, wd)] {
+                let off = (e.voltages()[node] - want).abs() / w0v(want);
+                if off > worst {
+                    (worst, at_t) = (off, t);
+                }
+            }
+            if first.len() < 6 {
+                first.push(format!("{t:.3e}: g {:.6} (rk4 {wg:.6}) d {:.6} (rk4 {wd:.6})", e.voltages()[2], e.voltages()[3]));
+            }
+        }
+        let steps = crate::solve::stepped::ACCEPTED.with(|a| a.borrow_mut().take().unwrap_or_default());
+        let ends: Vec<String> = steps.iter().take(8).map(|(t, _)| format!("{t:.2e}")).collect();
+        println!("host {host:e}: worst {worst:.2} W0 at {at_t:.3e} s over {} accepted steps; first steps end {ends:?}; first stops {first:?}", steps.len());
+        if host == 0.0 {
+            event_worst = worst;
+        }
+    }
+    assert!(event_worst <= 1.0, "the event cadence inside the load kick: {event_worst:.2} W0 off RK4");
+}
