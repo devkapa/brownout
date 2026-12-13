@@ -821,6 +821,42 @@ fn the_charge_of_an_led_beside_a_sliding_gate_is_its_two_solves_weighted_by_the_
 }
 
 #[test]
+fn n1vk2_a_kernels_thermal_power_beside_a_sliding_gate_is_its_two_solves_weighted_by_the_duty() {
+    // N1V-K2 item 3. HG1's CC ramp slides its 74LS00 at 4.275 V from 1.442
+    // ms to about 1.64 ms (above): the load on 1y carries 5.06 mA in the
+    // gate's powered solve and nothing in its unpowered one. An LED there
+    // heats by its two solves' power at the duty (R103 (b)); the test diode
+    // kernel carrying the LED's exact law (its GMIN, 1e-12 S, the only
+    // difference) must heat alike, not by its law at the blended voltages
+    // (x of the way from nothing to 1.88 V: next to nothing). Read at host
+    // stops inside the slide, the drive against the LED's within 1e-6.
+    let thermal_of = |d: usize| Device { kind: kinds::THERMAL, component_index: d, pins: vec![], params: vec![d as f64, 100.0, 1.0, 0.0, 0.0, 0.0], blob: vec![] };
+    let l = led(2, 2, 3);
+    let law = led::junctions(0, &l, Options::default().ambient_c)[0].law;
+    let k = Device { kind: crate::devices::kernel::TEST_DIODE_KIND, component_index: 2, pins: l.pins.clone(), params: vec![law.vtn, law.is, law.vsat], blob: vec![] };
+    let board = |load: Device| {
+        let mut p = cc_ramp_into_an_ic_floor(1e-6, 0.02, load);
+        p.devices.push(thermal_of(2));
+        p
+    };
+    let (mut el, mut ek) = (Engine::load(&board(l)).unwrap(), Engine::load(&board(k)).unwrap());
+    for stop in [1.47e-3, 1.52e-3, 1.58e-3] {
+        for e in [&mut el, &mut ek] {
+            while e.time() < stop {
+                let t = e.next_event_time().min(stop);
+                e.advance(t).unwrap();
+            }
+        }
+        let power = |e: &mut Engine| e.debug_solver_concrete_mut().slow.thermal(2).map(|th| th.power_at(stop)).expect("heats");
+        let (pl, pk) = (power(&mut el), power(&mut ek));
+        let (vl, vk) = (el.voltages()[2] - el.voltages()[3], ek.voltages()[2] - ek.voltages()[3]);
+        println!("N1V-K2 item 3 at {stop:e}: LED {pl:e} W kernel {pk:e} W (across LED {vl} V kernel {vk} V; currents {:e} {:e})", el.currents()[2], ek.currents()[2]);
+        assert!(pl > 1e-3, "at {stop:e}: the LED heats by its powered solve's share ({pl:e} W)");
+        assert!((pk - pl).abs() <= 1e-6 * pl, "at {stop:e}: the kernel's drive {pk:e} W against the LED's {pl:e} W");
+    }
+}
+
+#[test]
 fn a_slide_on_its_rails_own_capacitor_holds_the_rails_mean_over_whole_ripple_cycles_at_its_edge() {
     // The orchestrator's ruling on R53-P8's Q1 (R103 (b)): the slide's goal
     // is the rail's time-mean at the edge. HG1's CC ramp slides its 74LS00

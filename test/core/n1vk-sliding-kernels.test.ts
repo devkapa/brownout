@@ -97,6 +97,59 @@ export function tl431OnLimitedPsu(rail?: number): SimCircuit {
   return { components, wires };
 }
 
+/**
+ * N1V-K2 board C: board B plus, on the chip's second inverter (2a grounded, 2y high while powered), a second tl431
+ * (u3, REF on cathode) fed from 2y through 330 ohm with a 10 k pulldown on its cathode X: powered it regulates
+ * (X 2.5 V, mA), unpowered it is off (X near 0, no current), so its current and power are far from linear across the
+ * two states (the blend of its two currents is not its current at the blended voltage). An lm393 (u4) on its own
+ * 5 V source reads X against two fixed references with 10 k pull-ups: comparator 1 IN+ = 1.5 V, IN- = X;
+ * comparator 2 IN+ = X, IN- = 0.15 V. `rail` as for board B.
+ */
+export function kinkedBesideSlide(rail?: number, iLimit = 0.0227): SimCircuit {
+  const b = tl431OnLimitedPsu(rail);
+  if (rail === undefined) b.components[1] = two("psu", "bench_psu", ["pos", "neg"], { voltage: 5, iLimit });
+  b.components.push(
+    part("u3", "tl431"),
+    two("rk3", "resistor", ["a", "b"], { resistance: 330 }),
+    two("rx", "resistor", ["a", "b"], { resistance: 10_000 }),
+    two("v5", "voltage_source", ["pos", "neg"], { voltage: 5 }),
+    two("r1a", "resistor", ["a", "b"], { resistance: 7000 }),
+    two("r1b", "resistor", ["a", "b"], { resistance: 3000 }),
+    two("r2a", "resistor", ["a", "b"], { resistance: 97_000 }),
+    two("r2b", "resistor", ["a", "b"], { resistance: 3000 }),
+    two("rp1", "resistor", ["a", "b"], { resistance: 10_000 }),
+    two("rp2", "resistor", ["a", "b"], { resistance: 10_000 }),
+    part("u4", "lm393"),
+  );
+  b.wires.push(
+    w("u2", "2a", "gnd", "gnd"),
+    w("u2", "2y", "rk3", "a"),
+    w("rk3", "b", "u3", "cathode"),
+    w("u3", "ref", "u3", "cathode"),
+    w("u3", "anode", "gnd", "gnd"),
+    w("rx", "a", "u3", "cathode"),
+    w("rx", "b", "gnd", "gnd"),
+    w("v5", "neg", "gnd", "gnd"),
+    w("u4", "8", "v5", "pos"),
+    w("u4", "4", "gnd", "gnd"),
+    w("r1a", "a", "v5", "pos"),
+    w("r1a", "b", "u4", "3"),
+    w("r1b", "a", "u4", "3"),
+    w("r1b", "b", "gnd", "gnd"),
+    w("u4", "2", "u3", "cathode"),
+    w("u4", "5", "u3", "cathode"),
+    w("r2a", "a", "v5", "pos"),
+    w("r2a", "b", "u4", "6"),
+    w("r2b", "a", "u4", "6"),
+    w("r2b", "b", "gnd", "gnd"),
+    w("rp1", "a", "v5", "pos"),
+    w("rp1", "b", "u4", "1"),
+    w("rp2", "a", "v5", "pos"),
+    w("rp2", "b", "u4", "7"),
+  );
+  return b;
+}
+
 function runBoth(circuit: SimCircuit, h: number, steps: number): { classic: Frame[]; core: Frame[]; engine: CoreEngine } {
   const classic = new SimEngine();
   classic.load(circuit);
@@ -217,5 +270,62 @@ describe("N1V-K: kernels beside a chip whose supply moves load on the core", () 
     const c = run.classic.at(-1)!;
     console.log(`N1VK-B duty ${wd.toFixed(4)}; core vs two-state reference worst W0 ${worst.toFixed(4)} (${where}); classic rail ${c.netV[rail]} I(u1) ${c.elementI.u1}`);
     expect(worst, where).toBeLessThanOrEqual(1);
+  });
+
+  it("C (N1V-K2): beside the slide, a kernel's current is its two states' blend, and a regime is proposed from the blended solution", () => {
+    const h = 1e-5;
+    const run = runBoth(kinkedBesideSlide(), h, 100);
+    const net = (c: string, p: string) => run.engine.getNetIdForPin(c, p)!;
+    const [rail, x, out1, out2] = [net("u2", "vcc"), net("u3", "cathode"), net("u4", "1"), net("u4", "7")];
+    const state = (v: number) => {
+      const e = new SimEngine();
+      e.load(kinkedBesideSlide(v));
+      for (let i = 0; i < 5; i++) e.step(h);
+      return { frame: { netV: { ...e.getNetV() }, elementI: { ...e.getElementI() } } as Frame };
+    };
+    const [on, off] = [state(4.2751), state(4.2749)];
+    const wd = (0.0227 + off.frame.elementI.psu!) / (off.frame.elementI.psu! - on.frame.elementI.psu!);
+    const mix = (a: Record<string, number>, b: Record<string, number>) => Object.fromEntries(Object.keys(a).map((k) => [k, wd * a[k]! + (1 - wd) * b[k]!]));
+    const ref: Frame = { netV: { ...mix(on.frame.netV, off.frame.netV), [rail]: 0.9 * 4.75 }, elementI: { ...mix(on.frame.elementI, off.frame.elementI), psu: -0.0227 } };
+    const [xOn, xOff, xMix] = [on.frame.netV[x]!, off.frame.netV[x]!, ref.netV[x]!];
+    console.log(`N1VK-C duty ${wd.toFixed(4)}; X on ${xOn} off ${xOff} blend ${xMix}; I(u3) on ${on.frame.elementI.u3} off ${off.frame.elementI.u3}`);
+    expect(wd).toBeGreaterThan(0.1);
+    expect(wd).toBeLessThan(0.9);
+    // u3 regulates powered and is off unpowered: the blend of its currents is far from its current at the blended X.
+    expect(on.frame.elementI.u3!).toBeGreaterThan(1e-3);
+    expect(Math.abs(off.frame.elementI.u3!)).toBeLessThan(1e-5);
+    // Item 2's thresholds: comparator 1 (IN+ 1.5 V, IN- X) sinks in the powered state and releases at the blend;
+    // comparator 2 (IN+ X, IN- 0.15 V) sinks in the unpowered state and releases at the blend.
+    expect(xOn).toBeGreaterThan(1.5);
+    expect(xMix).toBeLessThan(1.5);
+    expect(xMix).toBeGreaterThan(0.15);
+    expect(xOff).toBeLessThan(0.15);
+    expect(on.frame.netV[out1]!).toBeLessThan(1);
+    expect(off.frame.netV[out2]!).toBeLessThan(1);
+    // Items 1 and 2: every net and current but the lm393's outputs (a regime is one or the other, never the duty's
+    // mix of the two states' outputs) within W0 of the two-state reference.
+    const skipV = new Set([out1, out2]);
+    const skipI = new Set(["u4", "rp1", "rp2", "v5"]);
+    let worst = 0;
+    let where = "";
+    for (let k = 0; k < run.core.length; k++) {
+      for (const cat of ["netV", "elementI"] as const) {
+        const w0 = cat === "netV" ? w0V : w0I;
+        for (const [id, want] of Object.entries(ref[cat])) {
+          if ((cat === "netV" ? skipV : skipI).has(id)) continue;
+          const r = w0(run.core[k]![cat][id] ?? NaN, want);
+          if (!(r <= worst)) [worst, where] = [r, `${cat} ${id} @${k}: core ${run.core[k]![cat][id]} reference ${want}`];
+        }
+      }
+    }
+    // Item 2: the committed regime is the blended solution's: both comparators released (out at the 5 V pull-up),
+    // which neither single state gives (comparator 1 sinks powered, comparator 2 sinks unpowered).
+    const last = run.core.at(-1)!;
+    // Item 3 (the thermal drive) is core/src/solve/rail_tests.rs `n1vk2_a_kernels_thermal_power_...`: no catalog
+    // kernel kind (lm393, tl431) has a thermal identity, so getThermalState reads undefined on both engines here.
+    console.log(`N1VK-C core vs two-state reference worst W0 ${worst.toFixed(4)} (${where}); out1 ${last.netV[out1]} out2 ${last.netV[out2]}`);
+    expect(worst, where).toBeLessThanOrEqual(1);
+    expect(last.netV[out1]!).toBeGreaterThan(4.9);
+    expect(last.netV[out2]!).toBeGreaterThan(4.9);
   });
 });

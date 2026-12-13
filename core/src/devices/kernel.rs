@@ -1346,13 +1346,27 @@ impl KernelSet {
     /// not in the set. Not clamped at 0 as a junction's `V I(V)` is (which
     /// is never negative but for GMIN's rounding): a charge current returns
     /// stored energy, and a one-pole drive averages it.
-    pub(crate) fn device_power(&self, device: usize, voltages: &[f64], charge: &ChargeAt) -> Option<f64> {
+    ///
+    /// N1V-K2 item 3: with `two` (the solver's `two_state_view`, while a
+    /// chip is held), a memoryless device beside a sliding chip gives the
+    /// duty's blend of its power at the two states, each read at its own
+    /// voltages (as an LED's peak current and power, R103 (b)), not the
+    /// power at the blended voltages.
+    pub(crate) fn device_power(&self, device: usize, voltages: &[f64], charge: &ChargeAt, two: Option<&dyn Fn(usize) -> Option<(f64, Vec<f64>, Vec<f64>)>>) -> Option<f64> {
         let mut out = None;
         for_each_kernel!(self, p => {
             if p.device as usize == device {
-                let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
-                let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
-                out = Some((0..p.t()).map(|t| v[t] * e.i[t]).sum());
+                let power = |at: &[f64], iq: Option<&[f64]>| {
+                    let (v, e) = p.eval_global_with(at, iq);
+                    (0..p.t()).map(|t| v[t] * e.i[t]).sum::<f64>()
+                };
+                out = Some(match two.filter(|_| !p.dynamic()).and_then(|two| p.pins[..p.t()].iter().find_map(|pin| two(pin.node))) {
+                    Some((w, on, off)) => w * power(&on, None) + (1.0 - w) * power(&off, None),
+                    None => {
+                        let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
+                        power(voltages, iq.as_ref().map(|q| &q[..]))
+                    }
+                });
             }
         });
         out

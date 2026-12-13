@@ -2491,7 +2491,11 @@ impl PartitionedSolver {
     #[cold]
     #[inline(never)]
     fn kernel_power(&self, device: usize, now: f64) -> f64 {
-        self.with_kernel_charge(now, |charge| self.kernels.device_power(device, &self.voltages, charge)).unwrap_or(0.0)
+        // N1V-K2 item 3: beside a sliding chip, its two solves' power at the
+        // chip's duty, as an LED's (R103 (b)).
+        let two = |node: usize| self.two_state_view(&self.voltages, node);
+        let two: Option<&dyn Fn(usize) -> Option<(f64, Vec<f64>, Vec<f64>)>> = if self.holds_active > 0 { Some(&two) } else { None };
+        self.with_kernel_charge(now, |charge| self.kernels.device_power(device, &self.voltages, charge, two)).unwrap_or(0.0)
     }
 
     /// Device `i`'s drives from what was just published (points 3 and 5-10),
