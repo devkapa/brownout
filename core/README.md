@@ -1006,6 +1006,8 @@ export lands in its list in the same change that adds it.
 | `bo_engine_seed_memory` | `(h, device: u32, ptr: *const f64, len_f64: u32) -> i32` | Replace a 74ls189's 16 stored nibbles (owner decision 2). | v2 (W1d) |
 | `bo_engine_take_eeprom_updates` | `(h) -> i32` | Collect and clear every dirty EEPROM image; returns the update buffer's length in f64 (`>= 0`), `-5` with no program. | v2 (W1d) |
 | `bo_engine_eeprom_updates_ptr` | `(h) -> *const f64` | The buffer from the last take, valid until the next call on that engine. | v2 (W1d) |
+| `bo_engine_take_ram_updates` | `(h) -> i32` | Collect every 74ls189 whose words changed since the last take or load, `deviceIndex, 16, word x 16` each (true sense); returns the buffer's length in f64 (`>= 0`), `-5` with no program. Optional (R100 (a)). | v2 (RAMUPD) |
+| `bo_engine_ram_updates_ptr` | `(h) -> *const f64` | The buffer from the last RAM take, valid until the next call on that engine. Optional. | v2 (RAMUPD) |
 | `bo_engine_board_call` | `(h, device, op, ptr, len_f64) -> i32` | An MCU board's host call on device record `device`: op 1 serial output whose time has come (bytes), 2 bus events whose time has come (`dropped`, then `t, cycle, bus, a, b, c, d, cycles` each), 3 serial input (`len_f64` bytes at `ptr`; host input, evaluated at the current time), 4 the EEPROM (bytes); W4AVR-26 debugging: 5 set breakpoints (program byte addresses), 6 step (min SP, then addresses), 7 resume, 11 reset (each host input, evaluated at the current time), 8 paused at (the address, or none), 9 debug snapshot (`pc, sp, sreg, cycles, r0..r31`), 10 read data (`address, length`: bytes). Returns the values' length in f64; `-8` not a board or a bad op/byte, `-5` with no program. | v2 (W4AVR-24) |
 | `bo_engine_board_ptr` | `(h) -> *const f64` | The values from the last board call, valid until the next call on that engine. | v2 (W4AVR-24) |
 | `bo_engine_device_state` | `(h, device: u32) -> i32` | Collect one device's runtime state into the engine's state buffer; returns its length in f64 (`>= 0`, the per-kind layout below). `-8` for an index out of range or a kind with no device state, `-5` with no program. | v2 (W1f) |
@@ -1052,6 +1054,7 @@ kind:
 | `cd4017`, `74ls161` | 1 | `0 count` |
 | `74hc74` | 3 | `0 q1`, `1 q1n`, `2 q2` (0 or 1) |
 | `74ls173` | 4 | `0 q1` .. `3 q4` (0 or 1) |
+| `74ls189` | 16 | `0 mem0` .. `15 mem15`, each word in true sense, 0..15 (RAMUPD: classic `getIcState`'s words; not `lastWE` or the preload slots) |
 
 - The IC rows (W4AVR-47) read the evaluator's state as committed by the
   engine's time, cold (the solver holds no IC, so `Engine::device_state`

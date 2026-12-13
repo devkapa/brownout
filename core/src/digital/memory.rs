@@ -41,6 +41,11 @@ pub struct Ram189State {
     mem: [u8; 16],
     last_we: bool,
     preload: Option<[u8; 16]>,
+    /// RAMUPD: the words `bo_engine_take_ram_updates` last handed out, or
+    /// those the chip loaded with: a take reports the chip when `mem`
+    /// differs. Compared at the take only, so the evaluation path never
+    /// touches it, and a rolled-back step needs no undo.
+    reported: [u8; 16],
 }
 
 /// A 28c16/28c256's byte image and write-cycle state machine.
@@ -84,7 +89,8 @@ impl MemState {
     pub fn power_on(ic: &IcRecord, rom: &[u32]) -> Self {
         if ic.kind == kinds::IC_74LS189 {
             let preload: Option<[u8; 16]> = (rom.len() == 16).then(|| std::array::from_fn(|a| (rom[a] & 0xF) as u8));
-            MemState::Ram189(Ram189State { mem: preload.unwrap_or([0xF; 16]), last_we: true, preload })
+            let mem = preload.unwrap_or([0xF; 16]);
+            MemState::Ram189(Ram189State { mem, last_we: true, preload, reported: mem })
         } else {
             MemState::Eeprom(EepromState {
                 image: Rc::new(words_to_bytes(rom)),
@@ -166,6 +172,9 @@ pub fn carry_seed(state: &mut MemState, v: &[f64]) -> Result<bool, String> {
                 st.mem[k] = whole(n, 15.0, "nibble")? as u8;
             }
             st.last_we = bit_of(v[16])?;
+            // RAMUPD: a load re-baselines; the host drained what the old
+            // program had not handed out before reloading.
+            st.reported = st.mem;
             Ok(true)
         }
         MemState::Eeprom(st) => {
@@ -602,6 +611,49 @@ pub fn take_update(state: &mut MemState) -> Option<Vec<u32>> {
     }
 }
 
+/// RAMUPD (`bo_engine_take_ram_updates`): a 74ls189's words when they
+/// differ from the last ones handed out (or loaded), which they then become.
+/// `None` for an unchanged 189 and for an EEPROM. A comparison of sixteen
+/// bytes, made only when the host takes.
+pub fn take_ram_update(state: &mut MemState) -> Option<[u8; 16]> {
+    match state {
+        MemState::Ram189(st) if st.mem != st.reported => {
+            st.reported = st.mem;
+            Some(st.mem)
+        }
+        _ => None,
+    }
+}
+
+/// RAMUPD: a 74ls189's reported baseline (`None` for an EEPROM). Read and put
+/// back around a host `restore`, which rolls `reported` back with the rest of
+/// the state while it belongs to the host's reporting.
+pub fn ram_baseline(state: &MemState) -> Option<[u8; 16]> {
+    match state {
+        MemState::Ram189(st) => Some(st.reported),
+        _ => None,
+    }
+}
+
+/// RAMUPD: sets what [`ram_baseline`] read.
+pub fn set_ram_baseline(state: &mut MemState, baseline: [u8; 16]) {
+    if let MemState::Ram189(st) = state {
+        st.reported = baseline;
+    }
+}
+
+/// RAMUPD: classic `getIcState`'s `mem0..mem15` for a 74ls189 (true sense),
+/// `false` for an EEPROM, which classic keeps out of icState. Cold.
+pub fn ic_state(state: &MemState, out: &mut Vec<f64>) -> bool {
+    match state {
+        MemState::Ram189(st) => {
+            out.extend(st.mem.iter().map(|&n| f64::from(n)));
+            true
+        }
+        MemState::Eeprom(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,7 +761,7 @@ mod tests {
     #[test]
     fn write_occurs_on_the_trailing_edge_of_we_while_selected() {
         let ic = ic_189();
-        let mut state = Ram189State { mem: [0xF; 16], last_we: false, preload: None };
+        let mut state = Ram189State { mem: [0xF; 16], last_we: false, preload: None, reported: [0; 16] };
         let before = reads189(0b0101, 0b1010, true, false); // selected, write mode
         let _ = evaluate_189(&ic, &mut state, &before, None, true);
         assert_eq!(state.mem[0b0101], 0xF, "no write yet: /we has not risen");
@@ -722,7 +774,7 @@ mod tests {
     #[test]
     fn write_ignored_while_cs_high_but_last_we_still_updates() {
         let ic = ic_189();
-        let mut state = Ram189State { mem: [0xF; 16], last_we: false, preload: None };
+        let mut state = Ram189State { mem: [0xF; 16], last_we: false, preload: None, reported: [0; 16] };
         let before = reads189(2, 5, false, false); // deselected, write mode
         let after = reads189(2, 5, false, true); // /we rises, still deselected
         let _ = evaluate_189(&ic, &mut state, &before, None, true);
@@ -734,7 +786,7 @@ mod tests {
     #[test]
     fn inverted_outputs_drive_high_for_a_zero_bit_and_low_for_a_one_bit() {
         let ic = ic_189();
-        let mut state = Ram189State { mem: [0b0101; 16], last_we: true, preload: None };
+        let mut state = Ram189State { mem: [0b0101; 16], last_we: true, preload: None, reported: [0; 16] };
         let reads = reads189(0, 0, true, true);
         let out = evaluate_189(&ic, &mut state, &reads, None, true);
         assert_eq!(out.requests[0].0, Mode::Low); // bit0=1
@@ -746,7 +798,7 @@ mod tests {
     #[test]
     fn outputs_go_hiz_outside_selected_read_mode() {
         let ic = ic_189();
-        let mut state = Ram189State { mem: [0; 16], last_we: true, preload: None };
+        let mut state = Ram189State { mem: [0; 16], last_we: true, preload: None, reported: [0; 16] };
         let deselected = reads189(0, 0, false, true);
         let out = evaluate_189(&ic, &mut state, &deselected, None, true);
         assert!(out.requests.iter().all(|&(m, _)| m == Mode::Hiz), "deselected");
@@ -759,7 +811,7 @@ mod tests {
     #[test]
     fn slots_publish_in_write_mode_too_but_not_when_deselected() {
         let ic = ic_189();
-        let mut state = Ram189State { mem: [0b0011; 16], last_we: true, preload: None };
+        let mut state = Ram189State { mem: [0b0011; 16], last_we: true, preload: None, reported: [0; 16] };
         let write_mode = reads189(0, 0, true, false);
         let out = evaluate_189(&ic, &mut state, &write_mode, None, true);
         assert!(out.slots.iter().all(|v| !v.is_nan()), "slots publish while selected, write mode included");
@@ -772,7 +824,7 @@ mod tests {
     #[test]
     fn address_change_alone_picks_addro_for_a_level_to_level_transition() {
         let ic = ic_189();
-        let mut state = Ram189State { mem: [0; 16], last_we: true, preload: None };
+        let mut state = Ram189State { mem: [0; 16], last_we: true, preload: None, reported: [0; 16] };
         let before = reads189(0, 0, true, true);
         let _ = evaluate_189(&ic, &mut state, &before, None, true);
         let after = reads189(1, 0, true, true);
@@ -783,7 +835,7 @@ mod tests {
     #[test]
     fn cs_falling_alone_selects_csenable_for_the_enable_pair() {
         let ic = ic_189();
-        let mut state = Ram189State { mem: [0; 16], last_we: true, preload: None };
+        let mut state = Ram189State { mem: [0; 16], last_we: true, preload: None, reported: [0; 16] };
         let before = reads189(0, 0, false, true); // deselected
         let _ = evaluate_189(&ic, &mut state, &before, None, true);
         let after = reads189(0, 0, true, true); // /cs falls, address unchanged
@@ -969,13 +1021,13 @@ mod tests {
         let expected: [u8; 16] = std::array::from_fn(|a| words[a] as u8);
         // The live words start as the preload, and the preload is kept
         // beside them for the next power loss.
-        assert_eq!(MemState::power_on(&ic_189(), &words), MemState::Ram189(Ram189State { mem: expected, last_we: true, preload: Some(expected) }));
+        assert_eq!(MemState::power_on(&ic_189(), &words), MemState::Ram189(Ram189State { mem: expected, last_we: true, preload: Some(expected), reported: expected }));
     }
 
     #[test]
     fn a_189_with_no_preload_powers_on_blank_and_holds_none() {
         // Point 2, unchanged: 0xF at every address, lastWE = 1.
-        assert_eq!(MemState::power_on(&ic_189(), &[]), MemState::Ram189(Ram189State { mem: [0xF; 16], last_we: true, preload: None }));
+        assert_eq!(MemState::power_on(&ic_189(), &[]), MemState::Ram189(Ram189State { mem: [0xF; 16], last_we: true, preload: None, reported: [0xF; 16] }));
     }
 
     #[test]
@@ -1062,7 +1114,7 @@ mod tests {
     #[test]
     fn seed_validates_every_word_before_changing_anything() {
         let ic = ic_189();
-        let mut state = MemState::Ram189(Ram189State { mem: [0xF; 16], last_we: true, preload: None });
+        let mut state = MemState::Ram189(Ram189State { mem: [0xF; 16], last_we: true, preload: None, reported: [0; 16] });
         let mut bad = vec![0.0; 16];
         bad[15] = 16.0; // out of range
         let err = seed(&ic, &mut state, &bad).unwrap_err();
@@ -1096,7 +1148,7 @@ mod tests {
         }
         assert!(take_update(&mut state).is_none(), "not dirty: nothing to report");
 
-        let mut ram = MemState::Ram189(Ram189State { mem: [0xF; 16], last_we: true, preload: None });
+        let mut ram = MemState::Ram189(Ram189State { mem: [0xF; 16], last_we: true, preload: None, reported: [0; 16] });
         assert!(take_update(&mut ram).is_none(), "a 74ls189 never reports a dirty EEPROM image");
     }
     #[test]
@@ -1164,6 +1216,73 @@ mod tests {
             assert_eq!(largest.or(fallback).to_bits(), max_or(&vals, fallback).to_bits(), "{vals:?} with fallback {fallback}");
         }
     }
+
+    // ---- RAMUPD: the ramUpdates channel and getIcState ------------------
+
+    fn write_189(state: &mut MemState, addr: u8, data: u8) {
+        let low = reads189(addr, data, true, false);
+        let high = reads189(addr, data, true, true);
+        let _ = evaluate(&ic_189(), state, &low, None, true, 0.0);
+        let _ = evaluate(&ic_189(), state, &high, Some(&low), true, 0.0);
+    }
+
+    #[test]
+    fn ram_update_reports_a_changed_189_once_with_its_words() {
+        let mut state = MemState::power_on(&ic_189(), &[]);
+        // Fresh from power-on: the loaded words are the baseline, nothing to hand out.
+        assert_eq!(take_ram_update(&mut state), None);
+        write_189(&mut state, 5, 9);
+        let mut expected = [0xF; 16];
+        expected[5] = 9;
+        assert_eq!(take_ram_update(&mut state), Some(expected), "the write, true sense");
+        assert_eq!(take_ram_update(&mut state), None, "handed out once");
+        // Writing the word it already holds changes nothing, so nothing is reported.
+        write_189(&mut state, 5, 9);
+        assert_eq!(take_ram_update(&mut state), None);
+        // A change and its undo between two takes: the words match what was handed out.
+        write_189(&mut state, 2, 1);
+        write_189(&mut state, 2, 0xF);
+        assert_eq!(take_ram_update(&mut state), None);
+    }
+
+    #[test]
+    fn ram_update_sees_a_seed_and_a_power_loss_but_not_a_carry() {
+        let words = preload_words();
+        let preload: [u8; 16] = std::array::from_fn(|a| words[a] as u8);
+        let mut state = MemState::power_on(&ic_189(), &words);
+        assert_eq!(take_ram_update(&mut state), None, "the preload is what it loaded with");
+        write_189(&mut state, 5, 9);
+        let _ = take_ram_update(&mut state);
+        // The outage puts the preload back: a change from what was handed out.
+        assert!(power_lost(&mut state));
+        assert_eq!(take_ram_update(&mut state), Some(preload));
+        // setMemoryContents (bo_engine_seed_memory) changes the words too.
+        seed(&ic_189(), &mut state, &[1.0; 16]).unwrap();
+        assert_eq!(take_ram_update(&mut state), Some([1; 16]));
+        // A reload's carry re-baselines: the host drains before it reloads.
+        let mut carried = Vec::new();
+        write_189(&mut state, 0, 3);
+        let _ = carry_values(&state, &mut carried);
+        let mut reloaded = MemState::power_on(&ic_189(), &[]);
+        assert!(carry_seed(&mut reloaded, &carried).unwrap());
+        assert_eq!(take_ram_update(&mut reloaded), None);
+    }
+
+    #[test]
+    fn ic_state_gives_a_189_its_sixteen_words_and_an_eeprom_nothing() {
+        let mut state = MemState::power_on(&ic_189(), &[]);
+        write_189(&mut state, 15, 6);
+        let mut out = Vec::new();
+        assert!(ic_state(&state, &mut out));
+        let mut expected = vec![15.0; 16];
+        expected[15] = 6.0;
+        assert_eq!(out, expected, "classic mem0..mem15, true sense");
+        let mut eeprom = MemState::Eeprom(eeprom_state(vec![0; 2048]));
+        let mut none = Vec::new();
+        assert!(!ic_state(&eeprom, &mut none), "classic keeps an EEPROM out of icState");
+        assert!(none.is_empty());
+        assert_eq!(take_ram_update(&mut eeprom), None);
+    }
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
@@ -1185,6 +1304,7 @@ impl crate::snapshot::HeapBytes for Ram189State {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.mem, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_we, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.preload, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reported, w); }
         n
     }
 }

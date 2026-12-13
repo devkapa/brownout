@@ -98,6 +98,9 @@ const EXPECTED_FUNCTION_EXPORTS = [
   // W4AVR-24: an MCU board's host calls (core/README.md, "C ABI").
   "bo_engine_board_call",
   "bo_engine_board_ptr",
+  // RAMUPD: the RAM update channel (core/README.md, "C ABI").
+  "bo_engine_take_ram_updates",
+  "bo_engine_ram_updates_ptr",
 ];
 
 function fail(message) {

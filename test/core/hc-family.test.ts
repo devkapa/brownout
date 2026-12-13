@@ -57,7 +57,7 @@ function runBoth(c: SimCircuit, pins: readonly string[]): { classic: number[]; c
       classic.step(1e-6);
       core.advance(k * 1e-6);
     }
-    const read = (netV: ArrayLike<number>, id: (c: string, p: string) => number | undefined) =>
+    const read = (netV: Readonly<Record<string, number>>, id: (c: string, p: string) => string | number | undefined) =>
       pins.map((p) => {
         const [comp, pin] = p.split("/") as [string, string];
         const net = id(comp, pin);

@@ -414,6 +414,8 @@ export type WorkerOut =
       solver: SolverDiagnostics;
       /** EEPROM byte-array updates since the previous tick. compId → bytes. */
       eepromUpdates?: Record<string, Uint8Array>;
+      /** RAMUPD: 74ls189 words changed since the previous tick (takeRamUpdates). compId → 16 words, true sense. */
+      ramUpdates?: Record<string, Uint8Array>;
       /** Per-board runtime state for onboard LED rendering. compId → state. */
       arduinoState?: Record<string, ArduinoState>;
       /** Per-channel currents for rgb_led + bicolor_led. compId → [ch0, ch1, ...] A. */
@@ -444,6 +446,8 @@ export type WorkerOut =
       solver: SolverDiagnostics;
       /** EEPROM byte-array updates since the previous tick. compId → bytes. */
       eepromUpdates?: Record<string, Uint8Array>;
+      /** RAMUPD: 74ls189 words changed since the previous tick (takeRamUpdates). compId → 16 words, true sense. */
+      ramUpdates?: Record<string, Uint8Array>;
       /** Per-board runtime state for onboard LED rendering. compId → state. */
       arduinoState?: Record<string, ArduinoState>;
       /** Per-channel currents for rgb_led + bicolor_led. compId → [ch0, ch1, ...] A. */

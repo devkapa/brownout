@@ -520,6 +520,27 @@ pub trait DeviceEvaluator {
         Vec::new()
     }
 
+    /// RAMUPD `bo_engine_take_ram_updates`: every 74ls189 whose words changed
+    /// since the last take or load, packed `deviceIndex, 16, word x 16`, in
+    /// device order. Default empty: only an evaluator that owns a RAM
+    /// overrides this.
+    fn take_ram_updates(&mut self) -> Vec<f64> {
+        Vec::new()
+    }
+
+    /// RAMUPD: every 74ls189's reported baseline, in device order. It is
+    /// host-side reporting state, not simulation state: `Engine::restore`
+    /// reads it before the snapshot overwrites the evaluator and puts it
+    /// back with [`Self::set_ram_baselines`]. Default empty.
+    fn ram_baselines(&self) -> Vec<[u8; 16]> {
+        Vec::new()
+    }
+
+    /// Puts back what [`Self::ram_baselines`] returned, for the same load.
+    fn set_ram_baselines(&mut self, baselines: &[[u8; 16]]) {
+        let _ = baselines;
+    }
+
     /// W4AVR-24 (`bo_engine_board_call`): one of an MCU board's host calls
     /// (`mcu::avr::host::BoardHost::call`) at `now`, its values into `out`.
     /// `Ok(true)`: the board changed and is evaluated again at `now`.
@@ -641,6 +662,18 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
 
     fn take_eeprom_updates(&mut self) -> Vec<f64> {
         (**self).take_eeprom_updates()
+    }
+
+    fn take_ram_updates(&mut self) -> Vec<f64> {
+        (**self).take_ram_updates()
+    }
+
+    fn ram_baselines(&self) -> Vec<[u8; 16]> {
+        (**self).ram_baselines()
+    }
+
+    fn set_ram_baselines(&mut self, baselines: &[[u8; 16]]) {
+        (**self).set_ram_baselines(baselines)
     }
 
     fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {

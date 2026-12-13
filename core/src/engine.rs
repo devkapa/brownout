@@ -193,6 +193,18 @@ impl DeviceEvaluator for WithSources {
         self.inner.take_eeprom_updates()
     }
 
+    fn take_ram_updates(&mut self) -> Vec<f64> {
+        self.inner.take_ram_updates()
+    }
+
+    fn ram_baselines(&self) -> Vec<[u8; 16]> {
+        self.inner.ram_baselines()
+    }
+
+    fn set_ram_baselines(&mut self, baselines: &[[u8; 16]]) {
+        self.inner.set_ram_baselines(baselines)
+    }
+
     fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
         self.inner.board_call(device, now, op, args, out)
     }
@@ -288,6 +300,8 @@ pub struct Engine {
     /// this engine" (the contract's own promise for every such pointer),
     /// exactly like `Readout`'s digital/channel slot arrays.
     eeprom_updates: Vec<f64>,
+    /// RAMUPD: the last `bo_engine_take_ram_updates` call's own buffer, as `eeprom_updates`.
+    ram_updates: Vec<f64>,
     /// The last `bo_engine_device_state` collect (W1f), valid until the next
     /// call on this engine.
     state_buf: Vec<f64>,
@@ -758,6 +772,20 @@ impl Engine {
         &self.eeprom_updates
     }
 
+    /// RAMUPD `bo_engine_take_ram_updates`: every 74ls189 whose words changed
+    /// since the last take or load (`DeviceEvaluator::take_ram_updates`),
+    /// packed `deviceIndex, 16, word x 16`, kept on `Engine` for the
+    /// pointer as [`Self::take_eeprom_updates`]'s buffer is.
+    pub fn take_ram_updates(&mut self) -> &[f64] {
+        self.ram_updates = self.kernel.evaluator_mut().take_ram_updates();
+        &self.ram_updates
+    }
+
+    /// The buffer from the last [`Self::take_ram_updates`] call.
+    pub fn ram_updates(&self) -> &[f64] {
+        &self.ram_updates
+    }
+
     /// `bo_engine_device_state` (W1f Q11): collects one device's runtime
     /// state into the engine's buffer (C ABI, the per-kind layout), projected
     /// to the current time without committing anything. `-8` for an index
@@ -1028,7 +1056,10 @@ impl Engine {
         debug_assert!(self.kernel.is_quiescent(), "a restore runs between calls");
         let published: Vec<f64> = (0..STAT_COUNT as u32).map(|i| self.stat(i)).collect();
         let busy_ms = self.kernel.busy_ms();
+        // RAMUPD: the reported baselines are the host's, not the simulation's.
+        let baselines = self.kernel.evaluator().ram_baselines();
         *self = snapshot.clone();
+        self.kernel.evaluator_mut().set_ram_baselines(&baselines);
         clear_search_runaway();
         for (i, before) in published.into_iter().enumerate() {
             let raw = self.raw_stat(i as u32);
@@ -1147,6 +1178,7 @@ impl Engine {
             options: program.options,
             readout: Readout::new(program.digital_slot_count, program.channel_slot_count),
             eeprom_updates: Vec::new(),
+            ram_updates: Vec::new(),
             state_buf: Vec::new(),
             board_buf: Vec::new(),
             records_buf: Vec::new(),
@@ -2109,6 +2141,7 @@ impl crate::snapshot::HeapBytes for Engine {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.options, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.eeprom_updates, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ram_updates, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.state_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.board_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.records_buf, w); }
