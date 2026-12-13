@@ -232,7 +232,7 @@ const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdo
  * `battery_pack`'s temperature factor and initial operating point are computed from it by `compileBatteryPack`
  * (compile/sources.ts). A part with a thermal record reads it too (`compiled.thermalDevices`).
  */
-const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "battery_pack"]);
+const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "zener_diode", "tvs_diode", "battery_pack"]);
 
 /**
  * Whether this is a development build, for diagnostics a production host must

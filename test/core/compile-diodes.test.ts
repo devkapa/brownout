@@ -82,3 +82,37 @@ describe("compileDiode (W3-D1)", () => {
     expect(reasons(circuit("diode", {}, undefined, ["a"]))).toContain("malformed:d:too-few-pins");
   });
 });
+
+describe("compileBreakdownDiode (W3-D2)", () => {
+  it("is implemented on the core but not promoted to auto routing", () => {
+    for (const kind of ["zener_diode", "tvs_diode"]) {
+      expect(CORE_IMPLEMENTED_KINDS.has(kind)).toBe(true);
+      expect(CORE_SUPPORTED_KINDS.has(kind)).toBe(false);
+    }
+    expect(CORE_KIND_CODES.zener_diode).toBe(37);
+    expect(CORE_KIND_CODES.tvs_diode).toBe(38);
+  });
+
+  it("writes the zener's reads: vf, n, iRated, vz, iz_knee (Is not honoured), bidirectional 0", () => {
+    // [vf, n, iRated, vz, izKnee, bidirectional, burnt] (CORE_ZENER_PARAM)
+    expect(record("zener_diode", {})).toEqual({ kindCode: 37, params: [0.7, 1, 0.1, 5.1, 0.005, 0, 0], pins: 2, blob: [] });
+    expect(record("zener_diode", { vf: 0.6, n: 1.5, iRated: 1, vz: 3.3, iz_knee: 0.001, Is: 1e-9, burnt: 1 }).params).toEqual([0.6, 1.5, 1, 3.3, 0.001, 0, 1]);
+  });
+
+  it("writes the TVS's reads: the literal 1.1 V and n 1 (params.vf ignored), vbr into vz, specs not read", () => {
+    expect(record("tvs_diode", {})).toEqual({ kindCode: 38, params: [1.1, 1, 0.1, 6.8, 0.005, 0, 0], pins: 2, blob: [] });
+    expect(record("tvs_diode", { vf: 0.3, n: 2, vbr: 15, bidirectional: 1, iRated: 1, iz_knee: 0.01 }).params).toEqual([1.1, 1, 1, 15, 0.01, 1, 0]);
+  });
+
+  it("declines a non-finite value or n <= 0 as compileDiode does", () => {
+    for (const [kind, params, reason] of [
+      ["zener_diode", { vz: "x" }, "non-finite-vz"],
+      ["zener_diode", { n: 0 }, "non-positive-n"],
+      ["tvs_diode", { vbr: "x" }, "non-finite-vbr"],
+    ] as const) {
+      const result = compileCircuit(circuit(kind, params));
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reasons).toEqual([`malformed:d:${reason}`]);
+    }
+  });
+});
