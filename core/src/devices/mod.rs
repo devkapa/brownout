@@ -40,6 +40,7 @@
 
 pub mod battery;
 pub mod comparator;
+pub mod opamp;
 pub mod diode;
 pub mod ics;
 pub(crate) mod kernel;
@@ -53,6 +54,9 @@ pub mod variable;
 /// W3-C goldens from classic (`scripts/gen-w3c-golden.ts`).
 #[cfg(test)]
 pub(crate) mod w3c_golden;
+/// W3-O goldens from classic (`scripts/gen-w3o-golden.ts`).
+#[cfg(test)]
+pub(crate) mod w3o_golden;
 
 use crate::kinds;
 

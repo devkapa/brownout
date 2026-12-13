@@ -73,6 +73,8 @@ mod regime_tests;
 #[cfg(test)]
 mod w3c_tests;
 #[cfg(test)]
+mod w3o_tests;
+#[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
 mod overload_tests;
