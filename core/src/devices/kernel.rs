@@ -2598,9 +2598,11 @@ mod tests {
     }
 
     #[test]
-    fn a_production_build_has_no_kernel_kind_in_the_catalog_range() {
+    fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
+        // W3-T1's BJTs are the first; every other kind waits for its package.
+        let landed = [crate::kinds::BJT_NPN, crate::kinds::BJT_PNP];
         for kind in 0..1000u32 {
-            assert!(!is_kernel_kind(kind), "kind {kind} must not be a kernel until its package lands");
+            assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
     }
 }
