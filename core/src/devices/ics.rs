@@ -959,7 +959,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     let mut heard = std::mem::take(&mut state.host.heard);
     let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, now, voltages, live, out) };
     if !state.lcds.is_empty() {
-        update_lcds(state, &heard, power.powered, voltages);
+        update_lcds(state, &heard, power.powered, now, voltages);
     }
     if !state.mxs.is_empty() {
         update_mxs(state, &heard, power.powered, voltages);
@@ -1168,11 +1168,15 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
 /// pins, in order (classic's event path); an evaluation that brought it no
 /// edge takes the levels instead (classic's sampled fallback): the shown
 /// HIGH/LOW of a powered board's pin, else the line's volts against the
-/// LCD's VIH. An open line keeps its level.
+/// LCD's VIH. An open line floats as classic's `logicHigh` floats it
+/// (`_floatingLogicHigh`, its 10 ms bucket at `now`; EDGEIC5e: it had kept
+/// its last level, which matched classic only while the open D0-D3 of a
+/// 4-bit wiring happened to float LOW in the buckets a sketch's first
+/// writes fell in).
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
-fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
+fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, now: f64, voltages: &[f64]) {
     use crate::mcu::avr::{gpio::PinState, hd44780::{NO_PIN, RAIL_PIN, ROLES}};
     for (k, link) in state.lcds.iter_mut().enumerate() {
         let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
@@ -1206,6 +1210,8 @@ fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::P
                 })
             } else if pin == RAIL_PIN {
                 Some(volts)
+            } else if link.ic.logic[role].open {
+                Some(digital::floating::floating_high(link.ic.logic[role].open_hash, now, link.ic.ttl))
             } else {
                 None
             };

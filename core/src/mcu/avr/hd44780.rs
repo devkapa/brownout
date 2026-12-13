@@ -125,7 +125,7 @@ impl Hd44780State {
 
     /// Classic's sampled fallback: RS and the data lines first, then E
     /// against its last level. `levels[role]` is None for a line left as it
-    /// was (an open one).
+    /// was (the caller floats an open one, `devices::ics::update_lcds`).
     pub fn sample(&mut self, levels: &[Option<bool>; ROLES]) {
         for (role, l) in levels.iter().enumerate() {
             if role != E {
