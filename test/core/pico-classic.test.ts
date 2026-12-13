@@ -72,4 +72,16 @@ describe("the Pico from a board document (W7-R7d)", () => {
     expect(core.drainSerialOutput()["U1"] ?? "").not.toContain("hi");
     core.dispose();
   }, 120_000);
+
+  it("reads the pads the circuit sees, in classic's drive-state names (W7-R7f, test-only)", () => {
+    const core = new CoreEngine();
+    core.load(board("from machine import Pin\nPin(14, Pin.IN, Pin.PULL_UP)\nPin(25, Pin.OUT).value(1)\n"), undefined, { stepS: 1e-4 });
+    core.advance(0.002);
+    expect(core.picoPadStates()["U1"]!["gp14"]).toBe("input-pulldown");
+    core.advance(1.0);
+    const pads = core.picoPadStates()["U1"]!;
+    expect(Object.keys(pads)).toHaveLength(27);
+    expect([pads["gp14"], pads["gp25"], pads["gp13"]]).toEqual(["input-pullup", "out-high", "input-pulldown"]);
+    core.dispose();
+  }, 120_000);
 });

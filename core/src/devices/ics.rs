@@ -2073,10 +2073,19 @@ impl DeviceEvaluator for IcEvaluator {
     #[cfg(feature = "avr")]
     fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
         let Some(at) = self.position(device) else { return Err(format!("board call: no IC registered for device {device}")) };
-        // W7-R7e: a Pico answers the serial drain (op 1) only: its USB CDC
-        // text (classic's `cdc.onSerialData`).
+        // W7-R7e: a Pico answers the serial drain (op 1): its USB CDC text
+        // (classic's `cdc.onSerialData`). W7-R7f: and op 16, a read of the
+        // pads the circuit sees (`PicoHost::shown`, one GPIOPinState code a
+        // header pin in record order), which the Pico corpus uses to split
+        // the board's current per pin; it changes nothing.
         #[cfg(feature = "rp2040")]
         if matches!(self.ics[at].family, Family::Pico(_)) {
+            if op == 16 {
+                let Family::Pico(state) = &self.ics[at].family else { unreachable!("checked just above") };
+                let n = kinds::PICO_LOGIC_PINS.min(self.ics[at].record.logic.len());
+                out.extend((0..n).map(|pin| f64::from(state.host.shown(kinds::pico_gpio(pin)))));
+                return Ok(false);
+            }
             if op != 1 {
                 return Err(format!("board call: op {op} is not a Pico's"));
             }

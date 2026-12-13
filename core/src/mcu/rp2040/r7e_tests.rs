@@ -81,3 +81,21 @@ fn the_cdc_text_drains_once_through_the_board_call() {
     let rest = take(&mut e);
     assert!(!rest.contains("hello"), "no repeat after more time: {rest:?}");
 }
+
+/// W7-R7f: the pads the circuit sees, one GPIOPinState code a header pin in
+/// record order (`PICO_LOGIC_PINS`), through the read-only board call op 16
+/// (test-only use: the Pico corpus builds the board's current per pin from
+/// it). Off the hot path: it reads `PicoHost::shown` and changes nothing.
+#[test]
+fn the_pad_states_read_through_the_board_call() {
+    use super::sio::{PIN_HIGH, PIN_INPUT_PULLUP};
+    use crate::kinds::PICO_LOGIC_PINS;
+    let mut e = gp14_to_rail("from machine import Pin\nPin(14, Pin.IN, Pin.PULL_UP)\nPin(15, Pin.OUT).value(1)\n");
+    e.advance(0.002).unwrap();
+    let at_boot: Vec<u32> = e.board_call(0, 16, &[]).unwrap().iter().map(|&c| c as u32).collect();
+    assert_eq!(at_boot, vec![PIN_INPUT_PULLDOWN; PICO_LOGIC_PINS], "every pad pulled down at boot");
+    e.advance(0.8).unwrap();
+    let after: Vec<u32> = e.board_call(0, 16, &[]).unwrap().iter().map(|&c| c as u32).collect();
+    assert_eq!((after[14], after[15], after[16]), (PIN_INPUT_PULLUP, PIN_HIGH, PIN_INPUT_PULLDOWN), "the script's pads");
+    assert_eq!(e.board_call(0, 16, &[]).unwrap().len(), PICO_LOGIC_PINS, "a read: the same answer again");
+}

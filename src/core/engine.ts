@@ -71,8 +71,8 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
-import type { McuBusEvent, McuDebugSnapshot } from "../sim/engine/mcu.js";
-import { BOARD_KINDS, MCU_BOARD_KINDS } from "./compile/boards.js";
+import type { McuBusEvent, McuDebugSnapshot, PinDriveState } from "../sim/engine/mcu.js";
+import { BOARD_KINDS, MCU_BOARD_KINDS, PICO_LOGIC_PINS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
   SimCircuit,
@@ -1102,6 +1102,25 @@ export class CoreEngine implements EngineReadout {
       let text = "";
       for (const b of bytes) text += String.fromCharCode(b);
       out[id] = text;
+    }
+    return out;
+  }
+
+  /**
+   * W7-R7f, test-only (scripts/perf/pico-corpus.ts splits a Pico's board current per pin with it): each Pico's pads
+   * as the circuit sees them at the engine's time, header pin to classic's `pinDriveState` name (rp2040.ts: a bus
+   * keeper shows as "input"), from the read-only board call op 16. Classic has no counterpart; nothing ships on it.
+   */
+  picoPadStates(): Record<string, Record<string, PinDriveState>> {
+    const names: readonly PinDriveState[] = ["out-low", "out-high", "input", "input-pullup", "input-pulldown", "input"];
+    const out: Record<string, Record<string, PinDriveState>> = {};
+    for (const [id, device] of this._boardDevices(new Set(["raspberry_pi_pico"]))) {
+      const codes = this._boardCall(device, 16);
+      const pads: Record<string, PinDriveState> = {};
+      PICO_LOGIC_PINS.forEach((pin, i) => {
+        if (i < codes.length) pads[pin] = names[codes[i]!] ?? "input";
+      });
+      out[id] = pads;
     }
     return out;
   }
