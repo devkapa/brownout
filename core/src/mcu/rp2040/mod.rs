@@ -71,6 +71,8 @@ mod r7_kernel_tests;
 mod r7d_tests;
 #[cfg(all(test, feature = "avr"))]
 mod r7e_tests;
+#[cfg(all(test, feature = "avr"))]
+mod r7g_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
