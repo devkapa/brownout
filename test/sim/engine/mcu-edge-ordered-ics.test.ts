@@ -410,3 +410,70 @@ describe("rings of MCU-clocked chips (EDGEIC3)", () => {
     });
   }
 });
+
+describe("MCU read-back through a chain within one step (EDGEIC3)", () => {
+  it("an Uno shifts 0x80, 0x00 through 595 -> 595, latches, loads a 74HC165 from the far 595 and reads Q7 high in the same step", () => {
+    // PB3 (D11) SER, PB4 (D12) SRCLK, PB0 (D8) RCLK, PB1 (D9) /PL, PB2 (D10) reads the 165's Q7; the read is copied to D2 (PD2).
+    const bits = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const inPinbR17 = 0xb000 | (17 << 4) | 0x03;
+    const andiR17x04 = 0x7000 | (1 << 4) | 0x04;
+    const outPortdR17 = avr.out(0x0b, 17);
+    const hex = intelHex([
+      avr.ldi(16, 0x02), avr.out(PORTB, 16), avr.ldi(16, 0x1b), avr.out(DDRB, 16),
+      avr.ldi(16, 0x04), avr.out(0x0a, 16),
+      ...bits.flatMap((bit) => [bit ? avr.sbi(PORTB, 3) : avr.cbi(PORTB, 3), avr.sbi(PORTB, 4), avr.cbi(PORTB, 4)]),
+      avr.sbi(PORTB, 0), avr.cbi(PORTB, 0),
+      avr.cbi(PORTB, 1), avr.sbi(PORTB, 1),
+      inPinbR17, andiR17x04, outPortdR17,
+      avr.halt,
+    ]);
+    const engine = runFixed({
+      components: [uno(hex), part("u1", "74hc595", HC595_PINS), part("u2", "74hc595", HC595_PINS), part("pi", "74hc165", HC165_PINS), part("r_out", "resistor", ["a", "b"], { resistance: 10e3 })],
+      wires: [
+        ...chipWires("u1"), ...chipWires("u2"),
+        wire("uno", "d11", "u1", "ser"), wire("u1", "qh2", "u2", "ser"),
+        wire("uno", "d12", "u1", "srclk"), wire("uno", "d12", "u2", "srclk"), wire("uno", "d8", "u1", "rclk"), wire("uno", "d8", "u2", "rclk"),
+        wire("uno", "5v", "pi", "vcc"), wire("uno", "gnd", "pi", "gnd"), wire("uno", "gnd", "pi", "cp_inh"), wire("uno", "gnd", "pi", "ds"), wire("uno", "gnd", "pi", "cp"),
+        wire("uno", "d9", "pi", "/pl"), wire("pi", "q7", "uno", "d10"),
+        wire("u2", "qh", "pi", "d7"), ...[0, 1, 2, 3, 4, 5, 6].map((b) => wire("uno", "gnd", "pi", `d${b}`)),
+        wire("uno", "d2", "r_out", "a"), wire("uno", "gnd", "r_out", "b"),
+      ],
+    }, 100e-6, 1e-3);
+    expect([outputs(engine, "u1"), outputs(engine, "u2")]).toEqual([0x00, 0x80]);
+    const net = engine.nets.find((n) => n.pins.some(([cid, pid]) => cid === "r_out" && pid === "a"))!;
+    expect(engine.getNetV()[net.id]).toBeGreaterThan(4);
+  });
+
+  it("an Uno loads two daisy-chained 74HC165s, clocks 9 pulses and reads the first chip's D6 off the last chip's Q7 in the same step", () => {
+    // PB1 (D9) /PL and PB4 (D12) CP on both; pa.Q7 -> pb.DS; PB2 (D10) reads pb.Q7, copied to D2 (PD2).
+    // pa holds D6 = 1 and D7 = 0: the first pulse puts pa's D6 on pa.Q7 and the next eight carry it through pb to
+    // pb.Q7, so the read is 1 where pa.Q7 from before the step (0) would read 0.
+    const inPinbR17 = 0xb000 | (17 << 4) | 0x03;
+    const andiR17x04 = 0x7000 | (1 << 4) | 0x04;
+    const hex = intelHex([
+      avr.ldi(16, 0x02), avr.out(PORTB, 16), avr.ldi(16, 0x12), avr.out(DDRB, 16),
+      avr.ldi(16, 0x04), avr.out(0x0a, 16),
+      avr.cbi(PORTB, 1), avr.sbi(PORTB, 1),
+      ...pulses(4, 9),
+      inPinbR17, andiR17x04, avr.out(0x0b, 17),
+      avr.halt,
+    ]);
+    const chip = (u: string) => [
+      wire("uno", "5v", u, "vcc"), wire("uno", "gnd", u, "gnd"), wire("uno", "gnd", u, "cp_inh"),
+      wire("uno", "d9", u, "/pl"), wire("uno", "d12", u, "cp"),
+      ...[0, 1, 2, 3, 4, 5].map((b) => wire("uno", "gnd", u, `d${b}`)),
+    ];
+    const engine = runFixed({
+      components: [uno(hex), part("pa", "74hc165", HC165_PINS), part("pb", "74hc165", HC165_PINS), part("r_out", "resistor", ["a", "b"], { resistance: 10e3 })],
+      wires: [
+        ...chip("pa"), ...chip("pb"),
+        wire("uno", "5v", "pa", "d6"), wire("uno", "gnd", "pa", "d7"), wire("uno", "gnd", "pb", "d6"), wire("uno", "gnd", "pb", "d7"),
+        wire("uno", "gnd", "pa", "ds"),
+        wire("pa", "q7", "pb", "ds"), wire("pb", "q7", "uno", "d10"),
+        wire("uno", "d2", "r_out", "a"), wire("uno", "gnd", "r_out", "b"),
+      ],
+    }, 100e-6, 1e-3);
+    const net = engine.nets.find((n) => n.pins.some(([cid, pid]) => cid === "r_out" && pid === "a"))!;
+    expect(engine.getNetV()[net.id]).toBeGreaterThan(4);
+  });
+});

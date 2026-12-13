@@ -13674,6 +13674,29 @@
             "arduino_uno"
           ],
           "reason": "EDGEIC4: an Arduino board, a 74HC595 and a 74HC74, all CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "MCU read-back through a chain within one step (EDGEIC3)",
+          "name": "an Uno shifts 0x80, 0x00 through 595 -> 595, latches, loads a 74HC165 from the far 595 and reads Q7 high in the same step",
+          "status": "portable",
+          "kinds": [
+            "74hc595",
+            "74hc165",
+            "resistor",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC4: an Arduino board, 74HC595s, a 74HC165 and a resistor, all CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "MCU read-back through a chain within one step (EDGEIC3)",
+          "name": "an Uno loads two daisy-chained 74HC165s, clocks 9 pulses and reads the first chip's D6 off the last chip's Q7 in the same step",
+          "status": "portable",
+          "kinds": [
+            "74hc165",
+            "resistor",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC4: an Arduino board, 74HC165s and a resistor, all CORE_SUPPORTED_KINDS; runs on the core through the adapter."
         }
       ]
     },
