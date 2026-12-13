@@ -7800,24 +7800,51 @@ fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &
 /// diode skeleton's d1 was 1.20 W0 off its fine reference at 78 us and the
 /// LED pair's 2.88 W0 at 115 us, at REL_TOL / 2 every sample of the
 /// fourteen junction + RC boards in fineref_tests.rs is within 0.87 W0
-/// (ship-logs/w3d1c, NOTES).
+/// (ship-logs/w3d1c, NOTES). W3-D1d: every iterated partition, a nonlinear
+/// kernel's currents judged with the junctions'
+/// (`KernelSet::for_each_judged_current`).
 fn junction_partition_currents(shape: &DynShape, bnd: &Bnd, coarse: &StepResult, fine: &StepResult) -> f64 {
     let (mode, abs, rel) = junction_check_mode();
     let mut ratio = 0.0f64;
     if mode & 1 != 0 {
         for j in &shape.junctions {
-            let i = |x: &[f64]| j.law.current(pin_voltage(&j.anode, x, bnd) - pin_voltage(&j.cathode, x, bnd));
-            let (ci, fi) = (i(&coarse.x), i(&fine.x));
-            ratio = ratio.max((ci - fi).abs() / (abs + rel * ci.abs().max(fi.abs())));
+            let v = |x: &[f64]| pin_voltage(&j.anode, x, bnd) - pin_voltage(&j.cathode, x, bnd);
+            let (a, b) = (v(&coarse.x), v(&fine.x));
+            let (ci, fi) = (j.law.current(a), j.law.current(b));
+            ratio = ratio.max(j.law.current_change(a, b).abs() / (abs + rel * ci.abs().max(fi.abs())));
+        }
+        // W3-D1d: a nonlinear kernel's currents, as a junction's (a
+        // junction-shaped kind reads its law exactly as above, so a kernel
+        // junction takes the junction partition's steps; N2's twins).
+        if let Some(set) = &shape.kernels {
+            set.for_each_judged_current(&coarse.x, &fine.x, bnd, |ci, fi, d| {
+                ratio = ratio.max(d.abs() / (abs + rel * ci.abs().max(fi.abs())));
+            });
         }
     }
     if mode & 2 != 0 {
-        for k in 0..shape.capacitors.len() {
+        // W3-D1d: a kernel's charge currents with the capacitors' (N5 item 5:
+        // a charged kernel compares its charge current where a capacitor
+        // does), so a junction's capacitance as a kernel's charge steps as the
+        // junction beside a capacitor.
+        let nk = kernel_charge_slot(shape);
+        for k in (0..shape.capacitors.len()).chain(nk..coarse.vc.len().min(coarse.i.len())) {
             let (ci, fi) = (coarse.i[k], fine.i[k]);
             ratio = ratio.max((ci - fi).abs() / (abs + rel * ci.abs().max(fi.abs())));
         }
     }
-    ratio
+    // W3-D1d: rounded up to the grid 2^(k/16). A current's error estimate is
+    // the difference of two near readings judged ~400x tighter than the
+    // node's (a capacitor's 1 nA + 5e-4 |i| is ~5 uV of its plate over a
+    // step, against the node's 100 uV + 1e-3 |v|), so the rounding a stamp's
+    // arithmetic leaves in `x` (~1e-13 V between a junction and its kernel
+    // twin, a hub's block and whole LU) moved the ratio, and with it every
+    // next step, by ~1e-8: readings parted at ~1e-10 where they had agreed
+    // to 1e-13 (N2's twins, R105's exact blocks). On the grid two such runs
+    // take one ratio but where a reading straddles a grid point; 1 is a grid
+    // point, so acceptance (ratio <= 1) is unchanged, and a step sized on a
+    // current is at most 4.4 % shorter.
+    if ratio > 0.0 { ((ratio.log2() * 16.0).ceil() / 16.0).exp2() } else { ratio }
 }
 
 #[cfg(not(test))]
@@ -7899,7 +7926,14 @@ fn attempt_step(
     };
 
     let (mut ratio, ringing, mut rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), trap_run);
-    let junction_partition = !trap_run && !shape.junctions.is_empty();
+    // W3-D1d: off a CC rail only (as W3-D1c's notes ruled: CC-rail partitions
+    // untouched). On one, the rail is an unknown of every step and its own
+    // band, stress probe and catch-up plan the steps (Rails points 3, 9; R90):
+    // the current terms there cut the steps the stress probe is held to cut
+    // (`a_clamps_catch_up_steps_are_cut_like_any_plan`) and ran a catch-up to
+    // a million steps. Every iterated partition otherwise, nonlinear kernels
+    // included (a kernel junction takes the junction partition's steps).
+    let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
     if junction_partition {
         let r = junction_partition_currents(shape, &ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h), &coarse, &fine);
         ratio = ratio.max(r);

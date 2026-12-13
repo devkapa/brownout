@@ -98,6 +98,23 @@ impl JunctionLaw {
         self.is * (e - 1.0) + ((self.is * e) / self.vtn) * (v - self.vsat).max(0.0)
     }
 
+    /// `I(a) - I(b)` from `a - b` (W3-D1d, the step control's current
+    /// terms): `I(b) (e^((a - b) / vtn) - 1)` below `vsat`, the tangent's
+    /// slope times `a - b` above it, so two near currents are not
+    /// differenced. The difference of two exponentials carries each one's
+    /// rounding (an `exp` of 35 rounds at ~1e-15 of itself) into a change a
+    /// step's error makes ~1e-5 of the current: a judged ratio that moved
+    /// with the stamp's arithmetic, and a kernel junction's steps with it.
+    pub fn current_change(&self, a: f64, b: f64) -> f64 {
+        if a <= self.vsat && b <= self.vsat {
+            self.is * (b / self.vtn).exp() * ((a - b) / self.vtn).exp_m1()
+        } else if a >= self.vsat && b >= self.vsat {
+            ((self.is * (self.vsat / self.vtn).exp()) / self.vtn) * (a - b)
+        } else {
+            self.current(a) - self.current(b)
+        }
+    }
+
     /// `(g, ieq)` about `v_prev`: `g` includes [`GMIN_D`], `ieq` does not
     /// (classic's `stampDiodeShockley`, EL:693-742). The branch current
     /// anode to cathode is `g * (vA - vK) + ieq`.
