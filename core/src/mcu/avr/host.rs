@@ -12,9 +12,10 @@
 //! - `adc_volts(channel)`: the volts on ADC channel `channel`, clamped to
 //!   `[0, Vcc]` (`ArduinoMcu.setAnalogVolts`), asked only at an ADC START.
 //!
-//! Power (classic `_arduinoPowered`: `v(5v) - v(gnd) > 2.7`, VBOT): an
-//! unpowered board does not run. R176 (EDGEIC6): at or below VBOT the chip
-//! is held in reset, so when the power returns the board resets at that
+//! Power (classic `_arduinoPowered`: `v(5v) - v(gnd) > 2.675`, VBOT-): an
+//! unpowered board does not run. R176 (EDGEIC6): at or below VBOT- the chip
+//! is held in reset until the supply rises above VBOT+, 2.725 V (the BOD's
+//! hysteresis, EDGEIC6b; `service_bod`), so when the power returns the board resets at that
 //! instant (`reset`: EEPROM kept, data space zero-filled), takes the
 //! start-up from reset and runs the sketch from address 0. Whatever it ran
 //! ahead of the power loss, and serial or bus output not yet handed out,
@@ -414,11 +415,32 @@ impl BoardHost {
     /// state changed. Idempotent within one instant: a second call at the
     /// same `now` finds nothing due.
     pub fn service(&mut self, now: f64, powered: bool, level: impl Fn(usize) -> bool, adc_volts: impl Fn(usize) -> Option<f64>) -> bool {
+        self.service_bod(now, powered, powered, level, adc_volts)
+    }
+
+    /// [`Self::service`] with the brown-out detector's hysteresis (EDGEIC6b;
+    /// ATmega328/P 42735B section 15.5 p.74, VHYST Table 32-7 p.370):
+    /// `powered` is the supply above VBOT-, `released` above VBOT+. Falling
+    /// to or below VBOT- holds the chip in reset; a held chip is released
+    /// only above VBOT+, and between the two it stays held, its pins
+    /// tri-stated (inputs, as a reset leaves them) and nothing run. A
+    /// running chip between the two runs on.
+    pub fn service_bod(&mut self, now: f64, powered: bool, released: bool, level: impl Fn(usize) -> bool, adc_volts: impl Fn(usize) -> Option<f64>) -> bool {
         if !powered {
             if self.off_since.is_none() {
                 self.off_since = Some(now);
             }
             return false;
+        }
+        if self.off_since.is_some_and(|off| off < now) && !released {
+            let mut changed = false;
+            for s in self.shown.iter_mut() {
+                if *s != PinState::Input {
+                    *s = PinState::Input;
+                    changed = true;
+                }
+            }
+            return changed;
         }
         if let Some(off) = self.off_since.take() {
             // R176 (EDGEIC6): at or below VBOT the chip was held in reset;

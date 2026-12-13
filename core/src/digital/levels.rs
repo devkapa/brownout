@@ -126,10 +126,10 @@ fn reads_through_schmitt(ic: &IcRecord, pin: &IcPin) -> bool {
 /// record alone, so a partition can register the crossing watch on its
 /// `vcc`/`gnd` nodes without first computing a full [`IcPower`].
 ///
-/// An MCU board's verdict is strictly above VBOT, 2.7 V, with no upper bound (P3-a):
+/// An MCU board's verdict is strictly above VBOT-, 2.675 V, with no upper bound (P3-a):
 /// its record's `vcc_min` is [`super::power::BOARD_VCC_MIN`], so its floor
 /// is [`super::power::BOARD_POWER_FLOOR`] (`v >= floor` is exactly
-/// `v > 2.7`), and its `vcc_max` is infinite, so its ceiling is too. Kept
+/// `v > VBOT-`), and its `vcc_max` is infinite, so its ceiling is too. Kept
 /// as one multiply, no branch: a logic IC's window compiles as it did
 /// before boards (W4AVR-14). An infinite ceiling decides every nearer-edge
 /// and crossing test the way "no ceiling" would; each site that registers

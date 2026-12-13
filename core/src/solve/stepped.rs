@@ -7236,8 +7236,11 @@ impl SteppedSolver {
                             // step, not at its next service (W4AVR-27). Rising
                             // only: the latch holds once made, so a fall needs
                             // no cut.
+                            // EDGEIC6b: and past VBOT+, where the BOD
+                            // releases a board it holds in reset.
                             let over = digital::power::board_wake_ceiling(ic);
-                            [lo, hi, over].iter().copied().filter(|&e| s0 < e && e <= s1).fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.min(e)))).map(|e| Cross::Edge(ic, e, true))
+                            let release = digital::power::board_release_level(ic);
+                            [lo, hi, over, release].iter().copied().filter(|&e| s0 < e && e <= s1).fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.min(e)))).map(|e| Cross::Edge(ic, e, true))
                         } else {
                             edges.iter().copied().filter(|&e| s1 < e && e <= s0).fold(None, |m: Option<f64>, e| Some(m.map_or(e, |m| m.max(e)))).map(|e| Cross::Edge(ic, e, false))
                         }

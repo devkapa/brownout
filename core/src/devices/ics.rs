@@ -950,7 +950,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     if !state.parts.is_empty() || !state.buses.is_empty() {
         update_parts(state, now, voltages);
     }
-    state.host.service(now, power.powered, level, adc);
+    // EDGEIC6b: the BOD's hysteresis; `powered` is the supply above VBOT-.
+    let released = power.powered && digital::power::board_released(vs);
+    state.host.service_bod(now, power.powered, released, level, adc);
     if !state.buses.is_empty() {
         switch_part_loads(state, live, out);
     }
