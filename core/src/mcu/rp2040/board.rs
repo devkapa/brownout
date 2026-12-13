@@ -187,9 +187,13 @@ impl PicoBoard {
         irq | self.m.pio_input_pins()
     }
 
-    /// The drive state rp2040js reports for GPIO `pin` (`GPIOPinState`).
+    /// The drive state rp2040js reports for GPIO `pin`: `GPIOPin.value`,
+    /// which classic reads. It is computed from the pad and function each
+    /// time, not the pin's `last_value`: that starts as Input before any
+    /// update, while the pad resets pulled down (datasheet Table 346, p. 292:
+    /// PDE resets to 1; W7-R7e).
     pub fn drive_state(&self, pin: usize) -> u32 {
-        self.m.sio.gpio[pin].last_value
+        self.m.pin_state(&self.m.sio.gpio[pin])
     }
 
     fn collect_edges(&mut self) -> bool {

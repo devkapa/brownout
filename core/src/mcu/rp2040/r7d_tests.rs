@@ -9,7 +9,7 @@ use crate::engine::Engine;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
 
-fn uf2() -> Vec<u8> {
+pub(super) fn uf2() -> Vec<u8> {
     std::fs::read(super::r7_tests::repo_file("test/fixtures/firmware/pico-micropython.uf2")).unwrap()
 }
 
@@ -39,7 +39,7 @@ const LED_NODE: usize = 2 + 23;
 
 /// A USB-powered Pico on a 3.3 V source, every logic pin on its own node
 /// with 1 Mohm to ground (the LED 1 kohm), running `script` at step `h`.
-fn pico_doc(script: &str, h: f64) -> Program {
+pub(super) fn pico_doc(script: &str, h: f64) -> Program {
     let rom = super::r7_tests::bootrom();
     let flash = flash_words();
     let mut blob = vec![0.0; 1 + kinds::PICO_LOGIC_PINS];
