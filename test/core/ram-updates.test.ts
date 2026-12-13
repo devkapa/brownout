@@ -137,6 +137,60 @@ describe("RAMUPD: takeRamUpdates", () => {
   });
 });
 
+/**
+ * `board()` with /we driven by a one-shot pulse source instead of `sw_we`: /we
+ * falls at 3 ms and rises at 4 ms (the write), with no `load()` in between, so
+ * a saveState taken before it survives (a core snapshot is retired by a load).
+ */
+function pulsedBoard(): SimCircuit {
+  const c = board();
+  c.components = c.components.filter((x) => x.id !== "sw_we");
+  c.wires = c.wires.filter((w) => w.from_component !== "sw_we" && w.to_component !== "sw_we");
+  c.components.push({
+    id: "p_we",
+    kind: "pulse_source",
+    pins: [{ id: "pos" }, { id: "neg" }],
+    params: { v1: 5, v2: 0, td: 3e-3, tr: 1e-6, tf: 1e-6, pw: 1e-3, per: 0 },
+  } as SimCircuit["components"][number]);
+  c.wires.push({ from_component: "p_we", from_pin: "pos", to_component: "u2", to_pin: "/we" });
+  c.wires.push({ from_component: "p_we", from_pin: "neg", to_component: "vcc", to_pin: "neg" });
+  return c;
+}
+
+type Snap = unknown;
+const saved = (r: HeadlessRunner): Snap => (r.readout as unknown as { saveState(): Snap }).saveState();
+const restore = (r: HeadlessRunner, s: Snap): void => (r.readout as unknown as { restoreState(s: Snap): void }).restoreState(s);
+
+const BLANK = new Array(16).fill(0xf);
+
+describe("RAMUPD: saveState / restoreState", () => {
+  for (const engine of ["classic", "core"] as const) {
+    it(`${engine}: a restore that changes the words reports the chip once, with the restored words`, () => {
+      const r = runner(engine, pulsedBoard());
+      r.run({ durationS: 1.5e-3 });
+      expect(take(r)).toEqual({});
+      const snap = saved(r);
+      r.run({ durationS: 4e-3 });
+      expect(take(r)).toEqual({ u2: WRITTEN });
+      restore(r, snap);
+      expect(take(r)).toEqual({ u2: BLANK });
+      expect(take(r)).toEqual({});
+    });
+
+    it(`${engine}: a restore that leaves the words as last reported reports nothing`, () => {
+      const r = runner(engine, pulsedBoard());
+      r.run({ durationS: 5.5e-3 });
+      expect(take(r)).toEqual({ u2: WRITTEN });
+      const snap = saved(r);
+      r.run({ durationS: 1e-3 });
+      expect(take(r)).toEqual({});
+      restore(r, snap);
+      expect(take(r)).toEqual({});
+      expect(take(r)).toEqual({});
+    });
+  }
+});
+
 describe("RAMUPD: getIcState parity for the memories", () => {
   it("a 74ls189 reads mem0..mem15 on the core, equal to classic's, after a write", () => {
     const states = (["classic", "core"] as const).map((engine) => {

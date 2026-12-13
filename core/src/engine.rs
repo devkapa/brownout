@@ -197,6 +197,14 @@ impl DeviceEvaluator for WithSources {
         self.inner.take_ram_updates()
     }
 
+    fn ram_baselines(&self) -> Vec<[u8; 16]> {
+        self.inner.ram_baselines()
+    }
+
+    fn set_ram_baselines(&mut self, baselines: &[[u8; 16]]) {
+        self.inner.set_ram_baselines(baselines)
+    }
+
     fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
         self.inner.board_call(device, now, op, args, out)
     }
@@ -1048,7 +1056,10 @@ impl Engine {
         debug_assert!(self.kernel.is_quiescent(), "a restore runs between calls");
         let published: Vec<f64> = (0..STAT_COUNT as u32).map(|i| self.stat(i)).collect();
         let busy_ms = self.kernel.busy_ms();
+        // RAMUPD: the reported baselines are the host's, not the simulation's.
+        let baselines = self.kernel.evaluator().ram_baselines();
         *self = snapshot.clone();
+        self.kernel.evaluator_mut().set_ram_baselines(&baselines);
         clear_search_runaway();
         for (i, before) in published.into_iter().enumerate() {
             let raw = self.raw_stat(i as u32);

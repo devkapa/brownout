@@ -625,6 +625,23 @@ pub fn take_ram_update(state: &mut MemState) -> Option<[u8; 16]> {
     }
 }
 
+/// RAMUPD: a 74ls189's reported baseline (`None` for an EEPROM). Read and put
+/// back around a host `restore`, which rolls `reported` back with the rest of
+/// the state while it belongs to the host's reporting.
+pub fn ram_baseline(state: &MemState) -> Option<[u8; 16]> {
+    match state {
+        MemState::Ram189(st) => Some(st.reported),
+        _ => None,
+    }
+}
+
+/// RAMUPD: sets what [`ram_baseline`] read.
+pub fn set_ram_baseline(state: &mut MemState, baseline: [u8; 16]) {
+    if let MemState::Ram189(st) = state {
+        st.reported = baseline;
+    }
+}
+
 /// RAMUPD: classic `getIcState`'s `mem0..mem15` for a 74ls189 (true sense),
 /// `false` for an EEPROM, which classic keeps out of icState. Cold.
 pub fn ic_state(state: &MemState, out: &mut Vec<f64>) -> bool {

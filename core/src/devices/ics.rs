@@ -2003,6 +2003,29 @@ impl DeviceEvaluator for IcEvaluator {
         out
     }
 
+    fn ram_baselines(&self) -> Vec<[u8; 16]> {
+        self.ics
+            .iter()
+            .filter_map(|entry| match &entry.family {
+                Family::Memory(state) => digital::memory::ram_baseline(state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn set_ram_baselines(&mut self, baselines: &[[u8; 16]]) {
+        let mut next = baselines.iter();
+        for entry in &mut self.ics {
+            if let Family::Memory(state) = &mut entry.family {
+                if digital::memory::ram_baseline(state).is_some() {
+                    if let Some(b) = next.next() {
+                        digital::memory::set_ram_baseline(state, *b);
+                    }
+                }
+            }
+        }
+    }
+
     fn take_eeprom_updates(&mut self) -> Vec<f64> {
         let mut out = Vec::new();
         for entry in &mut self.ics {
