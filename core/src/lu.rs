@@ -279,6 +279,176 @@ impl HubBlocks {
     }
 }
 
+/// W3-H stage 1 (D-K 2.2 (b)): [`HubBlocks`] bordered by `k >= 2` shared
+/// unknowns, the rails of one multi-hub component. The unknowns other than
+/// the rails fall into blocks that meet only through them (a partition
+/// reading several rails is one block). Each block's LU solves the `k` rail
+/// columns at once (`Z = A_kk^-1 A_kR`, `n_b x k`), the rail rows over it are
+/// `D = A_Rk` (`k x n_b`), and the Schur complement on the rails is the `k x
+/// k` matrix `S = A_RR - sum D Z`: a partition's slope matrix `G` when its
+/// rail rows are its draws. `k = 1` is [`lu_factor_hub`]'s, which callers
+/// keep: [`lu_factor_rails`] declines it, so the one-rail path is untouched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailBlocks {
+    rails: Vec<usize>,
+    blocks: Vec<RailBlock>,
+    /// `k x k`, row-major, rails in the order given.
+    s: Vec<f64>,
+    s_lu: LuFactorization,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailBlock {
+    idx: Vec<usize>,
+    lu: LuFactorization,
+    /// `n_b x k`, row-major.
+    z: Vec<f64>,
+    /// `k x n_b`, row-major.
+    d: Vec<f64>,
+}
+
+/// Factors `a` (n x n, row-major) by block elimination over the unknowns
+/// `rails` (two or more, distinct). `None` for `k < 2` (the caller's
+/// [`lu_factor_hub`] or a whole LU), a rail out of range, or a singular
+/// block or complement.
+pub fn lu_factor_rails(a: &[f64], n: usize, rails: &[usize]) -> Option<RailBlocks> {
+    debug_assert_eq!(a.len(), n * n);
+    let k = rails.len();
+    if k < 2 || rails.iter().any(|&r| r >= n) {
+        return None;
+    }
+    let mut is_rail = vec![false; n];
+    for &r in rails {
+        if is_rail[r] {
+            return None;
+        }
+        is_rail[r] = true;
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for i in (0..n).filter(|&i| !is_rail[i]) {
+        for j in (0..n).filter(|&j| j != i && !is_rail[j]) {
+            if a[i * n + j] != 0.0 || a[j * n + i] != 0.0 {
+                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+                if ri != rj {
+                    parent[ri.max(rj)] = ri.min(rj);
+                }
+            }
+        }
+    }
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    let mut slot = vec![usize::MAX; n];
+    for i in (0..n).filter(|&i| !is_rail[i]) {
+        let root = find(&mut parent, i);
+        if slot[root] == usize::MAX {
+            slot[root] = members.len();
+            members.push(Vec::new());
+        }
+        members[slot[root]].push(i);
+    }
+    let mut s: Vec<f64> = (0..k * k).map(|e| a[rails[e / k] * n + rails[e % k]]).collect();
+    let mut blocks = Vec::with_capacity(members.len());
+    for idx in members {
+        let m = idx.len();
+        let mut block = vec![0.0; m * m];
+        for (bi, &i) in idx.iter().enumerate() {
+            for (bj, &j) in idx.iter().enumerate() {
+                block[bi * m + bj] = a[i * n + j];
+            }
+        }
+        let lu = lu_factor(block, m).ok()?;
+        // One factorization, `k` right-hand sides (D-K 2.2: a two-rail
+        // partition factors once and solves two).
+        let mut z = vec![0.0; m * k];
+        let mut col = vec![0.0; m];
+        for (c, &r) in rails.iter().enumerate() {
+            for (bi, &i) in idx.iter().enumerate() {
+                col[bi] = a[i * n + r];
+            }
+            lu.solve(&mut col).ok()?;
+            for bi in 0..m {
+                z[bi * k + c] = col[bi];
+            }
+        }
+        let d: Vec<f64> = rails.iter().flat_map(|&r| idx.iter().map(move |&j| a[r * n + j])).collect();
+        for ri in 0..k {
+            for c in 0..k {
+                s[ri * k + c] -= (0..m).map(|bj| d[ri * m + bj] * z[bj * k + c]).sum::<f64>();
+            }
+        }
+        blocks.push(RailBlock { idx, lu, z, d });
+    }
+    if s.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let s_lu = lu_factor(s.clone(), k).ok()?;
+    Some(RailBlocks { rails: rails.to_vec(), blocks, s, s_lu })
+}
+
+impl RailBlocks {
+    /// The Schur complement on the rails, `k x k`, row-major.
+    pub fn schur(&self) -> &[f64] {
+        &self.s
+    }
+
+    /// The right-hand side reduced onto the rails, `b_R - sum D A_kk^-1 b_k`,
+    /// with each block's solve `y = A_kk^-1 b_k`.
+    fn reduce(&self, b: &[f64]) -> Result<(Vec<f64>, Vec<Vec<f64>>), ()> {
+        let k = self.rails.len();
+        let mut rhs: Vec<f64> = self.rails.iter().map(|&r| b[r]).collect();
+        let mut ys = Vec::with_capacity(self.blocks.len());
+        for blk in &self.blocks {
+            let m = blk.idx.len();
+            let mut y: Vec<f64> = blk.idx.iter().map(|&i| b[i]).collect();
+            blk.lu.solve(&mut y)?;
+            for (ri, r) in rhs.iter_mut().enumerate().take(k) {
+                *r -= (0..m).map(|bj| blk.d[ri * m + bj] * y[bj]).sum::<f64>();
+            }
+            ys.push(y);
+        }
+        Ok((rhs, ys))
+    }
+
+    /// The reduced right-hand side alone: a partition's draws at zero rail
+    /// voltages, negated, when its rail rows are its draws.
+    pub fn reduced(&self, b: &[f64]) -> Result<Vec<f64>, ()> {
+        self.reduce(b).map(|(rhs, _)| rhs)
+    }
+
+    /// Back-substitution for given rail values: the blocks' unknowns, `y -
+    /// Z x_R`, written into `b`, and the rails set to `x_r`.
+    pub fn back(&self, b: &mut [f64], x_r: &[f64]) -> Result<(), ()> {
+        let k = self.rails.len();
+        let (_, ys) = self.reduce(b)?;
+        for (blk, y) in self.blocks.iter().zip(ys) {
+            for (bi, (&i, y)) in blk.idx.iter().zip(y).enumerate() {
+                b[i] = y - (0..k).map(|c| blk.z[bi * k + c] * x_r[c]).sum::<f64>();
+            }
+        }
+        for (&r, &x) in self.rails.iter().zip(x_r) {
+            b[r] = x;
+        }
+        Ok(())
+    }
+
+    /// Solves `A x = b` in place: the rails from the `k x k` complement,
+    /// then every block.
+    pub fn solve(&self, b: &mut [f64]) -> Result<(), ()> {
+        let (mut x_r, _) = self.reduce(b)?;
+        self.s_lu.solve(&mut x_r)?;
+        if x_r.iter().any(|v| !v.is_finite()) {
+            return Err(());
+        }
+        self.back(b, &x_r)
+    }
+}
+
 /// Factors and solves `a x = b` in one call, for callers with a single
 /// right-hand side (every W0 partition solve).
 pub fn solve(a: Vec<f64>, n: usize, mut b: Vec<f64>) -> Result<Vec<f64>, ()> {
@@ -540,6 +710,30 @@ impl crate::snapshot::HeapBytes for HubBlocks {
 }
 
 impl crate::snapshot::HeapBytes for HubBlock {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.idx, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lu, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.z, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.d, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for RailBlocks {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rails, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.blocks, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.s, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.s_lu, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for RailBlock {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;

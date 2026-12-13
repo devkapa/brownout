@@ -1462,7 +1462,7 @@ pub(crate) fn hub_sections(program: &Program) -> Result<Option<HubSections>, BoE
     Ok(Some(HubSections { count, device_section, node_section }))
 }
 
-struct UnionFind {
+pub(crate) struct UnionFind {
     parent: Vec<usize>,
     /// Size of the tree rooted at `i`, meaningful only when `parent[i] == i`.
     /// Drives union-by-size below, so a chain of unions in any order — not
@@ -1471,7 +1471,7 @@ struct UnionFind {
 }
 
 impl UnionFind {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         UnionFind { parent: (0..n).collect(), size: vec![1; n] }
     }
 
@@ -1480,7 +1480,7 @@ impl UnionFind {
     /// repeated calls. No recursion means no input — however long a chain of
     /// unions it builds — can make this walk consume call-stack frames the
     /// way a recursive find would (contract, "W0 kernel semantics", point 3).
-    fn find(&mut self, mut x: usize) -> usize {
+    pub(crate) fn find(&mut self, mut x: usize) -> usize {
         while self.parent[x] != x {
             self.parent[x] = self.parent[self.parent[x]];
             x = self.parent[x];
@@ -1491,7 +1491,7 @@ impl UnionFind {
     /// Union by size: the smaller tree is grafted under the larger tree's
     /// root, so depth grows as O(log n) regardless of the order unions
     /// arrive in.
-    fn union(&mut self, a: usize, b: usize) {
+    pub(crate) fn union(&mut self, a: usize, b: usize) {
         let mut ra = self.find(a);
         let mut rb = self.find(b);
         if ra == rb {

@@ -32,6 +32,7 @@ pub mod lu;
 pub mod observe;
 pub mod partition;
 pub mod program;
+pub(crate) mod rail_graph;
 pub mod rails;
 pub mod readout;
 pub mod shared;

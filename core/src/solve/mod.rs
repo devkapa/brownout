@@ -76,6 +76,8 @@ mod rail_tests;
 #[cfg(test)]
 mod multi_hub_tests;
 #[cfg(test)]
+mod joint_rail_tests;
+#[cfg(test)]
 mod signal_gen_tests;
 #[cfg(test)]
 mod slow_tests;
