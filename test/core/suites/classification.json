@@ -13622,6 +13622,58 @@
             "arduino_uno"
           ],
           "reason": "EDGEIC3: an Arduino board and an EEPROM, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "rings of MCU-clocked chips (EDGEIC3)",
+          "name": "two 74HC74s in a ring step through 5 clock pulses of one MCU step",
+          "status": "portable",
+          "kinds": [
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC3: an Arduino board and 74HC74s, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "rings of MCU-clocked chips (EDGEIC3)",
+          "name": "two 74HC74s in a ring step through 6 clock pulses of one MCU step",
+          "status": "portable",
+          "kinds": [
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC3: an Arduino board and 74HC74s, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "rings of MCU-clocked chips (EDGEIC3)",
+          "name": "two 74HC74s in a ring step through 7 clock pulses of one MCU step",
+          "status": "portable",
+          "kinds": [
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC3: an Arduino board and 74HC74s, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "rings of MCU-clocked chips (EDGEIC3)",
+          "name": "a 74HC595 and a 74HC74 in a ring step through 5 clock pulses of one MCU step",
+          "status": "portable",
+          "kinds": [
+            "74hc595",
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC4: an Arduino board, a 74HC595 and a 74HC74, all CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "rings of MCU-clocked chips (EDGEIC3)",
+          "name": "a 74HC595 and a 74HC74 in a ring step through 10 clock pulses of one MCU step",
+          "status": "portable",
+          "kinds": [
+            "74hc595",
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC4: an Arduino board, a 74HC595 and a 74HC74, all CORE_SUPPORTED_KINDS; runs on the core through the adapter."
         }
       ]
     },

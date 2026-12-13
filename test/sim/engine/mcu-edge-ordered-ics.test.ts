@@ -376,3 +376,37 @@ describe("28C16 and 28C256 write timing (EDGEIC3)", () => {
     expect([...fast.subarray(0, 8)]).toEqual([0x10, 0xff, 0x12, 0xff, 0x14, 0xff, 0x16, 0xff]);
   });
 });
+
+describe("rings of MCU-clocked chips (EDGEIC3)", () => {
+  // Two 74HC74 flip-flops in a ring, a 2-bit Johnson counter: u1.D = u2./Q, u2.D = u1.Q, both clocked by D12 (PB4).
+  // From (0, 0) the state runs (1, 0), (1, 1), (0, 1), (0, 0): each chip's D is the other's output from before the edge.
+  for (const n of [5, 6, 7]) {
+    it(`two 74HC74s in a ring step through ${n} clock pulses of one MCU step`, () => {
+      const hex = program(1 << 4, 0, pulses(4, n));
+      const ff = (u: string) => [wire("uno", "5v", u, "vcc"), wire("uno", "gnd", u, "gnd"), wire("uno", "5v", u, "clr1_n"), wire("uno", "5v", u, "pre1_n"), wire("uno", "d12", u, "clk1")];
+      const engine = runFixed({
+        components: [uno(hex), part("u1", "74hc74", HC74_PINS), part("u2", "74hc74", HC74_PINS)],
+        wires: [...ff("u1"), ...ff("u2"), wire("u2", "q1_n", "u1", "d1"), wire("u1", "q1", "u2", "d1")],
+      }, 100e-6, 1e-3);
+      const johnson = [[0, 0], [1, 0], [1, 1], [0, 1]];
+      expect([engine.getIcState("u1")?.q1, engine.getIcState("u2")?.q1]).toEqual(johnson[n % 4]);
+    });
+  }
+  // A 74HC595 and a 74HC74 in a ring, a 9-stage Johnson counter: SER = the flip-flop's /Q, D = the 595's QH', both
+  // clocked by D12 (PB4), RCLK on D8 (PB0) after the pulses. From zero the ones fill QA..QH, then the flip-flop; the
+  // tenth pulse shifts the first zero in.
+  for (const [n, byte, q] of [[5, 0x1f, 0], [10, 0xfe, 1]] as const) {
+    it(`a 74HC595 and a 74HC74 in a ring step through ${n} clock pulses of one MCU step`, () => {
+      const hex = program((1 << 4) | 1, 0, [...pulses(4, n), ...pulses(0, 1)]);
+      const engine = runFixed({
+        components: [uno(hex), part("u1", "74hc595", HC595_PINS), part("u2", "74hc74", HC74_PINS)],
+        wires: [
+          ...chipWires("u1"), wire("uno", "d12", "u1", "srclk"), wire("uno", "d8", "u1", "rclk"),
+          wire("uno", "5v", "u2", "vcc"), wire("uno", "gnd", "u2", "gnd"), wire("uno", "5v", "u2", "clr1_n"), wire("uno", "5v", "u2", "pre1_n"), wire("uno", "d12", "u2", "clk1"),
+          wire("u2", "q1_n", "u1", "ser"), wire("u1", "qh2", "u2", "d1"),
+        ],
+      }, 100e-6, 1e-3);
+      expect([outputs(engine, "u1"), engine.getIcState("u2")?.q1]).toEqual([byte, q]);
+    });
+  }
+});

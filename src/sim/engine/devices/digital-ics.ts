@@ -201,7 +201,8 @@ function replayMcuWrites(
   for (const pin of pins) {
     if (current[pin] === undefined) current[pin] = edges.start[pin] ?? solved(pin);
   }
-  report?.sink.record(null, report.outputs(current));
+  const startOutputs = report?.outputs(current);
+  if (report && startOutputs) report.sink.record(null, startOutputs);
   // A part whose outputs feed its inputs can chase itself (an asynchronous
   // reset that clears its own trigger settles in two passes); the bound
   // stops a ring that would oscillate forever.
@@ -225,17 +226,29 @@ function replayMcuWrites(
   // An edge the last solve-paced read had not yet seen through the part's
   // own outputs is still owed, so it is applied before the MCU's writes.
   settle(null);
-  for (let g = 0; g < edges.groups.length; g++) {
+  const apply = (group: McuInputEdges["groups"][number], key: McuReplayKey | null): void => {
     const next = { ...current };
-    for (const { pin, level } of edges.groups[g]!) {
+    for (const { pin, level } of group) {
       if (level !== null) next[pin] = level;
     }
-    const key = edges.keys?.[g] ?? null;
     onWrite(current, next, key);
     current = next;
     report?.sink.record(key, report.outputs(current));
     settle(key);
+  };
+  // EDGEIC4: a part in a ring hands its walk to the engine, which advances
+  // the whole ring in lock-step; this pass's result is discarded.
+  if (edges.lockStep && report && startOutputs) {
+    edges.lockStep({
+      groups: edges.groups,
+      keys: edges.keys ?? [],
+      startOutputs,
+      outputs: () => report.outputs(current),
+      apply,
+    });
+    return current;
   }
+  for (let g = 0; g < edges.groups.length; g++) apply(edges.groups[g]!, edges.keys?.[g] ?? null);
   return current;
 }
 
