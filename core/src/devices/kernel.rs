@@ -168,6 +168,12 @@ pub(crate) struct Placed<K: DeviceKernel> {
     pub k: K,
     pub state: K::State,
     pub regime: u8,
+    /// W3-G2: a regime ping-pong's hold (D-K 1.5, as the F5/R113 duty
+    /// holds a chip at its power edge): every evaluation is Filippov's
+    /// average `(1 - duty) eval(regime) + duty eval(duty_to)`; 0 when free.
+    /// Only a regime kind ever sets it (`K::REGIMES > 1`, a constant).
+    pub duty: f64,
+    pub duty_to: u8,
 }
 
 impl<K: DeviceKernel> Clone for Placed<K> {
@@ -180,7 +186,7 @@ impl<K: DeviceKernel> Copy for Placed<K> {}
 
 impl<K: DeviceKernel> std::fmt::Debug for Placed<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Placed").field("device", &self.device).field("pins", &&self.pins[..K::T]).field("k", &self.k).field("state", &self.state).field("regime", &self.regime).finish()
+        f.debug_struct("Placed").field("device", &self.device).field("pins", &&self.pins[..K::T]).field("k", &self.k).field("state", &self.state).field("regime", &self.regime).field("duty", &(self.duty_to, self.duty)).finish()
     }
 }
 
@@ -200,7 +206,36 @@ impl<K: DeviceKernel> Placed<K> {
         for (slot, pin) in pins.iter_mut().zip(&device_rec.pins) {
             *slot = resolve(pin.node);
         }
-        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0 }
+        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0, duty: 0.0, duty_to: 0 }
+    }
+
+    /// The law's evaluation in `regime`, under the hold's duty when one holds
+    /// it (W3-G2): a smooth kind is the plain `eval` (the test folds away).
+    #[inline(always)]
+    fn eval_k(&self, v: &[f64], st: &K::State, regime: u8, want: Want, out: &mut Eval) {
+        self.k.eval(v, st, regime, want, out);
+        if K::REGIMES > 1 && self.duty > 0.0 {
+            let mut o = Eval::ZERO;
+            self.k.eval(v, st, self.duty_to, want, &mut o);
+            let (a, b) = (1.0 - self.duty, self.duty);
+            for k in 0..MAX_T {
+                out.i[k] = a * out.i[k] + b * o.i[k];
+                out.q[k] = a * out.q[k] + b * o.q[k];
+                for l in 0..MAX_T {
+                    out.g[k][l] = a * out.g[k][l] + b * o.g[k][l];
+                    out.c[k][l] = a * out.c[k][l] + b * o.c[k][l];
+                }
+            }
+        }
+    }
+
+    /// The held state `(regime, duty_to, duty)` (W3-G2).
+    pub(crate) fn held(&self) -> crate::solve::regime::Held {
+        crate::solve::regime::Held { regime: self.regime, to: self.duty_to, duty: self.duty }
+    }
+
+    fn set_held(&mut self, h: crate::solve::regime::Held) {
+        (self.regime, self.duty_to, self.duty) = (h.regime, h.to, h.duty);
     }
 
     /// The terminal at local node `l` and its `c_tt` where its charge (linear:
@@ -208,7 +243,7 @@ impl<K: DeviceKernel> Placed<K> {
     fn plate(&self, l: usize) -> Option<(usize, f64)> {
         let t = (0..K::T).find(|&t| self.pins[t].local == Some(l))?;
         let mut e = Eval::ZERO;
-        self.k.eval(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.eval_k(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         let c = e.c[t][t];
         let others_fixed = (0..K::T).all(|u| u == t || e.c[t][u] == 0.0 || self.pins[u].local.is_none());
         (c > 0.0 && others_fixed).then_some((t, c))
@@ -219,7 +254,7 @@ impl<K: DeviceKernel> Placed<K> {
     /// leaves it (a capacitance to the datum makes its charges two).
     fn one_charge(&self) -> bool {
         let mut e = Eval::ZERO;
-        self.k.eval(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.eval_k(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         (0..K::T).all(|u| {
             let (sum, scale) = (0..K::T).fold((0.0, 0.0), |(s, a), t| (s + e.c[t][u], a + e.c[t][u].abs()));
             sum.abs() <= 1e-12 * scale
@@ -234,7 +269,7 @@ impl<K: DeviceKernel> Placed<K> {
     fn plate_row(&self, l: usize) -> Option<[f64; MAX_T]> {
         let t = (0..K::T).find(|&t| self.pins[t].local == Some(l))?;
         let mut e = Eval::ZERO;
-        self.k.eval(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.eval_k(&[0.0; MAX_T][..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         let mut idx = [0usize; MAX_T];
         let mut m = 0;
         for u in 0..K::T {
@@ -317,7 +352,7 @@ impl<K: DeviceKernel> Placed<K> {
     fn charge_conserved(&self, x: &[f64], bnd: &Bnd) -> bool {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         let mut scales = [0.0; MAX_T];
         for (t, s) in scales.iter_mut().enumerate().take(K::T) {
             *s = e.c[t][..K::T].iter().map(|c| c.abs()).sum();
@@ -339,7 +374,7 @@ impl<K: DeviceKernel> Placed<K> {
     /// [`Self::charge_network`] at terminal voltages `v`.
     fn charge_network_at(&self, v: &[f64; MAX_T], mut f: impl FnMut(usize, Option<usize>, f64)) -> bool {
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         for t in 0..K::T {
             let scale: f64 = e.c[t][..K::T].iter().map(|c| c.abs()).sum();
             let mut row = 0.0;
@@ -430,7 +465,7 @@ impl<K: DeviceKernel> Placed<K> {
         const PROBE_V: f64 = 1.0;
         let eval = |v: &[f64; MAX_T]| {
             let mut e = Eval::ZERO;
-            self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+            self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
             e
         };
         let mut e = eval(&v);
@@ -500,7 +535,7 @@ impl<K: DeviceKernel> Placed<K> {
     pub(crate) fn stamp(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want::STAMP, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want::STAMP, &mut e);
         let mut local = [None; MAX_T];
         for t in 0..K::T {
             local[t] = bnd.local(&self.pins[t]);
@@ -522,23 +557,46 @@ impl<K: DeviceKernel> Placed<K> {
     /// W3-G: the held regime's signed boundary distances at the iterate `x`
     /// ([`DeviceKernel::switching`]); unused slots stay 0.
     pub(crate) fn switching_at(&self, x: &[f64], bnd: &Bnd, out: &mut [f64; SWITCHING_MAX]) {
-        let v = self.voltages(x, bnd);
         *out = [0.0; SWITCHING_MAX];
+        // A held device's distance sits on its boundary: no crossing.
+        if self.duty > 0.0 {
+            return;
+        }
+        let v = self.voltages(x, bnd);
         self.k.switching(&v[..K::T], &self.state, self.regime, out);
+    }
+
+    /// W3-G2: the first boundary distance at `x` whatever the hold (the
+    /// hold's fit drives it to 0).
+    pub(crate) fn distance_at(&self, x: &[f64], bnd: &Bnd) -> f64 {
+        let v = self.voltages(x, bnd);
+        let mut out = [0.0; SWITCHING_MAX];
+        self.k.switching(&v[..K::T], &self.state, self.regime, &mut out);
+        out[0]
     }
 
     /// W3-G: the regime the law takes at the iterate `x` from the held one
     /// ([`DeviceKernel::regime_of`]).
     pub(crate) fn regime_at(&self, x: &[f64], bnd: &Bnd) -> u8 {
+        if self.duty > 0.0 {
+            return self.regime;
+        }
         let v = self.voltages(x, bnd);
         self.k.regime_of(&v[..K::T], &self.state, self.regime)
+    }
+
+    /// W3-G2: the regime the law takes at `x` from `from` (the hold's
+    /// release reads it at each end of its duty).
+    pub(crate) fn regime_from(&self, x: &[f64], bnd: &Bnd, from: u8) -> u8 {
+        let v = self.voltages(x, bnd);
+        self.k.regime_of(&v[..K::T], &self.state, from)
     }
 
     /// The evaluation at the published voltages (pins placed globally).
     pub(crate) fn eval_global(&self, voltages: &[f64]) -> ([f64; MAX_T], Eval) {
         let v = self.voltages_global(voltages);
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want::CURRENT, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want::CURRENT, &mut e);
         (v, e)
     }
 
@@ -554,7 +612,7 @@ impl<K: DeviceKernel> Placed<K> {
             v[t] = u;
         }
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: true, charge: false }, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: true, charge: false }, &mut e);
         let (mut i, mut g) = (0.0, 0.0);
         for t in (0..K::T).filter(|&t| on(t)) {
             i += e.i[t];
@@ -634,7 +692,7 @@ impl<K: DeviceKernel> Placed<K> {
         let v = self.voltages(x, bnd);
         let want = Want { jacobian: false, charge: true };
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, want, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, want, &mut e);
         let constant = self.k.constant_charge();
         let mut q_fixed = [0.0; MAX_T];
         if constant {
@@ -645,7 +703,7 @@ impl<K: DeviceKernel> Placed<K> {
                 }
             }
             let mut e0 = Eval::ZERO;
-            self.k.eval(&v0[..K::T], &self.state, self.regime, want, &mut e0);
+            self.eval_k(&v0[..K::T], &self.state, self.regime, want, &mut e0);
             q_fixed = e0.q;
         }
         for k in 0..K::T {
@@ -669,7 +727,7 @@ impl<K: DeviceKernel> Placed<K> {
     pub(crate) fn charge_end(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         for k in 0..K::T {
             q[k] = e.q[k];
             i[k] = alpha * e.q[k] + hist[k];
@@ -690,7 +748,7 @@ impl<K: DeviceKernel> Placed<K> {
         }
         let v = self.voltages_global(voltages);
         let mut e = Eval::ZERO;
-        self.k.eval(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         let mut iq = [0.0; MAX_T];
         for (t, i) in iq.iter_mut().enumerate().take(K::T) {
             *i = (0..K::T).map(|u| e.c[t][u] * rate(self.pins[u].node)).sum();
@@ -844,6 +902,8 @@ pub(crate) enum KernelFamily {
     TestTriangle,
     #[cfg(test)]
     TestClamp,
+    #[cfg(test)]
+    TestComparator,
 }
 
 impl Clone for KernelFamily {
@@ -898,6 +958,8 @@ pub(crate) struct KernelSet {
     pub test_triangles: Shared<[Placed<TestTriangle>]>,
     #[cfg(test)]
     pub test_clamps: Shared<[Placed<TestClamp>]>,
+    #[cfg(test)]
+    pub test_comparators: Shared<[Placed<TestComparator>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -915,6 +977,7 @@ macro_rules! for_each_kernel {
             for $p in _set.test_poles.iter() $body
             for $p in _set.test_triangles.iter() $body
             for $p in _set.test_clamps.iter() $body
+            for $p in _set.test_comparators.iter() $body
         }
     }};
 }
@@ -935,6 +998,7 @@ macro_rules! for_each_regime_mut {
             regime_family_mut(&mut _set.test_poles, |$p| $body);
             regime_family_mut(&mut _set.test_triangles, |$p| $body);
             regime_family_mut(&mut _set.test_clamps, |$p| $body);
+            regime_family_mut(&mut _set.test_comparators, |$p| $body);
         }
     }};
 }
@@ -982,6 +1046,8 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_TRIANGLE_KIND => Some(KernelFamily::TestTriangle),
         #[cfg(test)]
         TEST_CLAMP_KIND => Some(KernelFamily::TestClamp),
+        #[cfg(test)]
+        TEST_COMPARATOR_KIND => Some(KernelFamily::TestComparator),
         _ => None,
     }
 }
@@ -1037,6 +1103,8 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::TestTriangle) => TestTriangle::REGIMES > 1,
         #[cfg(test)]
         Some(KernelFamily::TestClamp) => TestClamp::REGIMES > 1,
+        #[cfg(test)]
+        Some(KernelFamily::TestComparator) => TestComparator::REGIMES > 1,
         None => false,
     }
 }
@@ -1059,6 +1127,8 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::TestTriangle) => TestTriangle::REGIMES,
         #[cfg(test)]
         Some(KernelFamily::TestClamp) => TestClamp::REGIMES,
+        #[cfg(test)]
+        Some(KernelFamily::TestComparator) => TestComparator::REGIMES,
         None => 1,
     }
 }
@@ -1081,6 +1151,8 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestTriangle) => TestTriangle::DYNAMIC,
         #[cfg(test)]
         Some(KernelFamily::TestClamp) => TestClamp::DYNAMIC,
+        #[cfg(test)]
+        Some(KernelFamily::TestComparator) => TestComparator::DYNAMIC,
         None => false,
     }
 }
@@ -1104,6 +1176,8 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestTriangle => Some(TestTriangle::T),
         #[cfg(test)]
         KernelFamily::TestClamp => Some(TestClamp::T),
+        #[cfg(test)]
+        KernelFamily::TestComparator => Some(TestComparator::T),
     }
 }
 
@@ -1144,6 +1218,9 @@ impl KernelSet {
             for (i, p) in self.test_clamps.iter().enumerate() {
                 out.push((KernelFamily::TestClamp, i as u32, p.pins[..TestClamp::T].iter().map(|q| q.node).collect()));
             }
+            for (i, p) in self.test_comparators.iter().enumerate() {
+                out.push((KernelFamily::TestComparator, i as u32, p.pins[..TestComparator::T].iter().map(|q| q.node).collect()));
+            }
         }
         out
     }
@@ -1167,6 +1244,8 @@ impl KernelSet {
             KernelFamily::TestTriangle => self.test_triangles[index as usize].terminal_current(t, voltages),
             #[cfg(test)]
             KernelFamily::TestClamp => self.test_clamps[index as usize].terminal_current(t, voltages),
+            #[cfg(test)]
+            KernelFamily::TestComparator => self.test_comparators[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -1188,7 +1267,7 @@ impl KernelSet {
         for_each_kernel!(self, p => {
             let v = p.voltages(x, bnd);
             let mut e = Eval::ZERO;
-            p.k.eval(&v[..p.t()], &p.state, p.regime, Want::STAMP, &mut e);
+            p.eval_k(&v[..p.t()], &p.state, p.regime, Want::STAMP, &mut e);
             for k in 0..p.t() {
                 let gross = e.i[k].abs() + (0..p.t()).map(|l| (e.g[k][l] * v[l]).abs()).sum::<f64>();
                 f(&p.pins[k], e.i[k], gross);
@@ -1450,7 +1529,7 @@ impl KernelSet {
         for_each_kernel!(self, p => {
             if p.dynamic() && p.device as usize == device && v.len() >= p.t() {
                 let mut e = Eval::ZERO;
-                p.k.eval(&v[..p.t()], &p.state, p.regime, Want { jacobian: false, charge: true }, &mut e);
+                p.eval_k(&v[..p.t()], &p.state, p.regime, Want { jacobian: false, charge: true }, &mut e);
                 out = Some(e.q);
             }
         });
@@ -1589,24 +1668,46 @@ impl KernelSet {
 
     /// W3-G: every regime device's held regime, in set order (the journal's
     /// and the snapshot's record).
-    pub(crate) fn regimes_into(&self, out: &mut Vec<u8>) {
+    pub(crate) fn regimes_into(&self, out: &mut Vec<crate::solve::regime::Held>) {
         out.clear();
-        for_each_kernel!(self, p => { if is_regime(p) { out.push(p.regime); } });
+        for_each_kernel!(self, p => { if is_regime(p) { out.push(p.held()); } });
     }
 
     /// W3-G: every regime device as `(device, held regime)`, in set order.
-    pub(crate) fn regime_devices(&self) -> Vec<(u32, u8)> {
+    pub(crate) fn regime_devices(&self) -> Vec<(u32, crate::solve::regime::Held)> {
         #[allow(unused_mut)]
         let mut out = Vec::new();
-        for_each_kernel!(self, p => { if is_regime(p) { out.push((p.device, p.regime)); } });
+        for_each_kernel!(self, p => { if is_regime(p) { out.push((p.device, p.held())); } });
+        out
+    }
+
+    /// W3-G2: holds `h` (a regime and its hold's duty) for `device`.
+    pub(crate) fn set_held(&mut self, device: u32, h: crate::solve::regime::Held) {
+        for_each_regime_mut!(self, p => {
+            if p.device == device {
+                p.set_held(h);
+            }
+        });
+    }
+
+    /// W3-G2: regime device `device`'s first boundary distance at `x` and
+    /// the regime its law takes there from `from`.
+    pub(crate) fn distance_of(&self, device: u32, x: &[f64], bnd: &Bnd, from: u8) -> Option<(f64, u8)> {
+        #[allow(unused_mut)]
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = Some((p.distance_at(x, bnd), p.regime_from(x, bnd, from)));
+            }
+        });
         out
     }
 
     /// W3-G: puts back regimes [`Self::regimes_into`] took, in its order.
-    pub(crate) fn restore_regimes(&mut self, regimes: &[u8]) {
+    pub(crate) fn restore_regimes(&mut self, regimes: &[crate::solve::regime::Held]) {
         let mut i = 0;
         for_each_regime_mut!(self, p => {
-            p.regime = regimes[i];
+            p.set_held(regimes[i]);
             i += 1;
         });
         debug_assert_eq!(i, regimes.len(), "a regime record of another set");
@@ -1616,7 +1717,7 @@ impl KernelSet {
     pub(crate) fn set_regime(&mut self, device: u32, regime: u8) {
         for_each_regime_mut!(self, p => {
             if p.device == device {
-                p.regime = regime;
+                (p.regime, p.duty, p.duty_to) = (regime, 0.0, 0);
             }
         });
     }
@@ -1668,6 +1769,8 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_triangles: Vec<Placed<TestTriangle>>,
         #[cfg(test)]
         test_clamps: Vec<Placed<TestClamp>>,
+        #[cfg(test)]
+        test_comparators: Vec<Placed<TestComparator>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1688,12 +1791,14 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]], declared: device.params.get(3).map_or(0, |&f| f as u8) }, &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestClamp) => v.test_clamps.push(Placed::new(d, device, TestClamp::from_params(&device.params), &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestComparator) => v.test_comparators.push(Placed::new(d, device, TestComparator::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into() };
+    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into() };
     #[cfg(not(test))]
     let set = KernelSet::default();
     (!set.is_empty()).then(|| Box::new(set))
@@ -1783,6 +1888,69 @@ impl DeviceKernel for TestClamp {
     }
     fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
         e.i[0]
+    }
+}
+
+/// W3-G2's: a synthetic step-output regime device (`TestComparator`).
+#[cfg(test)]
+pub(crate) const TEST_COMPARATOR_KIND: u32 = 0xFFFF_0C2B;
+
+/// W3-G2's synthetic comparator, three pins (`in`, `out`, `gnd`), params
+/// `[vth, v_hi, r_out, invert]`: regime 1 is asserted (`in > vth`), regime 0
+/// not; the output is a Thevenin `r_out` to `v_hi` when asserted XOR
+/// `invert`, to `gnd` otherwise, so the output STEPS at a flip (an algebraic
+/// jump, unlike the clamp's continuous law). The input draws nothing. Its
+/// one boundary is `v_in - vth`; no hysteresis.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TestComparator {
+    pub vth: f64,
+    pub v_hi: f64,
+    pub r_out: f64,
+    pub invert: bool,
+}
+
+#[cfg(test)]
+impl TestComparator {
+    fn from_params(p: &[f64]) -> Self {
+        TestComparator { vth: p[0], v_hi: p[1], r_out: p[2], invert: p[3] != 0.0 }
+    }
+}
+
+#[cfg(test)]
+impl DeviceKernel for TestComparator {
+    const PINS: usize = 3;
+    const INTERNAL: usize = 0;
+    const DYNAMIC: bool = false;
+    const REGIMES: u8 = 2;
+    type State = ();
+    fn eval(&self, v: &[f64], _st: &(), regime: u8, want: Want, out: &mut Eval) {
+        let high = (regime == 1) != self.invert;
+        let target = if high { self.v_hi } else { 0.0 };
+        let g = 1.0 / self.r_out;
+        let i = (v[1] - v[2] - target) * g;
+        out.i[1] = i;
+        out.i[2] = -i;
+        if want.jacobian {
+            out.g[1][1] = g;
+            out.g[1][2] = -g;
+            out.g[2][1] = -g;
+            out.g[2][2] = g;
+        }
+    }
+    fn regime_of(&self, v: &[f64], _st: &(), now: u8) -> u8 {
+        let u = v[0] - v[2];
+        match now {
+            0 if u > self.vth => 1,
+            1 if u < self.vth => 0,
+            r => r,
+        }
+    }
+    fn switching(&self, v: &[f64], _st: &(), _regime: u8, out: &mut [f64]) {
+        out[0] = v[0] - v[2] - self.vth;
+    }
+    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
+        e.i[1]
     }
 }
 
@@ -2294,7 +2462,7 @@ mod tests {
             pins[1] = DynPin { local: Some(0), node: 2 };
             pins
         };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 50.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let (mut new, old) = ([0.0], [49.4]);
@@ -2319,7 +2487,7 @@ mod tests {
         let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let cases = [
@@ -2359,7 +2527,7 @@ mod tests {
         let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 0.0];
         let bnd = Bnd::new(&voltages);
         for x in [5.0, 0.3, -2.0, 0.0] {
@@ -2389,7 +2557,7 @@ mod tests {
         let voltages = [0.0; 4];
         let bnd = Bnd::new(&voltages);
         for (k, want) in [(1e-14, true), (1e-6, false), (0.0, true)] {
-            let p = Placed { device: 0, pins, k: TestTriangle { c: [1e-9, k * 1e-9, 1e-9], declared: 1 | 4 }, state: (), regime: 0 };
+            let p = Placed { device: 0, pins, k: TestTriangle { c: [1e-9, k * 1e-9, 1e-9], declared: 1 | 4 }, state: (), regime: 0, duty: 0.0, duty_to: 0 };
             assert_eq!(p.charge_conserved(&[1.0, 2.0, 3.0], &bnd), want, "b-c coupled by {k:e} of a-b");
         }
     }
@@ -2409,7 +2577,7 @@ mod tests {
         // With 1 F of c's own to a (declared), the same 1 fF is roundoff of
         // both rows.
         for (c, declared, want) in [([1.0, 1e-15, 0.0], 1, false), ([1.0, 1e-15, 1.0], 1 | 4, true), ([1.0, 0.0, 0.0], 1, true)] {
-            let p = Placed { device: 0, pins, k: TestTriangle { c, declared }, state: (), regime: 0 };
+            let p = Placed { device: 0, pins, k: TestTriangle { c, declared }, state: (), regime: 0, duty: 0.0, duty_to: 0 };
             assert_eq!(p.charge_conserved(&[1.0, 2.0, 3.0], &bnd), want, "triangle {c:?}, pairs {declared} declared");
         }
     }
@@ -2471,6 +2639,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_poles, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_triangles, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_clamps, w); }
+        #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_comparators, w); }
         n
     }
 }
@@ -2483,6 +2652,19 @@ impl crate::snapshot::HeapBytes for TestClamp {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vc, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.r_on, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.g_off, w); }
+        n
+    }
+}
+
+#[cfg(test)]
+impl crate::snapshot::HeapBytes for TestComparator {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vth, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.v_hi, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.r_out, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.invert, w); }
         n
     }
 }

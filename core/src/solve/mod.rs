@@ -5001,8 +5001,8 @@ impl PartitionedSolver {
         }
         let mut held = Vec::new();
         self.stepped.regimes_into(&mut held);
-        for (device, regime) in held {
-            self.kernels.set_regime(device, regime);
+        for (device, h) in held {
+            self.kernels.set_held(device, h);
         }
     }
 
