@@ -137,6 +137,10 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // kernel (compile/transistors.ts, core/src/devices/bjt.rs).
   "bjt_npn",
   "bjt_pnp",
+  // W3-T2, landed and not promoted: the MOSFETs (codes 112, 113), level 1 with Cgs/Cgd and the body diode on the
+  // device kernel (compile/transistors.ts, core/src/devices/mosfet.rs).
+  "nmos",
+  "pmos",
 ]);
 
 /**
@@ -300,6 +304,9 @@ export const CORE_KIND_CODES = {
   // range compile/thermal.ts scans); 112 and 113 stay free for W3-T2's MOSFETs.
   bjt_npn: 110,
   bjt_pnp: 111,
+  // W3-T2: the MOS record (core/src/kinds.rs `NMOS`, `mos_param`).
+  nmos: 112,
+  pmos: 113,
   ne555: 40,
   "74ls00": 50,
   "74ls04": 51,
@@ -468,6 +475,9 @@ export const CORE_LED_PARAM_COUNT = 6;
 /** BJT params (W3-T1; core/src/kinds.rs `bjt_param`): pins C, B, E positional, no blob. */
 export const CORE_BJT_PARAM = { is: 0, betaF: 1, betaR: 2, nF: 3, nR: 4, earlyVoltage: 5 } as const;
 export const CORE_BJT_PARAM_COUNT = 6;
+/** MOS params (W3-T2; core/src/kinds.rs `mos_param`): pins D, G, S positional, no blob. `iCMax` 0: no rating. */
+export const CORE_MOS_PARAM = { vto: 0, k: 1, lambda: 2, cgs: 3, cgd: 4, bodyDiodeVf: 5, iCMax: 6 } as const;
+export const CORE_MOS_PARAM_COUNT = 7;
 export const CORE_RGB_LED_PARAM = { vfR: 0, vfG: 1, vfB: 2, iRated: 3, ifMax: 4, burnt: 5 } as const;
 export const CORE_RGB_LED_PARAM_COUNT = 6;
 export const CORE_BICOLOR_LED_PARAM = { vf1: 0, vf2: 1, iRated: 2, ifMax: 3, burnt: 4 } as const;
@@ -677,6 +687,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.schottky_diode, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
   [CORE_KIND_CODES.bjt_npn, { pins: 3, pinsMax: 3, params: CORE_BJT_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.bjt_pnp, { pins: 3, pinsMax: 3, params: CORE_BJT_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.nmos, { pins: 3, pinsMax: 3, params: CORE_MOS_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.pmos, { pins: 3, pinsMax: 3, params: CORE_MOS_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.rgb_led, ledShape(4, CORE_RGB_LED_PARAM_COUNT, 3)],
   [CORE_KIND_CODES.bicolor_led, ledShape(3, CORE_BICOLOR_LED_PARAM_COUNT, 2)],
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],

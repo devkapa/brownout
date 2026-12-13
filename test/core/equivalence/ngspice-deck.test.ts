@@ -24,7 +24,7 @@ import {
 
 // P0-MAG: the K-coupled transformer runs on the core (coupled_inductor) and passes the classic test's envelope.
 // rectifier-tran went live with W3-D1 (the diode on the core).
-const LIVE_TODAY = ["divider-op", "rc-lowpass-tran", "transformer-tran", "rectifier-tran", "bjt-ce-op", "bjt-ce-tran"];
+const LIVE_TODAY = ["divider-op", "rc-lowpass-tran", "transformer-tran", "rectifier-tran", "bjt-ce-op", "bjt-ce-tran", "nmos-cs-op", "nmos-cs-tran"];
 
 function caseById(id: string): NgspiceCase {
   const found = NGSPICE_CASES.find((c) => c.id === id);
@@ -63,6 +63,8 @@ describe("stored ngspice references", () => {
     expect(waits["rectifier-tran"]).toEqual([]);
     expect(waits["bjt-ce-op"]).toEqual([]);
     expect(waits["bjt-ce-tran"]).toEqual([]);
+    expect(waits["nmos-cs-op"]).toEqual([]);
+    expect(waits["nmos-cs-tran"]).toEqual([]);
     for (const id of ["bjt-ce-op-ac", "rlc-ringdown-tran", "jfet-bias-op"]) {
       expect(waits[id]!.length, `${id} waits on something`).toBeGreaterThan(0);
     }
@@ -102,6 +104,22 @@ describe("the live cases run on the core against the stored reference", () => {
     const wrongTran = runCaseOnCore(caseById("bjt-ce-tran"), loadReference("bjt-ce-tran")!, { perturbFirstResistor: 1.05 });
     expect(wrongTran.status, JSON.stringify(wrongTran)).toBe("fail");
     if (wrong.status !== "waiting" && wrongTran.status !== "waiting") console.log(`with r1 x 1.05: ${wrong.detail}; ${wrongTran.detail}`);
+  });
+
+  it("runs the NMOS common-source stage (W3-T2: level 1, matched) within W0 on .op and 1 % RMS of swing on its UIC power-on .tran (R177), and fails both with a 5 % gate resistor", () => {
+    const op = runCaseOnCore(caseById("nmos-cs-op"), loadReference("nmos-cs-op")!);
+    expect(op.status, JSON.stringify(op)).toBe("pass");
+    const tran = runCaseOnCore(caseById("nmos-cs-tran"), loadReference("nmos-cs-tran")!);
+    expect(tran.status, JSON.stringify(tran)).toBe("pass");
+    if (op.status !== "waiting" && tran.status !== "waiting") console.log(`nmos-cs-op: ${op.detail}; nmos-cs-tran: ${tran.detail}`);
+    expect(buildCoreCircuit(caseById("nmos-cs-op")).circuit.components.find((c) => c.kind === "nmos")?.params).toMatchObject({ vto: 1, k: 1e-3, lambda: 0.02 });
+    expect(buildCoreCircuit(caseById("nmos-cs-tran")).circuit.components.find((c) => c.kind === "nmos")?.params).toMatchObject({ cgs: 1e-9, cgd: 0.2e-9 });
+    // The first resistor is the gate divider's top: a 5 % change moves the bias far past W0.
+    const wrong = runCaseOnCore(caseById("nmos-cs-op"), loadReference("nmos-cs-op")!, { perturbFirstResistor: 1.05 });
+    expect(wrong.status, JSON.stringify(wrong)).toBe("fail");
+    const wrongTran = runCaseOnCore(caseById("nmos-cs-tran"), loadReference("nmos-cs-tran")!, { perturbFirstResistor: 1.05 });
+    expect(wrongTran.status, JSON.stringify(wrongTran)).toBe("fail");
+    if (wrong.status !== "waiting" && wrongTran.status !== "waiting") console.log(`nmos with rg1 x 1.05: ${wrong.detail}; ${wrongTran.detail}`);
   });
 
   it("rejects a divider that is 5 % wrong and an RC that is 10 % wrong, because the envelope is exceeded (not because the run errored)", () => {

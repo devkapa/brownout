@@ -77,6 +77,19 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0). It waits for transistor_overcurrent with bjt_npn.",
   },
+  // W3-T2: the MOSFETs on the device kernel. Ruling R177: every charge starts discharged at load, so classic's DC gate
+  // seed is a ruled divergence and the start-up is judged against a fine reference (ngspice .tran UIC, RK4), not classic.
+  {
+    kind: "nmos",
+    ruling: "R177",
+    reason:
+      "Implemented by W3-T2 on the device kernel (R120), level 1 with Cgs/Cgd and the body diode; waits for transistor_overcurrent.",
+  },
+  {
+    kind: "pmos",
+    ruling: "R177",
+    reason: "Implemented by W3-T2 with nmos's law at the opposite polarity; waits for transistor_overcurrent with nmos.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */
@@ -92,6 +105,20 @@ export interface NotYetRow {
 
 /** Both-engine comparisons that fail by design, one row per entry. */
 export const NOT_YET_ROWS: readonly NotYetRow[] = [
+  // W3-T2 (R177): the MOS skeletons against classic. Classic is not the reference for a MOSFET's charge (R177); these
+  // rows hold the measured distance so a change on either side shows.
+  {
+    entry: "skeleton/nmos",
+    kind: "nmos",
+    numbers:
+      "R177. Every miss is a current at a settled sample (1, 11, 21 ms, each a phase's DC point): classic carries a gate-charge current where the core reads the cut-off's picoamps (no charge current once the node voltages are steady): vg 1.46e-8 A against the core's 3e-12 A at 1 ms (14 W0), vdd, vg, rd and m1 2.88e-8 A against 1.1e-11 to 1.6e-11 A at 11 ms (28 W0), vg 4.94e-8 A at 21 ms. No node voltage misses. The core's MOS is within W0 of the fine reference (mos-equivalence.test.ts) and of ngspice (nmos-cs-op 1.7e-7 V).",
+  },
+  {
+    entry: "skeleton/pmos",
+    kind: "pmos",
+    numbers:
+      "R177. As skeleton/nmos at the opposite polarity: classic's settled gate-charge current is 1.0e-7 A on vg, rl and m1 at 1 ms (91 W0; core 5e-12 A), 1.99e-7 A on vg at 11 ms (166 W0; core 0), 1.16e-7 A at 21 ms, where it also moves n1 by 1.16e-4 V (1.16 W0; core 6.5e-9 V).",
+  },
   {
     entry: "skeleton/diode",
     kind: "diode",

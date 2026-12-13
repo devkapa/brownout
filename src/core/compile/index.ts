@@ -46,7 +46,7 @@ import { compileCombinationalIc } from "./ics.js";
 import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
 import { compileDiode } from "./diodes.js";
-import { compileBjt } from "./transistors.js";
+import { compileBjt, compileMos } from "./transistors.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
 import { BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
@@ -695,6 +695,24 @@ export function compileCircuit(
       case "bjt_npn":
       case "bjt_pnp": {
         const result = compileBjt(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // `nmos`, `pmos` (codes 112, 113, W3-T2): the MOS record on the device
+      // kernel (compile/transistors.ts, core/src/devices/mosfet.rs).
+      case "nmos":
+      case "pmos": {
+        const result = compileMos(built, openKeys, component);
         if (!result.ok) {
           reasons.add(result.reason);
           return;
