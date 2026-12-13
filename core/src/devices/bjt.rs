@@ -114,6 +114,32 @@ impl Bjt {
     }
 }
 
+/// Writes the junction pair `(vbe, vbc)` into the free terminals of `v`:
+/// about the emitter as classic, unless the solve cannot move the base (both
+/// junctions share it) or, with the emitter free, the collector; then about
+/// that terminal. Returns whether a free terminal moved.
+fn place(v: &mut [f64], free: &[bool], pol: f64, vbe: f64, vbc: f64) -> bool {
+    let mut want = [v[C], v[B], v[E]];
+    if !free[B] {
+        want[E] = v[B] - pol * vbe;
+        want[C] = v[B] - pol * vbc;
+    } else if !free[E] || free[C] {
+        want[B] = v[E] + pol * vbe;
+        want[C] = want[B] - pol * vbc;
+    } else {
+        want[B] = v[C] + pol * vbc;
+        want[E] = want[B] - pol * vbe;
+    }
+    let mut moved = false;
+    for t in [C, B, E] {
+        if free[t] && want[t] != v[t] {
+            v[t] = want[t];
+            moved = true;
+        }
+    }
+    moved
+}
+
 /// Terminal order: the record's pins.
 const C: usize = 0;
 const B: usize = 1;
@@ -156,28 +182,30 @@ impl DeviceKernel for Bjt {
         if vbe == vbe_raw && vbc == vbc_raw {
             return false;
         }
-        // About the emitter as classic, unless the solve cannot move the
-        // base (both junctions share it) or, with the emitter free, the
-        // collector; then about that terminal.
-        let mut want = [new[C], new[B], new[E]];
-        if !free[B] {
-            want[E] = new[B] - pol * vbe;
-            want[C] = new[B] - pol * vbc;
-        } else if !free[E] || free[C] {
-            want[B] = new[E] + pol * vbe;
-            want[C] = want[B] - pol * vbc;
-        } else {
-            want[B] = new[C] + pol * vbc;
-            want[E] = want[B] - pol * vbe;
+        place(new, free, pol, vbe, vbc)
+    }
+
+    /// A cold start whose junction sits past the hard clamp (`40 n Vt`, a
+    /// current no board carries: 2.35 kA at `Is` 1e-14) is outside the law's
+    /// domain, where the Jacobian is constant and Newton crawls back one
+    /// linear step at a time (a PNP's emitter on a 5 V rail over a base
+    /// that starts at 0 V: 50 iterations did not reach it). Such a junction
+    /// starts at its `vCrit`, SPICE's `MODEINITJCT`; a start inside the clamp,
+    /// every warm start at a real operating point, is left alone, so classic's
+    /// iterates are the core's there.
+    fn start(&self, v: &mut [f64], free: &[bool]) -> bool {
+        if self.absent {
+            return false;
         }
-        let mut moved = false;
-        for t in [C, B, E] {
-            if free[t] && want[t] != new[t] {
-                new[t] = want[t];
-                moved = true;
-            }
+        let pol = self.pol;
+        let vbe_raw = pol * (v[B] - v[E]);
+        let vbc_raw = pol * (v[B] - v[C]);
+        let vbe = if vbe_raw > 40.0 * self.n_f * self.vt { self.vcrit_be } else { vbe_raw };
+        let vbc = if vbc_raw > 40.0 * self.n_r * self.vt { self.vcrit_bc } else { vbc_raw };
+        if vbe == vbe_raw && vbc == vbc_raw {
+            return false;
         }
-        moved
+        place(v, free, pol, vbe, vbc)
     }
 
     /// Classic's reported current: the collector's, into the collector

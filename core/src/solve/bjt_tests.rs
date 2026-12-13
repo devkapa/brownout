@@ -220,3 +220,27 @@ fn t1_collector_rc_transient_six_cadences() {
         }
     }
 }
+
+/// A PNP whose emitter sits on a 5 V rail over a base that starts at 0 V:
+/// the cold start's 5 V junction is past the hard clamp, where the law's
+/// Jacobian is constant (`start` puts it at vCrit). The static stage and the
+/// same stage with a collector capacitor both load, and the static one sits
+/// on the independent Newton's point.
+#[test]
+fn t1_pnp_emitter_on_a_rail_loads_from_a_cold_base() {
+    let m = CATALOG_PNP;
+    // Nodes: 1 rail, 2 bias, 3 base, 4 collector.
+    let devices = vec![source(0, 1, 0, 5.0), source(1, 2, 0, 3.0), resistor(2, 2, 3, 100e3), resistor(3, 4, 0, 1e3), bjt(kinds::BJT_PNP, 4, 4, 3, 1, m)];
+    let e = Engine::load(&program(5, devices.clone())).expect("the static stage loads");
+    let x = newton([4.3, 1.0], |x| {
+        let (vb, vc) = (x[0], x[1]);
+        let (ic, ib) = em(m, -1.0, vc, vb, 5.0);
+        [(3.0 - vb) / 100e3 - ib - G_SHUNT * vb, -ic - vc / 1e3 - G_SHUNT * vc]
+    });
+    let v = e.voltages();
+    assert!((v[3] - x[0]).abs() <= w0v(x[0]) && (v[4] - x[1]).abs() <= w0v(x[1]), "base {} ({}), collector {} ({})", v[3], x[0], v[4], x[1]);
+    let mut with_cap = devices;
+    with_cap.push(Device { kind: kinds::CAPACITOR, component_index: 5, pins: vec![pin(4), pin(0)], params: vec![1e-6, 0.0, 0.0], blob: vec![] });
+    let mut e = Engine::load(&program(5, with_cap)).expect("the stage with a collector capacitor loads");
+    e.advance(1e-3).expect("and advances");
+}

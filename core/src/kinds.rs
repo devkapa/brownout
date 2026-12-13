@@ -55,9 +55,11 @@ pub const DIODE: u32 = 35;
 pub const SCHOTTKY_DIODE: u32 = 36;
 /// W3-T1: the bipolar transistors, the first catalog kinds on the device
 /// kernel (devices/bjt.rs, family `Bjt`): pins `[C, B, E]` positional,
-/// `bjt_param`, no blob. 43 and 44 stay free for W3-T2's `nmos` and `pmos`.
-pub const BJT_NPN: u32 = 41;
-pub const BJT_PNP: u32 = 42;
+/// `bjt_param`, no blob. A transistor block 110-119 (40-89 is the IC range
+/// the compiler's slow scan reads, 100-109 the MCU boards'); 112 and 113 stay
+/// free for W3-T2's `nmos` and `pmos`.
+pub const BJT_NPN: u32 = 110;
+pub const BJT_PNP: u32 = 111;
 
 pub const NE555: u32 = 40;
 

@@ -36,7 +36,7 @@ import { bjtModel } from "../src/sim/engine/devices/semiconductors.js";
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const outPath = path.join(scriptDir, "..", "core", "src", "devices", "bjt_golden.rs");
 
-const KIND_CODE: Record<string, number> = { bjt_npn: 41, bjt_pnp: 42 };
+const KIND_CODE: Record<string, number> = { bjt_npn: 110, bjt_pnp: 111 };
 const T_VALUES = [-40, 25, 125];
 
 type Params = Record<string, number>;
