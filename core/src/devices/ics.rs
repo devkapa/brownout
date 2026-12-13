@@ -656,15 +656,13 @@ impl IcEvaluator {
 
         // An MCU board: one cold call, before the power cache the logic ICs
         // share below (W4AVR-10: inlined after it, the board's arm cost the
-        // SAP-1 under TurboFan though no board is on it).
+        // SAP-1 under TurboFan though no board is on it). PERF7: the Pico is
+        // in the same test (the last three variants, one compare) and is
+        // told apart inside the cold call; its own test here cost the SAP-1
+        // +0.16 %.
         #[cfg(feature = "avr")]
-        if matches!(entry.family, Family::Avr(_) | Family::Part) {
+        if is_board_family(&entry.family) {
             avr_dispatch(entry, hold, now, voltages, live, out);
-            return;
-        }
-        #[cfg(all(feature = "avr", feature = "rp2040"))]
-        if matches!(entry.family, Family::Pico(_)) {
-            pico_dispatch(entry, hold, now, voltages, live, out);
             return;
         }
 
@@ -914,12 +912,31 @@ fn family_requests_into(device_index: usize, output_drivers: &[DriverId], out: &
     reqs.extend(out.timers.iter().map(|&(at, tag)| DriverRequest::Timer { device: DeviceId(device_index as u32), at, tag }));
 }
 
-/// [`IcEvaluator::evaluate_impl`] for an MCU board: the shared power cache,
+/// Whether `family` is dispatched by [`avr_dispatch`]: an AVR board, a board
+/// part or (with `rp2040`) the Pico. The board variants are the enum's last,
+/// so this is one compare on the discriminant, as `Avr | Part` was before
+/// the Pico (PERF7).
+#[cfg(feature = "avr")]
+#[inline(always)]
+fn is_board_family(family: &Family) -> bool {
+    #[cfg(feature = "rp2040")]
+    return matches!(family, Family::Avr(_) | Family::Part | Family::Pico(_));
+    #[cfg(not(feature = "rp2040"))]
+    return matches!(family, Family::Avr(_) | Family::Part);
+}
+
+/// [`IcEvaluator::evaluate_impl`] for an MCU board (PERF7: and the Pico,
+/// told apart here, off the logic ICs' path): the shared power cache,
 /// the hold, then [`avr_evaluate`].
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
 fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+    #[cfg(feature = "rp2040")]
+    if matches!(entry.family, Family::Pico(_)) {
+        pico_dispatch(entry, hold, now, voltages, live, out);
+        return;
+    }
     if matches!(entry.family, Family::Part) {
         // W4AVR-42: a servo's two loads are its board's to switch
         // (`update_servos`).
