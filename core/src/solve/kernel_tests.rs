@@ -800,7 +800,9 @@ fn n4_a_core_refuses_a_carry_record_type_it_does_not_know() {
     // refused, so a later core's state is never dropped silently; a known
     // family at a later layout version still reads as none.
     let (mut p, _) = charged_board();
-    crate::carry::push(&mut p.carry, 2, crate::carry::FAMILY_BOARD + 1, &[1.0, 2.0]);
+    // (Past the last family: W3-G2 made `FAMILY_BOARD + 1`, 13, the regime
+    // record, and this test then loaded it.)
+    crate::carry::push(&mut p.carry, 2, crate::carry::FAMILY_KERNEL_REGIME + 1, &[1.0, 2.0]);
     let err = Engine::load(&p).err().expect("refused");
     assert!(err.message.contains("refused"), "{}", err.message);
     let (mut p, _) = charged_board();

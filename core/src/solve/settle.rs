@@ -3059,6 +3059,19 @@ impl PartitionedSolver {
         let mut windings: Vec<(usize, u32, Vec<f64>)> = Vec::new();
         self.stepped.carry_windings(&mut windings);
         self.stepped.carry_kernel_charges(&self.voltages, &self.device_kinds, &mut windings);
+        // W3-G2: each regime device's held regime, `[kind, regime]`; W3-G3:
+        // a held one's hold too, `[kind, regime, to, duty]`.
+        if self.kernel_regimes {
+            let mut held = Vec::new();
+            self.stepped.regimes_into(&mut held);
+            windings.extend(held.into_iter().map(|(d, r)| {
+                let mut v = vec![self.device_kinds[d as usize] as f64, r.regime as f64];
+                if r.duty > 0.0 {
+                    v.extend([r.to as f64, r.duty]);
+                }
+                (d as usize, crate::carry::FAMILY_KERNEL_REGIME, v)
+            }));
+        }
         if !self.kernels.is_empty() {
             let rail = self.hub.as_ref().map(|h| h.node);
             self.kernels.carry_direct_charges(&self.voltages, &self.device_kinds, &|n| self.fixed_node[n] || Some(n) == rail, &mut windings);
@@ -3195,6 +3208,14 @@ impl PartitionedSolver {
                         } else {
                             self.stepped.seed_kernel_charge(d, v);
                         }
+                    }
+                }
+                // W3-G2: the regime held from the load, in the stepped shape
+                // and the solver's own copy (its readouts).
+                carry::FAMILY_KERNEL_REGIME => {
+                    if let Some(r) = carry::kernel_record_regime(self.device_kinds[d], v) {
+                        self.stepped.seed_regime(d as u32, r);
+                        self.kernels.set_held(d as u32, r);
                     }
                 }
                 carry::FAMILY_INDUCTOR | carry::FAMILY_COUPLED | carry::FAMILY_THERMISTOR => {
