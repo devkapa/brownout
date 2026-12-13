@@ -298,3 +298,57 @@ fn an_unpowered_host_does_not_run_and_resumes_at_power_up() {
     let t = h.next_time().unwrap();
     assert!((t - (2.0 + 40e-9)).abs() < 1e-12, "{t}");
 }
+
+// W7-R7b P2: the two P1 limits.
+
+#[test]
+fn a_dma_read_of_gpio_in_is_not_an_input_read() {
+    // The core spins; channel 0 copies GPIO_IN to RAM once, permanently paced.
+    let mut b = PicoBoard::from_machine(led_machine(&[B_SELF]));
+    b.m.write_u32(IO_BANK0 + 8 * 14 + 4, 5);
+    b.m.write_u32(0x4001_c000 + 4 + 4 * 14, 0x56);
+    b.set_input(14, true);
+    const DMA: u32 = 0x5000_0000;
+    b.m.write_u32(DMA, SIO + 4); // READ_ADDR
+    b.m.write_u32(DMA + 4, RAM); // WRITE_ADDR
+    b.m.write_u32(DMA + 8, 1); // TRANS_COUNT
+    // CTRL_TRIG: EN, DATA_SIZE word, CHAIN_TO itself (no chain), TREQ permanent.
+    b.m.write_u32(DMA + 0xc, 1 | (2 << 2) | (0 << 11) | (0x3f << 15));
+    // Only an instruction's read is the host's turn; the DMA reads the level
+    // the circuit last set.
+    assert_eq!(b.advance(1e4, true), Stop::Deadline);
+    assert_eq!(b.m.read_u32(RAM) & (1 << 14), 1 << 14);
+}
+
+#[test]
+fn an_ldm_over_gpio_in_stops_before_any_of_its_accesses() {
+    // LDMIA r0!, {r2, r3, r4} from SIO + 4: GPIO_IN, GPIO_HI_IN, then the
+    // unmapped 0x00c (a counted warning, the reference's log line). The
+    // re-run after the host's turn must make each access exactly once.
+    let ldm = (0xc800 | (0 << 8) | 0b11100) as u16;
+    let mut m = led_machine(&[ldm, B_SELF]);
+    m.cpu.r[0] = SIO + 4;
+    let mut b = PicoBoard::from_machine(m);
+    let w0 = b.m.warnings;
+    assert_eq!(b.advance(1e6, true), Stop::InputRead { address: SIO + 4 });
+    assert_eq!(b.m.warnings, w0, "the trapped LDM made no access");
+    assert_eq!(b.m.cpu.r[0], SIO + 4);
+    assert_eq!(b.advance(1e6, true), Stop::Deadline);
+    assert_eq!(b.m.warnings, w0 + 1, "each access once");
+    assert_eq!(b.m.cpu.r[0], SIO + 16);
+}
+
+#[test]
+fn a_pop_over_gpio_in_stops_before_any_access() {
+    // POP {r2, r3, r4} with SP on SIO + 4: GPIO_IN, GPIO_HI_IN, the unmapped
+    // 0x00c. The trap comes before the first access; the re-run makes each once.
+    let pop = (0xbc00 | 0b11100) as u16;
+    let mut m = led_machine(&[pop, B_SELF]);
+    m.cpu.set_sp(SIO + 4);
+    let mut b = PicoBoard::from_machine(m);
+    let w0 = b.m.warnings;
+    assert_eq!(b.advance(1e6, true), Stop::InputRead { address: SIO + 4 });
+    assert_eq!((b.m.warnings, b.m.cpu.sp()), (w0, SIO + 4));
+    assert_eq!(b.advance(1e6, true), Stop::Deadline);
+    assert_eq!((b.m.warnings, b.m.cpu.sp()), (w0 + 1, SIO + 16));
+}

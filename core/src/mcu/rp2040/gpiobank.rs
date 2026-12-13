@@ -80,6 +80,17 @@ fn input_value(p: &Pin) -> bool {
     apply_override(p.raw_input_value && input_enable(p), (p.ctrl >> 16) & 0x3)
 }
 
+/// R7: whether a bus read of `address` is one the input trap stops at (SIO
+/// GPIO_IN, an IO_BANK0 GPIOn_STATUS), decoded as `sio_read` and `io_read`
+/// decode them.
+pub(crate) fn is_input_address(address: u32) -> bool {
+    if address == super::core::SIO_START + 0x004 {
+        return true;
+    }
+    let offset = address.wrapping_sub(0x4001_4000);
+    offset <= GPIO_CTRL_LAST && offset & 0x4 == 0
+}
+
 impl Rp2040 {
     /// `RP2040.updateIOInterrupt`.
     fn io_update_interrupt(&mut self) {

@@ -456,6 +456,16 @@ impl Rp2040 {
     }
 
     fn fire_alarm(&mut self, id: clock::AlarmId) {
+        // R7: only an instruction's read is the host's turn. An alarm's bus
+        // read (a DMA transfer) reads the levels the circuit last set; a
+        // trap there would cut no instruction short and report a read no
+        // instruction made.
+        let trap = std::mem::replace(&mut self.input_trap, false);
+        self.fire_alarm_untrapped(id);
+        self.input_trap = trap;
+    }
+
+    fn fire_alarm_untrapped(&mut self, id: clock::AlarmId) {
         match id {
             clock::AlarmId::Systick => self.systick_alarm_fired(),
             clock::AlarmId::Timer(i) => self.timer_alarm_fired(i as usize),
