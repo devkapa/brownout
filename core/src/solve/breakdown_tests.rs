@@ -404,7 +404,9 @@ const NGSPICE_ZENER_SHUNT: &[(f64, f64)] = &[
 /// The ngspice cross-check: the core's zener shunt regulator on ngspice's own
 /// time points at four host cadences, RMS error under the junction envelope
 /// (5 % of the swing, spice-ngspice-crossval's TRAN_JUNCTION_PCT), and the
-/// regulated level against ngspice's.
+/// regulated level against ngspice's. The pulse's width and period keep its
+/// 10 ms rise resolved (`T_ev` 30 ms): see
+/// `n1_first_pulse_rise_is_a_midpoint_step_at_the_ratio_bound`.
 #[test]
 fn n1_zener_shunt_regulator_matches_ngspice_tran() {
     let p = program(3, vec![pulse(0, 1, 0.0, 12.0, 0.01, 0.03, 0.02, 0.1), resistor(1, 1, 2, 470.0), part(kinds::ZENER_DIODE, 2, 0, 2, [0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]), resistor(3, 2, 0, 1000.0)]);
@@ -433,4 +435,47 @@ fn n1_zener_shunt_regulator_matches_ngspice_tran() {
     let ours = clamp_node(&spec(0.7, 1.0, 0.1, 5.1, 0.005, false), 12.0, 470.0, 1000.0);
     println!("n1 regulated: ngspice {last:.6} V, the classic law's closed form {ours:.6} V");
     assert!((last - ours).abs() < 1e-3);
+}
+
+/// PULSE: n1's first pulse (rise 10 ms, width 1 s, fall 10 ms, period 4 s:
+/// the ngspice PWL up to 20 ms) held the source at 0 V for 5 ms, then stepped
+/// it to 12 V. Its event timescale `T_ev = min(pw, per - tr - pw - tf)` is
+/// 1 s, so the 10 ms rise is exactly `RAMP_STEP_RATIO * T_ev` and README
+/// Sources point 3 makes it a midpoint step at `tr / 2` (v(out) RMS 1.16 V
+/// against ngspice, 24 % of the swing; classic and ngspice ramp). The
+/// schedule is right: outside the ramps the source is `pulseVoltage` over two
+/// periods, and a width of 0.99 s (`T_ev` under 1 s) resolves the ramps.
+#[test]
+fn n1_first_pulse_rise_is_a_midpoint_step_at_the_ratio_bound() {
+    use crate::devices::sources::{Pulse, RampMode, RAMP_STEP_RATIO};
+    let source = |pw: f64, per: f64| program(3, vec![pulse(0, 1, 0.0, 12.0, 0.01, pw, 0.01, per), resistor(1, 1, 2, 470.0), part(kinds::ZENER_DIODE, 2, 0, 2, [0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]), resistor(3, 2, 0, 1000.0)]);
+    let modes = |pw: f64, per: f64| {
+        let p = Pulse::from_params(&[0.0, 12.0, 0.0, 0.01, 0.01, pw, per]);
+        (p.rise_mode(), p.fall_mode())
+    };
+    assert_eq!(0.01, RAMP_STEP_RATIO * 1.0, "the rise sits on the bound");
+    assert_eq!(modes(1.0, 4.0), (RampMode::Step, RampMode::Step));
+    assert_eq!(modes(0.99, 4.0), (RampMode::Resolved, RampMode::Resolved));
+    assert_eq!(modes(0.03, 0.1), (RampMode::Resolved, RampMode::Resolved));
+    // Outside the ramps the stepped source is pulseVoltage, over two periods.
+    let mut e = Engine::load(&source(1.0, 4.0)).expect("loads");
+    for t in [0.004, 0.006, 0.02, 0.5, 1.0, 1.014, 1.016, 1.03, 2.0, 3.99, 4.004, 4.006, 4.02, 5.0, 5.03] {
+        e.advance(t).expect("advances");
+        let tc = t % 4.0;
+        let want = if tc < 0.01 {
+            if tc < 0.005 { 0.0 } else { 12.0 }
+        } else if (1.01..1.02).contains(&tc) {
+            if tc < 1.015 { 12.0 } else { 0.0 }
+        } else {
+            pulse_at(t, (0.0, 12.0, 0.01, 1.0, 0.01, 4.0))
+        };
+        assert_eq!(e.voltages()[1], want, "v(in) at {t}");
+    }
+    // A width a hair shorter resolves the rise: the source ramps as classic's.
+    let mut e = Engine::load(&source(0.99, 4.0)).expect("loads");
+    for t in [0.001, 0.004, 0.0049, 0.0051, 0.006, 0.01, 0.02, 1.005, 1.015, 4.004] {
+        e.advance(t).expect("advances");
+        let want = pulse_at(t, (0.0, 12.0, 0.01, 0.99, 0.01, 4.0));
+        assert!((e.voltages()[1] - want).abs() <= 1e-12 * 12.0, "v(in) at {t}: {} vs {want}", e.voltages()[1]);
+    }
 }
