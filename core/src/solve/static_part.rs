@@ -3095,10 +3095,34 @@ impl StaticPartitionSolver {
             };
             // N1V item 2: a kernel partition limits each iterate through its
             // kinds' `limit`; every other one runs the loop it always ran.
+            // W3-T2d: a partition holding a kernel or a junction converges on
+            // KCL at those devices' rows too, not on the voltage step alone.
+            let junctions = &self.junctions[p_idx];
+            let bnd = Bnd::new(&self.voltages);
+            let junction_currents = |x: &[f64], scale: &mut [f64]| {
+                for j in junctions.iter() {
+                    let v = pin_voltage(&j.anode, x, &bnd) - pin_voltage(&j.cathode, x, &bnd);
+                    let i = (j.law.current(v) + led::GMIN_D * v).abs();
+                    for pin in [&j.anode, &j.cathode] {
+                        if let Some(l) = pin.local.filter(|&l| l < scale.len()) {
+                            scale[l] = scale[l].max(i);
+                        }
+                    }
+                }
+            };
             let result = if M::ON {
                 let set = self.kernels_in(p_idx).expect("a kernel partition");
-                let bnd = Bnd::new(&self.voltages);
-                newton::solve_limited_on(size, size, &x0, false, polish, hub, stamp, |new, old| set.limit(new, old, &bnd))
+                let currents = |x: &[f64], scale: &mut [f64]| {
+                    junction_currents(x, scale);
+                    set.for_each_terminal_at(x, &bnd, |pin, i, _| {
+                        if let Some(l) = pin.local.filter(|&l| l < scale.len()) {
+                            scale[l] = scale[l].max(i.abs());
+                        }
+                    });
+                };
+                newton::solve_checked_on(size, size, &x0, false, polish, hub, stamp, |new, old| set.limit(new, old, &bnd), currents)
+            } else if !junctions.is_empty() {
+                newton::solve_checked_on(size, size, &x0, false, polish, hub, stamp, |_, _| false, junction_currents)
             } else {
                 newton::solve_keeping_factors_on(size, size, &x0, false, polish, hub, stamp)
             };

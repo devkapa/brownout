@@ -3485,6 +3485,18 @@ citations are at `3b22a3e` ("Kind codes and records").
       `maxIter: 50`); a partition that has not passed by then is `-4`
       ("Newton did not converge within 50 iterations"), and the instant
       rolls back (W1b point 7).
+      **KCL (W3-T2d).** In a static partition holding a junction or a
+      device kernel the voltage test is not enough: restamped about the
+      passing iterate, every row a junction or kernel terminal touches must
+      also meet KCL, `|(A x - b)_i| <= 1e-9 + 1e-3 * |i|max_i` plus 64 ulps of
+      the row's gross terms, `|i|max_i` the largest such device current into
+      the row (`newton::solve_checked_on`); else the solve iterates on from
+      that same stamp. The voltage test is relative to the node's potential:
+      at 12 V it passes a 12 mV step, and fixture 128's saturated PNP stopped
+      0.17 mV short with an 85 uA residual on 12 mA after the polish (7.1 W0
+      off classic). A solve whose first passing iterate meets KCL runs the
+      same stamps and returns the same float as before. Stepped partitions
+      keep the voltage test alone (stepped.rs is W3-D1's).
    4. **Polish.** When the test passes, the partition runs exactly one more
       iteration from the passing iterate and publishes its result. That
       iteration is not tested; only a pivot or a non-finite entry fails it.

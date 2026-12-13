@@ -286,3 +286,89 @@ fn t2c_transistor_overcurrent_latches_after_the_dwell_and_changes_nothing() {
     assert!(i_90[3] > 0.5 && i_90[3] < 0.6, "Ic {}", i_90[3]);
     assert_eq!(w_90, Vec::<f64>::new(), "silent at ~90 %");
 }
+
+/// W3-T2d: a converged solve satisfies KCL. Fixture 128's saturated high-side
+/// PNP (emitter on the 12 V rail, base pulled to 7 V through 10 kohm, 1 kohm
+/// collector load) and the NPN switch lifted 12 V (emitter on a 12 V source,
+/// base driven from 17 V, 1 kohm collector load from 24 V), plus that NPN at
+/// ground as the control: at the core's own published voltages the device law
+/// leaves a KCL residual within W0 current at every unknown node, the scale the
+/// largest branch current at that node. Static, and stepped (a 1 nF collector
+/// capacitor, settled after 1000 time constants). The residual must not grow
+/// with node potential: a voltage-only Newton stop at 1e-3 |v| lets a 12 V
+/// junction partition stop a whole millivolt short.
+#[test]
+fn t2d_kcl_residual_within_w0_at_every_converged_point_at_high_node_potential() {
+    // (label, kind, model, polarity, lift, emitter V, base drive V, collector supply V or None for ground return)
+    let cases: [(&str, u32, Model, f64, f64); 3] = [("pnp at the 12 V rail", kinds::BJT_PNP, CATALOG_PNP, -1.0, 12.0), ("npn lifted 12 V", kinds::BJT_NPN, CATALOG_NPN, 1.0, 12.0), ("npn at ground", kinds::BJT_NPN, CATALOG_NPN, 1.0, 0.0)];
+    let mut worst = 0.0f64;
+    for (label, kind, m, pol, lift) in cases {
+        for stepped in [false, true] {
+            // Nodes: 1 emitter, 2 base drive, 3 base, 4 collector, 5 collector supply.
+            // PNP: emitter 12 V, drive 7 V, collector load to ground (supply node 5 at 0 V).
+            // NPN: emitter `lift`, drive lift + 5 V, collector load to lift + 12 V.
+            let (ve, vd, vs) = if pol < 0.0 { (12.0, 7.0, 0.0) } else { (lift, lift + 5.0, lift + 12.0) };
+            let mut devices = vec![source(0, 1, 0, ve), source(1, 2, 0, vd), source(2, 5, 0, vs), resistor(3, 2, 3, 10e3), resistor(4, if pol < 0.0 { 0 } else { 5 }, 4, 1e3), bjt(kind, 5, 4, 3, 1, m)];
+            if stepped {
+                devices.push(Device { kind: kinds::CAPACITOR, component_index: 6, pins: vec![pin(4), pin(0)], params: vec![1e-9, 0.0, 0.0], blob: vec![] });
+            }
+            if pol < 0.0 {
+                // Fixture 128's second stage on the same rail: q2's divider-biased common emitter
+                // (nodes 6 base, 7 collector, 8 emitter).
+                devices.extend([resistor(7, 0, 6, 47e3), resistor(8, 6, 1, 10e3), resistor(9, 7, 0, 4.7e3), resistor(10, 1, 8, 1e3), bjt(kind, 11, 7, 6, 8, m)]);
+            }
+            let mut e = Engine::load(&program(9, devices)).expect("the program loads");
+            if stepped {
+                e.advance(1e-3).expect("advances");
+            }
+            let v = e.voltages();
+            let (ic, ib) = em(m, pol, v[4], v[3], v[1]);
+            let (i_rb, i_rc) = ((v[2] - v[3]) / 10e3, (v[5] - v[4]) / 1e3);
+            // KCL into each unknown node (the solver's 1e-12 S shunt included).
+            let base = i_rb - ib - G_SHUNT * v[3];
+            let collector = i_rc - ic - G_SHUNT * v[4];
+            let mut fail = Vec::new();
+            for (name, r, scale) in [("base", base, i_rb.abs().max(ib.abs())), ("collector", collector, i_rc.abs().max(ic.abs()))] {
+                worst = worst.max(r.abs() / w0i(scale));
+                if r.abs() > w0i(scale) {
+                    fail.push(format!("{name} residual {r:e} A > W0 {:e} A ({:.2} W0)", w0i(scale), r.abs() / w0i(scale)));
+                }
+            }
+            println!("t2d {label} stepped={stepped}: Vb {} Vc {} Ic {ic:e} base residual {base:e} collector residual {collector:e}", v[3], v[4]);
+            assert!(fail.is_empty(), "{label} (stepped {stepped}): {}", fail.join("; "));
+        }
+    }
+    // Fixture 128 itself, in its compiled node order (1 drive, 2 q1 base, 3 rail, 4 q1 collector, 5 q2 base,
+    // 6 q2 collector, 7 q2 emitter), the drive a DC 7 V source or the fixture's pulse (low from 2.5 ms), with
+    // its resistor rating records.
+    for pulsed in [false, true] {
+        let m = CATALOG_PNP;
+        let drive = if pulsed {
+            Device { kind: kinds::PULSE_SOURCE, component_index: 1, pins: vec![pin(1), pin(0)], params: vec![12.0, 7.0, 0.0025, 1e-6, 1e-6, 0.005, 0.01], blob: vec![0.0] }
+        } else {
+            source(1, 1, 0, 7.0)
+        };
+        let mut devices = vec![source(0, 3, 0, 12.0), drive, resistor(2, 1, 2, 10e3), resistor(3, 4, 0, 1e3), bjt(kinds::BJT_PNP, 4, 4, 2, 3, m), resistor(5, 0, 5, 47e3), resistor(6, 5, 3, 10e3), resistor(7, 6, 0, 4.7e3), resistor(8, 7, 3, 1e3), bjt(kinds::BJT_PNP, 9, 6, 5, 7, m)];
+        for (dev, r) in [(2, 10e3), (3, 1e3), (5, 47e3), (6, 10e3), (7, 4.7e3), (8, 1e3)] {
+            devices.push(Device { kind: kinds::RATING, component_index: 10, pins: vec![], params: vec![dev as f64, 0.25, r], blob: vec![] });
+        }
+        let mut e = Engine::load(&Program { digital_slot_count: 1, ..program(8, devices) }).expect("fixture 128 loads");
+        let samples: &[f64] = if pulsed { &[1e-5, 7.5e-3, 15e-3] } else { &[0.0] };
+        for &t in samples {
+            if t > 0.0 {
+                e.advance(t).expect("advances");
+            }
+            let v = e.voltages();
+            let (ic, ib) = em(m, -1.0, v[4], v[2], v[3]);
+            let (i_rb, i_rc) = ((v[1] - v[2]) / 10e3, -v[4] / 1e3);
+            let base = i_rb - ib - G_SHUNT * v[2];
+            let collector = i_rc - ic - G_SHUNT * v[4];
+            println!("t2d fixture 128 pulsed={pulsed} t={t}: Vdrive {} Vb {} Vc {} Ic {ic:e} core Iq1 {:e} base residual {base:e} collector residual {collector:e}", v[1], v[2], v[4], e.currents()[4]);
+            for (name, r, scale) in [("base", base, i_rb.abs().max(ib.abs())), ("collector", collector, i_rc.abs().max(ic.abs()))] {
+                worst = worst.max(r.abs() / w0i(scale));
+                assert!(r.abs() <= w0i(scale), "fixture 128 (pulsed {pulsed}, t {t}): {name} residual {r:e} A > W0 {:e} A ({:.2} W0)", w0i(scale), r.abs() / w0i(scale));
+            }
+        }
+    }
+    println!("t2d worst residual {worst:.4} W0");
+}
