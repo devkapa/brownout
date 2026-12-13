@@ -1,0 +1,32 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: pot on A0, its 10 bits on D2-D11",
+  "durationS": 2,
+  "phases": [
+    {
+      "durationS": 0.6
+    },
+    {
+      "set": [
+        {
+          "id": "POT1",
+          "params": {
+            "position": 0.7
+          }
+        }
+      ],
+      "durationS": 0.7
+    },
+    {
+      "set": [
+        {
+          "id": "POT1",
+          "params": {
+            "position": 0.05
+          }
+        }
+      ],
+      "durationS": 0.7
+    }
+  ]
+}

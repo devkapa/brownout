@@ -1,0 +1,364 @@
+/**
+ * W4AVR-35 (W4-AVR phase 5a): the Arduino corpus on both engines, the core judged against classic (R172).
+ *
+ * Usage (after `pnpm run build:core`):
+ *   pnpm exec tsx scripts/perf/arduino-corpus.ts [--dir <dir>] [--only <substr>] [--seconds <s>] [--h <s>] [--no-timing]
+ *
+ * Every <name>.sim.json in the corpus folder (default test/fixtures/arduino-corpus, written by arduino-corpus-gen.ts)
+ * runs on classic (SimEngine.step(h)) and on the core (CoreEngine.advance to the same times) for its sidecar's
+ * durationS (or --seconds), its phases applied at their times on both (the core through setParams, classic through
+ * load() of the changed circuit, which keeps its boards and element state) and its `serialIn` typed into U1 on both.
+ *
+ * THE JUDGE (R172 (iv): classic is the reference, its one-step MCU lag excepted). Classic stamps each step with the
+ * drive state the previous step left, so a board edge shows one classic step late: core step k is held against
+ * classic step k+1 (and classic runs one step more). Then, per board:
+ *   - every net voltage within W0 (100 uV + 1e-3 |v|) and every element current within 1 nA + 1e-3 |i|, over the
+ *     aligned frames; a frame where some net sits a logic level (1 V) apart is skipped and counted (an input-answering
+ *     edge can land in the same step on both, boards-classic.test.ts), and the skipped frames must stay within two
+ *     per edge;
+ *   - every board-pin net's 2.5 V crossings: the same number, each within one classic step of the aligned one
+ *     (classic index - core index in {0, 1, 2});
+ *   - the serial output text and the bus events (without their time: `t` and `cycle`) equal, each event's time within
+ *     2 h (a sketch that polls a changing input runs at a phase a few cycles apart on the two engines: the core reads
+ *     at the read's own cycle, classic at its step boundary);
+ *   - the display state (getDisplayState) equal at every 0.1 s and at the end;
+ *   - W4AVR-41, a servo on a board pin (getServoState, aligned the same way): the decoded pulse and target equal,
+ *     `powered` equal, the shaft within maxSpeed * h (the core moves it from the fall's instant, classic from the
+ *     start of the step); the frames within one step of a servo load switch on either engine (the core switches at
+ *     the instant the move starts or arrives, classic on a later step: two steps apart, aligned one) are skipped
+ *     for levels and currents as at a logic edge, and counted apart: at most four per switch, the same number of
+ *     switches on both engines, each core switch zero to two steps before classic's.
+ * IDENTICAL: every aligned reading bit-equal and every edge exactly one step later; AGREES: all of the above within
+ * bounds; FAIL: anything else (or a load that throws on one engine only). DECLINED: the core declines the circuit
+ * (a kind it does not implement; the sidecar's status "core-declined" says so, else a decline FAILs), shown with its
+ * message. One line per board, then the timing table (ms of wall time
+ * per simulated second: classic step(h), the core at the same h, and the core alone at 1/60 s frames).
+ * Exit 0 when no board FAILs. Not shipped: scripts/ is outside the package `files` list.
+ */
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { CoreEngine } from "../../src/core/engine.js";
+import { initCore } from "../../src/core/wasm.js";
+import { setAvr8Module } from "../../src/sim/engine/mcu.js";
+import { SimEngine, type ServoEngineState, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const argv = process.argv.slice(2);
+const argOf = (name: string): string | undefined => {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv[i + 1] : undefined;
+};
+const DIR = path.resolve(argOf("dir") ?? path.join(repoRoot, "test", "fixtures", "arduino-corpus"));
+const ONLY = argOf("only");
+const SECONDS = argOf("seconds") !== undefined ? Number(argOf("seconds")) : undefined;
+const H = Number(argOf("h") ?? "1e-4");
+const TIMING = !argv.includes("--no-timing");
+
+interface Phase { set?: { id: string; params: Record<string, number | string> }[]; durationS: number }
+interface Sidecar { status?: string; durationS?: number; phases?: Phase[]; serialIn?: { t: number; text: string }[]; note?: string }
+type Frame = { netV: Record<string, number>; elementI: Record<string, number>; servos?: (ServoEngineState | undefined)[] };
+type BusEvent = { t: number } & Record<string, unknown>;
+
+const w0V = (got: number, want: number): number => Math.abs(got - want) / (1e-4 + 1e-3 * Math.abs(want));
+const w0I = (got: number, want: number): number => Math.abs(got - want) / (1e-9 + 1e-3 * Math.abs(want));
+/** An event's content: its time (`t`, and `cycle`, the same instant in board cycles) is judged apart, within 2 h. */
+const eventKey = (e: object): string => JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k !== "t" && k !== "cycle").sort(([a], [b]) => a.localeCompare(b))));
+
+function withOverrides(circuit: SimCircuit, set: Phase["set"]): SimCircuit {
+  const next = structuredClone(circuit);
+  for (const o of set ?? []) {
+    const c = next.components.find((x) => x.id === o.id);
+    if (c) c.params = { ...c.params, ...o.params };
+  }
+  return next;
+}
+
+/** Step index (1-based, the step that ENDS at the time) -> the work due right after it. */
+function schedule(sidecar: Sidecar, steps: number): Map<number, { set?: Phase["set"]; serial?: string }[]> {
+  const out = new Map<number, { set?: Phase["set"]; serial?: string }[]>();
+  const add = (t: number, item: { set?: Phase["set"]; serial?: string }): void => {
+    const k = Math.round(t / H);
+    if (k <= 0 || k >= steps) return;
+    out.set(k, [...(out.get(k) ?? []), item]);
+  };
+  let at = 0;
+  (sidecar.phases ?? []).forEach((phase, i) => {
+    if (i > 0 && phase.set) add(at, { set: phase.set });
+    at += phase.durationS;
+  });
+  for (const s of sidecar.serialIn ?? []) add(s.t, { serial: s.text });
+  return out;
+}
+
+interface Result {
+  name: string;
+  board: string;
+  verdict: "IDENTICAL" | "AGREES" | "FAIL" | "DECLINED";
+  detail: string;
+  classicMs?: number;
+  coreMs?: number;
+  core60Ms?: number;
+}
+
+function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
+  const board = circuit0.components.find((c) => c.kind === "arduino_uno" || c.kind === "arduino_nano")!;
+  const seconds = SECONDS ?? sidecar.durationS ?? 2;
+  const steps = Math.round(seconds / H);
+  const phase0 = sidecar.phases?.[0]?.set;
+  let circuit = withOverrides(circuit0, phase0);
+  const core = new CoreEngine();
+  try {
+    // W4AVR-42: the core told the run's h (a servo snaps a move one classic step finishes).
+    core.load(circuit, undefined, { stepS: H });
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).split("\n")[0]!.slice(0, 160);
+    // Only a decline the sidecar promises (a kind the core does not implement yet) is not a failure.
+    return { name, board: board.kind, verdict: sidecar.status === "core-declined" ? "DECLINED" : "FAIL", detail: `core declined: ${msg}` };
+  }
+  const classic = new SimEngine();
+  classic.load(circuit);
+  const pinNets = new Map<string, string>();
+  for (const pin of board.pins) {
+    if (!/^(d\d+|a\d)$/.test(pin.id)) continue;
+    const net = core.getNetIdForPin(board.id, pin.id);
+    if (net !== undefined && net !== null && ![...pinNets.values()].includes(String(net))) pinNets.set(pin.id, String(net));
+  }
+  const work = schedule(sidecar, steps);
+  let tClassic = 0;
+  let tCore = 0;
+  const serial = { classic: "", core: "" };
+  const bus = { classic: [] as BusEvent[], core: [] as BusEvent[] };
+  const edges = new Map<string, { classic: number[]; core: number[]; level: { classic: boolean; core: boolean } }>();
+  for (const [pin] of pinNets) edges.set(pin, { classic: [], core: [], level: { classic: false, core: false } });
+  const displays = { classic: [] as string[], core: [] as string[] };
+  let worstV = 0;
+  let worstI = 0;
+  let whereV = "";
+  let whereI = "";
+  let bitEqual = true;
+  let compared = 0;
+  let skipped = 0;
+  let prevCore: Frame | undefined;
+  // W4AVR-41: the servos (getServoState on both engines). Their frames are judged after the run, once every load
+  // switch is known, so a pair can be skipped for a switch on either side of it.
+  const servos = circuit0.components.filter((c) => c.kind === "servo").map((c) => ({ id: c.id, maxSpeed: Number(c.params?.maxSpeedDegPerSecond ?? 600) }));
+  const servoStates = (engine: SimEngine | CoreEngine): (ServoEngineState | undefined)[] => servos.map((sv) => {
+    const st = engine.getServoState(sv.id);
+    return st ? { ...st } : undefined;
+  });
+  const pairs: { k: number; c: Frame; o: Frame }[] = [];
+  const drain = (side: "classic" | "core", engine: SimEngine | CoreEngine): void => {
+    const out = engine.drainSerialOutput();
+    serial[side] += out[board.id] ?? "";
+    for (const e of engine.drainMcuBusEvents()[board.id] ?? []) bus[side].push(e as BusEvent);
+  };
+  const crossings = (side: "classic" | "core", netV: Record<string, number>, k: number): void => {
+    for (const [pin, net] of pinNets) {
+      const e = edges.get(pin)!;
+      const high = (netV[net] ?? 0) > 2.5;
+      if (high !== e.level[side]) e[side].push(k);
+      e.level[side] = high;
+    }
+  };
+  // W4AVR-36: the edges the board drove, counted from classic's per-step pin events. A pulse inside one step (a
+  // shiftOut or digitalWrite HIGH/LOW clock, a few us) never shows as a crossing of the sampled frames, yet a clocked
+  // IC it drives moves, so it earns the same frame allowance as an edge the frames do show.
+  const drivenPins = new Set(pinNets.keys());
+  const driven = new Map<string, 0 | 1>();
+  let drivenEdges = 0;
+  for (let k = 1; k <= steps + 1; k++) {
+    let t0 = performance.now();
+    classic.step(H);
+    tClassic += performance.now() - t0;
+    const mcu = (classic as unknown as { state: { arduinos: Map<string, { getStepPinEvents(): readonly { pin: string; level: 0 | 1 | null }[] }> } }).state.arduinos.get(board.id);
+    for (const ev of mcu?.getStepPinEvents() ?? []) {
+      if (ev.level === null || !drivenPins.has(ev.pin)) continue;
+      if ((driven.get(ev.pin) ?? 0) !== ev.level) drivenEdges++;
+      driven.set(ev.pin, ev.level);
+    }
+    const c: Frame = { netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() }, servos: servos.length ? servoStates(classic) : undefined };
+    drain("classic", classic);
+    crossings("classic", c.netV, k);
+    if (prevCore) pairs.push({ k, c, o: prevCore });
+    if (k % 1000 === 0 || k === steps + 1) displays.classic.push(JSON.stringify(classic.getDisplayState()));
+    if (k > steps) break;
+    t0 = performance.now();
+    core.advance(k * H);
+    tCore += performance.now() - t0;
+    prevCore = { netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, servos: servos.length ? servoStates(core) : undefined };
+    drain("core", core);
+    crossings("core", prevCore.netV, k);
+    if ((k + 1) % 1000 === 0 || k === steps) displays.core.push(JSON.stringify(core.getDisplayState()));
+    for (const item of work.get(k) ?? []) {
+      if (item.set) {
+        circuit = withOverrides(circuit, item.set);
+        core.setParams(item.set.map((s) => ({ componentId: s.id, params: s.params })));
+        classic.load(circuit);
+      }
+      if (item.serial !== undefined) {
+        core.writeSerialInput(board.id, item.serial);
+        classic.writeSerialInput(board.id, item.serial);
+      }
+    }
+  }
+  // The servos' load switches (a change of loadResistance from the step before), per servo, on each engine, as
+  // classic step numbers (a core frame is paired with the classic step after it).
+  const problems: string[] = [];
+  const near = new Set<number>();
+  let servoSwitches = 0;
+  let worstAngle = 0;
+  servos.forEach((sv, n) => {
+    const at = { classic: [] as number[], core: [] as number[] };
+    for (let p = 1; p < pairs.length; p++) {
+      if (pairs[p]!.c.servos?.[n]?.loadResistance !== pairs[p - 1]!.c.servos?.[n]?.loadResistance) at.classic.push(pairs[p]!.k);
+      if (pairs[p]!.o.servos?.[n]?.loadResistance !== pairs[p - 1]!.o.servos?.[n]?.loadResistance) at.core.push(pairs[p]!.k - 1);
+    }
+    servoSwitches += at.classic.length;
+    if (at.core.length !== at.classic.length) problems.push(`${sv.id} load switches core ${at.core.length} classic ${at.classic.length}`);
+    else at.core.forEach((kc, i) => {
+      const lead = at.classic[i]! - kc;
+      if (lead < 0 || lead > 2) problems.push(`${sv.id} load switch ${i} at ${(kc * H).toFixed(4)} s: classic ${lead} steps later`);
+    });
+    for (const s of [...at.classic, ...at.core.map((x) => x + 1)]) for (const d of [-1, 0, 1]) near.add(s + d);
+    for (const { k, c, o } of pairs) {
+      const want = c.servos?.[n];
+      const got = o.servos?.[n];
+      if (!want || !got) {
+        if (!!want !== !!got && problems.length < 8) problems.push(`${sv.id} state at t=${((k - 1) * H).toFixed(4)}: core ${!!got} classic ${!!want}`);
+        continue;
+      }
+      const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 || (Number.isNaN(a) && Number.isNaN(b));
+      if ((!same(got.pulseMs, want.pulseMs) || !same(got.targetAngle, want.targetAngle) || got.powered !== want.powered) && problems.length < 8) {
+        problems.push(`${sv.id} at t=${((k - 1) * H).toFixed(4)}: core pulse ${got.pulseMs} target ${got.targetAngle} powered ${got.powered}, classic ${want.pulseMs} ${want.targetAngle} ${want.powered}`);
+      }
+      worstAngle = Math.max(worstAngle, Math.abs(got.angle - want.angle));
+    }
+    if (worstAngle > sv.maxSpeed * H + 1e-9) problems.push(`${sv.id} shaft ${worstAngle.toFixed(4)} deg apart (allowed ${(sv.maxSpeed * H).toFixed(4)})`);
+  });
+  let servoSkipped = 0;
+  for (const { k, c, o } of pairs) {
+    if (near.has(k)) {
+      servoSkipped++;
+      continue;
+    }
+    if (Object.entries(c.netV).some(([net, want]) => Math.abs((o.netV[net] ?? NaN) - want) > 1)) {
+      skipped++;
+      continue;
+    }
+    compared++;
+    for (const [net, want] of Object.entries(c.netV)) {
+      const got = o.netV[net]!;
+      if (!Object.is(got, want)) bitEqual = false;
+      const r = w0V(got, want);
+      if (!(r <= worstV)) [worstV, whereV] = [r, `t=${((k - 1) * H).toFixed(4)} ${net}: core ${got} classic ${want}`];
+    }
+    for (const [id, want] of Object.entries(c.elementI)) {
+      const got = o.elementI[id]!;
+      if (!Object.is(got, want)) bitEqual = false;
+      const r = w0I(got, want);
+      if (!(r <= worstI)) [worstI, whereI] = [r, `t=${((k - 1) * H).toFixed(4)} I(${id}): core ${got} classic ${want}`];
+    }
+  }
+  // A switch skips the pair before and after it on each engine, the two two steps apart (aligned one): four pairs.
+  if (servoSkipped > 4 * servoSwitches) problems.push(`${servoSkipped} frames skipped at ${servoSwitches} servo load switches`);
+  // The edges, the serial text, the bus events and the displays.
+  let edgeCount = 0;
+  let worstLag = 0;
+  let allLagOne = true;
+  for (const [pin, e] of edges) {
+    edgeCount += e.core.length;
+    if (e.core.length !== e.classic.length) {
+      problems.push(`${pin} edges core ${e.core.length} classic ${e.classic.length} (first core ${e.core.slice(0, 4).map((x) => x * H)} classic ${e.classic.slice(0, 4).map((x) => x * H)})`);
+      continue;
+    }
+    e.classic.forEach((kc, i) => {
+      const lag = kc - e.core[i]!;
+      if (lag !== 1) allLagOne = false;
+      if (Math.abs(lag - 1) > worstLag) worstLag = Math.abs(lag - 1);
+      if (lag < 0 || lag > 2) problems.push(`${pin} edge ${i} at ${(e.core[i]! * H).toFixed(4)} s: classic ${lag} steps later`);
+    });
+  }
+  if (serial.core !== serial.classic) problems.push(`serial core ${JSON.stringify(serial.core.slice(0, 60))} classic ${JSON.stringify(serial.classic.slice(0, 60))}`);
+  const keys = { core: bus.core.map(eventKey), classic: bus.classic.map(eventKey) };
+  let worstBusDt = 0;
+  if (keys.core.length !== keys.classic.length || keys.core.some((x, i) => x !== keys.classic[i])) {
+    const i = keys.core.findIndex((x, j) => x !== keys.classic[j]);
+    problems.push(`bus events core ${keys.core.length} classic ${keys.classic.length}, first difference #${i}: core ${keys.core[i]} classic ${keys.classic[i]}`);
+  } else {
+    bus.core.forEach((e, i) => (worstBusDt = Math.max(worstBusDt, Math.abs(e.t - bus.classic[i]!.t))));
+    if (worstBusDt > 2 * H) problems.push(`bus event time off by ${(worstBusDt * 1e6).toFixed(1)} us`);
+  }
+  const displayDiff = displays.core.findIndex((d, i) => d !== displays.classic[i]);
+  if (displays.core.length !== displays.classic.length || displayDiff >= 0) problems.push(`display state differs at reading ${displayDiff}: core ${displays.core[displayDiff]?.slice(0, 80)} classic ${displays.classic[displayDiff]?.slice(0, 80)}`);
+  if (worstV > 1) problems.push(`V ${worstV.toFixed(2)} W0 (${whereV})`);
+  if (worstI > 1) problems.push(`I ${worstI.toFixed(2)} W0 (${whereI})`);
+  const allowance = Math.max(edgeCount, drivenEdges);
+  if (skipped > 2 * allowance + 2) problems.push(`${skipped} frames a logic level apart (edges ${edgeCount}, driven ${drivenEdges})`);
+  const verdict = problems.length > 0 ? "FAIL" : bitEqual && allLagOne && skipped === 0 && servoSkipped === 0 && worstAngle === 0 && worstBusDt === 0 ? "IDENTICAL" : "AGREES";
+  const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step off the lag), driven ${drivenEdges}, skipped ${skipped}/${compared + skipped}, serial ${serial.core.length} B, bus ${bus.core.length} (dt ${(worstBusDt * 1e6).toFixed(1)} us), displays ${displays.core.length}${servos.length ? `, servo switches ${servoSwitches} (skipped ${servoSkipped}), shaft ${worstAngle.toFixed(4)} deg` : ""}`;
+  const detail = verdict === "FAIL" ? `${problems.slice(0, 4).join("; ")} | ${figures}` : `${figures}${worstV > 0 ? ` | worst V ${whereV}` : ""}`;
+  const result: Result = { name, board: board.kind, verdict, detail, classicMs: tClassic / seconds, coreMs: tCore / seconds };
+  if (TIMING) {
+    // The core alone, as an app frame loop would run it (1/60 s frames), the same phases and serial input.
+    const app = new CoreEngine();
+    let c2 = withOverrides(circuit0, phase0);
+    app.load(c2, undefined, { stepS: H });
+    const t0 = performance.now();
+    const frames = Math.round(seconds * 60);
+    const times = [...work.keys()].sort((a, b) => a - b);
+    let next = 0;
+    for (let f = 1; f <= frames; f++) {
+      const t = (f / 60);
+      while (next < times.length && times[next]! * H <= t) {
+        app.advance(times[next]! * H);
+        for (const item of work.get(times[next]!)!) {
+          if (item.set) {
+            c2 = withOverrides(c2, item.set);
+            app.setParams(item.set.map((s) => ({ componentId: s.id, params: s.params })));
+          }
+          if (item.serial !== undefined) app.writeSerialInput(board.id, item.serial);
+        }
+        next++;
+      }
+      app.advance(t);
+      app.getNetV();
+      app.drainSerialOutput();
+    }
+    result.core60Ms = (performance.now() - t0) / seconds;
+  }
+  return result;
+}
+
+async function main(): Promise<void> {
+  await initCore();
+  setAvr8Module(createRequire(path.join(repoRoot, "package.json"))("avr8js"));
+  const files = fs.readdirSync(DIR).filter((f) => f.endsWith(".sim.json")).sort().filter((f) => ONLY === undefined || f.includes(ONLY));
+  const results: Result[] = [];
+  for (const file of files) {
+    const name = file.replace(/\.sim\.json$/, "");
+    const circuit = JSON.parse(fs.readFileSync(path.join(DIR, file), "utf8")) as SimCircuit;
+    const sidecarPath = path.join(DIR, `${name}.expected.json`);
+    const sidecar = fs.existsSync(sidecarPath) ? (JSON.parse(fs.readFileSync(sidecarPath, "utf8")) as Sidecar) : {};
+    let r: Result;
+    try {
+      r = judge(name, circuit, sidecar);
+    } catch (err) {
+      r = { name, board: "?", verdict: "FAIL", detail: `threw: ${(err instanceof Error ? err.stack ?? err.message : String(err)).split("\n").slice(0, 3).join(" / ")}` };
+    }
+    results.push(r);
+    console.log(`${r.verdict.padEnd(9)} ${name.padEnd(22)} ${r.board.padEnd(12)} ${r.detail}`);
+  }
+  console.log("\nTIMING (ms of wall time per simulated second)");
+  console.log(`${"board".padEnd(22)} ${"classic h".padStart(10)} ${"core h".padStart(10)} ${"core 60Hz".padStart(10)}`);
+  for (const r of results) {
+    if (r.classicMs === undefined) continue;
+    console.log(`${r.name.padEnd(22)} ${r.classicMs.toFixed(0).padStart(10)} ${r.coreMs!.toFixed(0).padStart(10)} ${(r.core60Ms?.toFixed(1) ?? "-").padStart(10)}`);
+  }
+  const count = (v: Result["verdict"]): number => results.filter((r) => r.verdict === v).length;
+  console.log(`\n${results.length} boards: ${count("IDENTICAL")} IDENTICAL, ${count("AGREES")} AGREES, ${count("FAIL")} FAIL, ${count("DECLINED")} DECLINED (h ${H})`);
+  process.exitCode = count("FAIL") > 0 ? 1 : 0;
+}
+
+void main();

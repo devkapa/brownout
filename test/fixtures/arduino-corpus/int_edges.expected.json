@@ -1,0 +1,32 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: INT0 on D2 from a 40 Hz clock, D4 mode button, count on D12/D13",
+  "durationS": 2,
+  "phases": [
+    {
+      "durationS": 0.7
+    },
+    {
+      "set": [
+        {
+          "id": "SW4",
+          "params": {
+            "closed": 1
+          }
+        }
+      ],
+      "durationS": 0.7
+    },
+    {
+      "set": [
+        {
+          "id": "SW4",
+          "params": {
+            "closed": 0
+          }
+        }
+      ],
+      "durationS": 0.6000000000000001
+    }
+  ]
+}

@@ -209,6 +209,10 @@ impl DeviceEvaluator for WithSources {
         self.inner.carry_take(drivers, out)
     }
 
+    fn ic_state(&self, device: usize, out: &mut Vec<f64>) -> bool {
+        self.inner.ic_state(device, out)
+    }
+
     #[cfg(test)]
     fn debug_output_drivers(&self, device: usize) -> Vec<crate::events::DriverId> {
         self.inner.debug_output_drivers(device)
@@ -768,7 +772,15 @@ impl Engine {
         clear_search_runaway();
         let now = self.kernel.time();
         let mut buf = std::mem::take(&mut self.state_buf);
-        let found = self.kernel.solver().device_state(device as usize, now, &mut buf);
+        let mut found = self.kernel.solver().device_state(device as usize, now, &mut buf);
+        if found.is_none() {
+            // W4AVR-47: a clocked IC's registers (classic `getIcState`), as
+            // the evaluator committed them by `now`: the solver holds no IC.
+            buf.clear();
+            if self.kernel.evaluator().ic_state(device as usize, &mut buf) {
+                found = Some(buf.len());
+            }
+        }
         self.state_buf = buf;
         match found {
             Some(_) => searched(Ok(&self.state_buf)),

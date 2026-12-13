@@ -413,14 +413,14 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     phases: [settle(0.05), set("m1", { loadTorque: 0.002 }, 0.05), set("vm", { voltage: 0 }, 0.05)],
   },
   {
-    kind: "servo", pkg: "W4-E", cite: `${LS}wave7-servo-stepper.test.ts and servo-engine-physics.test.ts: servo-sg90 on a 5 V rail with a pulse train on its signal pin`,
-    parts: [V("vcc", 5), PULSE("sigA", { per: 0.02, pw: 0.001, tr: 1e-7, tf: 1e-7 }), PULSE("sigB", { per: 0.02, pw: 0.002, tr: 1e-7, tf: 1e-7 }), ["swA", "switch", { closed: 1 }], ["swB", "switch", { closed: 0 }], ["s1", "servo"]],
-    nets: [["vcc.pos", "s1.vplus"], ["vcc.neg", "s1.gnd", "sigA.neg", "sigB.neg", "gnd"], ["sigA.pos", "swA.a"], ["sigB.pos", "swB.a"], ["swA.b", "swB.b", "s1.sig"]],
-    phases: [
-      settle(0.05),
-      { set: [{ id: "swA", params: { closed: 0 } }, { id: "swB", params: { closed: 1 } }], durationS: 0.05 },
-      { set: [{ id: "swB", params: { closed: 0 } }, { id: "swA", params: { closed: 1 } }], durationS: 0.05 },
-    ], // 1 ms then 2 ms then 1 ms command pulses, picked by two switches (a pulse source has no live params on the core)
+    kind: "servo", pkg: "W4-E", cite: `${LS}servo-engine-physics.test.ts: servo-sg90 with SIG on an Arduino Uno's D9, its supply load as its own rail moves through the 4.5 V brownout and back`,
+    // W4AVR-41: the core runs a servo only with SIG on one board's I/O pin (topology:servo-sig otherwise), so the
+    // pulse-source train this skeleton had is declined. The board here has no sketch, so SIG never pulses and the
+    // shaft rests: the both-engine comparison is the idle 330 ohm load through the outage; the pulses, the moving
+    // load and the step lag are servo-classic.test.ts's and the Arduino corpus's.
+    parts: [["u", "arduino_uno", { vcc: 5, usb_power: 1 }], V("vcc", 5), ["s1", "servo"]],
+    nets: [["vcc.pos", "s1.vplus"], ["vcc.neg", "s1.gnd", "u.gnd", "gnd"], ["u.d9", "s1.sig"]],
+    phases: [settle(0.02), set("vcc", { voltage: 4 }, 0.02), set("vcc", { voltage: 5 }, 0.02)],
   },
   {
     kind: "stepper", pkg: "W4-E", cite: `${LS}wave7-servo-stepper.test.ts: stepper-bipolar-nema17, coil A energised, then coil B`,
@@ -471,16 +471,24 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     phases: [settle(0.01), set("ain1", { voltage: 0 }, 0.01), set("ain2", { voltage: 5 }, 0.01), set("ain2", { voltage: 0 }, 0.01)],
   },
   {
-    kind: "hd44780", pkg: "W4-P", cite: `${LS}wave8-hd44780.test.ts: HD44780 powered with E strobed (the decoder's write-strobe path)`,
-    parts: [V("vcc", 5), PULSE("e", { per: 1e-3, pw: 5e-4 }), DRIVE("rs", 0), ["u1", "hd44780"]],
-    nets: [["vcc.pos", "u1.vdd", "u1.a"], ["vcc.neg", "u1.vss", "u1.v0", "u1.rw", "u1.k", "e.neg", "rs.neg", "gnd"], ["e.pos", "u1.e"], ["rs.pos", "u1.rs"]],
-    phases: [settle(0.01), set("rs", { voltage: 5 }, 0.01), set("rs", { voltage: 0 }, 0.01)],
+    kind: "hd44780", pkg: "W4-P", cite: `${LS}wave8-hd44780.test.ts: HD44780 on an Arduino Uno's pins, its 200 ohm supply load as its own rail moves through the 4.5 V window and back`,
+    // W4AVR-38: the core runs an HD44780 only with its bus on one board's I/O pins (topology:hd44780-bus otherwise),
+    // so the pulse-source E strobe this skeleton had is declined. The board here has no sketch, so the bus never
+    // moves: the both-engine comparison is the supply load through the outage; the decode, the display and the step
+    // lag are hd44780-classic.test.ts's and the Arduino corpus's.
+    parts: [["u", "arduino_uno", { vcc: 5, usb_power: 1 }], V("vcc", 5), ["u1", "hd44780"]],
+    nets: [["vcc.pos", "u1.vdd", "u1.a"], ["vcc.neg", "u1.vss", "u1.v0", "u1.rw", "u1.k", "u.gnd", "gnd"], ["u.d8", "u1.rs"], ["u.d9", "u1.e"], ["u.d4", "u1.d4"], ["u.d5", "u1.d5"], ["u.d6", "u1.d6"], ["u.d7", "u1.d7"]],
+    phases: [settle(0.02), set("vcc", { voltage: 4 }, 0.02), set("vcc", { voltage: 5 }, 0.02)],
   },
   {
-    kind: "max7219", pkg: "W4-P", cite: `${LS}wave8-max7219.test.ts: MAX7219 powered with CLK strobed and CS held`,
-    parts: [V("vcc", 5), PULSE("clk", { per: 1e-4, pw: 5e-5 }), DRIVE("din", 5), DRIVE("cs", 5), ["u1", "max7219"]],
-    nets: [["vcc.pos", "u1.vcc"], ["vcc.neg", "u1.gnd", "clk.neg", "din.neg", "cs.neg", "gnd"], ["clk.pos", "u1.clk"], ["din.pos", "u1.din"], ["cs.pos", "u1.cs"]],
-    phases: [settle(0.01), set("din", { voltage: 0 }, 0.01), set("cs", { voltage: 0 }, 0.01), set("cs", { voltage: 5 }, 0.01)],
+    kind: "max7219", pkg: "W4-P", cite: `${LS}wave8-max7219.test.ts: MAX7219 on an Arduino Uno's pins, its 150 ohm supply load as its own rail moves through the 4 V window and back`,
+    // W4AVR-39: the core runs a MAX7219 only with DIN, CLK and CS on one board's I/O pins (topology:max7219-bus
+    // otherwise), so the source-driven CLK strobe this skeleton had is declined. The board here has no sketch, so the
+    // lines never move: the both-engine comparison is the supply load through the outage; the decode, the display and
+    // the step lag are max7219-classic.test.ts's and the Arduino corpus's.
+    parts: [["u", "arduino_uno", { vcc: 5, usb_power: 1 }], V("vcc", 5), ["u1", "max7219"]],
+    nets: [["vcc.pos", "u1.vcc"], ["vcc.neg", "u1.gnd", "u.gnd", "gnd"], ["u.d11", "u1.din"], ["u.d13", "u1.clk"], ["u.d10", "u1.cs"]],
+    phases: [settle(0.02), set("vcc", { voltage: 3.5 }, 0.02), set("vcc", { voltage: 5 }, 0.02)],
   },
   {
     kind: "ssd1306", pkg: "W4-P", cite: `${LS}ssd1306-engine.test.ts: an SSD1306 module's supply load, lit or asleep, as its supply moves`,

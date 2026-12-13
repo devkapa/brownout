@@ -7,8 +7,9 @@
  * kinds' circuits and requires the same structure and the same numbers.
  *
  * Motor, servo, stepper and hcsr04 state are optional on the interface: the
- * core implements none of those kinds, and a telemetry reader has to skip a
- * part whose state the engine cannot give, not read zeros.
+ * core implements none of those kinds but the servo (W4AVR-40, on a board's
+ * pin), and a telemetry reader has to skip a part whose state the engine
+ * cannot give, not read zeros.
  */
 
 import { beforeAll, describe, expect, it } from "vitest";
@@ -179,7 +180,8 @@ describe("buildPhysicsTelemetry on both engines (core kinds)", () => {
   it("a part kind the core has no state for is simply absent, not zero (motor state is optional on the interface)", () => {
     const core: TelemetryEngine = new CoreEngine();
     expect(core.getMotorState).toBeUndefined();
-    expect(core.getServoState).toBeUndefined();
+    // W4AVR-40 gave the core the servo (a board drives its SIG), so its state is there; the other three are not.
+    expect(typeof core.getServoState).toBe("function");
     expect(core.getStepperState).toBeUndefined();
     expect(core.getHcsr04State).toBeUndefined();
     const classic: TelemetryEngine = new SimEngine();

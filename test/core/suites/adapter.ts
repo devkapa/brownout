@@ -82,6 +82,7 @@ import type { EngineReadout } from "../../../src/core/surface.js";
 import type {
   BatteryRuntimeReadout,
   SimCircuit as RealSimCircuit,
+  ServoEngineState,
   SimFailure,
   SimWarning,
   SolverDiagnosticsSnapshot,
@@ -164,6 +165,8 @@ export interface CoreSuiteSnapshot {
     readonly warnings: Record<string, SimWarning>;
     readonly displayState: Record<string, DisplayInfo>;
   };
+  /** Classic's `snapshot.servos`: each servo's `getServoState` at the save (W4AVR-41), so a case can compare a restore against it. */
+  readonly servos: Map<string, ServoEngineState>;
 }
 
 export interface CoreSuiteEngineOptions {
@@ -344,6 +347,36 @@ export class SimEngine implements EngineReadout {
     return (this._runner.readout as unknown as { drainMcuBusEvents(): Record<string, Array<Record<string, unknown> & { t: number }>> }).drainMcuBusEvents();
   }
 
+  // ---- Board serial input and debugging (W4AVR-44 wires CoreEngine's board calls in for arduino-serial/-debug) ----
+
+  writeSerialInput(componentId: string, text: string): void {
+    this._coreEngine("writeSerialInput").writeSerialInput(componentId, text);
+  }
+
+  setMcuBreakpoints(componentId: string, addresses: readonly number[]): void {
+    this._coreEngine("setMcuBreakpoints").setMcuBreakpoints(componentId, addresses);
+  }
+
+  stepMcu(componentId: string, addresses: readonly number[], minSp: number): void {
+    this._coreEngine("stepMcu").stepMcu(componentId, addresses, minSp);
+  }
+
+  resumeMcu(componentId: string): void {
+    this._coreEngine("resumeMcu").resumeMcu(componentId);
+  }
+
+  pausedMcus(): Record<string, number> {
+    return this._coreEngine("pausedMcus").pausedMcus();
+  }
+
+  mcuDebugSnapshot(componentId: string): ReturnType<CoreEngine["mcuDebugSnapshot"]> {
+    return this._coreEngine("mcuDebugSnapshot").mcuDebugSnapshot(componentId);
+  }
+
+  readMcuData(componentId: string, address: number, length: number): Uint8Array | null {
+    return this._coreEngine("readMcuData").readMcuData(componentId, address, length);
+  }
+
   /**
    * Classic `SimEngine.getElementChannelI()`: per-channel currents for a
    * multi-channel device (rgb_led's 3 channels, bicolor_led's 2, a 7-segment
@@ -449,7 +482,24 @@ export class SimEngine implements EngineReadout {
         warnings: core.getWarnings(),
         displayState: core.getDisplayState(),
       }),
+      servos: this._servoStates(core),
     };
+  }
+
+  /** Every servo of the delivered circuit the core gives a state for, by component id (classic's `snapshot.servos`). */
+  private _servoStates(core: CoreEngine): Map<string, ServoEngineState> {
+    const servos = new Map<string, ServoEngineState>();
+    for (const component of this._delivered?.components ?? []) {
+      if (component.kind !== "servo") continue;
+      const state = core.getServoState(component.id);
+      if (state) servos.set(component.id, state);
+    }
+    return servos;
+  }
+
+  /** Classic `SimEngine.getServoState(id)`, for servo-engine-physics and mcu-servo-replay (W4AVR-40's CoreEngine method). */
+  getServoState(componentId: string): ServoEngineState | undefined {
+    return this._coreEngine("getServoState").getServoState(componentId);
   }
 
   /** Classic `SimEngine.restoreState(snapshot)`, the pair of {@link saveState}. */

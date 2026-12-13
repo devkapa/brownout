@@ -625,3 +625,255 @@ fn a_rewind_keeps_the_ssd1306_power_given_since_its_checkpoint() {
     let I2cPart::Ssd1306(d) = &host.board.cpu.p.parts.i2c[0] else { unreachable!() };
     assert!(d.powered);
 }
+
+/// W4AVR-35: a byte typed at the time of the last drain (a host that
+/// drains each frame and then types, as the app does) starts its receive
+/// at the cycle that drain handed out up to; the next drain still hands
+/// its rx event out, once, as classic's does. The drain marks dropped it:
+/// they kept only events past the mark cycle.
+#[test]
+fn a_byte_typed_right_after_a_drain_keeps_its_rx_event() {
+    let prog = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/serial_echo.hex"));
+    for typed in [0.021, 0.0213, 0.02130625] {
+        let mut host = BoardHost::new(prog.clone(), 0.0);
+        let mut now = 0.0;
+        let mut events = Vec::new();
+        let mut text = Vec::new();
+        let mut extra = vec![typed];
+        while now <= 0.03 {
+            host.service(now, true, |_| false, |_| Some(0.0));
+            let mut o = Vec::new();
+            host.call(now, 1, &[], &mut o).unwrap();
+            text.extend(o.into_iter().map(|v| v as u8));
+            let mut b = Vec::new();
+            host.call(now, 2, &[], &mut b).unwrap();
+            events.extend(b[1..].chunks(8).map(|r| (r[1] as u64, r[3] == 1.0, r[4] as u8)));
+            if now == typed {
+                host.call(now, 3, &[f64::from(b'q')], &mut Vec::new()).unwrap();
+            }
+            let next = host.next_time().unwrap_or(f64::INFINITY);
+            let ext = extra.first().copied().unwrap_or(f64::INFINITY);
+            let step = next.min(now + 1e-4);
+            now = if ext <= step { extra.remove(0) } else { step };
+        }
+        assert_eq!(text, b"Q", "typed at {typed}: echoed {text:?}");
+        let rx: Vec<_> = events.iter().filter(|e| !e.1 && e.2 == b'q').collect();
+        assert_eq!(rx.len(), 1, "typed at {typed}: the rx events {events:?}");
+        let at = (typed * CLOCK_HZ).round() as u64;
+        assert!(rx[0].0 >= at && rx[0].0 < at + 100, "typed at {typed} (cycle {at}): rx at {}", rx[0].0);
+    }
+}
+
+const HD44780_HELLO: &str = include_str!("../../../../test/sim/engine/__fixtures__/hd44780_hello.hex");
+
+/// W4AVR-38: an HD44780 on D8 (RS), D9 (E) and D4-D7 hears the
+/// LiquidCrystal sketch through the host's shown edges (`heard`) and shows
+/// classic wave8-hd44780.test.ts' closed form.
+#[test]
+fn an_lcd_on_the_pins_hears_the_hello_sketch() {
+    use super::hd44780::{Hd44780State, LcdSlot, D0, E, NO_PIN, ROLES, RS};
+    let mut host = BoardHost::new(hex_words(HD44780_HELLO), 0.0);
+    let mut pins = [NO_PIN; ROLES];
+    pins[RS] = 8;
+    pins[E] = 9;
+    for i in 4..8 {
+        pins[D0 + i] = i as u8;
+    }
+    let mut slot = LcdSlot { pins, key: 0, st: Hd44780State::default() };
+    host.heard_mask = slot.mask();
+    let (mut now, mut heard) = (0.0, 0);
+    while now <= 0.2 {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        for (_, pin, ps) in host.heard.drain(..) {
+            heard += 1;
+            if let Some(r) = slot.role_of(pin) {
+                slot.st.apply(r, ps == PinState::High);
+            }
+        }
+        now = host.next_time().unwrap_or(f64::INFINITY).min(now + 1e-3);
+    }
+    let text: String = slot.st.lines().iter().map(|&c| c as char).collect();
+    assert_eq!(text, format!("Hello, World!   {}", " ".repeat(16)), "after {heard} edges");
+    assert!(slot.st.display_on && slot.st.four_bit);
+}
+
+const MAX7219_FRAME: &str = include_str!("../../../../test/sim/engine/__fixtures__/max7219_frame.hex");
+
+/// W4AVR-39: the max7219_frame sketch (DIN D11, CLK D13, CS D10) on a host,
+/// its shown edges decoded by a MAX7219 slot (classic
+/// wave8-max7219.test.ts' closed form).
+#[test]
+fn a_max7219_on_the_pins_hears_the_frame_sketch() {
+    use super::max7219::{Max7219State, MxSlot};
+    let mut host = BoardHost::new(hex_words(MAX7219_FRAME), 0.0);
+    let mut slot = MxSlot { pins: [11, 13, 10], st: Max7219State::default() };
+    host.heard_mask = slot.mask();
+    let (mut now, mut heard) = (0.0, 0);
+    while now <= 0.05 {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        for (_, pin, ps) in host.heard.drain(..) {
+            heard += 1;
+            if let Some(r) = slot.role_of(pin) {
+                slot.st.apply(r, ps == PinState::High);
+            }
+        }
+        now = host.next_time().unwrap_or(f64::INFINITY).min(now + 1e-3);
+    }
+    assert_eq!(slot.st.display(true), ([0x3c, 0x42, 0x99, 0, 0, 0, 0, 0x81], 8, true), "after {heard} edges");
+}
+
+/// W4AVR-46: a board unpowered at `off` stands there (classic's stops
+/// stepping); the cycles it ran ahead past `off` have not happened yet, so a
+/// drain after the outage hands out nothing dated past `off` (they come out,
+/// slid by the outage, once the power is back and the engine reaches them).
+/// Serial output and bus events drain the same way.
+#[test]
+fn a_drain_while_unpowered_hands_out_nothing_past_the_power_loss() {
+    const SERIAL_COUNTER: &str = include_str!("../../../../test/sim/engine/__fixtures__/serial_counter.hex");
+    let off = 0.05;
+    let mut host = BoardHost::new(hex_words(SERIAL_COUNTER), 0.0);
+    run(&mut host, 0.1, 13, |t| t < off, |_, _| false, &[off, 0.1, 0.2]);
+    assert!(host.board.cpu.cycles > (off * CLOCK_HZ) as u64, "the board ran ahead past the power loss");
+    let (events, _) = host.bus_take(0.1);
+    let bytes = host.serial_take(0.1);
+    // The plain board, run to exactly the power loss: what classic's has.
+    let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
+    while plain.advance((off * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let want = plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= (off * CLOCK_HZ) as u64).count();
+    assert!(want > 10, "the sketch prints before the power loss: {want}");
+    assert!(events.iter().all(|(t, _)| *t <= off), "an event dated past the power loss: {:?}", events.last().map(|e| e.0));
+    assert_eq!(events.len(), want);
+    assert_eq!(bytes.len(), want, "one byte per UART event");
+}
+
+/// W4AVR-46: the events held over an outage come out once the power is back,
+/// slid by its length, none lost or doubled (classic's board makes them
+/// after the outage).
+#[test]
+fn events_held_over_an_outage_come_out_slid_by_it() {
+    const SERIAL_COUNTER: &str = include_str!("../../../../test/sim/engine/__fixtures__/serial_counter.hex");
+    let (off, on, end) = (0.05, 0.08, 0.12);
+    let mut host = BoardHost::new(hex_words(SERIAL_COUNTER), 0.0);
+    run(&mut host, 0.07, 13, |t| t < off, |_, _| false, &[off, 0.07, 1.0]);
+    let (mut events, _) = host.bus_take(0.07);
+    let mut bytes = host.serial_take(0.07);
+    run_from(&mut host, on, end, &[on, end, 1.0]);
+    events.extend(host.bus_take(end).0);
+    bytes.extend(host.serial_take(end));
+    let lost = on - off;
+    let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
+    let ran = ((end - lost) * CLOCK_HZ) as u64;
+    while plain.advance(ran, false) != Stop::Deadline {}
+    let want: Vec<f64> = plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= ran).map(|e| {
+        let t = e.cycle() as f64 / CLOCK_HZ;
+        if t > off { t + lost } else { t }
+    }).collect();
+    assert_eq!(events.len(), want.len());
+    assert_eq!(bytes.len(), want.len());
+    for ((g, _), w) in events.iter().zip(&want) {
+        assert!((g - w).abs() < 1e-12, "{g} vs {w}");
+    }
+}
+
+/// `run` from `start`, powered throughout.
+fn run_from(host: &mut BoardHost, start: f64, end: f64, extra: &[f64]) {
+    let mut now = start;
+    let mut extra: Vec<f64> = extra.iter().copied().filter(|&t| t > start).collect();
+    while now <= end {
+        host.service(now, true, |_| false, |_| Some(0.0));
+        let next = host.next_time().unwrap_or(f64::INFINITY);
+        let ext = extra.first().copied().unwrap_or(f64::INFINITY);
+        now = if ext <= next { extra.remove(0) } else { next };
+    }
+}
+
+/// W4AVR-43: a host driven as the kernel drives it, with an evaluation at
+/// every change of D3's level (`changes`, or the board's own D13 edge when
+/// `feedback` wires D13 inverted back onto D3) and at every timer: each
+/// pin's shown changes (time, pin, state) and how many evaluations ran.
+fn drive_batched(prog: &[u16], end: f64, changes: &[f64], level: impl Fn(f64) -> bool, feedback: bool, batch: bool) -> (Vec<(f64, usize, PinState)>, usize) {
+    let mut host = BoardHost::new(prog.to_vec(), 0.0);
+    if batch {
+        host.set_event_pins((1 << super::board::BOARD_PINS) - 1);
+    }
+    let mut out = Vec::new();
+    let mut last: Vec<PinState> = (0..super::board::BOARD_PINS).map(|p| host.shown(p)).collect();
+    let mut changes = changes.to_vec();
+    let (mut now, mut evaluations) = (0.0, 0);
+    loop {
+        // The kernel's deltas at one instant: the board is evaluated again
+        // while what it shows moves the level it reads.
+        loop {
+            let v = if feedback { host.shown(13) != PinState::High } else { level(now) };
+            host.service(now, true, |p| p == 3 && v, |_| Some(0.0));
+            evaluations += 1;
+            let mut moved = false;
+            for (pin, l) in last.iter_mut().enumerate() {
+                if host.shown(pin) != *l {
+                    *l = host.shown(pin);
+                    out.push((now, pin, *l));
+                    moved = true;
+                }
+            }
+            if !(feedback && moved) {
+                break;
+            }
+        }
+        while changes.first().is_some_and(|&t| t <= now) {
+            changes.remove(0);
+        }
+        let next = host.next_time().expect("powered");
+        let change = changes.first().copied().unwrap_or(f64::INFINITY);
+        now = if change <= next { changes.remove(0) } else { next };
+        if now > end {
+            return (out, evaluations);
+        }
+    }
+}
+
+/// W4AVR-43: a busy loop reading inputs whose level moves only at
+/// evaluations reads without stopping, and shows every pin exactly as the
+/// board stopping at each read does: D3 changing off the cycle grid, on it,
+/// and at the instant of the board's own D13 edge (D13 wired back onto D3).
+#[test]
+fn batched_reads_show_the_edges_read_stops_show() {
+    let busy = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let echo = hex_words(PIN_ECHO);
+    let end = 0.0127;
+    let off_grid: Vec<f64> = (1..40).map(|k| k as f64 * 3.1e-4 + 7.3e-7).collect();
+    let on_grid: Vec<f64> = (1..40).map(|k| (k * 4999) as f64 / CLOCK_HZ).collect();
+    for prog in [&busy, &echo] {
+        for changes in [&off_grid, &on_grid] {
+            let level = |t: f64| changes.iter().filter(|&&c| c <= t).count() % 2 == 1;
+            let (want, stops) = drive_batched(prog, end, changes, level, false, false);
+            let (got, batched) = drive_batched(prog, end, changes, level, false, true);
+            assert!(want.len() > 30, "edges: {}", want.len());
+            assert_eq!(got, want);
+            assert!(batched * 20 < stops, "evaluations: {batched} batched, {stops} stopping");
+        }
+    }
+    let (want, _) = drive_batched(&busy, end, &[], |_| false, true, false);
+    let (got, _) = drive_batched(&busy, end, &[], |_| false, true, true);
+    assert!(want.len() > 30, "D13 oscillates through D3: {}", want.len());
+    assert_eq!(got, want);
+}
+
+/// W4AVR-45 (1): a reload carrying the board onto another circuit gives it
+/// that circuit's mask at the cycle the board ran ahead to (`ics.rs`'s
+/// carry). A change at an earlier instant rewinds the board below that
+/// cycle, from a checkpoint that still holds the old program's mask; the
+/// rewound board must keep the new one (here 0: stop at every read).
+#[test]
+fn a_rewind_below_a_carried_mask_change_keeps_the_new_mask() {
+    let busy = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/busy_noint.hex"));
+    let mut host = BoardHost::new(busy, 0.0);
+    host.set_event_pins((1 << super::board::BOARD_PINS) - 1);
+    host.service(0.0, true, |_| false, |_| Some(0.0));
+    host.service(2.0e-3, true, |_| false, |_| Some(0.0));
+    let ahead = host.board.cpu.cycles;
+    assert!(host.board.batched_read_end() > (2.5e-3 * CLOCK_HZ) as u64, "the board read past 2.5 ms batched (it stands at {ahead})");
+    host.set_event_pins(0);
+    host.service(2.5e-3, true, |p| p == 3, |_| Some(0.0));
+    assert!(host.board.cpu.cycles < ahead, "the change at 2.5 ms rewound the board");
+    assert_eq!(host.event_pins(), 0, "the rewound board keeps the carried mask");
+}

@@ -281,7 +281,7 @@ describe("ProgramWriter validation", () => {
   it("rejects an unknown kind code", () => {
     const writer = new ProgramWriter(2);
     expect(() =>
-      writer.addDevice({ kindCode: 99, componentIndex: 0, pins: [pin(0), pin(1)], params: [1] }),
+      writer.addDevice({ kindCode: 250, componentIndex: 0, pins: [pin(0), pin(1)], params: [1] }),
     ).toThrow(/unknown or unshaped kind code/);
   });
 
@@ -424,7 +424,7 @@ describe("decodeProgram validation — each check the contract requires", () => 
   });
 
   it("rejects an unknown kind code", () => {
-    expect(() => decodeProgram(mutated(buildBaselineProgram(), 9, 99))).toThrow(/unknown kind code/);
+    expect(() => decodeProgram(mutated(buildBaselineProgram(), 9, 250))).toThrow(/unknown kind code/);
   });
 
   it("rejects a negative componentIndex", () => {

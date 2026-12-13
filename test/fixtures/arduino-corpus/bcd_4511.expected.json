@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: BCD on D4-D7 into a CD4511 latched by D8, on a 7-segment",
+  "durationS": 2
+}

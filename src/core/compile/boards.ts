@@ -33,7 +33,8 @@ import { ARDUINO_IO_PINS, parseIntelHex } from "../../sim/engine/arduino.js";
 import { dhtAmbient } from "../../sim/engine/devices/dht.js";
 import { bmp280Ambient } from "../../sim/engine/devices/bmp280.js";
 import { icBaseParams } from "./ics.js";
-import { CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
+import { specsForComponent } from "../../sim/engine/sim-engine.js";
+import { CORE_IC_PARAM, CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
 import type { ProgramPinInput } from "../format.js";
 import type { KindCompileContext, SimComponent } from "./seam.js";
 import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix, unoF1NodeKey } from "./topology.js";
@@ -212,6 +213,218 @@ export function compileDhtKind(ctx: KindCompileContext, component: SimComponent,
     pins: [vcc, gnd, data],
     params: [...icBaseParams(component), variant, humidity, celsius],
     blob: [ctx.digitalSlots.count, 0, ...(links.length > 0 ? links : [0, 0])],
+  });
+}
+
+/**
+ * The hobby servo (W4AVR-40), as classic's electromech-audio.ts `servoModel` has it: a `servo` record `[vplus, gnd,
+ * sig]` whose supply load is the idle resistor (classic stamps `idleR` unpowered too, so the record's power window
+ * always holds) and, switched by the board while its copy of the shaft moves powered, the rest of
+ * `nominalVoltage / movingCurrent`; classic's params with their defaults (the catalog's `vcc_range` for the nominal
+ * and minimum supply) in its params, and the board link `[board component + 1, board pin]` in its blob: the board
+ * whose I/O pin is on SIG's net. That board decodes SIG from its own cycle-stamped edges and moves the shaft. A SIG no
+ * board pin drives, on two boards' pins, or any non-finite param: declined (classic samples such a SIG at 2 V each
+ * step, which the core does not port).
+ */
+export function compileServoKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["sig", "vplus", "gnd"].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const sig = ctx.pin(component.kind, component.id, "sig");
+  const vplus = ctx.pin(component.kind, component.id, "vplus");
+  const gnd = ctx.pin(component.kind, component.id, "gnd");
+  const links: number[] = [];
+  if (!sig.open && sig.node !== 0) {
+    ctx.circuit.components.forEach((c, index) => {
+      if (!BOARD_KINDS.has(c.kind)) return;
+      const at = ARDUINO_IO_PINS.findIndex((id) => {
+        if (!c.pins.some((p) => p.id === id)) return false;
+        const p = ctx.pin(c.kind, c.id, id);
+        return !p.open && p.node === sig.node;
+      });
+      if (at >= 0) links.push(index + 1, at);
+    });
+  }
+  if (links.length !== 2) {
+    ctx.reasons.add(`topology:servo-sig:${component.id}`);
+    return;
+  }
+  const p = component.params;
+  const specs = specsForComponent(component);
+  const idleR = Math.max(1, Number(p.idleR ?? 330));
+  const nominal = Math.max(0.1, Number(p.nominalVoltage ?? specs?.vcc_range?.nominal ?? 4.8));
+  const movingCurrent = Math.max(0, Number(p.movingCurrent ?? 0.15));
+  const movingR = movingCurrent > 0 ? Math.max(0.1, nominal / movingCurrent) : idleR;
+  const minOp = Math.max(0, Number(p.minimumOperatingVoltage ?? specs?.vcc_range?.min ?? 4.5));
+  const minAngle = Number(p.minAngle ?? 0);
+  const maxAngle = Math.max(minAngle, Number(p.maxAngle ?? 180));
+  const servo = [
+    idleR,
+    movingR,
+    nominal,
+    minOp,
+    Number(p.minPulseMs ?? 1.0),
+    Number(p.maxPulseMs ?? 2.0),
+    minAngle,
+    maxAngle,
+    Math.max(0, Number(p.maxSpeedDegPerSecond ?? p.speedDegPerSecond ?? 600)),
+    // W4AVR-42: the classic step the run mirrors (a move one step finishes is snapped, servo.rs `settle`).
+    ctx.stepS,
+  ];
+  if (!servo.every(Number.isFinite)) {
+    ctx.reasons.add(`topology:servo-params:${component.id}`);
+    return;
+  }
+  const base = icBaseParams(component);
+  // A window that always holds: the idle load is classic's whatever the supply.
+  base[CORE_IC_PARAM.vccMin] = -1e9;
+  base[CORE_IC_PARAM.vccMax] = 1e9;
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.servo,
+    componentIndex,
+    pins: [vplus, gnd, sig],
+    params: [...base, ...servo],
+    blob: [ctx.digitalSlots.count, 0, ...links],
+  });
+}
+
+/** W4AVR-39: a MAX7219 record's lines, in its logic-pin order (core/src/mcu/avr/max7219.rs' roles). */
+const MAX7219_LINES = ["din", "clk", "cs"] as const;
+
+/**
+ * The MAX7219 LED driver (W4AVR-39), as classic's digital-ics.ts `max7219Model` has it: a `max7219` record
+ * `[vcc, gnd, din, clk, cs]` whose one driver is its 150 ohm VCC-GND supply load while its IC power window holds
+ * (`Family::Part`), and the board link in its blob after the three pin flags: `[board component + 1, pin x3]`, each
+ * line's I/O pin on that board. That board decodes the frames from its own cycle-ordered edges (classic's
+ * `mergedDisplayEvents` replay). Declined (`topology:max7219-bus`): any line open or not on exactly one I/O pin of
+ * the one board the others are on (classic samples such a line once a step, or a floating one at random, which the
+ * core does not port).
+ */
+export function compileMax7219Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["vcc", "gnd", ...MAX7219_LINES].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const vcc = ctx.pin(component.kind, component.id, "vcc");
+  const gnd = ctx.pin(component.kind, component.id, "gnd");
+  const lines = MAX7219_LINES.map((id) => ctx.pin(component.kind, component.id, id));
+  let board = -1;
+  const pins: number[] = [];
+  for (const line of lines) {
+    const on: Array<[number, number]> = [];
+    if (!line.open && line.node !== 0) {
+      ctx.circuit.components.forEach((c, index) => {
+        if (!BOARD_KINDS.has(c.kind)) return;
+        ARDUINO_IO_PINS.forEach((id, at) => {
+          if (!c.pins.some((p) => p.id === id)) return;
+          const p = ctx.pin(c.kind, c.id, id);
+          if (!p.open && p.node === line.node) on.push([index, at]);
+        });
+      });
+    }
+    if (on.length !== 1 || (board >= 0 && on[0]![0] !== board)) {
+      ctx.reasons.add(`topology:max7219-bus:${component.id}`);
+      return;
+    }
+    board = on[0]![0];
+    pins.push(on[0]![1]);
+  }
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.max7219,
+    componentIndex,
+    pins: [vcc, gnd, ...lines],
+    params: icBaseParams(component),
+    blob: [ctx.digitalSlots.count, ...MAX7219_LINES.map(() => 0), board + 1, ...pins],
+  });
+}
+
+/** W4AVR-38: an HD44780 record's bus lines, in its logic-pin order (core/src/mcu/avr/hd44780.rs' roles). */
+const HD44780_BUS = ["rs", "e", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"] as const;
+/** core/src/mcu/avr/hd44780.rs `NO_PIN`: an open data line. */
+const HD44780_NO_PIN = 20;
+/** W4AVR-42: core/src/mcu/avr/hd44780.rs `RAIL_PIN`: a data line on a rail (ground, or a board's 5V, 3V3 or GND). */
+const HD44780_RAIL_PIN = 21;
+/** W4AVR-42: a board's rail pins, a data line on whose net is held at that rail. */
+const BOARD_RAIL_PINS = ["5v", "3v3", "gnd"] as const;
+
+/** W4AVR-42: whether `node` is ground or a board's rail (`BOARD_RAIL_PINS`). */
+function onRail(ctx: KindCompileContext, node: number): boolean {
+  if (node === 0) return true;
+  return ctx.circuit.components.some(
+    (c) =>
+      BOARD_KINDS.has(c.kind) &&
+      BOARD_RAIL_PINS.some((id) => {
+        if (!c.pins.some((p) => p.id === id)) return false;
+        const p = ctx.pin(c.kind, c.id, id);
+        return !p.open && p.node === node;
+      }),
+  );
+}
+
+/**
+ * The HD44780 16x2 character LCD (W4AVR-38), as classic's digital-ics.ts `hd44780Model` has it: an `hd44780` record
+ * `[vdd, vss, rs, e, d0..d7]` whose one driver is its 200 ohm VDD-VSS supply load while its IC power window holds
+ * (`Family::Part`), and the board link in its blob after the ten pin flags: `[board component + 1, pin x10]`, each bus
+ * line's I/O pin on that board (20 for an open data line, which keeps its level on classic's event path; W4AVR-42, 21
+ * for a data line on a rail: ground or a board's 5V, 3V3 or GND, read at its volts as classic samples it). That board
+ * decodes the bus from its own cycle-ordered edges (classic's `mergedDisplayEvents` replay). Declined
+ * (`topology:hd44780-bus`): RS or E open, or any other connected line not on exactly one I/O pin of the one board the others
+ * are on (classic samples such a bus once a step, or a floating E at random, which the core does not port).
+ */
+export function compileHd44780Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["vdd", "vss", ...HD44780_BUS].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const vdd = ctx.pin(component.kind, component.id, "vdd");
+  const vss = ctx.pin(component.kind, component.id, "vss");
+  const bus = HD44780_BUS.map((id) => ctx.pin(component.kind, component.id, id));
+  let board = -1;
+  const pins: number[] = [];
+  let ok = !bus[0]!.open && !bus[1]!.open;
+  for (const line of bus) {
+    if (!ok) break;
+    if (line.open) {
+      pins.push(HD44780_NO_PIN);
+      continue;
+    }
+    const on: Array<[number, number]> = [];
+    if (line.node !== 0) {
+      ctx.circuit.components.forEach((c, index) => {
+        if (!BOARD_KINDS.has(c.kind)) return;
+        ARDUINO_IO_PINS.forEach((id, at) => {
+          if (!c.pins.some((p) => p.id === id)) return;
+          const p = ctx.pin(c.kind, c.id, id);
+          if (!p.open && p.node === line.node) on.push([index, at]);
+        });
+      });
+    }
+    // W4AVR-42: a data line tied to a rail (D0-D3 on GND in 4-bit use) runs on classic, its level the rail's: no board
+    // pin, its volts read on a sampled evaluation.
+    if (on.length === 0 && bus.indexOf(line) >= 2 && onRail(ctx, line.node)) {
+      pins.push(HD44780_RAIL_PIN);
+      continue;
+    }
+    if (on.length !== 1 || (board >= 0 && on[0]![0] !== board)) ok = false;
+    else {
+      board = on[0]![0];
+      pins.push(on[0]![1]);
+    }
+  }
+  if (!ok) {
+    ctx.reasons.add(`topology:hd44780-bus:${component.id}`);
+    return;
+  }
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.hd44780,
+    componentIndex,
+    pins: [vdd, vss, ...bus],
+    params: icBaseParams(component),
+    blob: [ctx.digitalSlots.count, ...HD44780_BUS.map(() => 0), board + 1, ...pins],
   });
 }
 

@@ -77,6 +77,7 @@ import type {
   BatteryRuntimeReadout,
   SimCircuit,
   SimFailure,
+  ServoEngineState,
   SimWarning,
   ThermalRuntimeReadout,
 } from "../sim/engine/sim-engine.js";
@@ -209,6 +210,18 @@ const BATTERY_STATE_LAYOUT = [
 const BENCH_PSU_STATE_LAYOUT = ["reg"] as const;
 /** A `bench_psu` with `iLimit = 0`, an ideal source: nothing to read, though the collect succeeds. */
 const EMPTY_STATE_LAYOUT = [] as const;
+/**
+ * W4AVR-47: the clocked ICs' registers, classic `getIcState`'s keys for each (its other keys, the clock histories
+ * and output delay slots, are not read through it). Bits read 0 or 1, registers as whole numbers.
+ */
+const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
+  "74hc595": ["shift", "latch"],
+  "74hc165": ["shift"],
+  cd4017: ["count"],
+  "74ls161": ["count"],
+  "74hc74": ["q1", "q1n", "q2"],
+  "74ls173": ["q1", "q2", "q3", "q4"],
+};
 /** A `resistor` or `led` with a code 91 record (W1g point 3); `thermalShutdown` is 0 or 1. */
 const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdown"] as const;
 
@@ -1280,12 +1293,20 @@ export class CoreEngine implements EngineReadout {
    * `{ reg }`, 0 in CV and 2 in CC. The object is fresh each call, where
    * classic hands out its live `icState` entry; mutating either was never
    * supported. A `bench_psu` with `iLimit = 0` has no regime, so `undefined`,
-   * as classic creates no entry. Every other kind is `undefined` too: classic's
-   * IC `icState` objects are not mirrored (W1f Q11). Not on `EngineReadout`,
+   * as classic creates no entry. W4AVR-47: the clocked ICs of
+   * `IC_STATE_LAYOUT` read their registers under classic's keys (a 595's
+   * `{ shift, latch }`, ...), without classic's clock histories and delay
+   * slots. Every other kind is `undefined`: the rest of classic's IC
+   * `icState` objects are not mirrored (W1f Q11). Not on `EngineReadout`,
    * for the same reason as `getBatteryState`.
    */
   getIcState(componentId: string): Record<string, number> | undefined {
     const compiled = this._requireLoaded();
+    // W4AVR-47: a clocked IC's registers, under IC_STATE_LAYOUT's names, as the evaluator committed them by the
+    // engine's time. A board's pin write is an edge at its own cycle here, where classic stamps it a step later
+    // (R172 (iv)'s one-step lag): the record at core time t is classic's after the step ending at t + h.
+    const icLayout = IC_STATE_LAYOUT[compiled.devices.find((device) => device.componentId === componentId)?.kind ?? ""];
+    if (icLayout !== undefined) return { ...this._readDeviceState(compiled, componentId, icLayout) };
     const iLimit = compiled.benchPsuLimits.get(componentId);
     if (iLimit === undefined) return undefined;
     if (!(iLimit > 0)) {
@@ -1658,13 +1679,15 @@ export class CoreEngine implements EngineReadout {
    * W4AVR-34: classic's display report for the SSD1306 (devices/oled.ts `setDisplayInfo`, every committed step): each
    * panel as its boards' copies of the controller stood at the engine's time (`bo_engine_board_call` op 12). A panel
    * on two boards' buses shows the copy written most (the board driving it; classic shares one controller between
-   * them); a panel on none shows classic's dark, unwritten one. MAX7219/HD44780/micro:bit report nothing yet. A fresh
+   * them); a panel on none shows classic's dark, unwritten one. The micro:bit reports nothing yet. A fresh
    * object per call (see digitalState's doc comment).
    */
   getDisplayState(): Record<string, DisplayInfo> {
     const compiled = this._requireLoaded();
     const out: Record<string, DisplayInfo> = {};
     const panels = new Set(compiled.devices.filter((d) => d.kind === "ssd1306").map((d) => d.componentId));
+    this._lcdDisplays(compiled, out);
+    this._max7219Displays(compiled, out);
     if (panels.size === 0) return out;
     const writes = new Map<string, number>();
     for (const [, board] of this._boardDevices()) {
@@ -1686,6 +1709,89 @@ export class CoreEngine implements EngineReadout {
       out[id] = { kind: "ssd1306", width: 128, height, on: false, contrast: 0x7f, pixels: new Uint8Array(16 * height) };
     }
     return out;
+  }
+
+  /**
+   * W4AVR-39: classic max7219Model's display info for each MAX7219 the core runs: the rows, intensity and on its
+   * board's copy of the registers gives (`bo_engine_board_call` op 15, 12 values a chip), with the power verdict at the
+   * engine's present volts (passed in as (device, v(vcc), v(gnd)) triples); unpowered, classic shows the raw digit
+   * registers, dark.
+   */
+  private _max7219Displays(compiled: CompiledCircuit, out: Record<string, DisplayInfo>): void {
+    const mxs: number[] = [];
+    compiled.devices.forEach((d, i) => {
+      if (d.kind === "max7219") mxs.push(i);
+    });
+    if (mxs.length === 0) return;
+    const v = coreCall((exports) => copyF64(exports, exports.bo_engine_node_voltages(this._handle) >>> 0, compiled.netIdOfNode.length));
+    const volts = (id: string, pin: string) => v[compiled.pinNode.get(`${id}\u0000${pin}`) ?? -1] ?? 0;
+    const args = Float64Array.from(mxs.flatMap((i) => [i, volts(compiled.devices[i]!.componentId, "vcc"), volts(compiled.devices[i]!.componentId, "gnd")]));
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 15, args);
+      for (let k = 0; k + 12 <= raw.length; k += 12) {
+        const id = compiled.devices[raw[k]!]?.componentId;
+        if (id === undefined) continue;
+        out[id] = { kind: "max7219", rows: Array.from(raw.subarray(k + 4, k + 12)), intensity: raw[k + 3]!, on: raw[k + 2] === 1 };
+      }
+    }
+  }
+
+  /**
+   * W4AVR-38: classic hd44780Model's display info for each HD44780 the core runs: the lines its board's copy of the
+   * controller holds (`bo_engine_board_call` op 14, 35 values an LCD), printable ASCII as itself and any other code
+   * a space, dark and blank while the LCD's power window fails at the engine's present volts (passed in as
+   * (device, v(vdd), v(vss)) triples).
+   */
+  private _lcdDisplays(compiled: CompiledCircuit, out: Record<string, DisplayInfo>): void {
+    const lcds: number[] = [];
+    compiled.devices.forEach((d, i) => {
+      if (d.kind === "hd44780") lcds.push(i);
+    });
+    if (lcds.length === 0) return;
+    const v = coreCall((exports) => copyF64(exports, exports.bo_engine_node_voltages(this._handle) >>> 0, compiled.netIdOfNode.length));
+    const volts = (id: string, pin: string) => v[compiled.pinNode.get(`${id}\u0000${pin}`) ?? -1] ?? 0;
+    const args = Float64Array.from(lcds.flatMap((i) => [i, volts(compiled.devices[i]!.componentId, "vdd"), volts(compiled.devices[i]!.componentId, "vss")]));
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 14, args);
+      for (let k = 0; k + 35 <= raw.length; k += 35) {
+        const id = compiled.devices[raw[k]!]?.componentId;
+        if (id === undefined) continue;
+        const powered = raw[k + 1] === 1;
+        const line = (from: number) =>
+          powered ? String.fromCharCode(...Array.from(raw.subarray(k + 3 + from, k + 19 + from), (c) => (c >= 0x20 && c <= 0x7e ? c : 0x20))) : " ".repeat(16);
+        out[id] = { kind: "hd44780", lines: [line(0), line(16)], on: powered && raw[k + 2] === 1, cols: 16, rows: 2 };
+      }
+    }
+  }
+
+  /**
+   * W4AVR-40: classic's `getServoState` (sim-engine.ts, the servo's committed `ServoEngineState`): the shaft as the
+   * board whose pin drives SIG has it at the engine's time (`bo_engine_board_call` op 13, 11 values a servo). A servo
+   * not on the core (declined) or not in the circuit: undefined. A fresh object per call.
+   */
+  getServoState(componentId: string): ServoEngineState | undefined {
+    const compiled = this._requireLoaded();
+    if (!compiled.devices.some((d) => d.kind === "servo" && d.componentId === componentId)) return undefined;
+    for (const [, board] of this._boardDevices()) {
+      const raw = this._boardCall(board, 13);
+      for (let k = 0; k + 11 <= raw.length; k += 11) {
+        const v = raw.subarray(k, k + 11) as unknown as number[];
+        if (compiled.devices[v[0]!]?.componentId !== componentId) continue;
+        return {
+          lastSig: v[1] === 1 ? 1 : 0,
+          riseT: v[2]!,
+          pulseMs: v[3]!,
+          targetAngle: v[4]!,
+          angle: v[5]!,
+          velocity: v[6]!,
+          moving: v[7] === 1,
+          powered: v[8] === 1,
+          supplyVoltage: v[9]!,
+          loadResistance: v[10]!,
+        };
+      }
+    }
+    return undefined;
   }
 
   getNetIdForPin(componentId: string, pinId: string): string | undefined {

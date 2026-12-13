@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "devolt fixture: analogWrite(9, 128)",
+  "durationS": 1
+}

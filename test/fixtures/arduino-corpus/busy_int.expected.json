@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "W4-AVR: busy loop with a CHANGE ISR on D2",
+  "durationS": 2
+}

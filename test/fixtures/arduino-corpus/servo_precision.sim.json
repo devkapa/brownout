@@ -1,0 +1,141 @@
+{
+ "components": [
+  {
+   "id": "U1",
+   "kind": "arduino_uno",
+   "catalogUid": "ic-arduino-uno",
+   "pins": [
+    {
+     "id": "5v"
+    },
+    {
+     "id": "gnd"
+    },
+    {
+     "id": "d0"
+    },
+    {
+     "id": "d1"
+    },
+    {
+     "id": "d2"
+    },
+    {
+     "id": "d3"
+    },
+    {
+     "id": "d4"
+    },
+    {
+     "id": "d5"
+    },
+    {
+     "id": "d6"
+    },
+    {
+     "id": "d7"
+    },
+    {
+     "id": "d8"
+    },
+    {
+     "id": "d9"
+    },
+    {
+     "id": "d10"
+    },
+    {
+     "id": "d11"
+    },
+    {
+     "id": "d12"
+    },
+    {
+     "id": "d13"
+    },
+    {
+     "id": "a0"
+    },
+    {
+     "id": "a1"
+    },
+    {
+     "id": "a2"
+    },
+    {
+     "id": "a3"
+    },
+    {
+     "id": "a4"
+    },
+    {
+     "id": "a5"
+    }
+   ],
+   "params": {
+    "vcc": 5,
+    "hex": ":1000000000C002E004B905B983E098E10197F1F777\n:0E00100010E015B980E593EC0197F1F7F4CFFD\n:00000001FF\n",
+    "usb_power": 1
+   }
+  },
+  {
+   "id": "G",
+   "kind": "ground",
+   "pins": [
+    {
+     "id": "gnd"
+    }
+   ],
+   "params": {}
+  },
+  {
+   "id": "SV1",
+   "kind": "servo",
+   "catalogUid": "servo-sg90",
+   "pins": [
+    {
+     "id": "sig"
+    },
+    {
+     "id": "vplus"
+    },
+    {
+     "id": "gnd"
+    }
+   ],
+   "params": {
+    "idleR": 330,
+    "minPulseMs": 1,
+    "maxPulseMs": 2,
+    "minAngle": 0,
+    "maxAngle": 180
+   }
+  }
+ ],
+ "wires": [
+  {
+   "from_component": "U1",
+   "from_pin": "gnd",
+   "to_component": "G",
+   "to_pin": "gnd"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "d9",
+   "to_component": "SV1",
+   "to_pin": "sig"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "5v",
+   "to_component": "SV1",
+   "to_pin": "vplus"
+  },
+  {
+   "from_component": "U1",
+   "from_pin": "gnd",
+   "to_component": "SV1",
+   "to_pin": "gnd"
+  }
+ ]
+}

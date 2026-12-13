@@ -1,0 +1,5 @@
+{
+  "status": "arduino-corpus",
+  "note": "brownout original: 0xB2 bit-banged on D8/D9 into a 595 (RCLK on CLK)",
+  "durationS": 1
+}

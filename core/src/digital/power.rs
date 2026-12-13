@@ -109,7 +109,7 @@ pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
 
 /// Whether `ic` is an MCU board's record: [`super::is_mcu_board`] as one
 /// compare, since no other kind with an `IcRecord` has a code of 100 or more
-/// (`kinds.rs`: the ICs end at 97, the board parts, the boards' block is 100-109). Asked only
+/// (`kinds.rs`: the ICs end at 99, the board parts, the boards' block is 100-109). Asked only
 /// off the logic ICs' path: past `!ic.plain` and inside `cmos_ratio`'s
 /// branch, which a board's record sets (W4AVR-8).
 #[inline(always)]

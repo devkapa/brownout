@@ -552,6 +552,15 @@ pub trait DeviceEvaluator {
         let _ = (drivers, out);
     }
 
+    /// W4AVR-47: appends `device`'s IC register readout (classic
+    /// `getIcState`, `SeqState::ic_state`) and returns `true`, or `false`
+    /// for a device this evaluator holds no such readout for. Cold: read by
+    /// `bo_engine_device_state` only. Default none.
+    fn ic_state(&self, device: usize, out: &mut Vec<f64>) -> bool {
+        let _ = (device, out);
+        false
+    }
+
     /// The output drivers of `device`, in pin order (tests).
     #[cfg(test)]
     fn debug_output_drivers(&self, device: usize) -> Vec<DriverId> {
@@ -648,6 +657,10 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
 
     fn carry_take(&self, drivers: &[Driver], out: &mut Vec<f64>) {
         (**self).carry_take(drivers, out)
+    }
+
+    fn ic_state(&self, device: usize, out: &mut Vec<f64>) -> bool {
+        (**self).ic_state(device, out)
     }
 
     #[cfg(test)]
