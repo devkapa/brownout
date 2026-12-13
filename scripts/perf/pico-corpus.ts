@@ -23,6 +23,17 @@
  * changes (into it or the next), classic's step still has the old pad and the core's the new: that pin's net and
  * every element current are taken at the nearer of the two alignments (the frames counted). An element
  * current is aligned as the lagged nets when it touches one (the board's own current always).
+ * W7-R7f (orchestrator decisions 1-4): (1) no nearer alignment: a pad change (pull or drive) into a frame or the
+ * next is the script's, so that pin's net and every element current compare at core k - 1. (2) The board's current
+ * per pin (`frameOf`; the core's pads from the test-only `picoPadStates`, classic's the drive states stamped into
+ * the step): each pad's draw from 3v3 aligned as its net, the rest (idle load, regulator) lagged; a frame with a
+ * passive pull drawing passes only if every part does. A pull-up's current is taken from its two nets each at its
+ * own alignment; in a frame where the core's drive changed (the rail moves through the regulator's 10 mohm) a
+ * pulled-up pad's net and every element current take the lag too ("rail-move frames", counted). The split is
+ * checked against each engine's own I(U1) every frame. (3) R174: the RC on a clock whose edges fall on step ends
+ * (adc-pot) is judged against its exact solution (`rcExact`), not classic; classic's distance is a divergence row.
+ * (4) A frame apart only on an ADC board's driven pin inside one of its recorded R172 offsets is counted on its
+ * own, not as a logic-level-apart frame (the limit of two per edge holds for the rest).
  * THE USB CDC TEXT (W7-R7e P4): the core's (drainSerialOutput, every step) equals classic's byte for byte (classic's
  * `cdc.onSerialData` bytes, tapped by a subclass registered as the Pico module; classic keeps them private).
  * ADC boards (`adc`) print each poll's sample between two reads of the board clock; their text is not compared (the
@@ -88,6 +99,24 @@ interface Board {
   seconds: number;
   pio?: { pin: string; marker: string; word: number; bits: number };
   adc?: { pin: string; sense: string; sourceEdges: (t0: number, t1: number) => boolean };
+  rc?: RcReference;
+}
+
+/**
+ * W7-R7f decision 3 (R174): a clock through `resistor` into `capacitor` on a Pico pin, judged against its exact
+ * solution instead of classic. The clock's edges fall on the step grid (delay and half period whole steps); an edge
+ * at a sample instant is in effect at it (the right limit: the capacitor's voltage continuous, the source and the
+ * currents new), the core's rule for both edges. Classic applies a falling edge to the step ending at its instant
+ * (one step early) and a rising one to the next step: recorded as a divergence row, classic unchanged.
+ */
+interface RcReference {
+  pin: string;
+  source: string;
+  resistor: string;
+  capacitor: string;
+  r: number;
+  c: number;
+  clock: { frequency: number; delay: number; vHigh: number; vLow: number };
 }
 
 /** Classic's Pico with its USB CDC bytes tapped (rp2040.ts keeps them private, capped). Classic itself is unchanged. */
@@ -141,6 +170,7 @@ const BOARDS: Board[] = [
     name: "adc-pot",
     seconds: 1.6,
     adc: { pin: "gp15", sense: "gp26", sourceEdges: (t0, t1) => Math.floor((t1 - 0.011) / 0.125) !== Math.floor((t0 - 0.011) / 0.125) },
+    rc: { pin: "gp26", source: "CK", resistor: "RW", capacitor: "CW", r: 10_000, c: 4.7e-6, clock: { frequency: 4, delay: 0.011, vHigh: 3.3, vLow: 0 } },
     circuit: pico(
       "from machine import Pin, ADC\nimport time\na = ADC(26)\no = Pin(15, Pin.OUT)\nwhile True:\n    t = time.ticks_us()\n    v = a.read_u16()\n    u = time.ticks_us()\n    o.value(v > 32768)\n    print(t, u, v)\n    time.sleep_ms(2)\n",
       [...ext15.parts, clock("CK", 4, 0.011), resistor("RW", 10_000), capacitor("CW", 4.7e-6)],
@@ -191,9 +221,65 @@ const BOARDS: Board[] = [
   },
 ];
 
+/** R174 divergence rows met on this run (classic off an exact reference), printed after the boards. */
+const divergenceRows: string[] = [];
 const w0V = (got: number, want: number): number => Math.abs(got - want) / (1e-4 + 1e-3 * Math.abs(want));
 const w0I = (got: number, want: number): number => Math.abs(got - want) / (1e-9 + 1e-3 * Math.abs(want));
-type Frame = { netV: Record<string, number>; elementI: Record<string, number> };
+/**
+ * A frame: both engines' readouts at a step end, the pads the circuit saw (classic: the drive states stamped into
+ * the step, read before it; core: `picoPadStates`, test-only), and the board's current split per pin (decision 2):
+ * `pinI` what each pad draws from `3v3` (classic `GATE_R_OUT` 50 ohm driving HIGH, `RP2040_PULL_R` 65 kohm pulled
+ * up; a LOW or a pull-down returns to `gnd`, outside the regulator's branch), `rest` the board's current less them
+ * (the idle load and the regulator: the 3v3 net's, so lagged).
+ */
+type Frame = { netV: Record<string, number>; elementI: Record<string, number>; pinI: Record<string, number>; rest: number; pads: Map<string, string> };
+const PAD_OUT_R = 50;
+const PAD_PULL_R = 65_000;
+const PICO_IDLE_R = 3.3 / 0.025;
+function frameOf(netV: Record<string, number>, elementI: Record<string, number>, pads: Map<string, string>, netOfPin: Map<string, string>, v3Net: string): Frame {
+  const v3 = netV[v3Net] ?? 0;
+  const pinI: Record<string, number> = {};
+  let drawn = 0;
+  for (const [pin, net] of netOfPin) {
+    const pad = pads.get(pin);
+    const v = netV[net] ?? 0;
+    const i = pad === "out-high" ? (v3 - v) / PAD_OUT_R : pad === "input-pullup" ? (v3 - v) / PAD_PULL_R : 0;
+    pinI[pin] = i;
+    drawn += i;
+  }
+  return { netV, elementI, pinI, rest: (elementI["U1"] ?? 0) + drawn, pads };
+}
+
+/**
+ * The RC's exact solution at every step end (RcReference): v the capacitor node, iC, iR its currents, vs the source.
+ * `pulled(k, during)`: whether the pin's 65 kohm pull-down is on during step k (`during`) or at its end sample.
+ */
+function rcExact(rc: RcReference, steps: number, pulled: (k: number, during: boolean) => boolean): { v: Float64Array; iC: Float64Array; iR: Float64Array; vs: Float64Array } {
+  const half = 1 / rc.clock.frequency / 2 / H;
+  const first = rc.clock.delay / H;
+  if (Math.abs(half - Math.round(half)) > 1e-9 || Math.abs(first - Math.round(first)) > 1e-9) throw new Error("rcExact: the clock's edges are off the step grid");
+  const level = (k: number): number => {
+    const n = k < Math.round(first) ? 0 : Math.floor((k - Math.round(first)) / Math.round(half)) + 1;
+    return n % 2 === 1 ? rc.clock.vHigh : rc.clock.vLow;
+  };
+  const out = { v: new Float64Array(steps + 1), iC: new Float64Array(steps + 1), iR: new Float64Array(steps + 1), vs: new Float64Array(steps + 1) };
+  let v = 0;
+  for (let k = 1; k <= steps; k++) {
+    // Over (t[k-1], t[k]) the source holds what it showed at t[k-1] (an edge at t[k] is in effect from t[k] on).
+    const src = level(k - 1);
+    const pd = pulled(k, true);
+    const vth = pd ? (src * PAD_PULL_R) / (rc.r + PAD_PULL_R) : src;
+    const rth = pd ? (rc.r * PAD_PULL_R) / (rc.r + PAD_PULL_R) : rc.r;
+    v = vth + (v - vth) * Math.exp(-H / (rth * rc.c));
+    const vs = level(k);
+    const iR = (vs - v) / rc.r;
+    out.v[k] = v;
+    out.vs[k] = vs;
+    out.iR[k] = iR;
+    out.iC[k] = iR - (pulled(k, false) ? v / PAD_PULL_R : 0);
+  }
+  return out;
+}
 interface Result { name: string; verdict: "IDENTICAL" | "AGREES" | "FAIL"; detail: string; classicMs?: number; coreMs?: number }
 
 /** The datasheet judge of a WS2812 burst sampled every `dt` s (module doc). */
@@ -269,7 +355,20 @@ function judge(b: Board): Result {
   let whereI = "";
   let bitEqual = true;
   let compared = 0;
-  let skipped = 0;
+  const skippedFrames: { kk: number; apart: string[] }[] = [];
+  let mixedFrames = 0;
+  let railFrames = 0;
+  let pullAtK = 0;
+  let pullAtKWhere = "";
+  // Decision 3: the RC under a fine reference is left out of the classic judge (its node, the clock's, its parts).
+  const rcNets = new Set<string>(b.rc ? [netOf("U1", b.rc.pin)!, netOf(b.rc.source, "out")!] : []);
+  const rcParts = new Set<string>(b.rc ? [b.rc.source, b.rc.resistor, b.rc.capacitor] : []);
+  const corePads: Map<string, string>[] = [];
+  const classicPads: Map<string, string>[] = [];
+  const rcCore: Frame[] = [];
+  const classicFrames: Frame[] = [];
+  let selfCheck = 0;
+  let selfWhere = "";
   let prevCore: Frame | undefined;
   const everDriven = new Set<string>();
   let coreSerial = "";
@@ -280,28 +379,46 @@ function judge(b: Board): Result {
   let pending: Pending | undefined;
   let changeFrames = 0;
   let sPrev = new Map<string, string>();
+  for (const [pin] of netOfPin) sPrev.set(pin, tap.pinDriveState(pin));
   const isOut = (st: string | undefined) => st === "out-high" || st === "out-low";
   const judgeFrame = ({ kk, c, o, cur, sPrev: s0, sNow: s1 }: Pending, s2: Map<string, string>): void => {
-    // Driven: the lag. A pad change (pull or drive) into this frame or the next: classic's frame k holds the old
-    // pad for its step, the core's the new one, so its net and every current is taken at the nearer alignment.
+    // Driven: the lag. Decision 1 (W7-R7f): a pad change (pull or drive) into this frame or the next is the
+    // script's, so it carries the MCU's one-step lag too: its net is compared at core k - 1, always.
     const lagged = new Set<string>([v3Net]);
-    const either = new Set<string>();
+    let change = false;
     for (const [pin, net] of netOfPin) {
       const [a, b1, n] = [s0.get(pin), s1.get(pin), s2.get(pin)];
       if (isOut(a) || isOut(b1)) lagged.add(net);
-      else if ((s0.size > 0 && a !== b1) || n !== b1) either.add(net);
+      else if (a !== b1 || n !== b1) {
+        lagged.add(net);
+        change = true;
+      }
     }
-    const change = either.size > 0;
     if (change) changeFrames++;
+    // W7-R7f: a pulled-up pad hangs on the 3v3 rail, which a driven pad's change moves (its load through the
+    // regulator's 10 mohm). In a frame where the core's drive changed, that move is the lagged MCU's: the pulled-up
+    // pad's net, and every element current (a series path through the pull: its source's too), take the lag (counted).
+    let railMove = false;
+    if (o && [...netOfPin.keys()].some((pin) => o.pads.get(pin) !== cur.pads.get(pin) && (isOut(o.pads.get(pin)) || isOut(cur.pads.get(pin))))) {
+      let moved = false;
+      for (const [pin, net] of netOfPin) {
+        if (lagged.has(net) || cur.pads.get(pin) !== "input-pullup") continue;
+        lagged.add(net);
+        moved = true;
+      }
+      if (moved) railFrames++;
+      railMove = moved;
+    }
     if (o) {
       const coreV = (net: string): number => (lagged.has(net) ? o : cur).netV[net] ?? NaN;
-      const skip = (net: string) => net === pioNet;
-      if (Object.entries(c.netV).some(([net, want]) => !skip(net) && Math.abs(coreV(net) - want) > 1)) skipped++;
+      const skip = (net: string) => net === pioNet || rcNets.has(net);
+      const apart = Object.entries(c.netV).filter(([net, want]) => !skip(net) && Math.abs(coreV(net) - want) > 1).map(([net]) => net);
+      if (apart.length > 0) skippedFrames.push({ kk, apart });
       else {
         compared++;
         for (const [net, want] of Object.entries(c.netV)) {
           if (skip(net)) continue;
-          const got = either.has(net) && o && w0V(o.netV[net] ?? NaN, want) < w0V(coreV(net), want) ? o.netV[net]! : coreV(net);
+          const got = coreV(net);
           if (!Object.is(got, want)) bitEqual = false;
           const r = w0V(got, want);
           if (!(r <= worstV)) [worstV, whereV] = [r, `t=${(kk * H).toFixed(4)} ${net}${lagged.has(net) ? " (lagged)" : ""}: core ${got} classic ${want}`];
@@ -309,14 +426,43 @@ function judge(b: Board): Result {
         // The ruled PIO divergence reaches the board's supply current through the PIO pin's load: while the
         // two PIO pins differ, the board's current is not compared either.
         const pioApart = pioNet !== undefined && Math.abs((o.netV[pioNet] ?? 0) - (c.netV[pioNet] ?? 0)) > 1;
-        for (const [id, want] of Object.entries(c.elementI)) {
-          if (b.pio && (id === "RD" || (id === "U1" && pioApart))) continue;
-          const lag = id === "U1" || (elementNets.get(id) ?? []).some((n) => lagged.has(n));
-          const near = change && w0I(o.elementI[id]!, want) < w0I(cur.elementI[id]!, want) ? o : cur;
-          const got = (lag ? o : near).elementI[id]!;
+        const judgeI = (label: string, got: number, want: number, lag: boolean): void => {
           if (!Object.is(got, want)) bitEqual = false;
           const r = w0I(got, want);
-          if (!(r <= worstI)) [worstI, whereI] = [r, `t=${(kk * H).toFixed(4)} I(${id})${lag ? " (lagged)" : ""}: core ${got} classic ${want}`];
+          if (!(r <= worstI)) [worstI, whereI] = [r, `t=${(kk * H).toFixed(4)} I(${label})${lag ? " (lagged)" : ""}: core ${got} classic ${want}`];
+        };
+        for (const [id, want] of Object.entries(c.elementI)) {
+          if (b.pio && (id === "RD" || (id === "U1" && pioApart))) continue;
+          if (rcParts.has(id)) continue;
+          if (id === "U1") {
+            // Decision 2: the board's current per pin. A pin's draw is aligned as its net (driven: core k - 1;
+            // a passive pad's pull: the same instant k), the rest (idle load, regulator) as the 3v3 net; a frame
+            // with a passive pull drawing passes only if every part does, any other the whole current lagged too.
+            // A pull-up's 3v3 end is the lagged rail (a driven pin's load moves it through the regulator's 10
+            // mohm): its current is taken from its two nets each at its own alignment, the pin's at k, 3v3's at
+            // k - 1. The current read whole at k is kept as a figure (`pull at k`).
+            let mixed = false;
+            for (const [pin, net] of netOfPin) {
+              const lag = lagged.has(net);
+              let got = (lag ? o : cur).pinI[pin]!;
+              const wantPin = c.pinI[pin]!;
+              if (got === 0 && wantPin === 0) continue;
+              if (!lag) {
+                mixed = true;
+                const atK = w0I(got, wantPin);
+                if (!(atK <= pullAtK)) [pullAtK, pullAtKWhere] = [atK, `t=${(kk * H).toFixed(4)} ${pin}: core ${got} classic ${wantPin}`];
+                if (cur.pads.get(pin) === "input-pullup") got = ((o.netV[v3Net] ?? 0) - (cur.netV[net] ?? 0)) / PAD_PULL_R;
+              }
+              judgeI(`U1:${pin}`, got, wantPin, lag);
+            }
+            judgeI("U1:rest", o.rest, c.rest, true);
+            if (mixed) mixedFrames++;
+            else judgeI("U1", o.elementI["U1"]!, want, true);
+            continue;
+          }
+          // In a pad-change frame every element current is the lagged frame's (decision 1).
+          const lag = change || railMove || (elementNets.get(id) ?? []).some((n) => lagged.has(n));
+          judgeI(id, (lag ? o : cur).elementI[id]!, want, lag);
         }
       }
     }
@@ -325,12 +471,22 @@ function judge(b: Board): Result {
     let t0 = performance.now();
     classic.step(H);
     tClassic += performance.now() - t0;
-    const c: Frame = { netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() } };
+    const c = frameOf({ ...classic.getNetV() }, { ...classic.getElementI() }, sPrev, netOfPin, v3Net);
+    classicPads.push(sPrev);
+    if (b.rc) classicFrames.push(c);
     crossings("classic", c.netV, k);
     t0 = performance.now();
     core.advance(k * H);
     tCore += performance.now() - t0;
-    const cur: Frame = { netV: { ...core.getNetV() }, elementI: { ...core.getElementI() } };
+    const padsNow = new Map<string, string>(Object.entries(core.picoPadStates()["U1"] ?? {}));
+    const cur = frameOf({ ...core.getNetV() }, { ...core.getElementI() }, padsNow, netOfPin, v3Net);
+    corePads.push(padsNow);
+    if (b.rc) rcCore.push(cur);
+    // The split's own check, each engine: the rest is the idle load's V(3v3) / (vcc / idle), to rounding.
+    for (const [side, f] of [["classic", c], ["core", cur]] as const) {
+      const r = w0I(f.rest, -(f.netV[v3Net] ?? 0) / PICO_IDLE_R);
+      if (!(r <= selfCheck)) [selfCheck, selfWhere] = [r, `${side} t=${(k * H).toFixed(4)}: rest ${f.rest} idle ${-(f.netV[v3Net] ?? 0) / PICO_IDLE_R}`];
+    }
     coreSerial += core.drainSerialOutput()["U1"] ?? "";
     if (b.adc) coreFrames.push(cur);
     crossings("core", cur.netV, k);
@@ -431,6 +587,75 @@ function judge(b: Board): Result {
     while (at < coreSerial.length && coreSerial[at] === tap.transcript[at]) at++;
     problems.push(`CDC text differs at byte ${at}: core ${JSON.stringify(coreSerial.slice(at, at + 40))} classic ${JSON.stringify(tap.transcript.slice(at, at + 40))}`);
   }
+  // Decision 4: a frame apart only on the ADC-driven pin, inside one of its recorded R172 offsets, is that lag:
+  // counted on its own. The lagged comparison puts the core's edge k at classic frame k + 1, classic's at its own.
+  let r172Frames = 0;
+  if (b.adc) {
+    const e = edges.get(b.adc.pin)!;
+    const net = netOfPin.get(b.adc.pin)!;
+    const spans = e.classic.slice(0, e.core.length).map((kc, i) => [Math.min(e.core[i]! + 1, kc), Math.max(e.core[i]! + 1, kc) - 1] as const);
+    r172Frames = skippedFrames.filter((f) => f.apart.every((n) => n === net) && spans.some(([a, z]) => f.kk >= a && f.kk <= z)).length;
+  }
+  const skipped = skippedFrames.length - r172Frames;
+  // Decision 3 (R174): the RC against its exact solution. The core's pad on the RC pin changes somewhere inside the
+  // step whose end first shows it: the core is held within W0 of the reference with the change at either end of
+  // that step, so of the reference at any instant inside it. Classic's distance (its pads switch on step ends)
+  // is the divergence row.
+  let rcFigures = "";
+  if (b.rc) {
+    const rc = b.rc;
+    const pulled = (pads: Map<string, string>[], k: number): boolean => {
+      const st = pads[k - 1]?.get(rc.pin);
+      if (st !== "input-pulldown" && st !== "input") throw new Error(`rcExact: ${rc.pin} shows ${st} at step ${k}`);
+      return st === "input-pulldown";
+    };
+    const early = rcExact(rc, steps, (k) => pulled(corePads, k));
+    const late = rcExact(rc, steps, (k, during) => pulled(corePads, during ? Math.max(1, k - 1) : k));
+    const classicRef = rcExact(rc, steps, (k) => pulled(classicPads, k));
+    // The reference refuses itself unless its two bracketing runs agree within 0.5 W0 everywhere.
+    let bracket = 0;
+    for (let k = 1; k <= steps; k++) bracket = Math.max(bracket, w0V(early.v[k]!, late.v[k]!), w0I(early.iC[k]!, late.iC[k]!));
+    if (bracket > 0.5) problems.push(`R174 reference brackets ${bracket.toFixed(2)} W0 apart`);
+    const n2 = netOf("U1", rc.pin)!;
+    const nck = netOf(rc.source, "out")!;
+    type Worst = { r: number; where: string };
+    const core: Worst = { r: 0, where: "" };
+    const cls: Worst = { r: 0, where: "" };
+    const note = (w: Worst, r: number, where: string) => {
+      if (!(r <= w.r)) [w.r, w.where] = [r, where];
+    };
+    for (let k = 1; k <= steps; k++) {
+      const f = rcCore[k - 1]!;
+      const t = (k * H).toFixed(4);
+      const rows: [string, number, (ref: ReturnType<typeof rcExact>) => number, typeof w0V][] = [
+        [rc.pin, f.netV[n2]!, (ref) => ref.v[k]!, w0V],
+        [`${rc.source}.out`, f.netV[nck]!, (ref) => ref.vs[k]!, w0V],
+        [`I(${rc.capacitor})`, f.elementI[rc.capacitor]!, (ref) => ref.iC[k]!, w0I],
+        [`I(${rc.resistor})`, f.elementI[rc.resistor]!, (ref) => ref.iR[k]!, w0I],
+        [`I(${rc.source})`, f.elementI[rc.source]!, (ref) => -ref.iR[k]!, w0I],
+      ];
+      for (const [label, got, ref, w] of rows) {
+        note(core, Math.max(w(got, ref(early)), w(got, ref(late))), `t=${t} ${label}: core ${got} reference ${ref(early)}..${ref(late)}`);
+      }
+      const cf = classicFrames[k - 1]!;
+      note(cls, w0V(cf.netV[n2]!, classicRef.v[k]!), `t=${t} ${rc.pin}: classic ${cf.netV[n2]} reference ${classicRef.v[k]}`);
+      note(cls, w0I(cf.elementI[rc.capacitor]!, classicRef.iC[k]!), `t=${t} I(${rc.capacitor}): classic ${cf.elementI[rc.capacitor]} reference ${classicRef.iC[k]}`);
+    }
+    // Where classic put each edge: a frame at the edge's instant showing the new level means the step ending there
+    // ran on it (one step early); showing the old one, the next step did (its sample the left limit).
+    const tally = { fallAt: 0, fallNext: 0, riseAt: 0, riseNext: 0 };
+    for (let k = 1; k <= steps; k++) {
+      if (early.vs[k] === early.vs[k - 1] || k === 1) continue;
+      const rising = early.vs[k]! > early.vs[k - 1]!;
+      const atIt = Math.abs(classicFrames[k - 1]!.netV[nck]! - early.vs[k]!) < 1;
+      tally[rising ? (atIt ? "riseAt" : "riseNext") : atIt ? "fallAt" : "fallNext"]++;
+    }
+    if (core.r > 1) problems.push(`R174: core ${core.r.toFixed(2)} W0 off the exact RC (${core.where})`);
+    rcFigures = `, R174 core ${core.r.toFixed(3)} W0 off the exact RC (worst ${core.where}; brackets ${bracket.toFixed(3)} W0 apart)`;
+    divergenceRows.push(
+      `${b.name}: clock ${rc.source} (R174, classic's edge rule: an edge on a step end lands on the side its accumulated step time puts it, the step ending there or the next): classic ${cls.r.toFixed(2)} W0 off the exact RC (${cls.where}); classic's frame at the edge instant shows the new level for ${tally.fallAt} of ${tally.fallAt + tally.fallNext} falling and ${tally.riseAt} of ${tally.riseAt + tally.riseNext} rising edges (its accumulated step time); core ${core.r.toFixed(3)} W0`,
+    );
+  }
   if (worstV > 1) problems.push(`V ${worstV.toFixed(2)} W0 (${whereV})`);
   if (worstI > 1) problems.push(`I ${worstI.toFixed(2)} W0 (${whereI})`);
   if (skipped > 2 * edgeCount + 2) problems.push(`${skipped} frames a logic level apart (edges ${edgeCount})`);
@@ -438,9 +663,10 @@ function judge(b: Board): Result {
     if (armedAt === null) problems.push("PIO: the marker never rose on the core");
     else if (!pioVerdict[0]?.startsWith("ok")) problems.push(`PIO vs datasheet: ${pioVerdict.slice(0, 3).join("; ") || "no burst judged"}`);
   }
-  const verdict = problems.length > 0 ? "FAIL" : bitEqual && allLagExact && skipped === 0 && !b.adc ? "IDENTICAL" : "AGREES";
+  if (selfCheck > 1e-3) problems.push(`the per-pin split misses the board's current by ${selfCheck.toExponential(2)} W0 (${selfWhere})`);
+  const verdict = problems.length > 0 ? "FAIL" : bitEqual && allLagExact && skipped === 0 && r172Frames === 0 && !b.adc && !b.rc ? "IDENTICAL" : "AGREES";
   const cdc = b.adc ? "" : `, CDC ${coreSerial === tap.transcript ? "equal" : "differs"} (${tap.transcript.length} bytes, ends ${JSON.stringify(tap.transcript.slice(-24))})`;
-  const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step off the alignment), skipped ${skipped}/${compared + skipped}, pad-change frames ${changeFrames}${cdc}${adcFigures}${b.pio ? `, PIO ${pioVerdict[0] ?? "-"}` : ""}`;
+  const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step off the alignment), skipped ${skipped}/${compared + skippedFrames.length}${b.adc ? ` (+${r172Frames} on ${b.adc.pin}'s R172 offsets)` : ""}, pad-change frames ${changeFrames}, rail-move frames ${railFrames}, mixed U1 frames ${mixedFrames}${mixedFrames > 0 ? ` (pull read whole at k, outside rail-move frames, ${pullAtK.toFixed(2)} W0${pullAtK > 1 ? ` ${pullAtKWhere}` : ""})` : ""}, split check ${selfCheck.toExponential(1)} W0${cdc}${adcFigures}${rcFigures}${b.pio ? `, PIO ${pioVerdict[0] ?? "-"}` : ""}`;
   const detail = verdict === "FAIL" ? `${problems.slice(0, 4).join("; ")} | ${figures}` : `${figures}${worstV > 0 ? ` | worst V ${whereV}` : ""}`;
   core.dispose();
   return { name: b.name, verdict, detail, classicMs: tClassic / seconds, coreMs: tCore / seconds };
@@ -461,6 +687,7 @@ async function main(): Promise<void> {
     results.push(r);
     console.log(`${r.verdict.padEnd(9)} ${r.name.padEnd(14)} ${r.detail}`);
   }
+  if (divergenceRows.length > 0) console.log(`\nDIVERGENCE ROWS (R174)\n${divergenceRows.join("\n")}`);
   console.log("\nTIMING (ms of wall time per simulated second)");
   for (const r of results) if (r.classicMs !== undefined) console.log(`${r.name.padEnd(14)} classic ${r.classicMs.toFixed(0).padStart(8)} core ${r.coreMs!.toFixed(0).padStart(8)}`);
   const count = (v: Result["verdict"]): number => results.filter((r) => r.verdict === v).length;
