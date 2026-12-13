@@ -174,8 +174,10 @@ pub struct PinEvent {
 #[derive(Clone)]
 pub struct Rp2040 {
     pub cpu: Cpu,
-    pub bootrom: Vec<u32>,
-    pub sram: Vec<u8>,
+    /// W7-R7c: shared by every clone (written only by `load_bootrom`).
+    pub bootrom: std::rc::Rc<Vec<u32>>,
+    /// W7-R7c: copy-on-write pages (`snap::Sram`).
+    pub sram: snap::Sram,
     /// R7: SRAM pages (`snap::PAGE` bytes) stored to since the last
     /// snapshot or restore, one bit each; the delta snapshot copies only
     /// these. Every bus store marks its page; code that writes `sram`
@@ -236,8 +238,8 @@ impl Rp2040 {
     pub fn new() -> Self {
         let mut m = Rp2040 {
             cpu: Cpu::new(),
-            bootrom: vec![0; BOOTROM_WORDS],
-            sram: vec![0; SRAM_BYTES],
+            bootrom: std::rc::Rc::new(vec![0; BOOTROM_WORDS]),
+            sram: snap::Sram::new(),
             sram_dirty: [!0; 2],
             flash: std::rc::Rc::new(vec![0; FLASH_BYTES]),
             flash_written: Default::default(),
@@ -309,7 +311,7 @@ impl Rp2040 {
     /// `RP2040.loadBootrom()`.
     pub fn load_bootrom(&mut self, words: &[u32]) {
         let n = words.len().min(BOOTROM_WORDS);
-        self.bootrom[..n].copy_from_slice(&words[..n]);
+        std::rc::Rc::make_mut(&mut self.bootrom)[..n].copy_from_slice(&words[..n]);
         self.reset();
     }
 

@@ -291,7 +291,7 @@ fn mpy_board(script: &str, reference: bool) -> PicoBoard {
         b.m.set_pio_sim_time(false);
         b.m.host_turn_steps = super::board::PIO_HOST_TURN_STEPS;
     }
-    let mut run = |b: &mut PicoBoard, end: f64| loop {
+    let run = |b: &mut PicoBoard, end: f64| loop {
         match b.advance(end, false) {
             Stop::Deadline => break,
             Stop::Halt(h) => panic!("halted {h:?} at {} ns", b.nanos()),
@@ -353,6 +353,13 @@ fn pio_cost_on_a_micropython_board() {
     for (name, script, pin) in [("blink", MPY_BLINK, 25), ("ws2812", MPY_WS2812, 2)] {
         for reference in [true, false] {
             let mut b = mpy_board(script, reference);
+            {
+                use crate::snapshot::HeapBytes;
+                let mut w = crate::snapshot::Walk::default();
+                let live = b.heap_bytes(&mut w);
+                let copy = b.clone();
+                eprintln!("{name}: board {live} heap bytes live, a clone allocates {}", copy.heap_bytes(&mut w));
+            }
             let (_, _) = measure(&mut b, 5.0, pin);
             let mut wall = f64::MAX;
             let mut edges = Vec::new();
@@ -372,4 +379,33 @@ fn pio_cost_on_a_micropython_board() {
             );
         }
     }
+}
+
+// ---- Item 2: the family snapshot shares the SRAM pages ---------------------
+
+/// The heap bytes a clone of `host` allocates beyond what it shares with
+/// `host` (the kernel's family snapshot and journal pre-image are clones).
+fn clone_bytes(host: &PicoHost) -> (usize, usize) {
+    use crate::snapshot::HeapBytes;
+    let mut w = crate::snapshot::Walk::default();
+    let live = host.heap_bytes(&mut w);
+    let copy = host.clone();
+    (live, copy.heap_bytes(&mut w))
+}
+
+#[test]
+fn a_family_snapshot_of_a_pico_does_not_copy_its_sram() {
+    let mut h = pio_wait_host();
+    h.service(1.0, true, |_| Some(false), |_| None);
+    let (live, snap) = clone_bytes(&h);
+    eprintln!("Pico host: {live} heap bytes live, a clone allocates {snap}");
+    // 264 KiB of SRAM (66 pages of 4 KiB) and the 16 KiB boot ROM are shared
+    // copy-on-write; what is left is the machine's small state (USB DPRAM).
+    assert!(snap < 16 * 1024, "a clone allocates {snap} bytes");
+    // Copy-on-write: a store after the clone copies one page, and the clone
+    // keeps the old byte.
+    let copy = h.clone();
+    h.board.m.write_u32(0x2000_8000, 0x1234_5678);
+    assert_eq!(copy.board.m.peek_u32(0x2000_8000), 0);
+    assert_eq!(h.board.m.peek_u32(0x2000_8000), 0x1234_5678);
 }

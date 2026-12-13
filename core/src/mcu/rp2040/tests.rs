@@ -854,7 +854,7 @@ fn bkpt_and_udf_stop_with_their_code() {
 #[test]
 fn memory_map_regions() {
     let mut m = Rp2040::new();
-    m.bootrom[1] = 0xcafe_f00d;
+    std::rc::Rc::make_mut(&mut m.bootrom)[1] = 0xcafe_f00d;
     assert_eq!(m.read_u32(4), 0xcafe_f00d);
     std::rc::Rc::make_mut(&mut m.flash)[0x10..0x14].copy_from_slice(&0x0102_0304u32.to_le_bytes());
     // Flash is read through four mirrors.
