@@ -258,29 +258,29 @@ fn blink_host() -> PicoHost {
 #[test]
 fn the_host_shows_an_edge_only_when_its_time_comes() {
     let mut h = blink_host();
-    let low = |_: usize| false;
+    let low = |_: usize| Some(false);
     // The set lands at the start; the clear 5 cycles (40 ns) on.
-    assert!(h.service(1.0, true, low, |_| 0.0));
+    assert!(h.service(1.0, true, low, |_| None));
     assert_eq!(h.shown(LED as usize), sio::PIN_HIGH);
     let t = h.next_time().unwrap();
     assert!((t - (1.0 + 40e-9)).abs() < 1e-15, "{t}");
-    assert!(!h.service(1.0 + 20e-9, true, low, |_| 0.0));
+    assert!(!h.service(1.0 + 20e-9, true, low, |_| None));
     assert_eq!(h.shown(LED as usize), sio::PIN_HIGH);
-    assert!(h.service(t, true, low, |_| 0.0));
+    assert!(h.service(t, true, low, |_| None));
     assert_eq!(h.shown(LED as usize), sio::PIN_LOW);
 }
 
 #[test]
 fn the_host_serves_a_read_with_the_level_at_its_instant() {
     let mut h = blink_host();
-    h.service(1.0, true, |_| false, |_| 0.0);
+    h.service(1.0, true, |_| Some(false), |_| None);
     let t_clear = h.next_time().unwrap();
-    h.service(t_clear, true, |_| false, |_| 0.0);
+    h.service(t_clear, true, |_| Some(false), |_| None);
     // The read is due one cycle after the clear (48 ns).
     let t_read = h.next_time().unwrap();
     assert!((t_read - (1.0 + 48e-9)).abs() < 1e-15, "{t_read}");
     assert_eq!(h.board.m.cpu.r[2], 0);
-    h.service(t_read, true, |pin| pin == 14, |_| 0.0);
+    h.service(t_read, true, |pin| Some(pin == 14), |_| None);
     assert_eq!(h.board.m.cpu.r[2] & (1 << 14), 1 << 14);
     // Then it spins: the next stop is the horizon, on the first
     // instruction boundary at or past it.
@@ -291,10 +291,10 @@ fn the_host_serves_a_read_with_the_level_at_its_instant() {
 #[test]
 fn an_unpowered_host_does_not_run_and_resumes_at_power_up() {
     let mut h = blink_host();
-    assert!(!h.service(1.0, false, |_| false, |_| 0.0));
+    assert!(!h.service(1.0, false, |_| Some(false), |_| None));
     assert_eq!(h.next_time(), None);
     assert_eq!(h.board.nanos(), 0.0);
-    assert!(h.service(2.0, true, |_| false, |_| 0.0));
+    assert!(h.service(2.0, true, |_| Some(false), |_| None));
     let t = h.next_time().unwrap();
     assert!((t - (2.0 + 40e-9)).abs() < 1e-12, "{t}");
 }
@@ -351,4 +351,63 @@ fn a_pop_over_gpio_in_stops_before_any_access() {
     assert_eq!((b.m.warnings, b.m.cpu.sp()), (w0, SIO + 4));
     assert_eq!(b.advance(1e6, true), Stop::Deadline);
     assert_eq!((b.m.warnings, b.m.cpu.sp()), (w0 + 1, SIO + 16));
+}
+
+/// A host whose GP14 raises IO_IRQ_BANK0 on a rising edge; the handler sets
+/// the LED and spins; the main program spins.
+fn irq_host() -> PicoHost {
+    const TABLE: u32 = RAM + 0x8000;
+    const HANDLER: u32 = CODE + 0x100;
+    let mut m = led_machine(&[B_SELF]);
+    m.write_u16(HANDLER, str_imm(1, 0, 5) as u32); // GPIO_OUT_SET
+    m.write_u16(HANDLER + 2, B_SELF as u32);
+    m.write_u32(TABLE + 4 * (16 + 13), HANDLER | 1);
+    m.write_u32(0xe000_ed08, TABLE); // VTOR
+    m.write_u32(0xe000_e100, 1 << 13); // NVIC_ISER: IO_IRQ_BANK0
+    m.write_u32(IO_BANK0 + 8 * 14 + 4, 5);
+    m.write_u32(0x4001_c000 + 4 + 4 * 14, 0x56);
+    m.write_u32(IO_BANK0 + 0x104, 0x8 << 24); // PROC0_INTE1: GPIO14 EDGE_HIGH
+    PicoHost::new(PicoBoard::from_machine(m), 1.0)
+}
+
+#[test]
+fn an_interrupt_input_is_given_at_the_instant_it_changes() {
+    let mut h = irq_host();
+    assert_eq!(h.board.interrupt_inputs(), 1 << 14);
+    h.service(1.0, true, |_| Some(false), |_| None);
+    // The board has run ahead to its horizon; GP14 rises 100 us in.
+    let t = 1.0 + 100e-6;
+    // rp2040js takes the exception and runs the handler's first
+    // instruction in one step, so the LED's edge is at the input's instant:
+    // shown at once, not at the horizon the board had run to.
+    assert!(h.service(t, true, |pin| Some(pin == 14), |_| None), "the LED is shown on at once");
+    assert_eq!(h.shown(LED as usize), sio::PIN_HIGH);
+}
+
+
+#[test]
+fn a_board_from_record_images_starts_at_the_xip_base_with_adc4_seeded() {
+    let b = PicoBoard::from_images(&[0x2004_2000, 0xef], &[0xe7fe_e7fe, 0x1234_5678]);
+    assert_eq!(b.m.cpu.r[15], 0x1000_0000);
+    assert_eq!(b.m.bootrom[1], 0xef);
+    assert_eq!(b.m.flash[4..8], 0x1234_5678u32.to_le_bytes());
+    assert_eq!(b.m.periph.adc.channel_values[4], 876.0);
+    // No reset clears it (classic re-seeds on its wrapper's reset).
+    let mut b = b;
+    b.m.reset();
+    assert_eq!(b.m.periph.adc.channel_values[4], 876.0);
+}
+
+#[test]
+fn a_read_gives_no_level_to_a_driving_gpio() {
+    let mut h = blink_host();
+    let high = |_: usize| Some(true);
+    let mut t = 1.0;
+    // Serve to the GPIO_IN read (the LED is driven LOW by then).
+    for _ in 0..4 {
+        h.service(t, true, high, |_| None);
+        t = h.next_time().unwrap();
+    }
+    assert!(h.board.m.sio.gpio[14].raw_input_value);
+    assert!(!h.board.m.sio.gpio[LED as usize].raw_input_value, "classic skips a driving pin");
 }

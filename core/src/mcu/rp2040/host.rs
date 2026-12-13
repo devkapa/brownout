@@ -18,10 +18,18 @@
 //! queued with its time and shown when the kernel reaches it. The run-ahead
 //! stops at a read, an ADC sample or the HORIZON.
 //!
+//! Interrupt inputs (W7-R7 P2): a GPIO whose IO_BANK0 interrupt is enabled
+//! is a sync point. While any is, each run-ahead starts from a delta
+//! snapshot of the board (`board.rs`, `snap.rs`), and a level the circuit
+//! changes there before the board's next stop rewinds the board to the
+//! snapshot, replays it to the change's instant (no input is given inside a
+//! run-ahead, so the replay is the run it made) and gives the level then.
+//!
 //! Power: an unpowered board does not run and its clock is lost, so on
 //! power-up its time resumes at the power-up instant (as the AVR host).
 
-use super::board::{PicoBoard, Stop, GPIO_PINS};
+use super::board::{BoardSnapshot, PicoBoard, Stop, GPIO_PINS};
+use super::sio::{PIN_HIGH, PIN_LOW};
 
 /// The longest the board runs ahead without a stop (1 ms of simulated
 /// time), as the AVR host's HORIZON_CYCLES.
@@ -45,6 +53,17 @@ pub struct PicoHost {
     queued: Vec<(f64, u32, u32)>,
     shown: [u32; GPIO_PINS],
     off: bool,
+    /// The board at the current run-ahead's start, taken while it has an
+    /// interrupt input (module doc).
+    checkpoint: Option<BoardSnapshot>,
+    /// How many of `queued`'s last entries the current run-ahead made.
+    ahead: usize,
+}
+
+impl std::fmt::Debug for PicoHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PicoHost").field("nanos", &self.board.nanos()).field("pending", &self.pending).field("off", &self.off).finish()
+    }
 }
 
 impl PicoHost {
@@ -55,7 +74,7 @@ impl PicoHost {
             *s = board.drive_state(pin);
         }
         let origin_nanos = board.nanos();
-        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false }
+        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0 }
     }
 
     pub fn time_of(&self, nanos: f64) -> f64 {
@@ -64,6 +83,54 @@ impl PicoHost {
 
     fn nanos_at(&self, t: f64) -> f64 {
         self.origin_nanos + (t - self.origin_time) * 1e9
+    }
+
+    /// The GPIOs whose level is a sync point (`PicoBoard::interrupt_inputs`).
+    pub fn interrupt_inputs(&self) -> u32 {
+        self.board.interrupt_inputs()
+    }
+
+    /// Gives every GPIO not driving the level the circuit has on it (classic
+    /// `_sampleArduinoInputs` skips an output, and the pins not on the
+    /// header, `level` `None`).
+    fn give_levels(&mut self, level: &impl Fn(usize) -> Option<bool>) {
+        for pin in 0..GPIO_PINS {
+            let drive = self.board.drive_state(pin);
+            if drive == PIN_HIGH || drive == PIN_LOW {
+                continue;
+            }
+            if let Some(l) = level(pin) {
+                self.board.set_input(pin, l);
+            }
+        }
+    }
+
+    /// Whether an interrupt input's level differs from what the board was
+    /// last given, and the board has run past `now`: then it goes back to
+    /// its run-ahead's start and on to `now` (module doc).
+    fn rewind_for_inputs(&mut self, now: f64, level: &impl Fn(usize) -> Option<bool>) -> bool {
+        let watch = self.board.interrupt_inputs();
+        if watch == 0 || self.time_of(self.board.nanos()) <= now {
+            return false;
+        }
+        let differs = (0..GPIO_PINS).any(|pin| watch & (1 << pin) != 0 && level(pin).is_some_and(|l| l != self.board.m.sio.gpio[pin].raw_input_value));
+        let Some(check) = self.checkpoint.as_ref() else { return false };
+        if !differs {
+            return false;
+        }
+        self.board.restore(check);
+        self.board.take_edges();
+        self.queued.truncate(self.queued.len() - self.ahead);
+        self.ahead = 0;
+        let end = self.nanos_at(now);
+        // The run-ahead made no stop before `now` (its first is past it),
+        // so the replay to `now` makes none either.
+        let _ = self.board.advance(end, false);
+        for e in self.board.take_edges() {
+            let t = self.time_of(e.nanos).max(now);
+            self.queued.push((t, e.pin, e.state));
+        }
+        true
     }
 
     /// The drive state (`GPIOPinState`) the circuit sees on GPIO `pin`.
@@ -88,7 +155,9 @@ impl PicoHost {
     /// read or ADC sample due at `now`, and runs ahead to the next stop.
     /// Returns whether a shown drive state changed. A second call at the
     /// same `now` finds nothing due.
-    pub fn service(&mut self, now: f64, powered: bool, level: impl Fn(usize) -> bool, adc: impl Fn(usize) -> f64) -> bool {
+    /// `level(gpio)` and `adc(channel)` are `None` for a GPIO or channel the
+    /// circuit does not reach (it keeps what it had).
+    pub fn service(&mut self, now: f64, powered: bool, level: impl Fn(usize) -> Option<bool>, adc: impl Fn(usize) -> Option<f64>) -> bool {
         if !powered {
             self.off = true;
             return false;
@@ -111,30 +180,39 @@ impl PicoHost {
                 }
             }
         }
+        if self.rewind_for_inputs(now, &level) {
+            // The board stands at `now`: give it the levels there, then run
+            // ahead afresh.
+            self.pending = Some((now, Due::Read));
+        }
         let mut changed = self.show_due(now);
         loop {
             match self.pending {
                 Some((at, due)) if at <= now => {
                     self.pending = None;
-                    match due {
-                        Due::Read => {
-                            for pin in 0..GPIO_PINS {
-                                self.board.set_input(pin, level(pin));
-                            }
+                    // An interrupt input changed at any stop is given
+                    // before the board goes on, a read's levels always.
+                    if due == Due::Read || self.board.interrupt_inputs() != 0 {
+                        self.give_levels(&level);
+                    }
+                    if let Due::Adc(ch) = due {
+                        if let Some(v) = adc(ch as usize) {
+                            self.board.set_adc(ch as usize, v);
                         }
-                        Due::Adc(ch) => self.board.set_adc(ch as usize, adc(ch as usize)),
-                        Due::Horizon => {}
                     }
                 }
                 Some(_) => break,
                 None => {}
             }
             let end = self.nanos_at(now + HORIZON);
+            self.checkpoint = if self.board.interrupt_inputs() != 0 { Some(self.board.snapshot()) } else { None };
+            self.ahead = 0;
             let stop = self.board.advance(end, false);
             let at = self.time_of(self.board.nanos());
             for e in self.board.take_edges() {
                 let t = self.time_of(e.nanos).max(now);
                 self.queued.push((t, e.pin, e.state));
+                self.ahead += 1;
             }
             self.pending = match stop {
                 Stop::InputRead { .. } => Some((at, Due::Read)),
@@ -154,6 +232,7 @@ impl PicoHost {
     fn show_due(&mut self, now: f64) -> bool {
         let n = self.queued.iter().take_while(|e| e.0 <= now).count();
         let mut changed = false;
+        self.ahead = self.ahead.min(self.queued.len() - n);
         for (_, pin, state) in self.queued.drain(..n) {
             let p = pin as usize;
             if p < GPIO_PINS && self.shown[p] != state {
@@ -189,6 +268,8 @@ impl crate::snapshot::HeapBytes for PicoHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.queued, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shown, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.off, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.checkpoint, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ahead, w); }
         n
     }
 }

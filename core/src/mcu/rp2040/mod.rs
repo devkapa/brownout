@@ -24,6 +24,7 @@
 //! first access with a [`Stop`] naming it, instead of guessing at its
 //! behaviour.
 
+#[cfg(feature = "rp2040-test")]
 pub mod abi;
 pub mod adc;
 pub mod board;
@@ -62,6 +63,8 @@ mod r5_tests;
 mod r6_tests;
 #[cfg(test)]
 mod r7_tests;
+#[cfg(all(test, feature = "avr"))]
+mod r7_kernel_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

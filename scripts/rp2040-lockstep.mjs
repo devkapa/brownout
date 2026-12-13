@@ -90,7 +90,7 @@ function build() {
   const jobs = process.env.CARGO_BUILD_JOBS || "3";
   const r = spawnSync(
     "cargo",
-    ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "rp2040", "--target-dir", targetDir, "-j", jobs],
+    ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "rp2040-test", "--target-dir", targetDir, "-j", jobs],
     { cwd: coreDir, stdio: "inherit" },
   );
   if (r.status !== 0) {

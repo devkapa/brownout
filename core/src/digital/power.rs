@@ -64,6 +64,11 @@ pub const BOARD_POWER_FLOOR: f64 = f64::from_bits(BOARD_POWERED_V.to_bits() + 1)
 /// ([`board_wake_ceiling`]). Not a power gate: [`powered`] has no ceiling.
 pub const BOARD_SUPPLY_ABS_MAX: f64 = 6.0;
 
+/// The RP2040's IOVDD absolute maximum (RP2040 datasheet 5.5.3.1, Table
+/// 622: -0.5 V to 3.63 V), classic `MCU_SUPPLY_RATINGS.raspberry_pi_pico`
+/// on the Pico's `3v3` (W7-R7 P2).
+pub const PICO_SUPPLY_ABS_MAX: f64 = 3.63;
+
 /// The supply level past which a rising step is cut so the board is
 /// evaluated at the crossing (W4AVR-27): [`BOARD_SUPPLY_ABS_MAX`] for a
 /// board, none (infinite) for anything else. Read only by the stepped
@@ -74,7 +79,11 @@ pub const BOARD_SUPPLY_ABS_MAX: f64 = 6.0;
 #[inline(always)]
 pub(crate) fn board_wake_ceiling(ic: &IcRecord) -> f64 {
     if is_board(ic) {
-        BOARD_SUPPLY_ABS_MAX
+        if super::is_pico_board(ic.kind) {
+            PICO_SUPPLY_ABS_MAX
+        } else {
+            BOARD_SUPPLY_ABS_MAX
+        }
     } else {
         f64::INFINITY
     }
@@ -104,7 +113,10 @@ pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
     // Classic `_arduinoPowered`: strictly above 3 V, no upper bound
     // (supply_overvoltage is a later phase's failure, not a power gate),
     // whatever its pins. Anything else here has an open supply pin.
-    is_board(ic) && v_supply_raw > BOARD_POWERED_V
+    // `vcc_min * 0.9` is BOARD_POWER_FLOOR for an AVR board, so this is
+    // its `> BOARD_POWERED_V` exactly; a Pico's is -inf or +inf (USB on or
+    // off, W7-R7 P2).
+    is_board(ic) && v_supply_raw >= ic.vcc_min * 0.9
 }
 
 /// Whether `ic` is an MCU board's record: [`super::is_mcu_board`] as one

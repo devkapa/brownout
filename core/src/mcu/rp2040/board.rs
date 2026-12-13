@@ -42,6 +42,11 @@ pub const GPIO_PINS: usize = 30;
 /// steps, as `scripts/rp2040-lockstep.mjs` does on both sides.
 pub const PIO_HOST_TURN_STEPS: u64 = 1000;
 
+/// RP2040 datasheet 4.9.5 (classic rp2040.ts `ADC_TEMP_SENSOR_COUNTS_27C`):
+/// the sensor's Vbe of 0.706 V at 27 C against 3.3 V, `round(0.706 / 3.3 *
+/// 4095)` counts.
+pub const ADC_TEMP_SENSOR_COUNTS_27C: f64 = 876.0;
+
 /// Why `advance` returned.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stop {
@@ -83,10 +88,29 @@ impl PicoBoard {
         Self::from_machine(m)
     }
 
+    /// W7-R7 P2: a board from a kind-102 record's images: the boot ROM
+    /// words and the flash image (u32 words from the XIP base), the PC at
+    /// the XIP base as [`PicoBoard::new`] has it.
+    pub fn from_images(bootrom: &[u32], flash: &[u32]) -> Self {
+        let mut m = Rp2040::new();
+        m.load_bootrom(bootrom);
+        let bytes = m.flash_mut(0, 0);
+        for (i, w) in flash.iter().enumerate().take(bytes.len() / 4) {
+            bytes[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        m.cpu.r[15] = 0x1000_0000;
+        m.periph.cdc.hold_reads = true;
+        Self::from_machine(m)
+    }
+
     /// A board around a machine the caller has set up (tests, and images
     /// that are not a UF2): its flash is sealed as it stands.
     pub fn from_machine(mut m: Rp2040) -> Self {
         m.pin_events.clear();
+        // Classic rp2040.ts: ADC4, the temperature sensor, held at 27 C
+        // (the engine never feeds it; rp2040js starts it at 0 counts). No
+        // reset clears a channel value, so the seed holds across resets.
+        m.adc_set_channel(4, ADC_TEMP_SENSOR_COUNTS_27C);
         // PIO pacing: the reference's host turn every PIO_HOST_TURN_STEPS
         // steps (the lock-step harness's), until the R7 PIO decision.
         m.host_turn_steps = PIO_HOST_TURN_STEPS;
@@ -117,6 +141,14 @@ impl PicoBoard {
     /// as classic's `adc.channelValues`).
     pub fn set_adc(&mut self, channel: usize, value: f64) {
         self.m.adc_set_channel(channel, value);
+    }
+
+    /// W7-R7 P2: the GPIOs whose IO_BANK0 interrupt is enabled for the
+    /// core (PROC0_INTE, any of level low/high, edge low/high): a level the
+    /// circuit changes there can raise an interrupt, so the host gives it
+    /// at the instant it changes, not at the program's next read.
+    pub fn interrupt_inputs(&self) -> u32 {
+        self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i)
     }
 
     /// The drive state rp2040js reports for GPIO `pin` (`GPIOPinState`).

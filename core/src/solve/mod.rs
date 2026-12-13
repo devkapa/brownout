@@ -4321,7 +4321,9 @@ impl PartitionedSolver {
     #[cfg(feature = "avr")]
     fn apply_board_watches(&mut self, device: DeviceId, pins: u32) {
         let Some((_, ic)) = self.ics.iter().find(|(d, _)| *d == device.0 as usize).cloned() else { return };
-        for pin in 0..crate::mcu::avr::board::BOARD_PINS.min(ic.logic.len()) {
+        // W7-R7 P2: a Pico's watches cover its 27 GPIO pins.
+        let pins_max = if digital::is_pico_board(ic.kind) { crate::kinds::PICO_LOGIC_PINS } else { crate::mcu::avr::board::BOARD_PINS };
+        for pin in 0..pins_max.min(ic.logic.len()) {
             let node = ic.logic[pin].node;
             let stepped = self.local_index.get(node).copied().flatten().and_then(|(p, _)| self.partition_kinds.get(p).copied()) == Some(PartitionKind::Stepped);
             if !stepped {

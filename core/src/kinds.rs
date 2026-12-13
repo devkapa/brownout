@@ -99,6 +99,9 @@ pub const THERMAL: u32 = 91;
 /// have no shape and the reader rejects them as unknown kinds.
 pub const ARDUINO_UNO: u32 = 100;
 pub const ARDUINO_NANO: u32 = 101;
+/// W7-R7 P2: the Raspberry Pi Pico (`Family::Pico`, `mcu::rp2040`). Only with
+/// both `avr` (the board machinery) and `rp2040` (the machine).
+pub const RASPBERRY_PI_PICO: u32 = 102;
 
 /// A board part's electrical side (W4AVR-30, block 94-99 under the boards'
 /// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
@@ -694,6 +697,70 @@ fn board_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), Str
     Ok(())
 }
 
+/// The Pico's logic pins (classic rp2040.ts `PIN_MAP` order): `gp0..gp22`,
+/// `gp25` (the LED), `gp26..gp28` (ADC0-2).
+pub const PICO_LOGIC_PINS: usize = 27;
+
+/// The GPIO behind Pico logic pin `i`.
+pub fn pico_gpio(i: usize) -> usize {
+    match i {
+        0..=22 => i,
+        23 => 25,
+        _ => i + 2,
+    }
+}
+
+/// The most boot ROM words a Pico record carries (16 KiB).
+pub const PICO_BOOTROM_WORDS: usize = 4096;
+/// The most flash words a Pico record carries (2 MiB, the Pico's W25Q16JV).
+pub const PICO_FLASH_WORDS: usize = 1 << 19;
+
+/// A Pico (W7-R7 P2): `3v3`, `gnd`, then [`PICO_LOGIC_PINS`]; params as a
+/// board's (`vcc` is the regulator's setpoint, 3.3 V); the blob is
+/// `[slotBase, pinFlags x 27, n, bootrom words x n, flash words...]`, each
+/// word a u32 (the flash image from its XIP base, little-endian).
+#[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
+fn pico_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
+    let logic = pin_count.saturating_sub(2);
+    let head = &blob[..=logic];
+    board_flags_check(params, head)?;
+    let n = blob.get(1 + logic).copied().unwrap_or(-1.0);
+    if !is_code_in(n, PICO_BOOTROM_WORDS as u32) {
+        return Err(format!("boot ROM length must be an integer in [0, {PICO_BOOTROM_WORDS}], got {n}"));
+    }
+    let rest = &blob[2 + logic..];
+    if rest.len() < n as usize || rest.len() - n as usize > PICO_FLASH_WORDS {
+        return Err(format!("expected {n} boot ROM words and at most {PICO_FLASH_WORDS} flash words, got {}", rest.len()));
+    }
+    if let Some(bad) = rest.iter().find(|v| !is_code_in(**v, u32::MAX)) {
+        return Err(format!("boot ROM and flash words must be u32 integers, got {bad}"));
+    }
+    Ok(())
+}
+
+/// A board's params and its `[slotBase, pinFlags...]` head ([`board_check`]'s
+/// first rules, shared with [`pico_check`]).
+#[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
+fn board_flags_check(params: &[f64], head: &[f64]) -> Result<(), String> {
+    use board_param::*;
+    if !(params[VCC] > 0.0) {
+        return Err(format!("vcc must be > 0, got {}", params[VCC]));
+    }
+    if !is_switch_value(params[USB_POWER]) {
+        return Err(format!("usb_power must be 0 or 1, got {}", params[USB_POWER]));
+    }
+    if params[IDLE_CURRENT] < 0.0 {
+        return Err(format!("idle_current must be >= 0, got {}", params[IDLE_CURRENT]));
+    }
+    if !is_code_in(head[0], u32::MAX) {
+        return Err(format!("slot base must be a non-negative integer, got {}", head[0]));
+    }
+    if let Some(bad) = head[1..].iter().find(|v| !is_code_in(**v, PIN_FLOATING_INPUT | PIN_OPEN_COLLECTOR)) {
+        return Err(format!("pin flags must be an integer in [0, 3], got {bad}"));
+    }
+    Ok(())
+}
+
 /// `led` params (core/README.md, "LED and display records").
 pub mod led_param {
     pub const VF: usize = 0;
@@ -1216,6 +1283,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    #[cfg(all(feature = "avr", feature = "rp2040"))]
+    KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(2 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
