@@ -64,7 +64,7 @@ pub unsafe extern "C" fn rp_flash_write(m: *mut Rp2040, offset: u32, ptr: *const
     if off + bytes.len() > mach.flash.len() {
         return -1;
     }
-    mach.flash[off..off + bytes.len()].copy_from_slice(bytes);
+    mach.flash_mut(off, bytes.len())[off..off + bytes.len()].copy_from_slice(bytes);
     mach.mark_flash_dirty(off, bytes.len());
     0
 }
@@ -163,6 +163,7 @@ pub unsafe extern "C" fn rp_sram_write(m: *mut Rp2040, offset: u32, ptr: *const 
         return -1;
     }
     mach.sram[off..off + bytes.len()].copy_from_slice(bytes);
+    mach.mark_sram_dirty(off, bytes.len());
     0
 }
 
@@ -207,6 +208,8 @@ pub unsafe extern "C" fn rp_stop_kind(m: *mut Rp2040) -> u32 {
         Some(Stop::OutOfRange { .. }) => 4,
         Some(Stop::Break { .. }) => 5,
         Some(Stop::Idle) => 6,
+        Some(Stop::InputRead { .. }) => 7,
+        Some(Stop::AdcSample) => 8,
     }
 }
 
@@ -221,7 +224,8 @@ pub unsafe extern "C" fn rp_stop_address(m: *mut Rp2040) -> u32 {
         Some(Stop::Peripheral { address, .. })
         | Some(Stop::UsbDpram { address })
         | Some(Stop::UnalignedRead { address })
-        | Some(Stop::OutOfRange { address }) => address,
+        | Some(Stop::OutOfRange { address })
+        | Some(Stop::InputRead { address }) => address,
         Some(Stop::Break { code }) => code,
         _ => 0,
     }

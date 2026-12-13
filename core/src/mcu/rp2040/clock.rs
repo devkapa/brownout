@@ -28,6 +28,7 @@ pub enum AlarmId {
     AdcMulti,
 }
 
+#[derive(Clone)]
 pub struct Clock {
     pub nanos: f64,
     /// The reference's linked list, earliest first. A new alarm goes before
@@ -105,6 +106,7 @@ pub enum TimerMode {
 /// `Timer32`. The listener list is the caller's job: every method that the
 /// reference ends with `updated()` returns, and the owner then runs its
 /// listeners (in R1 SysTick's periodic alarm is the only one).
+#[derive(Clone)]
 pub struct Timer32 {
     pub base_value: f64,
     pub base_nanos: f64,
@@ -220,6 +222,7 @@ impl Timer32 {
 
 /// `Timer32PeriodicAlarm` state; scheduling lives with the owner, which
 /// knows its alarm id.
+#[derive(Clone)]
 pub struct PeriodicAlarm {
     pub target_value: f64,
     pub enabled: bool,
@@ -277,6 +280,16 @@ impl crate::snapshot::HeapBytes for AlarmId {
     }
 }
 
+impl crate::snapshot::HeapBytes for Clock {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nanos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.alarms, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for TimerMode {
     #[allow(unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -285,5 +298,30 @@ impl crate::snapshot::HeapBytes for TimerMode {
             TimerMode::Decrement => 0,
             TimerMode::ZigZag => 0,
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Timer32 {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.base_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.base_nanos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.top_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.prescaler_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.mode, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.enabled, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.base_freq, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for PeriodicAlarm {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.target_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.enabled, w); }
+        n
     }
 }

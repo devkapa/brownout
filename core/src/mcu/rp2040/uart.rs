@@ -48,6 +48,7 @@ pub struct UartEvent {
     pub nanos: f64,
 }
 
+#[derive(Clone)]
 pub struct Uart {
     pub ctrl: u32,
     pub line_ctrl: u32,
@@ -201,6 +202,21 @@ impl crate::snapshot::HeapBytes for UartEvent {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kind, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.value, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.nanos, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Uart {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ctrl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.line_ctrl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_fifo, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_status, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_div, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.frac_div, w); }
         n
     }
 }

@@ -331,6 +331,7 @@ impl StateMachine {
     }
 }
 
+#[derive(Clone)]
 pub struct Pio {
     pub instructions: [u32; 32],
     pub machines: [StateMachine; 4],
@@ -1346,6 +1347,30 @@ impl crate::snapshot::HeapBytes for StateMachine {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wait_index, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wait_polarity, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wait_delay, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Pio {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.instructions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.machines, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stopped, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fdebug, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_stall, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_stall, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.input_sync_bypass, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_values, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_directions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.old_pin_values, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.old_pin_directions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq0_int_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq0_int_force, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq1_int_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq1_int_force, w); }
         n
     }
 }

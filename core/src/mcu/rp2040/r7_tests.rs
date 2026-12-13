@@ -1,0 +1,300 @@
+//! R7 phase P1: the run-ahead board (`board.rs`) and the delta snapshots
+//! (`snap.rs`). Programs are hand-assembled Thumb in SRAM, as `tests.rs`.
+
+use super::board::{PicoBoard, Stop};
+use super::snap::{PAGE, SRAM_PAGES};
+use super::*;
+
+const RAM: u32 = 0x2000_0000;
+const CODE: u32 = 0x2000_1000;
+const SIO: u32 = 0xd000_0000;
+const IO_BANK0: u32 = 0x4001_4000;
+const ADC: u32 = 0x4004_c000;
+const LED: u32 = 25;
+
+fn str_imm(rt: u32, rn: u32, imm5: u32) -> u16 {
+    (0x6000 | (imm5 << 6) | (rn << 3) | rt) as u16
+}
+fn ldr_imm(rt: u32, rn: u32, imm5: u32) -> u16 {
+    (0x6800 | (imm5 << 6) | (rn << 3) | rt) as u16
+}
+const NOP: u16 = 0xbf00;
+const B_SELF: u16 = 0xe7fe;
+
+/// A machine running `code` from SRAM with r0 = SIO, r1 = the LED's bit,
+/// GP25 on SIO (FUNCSEL 5) and output-enabled.
+fn led_machine(code: &[u16]) -> Rp2040 {
+    let mut m = Rp2040::new();
+    m.write_u32(IO_BANK0 + 8 * LED + 4, 5);
+    m.write_u32(SIO + 0x024, 1 << LED); // GPIO_OE_SET
+    for (i, h) in code.iter().enumerate() {
+        m.write_u16(CODE + 2 * i as u32, *h as u32);
+    }
+    m.cpu.r[15] = CODE;
+    m.cpu.set_sp(RAM + 0x4_0000);
+    m.cpu.r[0] = SIO;
+    m.cpu.r[1] = 1 << LED;
+    m.pin_events.clear();
+    m
+}
+
+fn blink() -> Vec<u16> {
+    // set; 4 nops; clr; read GPIO_IN into r2; spin.
+    vec![str_imm(1, 0, 5), NOP, NOP, NOP, NOP, str_imm(1, 0, 6), ldr_imm(2, 0, 1), B_SELF]
+}
+
+#[test]
+fn the_board_stops_at_each_edge_at_the_clock_of_the_write() {
+    let mut b = PicoBoard::from_machine(led_machine(&blink()));
+    assert_eq!(b.advance(1e6, true), Stop::Edge);
+    let e = b.take_edges();
+    assert_eq!(e.len(), 1);
+    assert_eq!((e[0].pin, e[0].state, e[0].nanos), (LED, sio::PIN_HIGH, 0.0));
+    assert_eq!(b.advance(1e6, true), Stop::Edge);
+    let e = b.take_edges();
+    // STR to SIO is one cycle (cyclesIO 0), NOP one: the clear is 5 cycles on.
+    assert_eq!((e[0].pin, e[0].state, e[0].nanos), (LED, sio::PIN_LOW, 5.0 * CYCLE_NANOS));
+}
+
+#[test]
+fn edges_are_collected_without_stopping_when_asked() {
+    let mut b = PicoBoard::from_machine(led_machine(&blink()));
+    // The GPIO_IN read still stops the run; the two edges before it do not.
+    assert!(matches!(b.advance(1e6, false), Stop::InputRead { .. }));
+    assert_eq!(b.take_edges().len(), 2);
+}
+
+#[test]
+fn an_input_read_stops_before_the_instruction_and_reads_the_level_set_then() {
+    let mut b = PicoBoard::from_machine(led_machine(&blink()));
+    while b.advance(1e6, true) == Stop::Edge {}
+    // Stopped before the LDR: PC on it, r2 untouched, clock at its start.
+    assert_eq!(b.m.cpu.r[15], CODE + 12);
+    assert_eq!(b.m.cpu.r[2], 0);
+    assert_eq!(b.nanos(), 6.0 * CYCLE_NANOS);
+    // GP14 as an input (FUNCSEL SIO, IE is on at reset); the host's level
+    // at this instant is what the instruction reads.
+    b.m.write_u32(IO_BANK0 + 8 * 14 + 4, 5);
+    // Reference quirk: the pad resets with IE clear (0x36, datasheet 0x56).
+    b.m.write_u32(0x4001_c000 + 4 + 4 * 14, 0x56);
+    b.set_input(14, true);
+    assert_eq!(b.advance(1e6, true), Stop::Deadline);
+    assert_eq!(b.m.cpu.r[2] & (1 << 14), 1 << 14);
+}
+
+#[test]
+fn an_io_bank_status_read_is_an_input_read_too() {
+    // r3 = IO_BANK0; LDR r2, [r3, #0] reads GPIO0_STATUS.
+    let mut m = led_machine(&[ldr_imm(2, 3, 0), B_SELF]);
+    m.cpu.r[3] = IO_BANK0;
+    let mut b = PicoBoard::from_machine(m);
+    assert_eq!(b.advance(1e6, true), Stop::InputRead { address: IO_BANK0 });
+    assert_eq!(b.advance(1e6, true), Stop::Deadline);
+}
+
+#[test]
+fn the_adc_sample_stops_the_clock_at_the_sample_instant() {
+    // r3 = ADC, r4 = CS: EN | START_ONE | AINSEL 2; STR starts the read,
+    // whose sample alarm is 2 us on (rp2040js's sampleTime).
+    let mut m = led_machine(&[str_imm(4, 3, 0), B_SELF]);
+    m.cpu.r[3] = ADC;
+    m.cpu.r[4] = 1 | (1 << 2) | (2 << 12);
+    let mut b = PicoBoard::from_machine(m);
+    b.set_adc(2, 1234.0);
+    assert_eq!(b.advance(1e6, true), Stop::AdcSample { channel: 2 });
+    assert_eq!(b.nanos(), 2000.0);
+    // Set at the sample instant, after the store: this is the value read.
+    b.set_adc(2, 3000.0);
+    assert_eq!(b.advance(1e6, true), Stop::Deadline);
+    assert_eq!(b.m.read_u32(ADC + 0x04), 3000);
+}
+
+#[test]
+fn a_sleeping_core_idles_to_the_deadline() {
+    // WFI with nothing scheduled: classic idles its budget out.
+    let mut b = PicoBoard::from_machine(led_machine(&[0xbf30, B_SELF]));
+    assert_eq!(b.advance(1e6, true), Stop::Deadline);
+    assert_eq!(b.nanos(), 1e6);
+    assert!(b.m.cpu.waiting);
+}
+
+#[test]
+fn a_snapshot_copies_only_the_sram_pages_stored_to_since_the_last() {
+    // Stores to two pages far apart, then spins.
+    let mut m = led_machine(&[str_imm(1, 5, 0), str_imm(1, 6, 0), B_SELF]);
+    m.cpu.r[5] = RAM + 0x8000;
+    m.cpu.r[6] = RAM + 0x3_0000;
+    let mut b = PicoBoard::from_machine(m);
+    let s0 = b.snapshot();
+    assert_eq!(s0.machine.copied_pages, SRAM_PAGES);
+    b.advance(1e3, true);
+    let s1 = b.snapshot();
+    assert_eq!(s1.machine.copied_pages, 2);
+    assert_eq!(s1.machine.sram_byte(0x8003), (1u32 << LED >> 24) as u8);
+    assert_eq!(s0.machine.sram_byte(0x8003), 0);
+    let s2 = b.snapshot();
+    assert_eq!(s2.machine.copied_pages, 0);
+}
+
+#[test]
+fn restore_puts_back_the_machine_and_reruns_identically() {
+    let mut b = PicoBoard::from_machine(led_machine(&blink()));
+    let s = b.snapshot();
+    let mut first = Vec::new();
+    while b.advance(1e4, true) != Stop::Deadline {
+        first.extend(b.take_edges());
+    }
+    let (pc, ns) = (b.m.cpu.r[15], b.nanos());
+    b.m.write_u32(RAM + 5 * PAGE as u32, 0xdead_beef);
+    b.restore(&s);
+    assert_eq!(b.nanos(), 0.0);
+    assert_eq!(b.m.read_u32(RAM + 5 * PAGE as u32), 0);
+    let mut again = Vec::new();
+    while b.advance(1e4, true) != Stop::Deadline {
+        again.extend(b.take_edges());
+    }
+    assert_eq!(again, first);
+    assert_eq!((b.m.cpu.r[15], b.nanos()), (pc, ns));
+}
+
+#[test]
+fn flash_is_shared_until_written_and_a_snapshot_keeps_only_written_pages() {
+    let mut m = Rp2040::new();
+    std::rc::Rc::make_mut(&mut m.flash)[0x100] = 0x42;
+    let mut b = PicoBoard::from_machine(m);
+    let mut c = b.clone();
+    assert!(b.shares_flash_table(&c));
+    assert!(std::rc::Rc::ptr_eq(&b.m.flash, &c.m.flash));
+    let s = b.snapshot();
+    // A bus write to flash (the reference allows it) copies the live image
+    // once; the clone and the snapshot keep the table.
+    b.m.write_u32(0x1000_2000, 0x1122_3344);
+    assert!(!std::rc::Rc::ptr_eq(&b.m.flash, &c.m.flash));
+    assert_eq!(c.m.read_u32(0x1000_2000), 0xffff_ffff);
+    let s2 = b.snapshot();
+    b.restore(&s);
+    assert_eq!(b.m.read_u32(0x1000_2000), 0xffff_ffff);
+    assert_eq!(b.m.read_u32(0x1000_0100) & 0xff, 0x42);
+    b.restore(&s2);
+    assert_eq!(b.m.read_u32(0x1000_2000), 0x1122_3344);
+    assert_eq!(b.m.flash_written.iter().copied().collect::<Vec<_>>(), vec![2]);
+}
+
+#[test]
+fn the_new_stops_have_their_own_abi_codes() {
+    // The lock-step harness reads stop codes 1-6; the board's traps are
+    // never armed there, but a code must not alias an existing one.
+    assert!(!Stop::Deadline.eq(&Stop::Edge));
+    assert!(!super::Stop::InputRead { address: 0 }.step_completed());
+    assert!(super::Stop::AdcSample.step_completed());
+}
+
+// ---- MicroPython on the board ----------------------------------------------
+
+fn repo_file(rel: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)
+}
+
+/// The B1 boot ROM words from brownout's `rp2040-bootrom.ts`, read as the
+/// lock-step script does (every 0x-prefixed 8-digit word after the array).
+fn bootrom() -> Vec<u32> {
+    let text = std::fs::read_to_string(repo_file("src/sim/engine/rp2040-bootrom.ts")).unwrap();
+    let body = &text[text.find("new Uint32Array([").unwrap()..];
+    let b = body.as_bytes();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i + 10 <= b.len() {
+        if b[i] == b'0' && b[i + 1] == b'x' && b[i + 2..i + 10].iter().all(|c| c.is_ascii_hexdigit()) {
+            words.push(u32::from_str_radix(&body[i + 2..i + 10], 16).unwrap());
+            i += 10;
+        } else {
+            i += 1;
+        }
+    }
+    words
+}
+
+#[test]
+fn micropython_reaches_its_repl_banner_on_the_board() {
+    let uf2 = std::fs::read(repo_file("test/fixtures/firmware/pico-micropython.uf2")).unwrap();
+    let rom = bootrom();
+    assert_eq!(rom.len(), BOOTROM_WORDS);
+    let mut b = PicoBoard::new(&rom, &uf2);
+    let banner = b"MicroPython v1.28.0";
+    let found = |b: &PicoBoard| b.serial_out().windows(banner.len()).any(|w| w == banner);
+    let mut nudged = false;
+    let (mut reads, mut edges) = (0u32, 0u32);
+    // The wrapper's REPL nudge (CR LF) at 200 ms; the banner by 400 ms.
+    while b.nanos() < 400e6 && !found(&b) {
+        let end = if nudged { 400e6 } else { 200e6 };
+        match b.advance(end, true) {
+            Stop::Deadline if !nudged => {
+                b.m.cdc_send(b"\r\n");
+                nudged = true;
+            }
+            Stop::Deadline => {}
+            Stop::Edge => edges += b.take_edges().len() as u32,
+            Stop::InputRead { .. } => reads += 1,
+            Stop::AdcSample { .. } => {}
+            Stop::Halt(h) => panic!("halted {h:?} at {} ns", b.nanos()),
+        }
+    }
+    let text = String::from_utf8_lossy(b.serial_out()).into_owned();
+    assert!(found(&b), "no banner by {} ns; serial {:?}", b.nanos(), text);
+    eprintln!("banner at {:.3} ms, {} steps, {reads} input reads, {edges} edges; serial {:?}", b.nanos() / 1e6, b.m.steps, text);
+}
+
+// ---- The board host in simulated time --------------------------------------
+
+use super::host::PicoHost;
+
+fn blink_host() -> PicoHost {
+    let mut b = PicoBoard::from_machine(led_machine(&blink()));
+    b.m.write_u32(IO_BANK0 + 8 * 14 + 4, 5);
+    b.m.write_u32(0x4001_c000 + 4 + 4 * 14, 0x56);
+    PicoHost::new(b, 1.0)
+}
+
+#[test]
+fn the_host_shows_an_edge_only_when_its_time_comes() {
+    let mut h = blink_host();
+    let low = |_: usize| false;
+    // The set lands at the start; the clear 5 cycles (40 ns) on.
+    assert!(h.service(1.0, true, low, |_| 0.0));
+    assert_eq!(h.shown(LED as usize), sio::PIN_HIGH);
+    let t = h.next_time().unwrap();
+    assert!((t - (1.0 + 40e-9)).abs() < 1e-15, "{t}");
+    assert!(!h.service(1.0 + 20e-9, true, low, |_| 0.0));
+    assert_eq!(h.shown(LED as usize), sio::PIN_HIGH);
+    assert!(h.service(t, true, low, |_| 0.0));
+    assert_eq!(h.shown(LED as usize), sio::PIN_LOW);
+}
+
+#[test]
+fn the_host_serves_a_read_with_the_level_at_its_instant() {
+    let mut h = blink_host();
+    h.service(1.0, true, |_| false, |_| 0.0);
+    let t_clear = h.next_time().unwrap();
+    h.service(t_clear, true, |_| false, |_| 0.0);
+    // The read is due one cycle after the clear (48 ns).
+    let t_read = h.next_time().unwrap();
+    assert!((t_read - (1.0 + 48e-9)).abs() < 1e-15, "{t_read}");
+    assert_eq!(h.board.m.cpu.r[2], 0);
+    h.service(t_read, true, |pin| pin == 14, |_| 0.0);
+    assert_eq!(h.board.m.cpu.r[2] & (1 << 14), 1 << 14);
+    // Then it spins: the next stop is the horizon, on the first
+    // instruction boundary at or past it.
+    let d = h.next_time().unwrap() - (t_read + super::host::HORIZON);
+    assert!((-1e-15..100e-9).contains(&d), "{d}");
+}
+
+#[test]
+fn an_unpowered_host_does_not_run_and_resumes_at_power_up() {
+    let mut h = blink_host();
+    assert!(!h.service(1.0, false, |_| false, |_| 0.0));
+    assert_eq!(h.next_time(), None);
+    assert_eq!(h.board.nanos(), 0.0);
+    assert!(h.service(2.0, true, |_| false, |_| 0.0));
+    let t = h.next_time().unwrap();
+    assert!((t - (2.0 + 40e-9)).abs() < 1e-12, "{t}");
+}

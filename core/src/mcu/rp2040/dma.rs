@@ -161,6 +161,7 @@ impl DmaChannel {
     }
 }
 
+#[derive(Clone)]
 pub struct Dma {
     pub channels: [DmaChannel; 12],
     pub int_raw: u32,
@@ -587,6 +588,22 @@ impl crate::snapshot::HeapBytes for DmaChannel {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chain_to, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ring_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.transfer_fn, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Dma {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.channels, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_raw, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_enable0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_force0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_enable1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_force1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.timer, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dreq, w); }
         n
     }
 }

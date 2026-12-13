@@ -116,6 +116,7 @@ impl Pin {
     }
 }
 
+#[derive(Clone)]
 pub struct Sio {
     pub gpio_value: u32,
     pub gpio_output_enable: u32,
@@ -206,6 +207,12 @@ impl Rp2040 {
             sio.spin_lock |= bit;
             return bit;
         }
+        // GPIO_HI_IN reads the QSPI pins (the flash), never a board pin.
+        if self.input_trap && offset == GPIO_IN {
+            self.halt(super::Stop::InputRead { address: super::core::SIO_START + offset });
+            return 0;
+        }
+        let sio = &mut self.sio;
         match offset {
             GPIO_IN => {
                 let mut result = 0u32;
@@ -392,6 +399,28 @@ impl crate::snapshot::HeapBytes for Pin {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_enable_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_force_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_status, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Sio {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.gpio_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.gpio_output_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.qspi_gpio_value, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.qspi_gpio_output_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.div_dividend, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.div_divisor, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.div_quotient, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.div_remainder, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.div_csr, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spin_lock, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.interp0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.interp1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.gpio, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.qspi, w); }
         n
     }
 }

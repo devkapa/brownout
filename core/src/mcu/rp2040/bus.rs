@@ -165,7 +165,7 @@ impl Rp2040 {
                 self.halt(Stop::OutOfRange { address });
                 return;
             }
-            self.flash[off..off + 4].copy_from_slice(&value.to_le_bytes());
+            self.flash_mut(off, 4)[off..off + 4].copy_from_slice(&value.to_le_bytes());
             self.flash_dirty.insert((off >> 12) as u32);
             self.flash_dirty.insert(((off + 3) >> 12) as u32);
         } else if (RAM_START..RAM_END).contains(&address) {
@@ -175,6 +175,7 @@ impl Rp2040 {
                 return;
             }
             self.sram[off..off + 4].copy_from_slice(&value.to_le_bytes());
+            self.mark_sram_dirty(off, 4);
         } else if (DPRAM_START..DPRAM_END).contains(&address) {
             // The reference stores the word and then calls the USB
             // controller's DPRAMUpdated.
@@ -196,7 +197,9 @@ impl Rp2040 {
 
     pub fn write_u8(&mut self, address: u32, value: u32) {
         if (RAM_START..RAM_END).contains(&address) {
-            self.sram[(address - RAM_START) as usize] = value as u8;
+            let off = (address - RAM_START) as usize;
+            self.sram[off] = value as u8;
+            self.mark_sram_dirty(off, 1);
             return;
         }
         let aligned = address & 0xffff_fffc;
@@ -221,6 +224,7 @@ impl Rp2040 {
                 return;
             }
             self.sram[off..off + 2].copy_from_slice(&(value as u16).to_le_bytes());
+            self.mark_sram_dirty(off, 2);
             return;
         }
         let aligned = address & 0xffff_fffc;

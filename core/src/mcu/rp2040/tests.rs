@@ -856,7 +856,7 @@ fn memory_map_regions() {
     let mut m = Rp2040::new();
     m.bootrom[1] = 0xcafe_f00d;
     assert_eq!(m.read_u32(4), 0xcafe_f00d);
-    m.flash[0x10..0x14].copy_from_slice(&0x0102_0304u32.to_le_bytes());
+    std::rc::Rc::make_mut(&mut m.flash)[0x10..0x14].copy_from_slice(&0x0102_0304u32.to_le_bytes());
     // Flash is read through four mirrors.
     for mirror in 0..4 {
         assert_eq!(m.read_u32(FLASH_START + mirror * 0x0100_0000 + 0x10), 0x0102_0304);
@@ -892,7 +892,7 @@ fn byte_store_outside_sram_is_a_word_read_modify_write() {
     m.write_u8(0xd000_0101, 0xff);
     assert_eq!(m.sio.spin_lock, 0);
     // A byte store to flash merges into the word.
-    m.flash[0..4].copy_from_slice(&[1, 2, 3, 4]);
+    std::rc::Rc::make_mut(&mut m.flash)[0..4].copy_from_slice(&[1, 2, 3, 4]);
     m.write_u8(FLASH_START + 2, 0xee);
     assert_eq!(&m.flash[0..4], &[1, 2, 0xee, 4]);
     m.write_u16(FLASH_START + 0, 0xbbaa);
