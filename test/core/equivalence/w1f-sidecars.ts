@@ -138,47 +138,14 @@ export function pieceValueAt(piece: LinearPiece, t: number): number {
   return piece.v0 + ((piece.v1 - piece.v0) * (t - piece.t0)) / (piece.t1 - piece.t0);
 }
 
-/** Sources point 3's `RAMP_STEP_RATIO`. */
-export const RAMP_STEP_RATIO = 0.01;
-
 /**
- * The pulse as the model defines it (Sources point 3): each ramp is a
- * midpoint step when `t_r <= RAMP_STEP_RATIO · T_ev` (or `t_r = 0`), with `T_ev`
- * the shortest flat segment of the cycle, and linear otherwise. A step is a
- * jump between two flat pieces at `+ tr/2` (rise) or `+ (tr + pw) + tf/2`
- * (fall). This is the waveform the core is exact for; below the threshold it
- * differs from `pulseVoltage` only inside a ramp, by at most the ramp's
- * own swing for at most half its length.
+ * The pulse as the model defines it (Sources point 3, R175): every ramp with a
+ * length is linear, exactly `pulseVoltage`, and a ramp of length 0 is a jump
+ * at its instant. So the model's pieces are `pulsePieces`; R175 retired the
+ * midpoint step this once modelled below `RAMP_STEP_RATIO · T_ev`.
  */
 export function pulseModelPieces(p: PulseParams, horizonS: number): LinearPiece[] {
-  const tEv = p.per > 0 ? Math.min(p.pw, p.per - p.tr - p.pw - p.tf) : p.pw;
-  const riseIsStep = p.tr === 0 || p.tr <= RAMP_STEP_RATIO * tEv;
-  const fallIsStep = p.tf === 0 || p.tf <= RAMP_STEP_RATIO * tEv;
-  if (!riseIsStep && !fallIsStep) return pulsePieces(p, horizonS);
-  const out: LinearPiece[] = [];
-  for (const piece of pulsePieces(p, horizonS)) {
-    const ramp = piece.v0 !== piece.v1;
-    const isStep = ramp && (piece.v1 === p.v2 ? riseIsStep : fallIsStep);
-    if (!isStep) {
-      out.push(piece);
-      continue;
-    }
-    // A rise runs v1 -> v2 (`tr`), a fall v2 -> v1 (`tf`), whichever level is higher.
-    const mid = piece.t0 + (piece.v1 === p.v2 ? p.tr : p.tf) / 2;
-    if (mid > piece.t0) out.push({ t0: piece.t0, t1: mid, v0: piece.v0, v1: piece.v0 });
-    out.push({ t0: mid, t1: piece.t1, v0: piece.v1, v1: piece.v1 });
-  }
-  // Merge the flat runs a step leaves behind, so a jump is the only discontinuity.
-  const merged: LinearPiece[] = [];
-  for (const piece of out) {
-    const last = merged[merged.length - 1];
-    if (last && last.v0 === last.v1 && piece.v0 === piece.v1 && last.v1 === piece.v0 && last.t1 === piece.t0) {
-      merged[merged.length - 1] = { ...last, t1: piece.t1 };
-    } else {
-      merged.push(piece);
-    }
-  }
-  return merged;
+  return pulsePieces(p, horizonS);
 }
 
 // ─── pulse-rc ────────────────────────────────────────────────────────────────

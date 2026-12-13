@@ -4148,7 +4148,6 @@ Constants, all from P3:35-38 unless marked new:
 | `RAIL_CC_CAP_RESOLVE_V` | `1e-3` V (new) | the band of a curved hub partition without a curvature band while a PSU ramps a rail capacitor in CC (Rails point 3; none lacks one since ruling R7 (a)) |
 | `REACHED_REL` | `1e-12` (new) | the reached-width `η = REACHED_REL·max(1, abs(threshold))`: a rail-event watch aims `2η` past a threshold and counts it reached within `η` of that aim, so at `η` or more past it (Rails point 4); a PSU's capacitor demand re-enters CC only past `iLimit + REACHED_REL·max(1, iLimit)` (Rails point 5) |
 | `RAIL_TAU_MAX` | `1e-4` s (new) | the largest battery rail time constant `r·C_rail` the core accepts (Rails point 7) |
-| `RAMP_STEP_RATIO` | `0.01` (new) | the longest pulse ramp, relative to the source's event timescale, that is a midpoint step (Sources point 3) |
 | `slide_drift(edge)` | `1e-4 + 1e-3·abs(edge)` V (new, ruling R92) | W0's voltage tolerance at a sliding chip's edge: its duty is solved again once its supply drifts this far, and a `Rail` watch sits on both levels (W1c point 1a, the slide) |
 | `SLIDE_FOLLOW_MAX` | `100` per host step, or per `SLIDE_FOLLOW_SPAN` (10 ms) of a longer one, whichever allows more (new, ruling R92; per time since R53V) | duties solved again in one host step before a slide is given up as one that cannot be followed: the chip is held as before the ruling for that host step only, and the next host step's retry runs the hold procedure for it again (`hold::reenter_slides`), which slides it again or puts the solver back (held until the circuit changed, cold 2575 tpl 2's 555 sat unpowered in CV for 0.63 s after one source ramp). Cold 230 tpl 2 (a stepped hub partition on a CC rail moving the rail past W0 at each 210 ns step), 559 tpl 0 and `a_rail_ic_at_its_power_edge_on_a_cc_rail_capacitor_is_held_as_on_the_segment` ran under the hold and declined through `SLIDE_SOLVES_MAX` without it; G's boards (175/2, 696/2, 627/4) take at most 42 |
 | `SLIDE_SOLVES_MAX` | `1000` per host step (new, ruling R92), scaled with `SLIDE_FOLLOW_MAX` | the backstop past which a slide's re-solves decline `-4` (never reached while `SLIDE_FOLLOW_MAX` gives a slide up first) |
@@ -6178,43 +6177,33 @@ Constants, all from P3:35-38 unless marked new:
    - At an edge (stat 19) the source's node takes the new value (Rails
      point 7), the slot updates, and the next edge is scheduled.
 
-3. **Pulse edges and ramps** (§8.6; W1f Q5). `pulseVoltage` (WF:37-57) is
-   piecewise linear. Each ramp, the rise `tr` and the fall `tf` separately,
-   is either a midpoint step or resolved, decided at load from the params
-   against the source's **event timescale** `T_ev`, the shortest flat
-   segment of its cycle: `min(pw, per − tr − pw − tf)` when periodic, `pw`
-   when one-shot.
-   - **Threshold.** A ramp of length `t_r` is a midpoint step when `t_r <=
-     RAMP_STEP_RATIO · T_ev`, and resolved otherwise. A ramp of length 0 is
-     a step at its instant whatever `T_ev`. The catalog's `pulse-source`
-     defaults (1 µs ramps, `pw` 500 µs, `per` 1 ms: 0.002 of `T_ev`) and
-     every corpus pulse source (1 µs ramps, `pw` 30 ms or more) are steps; a
-     user-authored 1 ms rise with `pw` 4 ms and `per` 10 ms (0.25 of `T_ev`)
-     is resolved.
-   - **Why this bound.** Below it a reader on the node flips at most
-     `t_r / 2 <= 0.005 T_ev` from its exact instant, inside the same flat
-     segment, so no per-cycle state changes. An RC load of time constant τ
-     differs after the ramp from its exact response by `(t_r/τ)² / 24` of
-     the swing to leading order, decaying with τ: below 1e-3 of the swing
-     for `τ >= 6.5 t_r`, and a faster load has settled within a few τ, long
-     before the segment's quiet instants. The bound rests on that, not on
-     classic: its headless host stepped over such a ramp (`per/10` steps,
-     HL:150-153) until `685179c`, and now lands a step on each corner
-     (Equivalence harness rules, source edges).
-   - **Midpoint steps.** Per cycle `c` (only `c = 0` when one-shot) from
-     `td + c·per`: `v1 → v2` at `+ tr/2` (`+ 0` when `tr = 0`), `v2 → v1`
-     at `+ tr + pw + tf/2` (`+ tr + pw` when `tf = 0`); `v1` before `td`.
-     Each time is `(td + c·per) + offset`, the offset independent of `c`
-     (`tr/2`, `tr`, `(tr + pw)`, `(tr + pw) + tf/2`, `(tr + pw) + tf`), so
-     never accumulated. Events of one instant keep the schedule order, the
-     rise's before the fall's: a triangle (`pw = 0`) puts the rise's end and
-     the fall's start on one instant, and a zero-length ramp's step shares
-     its instant with the next corner. `v1 = v2`: no edge.
-     `pw = 0` with `tr = tf = 0`: no edge (classic never leaves `v1`). The
-     digital slot flips at the same instants classic's readout does, the
-     ramp midpoints (probe P8: 0 at 0.2 µs and 1 at 0.6 µs of a 1 µs rise).
-     The analog value differs only inside a ramp.
-   - **Resolved ramps.** A resolved ramp never collapses to a step:
+3. **Pulse edges and ramps** (§8.6; W1f Q5; ruling R175, 2026-12-13).
+   `pulseVoltage` (WF:37-57) is piecewise linear, and so is the core's
+   pulse: every ramp with a length, the rise `tr` and the fall `tf`, is an
+   exact linear segment with an event at each corner, however short against
+   its cycle (the catalog's 1 µs ramps included). A ramp of length 0 is a
+   step at its instant.
+   - **R175 supersedes the midpoint step.** Until R175 a ramp no longer than
+     `RAMP_STEP_RATIO · T_ev` (0.01 of the cycle's shortest flat segment) was
+     a step at its midpoint. On n1's zener shunt regulator (rise 10 ms, width
+     1 s, period 4 s: exactly on the bound) that held the source at 0 V for
+     5 ms and then jumped it to 12 V, v(out) 1.16 V RMS off ngspice (24 % of
+     the swing) where classic and ngspice ramp; the step's error inside a
+     ramp is up to half the swing on a zero-τ reader. `RAMP_STEP_RATIO` and
+     `event_timescale` are gone; no step approximation replaces them.
+   - **Events.** Per cycle `c` (only `c = 0` when one-shot) from
+     `td + c·per`: the rise's start corner at `+ 0`, its midpoint (the slot)
+     at `+ tr/2`, its end corner at `+ tr`; the fall's at `+ (tr + pw)`,
+     `+ (tr + pw) + tf/2`, `+ (tr + pw) + tf`. A ramp of length 0 has one
+     event, at its instant. Each time is `(td + c·per) + offset`, the offset
+     independent of `c`, so never accumulated. Events of one instant keep the
+     schedule order, the rise's before the fall's: a triangle (`pw = 0`) puts
+     the rise's end and the fall's start on one instant. `v1 = v2`: no event.
+     `pw = 0` with `tr = tf = 0`: no event (classic never leaves `v1`). The
+     digital slot flips at the ramp midpoints, the instants classic's readout
+     flips at (probe P8: 0 at 0.2 µs and 1 at 0.6 µs of a 1 µs rise).
+   - **Every partition kind follows the line.** A ramp never collapses to a
+     step:
      - the node carries `pulseVoltage`'s exact linear value through the
        ramp. A `Source` event lands on each corner (the ramp's start and
        end) and one on its midpoint (the slot); between the corners the live
@@ -6261,17 +6250,21 @@ Constants, all from P3:35-38 unless marked new:
        (W1b rule 2a) is `-3`: its ramp response is not ported.
    - **Truncated cycles** (`per > 0` and `per < tr + pw + tf`) are declined
      by the compiler (Waveform source records).
-   - **Fixtures, one side each** (F4, each against classic with a sidecar):
-     - below: `pulse-161`, a pulse at the catalog defaults clocking a
-       `74ls161` and driving a 1 kΩ, 1 µF RC, compared per cycle and against
-       the RC's sidecar. The corpus's `engine-test-04` and `engine-test-07`
-       join this side once W1h ports the `74hc595` and `74hc165` they feed
-       (until then they fall back to classic);
-     - above: `pulse-ramp-1ms`, `{v1 0, v2 5, td 0, tr 1e-3, tf 1e-3, pw
-       4e-3, per 1e-2}` driving the same RC and a `74hc14` input on the
-       pulse node, against a sidecar holding the RC's exact trapezoid
-       response and the hc14's crossing times on the ramp. It must fail with
-       the ramp seeded to collapse to a midpoint step.
+   - **Fixtures** (F4, each against classic with a sidecar): `pulse-161`, a
+     pulse at the catalog defaults (1 µs ramps, resolved since R175)
+     clocking a `74ls161` and driving a 1 kΩ, 1 µF RC, compared per cycle
+     and against the RC's sidecar; `pulse-ramp-1ms`, `{v1 0, v2 5, td 0, tr
+     1e-3, tf 1e-3, pw 4e-3, per 1e-2}` driving the same RC and a `74hc14`
+     input on the pulse node, against a sidecar holding the RC's exact
+     trapezoid response and the hc14's crossing times on the ramp. n1's
+     zener shunt regulator with its original pulse (rise 10 ms, width 1 s,
+     period 4 s) is within 5 % RMS of ngspice and within W0 of classic at
+     10 µs (`n1_original_pulse_follows_its_ramp`).
+   - **A catch-up that lands on a corner.** A stepped partition's trial that
+     ends on the very corner a ramp's `Source` event catches it up to is
+     committed by the catch-up, which makes its `Step` event stale (the
+     partition's version moves); before R175 that event stayed current with
+     nothing pending and committed an empty trial at the same instant.
 
 4. **Load settling** (owner decision 8, events point 6). The rail joins the
    frozen settle: each settle pass solves the rail after the partitions and

@@ -4294,16 +4294,21 @@ fn a_clamped_fall_on_its_successors_instant_applies_first_and_the_clock_reads_hi
 }
 
 #[test]
-fn a_pulse_steps_at_its_ramp_midpoints() {
-    // {v1 0, v2 5, td 0, tr 1 us, tf 1 us, pw 500 us, per 1 ms}: 1 us ramps
-    // against an event timescale of 498 us are midpoint steps (Sources point
-    // 3): up at 0.5 us, down at 501.5 us, up at 1000.5 us (F2's schedule).
+fn a_pulse_follows_its_ramps_with_an_event_at_each_corner() {
+    // {v1 0, v2 5, td 0, tr 1 us, tf 1 us, pw 500 us, per 1 ms}: R175 resolves
+    // the 1 us ramps (Sources point 3): the rise's corners at 0 and 1 us and
+    // its midpoint (the slot) at 0.5 us, the fall's at 501, 501.5 and 502 us,
+    // then the next rise from 1 ms (the corner at the instant of load is
+    // applied there).
     let p = program(2, vec![pulse(0, 1, 0, [0.0, 5.0, 0.0, 1e-6, 1e-6, 5e-4, 1e-3], 0), resistor(1, 1, 0, 1000.0)]);
     let mut e = Engine::load(&p).unwrap();
     assert_eq!((e.voltages()[1], e.digital_slots()[0]), (0.0, 0.0));
     let walked = walk_events(&mut e, 1, 0, 1.2e-3);
-    assert_eq!(walked, vec![(5e-7, 5.0, 1.0), (5.015e-4, 0.0, 0.0), (1.0005e-3, 5.0, 1.0)]);
-    assert_eq!(e.stat(19), 3.0);
+    let want = [(5e-7, 2.5, 1.0), (1e-6, 5.0, 1.0), (5.01e-4, 5.0, 1.0), (5.015e-4, 2.5, 0.0), (5.02e-4, 0.0, 0.0), (1e-3, 0.0, 0.0), (1.0005e-3, 2.5, 1.0), (1.001e-3, 5.0, 1.0)];
+    assert_eq!(walked.len(), want.len(), "{walked:?}");
+    for (got, want) in walked.iter().zip(want) {
+        assert!((got.0 - want.0).abs() < 1e-15 && (got.1 - want.1).abs() < 1e-9 && got.2 == want.2, "{got:?} vs {want:?}");
+    }
 }
 
 /// A 74LS00 with Schmitt inputs (0.9 V and 1.7 V), supplied from `vcc`.
@@ -11479,7 +11484,7 @@ fn a_static_release_in_an_instant_that_then_fails_is_undone_with_it() {
     let _no_slide = hold::NoSlide::arm();
     let logic = [0, 0, 3, 4, 4, 5, 0, 0, 6, 0, 0, 7];
     let devs = vec![
-        pulse(0, 2, 0, [4.5, 5.5, 1e-3, 1e-6, 1e-6, 4e-3, 1e-2], 0),
+        pulse(0, 2, 0, [4.5, 5.5, 1e-3 + 5e-7, 0.0, 0.0, 4e-3 + 1e-6, 1e-2], 0),
         source(1, 4, 0, 5.0),
         resistor(2, 2, 1, 30.0),
         ls00(3, 1, 0, logic, 10e-9, 1),
@@ -11614,7 +11619,7 @@ fn stale_hold_board(cell: bool) -> Program {
     } else {
         vec![source(0, 2, 0, 5.0), resistor(1, 2, 1, 100.0)]
     };
-    devs.extend([ls00(2, 1, 0, logic, 10e-9, 0), resistor(3, 3, 4, 60.0), resistor(4, 2, 5, 1000.0), pulse(5, 4, 0, [0.0, 5.0, 1e-3, 1e-6, 1e-6, 4e-3, 1e-2], 4)]);
+    devs.extend([ls00(2, 1, 0, logic, 10e-9, 0), resistor(3, 3, 4, 60.0), resistor(4, 2, 5, 1000.0), pulse(5, 4, 0, [0.0, 5.0, 1e-3 + 5e-7, 0.0, 0.0, 4e-3 + 1e-6, 1e-2], 4)]);
     program(8, devs)
 }
 
@@ -11820,14 +11825,15 @@ fn an_episode_counts_only_short_holds_its_chip_released_itself() {
     assert!(!hold::Changes::None.foreign_to(7));
 }
 
-/// F5V2's pulse-fed gate: a 4.5 <-> 5.5 V pulse (1 us edges, 4 ms high
-/// from 1 ms, 10 ms period) through 30 ohm to a 74LS00's vcc, its 1y (inputs
+/// F5V2's pulse-fed gate: a 4.5 <-> 5.5 V pulse (steps at 1.0005 ms and
+/// 5.0015 ms, 10 ms period: the 1 us edges' midpoints, the waveform these hold
+/// tests were written on before R175 resolved every ramp) through 30 ohm to a 74LS00's vcc, its 1y (inputs
 /// low, so high) into 60 ohm to ground. Nodes: 1 vcc, 2 the feed, 3 1y,
 /// 4 a 5 V source pulling 2y through 1 k at 5.
 fn pulse_fed_gate() -> Program {
     let logic = [0, 0, 3, 4, 4, 5, 0, 0, 6, 0, 0, 7];
     program(8, vec![
-        pulse(0, 2, 0, [4.5, 5.5, 1e-3, 1e-6, 1e-6, 4e-3, 1e-2], 0),
+        pulse(0, 2, 0, [4.5, 5.5, 1e-3 + 5e-7, 0.0, 0.0, 4e-3 + 1e-6, 1e-2], 0),
         source(1, 4, 0, 5.0),
         resistor(2, 2, 1, 30.0),
         ls00(3, 1, 0, logic, 10e-9, 1),

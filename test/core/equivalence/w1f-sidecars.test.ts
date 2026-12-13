@@ -87,14 +87,15 @@ describe("pulsePieces", () => {
     }
   });
 
-  it("makes the catalog default's 1 us ramps midpoint steps and keeps a 1 ms ramp on a 4 ms segment (Sources point 3)", () => {
-    const steps = pulseModelPieces(cases[0]!, 2e-3);
-    expect(steps.every((q) => q.v0 === q.v1)).toBe(true);
-    const want = [0, 0.5e-6, 5.015e-4, 1.0005e-3, 1.5015e-3];
-    expect(steps).toHaveLength(want.length);
-    steps.forEach((q, i) => expect(q.t0).toBeCloseTo(want[i]!, 15));
-    const ramps = pulseModelPieces(cases[1]!, 0.01);
-    expect(ramps.filter((q) => q.v0 !== q.v1)).toHaveLength(2);
+  it("resolves the catalog default's 1 us ramps and a 1 ms ramp on a 4 ms segment alike (Sources point 3, R175)", () => {
+    const pieces = pulseModelPieces(cases[0]!, 2e-3);
+    // Rise 0..1 us, high to 501 us, fall to 502 us, low to 1 ms, and again.
+    const ramps = pieces.filter((q) => q.v0 !== q.v1);
+    expect(ramps).toHaveLength(4);
+    const want = [0, 1e-6, 5.01e-4, 5.02e-4, 1e-3, 1.001e-3, 1.501e-3, 1.502e-3];
+    expect(pieces).toHaveLength(want.length);
+    pieces.forEach((q, i) => expect(q.t0).toBeCloseTo(want[i]!, 15));
+    expect(pulseModelPieces(cases[1]!, 0.01).filter((q) => q.v0 !== q.v1)).toHaveLength(2);
   });
 });
 

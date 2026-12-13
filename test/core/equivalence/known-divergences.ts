@@ -568,9 +568,6 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set([
   "voltage_source", "battery_pack", "bench_psu", "clock", "clock_gen", "pulse_source", "pulse_gen", "signal_gen", "current_source",
 ]);
 
-/** RAMP_STEP_RATIO (core/src/devices/sources.rs): a pulse ramp no longer than this share of its event timescale is a midpoint step. */
-const RAMP_STEP_RATIO = 0.01;
-
 /**
  * When a waveform source makes an IC read its pin go LOW to HIGH, as the core
  * schedules it (core/README.md, Sources points 2 and 3; `devices::sources::
@@ -579,11 +576,11 @@ const RAMP_STEP_RATIO = 0.01;
  * `periodic`, else only `c = 0`.
  *
  * - clock: `delay + n * (1 / frequency)`, no offsets;
- * - pulse, a midpoint step: `(td + c * per) + tr / 2` (the rise) or
- *   `(td + c * per) + ((tr + pw) + tf / 2)` (the fall, when it is the one that
- *   goes up); a resolved ramp: its start (`base`, or `base + (tr + pw)` for the
- *   fall), plus where its line reaches `vih`, `((vih - v_from) * len) / (v_to -
- *   v_from)` after the start.
+ * - pulse (R175: every ramp with a length is resolved), a ramp of length 0:
+ *   `(td + c * per) + 0` (the rise) or `(td + c * per) + (tr + pw)` (the fall,
+ *   when it is the one that goes up); a ramp with a length: its start (`base`,
+ *   or `base + (tr + pw)` for the fall), plus where its line reaches `vih`,
+ *   `((vih - v_from) * len) / (v_to - v_from)` after the start.
  */
 export interface RiseSchedule {
   readonly base: number;
@@ -606,11 +603,10 @@ function riseSchedule(comp: SimComponent, vih: number): RiseSchedule {
   const v1 = Number(p.v1 ?? 0), v2 = Number(p.v2 ?? 5), td = Number(p.td ?? 0), tr = Number(p.tr ?? 1e-9);
   const tf = Number(p.tf ?? 1e-9), pw = Number(p.pw ?? 5e-4), per = Number(p.per ?? 1e-3);
   const periodic = Number.isFinite(per) && per > 0;
-  const tEv = periodic ? Math.min(pw, Math.max(0, per - tr - pw - tf)) : pw;
   const rising = v2 > v1;
   const len = rising ? tr : tf;
   const vFrom = rising ? v1 : v2, vTo = rising ? v2 : v1;
-  const step = len === 0 || len <= RAMP_STEP_RATIO * tEv;
+  const step = len === 0;
   const crossing = ((vih - vFrom) * len) / (vTo - vFrom);
   const offsets = step ? [rising ? tr / 2 : (tr + pw) + tf / 2] : rising ? [crossing] : [tr + pw, crossing];
   return { base: td, per: periodic ? per : 0, periodic, offsets };

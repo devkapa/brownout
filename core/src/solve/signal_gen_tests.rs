@@ -435,17 +435,20 @@ fn noise_holds_each_buckets_draw_from_its_boundary_one_ps_early() {
 }
 
 #[test]
-fn a_pulse_under_the_step_threshold_steps_at_its_ramp_midpoints() {
-    // tr = tf = 1 ns at 1 kHz with pw 0.2 ms: both ramps are midpoint steps
-    // (W1f Q5), so the level is v2 on [tr/2, tr + pw + tf/2) and v1 otherwise.
+fn a_pulse_with_nanosecond_ramps_follows_them() {
+    // tr = tf = 1 ns at 1 kHz with pw 0.2 ms. Until R175 both ramps were
+    // midpoint steps (W1f Q5); now each is a linear segment, so the node is
+    // `pulseVoltage` inside the ramps too (1.4 V 0.4 ns into the fall).
     for r_source in [50.0, 0.0] {
         let mut g = generator(0, 1, 0, sg::SHAPE_PULSE, 2.0, 1.0, 1000.0, r_source);
         (g.params[sg::TR], g.params[sg::TF], g.params[sg::PW]) = (1e-9, 1e-9, 2e-4);
         let divided = |v: f64| if r_source > 0.0 { v * 1000.0 / 1050.0 } else { v };
         let mut e = Engine::load(&program(2, vec![g, resistor(1, 1, 0, 1000.0)], Options::default())).unwrap();
-        for &(t, v) in &[(0.1e-3, 3.0), (0.2e-3 + 1.4e-9, 3.0), (0.2e-3 + 1.6e-9, -1.0), (0.5e-3, -1.0), (1e-3 + 0.4e-9, -1.0), (1e-3 + 0.6e-9, 3.0), (1.1e-3, 3.0), (1.3e-3, -1.0)] {
+        for &t in &[0.1e-3, 0.2e-3 + 1.4e-9, 0.2e-3 + 1.6e-9, 0.5e-3, 1e-3 + 0.4e-9, 1e-3 + 0.6e-9, 1.1e-3, 1.3e-3] {
+            let want = crate::devices::sources::pulse_voltage(t, -1.0, 3.0, 0.0, 1e-9, 1e-9, 2e-4, 1e-3);
             let e = at(&mut e, t);
-            tight(&format!("rSource {r_source}: node at {t:e}"), e.voltages()[1], divided(v));
+            let got = e.voltages()[1];
+            assert!((got - divided(want)).abs() < 1e-6, "rSource {r_source}: node at {t:e}: got {got}, want {}", divided(want));
         }
     }
 }

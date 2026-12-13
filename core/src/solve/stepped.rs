@@ -6735,6 +6735,7 @@ impl SteppedSolver {
     }
 
     fn sync_partition_steps(&mut self, p_idx: usize, horizon: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Result<(), String> {
+        let mut committed = false;
         loop {
             let (t, has_pend, pend_t) = {
                 let part = &self.partitions[&p_idx];
@@ -6745,10 +6746,19 @@ impl SteppedSolver {
             }
             if has_pend && pend_t <= horizon + 1e-15 {
                 self.commit_partition(p_idx, drivers, live_params, voltages)?;
+                committed = true;
                 continue;
             }
             self.plan_step(p_idx, horizon, drivers, live_params, voltages)?;
             self.commit_partition(p_idx, drivers, live_params, voltages)?;
+        }
+        // R175: a pending trial committed here outright had its `Step` event
+        // scheduled; it goes stale with the trial. One that ends on the very
+        // corner a ramp's `Source` event catches it up to (the step control
+        // lands on corners) left that event current with nothing pending,
+        // and it committed an empty trial at the same instant.
+        if committed {
+            self.partitions.get_mut(&p_idx).unwrap().version += 1;
         }
         Ok(())
     }
