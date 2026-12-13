@@ -61,7 +61,28 @@ let k = 0;
 // EDGEIC5: both engines run a board's first cycle AVR_START_UP_S after the load. Step numbers are the sketch's own,
 // after an unrecorded lead of whole steps that covers the start-up (taken in pair()).
 const LEAD = Math.ceil(AVR_START_UP_S / H);
-const step = (e: Engine): void => (e instanceof SimEngine ? e.step(H) : e.advance((LEAD + k) * H));
+
+/**
+ * EDGEIC5e (R172 lag, classic's overrun): a classic board that pauses part-way through a step books the rest of the
+ * step as lost time from the cycle it stood at when the step began (sim-engine.ts _advanceMcusAfterAcceptedSolve),
+ * but that cycle ran -_cyclesOwed cycles after the step's start: the last instruction of the step before ended past
+ * its boundary. Its bus events after the pause are placed that many cycles late; the core resumes the paused cycle
+ * at the resume time exactly. EDGEIC5's start-up leaves the boards 1202 cycles on from the step grid, which puts such
+ * an overrun at the start of the steps these tests pause in (at 4adb121 those began on the boundary cycle). Each
+ * entry: the cycle the board paused at and the cycles classic placed its later events late by.
+ */
+type ClassicBoard = { cpu: { cycles: number }; _cyclesOwed: number; pausedAt(): number | null };
+const CLOCK_HZ = 16e6;
+let classicLag: { after: number; cycles: number }[] = [];
+const classicBoard = (e: SimEngine): ClassicBoard | undefined => (e as unknown as { state: { arduinos: Map<string, ClassicBoard> } }).state.arduinos.get("U1");
+function step(e: Engine): void {
+  if (!(e instanceof SimEngine)) return void e.advance((LEAD + k) * H);
+  const b = classicBoard(e);
+  const owed = b?._cyclesOwed ?? 0;
+  const running = b?.pausedAt() === null;
+  e.step(H);
+  if (b && running && b.pausedAt() !== null && owed !== 0) classicLag.push({ after: b.cpu.cycles, cycles: -owed });
+}
 function runTo(engines: Engine[], to: number): void {
   while (k < to) {
     k++;
@@ -71,6 +92,7 @@ function runTo(engines: Engine[], to: number): void {
 
 function pair(c: SimCircuit): [SimEngine, CoreEngine] {
   k = 0;
+  classicLag = [];
   const classic = new SimEngine();
   classic.load(c);
   const core = new CoreEngine();
@@ -93,7 +115,8 @@ function expectSameUart(classic: Uart[], core: Uart[], min: number): void {
   for (let i = 0; i < m; i++) {
     expect(core[i]!.value).toBe(classic[i]!.value);
     expect(core[i]!.cycle).toBe(classic[i]!.cycle);
-    expect(Math.abs(core[i]!.t - classic[i]!.t), `event ${i}`).toBeLessThan(1e-12);
+    const lag = classicLag.filter((l) => core[i]!.cycle > l.after).reduce((sum, l) => sum + l.cycles, 0);
+    expect(Math.abs(core[i]!.t - (classic[i]!.t - lag / CLOCK_HZ)), `event ${i}, classic's overrun lag ${lag} cycles`).toBeLessThan(1e-12);
   }
 }
 
@@ -134,11 +157,16 @@ describe("AVR start-up from reset on the core vs classic (EDGEIC5c)", () => {
 describe("MCU board debugging on the core vs classic (W4AVR-26)", () => {
   for (const kind of BOARDS) {
     it(`${kind}: breakpoint, pause, step, resume and reset as classic's`, () => {
-      // Landmarks: where a free-running classic board stands at 8 ms and 23 ms (inside its print loop).
+      // Landmarks: where a free-running classic board stands at 8 ms and from 23 ms (inside its print loop). B is the
+      // step's target from A, so it is taken at A's stack or above (the step's floor): EDGEIC5's start-up leaves the
+      // board 1202 cycles on at each step, and at 23 ms itself it stands inside a deeper call (SP 2246 < 2279), a PC a
+      // step with that floor never pauses at, on either engine.
       const [probe] = pair(circuit(kind));
       runTo([probe], 80);
       const A = probe.mcuDebugSnapshot("U1")!.pc;
+      const spA = probe.mcuDebugSnapshot("U1")!.sp;
       runTo([probe], 230);
+      while (probe.mcuDebugSnapshot("U1")!.sp < spA) runTo([probe], k + 1);
       const B = probe.mcuDebugSnapshot("U1")!.pc;
 
       const [classic, core] = pair(circuit(kind));
@@ -197,10 +225,12 @@ describe("MCU board debugging on the core vs classic (W4AVR-26)", () => {
       expect(core.pausedMcus()).toEqual({ U1: A });
       expectSameCpu(classic, core);
 
-      // Reset: the pause ends, the breakpoint stays (paused again at the first A after boot), and the clock reboots now.
+      // Reset: the pause ends, the breakpoint stays (paused again at the first A after boot), and the clock reboots now,
+      // its first cycle AVR_START_UP_S on (EDGEIC5: a reset starts the start-up again, so both runs below take LEAD more).
       for (const e of both) e.resetArduino("U1");
+      classicLag = []; // the reset rebuilds classic's clock from the boot time
       expect(core.pausedMcus()).toEqual({});
-      runTo(both, 2300);
+      runTo(both, 2300 + LEAD);
       expect(core.pausedMcus()).toEqual({ U1: A });
       expectSameCpu(classic, core);
       for (const e of both) {
@@ -209,7 +239,7 @@ describe("MCU board debugging on the core vs classic (W4AVR-26)", () => {
         e.drainSerialOutput();
         e.drainMcuBusEvents();
       }
-      runTo(both, 3500);
+      runTo(both, 3500 + LEAD);
       expectSameUart(uart(classic), uart(core), 30);
     });
   }
