@@ -884,7 +884,11 @@ impl PartitionedSolver {
         // D-K 1.3: each device kernel's terminal currents, as
         // `recompute_source_currents` adds them (a terminal on the datum,
         // node 0, feeds no source).
-        self.kernels.for_each_device_currents(v, kq, |pins, currents| {
+        // N1V-K: beside a sliding chip, its two solves' currents at the
+        // chip's duty, as a junction's above.
+        let two = |node: usize| self.two_state_view(v, node);
+        let two: Option<&dyn Fn(usize) -> Option<(f64, Vec<f64>, Vec<f64>)>> = if self.holds_active > 0 { Some(&two) } else { None };
+        self.kernels.for_each_device_currents(v, kq, two, |pins, currents| {
             // N2V item 3: the partition of whichever terminal is free, at
             // any pin count (two free terminals share one partition).
             let owner = pins.iter().find_map(|p| self.local_index[p.node]).map(|(p, _)| p);

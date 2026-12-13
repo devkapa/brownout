@@ -1316,11 +1316,27 @@ impl KernelSet {
     /// charge currents `charge(device)` added (N7 item 1; `None`: its
     /// memoryless currents alone): a walk that filters by device (the
     /// charge's source terms).
-    pub(crate) fn for_each_device_currents(&self, voltages: &[f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>, mut f: impl FnMut(&[DynPin], &[f64])) {
+    /// N1V-K: with `two` (the solver's `two_state_view`, while a chip is
+    /// held), a memoryless device beside a sliding chip gives the duty's
+    /// blend of its currents at the two states ([`Self::add_leaving_two`]).
+    pub(crate) fn for_each_device_currents(&self, voltages: &[f64], charge: &dyn Fn(usize) -> Option<[f64; MAX_T]>, two: Option<&dyn Fn(usize) -> Option<(f64, Vec<f64>, Vec<f64>)>>, mut f: impl FnMut(&[DynPin], &[f64])) {
         for_each_kernel!(self, p => {
-            let iq = if p.dynamic() { charge(p.device as usize) } else { None };
-            let (_, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
-            f(&p.pins[..p.t()], &e.i[..p.t()]);
+            match two.filter(|_| !p.dynamic()).and_then(|two| p.pins[..p.t()].iter().find_map(|pin| two(pin.node))) {
+                Some((w, on, off)) => {
+                    let (_, e_on) = p.eval_global_with(&on, None);
+                    let (_, e_off) = p.eval_global_with(&off, None);
+                    let mut i = [0.0; MAX_T];
+                    for t in 0..p.t() {
+                        i[t] = w * e_on.i[t] + (1.0 - w) * e_off.i[t];
+                    }
+                    f(&p.pins[..p.t()], &i[..p.t()]);
+                }
+                None => {
+                    let iq = if p.dynamic() { charge(p.device as usize) } else { None };
+                    let (_, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                    f(&p.pins[..p.t()], &e.i[..p.t()]);
+                }
+            }
         });
     }
 
@@ -1600,6 +1616,55 @@ impl KernelSet {
             for t in 0..p.t() {
                 leaving[p.pins[t].node] += e.i[t];
             }
+        });
+    }
+
+    /// N1V-K: [`Self::add_leaving_charged`] with each device beside a
+    /// sliding chip carrying the duty's blend of its currents at the
+    /// chip's powered and unpowered solve (`two`, the solver's
+    /// `two_state_view` of one of its pins: the duty and both states'
+    /// voltages), as a junction there does: the partition sits at one
+    /// solve or the other, never at the blended voltages.
+    pub(crate) fn add_leaving_two(&self, voltages: &[f64], leaving: &mut [f64], charge: &ChargeAt, two: &dyn Fn(usize) -> Option<(f64, Vec<f64>, Vec<f64>)>) {
+        for_each_kernel!(self, p => {
+            match p.pins[..p.t()].iter().find_map(|pin| two(pin.node)) {
+                // A device with charges never sits in a two-state solve
+                // (`partition::build`'s SLIDING decline, `two_state_of`).
+                Some((w, on, off)) if !p.dynamic() => {
+                    let (_, e_on) = p.eval_global_with(&on, None);
+                    let (_, e_off) = p.eval_global_with(&off, None);
+                    for t in 0..p.t() {
+                        leaving[p.pins[t].node] += w * e_on.i[t] + (1.0 - w) * e_off.i[t];
+                    }
+                }
+                _ => {
+                    let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
+                    let (_, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                    for t in 0..p.t() {
+                        leaving[p.pins[t].node] += e.i[t];
+                    }
+                }
+            }
+        });
+    }
+
+    /// N1V-K: [`Self::publish_element_currents_charged`] with each device
+    /// beside a sliding chip publishing the duty's blend of its `elementI`
+    /// at the two states (`two`, as [`Self::add_leaving_two`]).
+    pub(crate) fn publish_element_currents_two(&self, voltages: &[f64], currents: &mut [f64], charge: &ChargeAt, two: &dyn Fn(usize) -> Option<(f64, Vec<f64>, Vec<f64>)>) {
+        for_each_kernel!(self, p => {
+            currents[p.device as usize] = match p.pins[..p.t()].iter().find_map(|pin| two(pin.node)) {
+                Some((w, on, off)) if !p.dynamic() => {
+                    let (v_on, e_on) = p.eval_global_with(&on, None);
+                    let (v_off, e_off) = p.eval_global_with(&off, None);
+                    w * p.k.element_current(&v_on[..p.t()], &e_on) + (1.0 - w) * p.k.element_current(&v_off[..p.t()], &e_off)
+                }
+                _ => {
+                    let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
+                    let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                    p.k.element_current(&v[..p.t()], &e)
+                }
+            };
         });
     }
 

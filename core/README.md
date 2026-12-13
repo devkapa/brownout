@@ -2498,7 +2498,11 @@ their own, and the source KCL does with W1a point 2's branch fold.
    state's own voltages, the junctions in both KCL walks, an LED's
    current and channels, an IC's driver and pull currents and a 555's OUT
    (the chip's stamps carry current only powered), an LED's stress peak
-   and latch value and its thermal power. Its band is the narrower of the
+   and latch value and its thermal power, and (N1V-K) a device kernel's
+   terminal and published currents, each state's at its own voltages (its
+   stamps are in both solves; a regime kernel's regime is proposed from
+   the published blend; a kernel with charges in the partition of the
+   chip's free supply still declines, `KERNEL_DECLINE_SLIDING`). Its band is the narrower of the
    two. A stepped hub partition with no capacitor of its own (stepped
    only because it reads a running ramp) is algebraic too, and is solved
    the same way at each seed and step (`stepped.rs`, `solve_two_state`),

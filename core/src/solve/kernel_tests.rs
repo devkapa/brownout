@@ -361,7 +361,9 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
     let charge = Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-6], blob: vec![] };
     assert!(Engine::load(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), charge])).is_ok());
     // 2. A kernel in the partition of a free IC supply node (the 74LS04's
-    // vcc through 10 ohm; the diode on that node).
+    // vcc through 10 ohm; the diode on that node): N1V-K, a memoryless one
+    // is solved in the chip's two states and loads; one with charges still
+    // declines SLIDING (`n4_a_charged_kernel_beside...`).
     let ls04 = {
         use crate::kinds::ic_param;
         let mut pins = vec![pin(2), pin(0)];
@@ -381,7 +383,8 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
         blob.extend((0..12).map(|i| if i % 2 == 0 { kinds::PIN_FLOATING_INPUT as f64 } else { 0.0 }));
         Device { kind: kinds::IC_74LS04, component_index: 3, pins, params, blob }
     };
-    declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), kernel_diode_like(&led, 2), ls04]), KERNEL_DECLINE_SLIDING);
+    // (Placed, not run: the hand-built chip has no digital slots.)
+    assert!(crate::partition::build(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), kernel_diode_like(&led, 2), ls04])).is_ok());
     // 3. Every pin fixed, one on the cell's rail: a direct rail device,
     // built for a memoryless kernel since N11 (`n11_a_memoryless_direct_
     // kernel_on_a_battery_rail...`), and for a charged one since N13 (its
@@ -516,11 +519,12 @@ fn n3_a_three_pin_kernels_charge_belongs_to_its_free_pins_partition() {
 }
 
 #[test]
-fn n3_a_kernel_beside_a_chip_whose_supply_moves_declines() {
+fn n3_a_kernel_beside_a_chip_whose_supply_moves_loads_since_n1vk() {
     // N2V item 5: the 74LS04's supply is a free node (10 ohm from 5 V); its
     // first input, a driven (not floating) pin, sits on the kernel's anode
     // in another partition. That partition is solved in the chip's two
-    // states when it slides, so the kernel declines there too.
+    // states when it slides; N1V-K: the kernel is solved in both (it
+    // declined SLIDING before).
     let led = red_led(2, 3, 0);
     let ls04 = {
         use crate::kinds::ic_param;
@@ -550,7 +554,9 @@ fn n3_a_kernel_beside_a_chip_whose_supply_moves_declines() {
     };
     let pb = crate::partition::build(&program(4, devices(false))).unwrap();
     assert_ne!(pb.local_index[2].map(|x| x.0), pb.local_index[3].map(|x| x.0), "the supply and the anode are two partitions");
-    declines_with(&program(4, devices(true)), KERNEL_DECLINE_SLIDING);
+    // (Placed, not run: the hand-built chip has no digital slots; the
+    // boards that run are test/core/n1vk-sliding-kernels.test.ts.)
+    assert!(crate::partition::build(&program(4, devices(true))).is_ok());
     assert!(Engine::load(&program(4, devices(false))).is_ok());
 }
 

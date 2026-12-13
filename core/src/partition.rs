@@ -338,7 +338,13 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// excluded.
 /// The three device-kernel placements N2 still declines, as the decline's
 /// message names them (`build`).
-pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
+/// N1V-K: only a kernel with charges in the partition of a chip's free
+/// supply declines now (the own-supply two-state step shares capacitor
+/// nodes between its states and carries no other state,
+/// `stepped::capacitor_state_only`); every other kernel beside a sliding
+/// chip is solved in the two states (its stamps in both, its currents
+/// blended at the duty, its regime proposed from the blended solution).
+pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel with charges in the partition of a sliding chip's free supply has no two-state charge yet";
 /// W3-G: regimes are held, located and committed by the stepped solver
 /// only; a regime kind elsewhere would keep the regime it loaded with.
 pub(crate) const KERNEL_DECLINE_REGIME: &str = "a regime kernel outside a stepped partition (static, on a hub rail, or every pin fixed) holds no regime yet";
@@ -921,15 +927,26 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // `two_state_view`), its junction currents blended at the duty. The
     // sliding decline covers every partition holding any pin of such a
     // chip, its supply's own included.
+    //
+    // N1V-K (option a): the two-state view carries a kernel as it carries a
+    // junction: its stamps enter both states' solves (`stamp_step`, the
+    // static partition's cached solve), its currents are the duty's blend of
+    // each state's (`two_state_view` in the KCL walk and the published
+    // currents), its regime is proposed from the blended solution the step
+    // publishes. A kernel with charges beside a slide steps with the
+    // averaged stamps (a partition with state never takes the two-state
+    // solve, `two_state_of`), one charge; in the partition holding the
+    // chip's free supply (R113 (3)'s own two-state step, whose states share
+    // only capacitor nodes) it still declines, the SLIDING tag.
     let on_rail = |node: usize| rail.is_some_and(|t| t.rail == node);
     let moving = |node: usize| live[node] || ramp_node[node] || on_rail(node);
     let mut beside_sliding = vec![false; partitions.len()];
-    if program.devices.iter().any(|d| devices::kernel::is_kernel_kind(d.kind)) {
+    if program.devices.iter().any(|d| devices::kernel::is_kernel_kind(d.kind) && devices::kernel::is_dynamic_kind(d.kind)) {
         for device in program.devices.iter().filter(|d| digital::is_ic(d.kind)) {
             let ic = digital::IcRecord::from_device(device);
-            if [ic.vcc.node, ic.gnd.node].into_iter().any(|node| fixed[node].is_none() || moving(node)) {
-                for pin in &device.pins {
-                    if let Some((q, _)) = local_index[pin.node] {
+            for node in [ic.vcc.node, ic.gnd.node] {
+                if fixed[node].is_none() {
+                    if let Some((q, _)) = local_index[node] {
                         beside_sliding[q] = true;
                     }
                 }
@@ -946,7 +963,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             match part {
                 Some(p) => {
                     debug_assert_ne!(kinds_by_partition[p], PartitionKind::ClosedForm, "a kernel's partition steps or iterates");
-                    beside_sliding[p].then_some(KERNEL_DECLINE_SLIDING)
+                    (beside_sliding[p] && devices::kernel::is_dynamic_kind(device.kind)).then_some(KERNEL_DECLINE_SLIDING)
                 }
                 // N11 item 1: a memoryless kernel with every pin fixed and
                 // one on a live or ramped source is read at the published

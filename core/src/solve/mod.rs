@@ -5071,7 +5071,13 @@ impl PartitionedSolver {
         // D-K 1.3: every device kernel's terminal currents, a dynamic one's
         // committed charge currents included (N4 item 2).
         if !self.kernels.is_empty() {
-            self.with_kernel_charge(now, |charge| self.kernels.add_leaving_charged(&self.voltages, leaving, charge));
+            // N1V-K: beside a sliding chip, its two solves' currents at the
+            // chip's duty, as a junction's above.
+            if self.holds_active > 0 {
+                self.with_kernel_charge(now, |charge| self.kernels.add_leaving_two(&self.voltages, leaving, charge, &|node| self.two_state_view(&self.voltages, node)));
+            } else {
+                self.with_kernel_charge(now, |charge| self.kernels.add_leaving_charged(&self.voltages, leaving, charge));
+            }
         }
         for (pos, (device_index, ic)) in self.ics.iter().enumerate() {
             let power = digital::power::ic_power_held(ic, self.voltages[ic.vcc.node], self.voltages[ic.gnd.node], self.power_hold(*device_index));
@@ -5356,7 +5362,13 @@ impl PartitionedSolver {
         // charge current, as a capacitor's published current is its series
         // one.
         if !self.kernels.is_empty() {
-            self.with_kernel_charge(now, |charge| self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, charge));
+            // N1V-K: beside a sliding chip, the duty's blend of its two
+            // solves' currents.
+            if self.holds_active > 0 {
+                self.with_kernel_charge(now, |charge| self.kernels.publish_element_currents_two(&self.voltages, &mut currents, charge, &|node| self.two_state_view(&self.voltages, node)));
+            } else {
+                self.with_kernel_charge(now, |charge| self.kernels.publish_element_currents_charged(&self.voltages, &mut currents, charge));
+            }
         }
         for &(d, r, sign) in &self.thevenin {
             currents[d] = sign * currents[r];
