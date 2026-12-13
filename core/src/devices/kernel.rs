@@ -519,6 +519,21 @@ impl<K: DeviceKernel> Placed<K> {
         }
     }
 
+    /// W3-G: the held regime's signed boundary distances at the iterate `x`
+    /// ([`DeviceKernel::switching`]); unused slots stay 0.
+    pub(crate) fn switching_at(&self, x: &[f64], bnd: &Bnd, out: &mut [f64; SWITCHING_MAX]) {
+        let v = self.voltages(x, bnd);
+        *out = [0.0; SWITCHING_MAX];
+        self.k.switching(&v[..K::T], &self.state, self.regime, out);
+    }
+
+    /// W3-G: the regime the law takes at the iterate `x` from the held one
+    /// ([`DeviceKernel::regime_of`]).
+    pub(crate) fn regime_at(&self, x: &[f64], bnd: &Bnd) -> u8 {
+        let v = self.voltages(x, bnd);
+        self.k.regime_of(&v[..K::T], &self.state, self.regime)
+    }
+
     /// The evaluation at the published voltages (pins placed globally).
     pub(crate) fn eval_global(&self, voltages: &[f64]) -> ([f64; MAX_T], Eval) {
         let v = self.voltages_global(voltages);
@@ -827,6 +842,8 @@ pub(crate) enum KernelFamily {
     TestPole,
     #[cfg(test)]
     TestTriangle,
+    #[cfg(test)]
+    TestClamp,
 }
 
 impl Clone for KernelFamily {
@@ -879,6 +896,8 @@ pub(crate) struct KernelSet {
     pub test_poles: Shared<[Placed<TestPole>]>,
     #[cfg(test)]
     pub test_triangles: Shared<[Placed<TestTriangle>]>,
+    #[cfg(test)]
+    pub test_clamps: Shared<[Placed<TestClamp>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -895,9 +914,52 @@ macro_rules! for_each_kernel {
             for $p in _set.test_charges.iter() $body
             for $p in _set.test_poles.iter() $body
             for $p in _set.test_triangles.iter() $body
+            for $p in _set.test_clamps.iter() $body
         }
     }};
 }
+
+/// W3-G: runs `$body` with `$p` a `&mut Placed<K>` for every placed device
+/// of every family whose kind is a regime kind (`REGIMES > 1`); a smooth
+/// family is skipped whole, its shared slice never copied
+/// ([`regime_family_mut`]).
+macro_rules! for_each_regime_mut {
+    ($set:expr, $p:ident => $body:block) => {{
+        let _set = $set;
+        #[cfg(test)]
+        {
+            regime_family_mut(&mut _set.test_diodes, |$p| $body);
+            regime_family_mut(&mut _set.test_vccs, |$p| $body);
+            regime_family_mut(&mut _set.test_exp, |$p| $body);
+            regime_family_mut(&mut _set.test_charges, |$p| $body);
+            regime_family_mut(&mut _set.test_poles, |$p| $body);
+            regime_family_mut(&mut _set.test_triangles, |$p| $body);
+            regime_family_mut(&mut _set.test_clamps, |$p| $body);
+        }
+    }};
+}
+
+/// One family's devices, mutably, when its kind has regimes: the slice is
+/// copied on write (`Shared`), so a snapshot holding the old pointer keeps
+/// the old regimes. A smooth family returns at once (`K::REGIMES` is a
+/// constant, so the test folds away).
+fn regime_family_mut<K: DeviceKernel>(set: &mut crate::shared::Shared<[Placed<K>]>, mut f: impl FnMut(&mut Placed<K>)) {
+    if K::REGIMES > 1 {
+        for p in set.iter_mut() {
+            f(p);
+        }
+    }
+}
+
+/// Whether `p`'s kind is a regime kind (D-K 1.5).
+#[inline]
+fn is_regime<K: DeviceKernel>(_: &Placed<K>) -> bool {
+    K::REGIMES > 1
+}
+
+/// W3-G: at most this many signed boundary distances per regime device
+/// ([`DeviceKernel::switching`]'s `out`).
+pub(crate) const SWITCHING_MAX: usize = 4;
 #[allow(unused_imports)] // the stepped and hub stamps (N2) walk a set from outside this module
 pub(crate) use for_each_kernel;
 
@@ -918,6 +980,8 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_POLE_KIND => Some(KernelFamily::TestPole),
         #[cfg(test)]
         TEST_TRIANGLE_KIND => Some(KernelFamily::TestTriangle),
+        #[cfg(test)]
+        TEST_CLAMP_KIND => Some(KernelFamily::TestClamp),
         _ => None,
     }
 }
@@ -956,6 +1020,27 @@ pub(crate) fn is_kernel_kind(kind: u32) -> bool {
     family_of(kind).is_some()
 }
 
+/// W3-G: whether `kind`'s kernel is a regime kind (`REGIMES > 1`).
+pub(crate) fn is_regime_kind(kind: u32) -> bool {
+    match family_of(kind) {
+        #[cfg(test)]
+        Some(KernelFamily::TestDiode) => TestDiode::REGIMES > 1,
+        #[cfg(test)]
+        Some(KernelFamily::TestVccs) => TestVccs::REGIMES > 1,
+        #[cfg(test)]
+        Some(KernelFamily::TestExp) => TestExpDiode::REGIMES > 1,
+        #[cfg(test)]
+        Some(KernelFamily::TestCharge) => TestCharge::REGIMES > 1,
+        #[cfg(test)]
+        Some(KernelFamily::TestPole) => TestPole::REGIMES > 1,
+        #[cfg(test)]
+        Some(KernelFamily::TestTriangle) => TestTriangle::REGIMES > 1,
+        #[cfg(test)]
+        Some(KernelFamily::TestClamp) => TestClamp::REGIMES > 1,
+        None => false,
+    }
+}
+
 /// Whether `kind`'s kernel has charges (its partition steps).
 #[allow(dead_code)] // no dynamic family yet; N2's classification reads it
 pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
@@ -972,6 +1057,8 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestPole) => TestPole::DYNAMIC,
         #[cfg(test)]
         Some(KernelFamily::TestTriangle) => TestTriangle::DYNAMIC,
+        #[cfg(test)]
+        Some(KernelFamily::TestClamp) => TestClamp::DYNAMIC,
         None => false,
     }
 }
@@ -993,6 +1080,8 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestPole => Some(TestPole::T),
         #[cfg(test)]
         KernelFamily::TestTriangle => Some(TestTriangle::T),
+        #[cfg(test)]
+        KernelFamily::TestClamp => Some(TestClamp::T),
     }
 }
 
@@ -1030,6 +1119,9 @@ impl KernelSet {
             for (i, p) in self.test_triangles.iter().enumerate() {
                 out.push((KernelFamily::TestTriangle, i as u32, p.pins[..TestTriangle::T].iter().map(|q| q.node).collect()));
             }
+            for (i, p) in self.test_clamps.iter().enumerate() {
+                out.push((KernelFamily::TestClamp, i as u32, p.pins[..TestClamp::T].iter().map(|q| q.node).collect()));
+            }
         }
         out
     }
@@ -1051,6 +1143,8 @@ impl KernelSet {
             KernelFamily::TestPole => self.test_poles[index as usize].terminal_current(t, voltages),
             #[cfg(test)]
             KernelFamily::TestTriangle => self.test_triangles[index as usize].terminal_current(t, voltages),
+            #[cfg(test)]
+            KernelFamily::TestClamp => self.test_clamps[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -1461,6 +1555,76 @@ impl KernelSet {
         for_each_kernel!(self, p => { out.push(p.device as usize); });
         out
     }
+
+    /// W3-G: whether the set holds a device of a regime kind. False for every
+    /// set a release build places (no regime family is compiled in).
+    pub(crate) fn has_regimes(&self) -> bool {
+        #[allow(unused_mut)]
+        let mut any = false;
+        for_each_kernel!(self, p => { any |= is_regime(p); });
+        any
+    }
+
+    /// W3-G: every regime device's held regime, in set order (the journal's
+    /// and the snapshot's record).
+    pub(crate) fn regimes_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        for_each_kernel!(self, p => { if is_regime(p) { out.push(p.regime); } });
+    }
+
+    /// W3-G: every regime device as `(device, held regime)`, in set order.
+    pub(crate) fn regime_devices(&self) -> Vec<(u32, u8)> {
+        #[allow(unused_mut)]
+        let mut out = Vec::new();
+        for_each_kernel!(self, p => { if is_regime(p) { out.push((p.device, p.regime)); } });
+        out
+    }
+
+    /// W3-G: puts back regimes [`Self::regimes_into`] took, in its order.
+    pub(crate) fn restore_regimes(&mut self, regimes: &[u8]) {
+        let mut i = 0;
+        for_each_regime_mut!(self, p => {
+            p.regime = regimes[i];
+            i += 1;
+        });
+        debug_assert_eq!(i, regimes.len(), "a regime record of another set");
+    }
+
+    /// W3-G: holds `regime` for `device` (every placement of it in the set).
+    pub(crate) fn set_regime(&mut self, device: u32, regime: u8) {
+        for_each_regime_mut!(self, p => {
+            if p.device == device {
+                p.regime = regime;
+            }
+        });
+    }
+
+    /// W3-G: every regime device's signed boundary distances at the iterate
+    /// `x`, `SWITCHING_MAX` per device in set order.
+    pub(crate) fn switching_at(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<f64>) {
+        out.clear();
+        for_each_kernel!(self, p => {
+            if is_regime(p) {
+                let mut d = [0.0; SWITCHING_MAX];
+                p.switching_at(x, bnd, &mut d);
+                out.extend_from_slice(&d);
+            }
+        });
+    }
+
+    /// W3-G: `(device, regime)` for every regime device whose law at the
+    /// iterate `x` leaves its held regime ([`DeviceKernel::regime_of`]).
+    pub(crate) fn proposals_at(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(u32, u8)>) {
+        out.clear();
+        for_each_kernel!(self, p => {
+            if is_regime(p) {
+                let r = p.regime_at(x, bnd);
+                if r != p.regime {
+                    out.push((p.device, r));
+                }
+            }
+        });
+    }
 }
 
 /// Places every kernel device of `program` that `owns` (by its device) with
@@ -1480,6 +1644,8 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_poles: Vec<Placed<TestPole>>,
         #[cfg(test)]
         test_triangles: Vec<Placed<TestTriangle>>,
+        #[cfg(test)]
+        test_clamps: Vec<Placed<TestClamp>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1498,12 +1664,14 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestPole) => v.test_poles.push(Placed::new(d, device, TestPole::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]], declared: device.params.get(3).map_or(0, |&f| f as u8) }, &resolve)),
+                #[cfg(test)]
+                Some(KernelFamily::TestClamp) => v.test_clamps.push(Placed::new(d, device, TestClamp::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into() };
+    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into() };
     #[cfg(not(test))]
     let set = KernelSet::default();
     (!set.is_empty()).then(|| Box::new(set))
@@ -1532,6 +1700,69 @@ pub(crate) const TEST_POLE_KIND: u32 = 0xFFFF_0901;
 /// held branches inside one device.
 #[cfg(test)]
 pub(crate) const TEST_TRIANGLE_KIND: u32 = 0xFFFF_0C43;
+/// W3-G's: a synthetic regime device (`TestClamp`), checked against a
+/// closed form.
+#[cfg(test)]
+pub(crate) const TEST_CLAMP_KIND: u32 = 0xFFFF_0C1A;
+
+/// W3-G's synthetic clamp, two pins (`a`, `k`), params `[vc, r_on, g_off]`:
+/// regime 0 (open) is the leak `g_off (v_a - v_k)`; regime 1 (clamping) adds
+/// `(v_a - v_k - vc) / r_on`. The two agree at `v = vc`, so a crossing
+/// located there is continuous. Its one boundary is `v - vc` in either
+/// regime (in regime 1, the clamp current's sign); `regime_of` closes at
+/// `v > vc` and opens at `v < vc`, no hysteresis.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TestClamp {
+    pub vc: f64,
+    pub r_on: f64,
+    pub g_off: f64,
+}
+
+#[cfg(test)]
+impl TestClamp {
+    fn from_params(p: &[f64]) -> Self {
+        TestClamp { vc: p[0], r_on: p[1], g_off: p[2] }
+    }
+}
+
+#[cfg(test)]
+impl DeviceKernel for TestClamp {
+    const PINS: usize = 2;
+    const INTERNAL: usize = 0;
+    const DYNAMIC: bool = false;
+    const REGIMES: u8 = 2;
+    type State = ();
+    fn eval(&self, v: &[f64], _st: &(), regime: u8, want: Want, out: &mut Eval) {
+        let u = v[0] - v[1];
+        let (i, g) = match regime {
+            0 => (self.g_off * u, self.g_off),
+            _ => (self.g_off * u + (u - self.vc) / self.r_on, self.g_off + 1.0 / self.r_on),
+        };
+        out.i[0] = i;
+        out.i[1] = -i;
+        if want.jacobian {
+            out.g[0][0] = g;
+            out.g[0][1] = -g;
+            out.g[1][0] = -g;
+            out.g[1][1] = g;
+        }
+    }
+    fn regime_of(&self, v: &[f64], _st: &(), now: u8) -> u8 {
+        let u = v[0] - v[1];
+        match now {
+            0 if u > self.vc => 1,
+            1 if u < self.vc => 0,
+            r => r,
+        }
+    }
+    fn switching(&self, v: &[f64], _st: &(), _regime: u8, out: &mut [f64]) {
+        out[0] = v[0] - v[1] - self.vc;
+    }
+    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
+        e.i[0]
+    }
+}
 
 /// SPICE3's `pnjlim`: a junction voltage's step past `vcrit` taken on the
 /// logarithm of the current, so `exp(v / vt)` grows at most by about `e`
@@ -2217,6 +2448,19 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_charges, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_poles, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_triangles, w); }
+        #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_clamps, w); }
+        n
+    }
+}
+
+#[cfg(test)]
+impl crate::snapshot::HeapBytes for TestClamp {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.r_on, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.g_off, w); }
         n
     }
 }

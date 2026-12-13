@@ -339,6 +339,9 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 /// The three device-kernel placements N2 still declines, as the decline's
 /// message names them (`build`).
 pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
+/// W3-G: regimes are held, located and committed by the stepped solver
+/// only; a regime kind elsewhere would keep the regime it loaded with.
+pub(crate) const KERNEL_DECLINE_REGIME: &str = "a regime kernel outside a stepped partition (static, on a hub rail, or every pin fixed) holds no regime yet";
 pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a plain capacitor to a node nothing moves, loads the rail's Newton, not yet built";
 
 /// N14 item 1, N16 item 2 (d): whether kernel `device` is a plain
@@ -973,6 +976,11 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 }
             }
         };
+        // W3-G: a regime kind steps, off the hub rail, or declines.
+        let declined = declined.or_else(|| {
+            let stepped = part.is_some_and(|p| kinds_by_partition[p] == PartitionKind::Stepped);
+            (devices::kernel::is_regime_kind(device.kind) && (!stepped || device.pins.iter().any(|pin| on_rail(pin.node)))).then_some(KERNEL_DECLINE_REGIME)
+        });
         if let Some(tag) = declined {
             return Err(BoError::unsupported_topology(format!("device kernel (component {}): {tag}", device.component_index)));
         }

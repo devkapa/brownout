@@ -3563,6 +3563,12 @@ struct Partition {
     /// backward Euler, as after any discontinuity.
     pend_own: Option<Rc<OwnStep>>,
     pend_be_next: bool,
+    /// W3-G: the shape holds a regime kernel (built once); every regime
+    /// path below is behind it, so a partition without one tests a bool.
+    regimes: bool,
+    /// W3-G: the regimes the pending trial's end takes, `(device, regime)`;
+    /// its commit holds them (`commit`).
+    pend_regimes: Vec<(u32, u8)>,
     /// Whether this partition holds a free IC supply node (W1c contract
     /// point 3) — a build-time topology fact (`SteppedSolver::build`
     /// computes it once, from `collect_ics`/`local_index`), not part of any
@@ -3720,7 +3726,10 @@ impl Partition {
         for (k, th) in shape.thermistors.iter().enumerate() {
             vc0[thermistor_slot(&shape, k)] = th.params[crate::kinds::thermistor_param::AMBIENT_C];
         }
+        let regimes = shape.kernels.as_ref().is_some_and(|k| k.has_regimes());
         Partition {
+            regimes,
+            pend_regimes: Vec::new(),
             shape,
             x: vec![0.0; n],
             vc: vc0, // README: "Initial vc = 0 at load"; a winding's current 0 too (Q-O29); a thermistor at its ambient.
@@ -3829,6 +3838,8 @@ struct PartitionSnapshot {
     stress_watch: bool,
     pend_own: Option<Rc<OwnStep>>,
     pend_be_next: bool,
+    /// W3-G: the held and pending regimes (empty without a regime kernel).
+    regimes: crate::solve::regime::RegimeRecord,
     sens: Option<Rc<StepSens>>,
     pend_lu: Option<Rc<LuFactorization>>,
     pend_two: Option<Rc<TwoStep>>,
@@ -3877,6 +3888,10 @@ impl PartitionSnapshot {
         self.stress_reach = part.stress_reach;
         self.pend_own.clone_from(&part.pend_own);
         self.pend_be_next = part.pend_be_next;
+        if part.regimes {
+            part.shape.kernels.as_ref().expect("a regime partition has kernels").regimes_into(&mut self.regimes.held);
+            self.regimes.pending.clone_from(&part.pend_regimes);
+        }
         self.stress_watch = part.stress_watch;
         self.sens.clone_from(&part.sens);
         self.pend_lu.clone_from(&part.pend_lu);
@@ -6276,6 +6291,10 @@ impl SteppedSolver {
                 part.stress_reach = saved.stress_reach;
                 part.pend_own = saved.pend_own.clone();
                 part.pend_be_next = saved.pend_be_next;
+                if part.regimes {
+                    part.shape.kernels.as_mut().expect("a regime partition has kernels").restore_regimes(&saved.regimes.held);
+                    std::mem::swap(&mut part.pend_regimes, &mut saved.regimes.pending);
+                }
                 part.stress_watch = saved.stress_watch;
                 saved.restore_w1f(part);
             }
@@ -6321,6 +6340,7 @@ impl SteppedSolver {
                             stress_reach: part.stress_reach,
                             pend_own: part.pend_own.clone(),
                             pend_be_next: part.pend_be_next,
+                            regimes: Self::regime_record(part),
                             stress_watch: part.stress_watch,
                             sens: part.sens.clone(),
                             pend_lu: part.pend_lu.clone(),
@@ -6382,6 +6402,10 @@ impl SteppedSolver {
                 part.stress_reach = s.stress_reach;
                 part.pend_own = s.pend_own;
                 part.pend_be_next = s.pend_be_next;
+                if part.regimes {
+                    part.shape.kernels.as_mut().expect("a regime partition has kernels").restore_regimes(&s.regimes.held);
+                    part.pend_regimes = s.regimes.pending;
+                }
                 part.stress_watch = s.stress_watch;
                 part.sens = s.sens;
                 part.pend_lu = s.pend_lu;
@@ -6486,8 +6510,39 @@ impl SteppedSolver {
     /// series current (spec: "the last ACCEPTED series current"), `vc`/`x`
     /// become its result, `t` becomes `pend_t`, and the BE anchor clears
     /// (spec §7.2.3: "cleared only after an accepted step").
+    /// W3-G: `part`'s held and pending regimes as a snapshot keeps them
+    /// (empty without a regime kernel).
+    fn regime_record(part: &Partition) -> crate::solve::regime::RegimeRecord {
+        let mut r = crate::solve::regime::RegimeRecord::default();
+        if part.regimes {
+            part.shape.kernels.as_ref().expect("a regime partition has kernels").regimes_into(&mut r.held);
+            r.pending.clone_from(&part.pend_regimes);
+        }
+        r
+    }
+
+    /// W3-G: every committed regime of every stepped partition, `(device,
+    /// regime)`, for the solver's own copies of the kernels (its readouts).
+    pub(crate) fn regimes_into(&self, out: &mut Vec<(u32, u8)>) {
+        for part in self.partitions.values().filter(|p| p.regimes) {
+            out.extend(part.shape.kernels.as_ref().expect("a regime partition has kernels").regime_devices());
+        }
+    }
+
     fn commit(part: &mut Partition) {
         debug_assert!(part.has_pend, "commit called with nothing pending");
+        // W3-G: the regimes the trial's end proposed are held from here on
+        // (the trial itself was solved, and its error judged, under the old
+        // ones; `pend_be_next` was set with them).
+        if part.regimes && !part.pend_regimes.is_empty() {
+            let set = part.shape.kernels.as_mut().expect("a regime partition has kernels");
+            for &(device, regime) in &part.pend_regimes {
+                set.set_regime(device, regime);
+                #[cfg(test)]
+                REGIME_LOG.with(|l| l.borrow_mut().push((part.pend_t, device as usize, regime)));
+            }
+            part.pend_regimes.clear();
+        }
         part.has_pend = false;
         part.prev_t = part.t;
         part.has_prev = true;
@@ -6812,6 +6867,9 @@ impl SteppedSolver {
         let _trb_guard = TrbGuard;
         part.pend_trap_off = false;
         part.pend_be_next = false;
+        if part.regimes {
+            part.pend_regimes.clear();
+        }
         let vc0 = part.vc.clone();
         let x0 = part.x.clone();
         let i_prev = part.i_prev.clone();
@@ -7415,6 +7473,35 @@ impl SteppedSolver {
                 }
             }
             part.stress_watch = stressed;
+        }
+
+        // W3-G: a regime device's boundary crossed inside the trial is
+        // located: the step is cut to the crossing and planned again
+        // (`regime::classify`), as the stress cut above is; the trial that
+        // lands on it proposes its end regimes, held from its commit.
+        if part.regimes && !held_here && held_table.get().is_none() {
+            let set = part.shape.kernels.as_ref().expect("a regime partition has kernels");
+            let bnd0 = ic_ctx.bnd.at_time(ramps, part.t);
+            let bnd1 = ic_ctx.bnd.at_time(ramps, part.t + h);
+            let (mut d0, mut d1) = (Vec::new(), Vec::new());
+            set.switching_at(&x0, &bnd0, &mut d0);
+            set.switching_at(&accepted.x, &bnd1, &mut d1);
+            match crate::solve::regime::classify(&d0, &d1, h, 2.0 * H_MIN, cuts) {
+                crate::solve::regime::Crossing::Cut(f) => {
+                    #[cfg(test)]
+                    REGIME_CUT_LOG.with(|l| l.borrow_mut().push((p_idx, part.t, h, f * h)));
+                    (part.h, part.changing, part.cc_exited) = start_state;
+                    return self.plan_step_cut(p_idx, horizon, drivers, live_params, voltages, cuts + 1, f * h);
+                }
+                crate::solve::regime::Crossing::Landed | crate::solve::regime::Crossing::None => {
+                    let mut flips = std::mem::take(&mut part.pend_regimes);
+                    set.proposals_at(&accepted.x, &bnd1, &mut flips);
+                    if !flips.is_empty() {
+                        part.pend_be_next = true;
+                    }
+                    part.pend_regimes = flips;
+                }
+            }
         }
 
         // The source's charge over the trial in the integrator's own
@@ -9339,6 +9426,10 @@ thread_local! {
     /// Every cut `plan_step` makes for a stressed device: (partition, the
     /// step's start, the trial's h, the cut h).
     pub(crate) static STRESS_CUT_LOG: std::cell::RefCell<Vec<(usize, f64, f64, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// W3-G: every regime a commit holds: (the commit's time, device, regime).
+    pub(crate) static REGIME_LOG: std::cell::RefCell<Vec<(f64, usize, u8)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// W3-G: every regime cut: (partition, the step's start, the trial's h, the cut h).
+    pub(crate) static REGIME_CUT_LOG: std::cell::RefCell<Vec<(usize, f64, f64, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// For each cut: the step's start, whether a catch-up or clamp
     /// (`sync_partition`) planned it, and whether it is exact mode's rail
     /// partition (whose plan is deferred to the owner's SoC charge).
@@ -9657,6 +9748,8 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stress_watch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_own, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_be_next, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.regimes, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.holds_free_ic_supply, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub, w); }
@@ -9740,6 +9833,7 @@ impl crate::snapshot::HeapBytes for PartitionSnapshot {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stress_watch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_own, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_be_next, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sens, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_lu, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_two, w); }
