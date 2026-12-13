@@ -667,7 +667,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         if let Some((p, _)) = device.pins.iter().find_map(|pin| local_index[pin.node]) {
             holds_kernel[p] = true;
             must_step[p] = true;
-            charged_kernel[p] |= devices::kernel::is_dynamic_kind(device.kind);
+            // W3-C: a regime kernel steps too, whatever its capacitor count:
+            // its latch is state the stepped regime machinery (W3-G..G3)
+            // locates, commits, journals and carries; a capacitor-free
+            // partition would otherwise be Static, where no regime is held
+            // (the static placement W3-G left open).
+            charged_kernel[p] |= devices::kernel::is_dynamic_kind(device.kind) || devices::kernel::is_regime_kind(device.kind);
         }
     }
 
