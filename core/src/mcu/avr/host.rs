@@ -36,38 +36,49 @@ pub const CLOCK_HZ: f64 = 16e6;
 /// 13-3 p.51). EDGEIC5.
 pub const AVR_LOW_FUSE: u8 = 0xFF;
 
-/// The start-up from reset a low-power-crystal low fuse selects, in seconds
-/// at `CLOCK_HZ` and VCC = 5.0 V: ATmega328/P Atmel-42735B Table 13-4 p.52,
-/// the row CKSEL0 and SUT[1:0] pick, start-up time plus the additional delay
-/// from reset. The 65 ms and 4.1 ms are the watchdog-oscillator time-outs
-/// (8K and 512 cycles, Table 13-2 p.50). Sec 13.2.2 p.50: from reset "the
-/// start-up sequence for the clock includes both the time-out delay and the
-/// start-up time". Only CKSEL[3:1] = 100-111 (low power crystal) is modelled;
-/// any other clock source fails the build.
-pub const fn avr_start_up_s(low_fuse: u8) -> f64 {
+/// The start-up from reset a low-power-crystal low fuse selects, in whole
+/// cycles at `CLOCK_HZ` and VCC = 5.0 V: ATmega328/P Atmel-42735B Table 13-4
+/// p.52, the row CKSEL0 and SUT[1:0] pick, start-up time plus the additional
+/// delay from reset. The 65 ms and 4.1 ms are the watchdog-oscillator
+/// time-outs (8K and 512 cycles, Table 13-2 p.50), here in microseconds so
+/// the sum is exact (65 ms x 16 MHz = 1,040,000 cycles). Sec 13.2.2 p.50: from
+/// reset "the start-up sequence for the clock includes both the time-out
+/// delay and the start-up time". Only CKSEL[3:1] = 100-111 (low power
+/// crystal) is modelled; any other clock source fails the build.
+pub const fn avr_start_up_cycles(low_fuse: u8) -> u64 {
     assert!((low_fuse & 0x0F) >> 1 >= 0b100, "not a low power crystal CKSEL");
     let cksel0 = low_fuse & 1;
     let sut = (low_fuse >> 4) & 0b11;
-    // (start-up CK, reset CK, reset time-out s) per Table 13-4.
-    let (start_ck, reset_ck, time_out_s) = match (cksel0, sut) {
-        (0, 0b00) => (258, 14, 4.1e-3),
-        (0, 0b01) => (258, 14, 65e-3),
-        (0, 0b10) => (1024, 14, 0.0),
-        (0, 0b11) => (1024, 14, 4.1e-3),
-        (1, 0b00) => (1024, 14, 65e-3),
-        (1, 0b01) => (16 * 1024, 14, 0.0),
-        (1, 0b10) => (16 * 1024, 14, 4.1e-3),
-        _ => (16 * 1024, 14, 65e-3),
+    // (start-up CK, reset CK, reset time-out us) per Table 13-4.
+    let (start_ck, reset_ck, time_out_us) = match (cksel0, sut) {
+        (0, 0b00) => (258, 14, 4100),
+        (0, 0b01) => (258, 14, 65_000),
+        (0, 0b10) => (1024, 14, 0),
+        (0, 0b11) => (1024, 14, 4100),
+        (1, 0b00) => (1024, 14, 65_000),
+        (1, 0b01) => (16 * 1024, 14, 0),
+        (1, 0b10) => (16 * 1024, 14, 4100),
+        _ => (16 * 1024, 14, 65_000),
     };
-    time_out_s + (start_ck + reset_ck) as f64 / CLOCK_HZ
+    time_out_us * CLOCK_MHZ + start_ck + reset_ck
 }
 
+/// `CLOCK_HZ` in whole MHz, for the exact cycle arithmetic above.
+const CLOCK_MHZ: u64 = 16;
+
 /// The board's start-up from reset on its fuses: "Crystal Oscillator, slowly
-/// rising power", 16K CK + 14 CK + 65 ms = 66.024875 ms at 16 MHz. The
-/// board's cycle 0 runs this long after its power-up or reset, its pins
-/// inputs until then. Classic's twin is src/sim/engine/arduino.ts
-/// AVR_START_UP_S; the two must agree exactly.
-pub const AVR_START_UP_S: f64 = avr_start_up_s(AVR_LOW_FUSE);
+/// rising power", 16K CK + 14 CK + 65 ms = 1,056,398 cycles at 16 MHz. The
+/// board's cycle 0 runs this many cycles after its power-up or reset, its
+/// pins inputs until then. Carried as an integer (EDGEIC5c ruling): both
+/// engines place the board's cycle origin at this whole cycle and subtract
+/// it from their own cycle counts, so floating-point noise in the seconds
+/// never reaches a floor or a ceil. Classic's twin is
+/// src/sim/engine/arduino.ts AVR_START_UP_CYCLES; the two must agree.
+pub const AVR_START_UP_CYCLES: u64 = avr_start_up_cycles(AVR_LOW_FUSE);
+
+/// `AVR_START_UP_CYCLES` in seconds (66.024875 ms), for display and tests
+/// only, derived from the integer as classic's AVR_START_UP_S is.
+pub const AVR_START_UP_S: f64 = AVR_START_UP_CYCLES as f64 / CLOCK_HZ;
 
 /// The longest the board runs ahead without a stop (1 ms): an idle sketch
 /// still comes back to the kernel each millisecond, so a power loss or a
@@ -224,6 +235,12 @@ pub struct BoardHost {
     /// Simulated time at `origin_cycle`; moves on power-up (the lost clock).
     origin_time: f64,
     origin_cycle: u64,
+    /// EDGEIC5c: whole cycles of start-up from reset still ahead of
+    /// `origin_cycle` (`AVR_START_UP_CYCLES` from a power-up or reset, 0 once
+    /// the clock has been re-placed): `origin_cycle` runs `lead` cycles after
+    /// `origin_time`. Kept as an integer and taken off the rounded cycle
+    /// count, so the hold's end never meets floating-point noise.
+    lead: u64,
     /// The stop the board is parked at and the time it is due.
     pending: Option<Pending>,
     /// What the circuit sees on each board pin.
@@ -303,24 +320,32 @@ impl std::fmt::Debug for BoardHost {
 }
 
 impl BoardHost {
-    /// A board powered from `start` (it is checked at the first `service`).
+    /// A board powered from `start` with no start-up delay (host tests).
     pub fn new(prog: Vec<u16>, start: f64) -> Self {
         let board = AvrBoard::new(prog);
         let mut shown = [PinState::Input; BOARD_PINS];
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0 }
+        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0 }
+    }
+
+    /// A board powered from `start` (it is checked at the first `service`),
+    /// its cycle 0 the start-up from reset later (`AVR_START_UP_CYCLES`).
+    pub fn booting(prog: Vec<u16>, start: f64) -> Self {
+        BoardHost { lead: AVR_START_UP_CYCLES, ..Self::new(prog, start) }
     }
 
     pub fn time_of(&self, cycle: u64) -> f64 {
         if cycle >= self.origin_cycle {
-            return self.origin_time + (cycle - self.origin_cycle) as f64 / CLOCK_HZ;
+            // The lead joins the cycle count before the one division, so a
+            // board booted at 0 times cycle c exactly as (c + lead) / CLOCK_HZ.
+            return self.origin_time + (cycle - self.origin_cycle + self.lead) as f64 / CLOCK_HZ;
         }
         // Cold: only an event older than the last lost time lands here.
         match self.spans.iter().rev().find(|s| s.0 <= cycle) {
             Some(&(from, t)) => t + (cycle - from) as f64 / CLOCK_HZ,
-            None => self.origin_time - (self.origin_cycle - cycle) as f64 / CLOCK_HZ,
+            None => self.origin_time + (self.lead as f64 - (self.origin_cycle - cycle) as f64) / CLOCK_HZ,
         }
     }
 
@@ -345,16 +370,24 @@ impl BoardHost {
     /// span from there (`_mcuClockLost`).
     fn lose_clock(&mut self, cycle: u64, time: f64) {
         if cycle != self.origin_cycle {
-            self.spans.push((self.origin_cycle, self.origin_time));
+            self.spans.push((self.origin_cycle, self.time_of(self.origin_cycle)));
         }
         self.origin_cycle = cycle;
         self.origin_time = time;
+        self.lead = 0;
+    }
+
+    /// The whole cycles past `origin_cycle` a rounded cycle count `c`
+    /// (counted from `origin_time`) stands for: the start-up still ahead is
+    /// taken off exactly (EDGEIC5c).
+    fn past_lead(&self, c: f64) -> u64 {
+        if c > self.lead as f64 { c as u64 - self.lead } else { 0 }
     }
 
     /// The first cycle at or after `t`.
-    fn cycle_at(&self, t: f64) -> u64 {
+    pub(super) fn cycle_at(&self, t: f64) -> u64 {
         let c = ((t - self.origin_time) * CLOCK_HZ).ceil();
-        self.origin_cycle + if c > 0.0 { c as u64 } else { 0 }
+        self.origin_cycle + self.past_lead(c)
     }
 
     /// The drive state the circuit sees on board pin `pin`.
@@ -393,8 +426,15 @@ impl BoardHost {
             // then and drained later); the run-ahead past it slides.
             let shift = now - off;
             let split = self.cycle_at(off).clamp(self.origin_cycle, self.board.cpu.cycles.max(self.origin_cycle));
-            let at = self.time_of(split) + shift;
-            self.lose_clock(split, at);
+            if split == self.origin_cycle && self.lead > 0 {
+                // Lost inside the start-up: the hold still ahead slides
+                // whole, its cycles still counted (classic runs its hold
+                // down by powered steps only).
+                self.origin_time += shift;
+            } else {
+                let at = self.time_of(split) + shift;
+                self.lose_clock(split, at);
+            }
             if let Some(p) = self.pending.as_mut() {
                 p.at += shift;
             }
@@ -718,9 +758,9 @@ impl BoardHost {
     /// The board's cycle count at `now` as classic's lock-stepped board has
     /// it, whose steps of `dt` are whole cycles: a time a rounding error past
     /// a whole cycle (0.0202 s is 323200.00000000006 cycles) is that cycle.
-    fn cycle_near(&self, now: f64) -> u64 {
+    pub(super) fn cycle_near(&self, now: f64) -> u64 {
         let c = ((now - self.origin_time) * CLOCK_HZ - 1e-6).ceil();
-        self.origin_cycle + if c > 0.0 { c as u64 } else { 0 }
+        self.origin_cycle + self.past_lead(c)
     }
 
     /// The last cycle a drain at `now` hands out: the last whose time has
@@ -734,9 +774,9 @@ impl BoardHost {
     }
 
     /// The last cycle whose time has come at `now` (the same tolerance).
-    fn cycle_by(&self, now: f64) -> u64 {
+    pub(super) fn cycle_by(&self, now: f64) -> u64 {
         let c = ((now - self.origin_time) * CLOCK_HZ + 1e-6).floor();
-        self.origin_cycle + if c > 0.0 { c as u64 } else { 0 }
+        self.origin_cycle + self.past_lead(c)
     }
 
     /// W4AVR-24, `ArduinoMcu.drainSerialOutput`: the bytes the sketch sent
@@ -942,7 +982,8 @@ impl BoardHost {
             *s = self.board.drive_state(pin);
         }
         // The reset time-out and start-up (EDGEIC5): cycle 0 runs then.
-        self.origin_time = now + AVR_START_UP_S;
+        self.origin_time = now;
+        self.lead = AVR_START_UP_CYCLES;
         self.origin_cycle = 0;
         self.spans.clear();
         self.pending = Some(Pending { at: now, stop: Stop::Deadline });
@@ -1139,6 +1180,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.board, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.origin_time, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.origin_cycle, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lead, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shown, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.queued, w); }

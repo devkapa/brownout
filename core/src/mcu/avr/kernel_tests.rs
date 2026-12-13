@@ -45,6 +45,9 @@ fn d13_high(e: &Engine) -> bool {
 fn the_start_up_delay_is_16k_ck_plus_14_ck_plus_65_ms_on_the_boards_fuses() {
     // ATmega328/P Atmel-42735B Table 13-4 p.52 on low fuse 0xFF (EDGEIC5):
     // 66.024875 ms at 16 MHz. Classic's AVR_START_UP_S pins the same bits.
+    // EDGEIC5c: carried as whole cycles, 16K CK + 14 CK + 65 ms x 16 MHz.
+    assert_eq!(super::host::AVR_START_UP_CYCLES, 16 * 1024 + 14 + 1_040_000);
+    assert_eq!(super::host::AVR_START_UP_CYCLES, 1_056_398);
     assert_eq!(AVR_START_UP_S.to_bits(), 0x3FB0_E701_96D8_F4F9_u64, "{AVR_START_UP_S:e}");
     assert!((AVR_START_UP_S - 66.024875e-3).abs() < 1e-15);
 }

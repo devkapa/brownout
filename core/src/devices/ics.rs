@@ -1469,11 +1469,11 @@ fn attach_parts(state: &mut AvrState) {
 
 /// A board's family state from its record: the flash words after the pin
 /// flags, the board powered from `start`, its clock started the ATmega328P's
-/// start-up from reset later (`AVR_START_UP_S`, EDGEIC5).
+/// start-up from reset later (`AVR_START_UP_CYCLES`, EDGEIC5).
 #[cfg(feature = "avr")]
 fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start + crate::mcu::avr::host::AVR_START_UP_S), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
+    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::booting(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }

@@ -877,3 +877,22 @@ fn a_rewind_below_a_carried_mask_change_keeps_the_new_mask() {
     assert!(host.board.cpu.cycles < ahead, "the change at 2.5 ms rewound the board");
     assert_eq!(host.event_pins(), 0, "the rewound board keeps the carried mask");
 }
+
+/// EDGEIC5c: the start-up from reset is a whole number of cycles (16K CK +
+/// 14 CK + 65 ms at 16 MHz = 1,056,398), so a hold that ends inside a step
+/// (h = 1e-4: 660.25 steps) puts the board's first instruction at an exact
+/// cycle. At the end of step 661 the board has run 661 x 1600 - 1,056,398 =
+/// 1202 cycles in both engines (classic floors its owed cycles); floating
+/// point noise in the seconds (1202.00000000015) must not make it 1203.
+#[test]
+fn a_start_up_that_ends_mid_step_puts_the_first_instruction_at_a_whole_cycle() {
+    let host = BoardHost::booting(hex_words(BLINK), 0.0);
+    let h = 1e-4;
+    let now = 661.0 * h;
+    assert_eq!(host.cycle_at(now), 1202, "first cycle at or after step 661's end");
+    assert_eq!(host.cycle_near(now), 1202);
+    assert_eq!(host.cycle_by(now), 1202);
+    // One step earlier the hold has not ended: nothing has run.
+    assert_eq!(host.cycle_at(660.0 * h), 0);
+    assert_eq!(host.cycle_by(660.0 * h), 0);
+}
