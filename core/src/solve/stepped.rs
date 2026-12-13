@@ -987,7 +987,7 @@ fn take_step(
     if method == Method::Be && h > H_MIN * 2.01 && TRB.with(|f| f.get()) {
         return take_trbdf2(shape, live_params, h, vc_from, x_from, i_prev, newton_iters, ic_ctx, at);
     }
-    solve_step(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, false)
+    solve_step(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, POLISH.with(|f| f.get()))
 }
 
 /// One TR-BDF2 step over `h` (R96): see [`take_step`]. `i_prev` is the series
@@ -1005,7 +1005,7 @@ fn take_trbdf2(
     at: f64,
 ) -> Result<StepResult, StepError> {
     let g = TRBDF2_GAMMA;
-    let a = solve_step(shape, live_params, g * h, vc_from, x_from, i_prev, Method::Trap, newton_iters, ic_ctx, at - h + g * h, false)?;
+    let a = solve_step(shape, live_params, g * h, vc_from, x_from, i_prev, Method::Trap, newton_iters, ic_ctx, at - h + g * h, POLISH.with(|f| f.get()))?;
     let k = 1.0 / (g * (2.0 - g));
     let m = (1.0 - g) * (1.0 - g) * k;
     let mut vh: Vec<f64> = vc_from.iter().zip(&a.vc).map(|(v0, vg)| k * vg - m * v0).collect();
@@ -1019,7 +1019,7 @@ fn take_trbdf2(
     let nk = kernel_charge_slot(shape);
     vh[nt..nk].copy_from_slice(&a.vc[nt..nk]);
     let h_2 = h * (1.0 - g) / (2.0 - g);
-    let mut b = solve_step(shape, live_params, h_2, &vh, &a.x, &a.i, Method::Be, newton_iters, ic_ctx, at, false)?;
+    let mut b = solve_step(shape, live_params, h_2, &vh, &a.x, &a.i, Method::Be, newton_iters, ic_ctx, at, POLISH.with(|f| f.get()))?;
     for (j, th) in shape.thermistors.iter().enumerate() {
         let slot = nt + j;
         let params = live_params.get(&th.device_index).unwrap_or(&th.params);
@@ -1100,6 +1100,21 @@ thread_local! { pub(crate) static NO_HOLD_REACH: std::cell::Cell<bool> = const {
 // read by `take_step`, so its trials, crossing searches and hold retries all
 // take the same steps. Cleared by `TrbGuard` however the plan returns.
 thread_local! { static TRB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// W3-D1f: set over a junction partition's step pair (`attempt_step`): its
+/// Newton solves take one more iteration from the passing iterate. Newton
+/// passes at 1 uV + 1e-3 |x| (3.6 mV at 3.6 V), and the junction current the
+/// W3-D1c control judges moves |i| / (n Vt) with the junction's voltage, so
+/// the pair's difference was that tolerance's remainder, not the step's
+/// error: the diode skeleton's rise held h at 2e-8 s on a ramp the step
+/// integrates exactly (ratio 0.7 at any h).
+thread_local! { static POLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Clears `POLISH` however `attempt_step` returns.
+struct PolishGuard;
+impl Drop for PolishGuard {
+    fn drop(&mut self) {
+        POLISH.with(|f| f.set(false));
+    }
+}
 /// Test switch (CAPERR2): a linear trapezoid step is plain, not extrapolated,
 /// as the engine before the extrapolation read it.
 #[cfg(test)]
@@ -6843,6 +6858,14 @@ impl SteppedSolver {
         let start_state = (part.h, part.changing, part.cc_exited);
         self.plan_start.insert(p_idx, start_state);
         let mut h = part.h.min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
+        // partition at that h (cut only by its horizon), every step accepted.
+        #[cfg(test)]
+        let fixed_h = fixed_h().filter(|_| part.shape.iterates());
+        #[cfg(test)]
+        if let Some(fh) = fixed_h {
+            h = fh.min(horizon - part.t);
+        }
         let mut ratio;
         let mut accepted: StepResult;
         // The first half of the accepted step-doubling pair, whose end the
@@ -6860,6 +6883,10 @@ impl SteppedSolver {
                 Ok((step, r, mid, ringing, rest)) => {
                     let coupling = coupling_ratio(ic_ctx.cc, &step, mid.as_ref(), method, part.t + 0.5 * h, part.t + h);
                     ratio = r.max(coupling);
+                    #[cfg(test)]
+                    if fixed_h.is_some() {
+                        ratio = 0.0;
+                    }
                     let mut smooth = rest.max(coupling);
                     if ic_ctx.cc.is_some() && part.cc_switch {
                         ratio *= CC_STEP_TOL_SCALE;
@@ -7867,9 +7894,17 @@ fn junction_check_mode() -> (u8, f64, f64) {
 }
 
 /// Test builds read `W3D1C_MODE` (bit 0 junction currents, bit 1 capacitor
-/// series currents, bit 2 the extrapolated TR-BDF2 commit; 0 is the step
+/// series currents, bit 2 the extrapolated TR-BDF2 commit, bit 3 set turns
+/// off W3-D1f's TR-BDF2 halves, bit 4 set its Newton polish; 0 is the step
 /// control before W3-D1c), `W3D1C_ABS` and `W3D1C_REL`, so one build
 /// measures each variant (fineref_tests.rs).
+/// W3-D1f measurement: `W3D1F_FIXED_H` (s), a uniform step for iterated partitions (see `plan_step_cut`).
+#[cfg(test)]
+fn fixed_h() -> Option<f64> {
+    static H: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *H.get_or_init(|| std::env::var("W3D1F_FIXED_H").ok().and_then(|v| v.parse().ok()))
+}
+
 #[cfg(test)]
 fn junction_check_mode() -> (u8, f64, f64) {
     static MODE: std::sync::OnceLock<(u8, f64, f64)> = std::sync::OnceLock::new();
@@ -7925,15 +7960,33 @@ fn attempt_step(
     if rate.is_some_and(|rate| rate * h > extrap_limit()) && h > 4.02 * H_MIN && !trbdf2_off() {
         return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
     }
+    let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
+    let _polish_guard = PolishGuard;
+    POLISH.with(|f| f.set(junction_partition && junction_check_mode().0 & 20 == 4));
     let coarse = take_step(shape, live_params, h, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0 + h)?;
-    let mid = match take_step(shape, live_params, h / 2.0, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0 + h / 2.0) {
+    // W3-D1f: a junction partition's TR-BDF2 pair is TR-BDF2 in both halves.
+    // `take_step` keeps a step of h <= 2.01 H_MIN plain, so a pair of h up to
+    // 4.02 H_MIN judged a TR-BDF2 coarse against backward Euler halves and
+    // committed the halves: the error control held the step there (3.8e-8 s
+    // through the 1 us off-diode tail) and each step added backward Euler's
+    // error, 3.6e-4 of the remaining decay a step (+8.7 % of c1's current
+    // 9 tau in), never extrapolated (the extrapolation needs both stages).
+    let trb_halves = junction_partition && junction_check_mode().0 & 12 == 4 && method == Method::Be && coarse.stage.is_some() && h / 2.0 > H_MIN * 1.01;
+    let half_step = |vc: &[f64], x: &[f64], i: &[f64], iters: &mut u64, ctx: &IcStampCtx, at: f64| {
+        if trb_halves {
+            take_trbdf2(shape, live_params, h / 2.0, vc, x, i, iters, ctx, at)
+        } else {
+            take_step(shape, live_params, h / 2.0, vc, x, i, method, iters, ctx, at)
+        }
+    };
+    let mid = match half_step(vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h / 2.0) {
         Err(StepError::NoConverge) if at_floor => return Ok((coarse, 0.0, None, 0.0, 0.0)),
         other => other?,
     };
     // The second half starts from the rail capacitors' charge the first
     // left (ruling R68).
     let second = IcStampCtx { cc: ic_ctx.cc.map(|cc| CcStep { cap: cc.cap.zip(mid.rail_q).map(|(c, (q, i))| CapStep { q, i, ..c }), ..cc }), ..*ic_ctx };
-    let fine = match take_step(shape, live_params, h / 2.0, &mid.vc, &mid.x, &mid.i, method, newton_iters, &second, t0 + h) {
+    let fine = match half_step(&mid.vc, &mid.x, &mid.i, newton_iters, &second, t0 + h) {
         Err(StepError::NoConverge) if at_floor => return Ok((coarse, 0.0, None, 0.0, 0.0)),
         other => other?,
     };
@@ -7946,7 +7999,6 @@ fn attempt_step(
     // (`a_clamps_catch_up_steps_are_cut_like_any_plan`) and ran a catch-up to
     // a million steps. Every iterated partition otherwise, nonlinear kernels
     // included (a kernel junction takes the junction partition's steps).
-    let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
     if junction_partition {
         let r = junction_partition_currents(shape, &ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h), &coarse, &fine);
         ratio = ratio.max(r);

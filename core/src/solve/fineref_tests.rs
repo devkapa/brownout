@@ -507,7 +507,8 @@ fn judge(b: &Board) -> (f64, (f64, usize, f64, f64, f64), usize, f64) {
 
 /// W3-D1c: every junction + RC board's node voltages and device currents within W0 of its fine reference at every
 /// sample (the diode and Schottky skeletons, six LED boards, a rectifier, W3-D2's t2 RC control), and the linear
-/// controls as they were. `W3D1C_MODE=0` runs the step control before W3-D1c (ship-logs/w3d1c/m0-before.log).
+/// controls as they were. `W3D1C_MODE=0` runs the step control before W3-D1c (ship-logs/w3d1c/m0-before.log);
+/// `W3D1C_MODE=15` the W3-D1c/d control before W3-D1f's TR-BDF2 halves (the off-diode tail 86.5 W0, f/failfirst-tail.log).
 #[test]
 fn w3d1c_junction_rc_boards_against_their_fine_references() {
     let only = std::env::var("FINEREF_ONLY").ok();
@@ -520,9 +521,8 @@ fn w3d1c_junction_rc_boards_against_their_fine_references() {
         println!("FINEREF {:<22} v {:>8.3} W0 | i {:>8.3} W0 dev {} at {:.6e} (core {:.6e} ref {:.6e}) | {}/{} samples over | {} steps", b.name, wv, wi.0, wi.1, wi.2, wi.3, wi.4, over, b.samples.len(), steps);
         // Reported, not held: 9 us after a 5 A step through 1 mohm into 1 ohm ESR, c1's current is e^-9 of its
         // start, and W0 asks 1e-3 of that (130.8 W0 before W3-D1c, 87.6 after; NOTES).
-        if !b.name.contains("off diode") {
-            failures.extend((wv > 1.0 || wi.0 > 1.0).then(|| format!("{}: v {wv:.3} W0, i {:.3} W0 (device {} at {:e} s)", b.name, wi.0, wi.1, wi.2)));
-        }
+        // W3-D1f: the off-diode tail is held too (86.5 W0 before: TR-BDF2 pairs judged against backward Euler halves).
+        failures.extend((wv > 1.0 || wi.0 > 1.0).then(|| format!("{}: v {wv:.3} W0, i {:.3} W0 (device {} at {:e} s)", b.name, wi.0, wi.1, wi.2)));
     }
     assert!(failures.is_empty(), "off the fine reference: {failures:#?}");
 }
