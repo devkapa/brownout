@@ -271,6 +271,12 @@ impl PicoBoard {
         self.halted = s.halted;
     }
 
+    /// W7-R7c: whether two boards were loaded from the same boot ROM and
+    /// flash image (a carry across a reload keeps the board only then).
+    pub fn same_image(&self, other: &PicoBoard) -> bool {
+        (std::rc::Rc::ptr_eq(&self.snaps.base, &other.snaps.base) || *self.snaps.base == *other.snaps.base) && *self.m.bootrom == *other.m.bootrom
+    }
+
     /// Whether two boards share one load-time flash table.
     pub fn shares_flash_table(&self, other: &PicoBoard) -> bool {
         std::rc::Rc::ptr_eq(&self.snaps.base, &other.snaps.base)

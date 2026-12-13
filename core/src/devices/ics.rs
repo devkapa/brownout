@@ -833,6 +833,16 @@ impl IcEvaluator {
                         }
                     }
                 }
+                // W7-R7c: a Pico carried onto the same boot ROM and flash
+                // image comes back whole; onto another image, cold.
+                #[cfg(feature = "rp2040")]
+                if let Some(Family::Pico(state)) = self.ics.iter_mut().find(|e| e.device_index == r.device).map(|e| &mut e.family) {
+                    if let Some(host) = crate::mcu::avr::host::claim_carried_pico(r.values[0] as u32) {
+                        if state.host.board.same_image(&host.board) {
+                            state.host = host;
+                        }
+                    }
+                }
                 continue;
             }
             if !carry::known(&r) || r.family != carry::FAMILY_IC {
@@ -870,7 +880,7 @@ impl IcEvaluator {
                 // a board part carries nothing (its sensor rides the board).
                 #[cfg(feature = "avr")]
                 Family::Avr(_) | Family::Part => continue,
-                // P2: a Pico carries nothing yet; a reload starts it cold.
+                // A Pico's record is `FAMILY_BOARD` (above), never an IC's.
                 #[cfg(all(feature = "avr", feature = "rp2040"))]
                 Family::Pico(_) => continue,
             }
@@ -2239,9 +2249,11 @@ impl DeviceEvaluator for IcEvaluator {
                 crate::carry::push(out, entry.device_index, crate::carry::FAMILY_BOARD, &[f64::from(token)]);
                 continue;
             }
-            // P2: a Pico carries nothing yet (NOTES.md, open).
+            // W7-R7c: a Pico is a board record too (its host, by token).
             #[cfg(all(feature = "avr", feature = "rp2040"))]
-            if matches!(entry.family, Family::Pico(_)) {
+            if let Family::Pico(state) = &entry.family {
+                let token = crate::mcu::avr::host::stash_carried_pico(state.host.clone());
+                crate::carry::push(out, entry.device_index, crate::carry::FAMILY_BOARD, &[f64::from(token)]);
                 continue;
             }
             #[cfg(feature = "avr")]
