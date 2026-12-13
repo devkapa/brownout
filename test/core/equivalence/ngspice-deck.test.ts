@@ -23,7 +23,8 @@ import {
 } from "./ngspice-deck.js";
 
 // P0-MAG: the K-coupled transformer runs on the core (coupled_inductor) and passes the classic test's envelope.
-const LIVE_TODAY = ["divider-op", "rc-lowpass-tran", "transformer-tran"];
+// rectifier-tran went live with W3-D1 (the diode on the core).
+const LIVE_TODAY = ["divider-op", "rc-lowpass-tran", "transformer-tran", "rectifier-tran"];
 
 function caseById(id: string): NgspiceCase {
   const found = NGSPICE_CASES.find((c) => c.id === id);
@@ -59,7 +60,8 @@ describe("stored ngspice references", () => {
     expect(waits["divider-op"]).toEqual([]);
     expect(waits["rc-lowpass-tran"]).toEqual([]);
     expect(waits["transformer-tran"]).toEqual([]);
-    for (const id of ["rectifier-tran", "bjt-ce-op-ac", "rlc-ringdown-tran", "jfet-bias-op"]) {
+    expect(waits["rectifier-tran"]).toEqual([]);
+    for (const id of ["bjt-ce-op-ac", "rlc-ringdown-tran", "jfet-bias-op"]) {
       expect(waits[id]!.length, `${id} waits on something`).toBeGreaterThan(0);
     }
   });
@@ -73,6 +75,17 @@ describe("the live cases run on the core against the stored reference", () => {
       expect(result.status, JSON.stringify(result)).toBe("pass");
     });
   }
+
+  it("runs the half-wave rectifier (W3-D1: the SPICE model's Is and n through the diode's Is override) within 5 % RMS of swing, and fails with a quarter of its load", () => {
+    const testCase = caseById("rectifier-tran");
+    const result = runCaseOnCore(testCase, loadReference("rectifier-tran")!);
+    expect(result.status, JSON.stringify(result)).toBe("pass");
+    if (result.status !== "waiting") console.log(`rectifier-tran: ${result.detail}`);
+    expect(buildCoreCircuit(testCase).circuit.components.find((c) => c.kind === "diode")?.params).toMatchObject({ Is: 2.52e-9, n: 1.752 });
+    const wrong = runCaseOnCore(testCase, loadReference("rectifier-tran")!, { perturbFirstResistor: 0.25 });
+    expect(wrong.status, JSON.stringify(wrong)).toBe("fail");
+    if (wrong.status !== "waiting") console.log(`rectifier-tran with r1 / 4: ${wrong.detail}`);
+  });
 
   it("rejects a divider that is 5 % wrong and an RC that is 10 % wrong, because the envelope is exceeded (not because the run errored)", () => {
     const divider = runCaseOnCore(caseById("divider-op"), loadReference("divider-op")!, { perturbFirstResistor: 1.05 });
@@ -106,7 +119,7 @@ describe("the waiting cases are still declined by the core", () => {
     }
     expect(rows.length).toBe(NGSPICE_CASES.length - LIVE_TODAY.length);
     // The circuits that hold a kind the core lacks are refused for that kind.
-    expect(buildCoreCircuit(caseById("rectifier-tran")).circuit.components.some((c) => c.kind === "diode")).toBe(true);
+    expect(buildCoreCircuit(caseById("bjt-ce-op-ac")).circuit.components.some((c) => c.kind === "bjt_npn")).toBe(true);
   });
 });
 

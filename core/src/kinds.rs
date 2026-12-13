@@ -48,6 +48,11 @@ pub const RGB_LED: u32 = 31;
 pub const BICOLOR_LED: u32 = 32;
 pub const SEG7_CC: u32 = 33;
 pub const SEG7_CA: u32 = 34;
+/// W3-D1: the plain diode and the Schottky. Classic's `diodeModel` runs the
+/// `led` case body with the diode defaults, so both carry the `led` record
+/// (`led_param`, positional pins, no blob).
+pub const DIODE: u32 = 35;
+pub const SCHOTTKY_DIODE: u32 = 36;
 
 pub const NE555: u32 = 40;
 
@@ -1245,6 +1250,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: PULSE_GEN, name: "pulse_gen", pins: 2, pins_max: 2, params: 7, blob: BlobShape::Exact(1), check: pulse_check, live_params: &[], digital_slots: one_slot, channel_slots: no_slots },
     KindShape { code: SECTION_ANCHOR, name: "section_anchor", pins: 1, pins_max: 1, params: 0, blob: BlobShape::Exact(0), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: LED, name: "led", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: DIODE, name: "diode", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: SCHOTTKY_DIODE, name: "schottky_diode", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },

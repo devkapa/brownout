@@ -202,6 +202,8 @@ pub fn junctions(device_index: usize, device: &Device, ambient_c: f64) -> Vec<Ju
                 .collect()
         }
         kinds::SEG7_CC | kinds::SEG7_CA => super::seg7::junctions(device_index, device, ambient_c),
+        // W3-D1: a diode is the `led` case body without the light (devices/diode.rs).
+        kinds::DIODE | kinds::SCHOTTKY_DIODE => super::diode::junctions(device_index, device, ambient_c),
         _ => Vec::new(),
     }
 }
@@ -267,6 +269,7 @@ pub fn readout(device: &Device, junctions: &[Junction], voltages: &[f64], failed
             *element_i = max_i.unwrap_or(0.0);
         }
         kinds::SEG7_CC | kinds::SEG7_CA => super::seg7::readout(device, junctions, voltages, element_i, channels),
+        kinds::DIODE | kinds::SCHOTTKY_DIODE => super::diode::readout(device, junctions, voltages, element_i),
         _ => {}
     }
 }

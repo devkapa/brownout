@@ -63,6 +63,10 @@ mod cc_exit_tests;
 #[cfg(test)]
 mod led_tests;
 #[cfg(test)]
+mod diode_tests;
+#[cfg(test)]
+mod knee_tests;
+#[cfg(test)]
 mod kernel_tests;
 #[cfg(test)]
 mod regime_tests;
@@ -1663,6 +1667,8 @@ pub(crate) fn placement(kind: u32) -> Option<Placement> {
     match kind {
         kinds::CAPACITOR => Some(Placement::Capacitor),
         kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA => Some(Placement::Junctions),
+        // W3-D1: a diode is one LED-shaped junction (devices/diode.rs).
+        kinds::DIODE | kinds::SCHOTTKY_DIODE => Some(Placement::Junctions),
         // A `signal_gen` is a source of one of three forms; `placement_of`
         // picks the form's placement per device (W1h H3b).
         kinds::VOLTAGE_SOURCE | kinds::BATTERY_PACK | kinds::BENCH_PSU | kinds::CLOCK | kinds::CLOCK_GEN | kinds::PULSE_SOURCE | kinds::PULSE_GEN | kinds::SIGNAL_GEN => Some(Placement::Source),
@@ -3120,6 +3126,7 @@ impl LedDevice {
             kinds::LED => p[kinds::led_param::BURNT] != 0.0,
             kinds::RGB_LED => p[kinds::rgb_param::BURNT] != 0.0,
             kinds::BICOLOR_LED => p[kinds::bicolor_param::BURNT] != 0.0,
+            kinds::DIODE | kinds::SCHOTTKY_DIODE => p[kinds::led_param::BURNT] != 0.0,
             _ => false,
         }
     }
@@ -3891,7 +3898,7 @@ impl PartitionedSolver {
         let mut junctions = Vec::new();
         let mut led_devices = Vec::new();
         for (d, device) in program.devices.iter().enumerate() {
-            if !matches!(device.kind, kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA) {
+            if !matches!(device.kind, kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA | kinds::DIODE | kinds::SCHOTTKY_DIODE) {
                 continue;
             }
             let device_junctions = led::junctions(d, device, program.options.ambient_c);

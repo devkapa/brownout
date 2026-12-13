@@ -12,6 +12,7 @@
  * embedding a proprietary circuit's full topology in a report.
  */
 
+import type { FineReferenceSpec } from "./fine-reference.js";
 import type { SimFailure, SimWarning } from "../../../src/sim/engine/sim-engine.js";
 import type { StimulusPhase } from "./stimuli.js";
 
@@ -571,6 +572,8 @@ export interface CorpusEntry {
   readonly sidecar?: SidecarModel;
   /** Ruling R122 (a): this entry is judged against hand values (HandBoundSpec's own doc); `undefined` for every other entry. */
   readonly handBound?: HandBoundSpec;
+  /** Ruling R174: the core is judged against this independent fine reference, classic's distance recorded (fine-reference.ts); `undefined` for every other entry. */
+  readonly fineReference?: FineReferenceSpec;
   /**
    * Decision 9 (floating-input buckets): true when this circuit reads at
    * least one OPEN, FLOATING_INPUT pin (classic's hashed floating model,

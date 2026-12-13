@@ -45,6 +45,7 @@ import {
 import { compileCombinationalIc } from "./ics.js";
 import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
+import { compileDiode } from "./diodes.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
 import { BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
@@ -681,6 +682,24 @@ export function compileCircuit(
         }
         addComponentDevice(component, {
           kindCode: CORE_KIND_CODES.led,
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // `diode`, `schottky_diode` (codes 35, 36, W3-D1): the `led` record with
+      // the diode literals (compile/diodes.ts).
+      case "diode":
+      case "schottky_diode": {
+        const result = compileDiode(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
           componentIndex,
           pins: result.pins,
           params: result.params,

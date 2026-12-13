@@ -137,17 +137,13 @@
         {
           "describe": "reference physics — diode and LED temperature direction",
           "name": "silicon diode forward drop falls by 0.33 V +/- 30 mV from -40 C to 125 C",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "diode"
           ],
-          "reason": "diode is not in the W1 plan's kind table (core/README.md) at all; no W1 sub-wave ports it.",
-          "package": "W3-D1",
-          "blockedBy": [
-            "W3-D1"
-          ]
+          "reason": "A diode (W3-D1, the LED junction path with the diode literals) on an ideal source through a resistor at -40 and 125 C ambient."
         },
         {
           "describe": "reference physics — diode and LED temperature direction",
@@ -163,16 +159,12 @@
         {
           "describe": "reference physics — guarded junction overdrive",
           "name": "keeps tangent-extended diode telemetry consistent with the solved branch",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "diode"
           ],
-          "reason": "diode is not in the W1 plan's kind table at all; no W1 sub-wave ports it.",
-          "package": "W3-D1",
-          "blockedBy": [
-            "W3-D1"
-          ]
+          "reason": "A diode (W3-D1, the LED junction path with the diode literals) on an ideal source straight across 1.2 V, on the tangent past vSat."
         },
         {
           "describe": "reference physics — BJT and MOSFET DC sanity",
@@ -14838,6 +14830,55 @@
             "voltage_source"
           ],
           "reason": "Runs on the core through the adapter since HC: its kinds (74ls02, 74hc00, 74hc02, 74hc04, 74hc08, 74hc32, 74hc86, 74hc283) are in CORE_IMPLEMENTED_KINDS."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/diode-family-supplemental.test.ts",
+      "cases": [
+        {
+          "describe": "diode family on a resistor (W3-D1 supplemental)",
+          "name": "schottky_diode forward at 5 V through 1 kohm matches the law's operating point",
+          "status": "portable",
+          "kinds": [
+            "schottky_diode",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Static forward bias through a resistor against an independent bisection of the law."
+        },
+        {
+          "describe": "diode family on a resistor (W3-D1 supplemental)",
+          "name": "schottky_diode reverse at -3 V blocks: elementI is -Is, GMIN excluded",
+          "status": "portable",
+          "kinds": [
+            "schottky_diode",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Static reverse bias: the reported current is -Is, the GMIN shunt excluded."
+        },
+        {
+          "describe": "diode family on a resistor (W3-D1 supplemental)",
+          "name": "diode forward at 5 V through 1 kohm matches the law's operating point",
+          "status": "portable",
+          "kinds": [
+            "diode",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Static forward bias through a resistor against an independent bisection of the law."
+        },
+        {
+          "describe": "diode family on a resistor (W3-D1 supplemental)",
+          "name": "diode reverse at -3 V blocks: elementI is -Is, GMIN excluded",
+          "status": "portable",
+          "kinds": [
+            "diode",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Static reverse bias: the reported current is -Is, the GMIN shunt excluded."
         }
       ]
     }

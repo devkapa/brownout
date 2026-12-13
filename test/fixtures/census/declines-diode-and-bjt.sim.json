@@ -4,7 +4,7 @@
     { "id": "vcc", "kind": "voltage_source", "pins": [{ "id": "pos" }, { "id": "neg" }], "params": { "voltage": 5 } },
     { "id": "gnd", "kind": "ground", "pins": [{ "id": "gnd" }], "params": {} },
     { "id": "r1", "kind": "resistor", "pins": [{ "id": "a" }, { "id": "b" }], "params": { "resistance": 1000 } },
-    { "id": "d1", "kind": "diode", "pins": [{ "id": "a" }, { "id": "k" }], "params": { "vf": 0.7 } },
+    { "id": "d1", "kind": "zener_diode", "pins": [{ "id": "a" }, { "id": "k" }], "params": { "vf": 0.7 } },
     { "id": "q1", "kind": "bjt_npn", "pins": [{ "id": "c" }, { "id": "b" }, { "id": "e" }], "params": {} }
   ],
   "wires": [

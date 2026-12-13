@@ -24,6 +24,7 @@ import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import rawCatalog from "../../helpers/catalog.js";
 import { kindsOf } from "./kinds-of.js";
 import { detectOpenInput } from "./open-input.js";
+import { diodeRectifierReference, type FineReferenceSpec } from "./fine-reference.js";
 import type { StimulusPhase } from "./stimuli.js";
 import type { CorpusEntry } from "./types.js";
 
@@ -58,6 +59,8 @@ export interface SkeletonSpec {
   /** Groups of "id.pin" that are one net; the token "gnd" is the ground. */
   readonly nets: readonly (readonly string[])[];
   readonly phases: readonly StimulusPhase[];
+  /** Ruling R174: judge the core against this fine reference, not classic (fine-reference.ts). */
+  readonly fineReference?: FineReferenceSpec;
 }
 
 const V = (id: string, voltage: number): Part => [id, "voltage_source", { voltage }];
@@ -263,6 +266,14 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     parts: [["sg", "pulse_source", { v1: -5, v2: 5, per: 4e-3, pw: 2e-3, tr: 1e-4, tf: 1e-4 }], ["d1", "diode", { vf: 0.7 }], R("r1", 1000), ["c1", "capacitor", { capacitance: 1e-6 }], ["sx", "switch", { closed: 0 }], R("rx", 282.05)],
     nets: [["sg.pos", "d1.a"], ["d1.k", "r1.a", "c1.a", "sx.a"], ["r1.b", "c1.b", "sg.neg", "rx.b", "gnd"], ["sx.b", "rx.a"]],
     phases: [settle(0.01), set("sx", { closed: 1 }, 0.01), set("sx", { closed: 0 }, 0.01)], // rx across r1: 1 k open, 220 ohm closed
+    // R174 (W3-D1b): classic's step spans each 100 us rise (540 W0 off on d1's current at 100 us), so the core is judged
+    // against the trapezoid reference with the catalog capacitor's 1 ohm ESR and 10 Mohm leakage.
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic steps across the pulse's 100 us rise into 1 uF (its d1 current at 100 us is 540 W0 off the fine reference); the reference is the trapezoid rule at 10 ns and 5 ns on the circuit's own law, capacitor ESR and leakage included (fine-reference.ts).",
+      evaluate: diodeRectifierReference({ source: "sg", diode: "d1", load: "r1", capacitor: "c1", switch: "sx", shunt: "rx", closedPhases: [1], edgesS: [0.01, 0.02] }),
+    },
   },
   {
     kind: "schottky_diode", pkg: "W3-D1", cite: `${LS}extended-semis.test.ts: the diode circuit with the Schottky's lower forward drop`,
@@ -603,6 +614,7 @@ export function loadSkeletonCorpus(): LoadedSkeleton[] {
       file: `skeleton-fixtures.ts:${spec.kind}`,
       phases: spec.phases,
       openInput: detectOpenInput(circuit),
+      ...(spec.fineReference ? { fineReference: spec.fineReference } : {}),
     };
     return { entry, circuit, spec };
   });

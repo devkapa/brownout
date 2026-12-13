@@ -164,7 +164,7 @@ function ledOnlyCircuit(): SimCircuit {
     components: [
       part("vsrc", "voltage_source", ["pos", "neg"], { voltage: 5 }),
       part("gnd", "ground", ["gnd"]),
-      part("d1", "diode", ["a", "k"], {}),
+      part("d1", "zener_diode", ["a", "k"], {}),
       part("r1", "resistor", ["a", "b"], { resistance: 1000 }),
     ],
     wires: [
@@ -185,7 +185,7 @@ describe("replayStimuliOnCore", () => {
       expect.unreachable();
     } catch (err) {
       expect(err).toBeInstanceOf(StimuliNotYetSupportedOnCoreError);
-      expect((err as StimuliNotYetSupportedOnCoreError).reasons).toContain("unsupported-kind:diode");
+      expect((err as StimuliNotYetSupportedOnCoreError).reasons).toContain("unsupported-kind:zener_diode");
       expect((err as Error).message).toMatch(/bo_engine_set_params/);
     }
   });

@@ -530,6 +530,9 @@ pub(super) fn voltage_span_bound(program: &Program, resolved: &[partition::Resol
                     | kinds::BICOLOR_LED
                     | kinds::SEG7_CC
                     | kinds::SEG7_CA
+                    // W3-D1: a junction, like the LEDs above.
+                    | kinds::DIODE
+                    | kinds::SCHOTTKY_DIODE
                     | kinds::RATING
                     | kinds::THERMAL
                     // W1h: passive conductances, a contact or a resistor each.
