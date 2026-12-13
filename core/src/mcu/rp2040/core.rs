@@ -519,6 +519,21 @@ impl Rp2040 {
         self.halt(Stop::Break { code });
     }
 
+    /// R7: a load of several words that would read a GPIO input traps
+    /// BEFORE its first access, so the re-run after the host's turn makes
+    /// each access once (a trap at the input word itself would have made the
+    /// accesses around it twice: a FIFO pop, an unmapped-read warning).
+    fn trap_multi_load(&mut self, start: u32, words: u32) -> bool {
+        for k in 0..words {
+            let a = start.wrapping_add(4 * k);
+            if super::gpiobank::is_input_address(a) {
+                self.halt(super::Stop::InputRead { address: a });
+                return true;
+            }
+        }
+        false
+    }
+
     /// `executeInstruction`: runs one instruction and returns its cycles.
     pub fn execute_instruction(&mut self) -> u32 {
         if self.cpu.interrupts_updated && self.check_for_interrupts() {
@@ -751,6 +766,9 @@ impl Rp2040 {
         else if opcode >> 11 == 0b11001 {
             let rn = lo3(opcode >> 8);
             let registers = opcode & 0xff;
+            if self.input_trap && self.trap_multi_load(self.cpu.r[rn], registers.count_ones()) {
+                return 0;
+            }
             let mut address = self.cpu.r[rn];
             for i in 0..8 {
                 if registers & (1 << i) != 0 {
@@ -949,6 +967,10 @@ impl Rp2040 {
         // POP
         else if opcode >> 9 == 0b1011110 {
             let p = (opcode >> 8) & 1;
+            let words = (opcode & 0x1ff).count_ones();
+            if self.input_trap && self.trap_multi_load(self.cpu.sp(), words) {
+                return 0;
+            }
             let mut address = self.cpu.sp();
             for i in 0..=7 {
                 if opcode & (1 << i) != 0 {

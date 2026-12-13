@@ -133,7 +133,14 @@ pub fn is_board_part(kind: u32) -> bool {
 /// driven by the running program (`devices::ics`, `Family::Avr`). Always
 /// false without the `avr` feature, where the codes have no shape.
 pub fn is_mcu_board(kind: u32) -> bool {
-    cfg!(feature = "avr") && matches!(kind, kinds::ARDUINO_UNO | kinds::ARDUINO_NANO)
+    cfg!(feature = "avr") && matches!(kind, kinds::ARDUINO_UNO | kinds::ARDUINO_NANO) || is_pico_board(kind)
+}
+
+/// W7-R7 P2: whether `kind` is the Pico (`Family::Pico`): an MCU board whose
+/// supply pin is `3v3` and whose program runs on `mcu::rp2040`. Needs both
+/// `avr` (the board machinery) and `rp2040`.
+pub fn is_pico_board(kind: u32) -> bool {
+    cfg!(all(feature = "avr", feature = "rp2040")) && kind == kinds::RASPBERRY_PI_PICO
 }
 
 /// Whether `kind` is one of the W1c combinational IC codes.
@@ -212,6 +219,8 @@ const OUT_28C256: [usize; 8] = [18, 19, 20, 21, 22, 23, 24, 25];
 /// An MCU board: `d0..d13 a0..a5` (0-19, `o`/`r`); the Nano's `a6 a7` (20-21)
 /// are analog-only and have no driver.
 const OUT_BOARD: [usize; 20] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+/// W7-R7 P2: every Pico logic pin is a GPIO (`kinds::PICO_LOGIC_PINS`).
+const OUT_PICO: [usize; 27] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26];
 
 // NE555 logic indices, in the record's pin order after `8` and `1`
 // (core/README.md, "NE555 record"). `digital::ne555` re-exports them under
@@ -262,6 +271,7 @@ pub fn output_capable(kind: u32) -> &'static [usize] {
         kinds::IC_28C256 => &OUT_28C256,
         kinds::NE555 => &OUT_555,
         kinds::ARDUINO_UNO | kinds::ARDUINO_NANO if is_mcu_board(kind) => &OUT_BOARD,
+        kinds::RASPBERRY_PI_PICO if is_pico_board(kind) => &OUT_PICO,
         // The W1h modules answer for their own kinds, `&[]` for any other.
         _ => match shift::output_capable(kind) {
             [] => match counters::output_capable(kind) {
@@ -325,7 +335,15 @@ impl IcRecord {
                 logic: (2..device.pins.len()).map(|i| pin(i, device.blob[i - 1] as u32)).collect(),
                 // The window's floor is the strict 3 V verdict, its ceiling
                 // none (`levels::power_window`, P3-a).
-                vcc_min: power::BOARD_VCC_MIN,
+                // W7-R7 P2: a Pico runs while USB-powered, whatever its
+                // `3v3` (classic `_mcuPowered`): a window always or never met.
+                vcc_min: if !is_pico_board(device.kind) {
+                    power::BOARD_VCC_MIN
+                } else if p[kinds::board_param::USB_POWER] != 0.0 {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                },
                 vcc_max: f64::INFINITY,
                 ttl: false,
                 // Not a CMOS part: the branch where `power` asks for a board

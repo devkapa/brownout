@@ -205,7 +205,7 @@ function buildWasm() {
 
   const result = spawnSync(
     "cargo",
-    ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "avr"],
+    ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "avr,rp2040"],
     {
       // rustup resolves the toolchain pin from the current directory (and its
       // parents), not from --manifest-path — so this has to run with cwd set

@@ -24,13 +24,16 @@
 //! first access with a [`Stop`] naming it, instead of guessing at its
 //! behaviour.
 
+#[cfg(feature = "rp2040-test")]
 pub mod abi;
 pub mod adc;
+pub mod board;
 pub mod bus;
 pub mod clock;
 pub mod core;
 pub mod dma;
 pub mod gpiobank;
+pub mod host;
 pub mod i2c;
 pub mod interp;
 pub mod periph;
@@ -39,6 +42,7 @@ pub mod ppb;
 pub mod pwm;
 pub mod rtc;
 pub mod sio;
+pub mod snap;
 pub mod spi;
 pub mod ssi;
 pub mod timer;
@@ -57,6 +61,10 @@ mod r4_tests;
 mod r5_tests;
 #[cfg(test)]
 mod r6_tests;
+#[cfg(test)]
+mod r7_tests;
+#[cfg(all(test, feature = "avr"))]
+mod r7_kernel_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -92,6 +100,16 @@ pub enum Stop {
     /// A DataView access past the end of a memory: rp2040js throws a
     /// RangeError there.
     OutOfRange { address: u32 },
+    /// R7: an input read while the board's input trap is armed
+    /// (`Rp2040::input_trap`): SIO GPIO_IN or GPIO_HI_IN, or an IO_BANK0
+    /// GPIOn_STATUS. The instruction is cut short, so the host can set the
+    /// levels it will read at this instant and run it again.
+    InputRead { address: u32 },
+    /// R7: the ADC's sample alarm is due while the ADC trap is armed
+    /// (`Rp2040::adc_trap`). The step completed; the clock stands AT the
+    /// sample instant with the alarm not yet fired, and the rest of the
+    /// step's tick waits in `tick_resume` (`Rp2040::resume_tick`).
+    AdcSample,
     /// BKPT or UDF: the reference calls `onBreak`, which the Simulator
     /// treats as stop. The instruction completed.
     Break { code: u32 },
@@ -103,7 +121,7 @@ pub enum Stop {
 impl Stop {
     /// Whether the step that hit this stop completed as the reference's did.
     pub fn step_completed(&self) -> bool {
-        matches!(self, Stop::Break { .. } | Stop::Idle)
+        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample)
     }
 }
 
@@ -151,11 +169,28 @@ pub struct PinEvent {
     pub nanos: f64,
 }
 
+#[derive(Clone)]
 pub struct Rp2040 {
     pub cpu: Cpu,
     pub bootrom: Vec<u32>,
     pub sram: Vec<u8>,
-    pub flash: Vec<u8>,
+    /// R7: SRAM pages (`snap::PAGE` bytes) stored to since the last
+    /// snapshot or restore, one bit each; the delta snapshot copies only
+    /// these. Every bus store marks its page; code that writes `sram`
+    /// directly must call `mark_sram_dirty`.
+    pub sram_dirty: [u64; 2],
+    /// R7: the flash image, shared with the load-time table and every
+    /// snapshot until the first write here copies it (copy-on-write).
+    pub flash: std::rc::Rc<Vec<u8>>,
+    /// R7: 4 KB flash pages written since the image was loaded (the bus and
+    /// the loaders after `snap::seal_flash`); a snapshot keeps only these.
+    pub flash_written: std::collections::BTreeSet<u32>,
+    /// R7: when set, an input read halts with [`Stop::InputRead`].
+    pub input_trap: bool,
+    /// R7: when set, the ADC sample alarm halts with [`Stop::AdcSample`].
+    pub adc_trap: bool,
+    /// R7: the clock target of a tick an ADC trap cut short.
+    pub tick_resume: Option<f64>,
     /// 4 KB flash pages written through the bus or a loader since the last
     /// flash hash; the harness hashes only these between full hashes.
     pub flash_dirty: std::collections::BTreeSet<u32>,
@@ -194,7 +229,12 @@ impl Rp2040 {
             cpu: Cpu::new(),
             bootrom: vec![0; BOOTROM_WORDS],
             sram: vec![0; SRAM_BYTES],
-            flash: vec![0; FLASH_BYTES],
+            sram_dirty: [!0; 2],
+            flash: std::rc::Rc::new(vec![0; FLASH_BYTES]),
+            flash_written: Default::default(),
+            input_trap: false,
+            adc_trap: false,
+            tick_resume: None,
             flash_dirty: Default::default(),
             dpram: vec![0; DPRAM_BYTES],
             clock: Clock::new(),
@@ -226,7 +266,33 @@ impl Rp2040 {
         // The real PWM reset. Its visible side effect on the pins is the
         // reference's GPIO1 quirk (see pwm.rs).
         self.pwm_reset();
-        self.flash.fill(0xff);
+        std::rc::Rc::make_mut(&mut self.flash).fill(0xff);
+    }
+
+    /// Marks the SRAM bytes `[off, off + len)` as stored to (R7 delta
+    /// snapshots).
+    #[inline]
+    pub fn mark_sram_dirty(&mut self, off: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let first = off / snap::PAGE;
+        let last = (off + len - 1) / snap::PAGE;
+        for p in first..=last.min(snap::SRAM_PAGES - 1) {
+            self.sram_dirty[p >> 6] |= 1u64 << (p & 63);
+        }
+    }
+
+    /// The flash image for writing: copies it out of the shared load-time
+    /// table on the first write, and records the pages `[off, off + len)`
+    /// as written since load.
+    pub fn flash_mut(&mut self, off: usize, len: usize) -> &mut Vec<u8> {
+        if len > 0 {
+            for p in (off >> 12)..=((off + len - 1) >> 12) {
+                self.flash_written.insert(p as u32);
+            }
+        }
+        std::rc::Rc::make_mut(&mut self.flash)
     }
 
     /// `RP2040.loadBootrom()`.
@@ -356,9 +422,19 @@ impl Rp2040 {
     /// at its own time, then lands on the target.
     pub fn clock_tick(&mut self, delta_nanos: f64) {
         let target = self.clock.nanos + delta_nanos;
+        self.clock_tick_to(target);
+    }
+
+    fn clock_tick_to(&mut self, target: f64) {
         while let Some(&(id, at)) = self.clock.alarms.first() {
             if at > target {
                 break;
+            }
+            if self.adc_trap && id == clock::AlarmId::AdcSample {
+                self.clock.nanos = at;
+                self.tick_resume = Some(target);
+                self.halt(Stop::AdcSample);
+                return;
             }
             self.clock.alarms.remove(0);
             self.clock.nanos = at;
@@ -367,7 +443,32 @@ impl Rp2040 {
         self.clock.nanos = target;
     }
 
+    /// R7: after an [`Stop::AdcSample`], fires the sample alarm the trap
+    /// held (the host has set the channel by now), then finishes the tick it
+    /// cut short, trap armed again for any later sample.
+    pub fn resume_tick(&mut self) {
+        let Some(target) = self.tick_resume.take() else { return };
+        if let Some(&(id, at)) = self.clock.alarms.first() {
+            if id == clock::AlarmId::AdcSample && at <= target {
+                self.clock.alarms.remove(0);
+                self.clock.nanos = at;
+                self.fire_alarm(id);
+            }
+        }
+        self.clock_tick_to(target);
+    }
+
     fn fire_alarm(&mut self, id: clock::AlarmId) {
+        // R7: only an instruction's read is the host's turn. An alarm's bus
+        // read (a DMA transfer) reads the levels the circuit last set; a
+        // trap there would cut no instruction short and report a read no
+        // instruction made.
+        let trap = std::mem::replace(&mut self.input_trap, false);
+        self.fire_alarm_untrapped(id);
+        self.input_trap = trap;
+    }
+
+    fn fire_alarm_untrapped(&mut self, id: clock::AlarmId) {
         match id {
             clock::AlarmId::Systick => self.systick_alarm_fired(),
             clock::AlarmId::Timer(i) => self.timer_alarm_fired(i as usize),
@@ -394,6 +495,8 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::UsbDpram { address } => crate::snapshot::HeapBytes::heap_bytes(address, w),
             Stop::UnalignedRead { address } => crate::snapshot::HeapBytes::heap_bytes(address, w),
             Stop::OutOfRange { address } => crate::snapshot::HeapBytes::heap_bytes(address, w),
+            Stop::InputRead { address } => crate::snapshot::HeapBytes::heap_bytes(address, w),
+            Stop::AdcSample => 0,
             Stop::Break { code } => crate::snapshot::HeapBytes::heap_bytes(code, w),
             Stop::Idle => 0,
         }
@@ -451,6 +554,38 @@ impl crate::snapshot::HeapBytes for PinEvent {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.state, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.nanos, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Rp2040 {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cpu, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.bootrom, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sram, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sram_dirty, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.flash, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.flash_written, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.input_trap, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_trap, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tick_resume, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.flash_dirty, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dpram, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.clock, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ppb, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sio, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.periph, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stop, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.peripheral_write, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.warnings, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.steps, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.inputs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.repl_inputs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.host_inputs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.host_turn_steps, w); }
         n
     }
 }

@@ -1,0 +1,316 @@
+//! A Raspberry Pi Pico's RP2040 as a co-simulation partner (W7-R7 phase P1,
+//! as `avr/board.rs` is for the Uno/Nano): the machine with every block
+//! classic's `RP2040Mcu` constructs, advanced AHEAD of the circuit to the
+//! next moment the circuit and the program can disagree.
+//!
+//! Between two such moments the program neither changes what it drives on a
+//! GPIO nor samples one, so running it there in one go gives the same
+//! instructions, cycles and edges as running it in lock with the circuit.
+//! `advance` stops at the first of
+//! - the caller's deadline (the circuit's next event, or the end of a run);
+//! - an EDGE: a step changed the drive state of a GPIO (the pin-event stream
+//!   rp2040js's pin listeners see), at the clock of the write;
+//! - an INPUT READ: the next instruction reads SIO GPIO_IN or an IO_BANK0
+//!   GPIOn_STATUS. The read traps (`Stop::InputRead`) and the instruction is
+//!   cut short with the core put back (the per-step rollback every halting
+//!   access uses; the pending-interrupt state lives in the core, so an
+//!   exception taken in that step is taken again, pushing the same frame),
+//!   so the host can solve the circuit to this instant and set the levels
+//!   the instruction will read; the next `advance` runs it untrapped;
+//! - an ADC SAMPLE: the ADC's sample alarm is due. The clock stops AT the
+//!   sample instant with the alarm not yet fired, so the host can set the
+//!   channel's value for that instant; the next `advance` fires it.
+//!
+//! Not yet sync points (NOTES.md phase P2+): a GPIO edge interrupt
+//! (IO_BANK0 INTR with PROC0_INTE set: the host gives a deadline at its own
+//! input changes), the PIO's pin inputs (the PIO pacing decision), and the
+//! UART/SPI/I2C receive paths from circuit parts.
+//!
+//! A WFI/WFE with no alarm left sleeps until the deadline (classic's wrapper
+//! idles its budget out the same way); a host input that raises an
+//! interrupt wakes it at the next `advance`.
+
+use super::snap::{PicoSnapshot, Snapshots};
+use super::{PinEvent, Rp2040, Stop as MachineStop, CYCLE_NANOS};
+
+/// GP0-GP29; the Pico breaks out GP0-GP22 and GP26-GP28, GP23-GP25 and GP29
+/// are on the board (SMPS mode, VBUS sense, the LED, VSYS/3).
+pub const GPIO_PINS: usize = 30;
+
+/// The reference's PIO runs from the host event loop; until the R7 PIO
+/// decision (NOTES.md section 2) the board takes that turn every this-many
+/// steps, as `scripts/rp2040-lockstep.mjs` does on both sides.
+pub const PIO_HOST_TURN_STEPS: u64 = 1000;
+
+/// RP2040 datasheet 4.9.5 (classic rp2040.ts `ADC_TEMP_SENSOR_COUNTS_27C`):
+/// the sensor's Vbe of 0.706 V at 27 C against 3.3 V, `round(0.706 / 3.3 *
+/// 4095)` counts.
+pub const ADC_TEMP_SENSOR_COUNTS_27C: f64 = 876.0;
+
+/// Why `advance` returned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stop {
+    /// The clock reached the deadline.
+    Deadline,
+    /// One or more edges, collected in the board's edge list.
+    Edge,
+    /// The next instruction reads the GPIO inputs (the bus address).
+    InputRead { address: u32 },
+    /// The ADC samples its current channel at the clock's instant.
+    AdcSample { channel: u32 },
+    /// The machine halted (a break, or an access the port does not
+    /// model). The board does not run again until reset.
+    Halt(MachineStop),
+}
+
+#[derive(Clone)]
+pub struct PicoBoard {
+    pub m: Rp2040,
+    edges: Vec<PinEvent>,
+    /// The instruction the last input trap cut short runs untrapped.
+    resume_untrapped: bool,
+    snaps: Snapshots,
+    halted: Option<MachineStop>,
+}
+
+impl PicoBoard {
+    /// `RP2040Mcu.boot()`: the boot ROM, the firmware's UF2 in flash, the
+    /// PC at the flash's XIP base (boot2), and the flash sealed as the
+    /// shared load-time table.
+    pub fn new(bootrom: &[u32], uf2: &[u8]) -> Self {
+        let mut m = Rp2040::new();
+        m.load_bootrom(bootrom);
+        m.load_uf2(uf2);
+        m.cpu.r[15] = 0x1000_0000;
+        // The wrapper's CDC policy: an armed OUT read waits for REPL bytes
+        // instead of completing empty (BL:1383).
+        m.periph.cdc.hold_reads = true;
+        Self::from_machine(m)
+    }
+
+    /// W7-R7 P2: a board from a kind-102 record's images: the boot ROM
+    /// words and the flash image (u32 words from the XIP base), the PC at
+    /// the XIP base as [`PicoBoard::new`] has it.
+    pub fn from_images(bootrom: &[u32], flash: &[u32]) -> Self {
+        let mut m = Rp2040::new();
+        m.load_bootrom(bootrom);
+        let bytes = m.flash_mut(0, 0);
+        for (i, w) in flash.iter().enumerate().take(bytes.len() / 4) {
+            bytes[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        m.cpu.r[15] = 0x1000_0000;
+        m.periph.cdc.hold_reads = true;
+        Self::from_machine(m)
+    }
+
+    /// A board around a machine the caller has set up (tests, and images
+    /// that are not a UF2): its flash is sealed as it stands.
+    pub fn from_machine(mut m: Rp2040) -> Self {
+        m.pin_events.clear();
+        // Classic rp2040.ts: ADC4, the temperature sensor, held at 27 C
+        // (the engine never feeds it; rp2040js starts it at 0 counts). No
+        // reset clears a channel value, so the seed holds across resets.
+        m.adc_set_channel(4, ADC_TEMP_SENSOR_COUNTS_27C);
+        // PIO pacing: the reference's host turn every PIO_HOST_TURN_STEPS
+        // steps (the lock-step harness's), until the R7 PIO decision.
+        m.host_turn_steps = PIO_HOST_TURN_STEPS;
+        let snaps = Snapshots::seal(&mut m);
+        m.input_trap = true;
+        m.adc_trap = true;
+        PicoBoard { m, edges: Vec::new(), resume_untrapped: false, snaps, halted: None }
+    }
+
+    pub fn nanos(&self) -> f64 {
+        self.m.clock.nanos
+    }
+
+    /// The edges since the last take, in order.
+    pub fn take_edges(&mut self) -> Vec<PinEvent> {
+        std::mem::take(&mut self.edges)
+    }
+
+    /// The level the circuit gives GPIO `pin` (`GPIOPin.setInputValue`).
+    pub fn set_input(&mut self, pin: usize, level: bool) {
+        if pin < GPIO_PINS && self.m.sio.gpio[pin].raw_input_value != level {
+            self.m.set_input_value(pin as u32, level);
+            self.collect_edges();
+        }
+    }
+
+    /// The raw value ADC channel `channel` converts (0-4095 counts scale,
+    /// as classic's `adc.channelValues`).
+    pub fn set_adc(&mut self, channel: usize, value: f64) {
+        self.m.adc_set_channel(channel, value);
+    }
+
+    /// W7-R7 P2: the GPIOs whose IO_BANK0 interrupt is enabled for the
+    /// core (PROC0_INTE, any of level low/high, edge low/high): a level the
+    /// circuit changes there can raise an interrupt, so the host gives it
+    /// at the instant it changes, not at the program's next read.
+    pub fn interrupt_inputs(&self) -> u32 {
+        self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i)
+    }
+
+    /// The drive state rp2040js reports for GPIO `pin` (`GPIOPinState`).
+    pub fn drive_state(&self, pin: usize) -> u32 {
+        self.m.sio.gpio[pin].last_value
+    }
+
+    fn collect_edges(&mut self) -> bool {
+        if self.m.pin_events.is_empty() {
+            return false;
+        }
+        self.edges.append(&mut self.m.pin_events);
+        true
+    }
+
+    /// Runs the program until `end_nanos` or the first stop (module doc).
+    /// With `stop_at_edges` false, edges are still collected but do not end
+    /// the run.
+    pub fn advance(&mut self, end_nanos: f64, stop_at_edges: bool) -> Stop {
+        if let Some(h) = self.halted {
+            return Stop::Halt(h);
+        }
+        if self.m.tick_resume.is_some() {
+            self.m.resume_tick();
+            if let Some(s) = self.take_stop() {
+                return s;
+            }
+            if self.collect_edges() && stop_at_edges {
+                return Stop::Edge;
+            }
+        }
+        while self.m.clock.nanos < end_nanos {
+            if self.m.cpu.waiting {
+                let next = self.m.clock.alarms.first().map(|&(_, at)| at);
+                match next {
+                    Some(at) if at <= end_nanos => self.m.step(),
+                    _ => {
+                        // Asleep past the deadline: idle the clock to it.
+                        let dn = end_nanos - self.m.clock.nanos;
+                        self.m.clock_tick(dn);
+                        return self.take_stop().unwrap_or(Stop::Deadline);
+                    }
+                }
+            } else {
+                if self.resume_untrapped {
+                    self.resume_untrapped = false;
+                    self.m.input_trap = false;
+                    self.m.step();
+                    self.m.input_trap = true;
+                } else {
+                    self.m.step();
+                }
+            }
+            if let Some(s) = self.take_stop() {
+                return s;
+            }
+            if self.collect_edges() && stop_at_edges {
+                return Stop::Edge;
+            }
+        }
+        Stop::Deadline
+    }
+
+    /// Converts and clears the machine's stop. A trap is the host's turn;
+    /// anything else halts the board.
+    fn take_stop(&mut self) -> Option<Stop> {
+        let s = self.m.stop.take()?;
+        Some(match s {
+            MachineStop::InputRead { address } => {
+                self.resume_untrapped = true;
+                Stop::InputRead { address }
+            }
+            MachineStop::AdcSample => {
+                // Edges of the step the sample cut into are already due.
+                self.collect_edges();
+                Stop::AdcSample { channel: self.m.periph.adc.current_channel }
+            }
+            other => {
+                self.halted = Some(other);
+                Stop::Halt(other)
+            }
+        })
+    }
+
+    /// The machine's cycle count at its clock (8 ns per cycle).
+    pub fn cycle(&self) -> u64 {
+        (self.m.clock.nanos / CYCLE_NANOS) as u64
+    }
+
+    /// A snapshot that copies only the SRAM pages stored to since the last
+    /// snapshot or restore and the flash pages written since load.
+    pub fn snapshot(&mut self) -> BoardSnapshot {
+        BoardSnapshot {
+            machine: self.snaps.take(&mut self.m),
+            edges: self.edges.clone(),
+            resume_untrapped: self.resume_untrapped,
+            halted: self.halted,
+        }
+    }
+
+    pub fn restore(&mut self, s: &BoardSnapshot) {
+        self.snaps.restore(&mut self.m, &s.machine);
+        self.edges = s.edges.clone();
+        self.resume_untrapped = s.resume_untrapped;
+        self.halted = s.halted;
+    }
+
+    /// Whether two boards share one load-time flash table.
+    pub fn shares_flash_table(&self, other: &PicoBoard) -> bool {
+        std::rc::Rc::ptr_eq(&self.snaps.base, &other.snaps.base)
+    }
+
+    /// The text the firmware has written to the USB CDC serial so far.
+    pub fn serial_out(&self) -> &[u8] {
+        &self.m.periph.cdc.serial_out
+    }
+}
+
+#[derive(Clone)]
+pub struct BoardSnapshot {
+    pub machine: PicoSnapshot,
+    edges: Vec<PinEvent>,
+    resume_untrapped: bool,
+    halted: Option<MachineStop>,
+}
+
+// ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
+
+impl crate::snapshot::HeapBytes for Stop {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            Stop::Deadline => 0,
+            Stop::Edge => 0,
+            Stop::InputRead { address } => crate::snapshot::HeapBytes::heap_bytes(address, w),
+            Stop::AdcSample { channel } => crate::snapshot::HeapBytes::heap_bytes(channel, w),
+            Stop::Halt(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+        }
+    }
+}
+
+impl crate::snapshot::HeapBytes for PicoBoard {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.m, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.edges, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.resume_untrapped, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.snaps, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.halted, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for BoardSnapshot {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.machine, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.edges, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.resume_untrapped, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.halted, w); }
+        n
+    }
+}

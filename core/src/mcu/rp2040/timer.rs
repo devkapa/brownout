@@ -28,6 +28,7 @@ pub struct TimerAlarm {
     pub target_micros: u32,
 }
 
+#[derive(Clone)]
 pub struct Timer {
     pub latched_time_high: u32,
     pub alarms: [TimerAlarm; 4],
@@ -191,6 +192,7 @@ const WD_TICK_ENABLE: u32 = 1 << 9;
 /// twice per tick (the reference's comment).
 const TICK_FREQUENCY: f64 = 2_000_000.0;
 
+#[derive(Clone)]
 pub struct Watchdog {
     pub timer: Timer32,
     pub alarm: PeriodicAlarm,
@@ -373,6 +375,38 @@ impl crate::snapshot::HeapBytes for TimerAlarm {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.armed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.target_micros, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Timer {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.latched_time_high, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.alarms, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_raw, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_force, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.paused, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Watchdog {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.timer, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.alarm, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.scratch, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tick_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reason, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pause_dbg0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pause_dbg1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pause_jtag, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.triggers, w); }
         n
     }
 }

@@ -139,6 +139,7 @@ pub struct I2cEvent {
     pub nanos: f64,
 }
 
+#[derive(Clone)]
 pub struct I2c {
     pub state: I2cState,
     pub busy: bool,
@@ -583,6 +584,36 @@ impl crate::snapshot::HeapBytes for I2cEvent {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kind, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.value, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.nanos, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for I2c {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.state, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.busy, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stop, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending_restart, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.first_byte, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_fifo, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_fifo, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_threshold, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_threshold, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ss_high, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ss_low, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fs_high, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fs_low, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.target_address, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.slave_address, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.abort_source, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_raw, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spikelen, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.host, w); }
         n
     }
 }

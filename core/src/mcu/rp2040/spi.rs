@@ -54,6 +54,7 @@ pub enum SpiHost {
     Manual,
 }
 
+#[derive(Clone)]
 pub struct Spi {
     pub rx_fifo: Fifo,
     pub tx_fifo: Fifo,
@@ -274,6 +275,24 @@ impl crate::snapshot::HeapBytes for SpiHost {
             SpiHost::Respond(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             SpiHost::Manual => 0,
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Spi {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_fifo, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_fifo, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.busy, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dma_control, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.clock_divisor, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_raw, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.int_enable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.host, w); }
+        n
     }
 }
 

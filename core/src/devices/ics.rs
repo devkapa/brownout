@@ -62,6 +62,24 @@ enum Family {
     /// board (`AvrState::parts`). Dispatched with the board, cold.
     #[cfg(feature = "avr")]
     Part,
+    /// W7-R7 P2: the Pico, its run-ahead RP2040 in simulated time.
+    /// Dispatched with the AVR boards, cold.
+    #[cfg(all(feature = "avr", feature = "rp2040"))]
+    Pico(Box<PicoState>),
+}
+
+/// The Pico's family state (`Family::Pico`), as [`AvrState`] without the
+/// board parts (P5+).
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+#[derive(Clone, Debug)]
+struct PicoState {
+    host: crate::mcu::rp2040::host::PicoHost,
+    armed: Option<f64>,
+    tag: u64,
+    /// The logic pins last asked to be watched: those whose GPIO has an
+    /// IO_BANK0 interrupt enabled (`PicoHost::interrupt_inputs`).
+    watched: u32,
+    over: bool,
 }
 
 /// An MCU board's family state (`Family::Avr`): the board in simulated time
@@ -198,6 +216,8 @@ impl Clone for Family {
             Family::Avr(state) => Family::Avr(state.clone()),
             #[cfg(feature = "avr")]
             Family::Part => Family::Part,
+            #[cfg(all(feature = "avr", feature = "rp2040"))]
+            Family::Pico(state) => Family::Pico(state.clone()),
         }
     }
 
@@ -215,6 +235,8 @@ impl Clone for Family {
             (Family::Memory(to), Family::Memory(from)) => to.clone_from(from),
             #[cfg(feature = "avr")]
             (Family::Avr(to), Family::Avr(from)) => to.clone_from(from),
+            #[cfg(all(feature = "avr", feature = "rp2040"))]
+            (Family::Pico(to), Family::Pico(from)) => to.clone_from(from),
             _ => *self = source.clone(),
         }
     }
@@ -357,6 +379,8 @@ fn slot_writes(
         }
         #[cfg(feature = "avr")]
         Family::Avr(_) | Family::Part => {}
+        #[cfg(all(feature = "avr", feature = "rp2040"))]
+        Family::Pico(_) => {}
         Family::Sequential(_) | Family::Memory(_) | Family::Ne555(_) => {
             for (i, &value) in family_slots.iter().enumerate() {
                 let value = if powered { value } else { f64::NAN };
@@ -638,6 +662,11 @@ impl IcEvaluator {
             avr_dispatch(entry, hold, now, voltages, live, out);
             return;
         }
+        #[cfg(all(feature = "avr", feature = "rp2040"))]
+        if matches!(entry.family, Family::Pico(_)) {
+            pico_dispatch(entry, hold, now, voltages, live, out);
+            return;
+        }
 
         let (v_vcc, v_gnd) = (voltages[ic.vcc.node], voltages[ic.gnd.node]);
         let key = (v_vcc.to_bits(), v_gnd.to_bits());
@@ -738,6 +767,8 @@ impl IcEvaluator {
             Family::Ne555(_) => unreachable!("a 555 is dispatched at the top of `evaluate`"),
             #[cfg(feature = "avr")]
             Family::Avr(_) | Family::Part => unreachable!("a board or board part is dispatched before the IC power gate"),
+            #[cfg(all(feature = "avr", feature = "rp2040"))]
+            Family::Pico(_) => unreachable!("a Pico is dispatched before the IC power gate"),
         }
         if slots_changed && !entry.dirty {
             entry.dirty = true;
@@ -839,6 +870,9 @@ impl IcEvaluator {
                 // a board part carries nothing (its sensor rides the board).
                 #[cfg(feature = "avr")]
                 Family::Avr(_) | Family::Part => continue,
+                // P2: a Pico carries nothing yet; a reload starts it cold.
+                #[cfg(all(feature = "avr", feature = "rp2040"))]
+                Family::Pico(_) => continue,
             }
             entry.last_reads = seed.reads;
             entry.family_slots.copy_from_slice(seed.slots);
@@ -1017,6 +1051,115 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
 
 #[cfg(feature = "avr")]
 use crate::digital::power::BOARD_SUPPLY_ABS_MAX;
+
+/// Classic `RP2040_PULL_R` (sim-engine.ts): a Pico pad's pull-up or
+/// pull-down, ohms (W7-R7 P2).
+#[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
+const PICO_PULL_R: f64 = 65_000.0;
+
+/// W7-R7 P2: the Pico's dispatch (`avr_dispatch`'s board branch).
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+#[cold]
+#[inline(never)]
+fn pico_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+    let ic = &entry.record;
+    let (v_vcc, v_gnd) = (voltages[ic.vcc.node], voltages[ic.gnd.node]);
+    let key = (v_vcc.to_bits(), v_gnd.to_bits());
+    if entry.power_key != Some(key) {
+        entry.power = digital::power::ic_power(ic, v_vcc, v_gnd);
+        entry.power_key = Some(key);
+    }
+    let mut power = entry.power;
+    if !hold.is_free() {
+        digital::power::hold_onto(&mut power, ic, v_vcc, v_gnd, hold);
+    }
+    let Family::Pico(state) = &mut entry.family else { unreachable!("pico_dispatch is called for a Pico") };
+    pico_evaluate(state, ic, &entry.output_drivers, entry.device_index, power.powered, now, voltages, live, out);
+}
+
+/// The Pico's evaluation (W7-R7 P2), classic `_sampleArduinoInputs` and
+/// `stamp` (case "raspberry_pi_pico"):
+/// - its supply `vcc` is `max(0, v(3v3) - v(gnd))`, or the `vcc` param when
+///   that is 0; a GPIO not driving reads HIGH at absolute volts of at least
+///   `0.6 * vcc`; a GPIO driving is not given a level (classic skips it);
+/// - ADC0-2 (GP26-28) convert `round(clamp(v / vcc, 0, 1) * 4095)` counts
+///   (classic `setAnalogVolts`, ADC_VREF taken as the 3V3 rail); ADC3 (GP29,
+///   not on the header) is never set and ADC4 keeps its 876-count seed
+///   (`PicoBoard::new`);
+/// - powered (USB on, `power::powered`), a pad driving HIGH/LOW drives
+///   through classic's 50 ohm to `3v3`/`gnd`, a pull-up or pull-down is
+///   65 kohm to `3v3`/`gnd`, an input is left alone; unpowered, nothing;
+/// - its `3v3` past the RP2040's IOVDD maximum latches `supply_overvoltage`.
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn pico_evaluate(state: &mut PicoState, ic: &IcRecord, drivers: &[DriverId], device_index: usize, powered: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+    use crate::digital::power::PICO_SUPPLY_ABS_MAX;
+    use crate::mcu::rp2040::sio::{PIN_HIGH, PIN_INPUT_PULLDOWN, PIN_INPUT_PULLUP, PIN_LOW};
+    use kinds::{pico_gpio, PICO_LOGIC_PINS};
+    let device = DeviceId(device_index as u32);
+    let v_supply = voltages[ic.vcc.node] - voltages[ic.gnd.node];
+    let vcc = match v_supply.max(0.0) {
+        v if v > 0.0 => v,
+        _ => ic.extra[kinds::board_param::VCC],
+    };
+    let vth = 0.6 * vcc;
+    let mut logic_of = [usize::MAX; crate::mcu::rp2040::board::GPIO_PINS];
+    for (i, slot) in (0..PICO_LOGIC_PINS.min(ic.logic.len())).map(|i| (i, pico_gpio(i))) {
+        logic_of[slot] = i;
+    }
+    let level = |gpio: usize| match logic_of.get(gpio) {
+        Some(&i) if i != usize::MAX => Some(voltages[ic.logic[i].node] >= vth),
+        _ => None,
+    };
+    let adc = |ch: usize| match ch {
+        0..=2 if 24 + ch < ic.logic.len() => Some(((voltages[ic.logic[24 + ch].node] / vcc).clamp(0.0, 1.0) * 4095.0).round()),
+        _ => None,
+    };
+    state.host.service(now, powered, level, adc);
+    let over = v_supply > PICO_SUPPLY_ABS_MAX;
+    if over || state.over {
+        out.push(DriverRequest::SupplyOvervoltage { device, value: v_supply, limit: PICO_SUPPLY_ABS_MAX });
+    }
+    state.over = over;
+    let irq = state.host.interrupt_inputs();
+    let watch = (0..PICO_LOGIC_PINS).filter(|&i| irq & (1 << pico_gpio(i)) != 0).fold(0u32, |m, i| m | 1 << i);
+    if watch != state.watched {
+        state.watched = watch;
+        out.push(DriverRequest::BoardWatches { device, pins: watch });
+    }
+    if !powered {
+        state.armed = None;
+        return;
+    }
+    let delays = DelaySet::uniform(0.0);
+    let n = PICO_LOGIC_PINS.min(ic.logic.len());
+    for pin in 0..n {
+        let (drive, pull) = match state.host.shown(pico_gpio(pin)) {
+            PIN_HIGH => (Mode::High, Mode::Hiz),
+            PIN_LOW => (Mode::Low, Mode::Hiz),
+            PIN_INPUT_PULLUP => (Mode::Hiz, Mode::High),
+            PIN_INPUT_PULLDOWN => (Mode::Hiz, Mode::Low),
+            _ => (Mode::Hiz, Mode::Hiz),
+        };
+        // A pull on the datum registers from `3v3` (`datum_pullup`): its
+        // pull-up is LOW from there, its pull-down has both ends on the datum.
+        let pull = match (pull, datum_pullup(ic, pin)) {
+            (Mode::High, true) => Mode::Low,
+            (Mode::Low, true) => Mode::Hiz,
+            (p, _) => p,
+        };
+        push_level(out, live, drivers[pin], drive, delays);
+        push_level(out, live, drivers[n + pin], pull, delays);
+    }
+    let next = state.host.next_time();
+    if next.is_some() && next != state.armed {
+        state.tag += 1;
+        out.push(DriverRequest::Timer { device, at: next.unwrap(), tag: state.tag });
+    }
+    state.armed = next;
+}
 
 /// Classic dht.ts `updateDigital`, at the board's evaluation (W4AVR-30):
 /// each DHT's power from its own window on this delta's voltages (reset on
@@ -1468,10 +1611,27 @@ fn attach_parts(state: &mut AvrState) {
 /// flags, the board powered (and its clock started) from `start`.
 #[cfg(feature = "avr")]
 fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
+    #[cfg(feature = "rp2040")]
+    if device.kind == kinds::RASPBERRY_PI_PICO {
+        return pico_family(device, logic_len, start);
+    }
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
     let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
+}
+
+/// W7-R7 P2: a Pico from its record's blob
+/// `[slotBase, pinFlags x L, n, bootrom x n, flash words...]`.
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+fn pico_family(device: &Device, logic_len: usize, start: f64) -> Family {
+    let n = device.blob[1 + logic_len] as usize;
+    let words = |b: &[f64]| b.iter().map(|&w| w as u32).collect::<Vec<u32>>();
+    let bootrom = words(&device.blob[2 + logic_len..2 + logic_len + n]);
+    let flash = words(&device.blob[2 + logic_len + n..]);
+    let board = crate::mcu::rp2040::board::PicoBoard::from_images(&bootrom, &flash);
+    let host = crate::mcu::rp2040::host::PicoHost::new(board, start);
+    Family::Pico(Box::new(PicoState { host, armed: None, tag: 0, watched: 0, over: false }))
 }
 
 /// A board part's behavioural supply load: classic dht.ts `SUPPLY_OHMS`,
@@ -1663,6 +1823,10 @@ impl DeviceEvaluator for IcEvaluator {
             // evaluation (no set is all ones: a board has 20 pins).
             #[cfg(feature = "avr")]
             if let Family::Avr(state) = &mut entry.family {
+                state.watched = u32::MAX;
+            }
+            #[cfg(all(feature = "avr", feature = "rp2040"))]
+            if let Family::Pico(state) = &mut entry.family {
                 state.watched = u32::MAX;
             }
         }
@@ -2075,6 +2239,11 @@ impl DeviceEvaluator for IcEvaluator {
                 crate::carry::push(out, entry.device_index, crate::carry::FAMILY_BOARD, &[f64::from(token)]);
                 continue;
             }
+            // P2: a Pico carries nothing yet (NOTES.md, open).
+            #[cfg(all(feature = "avr", feature = "rp2040"))]
+            if matches!(entry.family, Family::Pico(_)) {
+                continue;
+            }
             #[cfg(feature = "avr")]
             if matches!(entry.family, Family::Part) {
                 continue;
@@ -2100,6 +2269,8 @@ impl DeviceEvaluator for IcEvaluator {
                 }
                 #[cfg(feature = "avr")]
                 Family::Avr(_) | Family::Part => unreachable!("skipped above"),
+                #[cfg(all(feature = "avr", feature = "rp2040"))]
+                Family::Pico(_) => unreachable!("skipped above"),
             };
             match &entry.last_reads {
                 Some(reads) => {
@@ -2227,6 +2398,11 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
                 let (node, partition) = if datum_pullup(&record, i) { (record.vcc.node, kernel.solver().partition_of_node(record.vcc.node)) } else { (p.node, partitions[k]) };
                 let mut driver = Driver::new_ic_output(node, record.vcc.node, record.gnd.node, device_index, false);
                 driver.stage = DriverStage::Pullup;
+                // W7-R7 P2: a Pico pad's pull (up or down) is classic's
+                // RP2040_PULL_R, carried as the driver's own conductance.
+                if digital::is_pico_board(record.kind) {
+                    driver.conductance = 1.0 / PICO_PULL_R;
+                }
                 output_drivers.push(kernel.add_driver(driver, partition));
             }
         }
@@ -4027,7 +4203,22 @@ impl crate::snapshot::HeapBytes for Family {
             Family::Ne555(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             #[cfg(feature = "avr")] Family::Avr(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             #[cfg(feature = "avr")] Family::Part => 0,
+            #[cfg(all(feature = "avr", feature = "rp2040"))] Family::Pico(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
         }
+    }
+}
+
+#[cfg(all(feature = "avr", feature = "rp2040"))]
+impl crate::snapshot::HeapBytes for PicoState {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.host, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.armed, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tag, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.watched, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
+        n
     }
 }
 

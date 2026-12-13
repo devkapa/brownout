@@ -127,6 +127,7 @@ const SLICE_RTC: usize = 9;
 const CLK_SYS_RESUS_CTRL: u32 = 0x78;
 const CLK_SYS_RESUS_STATUS: u32 = 0x7c;
 
+#[derive(Clone)]
 pub struct Clocks {
     pub ctrl: [u32; CLK_SLICES],
     pub div: [u32; CLK_SLICES],
@@ -210,7 +211,7 @@ const XOSC_DORMANT_VALUE: u32 = 0x636f_6d61;
 const XOSC_WAKE_VALUE: u32 = 0x7761_6b65;
 const XOSC_STARTUP_MASK: u32 = 0x0010_0000 | 0x0000_3fff;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Xosc {
     pub ctrl: u32,
     pub status: u32,
@@ -237,6 +238,7 @@ impl Xosc {
 
 // ---- RESETS / PSM / BUSCTRL -------------------------------------------------
 
+#[derive(Clone)]
 pub struct Resets {
     pub reset: u32,
     pub wdsel: u32,
@@ -245,19 +247,21 @@ pub struct Resets {
 
 const PSM_BITS_MASK: u32 = 0x0001_ffff;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Psm {
     pub frce_on: u32,
     pub frce_off: u32,
     pub wdsel: u32,
 }
 
+#[derive(Clone)]
 pub struct BusCtrl {
     pub perf_ctr: [u32; 4],
     pub perf_sel: [u32; 4],
 }
 
 /// The R2 blocks' state that has no file of its own.
+#[derive(Clone)]
 pub struct Periph {
     pub clocks: Clocks,
     pub xosc: Xosc,
@@ -667,5 +671,97 @@ impl crate::snapshot::HeapBytes for Block {
             Block::I2c0 => 0,
             Block::I2c1 => 0,
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Clocks {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ctrl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.div, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Xosc {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ctrl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.status, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dormant, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.startup, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.count, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.enabled, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stable, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.is_dormant, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Resets {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdsel, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset_done, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Psm {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.frce_on, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.frce_off, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdsel, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for BusCtrl {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.perf_ctr, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.perf_sel, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Periph {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.clocks, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.xosc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.resets, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.psm, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.busctrl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nmi_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.unimplemented_accesses, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.write_signed, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.timer, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.watchdog, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rtc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.io, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ssi, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.usb, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cdc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dma, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pio, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pwm, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.uart, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.uart_events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spi, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spi_events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.i2c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.i2c_events, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pio_timers, w); }
+        n
     }
 }
