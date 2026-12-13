@@ -47,6 +47,18 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by P0-MAG, not promoted. The core is within 0.7 W0 of the RK4 truth; classic, which stamps the temperature committed a step earlier, is off by up to 415 W0 at its 1 ms step, so the plain comparison against classic fails by design. Promotion waits for a closed-form (truth) counterpart in the table, R134 (3) (a).",
   },
+  // W3-D1. R120 put the diode on the LED `Junction` path; no ruling has promoted it yet, so it lands as the P0-IC and
+  // P0-SG kinds did: implemented, its skeleton passing, promotion after a verifier.
+  {
+    kind: "diode",
+    ruling: "R120",
+    reason: "Implemented by W3-D1 on the LED junction path (R120), not promoted: promotion waits for a verifier over the branch.",
+  },
+  {
+    kind: "schottky_diode",
+    ruling: "R120",
+    reason: "Implemented by W3-D1 on the LED junction path (R120), not promoted: promotion waits for a verifier over the branch.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */
@@ -62,6 +74,12 @@ export interface NotYetRow {
 
 /** Both-engine comparisons that fail by design, one row per entry. */
 export const NOT_YET_ROWS: readonly NotYetRow[] = [
+  {
+    entry: "skeleton/diode",
+    kind: "diode",
+    numbers:
+      "100 us (end of the 100 us rise into 1 uF): truth (trapezoid at 10 ns and 5 ns, agreeing to 0.02 W0; ship-logs/w3d1/skel-diode-truth.py) n1 = 4.35808 V, d1 = 0.10429 A; core 4.35806 V (0.01 W0) and 0.10438 A; classic 4.37795 V (4.5 W0) and 0.04812 A (540 W0: its step spans the ramp). On a 2 us grid the core is itself off the truth at each turn-on knee: 106 W0 at 57 us (truth 0.06160 V, core 0.07877 V), 25 W0 at 4.063 ms, up to 4.7 W0 in the 10 us after each rise and 1.1 to 1.5 W0 on the 220 ohm decay at 19.5 ms; 422 of 2170 samples over 1 W0.",
+  },
   {
     entry: "skeleton/inductor",
     kind: "inductor",

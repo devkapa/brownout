@@ -129,6 +129,10 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "crystal",
   // W1h H4c: the thermistor (code 12), its body temperature a stepped state (R56 5).
   "thermistor",
+  // W3-D1, landed and not promoted: the diode and the Schottky (codes 35, 36), the `led` junction path with the
+  // diode literals (compile/diodes.ts, core/src/devices/diode.rs).
+  "diode",
+  "schottky_diode",
 ]);
 
 /**
@@ -285,6 +289,9 @@ export const CORE_KIND_CODES = {
   bicolor_led: 32,
   seg7_cc: 33,
   seg7_ca: 34,
+  // W3-D1: the `led` record with the diode literals (core/src/kinds.rs `DIODE`); 37 and 38 stay free for W3-D2.
+  diode: 35,
+  schottky_diode: 36,
   ne555: 40,
   "74ls00": 50,
   "74ls04": 51,
@@ -655,6 +662,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.pulse_gen, { pins: 2, pinsMax: 2, params: CORE_PULSE_PARAM_COUNT, blob: { exact: 1 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES.section_anchor, { pins: 1, pinsMax: 1, params: 0, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.led, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
+  [CORE_KIND_CODES.diode, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
+  [CORE_KIND_CODES.schottky_diode, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
   [CORE_KIND_CODES.rgb_led, ledShape(4, CORE_RGB_LED_PARAM_COUNT, 3)],
   [CORE_KIND_CODES.bicolor_led, ledShape(3, CORE_BICOLOR_LED_PARAM_COUNT, 2)],
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],

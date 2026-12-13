@@ -690,7 +690,7 @@ describe("engine report", () => {
     const circuit: SimCircuit = {
       components: [
         { id: "psu1", kind: "bench_psu", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5, iLimit: 1 } },
-        { id: "d1", kind: "diode", pins: [{ id: "a" }, { id: "k" }], params: { vf: 0.7 } },
+        { id: "d1", kind: "zener_diode", pins: [{ id: "a" }, { id: "k" }], params: { vf: 0.7 } },
         { id: "r1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } },
       ],
       wires: [
@@ -699,12 +699,12 @@ describe("engine report", () => {
         { from_component: "r1", from_pin: "b", to_component: "psu1", to_pin: "neg" },
       ],
     };
-    expect(CORE_IMPLEMENTED_KINDS.has("diode")).toBe(false);
+    expect(CORE_IMPLEMENTED_KINDS.has("zener_diode")).toBe(false);
     const spec = dividerSpec({ outputs: [{ netId: findMidNetId(circuit, "d1", "k") }] });
     const result = runSweepImpl(spec, circuit, widened);
     expect(result.engine).toBe("classic");
-    expect(result.fallbackReasons).toContain("unsupported-kind:diode");
-    expect(() => runSweepImpl({ ...spec, engine: "core" }, circuit, widened)).toThrow(/unsupported-kind:diode/);
+    expect(result.fallbackReasons).toContain("unsupported-kind:zener_diode");
+    expect(() => runSweepImpl({ ...spec, engine: "core" }, circuit, widened)).toThrow(/unsupported-kind:zener_diode/);
   });
 
   it("the async runner reports the engine too", async () => {
