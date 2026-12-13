@@ -191,13 +191,13 @@ fn the_new_stops_have_their_own_abi_codes() {
 
 // ---- MicroPython on the board ----------------------------------------------
 
-fn repo_file(rel: &str) -> std::path::PathBuf {
+pub(super) fn repo_file(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)
 }
 
 /// The B1 boot ROM words from brownout's `rp2040-bootrom.ts`, read as the
 /// lock-step script does (every 0x-prefixed 8-digit word after the array).
-fn bootrom() -> Vec<u32> {
+pub(super) fn bootrom() -> Vec<u32> {
     let text = std::fs::read_to_string(repo_file("src/sim/engine/rp2040-bootrom.ts")).unwrap();
     let body = &text[text.find("new Uint32Array([").unwrap()..];
     let b = body.as_bytes();

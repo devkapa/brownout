@@ -37,9 +37,10 @@ use super::{PinEvent, Rp2040, Stop as MachineStop, CYCLE_NANOS};
 /// are on the board (SMPS mode, VBUS sense, the LED, VSYS/3).
 pub const GPIO_PINS: usize = 30;
 
-/// The reference's PIO runs from the host event loop; until the R7 PIO
-/// decision (NOTES.md section 2) the board takes that turn every this-many
-/// steps, as `scripts/rp2040-lockstep.mjs` does on both sides.
+/// The reference's PIO runs from the host event loop: its reference mode
+/// (`Rp2040::host_turn_steps`) takes that turn every this-many steps, as
+/// `scripts/rp2040-lockstep.mjs` does on both sides. A board does not
+/// (W7-R7c: its PIO runs in simulated time).
 pub const PIO_HOST_TURN_STEPS: u64 = 1000;
 
 /// RP2040 datasheet 4.9.5 (classic rp2040.ts `ADC_TEMP_SENSOR_COUNTS_27C`):
@@ -111,9 +112,9 @@ impl PicoBoard {
         // (the engine never feeds it; rp2040js starts it at 0 counts). No
         // reset clears a channel value, so the seed holds across resets.
         m.adc_set_channel(4, ADC_TEMP_SENSOR_COUNTS_27C);
-        // PIO pacing: the reference's host turn every PIO_HOST_TURN_STEPS
-        // steps (the lock-step harness's), until the R7 PIO decision.
-        m.host_turn_steps = PIO_HOST_TURN_STEPS;
+        // W7-R7c: the PIO runs in simulated time from its dividers and
+        // enable bits (ruling (B)); the host turn is the lock-step's only.
+        m.set_pio_sim_time(true);
         let snaps = Snapshots::seal(&mut m);
         m.input_trap = true;
         m.adc_trap = true;
@@ -147,8 +148,11 @@ impl PicoBoard {
     /// core (PROC0_INTE, any of level low/high, edge low/high): a level the
     /// circuit changes there can raise an interrupt, so the host gives it
     /// at the instant it changes, not at the program's next read.
+    /// W7-R7c: and the GPIOs a running PIO machine reads
+    /// (`Rp2040::pio_input_pins`): the PIO reads pins on its own clock.
     pub fn interrupt_inputs(&self) -> u32 {
-        self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i)
+        let irq = self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i);
+        irq | self.m.pio_input_pins()
     }
 
     /// The drive state rp2040js reports for GPIO `pin` (`GPIOPinState`).
@@ -189,7 +193,18 @@ impl PicoBoard {
                         // Asleep past the deadline: idle the clock to it.
                         let dn = end_nanos - self.m.clock.nanos;
                         self.m.clock_tick(dn);
-                        return self.take_stop().unwrap_or(Stop::Deadline);
+                        if let Some(s) = self.take_stop() {
+                            return s;
+                        }
+                        // W7-R7c: a PIO interrupt woke the core before the
+                        // deadline: it runs on from that instant.
+                        if self.m.clock.nanos >= end_nanos {
+                            return Stop::Deadline;
+                        }
+                        if self.collect_edges() && stop_at_edges {
+                            return Stop::Edge;
+                        }
+                        continue;
                     }
                 }
             } else {

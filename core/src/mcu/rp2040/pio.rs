@@ -20,6 +20,35 @@
 //! - FIFO join (`FJOIN_RX` and `FJOIN_TX`) is not modelled and writes to
 //!   SHIFTCTRL clear no FIFO.
 //!
+//! Simulated time (W7-R7c, coordinator ruling (B) of 2026-12-13). With
+//! [`Rp2040::pio_sim_time`] set (every `PicoBoard`), the host turn above is
+//! off and the blocks run from the sys clock instead, per the RP2040
+//! Datasheet (RP-008371-DS-2, release 13, build 19/11/2026):
+//! - each machine has a free-running clock divider (3.5.5 Clock Dividers,
+//!   p. 327-328; Table 390 SMx_CLKDIV, p. 361): one clock-enable pulse every
+//!   INT + FRAC/256 sys clocks on average, periods of n or n + 1 (first-order
+//!   delta-sigma), INT 0 meaning 65536. Modelled as an absolute pulse time in
+//!   1/256 sys clocks, a pulse on the sys clock `floor(t)`;
+//! - only an enabled machine executes (Table 377 CTRL SM_ENABLE, p. 356);
+//!   the divider runs on while it is disabled ("setting/clearing SM_ENABLE
+//!   does not stop the clock divider"); CLKDIV_RESTART restarts it from
+//!   phase 0 at the write; SM_RESTART also clears the delay counter;
+//! - one instruction per machine clock, then its delay cycles; a stalled
+//!   instruction re-checks its condition on each machine clock, and its
+//!   delay begins after the stall ends (3.4.3.2, p. 314). A FIFO access or a
+//!   pin change is therefore seen at the machine's next clock, not at once;
+//! - an instruction written to SMx_INSTR runs at the write, enabled or not
+//!   (Table 377), and its pin writes show at once.
+//! The blocks are caught up inside `Rp2040::clock_tick_to`, pulse by pulse
+//! in time order with the alarms, so the core's accesses, DMA and the pin
+//! events all see the PIO at their own instant; a pulse that raises an
+//! interrupt wakes a sleeping core there.
+//! Not modelled yet: FIFO join (as the reference), the 2-flop input
+//! synchroniser (3.5.6.3) and its INPUT_SYNC_BYPASS.
+//! This differs from classic, which runs rp2040js's host turn (1000 steps per
+//! event-loop turn, dividers and enable bits ignored): a ruled,
+//! datasheet-backed divergence (R7c), judged against the datasheet.
+//!
 //! JavaScript numerics: the registers the reference keeps as numbers are held
 //! here as 32-bit words, which is exact because every operation on them is
 //! bitwise (the one that is not, `x - 1`, goes through `>>> 0`).
@@ -199,6 +228,11 @@ pub struct StateMachine {
     pub wait_index: u32,
     pub wait_polarity: bool,
     pub wait_delay: i64,
+    /// W7-R7c (simulated time): the next clock-enable pulse of this
+    /// machine's divider, in 1/256 sys clocks.
+    pub div_next: u64,
+    /// W7-R7c (simulated time): delay cycles still to wait.
+    pub delay_left: u32,
 }
 
 impl StateMachine {
@@ -230,6 +264,8 @@ impl StateMachine {
             wait_index: 0,
             wait_polarity: false,
             wait_delay: -1,
+            div_next: 256,
+            delay_left: 0,
         }
     }
 
@@ -328,6 +364,27 @@ impl StateMachine {
         self.output_shift_count = 32;
         self.input_shift_reg = 0;
         self.waiting = false;
+        self.delay_left = 0;
+    }
+
+    /// The divisor in 1/256 sys clocks (Table 390: "Value of 0 is
+    /// interpreted as 65536. If INT is 0, FRAC must also be 0").
+    fn divisor_256(&self) -> u64 {
+        if self.clock_div_int == 0 {
+            65536 * 256
+        } else {
+            (self.clock_div_int as u64) * 256 + self.clock_div_frac as u64
+        }
+    }
+
+    /// The divider ran free through sys clock `cycle`: its next pulse is
+    /// after it, in phase.
+    fn divider_skip_to(&mut self, cycle: u64) {
+        let limit = (cycle + 1) * 256;
+        if self.div_next < limit {
+            let t = self.divisor_256();
+            self.div_next += (limit - self.div_next).div_ceil(t) * t;
+        }
     }
 }
 
@@ -539,7 +596,9 @@ impl Rp2040 {
         pio.machines[m].tx_fifo.push(value);
         pio.tx_stall &= !(FDEBUG_TXSTALL << m);
         self.pio_update_dma_tx(p, m);
-        self.pio_check_wait(p, m);
+        if !self.pio_sim_time {
+            self.pio_check_wait(p, m);
+        }
         if self.periph.pio[p].machines[m].tx_fifo.full() {
             self.pio_check_interrupts(p);
         }
@@ -554,7 +613,9 @@ impl Rp2040 {
         let result = pio.machines[m].rx_fifo.pull();
         pio.rx_stall &= !(FDEBUG_RXSTALL << m);
         self.pio_update_dma_rx(p, m);
-        self.pio_check_wait(p, m);
+        if !self.pio_sim_time {
+            self.pio_check_wait(p, m);
+        }
         if self.periph.pio[p].machines[m].rx_fifo.empty() {
             self.pio_check_interrupts(p);
         }
@@ -574,8 +635,11 @@ impl Rp2040 {
 
     /// `irqUpdated`.
     fn pio_irq_updated(&mut self, p: usize) {
-        for m in 0..4 {
-            self.pio_check_wait(p, m);
+        // Simulated time: a waiting machine sees the flag at its next clock.
+        if !self.pio_sim_time {
+            for m in 0..4 {
+                self.pio_check_wait(p, m);
+            }
         }
         self.pio_check_interrupts(p);
     }
@@ -1115,6 +1179,131 @@ impl Rp2040 {
         }
     }
 
+    // ---- simulated time (W7-R7c) ---------------------------------------------
+
+    /// Switches simulated-time PIO on (`PicoBoard`) or back to the host
+    /// turn. Machines already enabled keep running from the current clock.
+    pub fn set_pio_sim_time(&mut self, on: bool) {
+        self.pio_sim_time = on;
+        if on {
+            self.host_turn_steps = 0;
+            self.periph.pio_timers.clear();
+            let now = self.sys_cycle();
+            for pio in &mut self.periph.pio {
+                for sm in pio.machines.iter_mut().filter(|sm| sm.enabled) {
+                    sm.divider_skip_to(now);
+                }
+            }
+        }
+        self.pio_reschedule();
+    }
+
+    fn sys_cycle(&self) -> u64 {
+        (self.clock.nanos / super::CYCLE_NANOS).floor() as u64
+    }
+
+    /// Recomputes [`Rp2040::pio_next_cycle`].
+    pub(crate) fn pio_reschedule(&mut self) {
+        self.pio_next_cycle = if self.pio_sim_time {
+            self.periph.pio.iter().flat_map(|p| p.machines.iter()).filter(|sm| sm.enabled).map(|sm| sm.div_next >> 8).min().unwrap_or(u64::MAX)
+        } else {
+            u64::MAX
+        };
+    }
+
+    /// One machine clock: a delay cycle, a stalled instruction's re-check,
+    /// or the next instruction (module doc, "Simulated time").
+    fn pio_sim_machine_step(&mut self, p: usize, m: usize) {
+        let sm = &mut self.periph.pio[p].machines[m];
+        if sm.delay_left > 0 {
+            sm.delay_left -= 1;
+            return;
+        }
+        // The reference counts an instruction's cycles (1 + delay, and a
+        // stall's delay when it ends) in `cycles`; the delay is what this
+        // clock does not use.
+        let before = sm.cycles;
+        if sm.waiting {
+            self.pio_check_wait(p, m);
+            let sm = &mut self.periph.pio[p].machines[m];
+            if !sm.waiting {
+                sm.delay_left = (sm.cycles - before).max(0) as u32;
+            }
+            return;
+        }
+        sm.update_pc = true;
+        let opcode = self.periph.pio[p].instructions[sm.pc as usize];
+        self.pio_execute_instruction(p, m, opcode);
+        let sm = &mut self.periph.pio[p].machines[m];
+        if sm.update_pc {
+            sm.next_pc();
+        }
+        if !sm.waiting {
+            sm.delay_left = (sm.cycles - before - 1).max(0) as u32;
+        }
+    }
+
+    /// Runs the clock-enable pulses due on the earliest sys clock
+    /// [`Rp2040::pio_next_cycle`], at that instant: block 0 then 1, machines
+    /// in order, then each block's pin changes. Returns whether a pulse woke
+    /// the sleeping core.
+    pub(crate) fn pio_pulse(&mut self) -> bool {
+        let c = self.pio_next_cycle;
+        let at = c as f64 * super::CYCLE_NANOS;
+        if at > self.clock.nanos {
+            self.clock.nanos = at;
+        }
+        let was_waiting = self.cpu.waiting;
+        for p in 0..2 {
+            let mut stepped = false;
+            for m in 0..4 {
+                let sm = &self.periph.pio[p].machines[m];
+                if sm.enabled && sm.div_next >> 8 <= c {
+                    self.pio_sim_machine_step(p, m);
+                    let sm = &mut self.periph.pio[p].machines[m];
+                    sm.div_next += sm.divisor_256();
+                    stepped = true;
+                }
+            }
+            if stepped {
+                self.pio_check_changed_pins(p);
+            }
+        }
+        self.pio_reschedule();
+        was_waiting && !self.cpu.waiting
+    }
+
+    /// The GPIOs an enabled machine's block can read (WAIT GPIO n: that pin;
+    /// WAIT PIN, IN PINS, MOV from PINS, JMP PIN: every pin), from the
+    /// instruction memory of each block with an enabled machine. The board
+    /// gives these at the instant they change (a sync point).
+    pub fn pio_input_pins(&self) -> u32 {
+        const ALL: u32 = (1 << 30) - 1;
+        let mut mask = 0;
+        for pio in self.periph.pio.iter().filter(|p| p.machines.iter().any(|sm| sm.enabled)) {
+            for &op in &pio.instructions {
+                let reads_all = match op >> 13 {
+                    0b000 => (op >> 5) & 7 == 0b110,
+                    0b001 => match (op >> 5) & 3 {
+                        0b00 => {
+                            mask |= 1 << (op & 0x1f);
+                            false
+                        }
+                        0b01 => true,
+                        _ => false,
+                    },
+                    0b010 => (op >> 5) & 7 == 0,
+                    0b101 => op & 7 == 0,
+                    _ => false,
+                };
+                if reads_all {
+                    return ALL;
+                }
+            }
+        }
+        mask & ALL
+    }
+
     // ---- registers -----------------------------------------------------------
 
     fn pio_sm_read(&mut self, p: usize, m: usize, offset: u32) -> u32 {
@@ -1150,6 +1339,11 @@ impl Rp2040 {
                 let sm = &mut self.periph.pio[p].machines[m];
                 if sm.waiting {
                     sm.exec_ctrl |= EXECCTRL_EXEC_STALLED;
+                }
+                if self.pio_sim_time {
+                    // The pads follow at once (the reference shows them at
+                    // its next block step).
+                    self.pio_check_changed_pins(p);
                 }
             }
             SM_PINCTRL_R => self.periph.pio[p].machines[m].pin_ctrl = value,
@@ -1214,6 +1408,24 @@ impl Rp2040 {
             }
         }
         match offset {
+            CTRL if self.pio_sim_time => {
+                let now = self.sys_cycle();
+                for index in 0..4usize {
+                    let sm = &mut self.periph.pio[p].machines[index];
+                    let enable = value & (1 << index) != 0;
+                    if value & (1 << (4 + index)) != 0 {
+                        sm.restart();
+                    }
+                    if value & (1 << (8 + index)) != 0 {
+                        // CLKDIV_RESTART: phase 0 at this write.
+                        sm.div_next = now * 256 + sm.divisor_256();
+                    } else if enable && !sm.enabled {
+                        sm.divider_skip_to(now);
+                    }
+                    sm.enabled = enable;
+                }
+                self.pio_reschedule();
+            }
             CTRL => {
                 for index in 0..4usize {
                     self.periph.pio[p].machines[index].enabled = value & (1 << index) != 0;
@@ -1279,6 +1491,10 @@ impl Rp2040 {
     /// re-checks its wait. The condition is read afresh for each machine, as
     /// an earlier machine's check can change what a later one sees.
     pub(crate) fn pio_pin_input_changed(&mut self, pin: usize) {
+        if self.pio_sim_time {
+            // The machine reads the pin at its next clock.
+            return;
+        }
         for p in 0..2 {
             for m in 0..4 {
                 let sm = &self.periph.pio[p].machines[m];
@@ -1347,6 +1563,8 @@ impl crate::snapshot::HeapBytes for StateMachine {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wait_index, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wait_polarity, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wait_delay, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.div_next, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.delay_left, w); }
         n
     }
 }
