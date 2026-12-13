@@ -46,6 +46,8 @@ export const OP_LINEAR: OpEnvelope = { absV: 5e-3, relFrac: 0.01 };
 export const OP_JUNCTION: OpEnvelope = { absV: 20e-3, relFrac: 0.05 };
 export const TRAN_LINEAR_PCT = 2;
 export const TRAN_JUNCTION_PCT = 5;
+/** W0 (R172) as an .op envelope: 100 uV or 1e-3 of the reference, whichever is larger (tighter than W0's sum). */
+export const OP_W0: OpEnvelope = { absV: 100e-6, relFrac: 1e-3 };
 export const AC_MAG_DB = 1;
 export const AC_PHASE_DEG = 5;
 
@@ -130,6 +132,48 @@ export const NGSPICE_CASES: readonly NgspiceCase[] = [
     ],
     analysis: { kind: "opac", opNodes: ["b", "c", "e", "vcc", "in"], opEnvelope: OP_JUNCTION, ac: "lin 10 1k 10k", acNode: "c" },
     extraWaits: ["W6-A2", "W6-B"],
+  },
+  {
+    id: "bjt-ce-op",
+    cite: "W3-T1: the common-emitter stage of spice-ngspice-crossval.test.ts case 4, DC-coupled, Early matched; .op within W0",
+    circuitLines: [
+      "w3t1: bjt common-emitter operating point",
+      "vcc vcc 0 12",
+      "rb1 vcc b 47k",
+      "rb2 b 0 10k",
+      "q1 c b e qnpn",
+      "rc vcc c 2.2k",
+      "re e 0 1k",
+      // W3-T1: Gummel-Poon reduced to classic's Ebers-Moll plus Early: no IKF/ISE/RB/CJ/TF, TNOM at the core's 25 C,
+      // and VAR = -VAF, which turns ngspice's base-charge factor 1 - vbc/VAF - vbe/VAR into classic's 1 + vce/VA
+      // (the two then differ only by iR vce / VA on the collector, under 1e-15 A in forward-active).
+      ".model qnpn npn(is=1e-14 bf=200 nf=1 br=1 nr=1 vaf=75 var=-75 tnom=25)",
+      ".temp 25",
+    ],
+    analysis: { kind: "op", nodes: ["b", "c", "e", "vcc"], envelope: OP_W0, linear: false },
+    extraWaits: [],
+  },
+  {
+    id: "bjt-ce-tran",
+    cite: "W3-T1: the same stage driven through 22k from a 1 kHz, 1 V sine (DC-coupled, so ngspice's .op start is the core's load); RMS < 1 % of swing",
+    circuitLines: [
+      "w3t1: bjt common-emitter transient",
+      "vin in 0 sin(0 1 1k)",
+      "rs in b 22k",
+      "vcc vcc 0 12",
+      "rb1 vcc b 47k",
+      "rb2 b 0 10k",
+      "q1 c b e qnpn",
+      "rc vcc c 2.2k",
+      "re e 0 1k",
+      // W3-T1: Gummel-Poon reduced to classic's Ebers-Moll plus Early: no IKF/ISE/RB/CJ/TF, TNOM at the core's 25 C,
+      // and VAR = -VAF, which turns ngspice's base-charge factor 1 - vbc/VAF - vbe/VAR into classic's 1 + vce/VA
+      // (the two then differ only by iR vce / VA on the collector, under 1e-15 A in forward-active).
+      ".model qnpn npn(is=1e-14 bf=200 nf=1 br=1 nr=1 vaf=75 var=-75 tnom=25)",
+      ".temp 25",
+    ],
+    analysis: { kind: "tran", tstep: "10u", tstop: "3m", nodes: ["c", "e"], pct: 1 },
+    extraWaits: [],
   },
   {
     id: "rlc-ringdown-tran",

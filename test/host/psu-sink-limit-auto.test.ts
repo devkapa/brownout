@@ -238,9 +238,9 @@ describe("bench_psu let-go in the dc operating point, through auto", () => {
     const circuit = JSON.parse(readFileSync(join(__dirname, "../sim/engine/__fixtures__/inductive-load-no-flyback.sim.json"), "utf8")) as SimCircuit;
     const runner = new HeadlessRunner(AUTO);
     runner.load(circuit);
-    // bjt_npn and inductor are W3 kinds: the core is never offered it.
+    // The bjt_npn is implemented since W3-T1; the core still declines the board for its inductor on the PSU's hub rail.
     expect(runner.activeEngine).toBe("classic");
-    expect(runner.engineFallbackReasons.some((r) => r.startsWith("unsupported-kind:"))).toBe(true);
+    expect(runner.engineFallbackReasons.some((r) => r.startsWith("topology:inductor"))).toBe(true);
     const op = runner.engine.dcOperatingPoint();
     expect(op.converged).toBe(true);
     expect(op.method).toBe("direct");

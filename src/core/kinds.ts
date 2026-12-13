@@ -133,6 +133,10 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // diode literals (compile/diodes.ts, core/src/devices/diode.rs).
   "diode",
   "schottky_diode",
+  // W3-T1, landed and not promoted: the bipolar transistors (codes 110, 111), the first catalog kinds on the device
+  // kernel (compile/transistors.ts, core/src/devices/bjt.rs).
+  "bjt_npn",
+  "bjt_pnp",
 ]);
 
 /**
@@ -292,6 +296,10 @@ export const CORE_KIND_CODES = {
   // W3-D1: the `led` record with the diode literals (core/src/kinds.rs `DIODE`); 37 and 38 stay free for W3-D2.
   diode: 35,
   schottky_diode: 36,
+  // W3-T1: the BJT record (core/src/kinds.rs `BJT_NPN`, `bjt_param`), a transistor block 110-119 (40-89 is the IC
+  // range compile/thermal.ts scans); 112 and 113 stay free for W3-T2's MOSFETs.
+  bjt_npn: 110,
+  bjt_pnp: 111,
   ne555: 40,
   "74ls00": 50,
   "74ls04": 51,
@@ -457,6 +465,9 @@ export const CORE_EEPROM_SIZE: Readonly<Record<string, number>> = { "28c16": 204
  */
 export const CORE_LED_PARAM = { vf: 0, n: 1, iRated: 2, isSet: 3, is: 4, burnt: 5 } as const;
 export const CORE_LED_PARAM_COUNT = 6;
+/** BJT params (W3-T1; core/src/kinds.rs `bjt_param`): pins C, B, E positional, no blob. */
+export const CORE_BJT_PARAM = { is: 0, betaF: 1, betaR: 2, nF: 3, nR: 4, earlyVoltage: 5 } as const;
+export const CORE_BJT_PARAM_COUNT = 6;
 export const CORE_RGB_LED_PARAM = { vfR: 0, vfG: 1, vfB: 2, iRated: 3, ifMax: 4, burnt: 5 } as const;
 export const CORE_RGB_LED_PARAM_COUNT = 6;
 export const CORE_BICOLOR_LED_PARAM = { vf1: 0, vf2: 1, iRated: 2, ifMax: 3, burnt: 4 } as const;
@@ -664,6 +675,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.led, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
   [CORE_KIND_CODES.diode, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
   [CORE_KIND_CODES.schottky_diode, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
+  [CORE_KIND_CODES.bjt_npn, { pins: 3, pinsMax: 3, params: CORE_BJT_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.bjt_pnp, { pins: 3, pinsMax: 3, params: CORE_BJT_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.rgb_led, ledShape(4, CORE_RGB_LED_PARAM_COUNT, 3)],
   [CORE_KIND_CODES.bicolor_led, ledShape(3, CORE_BICOLOR_LED_PARAM_COUNT, 2)],
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
