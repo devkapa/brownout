@@ -53,6 +53,11 @@ pub const SEG7_CA: u32 = 34;
 /// (`led_param`, positional pins, no blob).
 pub const DIODE: u32 = 35;
 pub const SCHOTTKY_DIODE: u32 = 36;
+/// W3-T1: the bipolar transistors, the first catalog kinds on the device
+/// kernel (devices/bjt.rs, family `Bjt`): pins `[C, B, E]` positional,
+/// `bjt_param`, no blob. 43 and 44 stay free for W3-T2's `nmos` and `pmos`.
+pub const BJT_NPN: u32 = 41;
+pub const BJT_PNP: u32 = 42;
 
 pub const NE555: u32 = 40;
 
@@ -778,6 +783,20 @@ pub mod led_param {
     pub const COUNT: usize = 6;
 }
 
+/// `bjt_npn` / `bjt_pnp` params (W3-T1), classic's `bjtModel` reads
+/// resolved by the compiler (w3-classic-semantics.md 3.1): `Is` at 25 C,
+/// the two betas and emission coefficients, the Early voltage (0 or less:
+/// none).
+pub mod bjt_param {
+    pub const IS: usize = 0;
+    pub const BETA_F: usize = 1;
+    pub const BETA_R: usize = 2;
+    pub const N_F: usize = 3;
+    pub const N_R: usize = 4;
+    pub const EARLY: usize = 5;
+    pub const COUNT: usize = 6;
+}
+
 /// `rgb_led` params.
 pub mod rgb_param {
     pub const VF_R: usize = 0;
@@ -833,6 +852,20 @@ fn led_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
         return Err(format!("led is must be 0 when isSet is 0, got {}", params[IS]));
     }
     burnt_check(params[BURNT])
+}
+
+fn bjt_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    use bjt_param::*;
+    // Classic divides by each: a zero or negative one is no transistor.
+    for (name, i) in [("betaF", BETA_F), ("betaR", BETA_R), ("nF", N_F), ("nR", N_R)] {
+        if !(params[i] > 0.0) {
+            return Err(format!("bjt {name} must be > 0, got {}", params[i]));
+        }
+    }
+    if !(params[IS] >= 0.0) {
+        return Err(format!("bjt is must be >= 0, got {}", params[IS]));
+    }
+    Ok(())
 }
 
 fn rgb_led_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
@@ -1321,6 +1354,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: LED, name: "led", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: DIODE, name: "diode", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: SCHOTTKY_DIODE, name: "schottky_diode", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: BJT_NPN, name: "bjt_npn", pins: 3, pins_max: 3, params: bjt_param::COUNT, blob: BlobShape::Exact(0), check: bjt_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: BJT_PNP, name: "bjt_pnp", pins: 3, pins_max: 3, params: bjt_param::COUNT, blob: BlobShape::Exact(0), check: bjt_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },

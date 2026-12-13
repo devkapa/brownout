@@ -39,6 +39,7 @@
 //!   stamps them by node.
 
 pub mod battery;
+pub(crate) mod bjt;
 pub mod diode;
 pub mod ics;
 pub(crate) mod kernel;
