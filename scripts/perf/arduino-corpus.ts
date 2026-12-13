@@ -3,6 +3,7 @@
  *
  * Usage (after `pnpm run build:core`):
  *   pnpm exec tsx scripts/perf/arduino-corpus.ts [--dir <dir>] [--only <substr>] [--seconds <s>] [--h <s>] [--no-timing]
+ *     [--skew-core-cycles <n>]
  *
  * Every <name>.sim.json in the corpus folder (default test/fixtures/arduino-corpus, written by arduino-corpus-gen.ts)
  * runs on classic (SimEngine.step(h)) and on the core (CoreEngine.advance to the same times) for its sidecar's
@@ -40,6 +41,14 @@
  * after power-up or reset, and a 28C16/28C256 takes no write in its 5 ms VCC power-on delay. Every sketch's timeline
  * therefore sits ~66 ms later than before this change, on both engines together: intended and datasheet-backed, so
  * the verdicts must stay AGREES, while identity.ts against a pre-EDGEIC5 build DIFFERS on these boards by design.
+ *
+ * EDGEIC5d (orchestrator ruling, R172 lag): classic's last instruction of a step can run a cycle or more past the
+ * step's boundary cycle, and its frame shows the drive after it; the core shows only edges at or before the boundary.
+ * Where a pin's crossings fail the rules above, classic's pin events (each with its cycle) are regrouped by the step
+ * they would show in had classic cut at the boundary (overrunExcuse); when that alone makes the pin pass, and the
+ * core's board stood at the same cycle as classic's at every step whose overrun matters (both report it), the pin is
+ * recorded as R172 lag with the cycles (the verdict is AGREES, never IDENTICAL). Anything else still FAILs.
+ * `--skew-core-cycles <n>` adds n to the core's reported cycle: the fail-first hook (n = 1 must FAIL such a board).
  */
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -61,6 +70,9 @@ const ONLY = argOf("only");
 const SECONDS = argOf("seconds") !== undefined ? Number(argOf("seconds")) : undefined;
 const H = Number(argOf("h") ?? "1e-4");
 const TIMING = !argv.includes("--no-timing");
+// The overrun excuse's fail-first hook (EDGEIC5d): adds this many cycles to every cycle the core reports, so a board
+// whose core stands one cycle off classic's must FAIL where the excuse would otherwise apply. 0 in every real run.
+const SKEW_CORE_CYCLES = Number(argOf("skew-core-cycles") ?? "0");
 
 interface Phase { set?: { id: string; params: Record<string, number | string> }[]; durationS: number }
 interface Sidecar { status?: string; durationS?: number; phases?: Phase[]; serialIn?: { t: number; text: string }[]; note?: string }
@@ -106,6 +118,69 @@ interface Result {
   classicMs?: number;
   coreMs?: number;
   core60Ms?: number;
+}
+
+// The parts of classic's ArduinoMcu the overrun excuse reads (its CPU's cycle count, the cycles it still owes).
+type ClassicBoard = {
+  getStepPinEvents(): readonly { pin: string; level: 0 | 1 | null; cycle: number }[];
+  cpu: { cycles: number };
+  _cyclesOwed: number;
+};
+
+/**
+ * EDGEIC5d (orchestrator ruling): a pin's crossings that differ from the core's only because classic's last
+ * instruction of a step ran past the step's boundary cycle. Classic step k's frame shows its drive after that
+ * instruction; the core shows only the edges at or before the boundary, so an edge in the overrun (boundary, standing
+ * cycle] shows a step later on the core. From classic's events (cycle and step) the drive is regrouped by the step
+ * each would show in had classic cut at the boundary; the drive changes that regrouping removes must be crossings
+ * classic showed, and the ones it adds are added. Every step whose overrun matters must have the core standing at the
+ * same cycle as classic (same instruction stream, so the same edge cycles), or the excuse is refused with the cycles.
+ * Returns the regrouped classic crossings and one record per overrun edge, or why it does not apply.
+ */
+function overrunExcuse(
+  pin: string,
+  events: readonly { k: number; cycle: number; level: 0 | 1 | null }[],
+  stepCycles: ReadonlyMap<number, { end: number; classic: number; core?: number }>,
+  classicK: readonly number[],
+): { classicK: number[]; records: string[] } | string {
+  const changes = (shown: (ev: { k: number; cycle: number }) => number): Set<number> => {
+    const at = new Set<number>();
+    let level: 0 | 1 | null = 0;
+    for (let i = 0; i < events.length;) {
+      const k = shown(events[i]!);
+      const before: 0 | 1 | null = level;
+      while (i < events.length && shown(events[i]!) === k) level = events[i++]!.level;
+      if (level !== before) at.add(k);
+    }
+    return at;
+  };
+  const boundaryOf = (ev: { k: number; cycle: number }): number => {
+    const sc = stepCycles.get(ev.k);
+    return sc && ev.cycle > sc.end ? ev.k + 1 : ev.k;
+  };
+  const actual = changes((ev) => ev.k);
+  const cut = changes(boundaryOf);
+  const removed = [...actual].filter((k) => !cut.has(k)).map((k) => k + 1);
+  const added = [...cut].filter((k) => !actual.has(k)).map((k) => k + 1);
+  if (removed.length === 0 && added.length === 0) return `${pin}: no classic overrun edge explains it`;
+  // An overrun edge of step k shows at classic frame k + 1 and, cut at the boundary, at k + 2.
+  const moved = new Set([...removed, ...added]);
+  const records: string[] = [];
+  for (const ev of events) {
+    const sc = stepCycles.get(ev.k);
+    if (!sc || ev.cycle <= sc.end || !(moved.has(ev.k + 1) || moved.has(ev.k + 2))) continue;
+    if (sc.core !== sc.classic) return `${pin}: overrun edge at cycle ${ev.cycle} (step ${ev.k}, boundary ${sc.end}) but the core stands at ${sc.core}, classic at ${sc.classic}`;
+    records.push(`${pin} ${ev.level === null ? "z" : ev.level ? "rise" : "fall"} at cycle ${ev.cycle} > boundary ${sc.end} (step ${ev.k}, ${(ev.k * H).toFixed(4)} s; both stood at ${sc.classic})`);
+  }
+  const out = [...classicK];
+  for (const k of removed) {
+    const i = out.indexOf(k);
+    if (i < 0) return `${pin}: overrun regrouping removes a crossing at step ${k} classic did not show`;
+    out.splice(i, 1);
+  }
+  out.push(...added);
+  out.sort((a, b) => a - b);
+  return { classicK: out, records };
 }
 
 function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
@@ -174,16 +249,31 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   const drivenPins = new Set(pinNets.keys());
   const driven = new Map<string, 0 | 1>();
   let drivenEdges = 0;
+  // EDGEIC5d, classic's overrun (R172 lag): classic's last instruction of a step can run a few cycles past the step's
+  // boundary cycle, and its frames show the drive as it stands after that instruction, where the core shows only the
+  // edges at or before the boundary. Every judged pin's events with their cycles and classic step, every classic
+  // step's boundary and standing cycle, and the core's standing cycle at each step that had an edge past its boundary.
+  const pinEvents = new Map<string, { k: number; cycle: number; level: 0 | 1 | null }[]>();
+  for (const pin of drivenPins) pinEvents.set(pin, []);
+  const stepCycles = new Map<number, { end: number; classic: number; core?: number }>();
   for (let k = 1; k <= steps + 1; k++) {
     let t0 = performance.now();
     classic.step(H);
     tClassic += performance.now() - t0;
-    const mcu = (classic as unknown as { state: { arduinos: Map<string, { getStepPinEvents(): readonly { pin: string; level: 0 | 1 | null }[] }> } }).state.arduinos.get(board.id);
+    const mcu = (classic as unknown as { state: { arduinos: Map<string, ClassicBoard> } }).state.arduinos.get(board.id);
+    let overran = false;
+    // The step's boundary cycle: the step ran `cycles - begin` of floor(owed) + frac owed, so what it owes now is
+    // (end - cycles) + frac, and floor of that is end - cycles exactly.
+    const end = mcu ? mcu.cpu.cycles + Math.floor(mcu._cyclesOwed) : 0;
     for (const ev of mcu?.getStepPinEvents() ?? []) {
-      if (ev.level === null || !drivenPins.has(ev.pin)) continue;
+      if (!drivenPins.has(ev.pin)) continue;
+      pinEvents.get(ev.pin)!.push({ k, cycle: ev.cycle, level: ev.level });
+      if (ev.cycle > end) overran = true;
+      if (ev.level === null) continue;
       if ((driven.get(ev.pin) ?? 0) !== ev.level) drivenEdges++;
       driven.set(ev.pin, ev.level);
     }
+    if (overran && mcu) stepCycles.set(k, { end, classic: mcu.cpu.cycles });
     const c: Frame = { netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() }, servos: servos.length ? servoStates(classic) : undefined };
     drain("classic", classic);
     crossings("classic", c.netV, k);
@@ -194,6 +284,8 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
     core.advance(k * H);
     tCore += performance.now() - t0;
     prevCore = { netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, servos: servos.length ? servoStates(core) : undefined };
+    const sc = stepCycles.get(k);
+    if (sc) sc.core = (core.mcuDebugSnapshot(board.id)?.cycles ?? NaN) + SKEW_CORE_CYCLES;
     drain("core", core);
     crossings("core", prevCore.netV, k);
     if ((k + 1) % 1000 === 0 || k === steps) displays.core.push(JSON.stringify(core.getDisplayState()));
@@ -273,17 +365,38 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   let edgeCount = 0;
   let worstLag = 0;
   let allLagOne = true;
+  const overrunLag: string[] = [];
+  const edgeProblems = (pin: string, coreK: number[], classicK: number[]): string[] => {
+    if (coreK.length !== classicK.length) {
+      return [`${pin} edges core ${coreK.length} classic ${classicK.length} (first core ${coreK.slice(0, 4).map((x) => x * H)} classic ${classicK.slice(0, 4).map((x) => x * H)})`];
+    }
+    const out: string[] = [];
+    classicK.forEach((kc, i) => {
+      const lag = kc - coreK[i]!;
+      if (lag < 0 || lag > 2) out.push(`${pin} edge ${i} at ${(coreK[i]! * H).toFixed(4)} s: classic ${lag} steps later`);
+    });
+    return out;
+  };
   for (const [pin, e] of edges) {
     edgeCount += e.core.length;
-    if (e.core.length !== e.classic.length) {
-      problems.push(`${pin} edges core ${e.core.length} classic ${e.classic.length} (first core ${e.core.slice(0, 4).map((x) => x * H)} classic ${e.classic.slice(0, 4).map((x) => x * H)})`);
-      continue;
+    let classicK = e.classic;
+    const found = edgeProblems(pin, e.core, classicK);
+    if (found.length > 0) {
+      // Only classic's overrun may explain it: the crossings as classic would show them had it shown the drive at
+      // each step's boundary cycle, as the core does. Anything else, or an excuse the cycles do not bear out, FAILs.
+      const excused = overrunExcuse(pin, pinEvents.get(pin) ?? [], stepCycles, e.classic);
+      if (typeof excused === "string" || edgeProblems(pin, e.core, excused.classicK).length > 0) {
+        problems.push(...found);
+        if (typeof excused === "string") problems.push(excused);
+        continue;
+      }
+      classicK = excused.classicK;
+      overrunLag.push(...excused.records);
     }
-    e.classic.forEach((kc, i) => {
+    classicK.forEach((kc, i) => {
       const lag = kc - e.core[i]!;
       if (lag !== 1) allLagOne = false;
       if (Math.abs(lag - 1) > worstLag) worstLag = Math.abs(lag - 1);
-      if (lag < 0 || lag > 2) problems.push(`${pin} edge ${i} at ${(e.core[i]! * H).toFixed(4)} s: classic ${lag} steps later`);
     });
   }
   if (serial.core !== serial.classic) problems.push(`serial core ${JSON.stringify(serial.core.slice(0, 60))} classic ${JSON.stringify(serial.classic.slice(0, 60))}`);
@@ -302,9 +415,10 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   if (worstI > 1) problems.push(`I ${worstI.toFixed(2)} W0 (${whereI})`);
   const allowance = Math.max(edgeCount, drivenEdges);
   if (skipped > 2 * allowance + 2) problems.push(`${skipped} frames a logic level apart (edges ${edgeCount}, driven ${drivenEdges})`);
-  const verdict = problems.length > 0 ? "FAIL" : bitEqual && allLagOne && skipped === 0 && servoSkipped === 0 && worstAngle === 0 && worstBusDt === 0 ? "IDENTICAL" : "AGREES";
+  const verdict = problems.length > 0 ? "FAIL" : overrunLag.length === 0 && bitEqual && allLagOne && skipped === 0 && servoSkipped === 0 && worstAngle === 0 && worstBusDt === 0 ? "IDENTICAL" : "AGREES";
   const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step off the lag), driven ${drivenEdges}, skipped ${skipped}/${compared + skipped}, serial ${serial.core.length} B, bus ${bus.core.length} (dt ${(worstBusDt * 1e6).toFixed(1)} us), displays ${displays.core.length}${servos.length ? `, servo switches ${servoSwitches} (skipped ${servoSkipped}), shaft ${worstAngle.toFixed(4)} deg` : ""}`;
-  const detail = verdict === "FAIL" ? `${problems.slice(0, 4).join("; ")} | ${figures}` : `${figures}${worstV > 0 ? ` | worst V ${whereV}` : ""}`;
+  const lagNote = overrunLag.length ? ` | R172 lag, classic's overrun: ${overrunLag.length} edge(s): ${overrunLag.slice(0, 3).join("; ")}` : "";
+  const detail = verdict === "FAIL" ? `${problems.slice(0, 4).join("; ")} | ${figures}` : `${figures}${worstV > 0 ? ` | worst V ${whereV}` : ""}${lagNote}`;
   const result: Result = { name, board: board.kind, verdict, detail, classicMs: tClassic / seconds, coreMs: tCore / seconds };
   if (TIMING) {
     // The core alone, as an app frame loop would run it (1/60 s frames), the same phases and serial input.
