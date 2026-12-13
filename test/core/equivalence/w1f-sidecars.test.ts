@@ -273,13 +273,13 @@ describe("extractBatteryDrain", () => {
 });
 
 describe("rampCrossings", () => {
-  it("the 74HC14 on the 1 ms ramp: V_T+ 2.7 V at 0.54 ms and V_T- 1.6 V at 5.68 ms, each plus 13 ns (the core's param 12: TI SN74HC14 tpd, R167 phase 2)", () => {
+  it("the 74HC14 on the 1 ms ramp: V_T+ 2.7 V at 0.54 ms and V_T- 1.6 V at 5.68 ms, each plus 12 ns (the core's param 12: TI SN74HC14 tpd, R167 phase 2)", () => {
     const { circuit, expected } = fixture("42-pulse-ramp-1ms");
     const crossings = rampCrossings(circuit, expected.sidecar as RampCrossingsModel, 5, 0.012);
     expect(crossings.map((c) => c.value)).toEqual([0, 1, 0]);
-    expect(crossings[0]!.t).toBeCloseTo(0.54e-3 + 13e-9, 15);
-    expect(crossings[1]!.t).toBeCloseTo(5.68e-3 + 13e-9, 15);
-    expect(crossings[2]!.t).toBeCloseTo(10.54e-3 + 13e-9, 15);
+    expect(crossings[0]!.t).toBeCloseTo(0.54e-3 + 12e-9, 15);
+    expect(crossings[1]!.t).toBeCloseTo(5.68e-3 + 12e-9, 15);
+    expect(crossings[2]!.t).toBeCloseTo(10.54e-3 + 12e-9, 15);
   });
 });
 

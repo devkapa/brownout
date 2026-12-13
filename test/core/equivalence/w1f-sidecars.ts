@@ -676,7 +676,7 @@ export interface RampCrossing {
  * rising piece the input crosses `V_T+` at `t0 + (V_T+ - v0)/m` and the
  * output goes LOW; on a falling piece it crosses `V_T-` and the output goes
  * HIGH. Each output change lands the core's param 12 later: the datasheet table's data row (R167 phase 2: the
- * 74HC14's 13 ns, src/parts/datasheet-delays.ts), else `propagationDelayForComponent` (compile/ics.ts `icBaseParams`).
+ * 74HC14's 12 ns, src/parts/datasheet-delays.ts), else `propagationDelayForComponent` (compile/ics.ts `icBaseParams`).
  */
 export function rampCrossings(circuit: SimCircuit, model: RampCrossingsModel, vSupplyV: number, horizonS: number): RampCrossing[] {
   const src = componentOf(circuit, model.source, ["pulse_source", "pulse_gen"]);
