@@ -35,6 +35,7 @@ import { initCore } from "../../src/core/wasm.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../src/core/kinds.js";
 import { BUNDLED_DEFAULT_PARTS, resetPartLibrary } from "../../src/parts/part-library.js";
+import { EEPROM_POWER_ON_DELAY_S } from "../../src/sim/engine/devices/digital-ics.js";
 import type { PartDefinition } from "../../src/circuit/types.js";
 
 type SimComponent = SimCircuit["components"][number];
@@ -265,6 +266,8 @@ function eeprom28c16WriteCircuit(): SimCircuit {
 describe("CoreEngine.takeEepromUpdates — success path: a 28c16 write completes after tWC", () => {
   it("a /we rising edge (ceLow, oeHigh held) latches the write; after tWC it appears in takeEepromUpdates() as the whole image, exactly once", () => {
     const engine = loadCore(eeprom28c16WriteCircuit());
+    // EDGEIC5: past the part's 5 ms VCC power-on delay first, which takes no write.
+    engine.advance(engine.simTime + EEPROM_POWER_ON_DELAY_S + 1e-3);
     const startTime = engine.simTime;
 
     // The rising edge: /we LOW -> HIGH, with /ce and /oe already held at
@@ -307,6 +310,8 @@ function eepromReloaded(contents: string | undefined, addressOne: boolean): SimC
 /** Writes WRITE_BYTE at address 0, through tWC. */
 function written(): CoreEngine {
   const engine = loadCore(eeprom28c16WriteCircuit());
+  // EDGEIC5: past the part's 5 ms VCC power-on delay first, which takes no write.
+  engine.advance(engine.simTime + EEPROM_POWER_ON_DELAY_S + 1e-3);
   engine.setParams([{ componentId: "we_sw", params: { position: 1 } }]);
   engine.advance(engine.simTime + 11e-3);
   return engine;

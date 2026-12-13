@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CORE_KIND_CODES, CORE_RECORD_SHAPES } from "../../src/core/kinds.js";
 import { initCore } from "../../src/core/wasm.js";
@@ -58,17 +59,51 @@ interface Run {
   classic: Frame[];
   core: Frame[];
   core0: CoreEngine;
+  /**
+   * EDGEIC5d (R172 lag, classic's overrun): the board-pin edges classic's MCU made past its step's boundary cycle
+   * (its last instruction ran over), by the core frame index k of the aligned pair they split (core k, classic
+   * k + 1: classic shows the edge, the core shows it one frame later), with both engines' cycle at that step.
+   */
+  overrun: { k: number; pin: string; cycle: number; end: number; classic: number; core: number }[];
 }
+
+/** The aligned pairs (by core frame index, in [a, b)) an edge of `pin` (any pin: undefined) in classic's overrun splits. */
+function overrunSplit(run: Run, pin: string | undefined, a = 0, b = Infinity): Set<number> {
+  const split = new Set<number>();
+  for (const o of run.overrun) {
+    if ((pin !== undefined && o.pin !== pin) || o.k < a || o.k >= b) continue;
+    expect(o.core, `${o.pin} overrun edge at cycle ${o.cycle} > boundary ${o.end}: the boards' cycles`).toBe(o.classic);
+    split.add(o.k);
+  }
+  return split;
+}
+
+// The parts of classic's ArduinoMcu the overrun record reads.
+type ClassicBoard = { getStepPinEvents(): readonly { pin: string; cycle: number }[]; cpu: { cycles: number }; _cyclesOwed: number };
 
 function runBoth(circuit: SimCircuit, steps: number): Run {
   const classic = new SimEngine();
   classic.load(circuit);
   const core = new CoreEngine();
   core.load(circuit);
-  const out: Run = { classic: [], core: [], core0: core };
-  for (let i = 1; i <= steps; i++) {
+  const out: Run = { classic: [], core: [], core0: core, overrun: [] };
+  // EDGEIC5: both engines run a board's first cycle AVR_START_UP_S after the load. The steps and the edits are the
+  // sketch's own time, after an unrecorded lead of the whole steps before the board's first cycle (floor: the step the
+  // start-up ends in is recorded, so a sketch's first edge, a few cycles in, is too).
+  const lead = Math.floor(AVR_START_UP_S / H);
+  for (let i = 1; i <= lead; i++) {
     classic.step(H);
     core.advance(i * H);
+  }
+  const mcu = (classic as unknown as { state: { arduinos: Map<string, ClassicBoard> } }).state.arduinos.get("U1");
+  for (let i = 1; i <= steps; i++) {
+    classic.step(H);
+    core.advance((lead + i) * H);
+    // The step's boundary cycle: what classic still owes is (end - cycles) + a fraction, so its floor is end - cycles.
+    const end = mcu ? mcu.cpu.cycles + Math.floor(mcu._cyclesOwed) : 0;
+    for (const ev of mcu?.getStepPinEvents() ?? []) {
+      if (ev.cycle > end) out.overrun.push({ k: i - 1, pin: ev.pin, cycle: ev.cycle, end, classic: mcu!.cpu.cycles, core: core.mcuDebugSnapshot("U1")!.cycles });
+    }
     out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() } });
     out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() } });
   }
@@ -342,7 +377,7 @@ describe("MCU board carried across a reload (W4-AVR P3b item 2)", () => {
     classic.load(before);
     const core = new CoreEngine();
     core.load(before);
-    const out: Run = { classic: [], core: [], core0: core };
+    const out: Run = { classic: [], core: [], core0: core, overrun: [] };
     for (let i = 1; i <= steps; i++) {
       if (i === at) {
         const after = edit(before);
@@ -374,11 +409,13 @@ describe("MCU board carried across a reload (W4-AVR P3b item 2)", () => {
     // blink from a cold start at the reload: its toggles move by the reload's place in its period, on both.
     const run = reloadRun((c) => ({ ...c, components: c.components.map((p) => (p.id === "U1" ? { ...p, params: { ...p.params, hex: `${p.params.hex}\n` } } : p)) }), AT, 11000);
     const core = d13Edges(run, run.core);
-    // Classic's rebooted board drives a step late: the reset's input-low shows in the reload's frame only (a
-    // one-frame pulse, the reboot's mark); the core's board has set D13 again 4 us into that step.
-    const raw = d13Edges(run, run.classic);
-    expect(raw.slice(raw.indexOf(AT - 1), raw.indexOf(AT - 1) + 2)).toEqual([AT - 1, AT]);
-    const classic = raw.filter((k, j) => raw[j + 1] !== k + 1 && raw[j - 1] !== k - 1);
+    // EDGEIC5: the rebooted board runs its first cycle AVR_START_UP_S after the reload on both engines (its pins inputs
+    // until then; D13 is already low here), and blink's setup drives D13 high a few us in: one edge in the start-up's
+    // window, the restart, on the core in the step the start-up ends in and on classic a step later.
+    const restart = AT - 1 + Math.floor(AVR_START_UP_S / H);
+    expect(core.filter((k) => k >= AT - 1 && k <= restart + 1)).toEqual([restart]);
+    const classic = d13Edges(run, run.classic);
+    expect(classic.filter((k) => k >= AT - 1 && k <= restart + 1)).toEqual([restart + 1]);
     expect(classic.length).toBe(core.length);
     classic.forEach((k, e) => expect([0, 1], `edge ${e}: ${classic.join(" ")} vs ${core.join(" ")}`).toContain(k - core[e]!));
     const keptRun = reloadRun((c) => ({ ...c, components: [...c.components, resistor("RX", 4700)] }), AT, 11000);
@@ -432,15 +469,22 @@ describe("MCU board PWM and tone() on the core vs classic (W4-AVR P3b PWM)", () 
     return core;
   }
 
-  /** Mean current of `id` over core frames [a, b) and classic frames [a + 1, b + 1). */
-  function meanI(run: Run, id: string, a: number, b: number): { core: number; classic: number } {
+  /**
+   * Mean current of `id` over core frames [a, b) and classic frames [a + 1, b + 1), without the pairs an edge of `pin`
+   * in classic's overrun splits (R172 lag, EDGEIC5d: the core shows that edge a frame later, at its own cycle). Each
+   * such pair must have both boards standing at the same cycle, so the edge is the same cycle on both.
+   */
+  function meanI(run: Run, id: string, a: number, b: number, pin: string): { core: number; classic: number } {
+    const split = overrunSplit(run, pin, a, b);
     let core = 0;
     let classic = 0;
     for (let k = a; k < b; k++) {
+      if (split.has(k)) continue;
       core += run.core[k]!.elementI[id]!;
       classic += run.classic[k + 1]!.elementI[id]!;
     }
-    return { core: core / (b - a), classic: classic / (b - a) };
+    const n = b - a - split.size;
+    return { core: core / n, classic: classic / n };
   }
 
   // [pin, timer channel, expected period in frames of 100 us, duty]
@@ -462,7 +506,7 @@ describe("MCU board PWM and tone() on the core vs classic (W4-AVR P3b PWM)", () 
         const [a, b] = [rising[1]!, rising.at(-1)!];
         const periods = rising.length - 2;
         expect((b - a) / periods, `${pin} ${what} period`).toBeCloseTo(period, 0);
-        const m = meanI(run, `R_${pin}`, a, b);
+        const m = meanI(run, `R_${pin}`, a, b, pin);
         expect(w0I(m.core, m.classic), `${pin} ${what}: mean I core ${m.core} classic ${m.classic}`).toBeLessThan(1);
         // The LED's on-current at about 5 V through 220 ohm, scaled by the duty (sampling at 100 us aliases).
         expect(m.core / duty, `${pin} ${what}`).toBeGreaterThan(0.008);
@@ -471,11 +515,13 @@ describe("MCU board PWM and tone() on the core vs classic (W4-AVR P3b PWM)", () 
       // analogWrite(0) and (255) are digitalWrite LOW/HIGH: a steady level from the first frame on.
       const d6 = run.core0.getNetIdForPin("U1", "d6")!;
       const d10 = run.core0.getNetIdForPin("U1", "d10")!;
-      // d10 sits below 5 V by the pin's drive resistance under the LED's current; classic's does the same.
+      // d10 sits below 5 V by the pin's drive resistance under the LED's current; classic's does the same (but for the
+      // pairs another pin's edge in classic's overrun splits: the board's supply current differs there, R172 lag).
+      const split = overrunSplit(run, undefined);
       for (let k = 5; k + 1 < run.core.length; k++) {
         expect(run.core[k]!.netV[d6]!, `d6 frame ${k}`).toBeLessThan(0.1);
         expect(run.core[k]!.netV[d10]!, `d10 frame ${k}`).toBeGreaterThan(3.5);
-        expect(w0V(run.core[k]!.netV[d10]!, run.classic[k + 1]!.netV[d10]!), `d10 frame ${k}`).toBeLessThan(1);
+        if (!split.has(k)) expect(w0V(run.core[k]!.netV[d10]!, run.classic[k + 1]!.netV[d10]!), `d10 frame ${k}`).toBeLessThan(1);
       }
       expect(edges(run.core, d6).length).toBe(edges(run.classic, d6).length);
       expect(edges(run.core, d10).length).toBe(edges(run.classic, d10).length);
@@ -491,7 +537,7 @@ describe("MCU board PWM and tone() on the core vs classic (W4-AVR P3b PWM)", () 
       const rising = core.filter((_, e) => e % 2 === 0);
       expect(rising.length).toBeGreaterThan(40);
       expect((rising.at(-1)! - rising[1]!) / (rising.length - 2)).toBeCloseTo(10, 1);
-      const m = meanI(run, "R_d8", rising[1]!, rising.at(-1)!);
+      const m = meanI(run, "R_d8", rising[1]!, rising.at(-1)!, "d8");
       expect(w0I(m.core, m.classic), `mean I core ${m.core} classic ${m.classic}`).toBeLessThan(1);
     });
   }

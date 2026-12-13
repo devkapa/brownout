@@ -9,6 +9,7 @@
  * step and the aligned records must be equal at every step, not only at the end.
  */
 import { beforeAll, describe, expect, it } from "vitest";
+import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
@@ -164,12 +165,19 @@ describe("getIcState on the core vs classic (W4AVR-47)", () => {
       const core = new CoreEngine();
       core.load(c.circuit);
       const pick = (st: Record<string, number> | undefined) => Object.fromEntries(c.keys.map((k) => [k, st?.[k]]));
+      // EDGEIC5: both engines run a board's first cycle AVR_START_UP_S after the load. The steps are the sketch's own
+      // time, after an unrecorded lead of whole steps that covers the start-up.
+      const lead = Math.ceil(AVR_START_UP_S / H);
+      for (let i = 1; i <= lead; i++) {
+        classic.step(H);
+        core.advance(i * H);
+      }
       classic.step(H);
       let changes = 0;
       let last = JSON.stringify(core.getIcState("u"));
       for (let k = 1; k <= steps; k++) {
         classic.step(H);
-        core.advance(k * H);
+        core.advance((lead + k) * H);
         const coreState = core.getIcState("u");
         expect(Object.keys(coreState ?? {}), `${c.name}: the core's keys`).toEqual(c.keys);
         expect(coreState, `${c.name} at step ${k}`).toEqual(pick(classic.getIcState("u")));

@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initCore } from "../../../src/core/wasm.js";
 import { CoreEngine } from "../../../src/core/engine.js";
 import { BUNDLED_DEFAULT_PARTS, resetPartLibrary } from "../../../src/parts/part-library.js";
+import { EEPROM_POWER_ON_DELAY_S } from "../../../src/sim/engine/devices/digital-ics.js";
 import { CoreSuiteEditNotDeliverableError, CoreSuiteFellBackError, SimEngine, type SimCircuit } from "./adapter.js";
 
 type SimComponent = SimCircuit["components"][number];
@@ -409,7 +410,8 @@ describe("adapter.ts SimEngine — takeEepromUpdates (classic's shape, from the 
     const circuit = eeprom28c16WriteCircuit();
     const engine = new SimEngine();
     engine.load(circuit);
-    engine.step(1e-3);
+    // EDGEIC5: past the part's 5 ms VCC power-on delay first, which takes no write.
+    for (let i = 0; i <= Math.ceil(EEPROM_POWER_ON_DELAY_S / 1e-3); i++) engine.step(1e-3);
     expect(engine.takeEepromUpdates()).toEqual({});
 
     // /we LOW -> HIGH through the live switch, as the eeprom-write suite drives it.
