@@ -420,12 +420,18 @@ impl BoardHost {
             }
             return false;
         }
-        if self.off_since.take().is_some() {
+        if let Some(off) = self.off_since.take() {
             // R176 (EDGEIC6): at or below VBOT the chip was held in reset;
             // power back, it takes the start-up from reset and runs the
             // sketch from address 0, its EEPROM kept (`reset`). This
-            // replaces freeze-and-resume.
-            self.reset(now);
+            // replaces freeze-and-resume. EDGEIC6b: an outage of no time is
+            // none: a load settle's frozen passes evaluate the board before
+            // its supply is solved, so a reload reads it unpowered and then
+            // powered at the same instant; classic, which judges the solved
+            // step, sees no outage there.
+            if off < now {
+                self.reset(now);
+            }
         }
         self.take_inputs(now, &level);
         let mut changed = self.show_due(now);

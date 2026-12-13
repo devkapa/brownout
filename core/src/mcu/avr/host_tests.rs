@@ -69,6 +69,36 @@ fn a_power_outage_resets_the_board_and_the_sketch_starts_over_after_the_start_up
     }
 }
 
+/// EDGEIC6b: an outage of no time is none. A load settle's frozen passes
+/// evaluate the board before its supply is solved, so a reload reads it
+/// unpowered and then powered at one instant; classic, which judges the
+/// solved step, sees no outage, and the board must not reset there.
+#[test]
+fn an_unpowered_read_and_a_powered_one_at_the_same_instant_reset_nothing() {
+    let blip = 1.2;
+    let mut host = BoardHost::new(hex_words(BLINK), 0.0);
+    let mut got = Vec::new();
+    let mut last = host.shown(13);
+    let mut now = 0.0;
+    let mut blipped = false;
+    while now <= 3.0 {
+        if !blipped && now >= blip {
+            host.service(blip, false, |_| false, |_| Some(0.0));
+            blipped = true;
+            now = blip;
+        }
+        host.service(now, true, |_| false, |_| Some(0.0));
+        if host.shown(13) != last {
+            last = host.shown(13);
+            got.push((now, last));
+        }
+        let next = host.next_time().unwrap_or(f64::INFINITY);
+        now = if !blipped && blip < next { blip } else { next };
+    }
+    assert!(blipped);
+    assert_eq!(got, plain_edges(BLINK, 3.0, 13));
+}
+
 #[test]
 fn an_input_read_takes_the_level_at_its_instant() {
     // pin_echo: D13 follows D2. D2 goes high at 20 ms.
