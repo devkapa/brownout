@@ -221,6 +221,8 @@ const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
   "74ls161": ["count"],
   "74hc74": ["q1", "q1n", "q2"],
   "74ls173": ["q1", "q2", "q3", "q4"],
+  // RAMUPD: a RAM's words, true sense (classic's other keys, lastWE and the preload slots, are not read through it).
+  "74ls189": Array.from({ length: 16 }, (_, a) => `mem${a}`),
 };
 /** A `resistor` or `led` with a code 91 record (W1g point 3); `thermalShutdown` is 0 or 1. */
 const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdown"] as const;
@@ -281,6 +283,13 @@ export class CoreEngine implements EngineReadout {
    * the new ROM blob, so a written byte survives it as in classic.
    */
   private _eepromImages = new Map<string, Uint8Array>();
+  /**
+   * RAMUPD: RAMs whose change a carrying reload drained before it was handed
+   * out, each with the `params.contents` it was loaded from: the next
+   * takeRamUpdates reports those the reload carried (same kind, same
+   * contents), as classic keeps a carried chip's baseline.
+   */
+  private _ramPending = new Map<string, unknown>();
   /** Component ids `setParams` has already reported as unknown, so a host retrying the same stale id every frame logs it once (ruling R41). Per engine, kept across loads. */
   private _reportedUnknownParamIds = new Set<string>();
   /** Whether advanceFor has already warned that this core has no `bo_engine_advance_for` (logged once per engine). */
@@ -521,6 +530,13 @@ export class CoreEngine implements EngineReadout {
     // does. Not when the caller seeds the clock (`options.simTime`: another
     // engine's time, or a cold start), since the carry is this engine's own,
     // at its own time.
+    // RAMUPD: what the program being replaced has not handed out yet (the core re-baselines every RAM at a load).
+    if (carrying && requestedSimTime === undefined && this._compiled) {
+      const contentsOf = new Map(this._loadedAs?.components.map((c) => [c.id, c.params.contents]) ?? []);
+      for (const id of Object.keys(this._takeRamUpdatesRaw(this._compiled))) this._ramPending.set(id, contentsOf.get(id));
+    } else {
+      this._ramPending.clear();
+    }
     const taken = carrying && requestedSimTime === undefined ? this._takeCarry() : null;
     const previousWarnings = this._warnings;
 
@@ -1211,6 +1227,51 @@ export class CoreEngine implements EngineReadout {
       } finally {
         if (n > 0) exports.bo_free(ptr, n);
       }
+    });
+  }
+
+  /**
+   * RAMUPD: classic's `SimEngine.takeRamUpdates()` on the core
+   * (`bo_engine_take_ram_updates`): every 74ls189 whose words changed since
+   * the last call or load, component id to a fresh Uint8Array(16) of its
+   * words in true sense. `{}` is the common no-op path, and what a core
+   * without the export always gives. RAMs a reload drained are reported
+   * here with their words as they stand now, read as getIcState reads them.
+   */
+  takeRamUpdates(): Record<string, Uint8Array> {
+    const compiled = this._requireLoaded();
+    const out = this._takeRamUpdatesRaw(compiled);
+    if (this._ramPending.size > 0) {
+      const layout = IC_STATE_LAYOUT["74ls189"]!;
+      const contentsOf = new Map(this._loadedAs?.components.map((c) => [c.id, c.params.contents]) ?? []);
+      for (const [id, contents] of this._ramPending) {
+        if (out[id] !== undefined || compiled.devices.find((device) => device.componentId === id)?.kind !== "74ls189") continue;
+        // Onto other contents the chip started afresh: nothing of the old words is left to report.
+        if (contentsOf.get(id) !== contents) continue;
+        const state = this._readDeviceState(compiled, id, layout) as Record<string, number>;
+        out[id] = Uint8Array.from(layout, (key) => state[key]!);
+      }
+      this._ramPending.clear();
+    }
+    return out;
+  }
+
+  private _takeRamUpdatesRaw(compiled: CompiledCircuit): Record<string, Uint8Array> {
+    return coreCall((exports) => {
+      if (typeof exports.bo_engine_take_ram_updates !== "function" || typeof exports.bo_engine_ram_updates_ptr !== "function") return {};
+      const len = exports.bo_engine_take_ram_updates(this._handle);
+      if (len < 0) throw new CoreLoadError(`bo_engine_take_ram_updates failed (code ${len}): ${readCoreErrorMessage(exports)}`);
+      if (len === 0) return {};
+      const raw = copyF64(exports, exports.bo_engine_ram_updates_ptr(this._handle) >>> 0, len);
+      const out: Record<string, Uint8Array> = {};
+      for (let offset = 0; offset < raw.length; ) {
+        const device = compiled.devices[raw[offset++]!];
+        const count = raw[offset++]!;
+        // A device index outside the table would be Rust/TS drift: skipped, as _takeEepromUpdatesRaw does.
+        if (device) out[device.componentId] = Uint8Array.from(raw.subarray(offset, offset + count));
+        offset += count;
+      }
+      return out;
     });
   }
 

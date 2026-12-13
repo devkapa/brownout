@@ -655,6 +655,15 @@ export class HeadlessRunner {
     return this._activeEngine === "core" ? (this._coreEngine as CoreEngine) : this._engine;
   }
 
+  /**
+   * RAMUPD: the active engine's `takeRamUpdates()`: every 74ls189 whose words
+   * changed since the last call or load, component id to a fresh
+   * Uint8Array(16) of its words in true sense; `{}` when none did.
+   */
+  takeRamUpdates(): Record<string, Uint8Array> {
+    return this._activeEngine === "core" ? (this._coreEngine as CoreEngine).takeRamUpdates() : this._engine.takeRamUpdates();
+  }
+
   /** Simulation time (s), from whichever engine is active. */
   get simTime(): number {
     return this.readout.simTime;

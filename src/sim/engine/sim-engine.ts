@@ -1598,6 +1598,9 @@ export interface IcPowerInfo {
 // slot, so its state is exactly what it was before the field existed.
 const RAM_PRELOAD_SLOT = "preload";
 
+/** RAMUPD: a 74ls189's word keys in icState, built once so a take allocates no key strings. */
+const RAM_WORD_KEYS = Array.from({ length: 16 }, (_, a) => `mem${a}`);
+
 /** A RAM's state as it powers up: the kind's defaults, with the preload (when it has one) in the live words and in the preload slots. */
 function ramPowerOnState(kind: RamKind, preload: readonly number[] | null): Record<string, number> {
   const st = defaultIcState(kind);
@@ -2436,6 +2439,12 @@ export class SimEngine {
   // every circuit without a part the MCU both writes and reads, which is
   // what the identity tests pin.
   private _readbackShadowInstalls = 0;
+  /**
+   * RAMUPD: per 74ls189, the words takeRamUpdates last handed out or the
+   * chip was loaded with. Kept outside icState, so getIcState, snapshots and
+   * rollback are unchanged by the channel.
+   */
+  private _ramBaseline = new Map<string, Uint8Array>();
   // Pass-scoped lazy channel-current readout for _updateFailureStates,
   // reached via ctx.elementChannelCurrents: the old pass computed
   // getElementChannelI() at most once and shared it across every
@@ -2967,6 +2976,30 @@ export class SimEngine {
     return out;
   }
 
+  /**
+   * RAMUPD: every 74ls189 whose words changed since the last call (or the
+   * last load), as a fresh Uint8Array(16) of its words in true sense
+   * (icState's mem0..mem15). `{}` is the common no-op path. The words are
+   * compared here against those last handed out, so the model, the stamps
+   * and a step's rollback never touch this channel; a change undone before
+   * the take is not reported. A reload that carries a chip's words keeps
+   * its baseline, so a change not yet handed out survives it; a chip the
+   * load starts afresh (new, other contents, a cold load) takes its
+   * power-on words as its baseline.
+   */
+  takeRamUpdates(): Record<string, Uint8Array> {
+    const out: Record<string, Uint8Array> = {};
+    for (const [compId, seen] of this._ramBaseline) {
+      const st = this.state.icState.get(compId);
+      let changed = false;
+      for (let a = 0; !changed && a < 16; a++) changed = (st?.[RAM_WORD_KEYS[a]!] ?? 0xf) !== seen[a];
+      if (!changed) continue;
+      for (let a = 0; a < 16; a++) seen[a] = st?.[RAM_WORD_KEYS[a]!] ?? 0xf;
+      out[compId] = new Uint8Array(seen);
+    }
+    return out;
+  }
+
   // ─── Circuit loading ───────────────────────────────────────────────────
 
   /**
@@ -2976,6 +3009,8 @@ export class SimEngine {
    * capacitors and inductors start with exactly zero stored energy.
    */
   load(circuit: SimCircuit): void {
+    // RAMUPD: the RAM baselines this load keeps or starts (see takeRamUpdates).
+    const ramBaseline = new Map<string, Uint8Array>();
     // A load boundary is a topology/parameter discontinuity: force the first
     // step (and the 1 ps seed solve below) onto backward Euler so trapezoidal
     // history never straddles an edit. Cleared after the first accepted step.
@@ -3383,10 +3418,11 @@ export class SimEngine {
           // contentsHash below; onto other contents (or none) it starts from
           // them. With no contents before and after this is the plain carry.
           const preload = ramPreloadWords(c.kind, c.params.contents);
-          this.state.icState.set(
-            c.id,
-            carried && ramStateHoldsPreload(carried, preload) ? carried : ramPowerOnState(c.kind, preload),
-          );
+          const keeps = carried !== undefined && ramStateHoldsPreload(carried, preload);
+          const st = keeps ? carried : ramPowerOnState(c.kind, preload);
+          this.state.icState.set(c.id, st);
+          // RAMUPD: a carried chip keeps what was last handed out; a fresh one starts from the words it powers on with.
+          ramBaseline.set(c.id, (keeps ? this._ramBaseline.get(c.id) : undefined) ?? Uint8Array.from(RAM_WORD_KEYS, (key) => st[key] ?? 0xf));
         } else {
           this.state.icState.set(c.id, carried ?? defaultIcState(c.kind));
         }
@@ -3603,6 +3639,7 @@ export class SimEngine {
     // dcOperatingPoint ladder truncates back to it (see there for why).
     this._mnaLoadPatternWatermark = this.mna.patternCheckpoint?.();
     this._routeI2cBuses(circuit);
+    this._ramBaseline = ramBaseline;
   }
 
   /**
@@ -3694,6 +3731,8 @@ export class SimEngine {
    * stored voltage/current before the initial operating-point solve.
    */
   coldLoad(circuit: SimCircuit): void {
+    // RAMUPD: every RAM starts afresh, so its power-on words are its baseline.
+    this._ramBaseline.clear();
     this.state = {
       caps: new Map(),
       capCurrents: new Map(),

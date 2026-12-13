@@ -209,6 +209,15 @@ export interface CoreExports {
    */
   bo_engine_eeprom_updates_ptr(h: number): number;
   /**
+   * RAMUPD: collect every 74ls189 whose words changed since the last take or
+   * load, returning the buffer's length in f64 (`>= 0`), or `-5` with no
+   * program loaded. Optional, detected by its presence (ruling R100 (a)):
+   * without it `CoreEngine.takeRamUpdates` reports nothing.
+   */
+  bo_engine_take_ram_updates?(h: number): number;
+  /** The buffer from the last {@link CoreExports.bo_engine_take_ram_updates}, valid until the next call on this engine: per RAM, `deviceIndex, 16, word x 16` (true sense). */
+  bo_engine_ram_updates_ptr?(h: number): number;
+  /**
    * Collect one device's runtime state into the engine's state buffer,
    * projected to the current time without committing anything, and return
    * its length in f64: the kind's layout length (`>= 0`; a `bench_psu` with
