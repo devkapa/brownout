@@ -83,6 +83,7 @@ import {
   type McuInputEdges,
   type McuReplayKey,
   type McuReplaySink,
+  type McuReplayWalk,
   type McuStepShadow,
   type McuStepShadowSpec,
 } from "./device-registry.js";
@@ -549,6 +550,14 @@ export interface EepromState {
   pendingAddr: number | null;
   pendingByte: number | null;
   pollReads: number;
+  /**
+   * The address latched when /WE and /CE were last both brought low (the later
+   * of their falling edges), which the write that ends the pulse stores to
+   * (AT28C16 doc 0540B p.2, AT28C256 doc 0006M sec 4.2); null outside a pulse
+   * (EDGEIC3). Absent in a snapshot from before it existed: the write then
+   * takes the address at its rising edge, as it used to.
+   */
+  latchedAddr?: number | null;
   /** /OE and /CE were both low at the last committed step; a read cycle is the false-to-true edge. */
   prevReadCycle: boolean;
   sdpEnabled: boolean;
@@ -1012,6 +1021,22 @@ interface ReplayLinks {
   readonly producers: Set<string>;
   /** A reading part's id -> its input pin -> the part and output pin on that net. */
   readonly upstream: Map<string, Map<string, { compId: string; pin: string }>>;
+  /**
+   * EDGEIC4: each part in a ring (a strongly connected group of two or more
+   * linked parts, every one following one MCU) -> its ring, by part index.
+   */
+  readonly ringOf: Map<number, ReplayRing>;
+}
+
+/** EDGEIC4: a ring of MCU-replaying parts, replayed in lock-step (see _runReplayRing). */
+interface ReplayRing {
+  /** Members' indices in the digital-update list, in pass order. */
+  readonly indices: readonly number[];
+  readonly ids: ReadonlySet<string>;
+  /** The one MCU whose pins reach the members' inputs. */
+  readonly mcuId: string;
+  /** A member's id -> its output pins that feed another member's inputs, and where. */
+  readonly feeds: Map<string, Array<{ pin: string; to: string; toPin: string }>>;
 }
 
 /** EDGEIC: the moves a producer's replay walk made on its outputs this pass, in walk order. */
@@ -2433,6 +2458,27 @@ export class SimEngine {
   private _replayRunState: Uint8Array | null = null;
   private readonly _replayTimelines = new Map<string, ReplayTimeline>();
   private readonly _replayMcuOf = new Map<string, string>();
+  /**
+   * EDGEIC4: the ring being run. While `walks` is set (the first pass) each
+   * member hands its walk over; while `timelines` is set (the second) each
+   * reads the moves the lock-step walk recorded for the other members.
+   */
+  /**
+   * EDGEIC4: set while a readback chain (_buildReadbackChain) runs one
+   * upstream part's update to take its walk: that part's handout is built
+   * from the step's start levels with no groups, and its walk lands here.
+   */
+  private _shadowCapture: {
+    readonly compId: string;
+    readonly mcuId: string;
+    walk: McuReplayWalk | null;
+    pinsByMcuPin: Map<string, string[]> | null;
+  } | null = null;
+  private _ringRun: {
+    readonly ring: ReplayRing;
+    readonly walks: Map<string, McuReplayWalk> | null;
+    readonly timelines: Map<string, ReplayTimeline | null> | null;
+  } | null = null;
   private _replayPassX: Float64Array | null = null;
   private _replayPassH = 0;
   // H11 diagnostics: shadows installed since the last load() — zero for
@@ -3564,6 +3610,7 @@ export class SimEngine {
             pendingAddr: null,
             pendingByte: null,
             pollReads: 0,
+            latchedAddr: null,
             prevReadCycle: false,
             sdpEnabled,
             sdpUnlocked: false,
@@ -5118,25 +5165,35 @@ export class SimEngine {
     // a later event carries a new cycle.
     let pending: Array<{ pin: string; level: 0 | 1 | null }> = [];
     let pendingCycle = Number.NaN;
+    const push = ({ shadow, outputs }: (typeof installed)[number]): void => {
+      const out = shadow.outputLevels();
+      for (const target of outputs) {
+        const level = out[target.partPin];
+        if (level !== undefined && level !== target.last) {
+          mcu.setInputBit(target.mcuPin, level);
+          target.last = level;
+        }
+      }
+    };
+    // EDGEIC4: the replaying parts upstream of a shadowed part (595 -> 595 ->
+    // 165) walk inside the step too, so a read sees what this step's writes
+    // moved through the chain, in the order the committed pass replays it.
+    const chain = this._buildReadbackChain(mcuId, installed, x, h);
+    if (chain !== null) chain.settle(Number.NEGATIVE_INFINITY, push);
     const flush = (): void => {
       if (pending.length === 0) return;
-      for (const { candidate, shadow, outputs } of installed) {
+      chain?.write(pending, pendingCycle);
+      for (const entry of installed) {
         const events: Array<{ pin: string; level: 0 | 1 | null }> = [];
         for (const event of pending) {
-          const pins = candidate.pinsByMcuPin.get(event.pin);
+          const pins = entry.candidate.pinsByMcuPin.get(event.pin);
           if (pins) for (const pin of pins) events.push({ pin, level: event.level });
         }
         if (events.length === 0) continue;
-        shadow.applyWrite(events);
-        const out = shadow.outputLevels();
-        for (const target of outputs) {
-          const level = out[target.partPin];
-          if (level !== undefined && level !== target.last) {
-            mcu.setInputBit(target.mcuPin, level);
-            target.last = level;
-          }
-        }
+        entry.shadow.applyWrite(events);
+        push(entry);
       }
+      chain?.settle(pendingCycle, push);
       pending = [];
     };
     mcu.setStepWriteObserver((events) => {
@@ -5157,18 +5214,174 @@ export class SimEngine {
   }
 
   /**
+   * EDGEIC4: the replaying parts upstream of this step's readback shadows
+   * (through the replay links), each walking the MCU's writes inside the
+   * step: every one runs its own replay walker, handed over from its model
+   * (McuInputEdges.lockStep) with its committed state put back after. A
+   * write reaches every walk at depth 0; an output move reaches the parts
+   * it feeds one depth deeper, as the committed chain merge orders it. Null
+   * when no shadowed part reads a replaying part, so every other circuit
+   * steps as before.
+   */
+  private _buildReadbackChain<E extends { readonly candidate: ReadbackCandidate; readonly shadow: McuStepShadow }>(
+    mcuId: string,
+    installed: readonly E[],
+    x: Float64Array,
+    h: number,
+  ): {
+    write(events: ReadonlyArray<{ pin: string; level: 0 | 1 | null }>, cycle: number): void;
+    settle(cycle: number, push: (entry: E) => void): void;
+  } | null {
+    if (this._replayLinks === undefined) this._replayLinks = this._buildReplayLinks();
+    const links = this._replayLinks;
+    if (links === null) return null;
+    // The upstream parts, nearest first, and who reads each one's outputs.
+    const feeds = new Map<string, Array<{ pin: string; to: string; toPin: string }>>();
+    const upstreamIds: string[] = [];
+    const seen = new Set<string>();
+    const queue = installed.map(({ candidate }) => candidate.comp.id);
+    for (const id of queue) seen.add(id);
+    for (let q = 0; q < queue.length; q++) {
+      const reader = queue[q]!;
+      for (const [toPin, source] of links.upstream.get(reader) ?? []) {
+        const list = feeds.get(source.compId);
+        if (list) list.push({ pin: source.pin, to: reader, toPin });
+        else feeds.set(source.compId, [{ pin: source.pin, to: reader, toPin }]);
+        if (seen.has(source.compId)) continue;
+        seen.add(source.compId);
+        queue.push(source.compId);
+        upstreamIds.push(source.compId);
+      }
+    }
+    if (upstreamIds.length === 0) return null;
+    type Walk = { walk: McuReplayWalk; pinsByMcuPin: Map<string, string[]>; out: Readonly<Record<string, 0 | 1>> };
+    const walks = new Map<string, Walk>();
+    const savedDs = this._digitalStateOut;
+    const savedDisp = this._displayStateOut;
+    try {
+      for (const id of upstreamIds) {
+        const index = links.index.get(id)!;
+        const comp = this._digitalUpdateComponents[index]!;
+        const saved = this.state.icState.get(id);
+        const capture: NonNullable<SimEngine["_shadowCapture"]> = { compId: id, mcuId, walk: null, pinsByMcuPin: null };
+        this._shadowCapture = capture;
+        this._digitalStateOut = {};
+        this._displayStateOut = {};
+        try {
+          this._digitalUpdateModels[index]!.updateDigital!(this._deviceCtx, comp, x, h);
+        } finally {
+          this._shadowCapture = null;
+          if (saved === undefined) this.state.icState.delete(id);
+          else this.state.icState.set(id, saved);
+        }
+        // An unpowered part runs no walk and holds its outputs.
+        const walk = capture.walk as McuReplayWalk | null;
+        if (walk !== null && capture.pinsByMcuPin !== null) {
+          walks.set(id, { walk, pinsByMcuPin: capture.pinsByMcuPin, out: walk.startOutputs });
+        }
+      }
+    } finally {
+      this._digitalStateOut = savedDs;
+      this._displayStateOut = savedDisp;
+    }
+    const shadows = new Map(installed.map((entry) => [entry.candidate.comp.id, entry]));
+    let queued = new Map<string, Array<{ pin: string; level: 0 | 1 | null }>>();
+    const send = (id: string, node: Walk): void => {
+      const now = node.walk.outputs();
+      if (now === node.out) return;
+      for (const feed of feeds.get(id) ?? []) {
+        const level = now[feed.pin];
+        if (level === undefined || level === node.out[feed.pin]) continue;
+        const list = queued.get(feed.to);
+        if (list) list.push({ pin: feed.toPin, level });
+        else queued.set(feed.to, [{ pin: feed.toPin, level }]);
+      }
+      node.out = now;
+    };
+    // Moves the walks made settling their own outputs before the step's first write.
+    for (const [id, node] of walks) send(id, node);
+    return {
+      write: (events, cycle) => {
+        for (const [id, node] of walks) {
+          const group: Array<{ pin: string; level: 0 | 1 | null }> = [];
+          for (const event of events) {
+            const pins = node.pinsByMcuPin.get(event.pin);
+            if (pins) for (const pin of pins) group.push({ pin, level: event.level });
+          }
+          if (group.length === 0) continue;
+          node.walk.apply(group, { cycle, depth: 0 });
+          send(id, node);
+        }
+      },
+      settle: (cycle, push) => {
+        // An asynchronous ring could chase itself; stop as _runReplayRing does.
+        for (let depth = 1; depth <= 256 && queued.size > 0; depth++) {
+          const groups = queued;
+          queued = new Map();
+          for (const [id, group] of groups) {
+            const node = walks.get(id);
+            if (node !== undefined) {
+              node.walk.apply(group, { cycle, depth });
+              send(id, node);
+              continue;
+            }
+            const entry = shadows.get(id);
+            if (entry === undefined) continue;
+            entry.shadow.applyWrite(group);
+            push(entry);
+          }
+        }
+        queued.clear();
+      },
+    };
+  }
+
+  /** EDGEIC4: the handout to a part whose walk a readback chain takes over (_buildReadbackChain). */
+  private _shadowCaptureEdges(
+    capture: NonNullable<SimEngine["_shadowCapture"]>,
+    comp: SimComponent,
+    pinIds: readonly string[],
+  ): McuInputEdges | null {
+    if (comp.id !== capture.compId) return null;
+    this._mcuEventDrivers ??= this._buildArduinoPinDrivers(true);
+    const mcu = this.state.arduinos.get(capture.mcuId);
+    if (!mcu) return null;
+    const startLevels = this._mcuStepStartLevels.get(capture.mcuId) ?? mcuPinLevels(mcu);
+    const pinsByMcuPin = new Map<string, string[]>();
+    const start: Record<string, 0 | 1 | null> = {};
+    for (const pinId of pinIds) {
+      const node = this._pinNode(comp.id, pinId);
+      const driver = node >= 0 ? this._mcuEventDrivers.get(node) : undefined;
+      if (!driver) continue;
+      // Another core's edges have no order against this one's.
+      if (driver.compId !== capture.mcuId) return null;
+      const pins = pinsByMcuPin.get(driver.pin);
+      if (pins) pins.push(pinId);
+      else pinsByMcuPin.set(driver.pin, [pinId]);
+      start[pinId] = startLevels.get(driver.pin) ?? null;
+    }
+    capture.pinsByMcuPin = pinsByMcuPin;
+    return { start, groups: [], keys: [], lockStep: (walk) => void (capture.walk = walk) };
+  }
+
+  /**
    * The edges one MCU drove onto `pinIds` in its last step (see
    * DeviceContext.mcuInputEdges). Pins map to MCU pins through the same
    * includePico driver map the servo and HC-SR04 decoders use.
    */
   private _mcuInputEdges(comp: SimComponent, pinIds: readonly string[]): McuInputEdges | null {
     if (this._mcuComponents.length === 0) return null;
+    if (this._shadowCapture !== null) return this._shadowCaptureEdges(this._shadowCapture, comp, pinIds);
     this._mcuEventDrivers ??= this._buildArduinoPinDrivers(true);
     // EDGEIC: a part in a chain of MCU-replaying parts (a 595 whose SER is
     // the previous 595's QH') also replays the levels the upstream part's
     // walk moved those inputs to, in time order with the MCU's own edges.
     const links = this._replayRunState !== null ? this._replayLinks ?? null : null;
     const upstream = links?.upstream.get(comp.id);
+    // EDGEIC4: a ring member's first pass leaves the pins the ring feeds to
+    // the lock-step walk, which hands their moves in key order.
+    const ringRun = this._ringRun;
+    const capture = ringRun !== null && ringRun.walks !== null && ringRun.ring.ids.has(comp.id) ? ringRun : null;
     let fed: string[] | null = null;
     let mcuId: string | null = null;
     const pinsByMcuPin = new Map<string, string[]>();
@@ -5177,7 +5390,8 @@ export class SimEngine {
       if (node < 0) continue;
       const driver = this._mcuEventDrivers.get(node);
       if (!driver) {
-        if (upstream?.has(pinId)) (fed ??= []).push(pinId);
+        const source = upstream?.get(pinId);
+        if (source !== undefined && (capture === null || !capture.ring.ids.has(source.compId))) (fed ??= []).push(pinId);
         continue;
       }
       // Two cores count cycles from different boots on different clocks, so
@@ -5188,6 +5402,7 @@ export class SimEngine {
       if (pins) pins.push(pinId);
       else pinsByMcuPin.set(driver.pin, [pinId]);
     }
+    if (capture !== null) mcuId ??= capture.ring.mcuId;
     if (mcuId === null && fed === null) return null;
     if (mcuId !== null) this._mcuInputEdgesWanted = true;
     if (!this._mcuEdgesPending) return null;
@@ -5217,15 +5432,20 @@ export class SimEngine {
         for (const pin of pins) start[pin] = level;
       }
     }
+    // EDGEIC3: each group's cycle and the clock at the step's end, so a part
+    // whose response is timed (an EEPROM's write cycle) times it from the edge.
+    const clock = mcuId === null ? undefined : this.state.arduinos.get(mcuId)?.clock?.();
     if (links === null) {
       if (groups.length === 0) return null;
-      return { start, groups };
+      return { start, groups, keys: cycles.map((cycle) => ({ cycle, depth: 0 })), clock };
     }
     const merged = fed === null ? null : this._upstreamReplayChanges(upstream!, fed, mcuId);
+    const lockStep = capture === null ? undefined : (walk: McuReplayWalk): void => void capture.walks!.set(comp.id, walk);
     if (merged === null) {
-      if (groups.length === 0) return null;
+      if (groups.length === 0 && capture === null) return null;
       if (mcuId !== null && links.producers.has(comp.id)) this._replayMcuOf.set(comp.id, mcuId);
-      return { start, groups, keys: cycles.map((cycle) => ({ cycle, depth: 0 })) };
+      const keys = cycles.map((cycle) => ({ cycle, depth: 0 }));
+      return lockStep === undefined ? { start, groups, keys, clock } : { start, groups, keys, clock, lockStep };
     }
     mcuId ??= merged.mcuId;
     if (links.producers.has(comp.id)) this._replayMcuOf.set(comp.id, mcuId);
@@ -5249,7 +5469,10 @@ export class SimEngine {
         u++;
       }
     }
-    return { start, groups: outGroups, keys };
+    const outClock = this.state.arduinos.get(mcuId)?.clock?.();
+    return lockStep === undefined
+      ? { start, groups: outGroups, keys, clock: outClock }
+      : { start, groups: outGroups, keys, clock: outClock, lockStep };
   }
 
   /**
@@ -5268,12 +5491,17 @@ export class SimEngine {
     const runState = this._replayRunState!;
     const changes: Array<{ cycle: number; depth: number; pin: string; level: 0 | 1 }> = [];
     let walkedMcu = mcuId;
+    const ringTimelines = this._ringRun?.timelines ?? null;
     for (const pin of fed) {
       const link = upstream.get(pin)!;
       const index = links.index.get(link.compId)!;
-      if (runState[index] === 0) this._runDigitalUpdateEarly(index);
-      else if (runState[index] === 1) continue;
-      const timeline = this._replayTimelines.get(link.compId);
+      // EDGEIC4: a ring member's second pass reads the moves the lock-step walk recorded.
+      const fromRing = ringTimelines !== null && ringTimelines.has(link.compId);
+      if (!fromRing) {
+        if (runState[index] === 0) this._runDigitalUpdateEarly(index);
+        else if (runState[index] === 1) continue;
+      }
+      const timeline = fromRing ? ringTimelines.get(link.compId) ?? undefined : this._replayTimelines.get(link.compId);
       const moves = timeline?.pins.get(link.pin);
       if (!timeline || !moves || moves.length === 0) continue;
       if (walkedMcu !== null && timeline.mcuId !== walkedMcu) continue;
@@ -5297,10 +5525,102 @@ export class SimEngine {
 
   /** EDGEIC: run the digital update of chain part `index` ahead of its turn in this pass (an upstream part first). */
   private _runDigitalUpdateEarly(index: number): void {
+    const ring = this._replayLinks!.ringOf.get(index);
+    if (ring !== undefined) {
+      this._runReplayRing(ring);
+      return;
+    }
     const runState = this._replayRunState!;
     runState[index] = 1;
     this._digitalUpdateModels[index]!.updateDigital!(this._deviceCtx, this._digitalUpdateComponents[index]!, this._replayPassX!, this._replayPassH);
     runState[index] = 2;
+  }
+
+  /**
+   * EDGEIC4: run a ring of MCU-replaying parts (each reads another's
+   * outputs, so whichever runs first would read the other's levels from
+   * before the step). First every member runs and hands its walk over
+   * (McuInputEdges.lockStep); the walks then advance together, one key at
+   * a time in (cycle, depth) order, an output move reaching the members it
+   * feeds one depth deeper, as the chain merge orders it. That pass's state
+   * is put back and every member runs again, replaying the moves the
+   * lock-step recorded for the others: the state it commits is the
+   * lock-step's own.
+   */
+  private _runReplayRing(ring: ReplayRing): void {
+    const runState = this._replayRunState!;
+    const ctx = this._deviceCtx;
+    const x = this._replayPassX!;
+    const h = this._replayPassH;
+    for (const index of ring.indices) runState[index] = 1;
+    const comps = ring.indices.map((index) => this._digitalUpdateComponents[index]!);
+    const saved = comps.map((comp) => this.state.icState.get(comp.id));
+    const walks = new Map<string, McuReplayWalk>();
+    this._ringRun = { ring, walks, timelines: null };
+    try {
+      ring.indices.forEach((index, k) => this._digitalUpdateModels[index]!.updateDigital!(ctx, comps[k]!, x, h));
+    } finally {
+      this._ringRun = null;
+    }
+    // A member that ran no walk (unpowered) holds its outputs.
+    type Member = { walk: McuReplayWalk; g: number; queue: Array<{ key: McuReplayKey; pin: string; level: 0 | 1 }>; out: Readonly<Record<string, 0 | 1>> };
+    const members = new Map<string, Member>();
+    for (const [id, walk] of walks) members.set(id, { walk, g: 0, queue: [], out: walk.startOutputs });
+    const send = (id: string, member: Member, key: McuReplayKey): void => {
+      const now = member.walk.outputs();
+      if (now === member.out) return;
+      for (const feed of ring.feeds.get(id) ?? []) {
+        const level = now[feed.pin];
+        if (level === undefined || level === member.out[feed.pin]) continue;
+        members.get(feed.to)?.queue.push({ key, pin: feed.toPin, level });
+      }
+      member.out = now;
+    };
+    const before = (a: McuReplayKey, b: McuReplayKey): boolean => a.cycle < b.cycle || (a.cycle === b.cycle && a.depth < b.depth);
+    // Moves a member's walk made settling its own outputs before its first write.
+    for (const [id, member] of members) send(id, member, { cycle: Number.NEGATIVE_INFINITY, depth: 1 });
+    // An asynchronous ring (a /CLR fed round the ring) could chase itself
+    // without end; the walks stop after this many moves one MCU write sets off.
+    const maxDepth = 256;
+    for (;;) {
+      let key: McuReplayKey | null = null;
+      for (const member of members.values()) {
+        const own = member.g < member.walk.groups.length ? member.walk.keys[member.g] : undefined;
+        if (own !== undefined && (key === null || before(own, key))) key = own;
+        const fed = member.queue[0]?.key;
+        if (fed !== undefined && (key === null || before(fed, key))) key = fed;
+      }
+      if (key === null || key.depth > maxDepth) break;
+      for (const [id, member] of members) {
+        const group: Array<{ pin: string; level: 0 | 1 | null }> = [];
+        const own = member.walk.keys[member.g];
+        if (member.g < member.walk.groups.length && own !== undefined && own.cycle === key.cycle && own.depth === key.depth) {
+          group.push(...member.walk.groups[member.g]!);
+          member.g++;
+        }
+        while (member.queue.length > 0 && member.queue[0]!.key.cycle === key.cycle && member.queue[0]!.key.depth === key.depth) {
+          const { pin, level } = member.queue.shift()!;
+          group.push({ pin, level });
+        }
+        if (group.length === 0) continue;
+        member.walk.apply(group, key);
+        send(id, member, { cycle: key.cycle, depth: key.depth + 1 });
+      }
+    }
+    const timelines = new Map<string, ReplayTimeline | null>();
+    comps.forEach((comp, k) => {
+      timelines.set(comp.id, walks.has(comp.id) ? this._replayTimelines.get(comp.id) ?? null : null);
+      const st = saved[k];
+      if (st === undefined) this.state.icState.delete(comp.id);
+      else this.state.icState.set(comp.id, st);
+    });
+    this._ringRun = { ring, walks: null, timelines };
+    try {
+      ring.indices.forEach((index, k) => this._digitalUpdateModels[index]!.updateDigital!(ctx, comps[k]!, x, h));
+    } finally {
+      this._ringRun = null;
+    }
+    for (const index of ring.indices) runState[index] = 2;
   }
 
   /**
@@ -5311,6 +5631,8 @@ export class SimEngine {
    * write.
    */
   private _mcuReplaySink(comp: SimComponent): McuReplaySink | null {
+    // A readback chain's walk reports nowhere; it only needs to hand over.
+    if (this._shadowCapture !== null) return SimEngine._NO_REPLAY_SINK;
     if (this._replayRunState === null || !this._replayLinks?.producers.has(comp.id)) return null;
     const mcuId = this._replayMcuOf.get(comp.id);
     if (mcuId === undefined) return null;
@@ -5360,7 +5682,7 @@ export class SimEngine {
         outputByNode.set(node, outputByNode.has(node) ? null : { compId: comp.id, pin });
       }
     }
-    const links: ReplayLinks = { index: new Map(), producers: new Set(), upstream: new Map() };
+    const links: ReplayLinks = { index: new Map(), producers: new Set(), upstream: new Map(), ringOf: new Map() };
     for (const { comp, index, inputs } of parts) {
       links.index.set(comp.id, index);
       for (const pin of inputs) {
@@ -5374,12 +5696,88 @@ export class SimEngine {
         links.producers.add(source.compId);
       }
     }
-    return links.upstream.size === 0 ? null : links;
+    if (links.upstream.size === 0) return null;
+    this._findReplayRings(links, parts);
+    return links;
+  }
+
+  /**
+   * EDGEIC4: the rings among linked parts (Tarjan's strongly connected
+   * groups of two or more), kept where one MCU reaches every member's
+   * inputs; a ring with no MCU, or two, replays as before.
+   */
+  private _findReplayRings(links: ReplayLinks, parts: ReadonlyArray<{ comp: SimComponent; index: number; inputs: readonly string[] }>): void {
+    const readers = new Map<string, string[]>();
+    for (const [reader, fed] of links.upstream) {
+      for (const { compId } of fed.values()) {
+        const list = readers.get(compId);
+        if (!list) readers.set(compId, [reader]);
+        else if (!list.includes(reader)) list.push(reader);
+      }
+    }
+    const order = new Map<string, number>();
+    const low = new Map<string, number>();
+    const stack: string[] = [];
+    const onStack = new Set<string>();
+    const groups: string[][] = [];
+    const visit = (id: string): void => {
+      order.set(id, order.size);
+      low.set(id, order.get(id)!);
+      stack.push(id);
+      onStack.add(id);
+      for (const next of readers.get(id) ?? []) {
+        if (!order.has(next)) {
+          visit(next);
+          low.set(id, Math.min(low.get(id)!, low.get(next)!));
+        } else if (onStack.has(next)) {
+          low.set(id, Math.min(low.get(id)!, order.get(next)!));
+        }
+      }
+      if (low.get(id) !== order.get(id)) return;
+      const group: string[] = [];
+      let member: string;
+      do {
+        member = stack.pop()!;
+        onStack.delete(member);
+        group.push(member);
+      } while (member !== id);
+      if (group.length > 1) groups.push(group);
+    };
+    for (const id of links.producers) if (!order.has(id)) visit(id);
+    const inputsOf = new Map(parts.map((p) => [p.comp.id, p.inputs]));
+    for (const group of groups) {
+      const ids = new Set(group);
+      let mcuId: string | null = null;
+      let single = true;
+      for (const id of group) {
+        for (const pin of inputsOf.get(id) ?? []) {
+          const driver = this._mcuEventDrivers!.get(this._pinNode(id, pin));
+          if (!driver) continue;
+          if (mcuId !== null && driver.compId !== mcuId) single = false;
+          mcuId = driver.compId;
+        }
+      }
+      if (mcuId === null || !single) continue;
+      const feeds = new Map<string, Array<{ pin: string; to: string; toPin: string }>>();
+      for (const id of group) {
+        for (const [toPin, source] of links.upstream.get(id) ?? []) {
+          if (!ids.has(source.compId)) continue;
+          const list = feeds.get(source.compId);
+          if (list) list.push({ pin: source.pin, to: id, toPin });
+          else feeds.set(source.compId, [{ pin: source.pin, to: id, toPin }]);
+        }
+      }
+      const indices = group.map((id) => links.index.get(id)!).sort((a, b) => a - b);
+      const ring: ReplayRing = { indices, ids, mcuId, feeds };
+      for (const index of indices) links.ringOf.set(index, ring);
+    }
   }
 
   // Shared empty handout for _mcuStepPinEvents' gated-out passes (the servo
   // and hcsr04 decoders only iterate it, and the servo's filter allocates a
   // fresh array regardless, so one frozen constant covers every caller).
+  private static readonly _NO_REPLAY_SINK: McuReplaySink = Object.freeze({ record: () => {} });
+
   private static readonly _NO_STEP_PIN_EVENTS: readonly PinEvent[] = Object.freeze([] as PinEvent[]);
 
   /**
@@ -8009,6 +8407,11 @@ export class SimEngine {
       if (deviceModel?.updateDigital) {
         if (runState !== null) {
           if (runState[i] !== 0) continue;
+          const ring = this._replayLinks!.ringOf.get(i);
+          if (ring !== undefined) {
+            this._runReplayRing(ring);
+            continue;
+          }
           runState[i] = 1;
           deviceModel.updateDigital(this._deviceCtx, comp, x, h);
           runState[i] = 2;

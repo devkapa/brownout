@@ -132,6 +132,36 @@ export interface McuInputEdges {
    * Groups are in key order. Absent on a handout built outside this engine.
    */
   readonly keys?: ReadonlyArray<McuReplayKey>;
+  /**
+   * The MCU's clock where the step that made these edges ended (EDGEIC3), so
+   * a part can place a group's cycle in time: it happened
+   * (cycles - key.cycle) / hz before the pass that replays it. Absent on a
+   * handout built outside this engine.
+   */
+  readonly clock?: { readonly cycles: number; readonly hz: number };
+  /**
+   * Set on the handout to a part in a ring of MCU-replaying parts (EDGEIC4:
+   * two 74HC74s as a Johnson counter, each reading the other's outputs).
+   * The walker hands its walk over here instead of running it, and the
+   * engine advances every part of the ring group by group in key order, so
+   * each part reads the others' outputs as they stood at each of its edges.
+   * That pass is discarded; the part then runs again, replaying the levels
+   * the lock-step walk recorded.
+   */
+  readonly lockStep?: (walk: McuReplayWalk) => void;
+}
+
+/** A replay walk handed over for a lock-step run (McuInputEdges.lockStep, EDGEIC4). */
+export interface McuReplayWalk {
+  /** The handout's own groups and keys (the MCU's writes, merged with any upstream part outside the ring). */
+  readonly groups: McuInputEdges["groups"];
+  readonly keys: ReadonlyArray<McuReplayKey>;
+  /** The part's output levels when the walk began, before its own outputs settled. */
+  readonly startOutputs: Readonly<Record<string, 0 | 1>>;
+  /** The part's output levels now (the walk's last report; read, never change). */
+  outputs(): Readonly<Record<string, 0 | 1>>;
+  /** Apply one group at `key`, as the walk's own loop does (its own-output settle included). */
+  apply(group: ReadonlyArray<{ readonly pin: string; readonly level: 0 | 1 | null }>, key: McuReplayKey): void;
 }
 
 /** The order of one McuInputEdges group within an MCU step (EDGEIC). */

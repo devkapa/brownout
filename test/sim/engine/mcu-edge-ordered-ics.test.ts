@@ -301,3 +301,179 @@ describe("other chains of MCU-clocked chips", () => {
     expect(engine.getIcState("pi")?.shift?.toString(16)).toBe("b2");
   });
 });
+
+// EDGEIC3: 28C16/28C256 write timing against the datasheets (Atmel AT28C16 doc 0540B p.2 "Byte Write"; AT28C256 doc
+// 0006M sec 4.2 "Byte Write"): the address is latched on the later falling edge of /WE or /CE, the data on the first
+// rising edge, and the write cycle (tWC) runs from that rising edge.
+const DDRD = 0x0a;
+const PORTD = 0x0b;
+const avr3 = {
+  ...avr,
+  /** sbiw r24, 1 */
+  sbiwR24: 0x9701,
+  /** brne back to the sbiw just before it */
+  brneBack1: 0xf7f1,
+};
+/** A busy wait of 4n + 1 cycles (ldi r24/r25, then sbiw/brne n times). */
+const wait = (n: number): number[] => [avr3.ldi(24, n & 0xff), avr3.ldi(25, (n >> 8) & 0xff), avr3.sbiwR24, avr3.brneBack1];
+/** PORTB/DDRB: A0-A2 (D8-D10) low and /WE (D13) high, driven; DDRD = IO0-IO5 (D2-D7); 6 ms of quiet, then `body`, then a halt. */
+const writerHex = (body: number[]): string =>
+  intelHex([
+    // PORTB before DDRB, so /WE goes from its pull-up straight to driven high, without a pulse.
+    avr.ldi(16, 0x20), avr.out(PORTB, 16), avr.ldi(16, 0x27), avr.out(DDRB, 16),
+    avr.ldi(16, 0), avr.out(PORTD, 16), avr.ldi(16, 0xfc), avr.out(DDRD, 16),
+    ...wait(24000),
+    ...body,
+    avr.halt,
+  ]);
+/** One /WE-controlled byte write: data (6 bits on IO0-IO5) and address set with /WE high, then /WE low and high (8 cycles). */
+const weWrite = (addr: number, data: number): number[] => [
+  avr.ldi(16, (data & 0x3f) << 2), avr.out(PORTD, 16), avr.ldi(16, 0x20 | (addr & 7)), avr.out(PORTB, 16),
+  avr.cbi(PORTB, 5), avr.sbi(PORTB, 5),
+];
+
+/** A 28C16/28C256 with A0-A2 on D8-D10, IO0-IO5 on D2-D7 (IO6, IO7 low), /WE on D13 (10k pull-up), /CE low, /OE high. */
+function writerBoard(kind: "28c16" | "28c256", hex: string): SimCircuit {
+  const pins = kind === "28c16" ? PINS_28C16 : PINS_28C256;
+  const addrBits = kind === "28c16" ? 11 : 15;
+  const params: Record<string, number> = kind === "28c256" ? { sdpBypass: 1 } : {};
+  return {
+    components: [uno(hex), part("rom", kind, pins, params), part("r_we", "resistor", ["a", "b"], { resistance: 10e3 })],
+    wires: [
+      wire("uno", "5v", "r_we", "a"), wire("r_we", "b", "rom", "/we"),
+      wire("uno", "5v", "rom", "vcc"), wire("uno", "gnd", "rom", "gnd"),
+      wire("uno", "gnd", "rom", "/ce"), wire("uno", "5v", "rom", "/oe"), wire("uno", "d13", "rom", "/we"),
+      ...[0, 1, 2].map((bit) => wire("uno", `d${8 + bit}`, "rom", `a${bit}`)),
+      ...Array.from({ length: addrBits - 3 }, (_, i) => wire("uno", "gnd", "rom", `a${i + 3}`)),
+      ...Array.from({ length: 6 }, (_, bit) => wire("uno", `d${2 + bit}`, "rom", `io${bit}`)),
+      wire("uno", "gnd", "rom", "io6"), wire("uno", "gnd", "rom", "io7"),
+    ],
+  };
+}
+
+describe("28C16 and 28C256 write timing (EDGEIC3)", () => {
+  for (const kind of ["28c16", "28c256"] as const) {
+    it(`${kind}: the address is latched on the falling edge of /WE, not the rising edge`, () => {
+      // Data 0x15 at address 0; /WE falls; A0 rises 125 ns later (after tAH = 50 ns) while /WE is low; /WE rises.
+      const hex = writerHex([
+        avr.ldi(16, 0x15 << 2), avr.out(PORTD, 16),
+        avr.cbi(PORTB, 5), avr.sbi(PORTB, 0), avr.sbi(PORTB, 5),
+      ]);
+      const engine = runFixed(writerBoard(kind, hex), 100e-6, kind === "28c16" ? 8e-3 : 18e-3);
+      const bytes = eepromBytes(engine, "rom");
+      expect([bytes[0], bytes[1]]).toEqual([0x15, 0xff]);
+    });
+  }
+
+  it("28c16: the write cycle runs from the /WE pulse, so writes tWC + 20 us apart all land, and writes tWC - 20 us apart land every other one", () => {
+    // tWC = 0.5 ms (EEPROM_T_WC). A write is 8 cycles; wait(2078) is 8313: one write every 8321 cycles = 520.06 us.
+    // 70 us steps, so the pulses fall at every phase of a step.
+    const apart = (n: number) => writerHex(Array.from({ length: 8 }, (_, i) => [...weWrite(i, 0x10 + i), ...wait(n)]).flat());
+    const slow = eepromBytes(runFixed(writerBoard("28c16", apart(2078)), 70e-6, 12e-3), "rom");
+    expect([...slow.subarray(0, 8)]).toEqual([0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]);
+    // 7681 cycles = 480.06 us apart: each write lands while the one before is still in its cycle, so it is ignored.
+    const fast = eepromBytes(runFixed(writerBoard("28c16", apart(1918)), 70e-6, 12e-3), "rom");
+    expect([...fast.subarray(0, 8)]).toEqual([0x10, 0xff, 0x12, 0xff, 0x14, 0xff, 0x16, 0xff]);
+  });
+});
+
+describe("rings of MCU-clocked chips (EDGEIC3)", () => {
+  // Two 74HC74 flip-flops in a ring, a 2-bit Johnson counter: u1.D = u2./Q, u2.D = u1.Q, both clocked by D12 (PB4).
+  // From (0, 0) the state runs (1, 0), (1, 1), (0, 1), (0, 0): each chip's D is the other's output from before the edge.
+  for (const n of [5, 6, 7]) {
+    it(`two 74HC74s in a ring step through ${n} clock pulses of one MCU step`, () => {
+      const hex = program(1 << 4, 0, pulses(4, n));
+      const ff = (u: string) => [wire("uno", "5v", u, "vcc"), wire("uno", "gnd", u, "gnd"), wire("uno", "5v", u, "clr1_n"), wire("uno", "5v", u, "pre1_n"), wire("uno", "d12", u, "clk1")];
+      const engine = runFixed({
+        components: [uno(hex), part("u1", "74hc74", HC74_PINS), part("u2", "74hc74", HC74_PINS)],
+        wires: [...ff("u1"), ...ff("u2"), wire("u2", "q1_n", "u1", "d1"), wire("u1", "q1", "u2", "d1")],
+      }, 100e-6, 1e-3);
+      const johnson = [[0, 0], [1, 0], [1, 1], [0, 1]];
+      expect([engine.getIcState("u1")?.q1, engine.getIcState("u2")?.q1]).toEqual(johnson[n % 4]);
+    });
+  }
+  // A 74HC595 and a 74HC74 in a ring, a 9-stage Johnson counter: SER = the flip-flop's /Q, D = the 595's QH', both
+  // clocked by D12 (PB4), RCLK on D8 (PB0) after the pulses. From zero the ones fill QA..QH, then the flip-flop; the
+  // tenth pulse shifts the first zero in.
+  for (const [n, byte, q] of [[5, 0x1f, 0], [10, 0xfe, 1]] as const) {
+    it(`a 74HC595 and a 74HC74 in a ring step through ${n} clock pulses of one MCU step`, () => {
+      const hex = program((1 << 4) | 1, 0, [...pulses(4, n), ...pulses(0, 1)]);
+      const engine = runFixed({
+        components: [uno(hex), part("u1", "74hc595", HC595_PINS), part("u2", "74hc74", HC74_PINS)],
+        wires: [
+          ...chipWires("u1"), wire("uno", "d12", "u1", "srclk"), wire("uno", "d8", "u1", "rclk"),
+          wire("uno", "5v", "u2", "vcc"), wire("uno", "gnd", "u2", "gnd"), wire("uno", "5v", "u2", "clr1_n"), wire("uno", "5v", "u2", "pre1_n"), wire("uno", "d12", "u2", "clk1"),
+          wire("u2", "q1_n", "u1", "ser"), wire("u1", "qh2", "u2", "d1"),
+        ],
+      }, 100e-6, 1e-3);
+      expect([outputs(engine, "u1"), engine.getIcState("u2")?.q1]).toEqual([byte, q]);
+    });
+  }
+});
+
+describe("MCU read-back through a chain within one step (EDGEIC3)", () => {
+  it("an Uno shifts 0x80, 0x00 through 595 -> 595, latches, loads a 74HC165 from the far 595 and reads Q7 high in the same step", () => {
+    // PB3 (D11) SER, PB4 (D12) SRCLK, PB0 (D8) RCLK, PB1 (D9) /PL, PB2 (D10) reads the 165's Q7; the read is copied to D2 (PD2).
+    const bits = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const inPinbR17 = 0xb000 | (17 << 4) | 0x03;
+    const andiR17x04 = 0x7000 | (1 << 4) | 0x04;
+    const outPortdR17 = avr.out(0x0b, 17);
+    const hex = intelHex([
+      avr.ldi(16, 0x02), avr.out(PORTB, 16), avr.ldi(16, 0x1b), avr.out(DDRB, 16),
+      avr.ldi(16, 0x04), avr.out(0x0a, 16),
+      ...bits.flatMap((bit) => [bit ? avr.sbi(PORTB, 3) : avr.cbi(PORTB, 3), avr.sbi(PORTB, 4), avr.cbi(PORTB, 4)]),
+      avr.sbi(PORTB, 0), avr.cbi(PORTB, 0),
+      avr.cbi(PORTB, 1), avr.sbi(PORTB, 1),
+      inPinbR17, andiR17x04, outPortdR17,
+      avr.halt,
+    ]);
+    const engine = runFixed({
+      components: [uno(hex), part("u1", "74hc595", HC595_PINS), part("u2", "74hc595", HC595_PINS), part("pi", "74hc165", HC165_PINS), part("r_out", "resistor", ["a", "b"], { resistance: 10e3 })],
+      wires: [
+        ...chipWires("u1"), ...chipWires("u2"),
+        wire("uno", "d11", "u1", "ser"), wire("u1", "qh2", "u2", "ser"),
+        wire("uno", "d12", "u1", "srclk"), wire("uno", "d12", "u2", "srclk"), wire("uno", "d8", "u1", "rclk"), wire("uno", "d8", "u2", "rclk"),
+        wire("uno", "5v", "pi", "vcc"), wire("uno", "gnd", "pi", "gnd"), wire("uno", "gnd", "pi", "cp_inh"), wire("uno", "gnd", "pi", "ds"), wire("uno", "gnd", "pi", "cp"),
+        wire("uno", "d9", "pi", "/pl"), wire("pi", "q7", "uno", "d10"),
+        wire("u2", "qh", "pi", "d7"), ...[0, 1, 2, 3, 4, 5, 6].map((b) => wire("uno", "gnd", "pi", `d${b}`)),
+        wire("uno", "d2", "r_out", "a"), wire("uno", "gnd", "r_out", "b"),
+      ],
+    }, 100e-6, 1e-3);
+    expect([outputs(engine, "u1"), outputs(engine, "u2")]).toEqual([0x00, 0x80]);
+    const net = engine.nets.find((n) => n.pins.some(([cid, pid]) => cid === "r_out" && pid === "a"))!;
+    expect(engine.getNetV()[net.id]).toBeGreaterThan(4);
+  });
+
+  it("an Uno loads two daisy-chained 74HC165s, clocks 9 pulses and reads the first chip's D6 off the last chip's Q7 in the same step", () => {
+    // PB1 (D9) /PL and PB4 (D12) CP on both; pa.Q7 -> pb.DS; PB2 (D10) reads pb.Q7, copied to D2 (PD2).
+    // pa holds D6 = 1 and D7 = 0: the first pulse puts pa's D6 on pa.Q7 and the next eight carry it through pb to
+    // pb.Q7, so the read is 1 where pa.Q7 from before the step (0) would read 0.
+    const inPinbR17 = 0xb000 | (17 << 4) | 0x03;
+    const andiR17x04 = 0x7000 | (1 << 4) | 0x04;
+    const hex = intelHex([
+      avr.ldi(16, 0x02), avr.out(PORTB, 16), avr.ldi(16, 0x12), avr.out(DDRB, 16),
+      avr.ldi(16, 0x04), avr.out(0x0a, 16),
+      avr.cbi(PORTB, 1), avr.sbi(PORTB, 1),
+      ...pulses(4, 9),
+      inPinbR17, andiR17x04, avr.out(0x0b, 17),
+      avr.halt,
+    ]);
+    const chip = (u: string) => [
+      wire("uno", "5v", u, "vcc"), wire("uno", "gnd", u, "gnd"), wire("uno", "gnd", u, "cp_inh"),
+      wire("uno", "d9", u, "/pl"), wire("uno", "d12", u, "cp"),
+      ...[0, 1, 2, 3, 4, 5].map((b) => wire("uno", "gnd", u, `d${b}`)),
+    ];
+    const engine = runFixed({
+      components: [uno(hex), part("pa", "74hc165", HC165_PINS), part("pb", "74hc165", HC165_PINS), part("r_out", "resistor", ["a", "b"], { resistance: 10e3 })],
+      wires: [
+        ...chip("pa"), ...chip("pb"),
+        wire("uno", "5v", "pa", "d6"), wire("uno", "gnd", "pa", "d7"), wire("uno", "gnd", "pb", "d6"), wire("uno", "gnd", "pb", "d7"),
+        wire("uno", "gnd", "pa", "ds"),
+        wire("pa", "q7", "pb", "ds"), wire("pb", "q7", "uno", "d10"),
+        wire("uno", "d2", "r_out", "a"), wire("uno", "gnd", "r_out", "b"),
+      ],
+    }, 100e-6, 1e-3);
+    const net = engine.nets.find((n) => n.pins.some(([cid, pid]) => cid === "r_out" && pid === "a"))!;
+    expect(engine.getNetV()[net.id]).toBeGreaterThan(4);
+  });
+});

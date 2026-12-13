@@ -67,6 +67,12 @@ pub struct EepromState {
     /// edge detector, separate from `last_reads` because it must survive
     /// (and only needs to track) exactly this one two-pin condition.
     prev_read_cycle: bool,
+    /// The address latched when /we and /ce were last both brought low (the
+    /// later of their falling edges), which the write ending the pulse
+    /// stores to (AT28C16 doc 0540B p.2, AT28C256 doc 0006M sec 4.2;
+    /// EDGEIC3). `None` outside a pulse. Not carried (`carry_values`): a
+    /// state seeded mid-pulse writes to the address at its rising edge.
+    latched_addr: Option<usize>,
 }
 
 /// Opaque tag for this family's one `FamilyOutput::timers` producer, an
@@ -102,6 +108,7 @@ impl MemState {
                 sdp_unlocked: false,
                 dirty: false,
                 prev_read_cycle: false,
+                latched_addr: None,
             })
         }
     }
@@ -460,9 +467,19 @@ fn evaluate_eeprom_into(ic: &IcRecord, state: &mut EepromState, reads: &[bool], 
         let ce_rising = ce_high && !state.last_ce_high;
         let we_latch = we_rising && ce_low && oe_high;
         let ce_latch = ce_rising && !we_high && oe_high;
+        // The later falling edge of /we and /ce latches the address; the
+        // first rising edge latches the data and starts the write (EDGEIC3).
+        if !we_high && ce_low && (state.last_we_high || state.last_ce_high) {
+            state.latched_addr = Some(addr);
+        }
+        let latched = state.latched_addr;
+        if we_latch || ce_latch {
+            state.latched_addr = None;
+        }
 
         if (we_latch || ce_latch) && state.pending.is_none() {
             let data = bits(reads, io_base, 8) as u8;
+            let addr = latched.unwrap_or(addr);
             if consume_eeprom_write(state, sdp_enabled, addr, data) {
                 let completes_at = now + t_wc;
                 state.pending = Some((addr, data, completes_at));
@@ -716,6 +733,7 @@ mod tests {
             sdp_unlocked: false,
             dirty: false,
             prev_read_cycle: false,
+            latched_addr: None,
         }
     }
 
@@ -855,6 +873,44 @@ mod tests {
         let out = evaluate_eeprom(&ic, &mut state, &after, Some(&before), true, 0.0);
         assert_eq!(state.pending, Some((5, 0xAB, 10e-3)));
         assert_eq!(out.timers, vec![(10e-3, WRITE_COMPLETE_TAG)]);
+    }
+
+    /// EDGEIC3: the address is latched on the later falling edge of /we and
+    /// /ce, the data on the first rising edge (AT28C16 doc 0540B p.2 "Byte
+    /// Write"; AT28C256 doc 0006M sec 4.2). An address that moves while the
+    /// pulse is low (after tAH) does not move the write.
+    #[test]
+    fn the_address_is_latched_on_the_falling_edge_of_we_and_the_data_on_the_rising_edge() {
+        let ic = ic_28c16();
+        let mut state = eeprom_state(vec![0xFF; 2048]);
+        let idle = reads_eeprom(11, 5, 0x00, false, true, true); // /we HIGH, address 5
+        let _ = evaluate_eeprom(&ic, &mut state, &idle, None, true, 0.0);
+        let fall = reads_eeprom(11, 5, 0x00, false, true, false); // /we falls at address 5
+        let _ = evaluate_eeprom(&ic, &mut state, &fall, Some(&idle), true, 1e-7);
+        let moved = reads_eeprom(11, 6, 0xAB, false, true, false); // address 6 and the data while /we is low
+        let _ = evaluate_eeprom(&ic, &mut state, &moved, Some(&fall), true, 2e-7);
+        let rise = reads_eeprom(11, 6, 0xAB, false, true, true); // /we rises
+        let _ = evaluate_eeprom(&ic, &mut state, &rise, Some(&moved), true, 3e-7);
+        assert_eq!(state.pending, Some((5, 0xAB, 3e-7 + 10e-3)));
+    }
+
+    /// EDGEIC3: with /we low first, /ce's falling edge is the later one and
+    /// latches the address.
+    #[test]
+    fn a_ce_controlled_write_latches_the_address_on_the_falling_edge_of_ce() {
+        let ic = ic_28c16();
+        let mut state = eeprom_state(vec![0xFF; 2048]);
+        let idle = reads_eeprom(11, 3, 0x00, false, false, true);
+        let _ = evaluate_eeprom(&ic, &mut state, &idle, None, true, 0.0);
+        let we_low = reads_eeprom(11, 4, 0x00, false, false, false); // /we falls first, /ce high, address 4
+        let _ = evaluate_eeprom(&ic, &mut state, &we_low, Some(&idle), true, 1e-7);
+        let ce_low = reads_eeprom(11, 9, 0x00, false, true, false); // /ce falls at address 9: the later edge
+        let _ = evaluate_eeprom(&ic, &mut state, &ce_low, Some(&we_low), true, 2e-7);
+        let moved = reads_eeprom(11, 10, 0x12, false, true, false);
+        let _ = evaluate_eeprom(&ic, &mut state, &moved, Some(&ce_low), true, 3e-7);
+        let ce_high = reads_eeprom(11, 10, 0x12, false, false, false); // /ce rises
+        let _ = evaluate_eeprom(&ic, &mut state, &ce_high, Some(&moved), true, 4e-7);
+        assert_eq!(state.pending, Some((9, 0x12, 4e-7 + 10e-3)));
     }
 
     #[test]
@@ -1322,6 +1378,7 @@ impl crate::snapshot::HeapBytes for EepromState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sdp_unlocked, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.prev_read_cycle, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.latched_addr, w); }
         n
     }
 }

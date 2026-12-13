@@ -193,7 +193,7 @@ function replayMcuWrites(
   pins: readonly string[],
   levels: Record<string, 0 | 1>,
   solved: (pin: string) => 0 | 1,
-  onWrite: (before: Readonly<Record<string, 0 | 1>>, after: Readonly<Record<string, 0 | 1>>) => void,
+  onWrite: (before: Readonly<Record<string, 0 | 1>>, after: Readonly<Record<string, 0 | 1>>, key: McuReplayKey | null) => void,
   feedback?: OwnOutputFeedback,
   report?: McuReplayReport,
 ): Record<string, 0 | 1> {
@@ -201,7 +201,10 @@ function replayMcuWrites(
   for (const pin of pins) {
     if (current[pin] === undefined) current[pin] = edges.start[pin] ?? solved(pin);
   }
-  report?.sink.record(null, report.outputs(current));
+  const startOutputs = report?.outputs(current);
+  if (report && startOutputs) report.sink.record(null, startOutputs);
+  // The outputs last reported (EDGEIC4: a lock-step walk reads them back).
+  let reported = startOutputs;
   // A part whose outputs feed its inputs can chase itself (an asynchronous
   // reset that clears its own trigger settles in two passes); the bound
   // stops a ring that would oscillate forever.
@@ -217,23 +220,45 @@ function replayMcuWrites(
         next[pin] = level;
       }
       if (!next) return;
-      onWrite(current, next);
+      onWrite(current, next, key);
       current = next;
-      report?.sink.record(key, report.outputs(current));
+      if (report) report.sink.record(key, (reported = report.outputs(current)));
     }
   };
   // An edge the last solve-paced read had not yet seen through the part's
   // own outputs is still owed, so it is applied before the MCU's writes.
   settle(null);
+  // EDGEIC4: a part in a ring hands its walk to the engine, which advances
+  // the whole ring in lock-step (each group applied as the loop below
+  // applies it); this pass's result is discarded.
+  if (edges.lockStep && report && startOutputs) {
+    edges.lockStep({
+      groups: edges.groups,
+      keys: edges.keys ?? [],
+      startOutputs,
+      outputs: () => reported!,
+      apply: (group, key) => {
+        const next = { ...current };
+        for (const { pin, level } of group) {
+          if (level !== null) next[pin] = level;
+        }
+        onWrite(current, next, key);
+        current = next;
+        report.sink.record(key, (reported = report.outputs(current)));
+        settle(key);
+      },
+    });
+    return current;
+  }
   for (let g = 0; g < edges.groups.length; g++) {
     const next = { ...current };
     for (const { pin, level } of edges.groups[g]!) {
       if (level !== null) next[pin] = level;
     }
-    onWrite(current, next);
-    current = next;
     const key = edges.keys?.[g] ?? null;
-    report?.sink.record(key, report.outputs(current));
+    onWrite(current, next, key);
+    current = next;
+    if (report) report.sink.record(key, (reported = report.outputs(current)));
     settle(key);
   }
   return current;
@@ -1751,22 +1776,52 @@ function replayEepromMcuEdges(
     pins,
     { "/we": st.lastWeHigh ? 1 : 0, "/ce": st.lastCeHigh ? 1 : 0 },
     (pin) => (ctx.logicHigh(comp, pin, x, power) ? 1 : 0),
-    (before, after) => {
+    (before, after, key) => {
+      // When this write happened: its cycle's distance before the end of the
+      // MCU step, which the pass replaying it stands at (EDGEIC3).
+      const at = key && edges.clock ? ctx.simTime() - (edges.clock.cycles - key.cycle) / edges.clock.hz : ctx.simTime();
+      completeEepromWriteIfDue(st, at, addrBits);
+      const readAddr = (levels: Readonly<Record<string, 0 | 1>>): number => {
+        let a = 0;
+        for (let i = 0; i < addrBits; i++) if (levels[`a${i}`]) a |= 1 << i;
+        return a;
+      };
+      // The later falling edge of /WE and /CE latches the address, set up before it (EDGEIC3).
+      if (!after["/we"] && !after["/ce"] && (before["/we"] || before["/ce"])) st.latchedAddr = readAddr(before);
       const weLatch = after["/we"] && !before["/we"] && !before["/ce"] && before["/oe"];
       const ceLatch = after["/ce"] && !before["/ce"] && !before["/we"] && before["/oe"];
+      const latched = st.latchedAddr ?? null;
+      if (weLatch || ceLatch) st.latchedAddr = null;
       if (!(weLatch || ceLatch) || st.writeCompletesAt !== null) return;
-      let addr = 0;
-      for (let i = 0; i < addrBits; i++) if (before[`a${i}`]) addr |= 1 << i;
+      const addr = latched ?? readAddr(before);
       let data = 0;
       for (let b = 0; b < 8; b++) if (before[`io${b}`]) data |= 1 << b;
       if (consumeEepromWrite(st, addr, data)) {
         st.pendingAddr = addr;
         st.pendingByte = data;
-        st.writeCompletesAt = ctx.simTime() + EEPROM_T_WC[kind];
+        st.writeCompletesAt = at + EEPROM_T_WC[kind];
         st.pollReads = 0;
       }
     },
   );
+}
+
+/**
+ * Finish a write cycle whose tWC has run out by `at` (the image takes the
+ * byte, polling ends). A replayed write is checked at its own edge's time,
+ * so a write in the cycle's last microseconds is still ignored and one just
+ * after it is accepted, wherever the step boundaries fall (EDGEIC3).
+ */
+function completeEepromWriteIfDue(st: EepromState, at: number, addrBits: number): void {
+  if (st.writeCompletesAt === null || at < st.writeCompletesAt) return;
+  if (st.pendingAddr !== null && st.pendingByte !== null) {
+    st.bytes[st.pendingAddr & ((1 << addrBits) - 1)] = st.pendingByte & 0xff;
+    st.dirty = true;
+  }
+  st.writeCompletesAt = null;
+  st.pendingAddr = null;
+  st.pendingByte = null;
+  st.pollReads = 0;
 }
 
 export const eepromModel: DeviceModel = {
@@ -1826,21 +1881,13 @@ export const eepromModel: DeviceModel = {
     const addrBits = comp.kind === "28c16" ? 11 : 15;
     const addrMask = (1 << addrBits) - 1;
 
-    if (st.writeCompletesAt !== null && ctx.simTime() >= st.writeCompletesAt) {
-      if (st.pendingAddr !== null && st.pendingByte !== null) {
-        st.bytes[st.pendingAddr & addrMask] = st.pendingByte & 0xff;
-        st.dirty = true;
-      }
-      st.writeCompletesAt = null;
-      st.pendingAddr = null;
-      st.pendingByte = null;
-      st.pollReads = 0;
-    }
-
     // An MCU's pulses inside its last step come first (EDGEIC). They leave
     // /WE and /CE where the MCU left them, so the step-end read below finds
-    // an edge only on a control the MCU does not drive.
+    // an edge only on a control the MCU does not drive. Each replayed write
+    // finishes a due write cycle at its own time (EDGEIC3), and the step's
+    // end finishes one after them.
     const replayed = replayEepromMcuEdges(ctx, comp, x, power, st);
+    completeEepromWriteIfDue(st, ctx.simTime(), addrBits);
     if (replayed) {
       st.lastWeHigh = replayed["/we"] === 1;
       st.lastCeHigh = replayed["/ce"] === 1;
@@ -1851,12 +1898,22 @@ export const eepromModel: DeviceModel = {
     const oeHigh = !oeLow;
     const weLatch = weRising && ceLow && oeHigh;
     const ceLatch = ceRising && !weHigh && oeHigh;
+    const readAddr = (): number => {
+      let a = 0;
+      for (let i = 0; i < addrBits; i++) {
+        if (ctx.logicHigh(comp, `a${i}`, x, power)) a |= (1 << i);
+      }
+      return a;
+    };
+    // The address is latched on the later falling edge of /WE and /CE, the
+    // data on the first rising edge (AT28C16 doc 0540B p.2 "Byte Write",
+    // AT28C256 doc 0006M sec 4.2; EDGEIC3).
+    if (!weHigh && ceLow && (st.lastWeHigh || st.lastCeHigh)) st.latchedAddr = readAddr();
+    const latched = st.latchedAddr ?? null;
+    if (weLatch || ceLatch) st.latchedAddr = null;
 
     if ((weLatch || ceLatch) && st.writeCompletesAt === null) {
-      let addr = 0;
-      for (let i = 0; i < addrBits; i++) {
-        if (ctx.logicHigh(comp, `a${i}`, x, power)) addr |= (1 << i);
-      }
+      const addr = latched ?? readAddr();
       let data = 0;
       for (let b = 0; b < 8; b++) {
         if (ctx.logicHigh(comp, `io${b}`, x, power)) data |= (1 << b);
