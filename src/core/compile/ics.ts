@@ -199,8 +199,8 @@ export function icBaseParams(component: SimComponent): number[] {
   params[CORE_IC_PARAM.vtMinus] = vtMinus;
   params[CORE_IC_PARAM.nominal] = nominal;
   params[CORE_IC_PARAM.ioMax] = ioMax;
-  // R167 (core only): a part in the datasheet table (parts/datasheet-delays.ts: 74LS157 A/B->Y, 74LS245 A<->B)
-  // takes its data path from the table; every other kind keeps classic's package delay. Classic itself still
+  // R167 (core only): a part in the datasheet table (parts/datasheet-delays.ts: 74LS157 A/B->Y, 74LS245 A<->B; phase
+  // 2: the gates' and the 153's data rows, the larger of tPLH/tPHL) takes its data path from the table; every other kind keeps classic's package delay. Classic itself still
   // times these parts with `propagationDelayForComponent` (its per-cause timing is not rebuilt, R167 phase 1).
   params[CORE_IC_PARAM.delay] = datasheetDataDelayS(component.kind) ?? propagationDelayForComponent(component);
   return params;

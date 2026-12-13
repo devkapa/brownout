@@ -204,9 +204,11 @@ describe("W1h delay pairs (R56 10)", () => {
     expect(ns("cd4511", "ic-cd4511", 250)).toEqual([660, 520, 400, 350, 150, 250]);
   });
 
-  it("fall back to the package delay when a catalog has no block (devolt's injected catalog until it gains one)", () => {
-    expect(resolveDelayTail("74hc595", undefined, 15e-9)).toEqual(new Array(10).fill(15e-9));
-    expect(resolveDelayTail("cd4511", undefined, 250e-9)).toEqual(new Array(6).fill(250e-9));
+  it("a catalog with no block (devolt's injected catalog) still takes the datasheet table (R167 phase 2), and with the table off the package delay", () => {
+    expect(resolveDelayTail("74hc595", undefined, 15e-9).map((s) => Math.round(s * 1e9))).toEqual([17, 17, 17, 17, 18, 18, 15, 15, 23, 23]);
+    expect(resolveDelayTail("cd4511", undefined, 250e-9).map((s) => Math.round(s * 1e9))).toEqual([660, 520, 400, 350, 150, 250]);
+    expect(resolveDelayTail("74hc595", undefined, 15e-9, () => undefined)).toEqual(new Array(10).fill(15e-9));
+    expect(resolveDelayTail("cd4511", undefined, 250e-9, () => undefined)).toEqual(new Array(6).fill(250e-9));
   });
 });
 

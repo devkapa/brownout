@@ -80,19 +80,57 @@ fn delay_set(ic: &IcRecord, reads: &[bool], last_reads: Option<&[bool]>, output_
             DelaySet { lh, hl, zh: ic.delay, zl: ic.delay, hz: ic.delay, lz: ic.delay }
         }
         kinds::IC_74LS153 => {
-            // Same rule as the 157 with a section's own strobe (pin 2 + section): `strobe` times the move a strobe edge
-            // caused, the larger figure per direction when `a`/`b` or this section's data moved with it, else param 12.
+            // Same rule as the 157 with a section's own strobe (pin 2 + section): each changed cause times the move
+            // with its own path (strobe pair 0, this section's data pair 1, select `a`/`b` pair 2, R167 phase 2) and
+            // the latest per direction wins; no identified cause is the data path. A record without the data/select
+            // pairs (a pre-DLY2 test record) times them with param 12.
             let (strobe_h, strobe_l) = ic.delays[0];
+            let (data_h, data_l) = ic.delays.get(1).copied().unwrap_or((ic.delay, ic.delay));
+            let (sel_h, sel_l) = ic.delays.get(2).copied().unwrap_or((ic.delay, ic.delay));
             let changed = |i: usize| last_reads.is_some_and(|lr| lr[i] != reads[i]);
             let base = if output_index == 0 { 4 } else { 9 };
-            let oe_changed = changed(2 + output_index);
-            let other_changed = changed(0) || changed(1) || (base..base + 4).any(changed);
-            let (lh, hl) = if oe_changed && other_changed {
-                (strobe_h.max(ic.delay), strobe_l.max(ic.delay))
-            } else if oe_changed {
-                (strobe_h, strobe_l)
-            } else {
-                (ic.delay, ic.delay)
+            let mut lh: Option<f64> = None;
+            let mut hl: Option<f64> = None;
+            let mut cause = |h: f64, l: f64| {
+                lh = Some(lh.map_or(h, |v: f64| v.max(h)));
+                hl = Some(hl.map_or(l, |v: f64| v.max(l)));
+            };
+            if changed(2 + output_index) {
+                cause(strobe_h, strobe_l);
+            }
+            if changed(0) || changed(1) {
+                cause(sel_h, sel_l);
+            }
+            if (base..base + 4).any(changed) {
+                cause(data_h, data_l);
+            }
+            let (lh, hl) = (lh.unwrap_or(data_h), hl.unwrap_or(data_l));
+            DelaySet { lh, hl, zh: ic.delay, zl: ic.delay, hz: ic.delay, lz: ic.delay }
+        }
+        kinds::IC_74LS00 | kinds::IC_74LS04 | kinds::IC_74LS08 | kinds::IC_74LS283 => {
+            // R167 phase 2: the datasheet's tPLH/tPHL (pair 0; the 283's C4 output, index 4, its carry pair 1). A
+            // record without the tail (a pre-DLY2 test record) keeps param 12 both ways.
+            let pair = if ic.kind == kinds::IC_74LS283 && output_index == 4 { 1 } else { 0 };
+            let (lh, hl) = ic.delays.get(pair).copied().unwrap_or((ic.delay, ic.delay));
+            DelaySet { lh, hl, zh: ic.delay, zl: ic.delay, hz: ic.delay, lz: ic.delay }
+        }
+        kinds::IC_74LS86 => {
+            // R167 phase 2: the 86's datasheet times an input edge by the OTHER input's level (pair 0 other LOW,
+            // pair 1 other HIGH). Gate g reads pins 3g, 3g + 1. Both inputs changed: the larger figure per
+            // direction; no identified cause (first evaluation): the other-LOW row.
+            let low = ic.delays.first().copied().unwrap_or((ic.delay, ic.delay));
+            let high = ic.delays.get(1).copied().unwrap_or(low);
+            let (a, b) = (3 * output_index, 3 * output_index + 1);
+            let changed = |i: usize| last_reads.is_some_and(|lr| lr[i] != reads[i]);
+            let row = |other: usize| if reads[other] { high } else { low };
+            let (lh, hl) = match (changed(a), changed(b)) {
+                (true, true) => {
+                    let (x, y) = (row(b), row(a));
+                    (x.0.max(y.0), x.1.max(y.1))
+                }
+                (true, false) => row(b),
+                (false, true) => row(a),
+                (false, false) => low,
             };
             DelaySet { lh, hl, zh: ic.delay, zl: ic.delay, hz: ic.delay, lz: ic.delay }
         }
@@ -471,5 +509,52 @@ mod tests {
         assert_eq!(request153(&ic, &last, &other, 0), DelaySet { lh: 16e-9, hl: 21e-9, zh: 30e-9, zl: 30e-9, hz: 30e-9, lz: 30e-9 });
         // Section 2's own data moved without a strobe edge: the package delay.
         assert_eq!(request153(&ic, &last, &levels153(false, false, false, false, true), 1), DelaySet::uniform(30e-9));
+    }
+
+    /// The delay set `ic` requests for output `index` of `n` (all LOW results), reads `reads`, last reads `last`.
+    fn request(ic: &IcRecord, n: usize, index: usize, last: &[bool], reads: &[bool]) -> DelaySet {
+        let drivers: Vec<DriverId> = (0..n as u32).map(DriverId).collect();
+        let result = vec![Some(false); n];
+        match &driver_requests(ic, &drivers, &result, reads, Some(last))[index] {
+            DriverRequest::Level { delays, .. } => *delays,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn r167_phase2_gates_time_each_direction_with_their_data_pair_and_the_153_each_cause_with_its_own() {
+        let ic = ic_with(crate::kinds::IC_74LS08, 10e-9, vec![(8e-9, 10e-9)]);
+        let d = request(&ic, 4, 0, &[false; 12], &[true; 12]);
+        assert_eq!((d.lh, d.hl), (8e-9, 10e-9));
+        // 283: the sums take pair 0, C4 (output 4) the carry pair.
+        let adder = ic_with(crate::kinds::IC_74LS283, 16e-9, vec![(16e-9, 15e-9), (11e-9, 12e-9)]);
+        let sum = request(&adder, 5, 0, &[false; 14], &[true; 14]);
+        let carry = request(&adder, 5, 4, &[false; 14], &[true; 14]);
+        assert_eq!(((sum.lh, sum.hl), (carry.lh, carry.hl)), ((16e-9, 15e-9), (11e-9, 12e-9)));
+        // 153: strobe 16/21, data 10/17, select 19/25; select and data together: the larger per direction.
+        let mux = ic_with(crate::kinds::IC_74LS153, 17e-9, vec![(16e-9, 21e-9), (10e-9, 17e-9), (19e-9, 25e-9)]);
+        let last = levels153(false, false, false, false, false);
+        let data = request153(&mux, &last, &levels153(false, false, false, true, false), 0);
+        assert_eq!((data.lh, data.hl), (10e-9, 17e-9));
+        let both = request153(&mux, &last, &levels153(true, false, false, true, false), 0);
+        assert_eq!((both.lh, both.hl), (19e-9, 25e-9));
+    }
+
+    #[test]
+    fn r167_phase2_the_86_times_an_input_edge_by_the_other_inputs_level() {
+        // Pair 0 other input LOW (12/10), pair 1 other input HIGH (20/13); gate 0 reads pins 0 (a) and 1 (b).
+        let ic = ic_with(crate::kinds::IC_74LS86, 12e-9, vec![(12e-9, 10e-9), (20e-9, 13e-9)]);
+        let mut last = [false; 12];
+        let mut reads = [false; 12];
+        reads[0] = true; // a rises, b LOW
+        let d = request(&ic, 4, 0, &last, &reads);
+        assert_eq!((d.lh, d.hl), (12e-9, 10e-9));
+        last[1] = true;
+        reads[1] = true; // a rises, b HIGH
+        let d = request(&ic, 4, 0, &last, &reads);
+        assert_eq!((d.lh, d.hl), (20e-9, 13e-9));
+        // Both moved: a 0 -> 1 with b 0 -> 1, each the other's row: the larger per direction.
+        let d = request(&ic, 4, 0, &[false; 12], &reads);
+        assert_eq!((d.lh, d.hl), (20e-9, 13e-9));
     }
 }

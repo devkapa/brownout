@@ -13,8 +13,18 @@
  * column is the -15 speed grade's limit, the figure a board designer works to.
  * Timing corners (min/max) are later work (R167).
  *
- * `ls` is the 74LS (or the memory itself), `hc` the 74HC counterpart, which
- * no catalog kind uses yet (HC parts land with these figures, R167). HC
+ * `ls` is the 74LS (or a non-74 part itself: the memories, the CD4000B
+ * parts), `hc` the 74HC counterpart; a catalog `74hc*` kind reads `hc`.
+ *
+ * R167 phase 2 (DLY2, 2026-12-13): the logic families. A gate whose tPLH and
+ * tPHL differ carries a core delay pair (`data`, which `datasheetPairS` reads
+ * from the part's `data` row); a gate with one figure both ways rides param
+ * 12 alone (`datasheetDataDelayS`). The 74HC74/595/165 and CD4017B/4060B/4511B
+ * rows are the W1h figures (core/spec/w1-datasheet-delays.md, read off the TI
+ * PDFs there), moved here so the table is the one source; their timing does
+ * not move. The DLY2 gate figures were NOT re-read off the PDFs in DLY2 (that
+ * worker had no download access): they are TI's typical rows as cited,
+ * `verified: false` until someone reads the page named in `source`. HC
  * figures are TI's at VCC 4.5 V, CL 50 pF, TA 25 C (the nearest published
  * row to 5 V; Nexperia's 74HC sheets refused the fetch, HTTP 403, so the
  * NXP figures DLY1 carried were replaced by TI's, DLY1B 2026-12-03).
@@ -65,7 +75,92 @@ const eeprom = (src: string): DatasheetPart => ({
   },
 });
 
+const UNREAD = "(DLY2: figure as cited, page not re-read)";
+const TI00 = `TI SN74LS00 (SDLS025) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
+const TI04 = `TI SN74LS04 (SDLS029) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
+const TI08 = `TI SN74LS08 (SDLS033) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
+const TI32 = `TI SN74LS32 (SDLS100) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
+const TI86 = `TI SN74LS86A (SDLS124) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
+const TI283 = `TI SN74LS283 (SDLS095) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
+const TI47 = `TI SN74LS47 (SDLS111) switching characteristics, VCC 5 V, CL 15 pF, RL 665, MAX (no typical published) ${UNREAD}`;
+const HC14 = `TI SN74HC14 (SCLS085) switching characteristics, CL 50 pF, VCC 4.5 V, TYP ${UNREAD}`;
+const HC138 = `TI SN74HC138 (SCLS107) switching characteristics, CL 50 pF, VCC 4.5 V, TYP ${UNREAD}`;
+const TI153 = "TI SN74LS153 (SDLS055A) p5, switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP (core/spec/w1-datasheet-delays.md 10b)";
+const W1 = (part: string, section: string) => `${part}, read in W1h (core/spec/w1-datasheet-delays.md ${section})`;
+const HC74 = W1("TI SN74HC74 (SCLS094F) 6.9 Switching Characteristics, VCC 4.5 V, TYP", "3");
+const HC595 = W1("TI SN74HC595 (SCLS041J) 6.7 Switching Characteristics, CL 50 pF, VCC 4.5 V, TYP", "4");
+const HC165 = W1("TI SN74HC165 (SCLS116H) 6.8 Switching Characteristics, CL 50 pF, VCC 4.5 V, TYP", "5");
+const CD17 = W1("TI CD4017B (SCHS027C) Dynamic Electrical Characteristics, VDD 5 V, CL 50 pF, TYP", "6");
+const CD60 = W1("TI CD4060B Dynamic Electrical Characteristics, VDD 5 V, CL 50 pF, TYP", "7");
+const CD11 = W1("TI CD4511B Dynamic Electrical Characteristics, VDD 5 V, CL 50 pF, TYP", "8");
+const lsPath = (ls: readonly [number, number], source: string, verified = false): DatasheetPath => ({ ls, source: { ls: source }, verified });
+const hcPath = (hc: readonly [number, number], source: string, verified = true): DatasheetPath => ({ hc, source: { hc: source }, verified });
+
 export const DATASHEET_DELAYS: Readonly<Record<string, DatasheetPart>> = {
+  // R167 phase 2 (DLY2): the logic families.
+  "00": { data: lsPath([9, 10], `${TI00}, A or B to Y, tPLH/tPHL`), pairs: {} },
+  "04": { data: lsPath([9, 10], `${TI04}, A to Y, tPLH/tPHL`), pairs: {} },
+  "08": { data: lsPath([8, 10], `${TI08}, A or B to Y, tPLH/tPHL`), pairs: {} },
+  "32": { data: lsPath([14, 14], `${TI32}, A or B to Y, tPLH/tPHL`), pairs: {} },
+  "86": {
+    data: lsPath([12, 10], `${TI86}, A or B to Y, other input LOW, tPLH/tPHL`),
+    pairs: { dataOtherHigh: lsPath([20, 13], `${TI86}, A or B to Y, other input HIGH, tPLH/tPHL`) },
+  },
+  "283": {
+    pairs: {
+      // C0 -> sum is 16/15 and Ai/Bi -> sum 15/15: one pair, the larger per direction (within 1 ns of both rows).
+      sum: lsPath([16, 15], `${TI283}, C0 or Ai/Bi to sum, tPLH/tPHL (the larger of the two rows)`),
+      carry: lsPath([11, 12], `${TI283}, Ai/Bi to C4, tPLH/tPHL`),
+    },
+  },
+  "47": { data: lsPath([100, 100], `${TI47}, A to any output, toff/ton`), pairs: {} },
+  "14": { data: { hc: [13, 13], source: { hc: `${HC14}, tpd A to Y` }, verified: false }, pairs: {} },
+  "138": { data: { hc: [18, 18], source: { hc: `${HC138}, tpd A, B, C to Y (the enable rows ride the same figure)` }, verified: false }, pairs: {} },
+  "153": {
+    data: { ls: [10, 17], source: { ls: `${TI153}, From data to Y, tPLH/tPHL` }, verified: true },
+    pairs: {
+      strobe: { ls: [16, 21], source: { ls: `${TI153}, From strobe G to Y, tPLH/tPHL` }, verified: true },
+      select: { ls: [19, 25], source: { ls: `${TI153}, From select to Y, tPLH/tPHL` }, verified: true },
+    },
+  },
+  "74": { pairs: { clkQ: hcPath([20, 20], `${HC74}, tpd CLK to Q or /Q`), preClrQ: hcPath([20, 20], `${HC74}, tpd PRE or CLR to Q or /Q`) } },
+  "595": {
+    pairs: {
+      srclkQh: hcPath([17, 17], `${HC595}, tpd SRCLK to QH'`),
+      rclkQ: hcPath([17, 17], `${HC595}, tpd RCLK to QA-QH`),
+      srclrQh: hcPath([18, 18], `${HC595}, tPHL /SRCLR to QH' (one direction)`),
+      oeEnable: hcPath([15, 15], `${HC595}, ten /OE to QA-QH`),
+      oeDisable: hcPath([23, 23], `${HC595}, tdis /OE to QA-QH`),
+    },
+  },
+  "165": {
+    pairs: {
+      clkQ: hcPath([15, 15], `${HC165}, tpd CLK to QH or QH'`),
+      shldQ: hcPath([20, 20], `${HC165}, tpd SH/LD to QH or QH'`),
+      dataQ: hcPath([15, 15], `${HC165}, tpd H to QH or QH'`),
+    },
+  },
+  cd4017: {
+    pairs: {
+      clkQ: lsPath([325, 325], `${CD17}, CLK to decoded out, tPHL/tPLH`, true),
+      clrQ: lsPath([265, 265], `${CD17}, RESET to out, tPHL/tPLH`, true),
+      clkCo: lsPath([300, 300], `${CD17}, CLK to carry out, tPHL/tPLH`, true),
+    },
+  },
+  cd4060: {
+    pairs: {
+      clkQ: lsPath([370, 370], `${CD60}, phi I to Q4, tPHL/tPLH`, true),
+      stageQ: lsPath([100, 100], `${CD60}, Qn to Qn+1, tPHL/tPLH`, true),
+      clrQ: lsPath([180, 180], `${CD60}, RESET to Q, tPHL (one direction)`, true),
+    },
+  },
+  cd4511: {
+    pairs: {
+      dataSeg: lsPath([660, 520], `${CD11}, data to segment, tPLH/tPHL`, true),
+      blSeg: lsPath([400, 350], `${CD11}, BL to segment, tPLH/tPHL`, true),
+      ltSeg: lsPath([150, 250], `${CD11}, LT to segment, tPLH/tPHL`, true),
+    },
+  },
   "157": {
     data: { ls: [9, 9], hc: [13, 13], source: { ls: `${TI157}, From data to Y, tPLH/tPHL`, hc: `${HC157}, tpd A or B to Y` }, verified: true },
     pairs: {
@@ -128,7 +223,9 @@ function entryFor(kind: string): { part: DatasheetPart; family: "ls" | "hc" } | 
 /** `[h, l]` in seconds for `kind`'s delay pair `pair`, or undefined when the table has no figure for it. */
 export function datasheetPairS(kind: string, pair: string): readonly [number, number] | undefined {
   const e = entryFor(kind);
-  const ns = e?.part.pairs[pair]?.[e.family];
+  // R167 phase 2: a gate's `data` pair is its data row (one figure set, read by the pair and by param 12).
+  const path = e?.part.pairs[pair] ?? (pair === "data" ? e?.part.data : undefined);
+  const ns = path?.[e!.family];
   return ns ? [ns[0] * 1e-9, ns[1] * 1e-9] : undefined;
 }
 

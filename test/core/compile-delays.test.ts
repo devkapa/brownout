@@ -23,6 +23,9 @@ function expectTail(actual: number[], expectedNs: number[]): void {
   actual.forEach((value, i) => expect(value).toBeCloseTo(expectedNs[i]! * NS, 18));
 }
 
+/** R167 phase 2: every tail kind is in the table, so the catalog fallback is exercised with the table switched off. */
+const NO_TABLE = (): undefined => undefined;
+
 describe("delay tail — the bundled catalog's figures", () => {
   it("74ls161: clkQ 13/18, clrQ 20/20 (tPHL mirrored), clkRco 20/18, entRco 9/9", () => {
     expectTail(resolveDelayTail("74ls161", catalogSpecs("ic-74ls161"), 20 * NS), [13, 18, 20, 20, 20, 18, 9, 9]);
@@ -56,23 +59,23 @@ describe("delay tail — resolution rules", () => {
     expectTail(resolveDelayTail("74ls161", lying, 20 * NS), table("74ls161"));
   });
 
-  it("a kind outside the table with a catalog without switching_ns gives every pair the package delay in both directions", () => {
-    expectTail(resolveDelayTail("74hc74", { prop_delay_ns: 20 } as ElectricalSpecs, 20 * NS), [20, 20, 20, 20]);
-    expectTail(resolveDelayTail("cd4017", undefined, 20 * NS), [20, 20, 20, 20, 20, 20]);
+  it("a pair outside the table (none since R167 phase 2: NO_TABLE) with a catalog without switching_ns gives every pair the package delay in both directions", () => {
+    expectTail(resolveDelayTail("74hc74", { prop_delay_ns: 20 } as ElectricalSpecs, 20 * NS, NO_TABLE), [20, 20, 20, 20]);
+    expectTail(resolveDelayTail("cd4017", undefined, 20 * NS, NO_TABLE), [20, 20, 20, 20, 20, 20]);
   });
 
   it("a path published in one direction only carries that figure both ways", () => {
     const specs = { switching_ns: { clk_q: { tplh: 7 } } } as unknown as ElectricalSpecs;
-    expectTail(resolveDelayTail("74hc74", specs, 15 * NS), [7, 7, 15, 15]);
+    expectTail(resolveDelayTail("74hc74", specs, 15 * NS, NO_TABLE), [7, 7, 15, 15]);
   });
 
   it("a negative, NaN or non-numeric figure counts as unpublished", () => {
     const specs = { switching_ns: { clk_q: { tplh: -1, tphl: Number.NaN }, pre_clr_q: { tplh: "9" } } } as unknown as ElectricalSpecs;
-    expectTail(resolveDelayTail("74hc74", specs, 15 * NS), [15, 15, 15, 15]);
+    expectTail(resolveDelayTail("74hc74", specs, 15 * NS, NO_TABLE), [15, 15, 15, 15]);
   });
 
   it("a kind with no pairs has an empty tail", () => {
-    expect(resolveDelayTail("74ls00", catalogSpecs("ic-74ls157"), 20 * NS)).toEqual([]);
+    expect(resolveDelayTail("74ls32", catalogSpecs("ic-74ls157"), 20 * NS)).toEqual([]);
   });
 
   it("every pair any kind declares has a catalog path", () => {

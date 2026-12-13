@@ -865,6 +865,18 @@ export const KNOWN_DIVERGENCES: readonly KnownDivergence[] = [
     seeds: seedsForHc595CoincidentCapture,
     excusesLoadFailuresAndSupply: true,
   },
+  {
+    id: "r167-phase2-74ls153-datasheet-select-delay",
+    decisionRef: "R167 (c) (per-part typical datasheet delays, core only); src/parts/datasheet-delays.ts \"153\" (TI SDLS055A p5)",
+    reason:
+      "The core times a 74LS153 output at its datasheet paths (data 10 / 17 ns, select 19 / 25 ns, strobe 16 / 21 ns, " +
+      "tPLH / tPHL), classic at its flat 20 ns 74LS package delay from the step end, and the harness samples the core at " +
+      "classic's own instants. A select edit that drops a Y is sampled 20.001 ns after the edit, just after classic's " +
+      "commit and before the core's 25 ns select tPHL lands: the core still shows the old level there (DLY2: the P0-IC " +
+      "skeleton's 1y at 0.010000020001 s and 2y at 0.020000020001 s, classic 0, core 1), and agrees from the next " +
+      "sample on. Correct-and-documented by the datasheet delays, not a bug in either engine.",
+    seeds: (circuit) => circuit.components.filter((c) => c.kind === "74ls153").map((c) => ({ componentId: c.id, outputPins: new Set(["1y", "2y"]) })),
+  },
 ];
 
 // ─── Classification ─────────────────────────────────────────────────────────

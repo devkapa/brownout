@@ -20,6 +20,11 @@ type SwitchingField = keyof SwitchingPathNs;
  */
 export const CORE_DELAY_PATHS: Readonly<Record<string, { path: string; h: SwitchingField; l: SwitchingField }>> = {
   strobe: { path: "strobe", h: "tplh", l: "tphl" },
+  // R167 phase 2 (DLY2): the gates' data rows, the 86's "other input HIGH" row, the 283's sum and carry rows.
+  data: { path: "data", h: "tplh", l: "tphl" },
+  dataOtherHigh: { path: "data_other_high", h: "tplh", l: "tphl" },
+  sum: { path: "sum", h: "tplh", l: "tphl" },
+  carry: { path: "carry", h: "tplh", l: "tphl" },
   select: { path: "select", h: "tplh", l: "tphl" },
   oeEnable: { path: "oe", h: "tpzh", l: "tpzl" },
   oeDisable: { path: "oe", h: "tphz", l: "tplz" },
@@ -65,16 +70,23 @@ function figureS(specs: ElectricalSpecs | undefined, path: string, field: Switch
  * both ways, and an unpublished path or a catalog without the field gets the
  * package delay. Empty for a kind with no pairs.
  */
-export function resolveDelayTail(kind: string, specs: ElectricalSpecs | undefined, fallbackS: number): number[] {
+export function resolveDelayTail(
+  kind: string,
+  specs: ElectricalSpecs | undefined,
+  fallbackS: number,
+  // R167 phase 2: every catalog kind with a tail is now in the table, so the catalog/package-delay fallback below is
+  // reached only for a pair the table lacks; tests pass `() => undefined` to exercise it.
+  table: (kind: string, pair: string) => readonly [number, number] | undefined = datasheetPairS,
+): number[] {
   const tail: number[] = [];
   for (const pair of CORE_IC_DELAY_PAIRS[kind] ?? []) {
     const path = CORE_DELAY_PATHS[pair];
     if (!path) throw new Error(`resolveDelayTail: pair "${pair}" of ${kind} has no catalog path`);
     // R167: the datasheet table (parts/datasheet-delays.ts) is the one source both engines read; the catalog's
     // switching_ns only fills a pair the table does not cover.
-    const table = datasheetPairS(kind, pair);
-    if (table) {
-      tail.push(table[0], table[1]);
+    const fromTable = table(kind, pair);
+    if (fromTable) {
+      tail.push(fromTable[0], fromTable[1]);
       continue;
     }
     const h = figureS(specs, path.path, path.h);

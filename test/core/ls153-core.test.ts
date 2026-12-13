@@ -39,16 +39,16 @@ beforeAll(async () => {
 });
 
 describe("74ls153 compiled record", () => {
-  it("is code 62: 16 pins, 13 IC params and one delay pair (strobe, 16 / 21 ns), two slots 1y and 2y", () => {
+  it("is code 62: 16 pins, 13 IC params and three delay pairs (strobe 16 / 21, data 10 / 17, select 19 / 25 ns, R167 phase 2), two slots 1y and 2y", () => {
     const result = compileCircuit(circuit({ a: 0, b: 0, "/1g": 0, "/2g": 0 }, { "1y": "gnd", "2y": "gnd" }), CORE_IMPLEMENTED_KINDS);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const dev = decodeProgram(result.compiled.program).devices.find((d) => d.kindCode === CORE_KIND_CODE["74ls153"])!;
     expect(CORE_KIND_CODE["74ls153"]).toBe(62);
-    expect(CORE_IC_DELAY_PAIRS["74ls153"]).toEqual(["strobe"]);
+    expect(CORE_IC_DELAY_PAIRS["74ls153"]).toEqual(["strobe", "data", "select"]);
     expect(dev.pins).toHaveLength(16);
-    expect(dev.params).toHaveLength(15);
-    expect(dev.params.slice(13)).toEqual([16 * 1e-9, 21 * 1e-9]);
+    expect(dev.params).toHaveLength(19);
+    expect(dev.params.slice(13).map((s) => Math.round(s * 1e9))).toEqual([16, 21, 10, 17, 19, 25]);
     expect(dev.blob).toHaveLength(15);
     expect(result.compiled.digitalSlots).toEqual(["u1/1y", "u1/2y"]);
   });

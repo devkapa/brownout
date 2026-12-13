@@ -57,7 +57,6 @@ function crossings(circuit: SimCircuit, pins: readonly string[], windowS: number
 
 const pairNs = (kind: string, pair: string, dir: 0 | 1) => datasheetPairS(kind, pair)![dir] / NS;
 const dataNs = (kind: string) => datasheetDataDelayS(kind)! / NS;
-const PKG_LS = 20; // the 74LS32 keeps the package delay until R167 phase 2
 
 beforeAll(async () => {
   await initCore();
@@ -70,7 +69,7 @@ describe("R167 datasheet delays (core)", () => {
     const we = x["mux/1y"]![0]! - edge;
     const data = x["rom/io0"]![0]! - edge;
     // /WE: LS32 (package) + LS157 select tPLH. Data: LS161 CLK->QA tPLH + 28C16 tACC.
-    expect(we / NS).toBeCloseTo(PKG_LS + pairNs("74ls157", "select", 0), -0.3);
+    expect(we / NS).toBeCloseTo(dataNs("74ls32") + pairNs("74ls157", "select", 0), -0.3); // R167 phase 2: the LS32 at its 14 ns
     expect(data / NS).toBeCloseTo(pairNs("74ls161", "clkQ", 0) + pairNs("28c16", "addrIo", 0), -0.3);
     expect((data - we) / NS).toBeGreaterThan(120);
   });

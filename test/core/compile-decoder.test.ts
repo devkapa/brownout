@@ -140,13 +140,13 @@ describe("cd4511 compile edges", () => {
     expect(devs.map((d) => d.blob[0])).toEqual([0, 7]);
   });
 
-  it("a catalog with no switching_ns falls back to the package delay for every pair", () => {
+  it("a catalog with no switching_ns still takes the datasheet table (R167 phase 2: the CD4511B rows moved there)", () => {
     const original = cd4511Parts[0]!;
     const stripped: PartDefinition = { ...original, electrical_specs: { ...original.electrical_specs, switching_ns: undefined } };
     setPartLibrary([stripped]);
     const compiled = compileOk(powered(icComponent("u1", stripped)));
     const dev = decodeProgram(compiled.program).devices.find((d) => d.kindCode === CORE_KIND_CODE.cd4511)!;
-    expect(dev.params.slice(13)).toEqual(new Array(6).fill(dev.params[CORE_IC_PARAM.delay]));
+    expect(dev.params.slice(13).map((s) => Math.round(s * 1e9))).toEqual([660, 520, 400, 350, 150, 250]);
   });
 
   it("a component whose pins are not exactly vcc, gnd and the 14 logic pins declines as topology:ic-pins", () => {

@@ -332,7 +332,12 @@ pub fn delay_pairs(kind: u32) -> usize {
     match kind {
         // R167: the 157 times select apart from data (strobe, select); the 153 keeps its strobe pair.
         IC_74LS157 => 2,
-        IC_74LS153 => 1,
+        // R167 phase 2 (DLY2): the 153 times strobe, data and select apart (strobe, data, select); the gates whose
+        // datasheet tPLH/tPHL differ carry a `data` pair, the 86 a second for "other input HIGH", the 283 its sum and
+        // carry rows. A gate whose figure is the same both ways rides param 12 (the table's data row).
+        IC_74LS153 => 3,
+        IC_74LS00 | IC_74LS04 | IC_74LS08 => 1,
+        IC_74LS86 | IC_74LS283 => 2,
         IC_74LS245 => 2,
         IC_74LS161 | IC_74LS173 => 4,
         IC_74HC74 => 2,
@@ -1233,18 +1238,18 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
     KindShape { code: SEG7_CA, name: "seg7_ca", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
     KindShape { code: NE555, name: "ne555", pins: 2 + NE555_LOGIC_PINS, pins_max: 2 + NE555_LOGIC_PINS, params: ic_param::COUNT, blob: BlobShape::Exact(1 + NE555_LOGIC_PINS), check: ne555_check, live_params: &[], digital_slots: one_slot, channel_slots: no_slots },
-    ic_shape!(IC_74LS00, "74ls00", 12, 4),
-    ic_shape!(IC_74LS04, "74ls04", 12, 6),
-    ic_shape!(IC_74LS08, "74ls08", 12, 4),
+    ic_shape!(IC_74LS00, "74ls00", 12, 4, 1, ic_tail_check),
+    ic_shape!(IC_74LS04, "74ls04", 12, 6, 1, ic_tail_check),
+    ic_shape!(IC_74LS08, "74ls08", 12, 4, 1, ic_tail_check),
     ic_shape!(IC_74LS32, "74ls32", 12, 4),
-    ic_shape!(IC_74LS86, "74ls86", 12, 4),
+    ic_shape!(IC_74LS86, "74ls86", 12, 4, 2, ic_tail_check),
     ic_shape!(IC_74LS157, "74ls157", 14, 4, 2, ic_tail_check),
-    ic_shape!(IC_74LS283, "74ls283", 14, 5),
+    ic_shape!(IC_74LS283, "74ls283", 14, 5, 2, ic_tail_check),
     ic_shape!(IC_74HC138, "74hc138", 14, 8),
     ic_shape!(IC_74HC14, "74hc14", 12, 6),
     ic_shape!(IC_74LS47, "74ls47", 14, 7),
     ic_shape!(IC_74LS245, "74ls245", 18, 16, 2, ic_tail_check),
-    ic_shape!(IC_74LS153, "74ls153", 14, 2, 1, ic_tail_check),
+    ic_shape!(IC_74LS153, "74ls153", 14, 2, 3, ic_tail_check),
     w1d_shape!(IC_74LS161, "74ls161", 14, 21, 1 + 14, 5, seq_check),
     w1d_shape!(IC_74LS173, "74ls173", 14, 21, 1 + 14, 4, seq_check),
     w1d_shape!(IC_74HC74, "74hc74", 12, 17, 1 + 12, 4, seq_check),
