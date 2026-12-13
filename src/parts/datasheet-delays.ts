@@ -22,9 +22,9 @@
  * 12 alone (`datasheetDataDelayS`). The 74HC74/595/165 and CD4017B/4060B/4511B
  * rows are the W1h figures (core/spec/w1-datasheet-delays.md, read off the TI
  * PDFs there), moved here so the table is the one source; their timing does
- * not move. The DLY2 gate figures were NOT re-read off the PDFs in DLY2 (that
- * worker had no download access): they are TI's typical rows as cited,
- * `verified: false` until someone reads the page named in `source`. HC
+ * not move. The DLY2 gate figures were re-read off the TI PDFs named in
+ * `source` in DLY2b (2026-12-13): all as cited except the 74HC14, 12 ns
+ * (SCLS085L), not 13. HC
  * figures are TI's at VCC 4.5 V, CL 50 pF, TA 25 C (the nearest published
  * row to 5 V; Nexperia's 74HC sheets refused the fetch, HTTP 403, so the
  * NXP figures DLY1 carried were replaced by TI's, DLY1B 2026-12-03).
@@ -75,16 +75,15 @@ const eeprom = (src: string): DatasheetPart => ({
   },
 });
 
-const UNREAD = "(DLY2: figure as cited, page not re-read)";
-const TI00 = `TI SN74LS00 (SDLS025) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
-const TI04 = `TI SN74LS04 (SDLS029) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
-const TI08 = `TI SN74LS08 (SDLS033) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
-const TI32 = `TI SN74LS32 (SDLS100) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
-const TI86 = `TI SN74LS86A (SDLS124) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
-const TI283 = `TI SN74LS283 (SDLS095) switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP ${UNREAD}`;
-const TI47 = `TI SN74LS47 (SDLS111) switching characteristics, VCC 5 V, CL 15 pF, RL 665, MAX (no typical published) ${UNREAD}`;
-const HC14 = `TI SN74HC14 (SCLS085) switching characteristics, CL 50 pF, VCC 4.5 V, TYP ${UNREAD}`;
-const HC138 = `TI SN74HC138 (SCLS107) switching characteristics, CL 50 pF, VCC 4.5 V, TYP ${UNREAD}`;
+const TI00 = "TI SN74LS00 (SDLS025D, rev. May 2017) p7, 6.9 Switching Characteristics: SNx4LS00, VCC 5 V, CL 15 pF, RL 2 k, TYP";
+const TI04 = "TI SN74LS04 (SDLS029C, rev. Jan 2004) p6, SN54LS04/SN74LS04 switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP";
+const TI08 = "TI SN74LS08 (SDLS033, rev. Mar 1988) p4, SN54LS08/SN74LS08 switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP";
+const TI32 = "TI SN74LS32 (SDLS100, rev. Mar 1988) p4, SN54LS32/SN74LS32 switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP";
+const TI86 = "TI SN74LS86A (SDLS124, rev. Mar 1988) p4, SN54LS86A/SN74LS86A switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP";
+const TI283 = "TI SN74LS283 (SDLS095A, rev. Mar 1988) p4, SN54LS283/SN74LS283 switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP";
+const TI47 = "TI SN74LS47 (SDLS111, rev. Mar 1988) p11, SN54LS47/SN74LS47 switching characteristics, VCC 5 V, CL 15 pF, RL 665, MAX (no typical published)";
+const HC14 = "TI SN74HC14 (SCLS085L, rev. Feb 2025) p6, 5.7 Switching Characteristics - 74, 25 C, VCC 4.5 V, TYP (CL 50 pF, 6 Parameter Measurement Information)";
+const HC138 = "TI SN74HC138 (SCLS107G, rev. Oct 2021) p6, 6.9 Switching Characteristics, TA 25 C, CL 50 pF, VCC 4.5 V, TYP";
 const TI153 = "TI SN74LS153 (SDLS055A) p5, switching characteristics, VCC 5 V, CL 15 pF, RL 2 k, TYP (core/spec/w1-datasheet-delays.md 10b)";
 const W1 = (part: string, section: string) => `${part}, read in W1h (core/spec/w1-datasheet-delays.md ${section})`;
 const HC74 = W1("TI SN74HC74 (SCLS094F) 6.9 Switching Characteristics, VCC 4.5 V, TYP", "3");
@@ -98,24 +97,25 @@ const hcPath = (hc: readonly [number, number], source: string, verified = true):
 
 export const DATASHEET_DELAYS: Readonly<Record<string, DatasheetPart>> = {
   // R167 phase 2 (DLY2): the logic families.
-  "00": { data: lsPath([9, 10], `${TI00}, A or B to Y, tPLH/tPHL`), pairs: {} },
-  "04": { data: lsPath([9, 10], `${TI04}, A to Y, tPLH/tPHL`), pairs: {} },
-  "08": { data: lsPath([8, 10], `${TI08}, A or B to Y, tPLH/tPHL`), pairs: {} },
-  "32": { data: lsPath([14, 14], `${TI32}, A or B to Y, tPLH/tPHL`), pairs: {} },
+  "00": { data: lsPath([9, 10], `${TI00}, A or B to Y, tPLH/tPHL`, true), pairs: {} },
+  "04": { data: lsPath([9, 10], `${TI04}, A to Y, tPLH/tPHL`, true), pairs: {} },
+  "08": { data: lsPath([8, 10], `${TI08}, A or B to Y, tPLH/tPHL`, true), pairs: {} },
+  "32": { data: lsPath([14, 14], `${TI32}, A or B to Y, tPLH/tPHL`, true), pairs: {} },
   "86": {
-    data: lsPath([12, 10], `${TI86}, A or B to Y, other input LOW, tPLH/tPHL`),
-    pairs: { dataOtherHigh: lsPath([20, 13], `${TI86}, A or B to Y, other input HIGH, tPLH/tPHL`) },
+    data: lsPath([12, 10], `${TI86}, A or B to Y, other input LOW, tPLH/tPHL`, true),
+    pairs: { dataOtherHigh: lsPath([20, 13], `${TI86}, A or B to Y, other input HIGH, tPLH/tPHL`, true) },
   },
   "283": {
     pairs: {
       // C0 -> sum is 16/15 and Ai/Bi -> sum 15/15: one pair, the larger per direction (within 1 ns of both rows).
-      sum: lsPath([16, 15], `${TI283}, C0 or Ai/Bi to sum, tPLH/tPHL (the larger of the two rows)`),
-      carry: lsPath([11, 12], `${TI283}, Ai/Bi to C4, tPLH/tPHL`),
+      // Ai/Bi -> C4 is 11/12 and C0 -> C4 11/11: the carry pair is the Ai/Bi row (within 1 ns of the C0 row).
+      sum: lsPath([16, 15], `${TI283}, C0 or Ai/Bi to sum, tPLH/tPHL (the larger of the two rows)`, true),
+      carry: lsPath([11, 12], `${TI283}, Ai/Bi to C4, tPLH/tPHL (C0 to C4 is 11/11)`, true),
     },
   },
-  "47": { data: lsPath([100, 100], `${TI47}, A to any output, toff/ton`), pairs: {} },
-  "14": { data: { hc: [13, 13], source: { hc: `${HC14}, tpd A to Y` }, verified: false }, pairs: {} },
-  "138": { data: { hc: [18, 18], source: { hc: `${HC138}, tpd A, B, C to Y (the enable rows ride the same figure)` }, verified: false }, pairs: {} },
+  "47": { data: lsPath([100, 100], `${TI47}, A to any output, toff/ton`, true), pairs: {} },
+  "14": { data: { hc: [12, 12], source: { hc: `${HC14}, tpd A to Y (DLY2b: was 13, corrected off the page)` }, verified: true }, pairs: {} },
+  "138": { data: { hc: [18, 18], source: { hc: `${HC138}, tpd A, B, C to Y (the enable rows ride the same figure)` }, verified: true }, pairs: {} },
   "153": {
     data: { ls: [10, 17], source: { ls: `${TI153}, From data to Y, tPLH/tPHL` }, verified: true },
     pairs: {
