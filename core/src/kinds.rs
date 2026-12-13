@@ -55,11 +55,11 @@ pub const DIODE: u32 = 35;
 pub const SCHOTTKY_DIODE: u32 = 36;
 
 pub const NE555: u32 = 40;
-/// W3-C: the lm393 comparator and the tl431 shunt reference, device kernels
-/// (`devices::comparator`, `devices::shunt_ref`; D-K). 41-43 left for W3-O's
-/// op-amps.
+/// W3-C: the lm393 comparator, a device kernel (`devices::comparator`; D-K).
+/// It is an IC with a VCC pin, so it stays in the 40-89 IC block
+/// (compile/thermal.ts reads `vcc_range` for every code there). 41-43 are
+/// W3-O's op-amps.
 pub const LM393: u32 = 44;
-pub const TL431: u32 = 45;
 
 pub const IC_74LS00: u32 = 50;
 pub const IC_74LS04: u32 = 51;
@@ -112,6 +112,12 @@ pub const ARDUINO_NANO: u32 = 101;
 /// W7-R7 P2: the Raspberry Pi Pico (`Family::Pico`, `mcu::rp2040`). Only with
 /// both `avr` (the board machinery) and `rp2040` (the machine).
 pub const RASPBERRY_PI_PICO: u32 = 102;
+
+/// W3-C2: the tl431 shunt reference, a device kernel (`devices::shunt_ref`;
+/// D-K). It has no supply range, so it is outside the 40-89 IC block, where
+/// compile/thermal.ts would decline it for want of `vcc_range` (as it did the
+/// BJT). 112 and 113 are W3-T2's MOSFETs.
+pub const TL431: u32 = 114;
 
 /// A board part's electrical side (W4AVR-30, block 94-99 under the boards'
 /// 100, which `digital::power::is_board` reads as one compare): the DHT11 or

@@ -46,6 +46,7 @@ import { compileCombinationalIc } from "./ics.js";
 import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
 import { compileDiode } from "./diodes.js";
+import { compileLm393, compileTl431 } from "./comparators.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
 import { BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
@@ -694,6 +695,29 @@ export function compileCircuit(
       case "diode":
       case "schottky_diode": {
         const result = compileDiode(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // `lm393` (code 44) and `tl431` (code 114), W3-C: the comparator's and
+      // the shunt reference's kernel records (compile/comparators.ts). No
+      // slots; the tl431 carries the load-time ambient.
+      case "lm393":
+      case "tl431": {
+        const result =
+          component.kind === "lm393"
+            ? compileLm393(built, openKeys, component)
+            : // A non-finite ambient is already a reason above; the placeholder keeps the record finite.
+              compileTl431(built, openKeys, component, Number.isFinite(ambientC) ? ambientC : AMBIENT_DEFAULT_C);
         if (!result.ok) {
           reasons.add(result.reason);
           return;

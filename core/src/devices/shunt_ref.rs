@@ -5,8 +5,10 @@
 //!
 //! Record (kind `kinds::TL431`): pins `[ref, anode, cathode]`; params
 //! `[ambient_c]` (classic's `ctx.junctionVt()` is `thermalVoltage(ambient)`).
-//! A compile with the cathode on ground writes no record (classic's stamp
-//! returns whole when `cathNode < 0`, Q-W3-62).
+//! Code 114 (W3-C2), outside the 40-89 IC block. A compile with the cathode
+//! on ground declines to classic (W3-C2): classic's stamp returns whole when
+//! `cathNode < 0` (Q-W3-62) yet still publishes `I_ka`, which no record and
+//! no kernel would reproduce.
 //!
 //! Law (`SC:1093-1120`): `drive = V(ref) - V(anode) - 2.495`, clamped at
 //! `vSatZ = 5 VtNZ` (`VtNZ = 0.5 Vt`), `I_ka = 1 mA e^(driveC / VtNZ) +

@@ -354,3 +354,17 @@ fn w3c_tl431_shunt_regulators_follow_their_closed_forms_at_six_cadences() {
         println!("tl431 {name}: cathode {want} V, I_ka {i_want:e} A");
     }
 }
+
+#[test]
+fn w3c2_kind_codes_lm393_44_in_the_ic_block_and_tl431_114_outside_it() {
+    // W3-C2 (orchestrator): the lm393 is an IC with a VCC pin and stays in the
+    // 40-89 IC block that compile/thermal.ts scans for `vcc_range`; the tl431
+    // has no supply range, so it moves out of that block to 114 (112/113 are
+    // W3-T2's MOSFETs, 41-43 W3-O's op-amps). 45 is free again.
+    assert_eq!((kinds::LM393, kinds::TL431), (44, 114));
+    let l = kinds::shape(44).expect("lm393 has a shape");
+    assert_eq!((l.name, l.pins, l.params), ("lm393", 8, 3));
+    let t = kinds::shape(114).expect("tl431 has a shape");
+    assert_eq!((t.name, t.pins, t.params), ("tl431", 3, 1));
+    assert!(kinds::shape(45).is_none(), "code 45 is unassigned after the move");
+}

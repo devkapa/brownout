@@ -133,6 +133,10 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // diode literals (compile/diodes.ts, core/src/devices/diode.rs).
   "diode",
   "schottky_diode",
+  // W3-C: the lm393 comparator (code 44, a regime kernel) and the tl431 shunt reference (code 114, a smooth kernel),
+  // compile/comparators.ts, core/src/devices/comparator.rs and shunt_ref.rs.
+  "lm393",
+  "tl431",
 ]);
 
 /**
@@ -244,6 +248,11 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "servo",
   "hd44780",
   "max7219",
+  // W3-C2 (R174): every sample within W0 of its references: the bisected closed forms at six cadences
+  // (core/src/solve/w3c_tests.rs), an ngspice B-source deck of classic's law (test/core/tl431-ngspice.test.ts, worst
+  // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
+  // (test/core/equivalence/unpromoted-kinds.ts).
+  "tl431",
 ]);
 
 /**
@@ -293,6 +302,8 @@ export const CORE_KIND_CODES = {
   diode: 35,
   schottky_diode: 36,
   ne555: 40,
+  // W3-C: the comparator stays in the IC block (it has a VCC pin; 41-43 are W3-O's op-amps).
+  lm393: 44,
   "74ls00": 50,
   "74ls04": 51,
   "74ls08": 52,
@@ -333,6 +344,9 @@ export const CORE_KIND_CODES = {
   // MCU boards (block 100-109; 102-109 reserved), W4-AVR P2: core/README.md "MCU boards".
   arduino_uno: 100,
   arduino_nano: 101,
+  // W3-C2: the tl431 has no supply range, so it is outside the 40-89 IC block compile/thermal.ts scans for
+  // `vcc_range` (112 and 113 are W3-T2's MOSFETs).
+  tl431: 114,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -669,6 +683,10 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   [CORE_KIND_CODES.seg7_ca, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   // NE555: pins `8 1 2 3 4 5 6 7`, the 13 IC params with 7-9, 11 and 12 forced to 0, blob `[slotBase, 0 x 6]`.
+  // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max]`; tl431 pins `[ref, anode, cathode]`,
+  // params `[ambient_c]`. No blob, no slots.
+  [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],
