@@ -63,6 +63,8 @@ mod cc_exit_tests;
 #[cfg(test)]
 mod led_tests;
 #[cfg(test)]
+mod breakdown_tests;
+#[cfg(test)]
 mod diode_tests;
 #[cfg(test)]
 mod knee_tests;
@@ -1669,6 +1671,8 @@ pub(crate) fn placement(kind: u32) -> Option<Placement> {
         kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA => Some(Placement::Junctions),
         // W3-D1: a diode is one LED-shaped junction (devices/diode.rs).
         kinds::DIODE | kinds::SCHOTTKY_DIODE => Some(Placement::Junctions),
+        // W3-D2: a zener or TVS is one breakdown-law junction (devices/breakdown.rs).
+        kinds::ZENER_DIODE | kinds::TVS_DIODE => Some(Placement::Junctions),
         // A `signal_gen` is a source of one of three forms; `placement_of`
         // picks the form's placement per device (W1h H3b).
         kinds::VOLTAGE_SOURCE | kinds::BATTERY_PACK | kinds::BENCH_PSU | kinds::CLOCK | kinds::CLOCK_GEN | kinds::PULSE_SOURCE | kinds::PULSE_GEN | kinds::SIGNAL_GEN => Some(Placement::Source),
@@ -3044,7 +3048,17 @@ fn junction_current_bounded(law: &led::JunctionLaw) -> bool {
     }
     let e_sat = (law.vsat / law.vtn).exp();
     let span = 2.0 * LAZY_V_LIMIT + law.vsat.abs();
-    let bound = law.is.abs() * (e_sat + 1.0) + (law.is.abs() * e_sat / law.vtn) * span + led::GMIN_D * 2.0 * LAZY_V_LIMIT;
+    let mut bound = law.is.abs() * (e_sat + 1.0) + (law.is.abs() * e_sat / law.vtn) * span + led::GMIN_D * 2.0 * LAZY_V_LIMIT;
+    // W3-D2: a breakdown knee adds at most its guard current and tangent
+    // over the span (one knee each way for the symmetric TVS).
+    if let led::LawForm::Breakdown(k) | led::LawForm::Symmetric(k) = law.form {
+        if !(k.vtnz > 0.0 && k.vtnz.is_finite() && k.iz_knee.is_finite() && k.vsatz.is_finite() && k.vz.is_finite()) {
+            return false;
+        }
+        let e_z = (k.vsatz / k.vtnz).exp();
+        let span_z = 2.0 * LAZY_V_LIMIT + k.vz.abs() + k.vsatz.abs();
+        bound += 2.0 * (k.iz_knee.abs() * e_z + (k.iz_knee.abs() * e_z / k.vtnz) * span_z);
+    }
     bound <= LAZY_I_LIMIT
 }
 
@@ -3127,6 +3141,7 @@ impl LedDevice {
             kinds::RGB_LED => p[kinds::rgb_param::BURNT] != 0.0,
             kinds::BICOLOR_LED => p[kinds::bicolor_param::BURNT] != 0.0,
             kinds::DIODE | kinds::SCHOTTKY_DIODE => p[kinds::led_param::BURNT] != 0.0,
+            kinds::ZENER_DIODE | kinds::TVS_DIODE => p[kinds::zener_param::BURNT] != 0.0,
             _ => false,
         }
     }
@@ -3898,7 +3913,7 @@ impl PartitionedSolver {
         let mut junctions = Vec::new();
         let mut led_devices = Vec::new();
         for (d, device) in program.devices.iter().enumerate() {
-            if !matches!(device.kind, kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA | kinds::DIODE | kinds::SCHOTTKY_DIODE) {
+            if !matches!(device.kind, kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA | kinds::DIODE | kinds::SCHOTTKY_DIODE | kinds::ZENER_DIODE | kinds::TVS_DIODE) {
                 continue;
             }
             let device_junctions = led::junctions(d, device, program.options.ambient_c);

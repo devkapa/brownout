@@ -533,6 +533,9 @@ pub(super) fn voltage_span_bound(program: &Program, resolved: &[partition::Resol
                     // W3-D1: a junction, like the LEDs above.
                     | kinds::DIODE
                     | kinds::SCHOTTKY_DIODE
+                    // W3-D2: a breakdown junction, passive like the diode.
+                    | kinds::ZENER_DIODE
+                    | kinds::TVS_DIODE
                     | kinds::RATING
                     | kinds::THERMAL
                     // W1h: passive conductances, a contact or a resistor each.

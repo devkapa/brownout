@@ -2072,7 +2072,7 @@ impl DeviceKernel for TestExpDiode {
     /// 700 `vt` (about 18 V) the kind's own law is no current a board
     /// carries; the band's `f'' <= f' / vt` holds on the tangent too.
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
-        Some(crate::devices::led::JunctionLaw { vtn: self.vt, is: self.is, vsat: 700.0 * self.vt })
+        Some(crate::devices::led::JunctionLaw::shockley(self.vt, self.is, 700.0 * self.vt))
     }
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
         self.is * (((v[0] - v[1]) / self.vt).exp() - 1.0)
@@ -2118,7 +2118,7 @@ impl TestCharge {
         if p.len() == 6 {
             return TestCharge { c: p[0], law: None, c1: p[1], skew: p[2], cg: p[3], skew_w: p[4], datum: p[5] != 0.0 };
         }
-        let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
+        let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw::shockley(p[1], p[2], p[3]));
         // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`; N9
         // item 3: `[c, c1, skew]`.
         let c1 = if matches!(p.len(), 2 | 3) { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
@@ -2326,7 +2326,7 @@ pub(crate) struct TestDiode {
 #[cfg(test)]
 impl TestDiode {
     fn from_params(p: &[f64]) -> Self {
-        TestDiode { law: crate::devices::led::JunctionLaw { vtn: p[0], is: p[1], vsat: p[2] } }
+        TestDiode { law: crate::devices::led::JunctionLaw::shockley(p[0], p[1], p[2]) }
     }
 }
 

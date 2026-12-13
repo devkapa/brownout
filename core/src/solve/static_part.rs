@@ -1883,6 +1883,13 @@ impl StaticPartitionSolver {
             key.extend_from_slice(&j.law.vtn.to_bits().to_le_bytes());
             key.extend_from_slice(&j.law.is.to_bits().to_le_bytes());
             key.extend_from_slice(&j.law.vsat.to_bits().to_le_bytes());
+            // W3-D2: a breakdown law's knee (a Shockley key is unchanged).
+            if let led::LawForm::Breakdown(k) | led::LawForm::Symmetric(k) = j.law.form {
+                key.push(if matches!(j.law.form, led::LawForm::Breakdown(_)) { 1 } else { 2 });
+                for x in [k.iz_knee, k.vtnz, k.vsatz, k.vz] {
+                    key.extend_from_slice(&x.to_bits().to_le_bytes());
+                }
+            }
         }
     }
 
@@ -3658,7 +3665,7 @@ impl StaticPartitionSolver {
             // V, so by ulps of `is e^(v/vtn) = gd vtn` too), and its
             // voltage's rounding through its slope.
             let (g, _) = j.law.companion(v);
-            branch(&j.anode, &j.cathode, i, ulps * (i.abs() + g * (j.law.vtn + v.abs())));
+            branch(&j.anode, &j.cathode, i, ulps * (i.abs() + g * (j.law.eval_scale() + v.abs())));
         }
         // Each device kernel's terminal currents, each into its own row.
         if let Some(set) = &hub.shape.kernels {
