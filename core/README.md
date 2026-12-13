@@ -222,6 +222,8 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 24, 25 | `pulse_source`, `pulse_gen` | `pins[0]` (+), `pins[1]` (−) (positional) | `[v1, v2, td, tr, tf, pw, per]` | `[slotBase]`, 1 digital slot | W1f |
 | 26 | `section_anchor` (synthetic) | one pin, the anchor node | none | empty | W1f |
 | 30 | `led` | `pins[0]` (anode), `pins[1]` (cathode) (positional, SC:356-357) | the 6 `led` params (LED records below) | empty | W1e |
+| 35 | `diode` | `pins[0]` (anode), `pins[1]` (cathode) (positional, SC:356-357) | the 6 `led` params, the diode literals (vf 0.7, n 1, iRated 0.1; compile/diodes.ts) | empty | W3-D1 |
+| 36 | `schottky_diode` | as `diode` | as `diode` | empty | W3-D1 |
 | 31 | `rgb_led` | `r_a`, `g_a`, `b_a`, `com_k` (by id, SC:618-623) | the 6 `rgb_led` params | `[channelBase]`, 3 channel slots | W1e |
 | 32 | `bicolor_led` | `a1`, `a2`, `k` (by id, SC:551-552) | the 5 `bicolor_led` params | `[channelBase]`, 2 channel slots | W1e |
 | 33, 34 | `seg7_cc`, `seg7_ca` | `a b c d e f g dp com com2` (by id; segments in channel order, DI:1206) | the 2 `seg7` params | `[channelBase]`, 8 channel slots | W1e |
