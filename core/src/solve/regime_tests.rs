@@ -129,3 +129,47 @@ fn g_a_regime_kernel_that_would_not_step_declines() {
     // The stepped board loads.
     Engine::load(&board()).expect("the stepped board loads");
 }
+
+/// W3-G2 item 1: the family 13 record (`[kind, regime]`); until it was
+/// carried a reload started every regime at 0.
+use crate::carry::FAMILY_KERNEL_REGIME;
+
+#[test]
+fn g2_a_clamp_clamped_before_a_reload_is_clamped_after_it_by_its_regime_record() {
+    let p = board();
+    let mut e = Engine::load(&p).expect("the board loads");
+    run(1e-4, 2e-3, &mut e, &mut Vec::new());
+    let v_a = e.voltages()[2];
+    assert!(v_a > VC, "clamped before the reload: a {v_a} V");
+    let carry = e.carry_take().expect("a carry").to_vec();
+    let recs = crate::carry::records(&carry).expect("a whole block");
+    let r = recs.iter().find(|r| r.family == FAMILY_KERNEL_REGIME).expect("the clamp's regime record (family 13)");
+    assert_eq!((r.device, r.version, &r.values[..]), (3, crate::carry::VERSION, &[TEST_CLAMP_KIND as f64, 1.0][..]), "the record");
+    let mut warm = p.clone();
+    warm.carry = carry.clone();
+    REGIME_LOG.with(|l| l.borrow_mut().clear());
+    let mut w = Engine::load(&warm).expect("the carried program loads");
+    // Held closed from the load: the published clamp current is the closed
+    // law's before any step, and no flip is needed after it.
+    let v0 = w.voltages()[2];
+    assert!((v0 - v_a).abs() <= 1e-4 + 1e-3 * v_a, "the carried charge: {v0} V against {v_a} V");
+    let want = G_OFF * v0 + (v0 - VC) / R_ON;
+    let i0 = w.currents()[3];
+    assert!((i0 - want).abs() <= 1e-9 + 1e-3 * want.abs(), "clamped at the load: elementI {i0} A, the closed law {want} A");
+    let t0 = w.time();
+    let mut trace = Vec::new();
+    run(1e-4, t0 + 1e-3, &mut w, &mut trace);
+    let flips = REGIME_LOG.with(|l| l.borrow().clone());
+    assert!(flips.is_empty(), "the clamp is held closed from the load, never reopened and closed again: {flips:?}");
+    let v_inf = truth(1.0).0;
+    for &(t, v) in &trace {
+        assert!((v - v_inf).abs() <= 1e-4 + 1e-3 * v_inf, "still clamped after the reload: at {t:e} a is {v} V, clamped {v_inf} V");
+    }
+    // A record of another kind loads the clamp in regime 0; a regime its own
+    // kind has not is malformed.
+    for (values, ok) in [(vec![0xFFFF_0C43u32 as f64, 1.0], true), (vec![TEST_CLAMP_KIND as f64, 2.0], false), (vec![TEST_CLAMP_KIND as f64, 0.5], false)] {
+        let mut q = p.clone();
+        crate::carry::push(&mut q.carry, 3, FAMILY_KERNEL_REGIME, &values);
+        assert_eq!(Engine::load(&q).is_ok(), ok, "{values:?}");
+    }
+}

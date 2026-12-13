@@ -4447,6 +4447,14 @@ impl SteppedSolver {
         found
     }
 
+    /// W3-G2: the carry's seed of regime device `device`, before the first
+    /// solve: its stepped partition holds `regime` from the load.
+    pub(crate) fn seed_regime(&mut self, device: u32, regime: u8) {
+        for part in self.partitions.values_mut().filter(|p| p.regimes) {
+            part.shape.kernels.as_mut().expect("a regime partition has kernels").set_regime(device, regime);
+        }
+    }
+
     /// W2c's seed of a winding (P0-MAG), at load before the first solve: an
     /// inductor's current `[i]` or a coupled inductor's pair `[i1, i2]`, which
     /// the seed then holds as each winding's current (a current source at

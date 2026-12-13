@@ -76,6 +76,15 @@ pub const FAMILY_KERNEL_CHARGE: u32 = 11;
 /// again, loads or is dropped. A token no longer held loads the board cold.
 pub const FAMILY_BOARD: u32 = 12;
 
+/// A regime device's held regime (W3-G2, D-K 1.5): `[kind, regime]`, the
+/// core kind it was written by and the regime its stepped partition held at
+/// the engine's time. The seed holds that regime from the load (a clamp
+/// clamped before a reload is clamped after it), in the stepped shape and
+/// the solver's own copy. A record whose kind is not the part's (another
+/// catalog model) seeds nothing: that part loads in regime 0; a regime past
+/// the part's own kind's count is malformed.
+pub const FAMILY_KERNEL_REGIME: u32 = 13;
+
 /// Every family's current layout version.
 pub const VERSION: u32 = 1;
 
@@ -355,6 +364,7 @@ fn min_len(family: u32) -> Option<usize> {
         FAMILY_THERMISTOR => 1,
         FAMILY_KERNEL_CHARGE => 2,
         FAMILY_BOARD => 1,
+        FAMILY_KERNEL_REGIME => 2,
         _ => return None,
     })
 }
@@ -365,6 +375,13 @@ fn min_len(family: u32) -> Option<usize> {
 pub fn kernel_record_voltages(kind: u32, values: &[f64]) -> Option<&[f64]> {
     let t = crate::devices::kernel::terminal_count(kind)?;
     (crate::devices::kernel::is_dynamic_kind(kind) && values[0] == kind as f64 && values[1] == t as f64).then(|| &values[2..2 + t])
+}
+
+/// A validated regime record's regime where it is the part's own (written
+/// by `kind`, a regime kind), `None` where the part's kind has moved on (it
+/// loads in regime 0).
+pub fn kernel_record_regime(kind: u32, values: &[f64]) -> Option<u8> {
+    (crate::devices::kernel::is_regime_kind(kind) && values[0] == kind as f64).then_some(values[1] as u8)
 }
 
 /// Whether a record is one this core seeds: a family it knows, at the
@@ -426,6 +443,13 @@ pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(),
             FAMILY_KERNEL_CHARGE => {
                 let whole = |x: f64| x.is_finite() && x >= 0.0 && x.fract() == 0.0;
                 whole(v[0]) && v[0] <= u32::MAX as f64 && whole(v[1]) && v[1] >= 1.0 && v[1] <= crate::devices::kernel::MAX_T as f64 && v.len() >= 2 + v[1] as usize && v[2..2 + v[1] as usize].iter().all(|x| x.is_finite())
+            }
+            // A kind code and a whole regime, on any device (one of another
+            // kind loads in regime 0, `kernel_record_regime`); on its own
+            // kind, a regime that kind has.
+            FAMILY_KERNEL_REGIME => {
+                let whole = |x: f64| x.is_finite() && x >= 0.0 && x.fract() == 0.0;
+                whole(v[0]) && v[0] <= u32::MAX as f64 && whole(v[1]) && (v[0] != d.kind as f64 || v[1] < crate::devices::kernel::regime_count(d.kind) as f64)
             }
             FAMILY_BOARD => crate::digital::is_mcu_board(d.kind) && v[0].is_finite() && v[0] >= 1.0 && v[0].fract() == 0.0 && v[0] <= u32::MAX as f64,
             FAMILY_SLOW => {

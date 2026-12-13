@@ -1041,6 +1041,28 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
     }
 }
 
+/// W3-G2: how many regimes `kind`'s kernel has (1 for a smooth kind or a
+/// kind that is no kernel), the carry's bound on a regime record.
+pub(crate) fn regime_count(kind: u32) -> u8 {
+    match family_of(kind) {
+        #[cfg(test)]
+        Some(KernelFamily::TestDiode) => TestDiode::REGIMES,
+        #[cfg(test)]
+        Some(KernelFamily::TestVccs) => TestVccs::REGIMES,
+        #[cfg(test)]
+        Some(KernelFamily::TestExp) => TestExpDiode::REGIMES,
+        #[cfg(test)]
+        Some(KernelFamily::TestCharge) => TestCharge::REGIMES,
+        #[cfg(test)]
+        Some(KernelFamily::TestPole) => TestPole::REGIMES,
+        #[cfg(test)]
+        Some(KernelFamily::TestTriangle) => TestTriangle::REGIMES,
+        #[cfg(test)]
+        Some(KernelFamily::TestClamp) => TestClamp::REGIMES,
+        None => 1,
+    }
+}
+
 /// Whether `kind`'s kernel has charges (its partition steps).
 #[allow(dead_code)] // no dynamic family yet; N2's classification reads it
 pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
