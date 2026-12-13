@@ -1384,10 +1384,17 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
     Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut, u0 }))
 }
 
-/// W3-H: two hub candidates in one rail component (`hub_sections`): a
-/// cascade, a cycle or two supplies on one net, the joint rail solve of D-K
-/// 2.2 (b) stage H2, not built.
-pub(crate) const MULTI_HUB_DECLINE: &str = "more than one hub rail in one component (a cascade or a joint rail solve, W3-H H2): not built";
+/// W3-H: two hub candidates on one rail node (`hub_sections`): two supplies
+/// on one net, which no joint rail solve of D-K 2.2 (b) separates (each rail
+/// is one unknown of its own), not built.
+pub(crate) const MULTI_HUB_DECLINE: &str = "more than one hub rail on one rail node (two supplies on one net, W3-H stage 2): not built";
+
+/// W3-H3 stage 1b: a joint rail component that needs what stage 1b does not
+/// build (a closed-form or stepped partition, a rail capacitor, an IC, a
+/// stacked return): the message names the reason.
+pub(crate) fn joint_decline(reason: &str) -> BoError {
+    BoError::unsupported_topology(format!("a joint rail component with {reason} (W3-H stage 2): not built"))
+}
 
 /// W3-H H1 (D-K 2.2 (b)): a program whose hub rails sit in separate
 /// components, split into one section per hub. A component joins every pin of
@@ -1399,6 +1406,9 @@ pub(crate) const MULTI_HUB_DECLINE: &str = "more than one hub rail in one compon
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HubSections {
     pub count: usize,
+    /// W3-H3 stage 1b: section -> whether it holds two or more hubs (a
+    /// joint rail section, `solve::multi_hub::JointRails`).
+    pub joint: Vec<bool>,
     /// device -> its section.
     pub device_section: Vec<u32>,
     /// node -> its section, `u32::MAX` for node 0 and nodes no device touches.
@@ -1420,19 +1430,29 @@ pub(crate) fn hub_sections(program: &Program) -> Result<Option<HubSections>, BoE
         }
     }
     // A component's section: its hub's, in device order.
+    // W3-H3 stage 1b: a component with two or more hubs is one joint
+    // section; two hubs on one rail node still decline.
     let mut root_section = vec![u32::MAX; n];
     let mut count = 0usize;
+    let mut joint = Vec::new();
+    let mut rails = Vec::new();
     for device in program.devices.iter().filter(|d| is_hub_candidate(d)) {
         let rail = device.pins[0].node;
         if rail == 0 {
             // `classify_hub` names this one in the section's own build.
             continue;
         }
-        let root = uf.find(rail);
-        if root_section[root] != u32::MAX {
+        if rails.contains(&rail) {
             return Err(BoError::unsupported_topology(MULTI_HUB_DECLINE.to_string()));
         }
+        rails.push(rail);
+        let root = uf.find(rail);
+        if root_section[root] != u32::MAX {
+            joint[root_section[root] as usize] = true;
+            continue;
+        }
         root_section[root] = count as u32;
+        joint.push(false);
         count += 1;
     }
     let mut node_section = vec![u32::MAX; n];
@@ -1459,7 +1479,7 @@ pub(crate) fn hub_sections(program: &Program) -> Result<Option<HubSections>, BoE
             }
         }
     }
-    Ok(Some(HubSections { count, device_section, node_section }))
+    Ok(Some(HubSections { count, joint, device_section, node_section }))
 }
 
 pub(crate) struct UnionFind {
@@ -1972,6 +1992,7 @@ impl crate::snapshot::HeapBytes for HubSections {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.count, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.joint, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.device_section, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_section, w); }
         n

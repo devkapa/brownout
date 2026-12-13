@@ -100,13 +100,58 @@ fn two_bench_supplies_in_separate_sections_load_instead_of_declining() {
     assert!(Engine::load(&program(6, d)).is_ok());
 }
 
+/// W3-H3 stage 1b: two cells on one net through a resistor, every partition
+/// static, load as joint rails (they declined "W3-H H2" before) and sit at
+/// the nodal answer: `u1 = 9 - 0.5 i1`, `u2 = 5 - 0.2 i2`, `i1 = (u1 - u2) /
+/// 10`, `i2 = u2 / 100 - i1`.
 #[test]
-fn two_hubs_in_one_component_still_decline_naming_h2() {
-    // Two cells on one net through a resistor: a joint rail solve (H2).
+fn two_hubs_in_one_static_component_load_as_joint_rails() {
     let d = vec![battery(0, 1, 0, 9.0, 0.5, 1e-3), resistor(1, 1, 2, 10.0), battery(2, 2, 0, 5.0, 0.2, 1e-3), resistor(3, 2, 0, 100.0)];
-    let e = Engine::load(&program(3, d)).err().expect("declines");
+    let e = Engine::load(&program(3, d)).expect("loads as joint rails");
+    // [1 + 0.05, -0.05; -0.02, 1 + 0.002 + 0.02] [u1; u2] = [9; 5].
+    let (a, b, c, dd) = (1.05, -0.05, -0.02, 1.022);
+    let det = a * dd - b * c;
+    let (u1, u2) = ((9.0 * dd - b * 5.0) / det, (a * 5.0 - c * 9.0) / det);
+    let v = e.voltages();
+    assert!((v[1] - u1).abs() < 1e-9 && (v[2] - u2).abs() < 1e-9, "{v:?} vs {u1} {u2}");
+    let i = e.currents();
+    agree(i[1], (u1 - u2) / 10.0, "the tie resistor");
+    agree(i[0].abs(), ((9.0 - u1) / 0.5).abs(), "cell 1's current");
+}
+
+/// The joint rails follow the cells' charge with no host step to wake them:
+/// one advance of 0.2 s runs on the joint section's own rail events. Cell 1
+/// (1 mAh) sources about 0.38 A, so it gives up about 2 % of its charge and
+/// its rail falls; the tie still carries `(u1 - u2) / 10`.
+#[test]
+fn joint_rails_follow_draining_cells_on_their_own_rail_events() {
+    let d = vec![battery(0, 1, 0, 9.0, 0.5, 1e-3), resistor(1, 1, 2, 10.0), battery(2, 2, 0, 5.0, 0.2, 1e-3), resistor(3, 2, 0, 100.0)];
+    let mut e = Engine::load(&program(3, d)).expect("loads as joint rails");
+    let u0 = e.voltages()[1];
+    e.advance(0.2).unwrap();
+    let v = e.voltages().to_vec();
+    assert!(v[1] < u0 - 1e-3, "the rail fell: {u0} -> {}", v[1]);
+    agree(e.currents()[1], (v[1] - v[2]) / 10.0, "the tie resistor");
+}
+
+/// W3-H3 stage 1b: a joint component needing a closed-form partition (a
+/// capacitor on the tie) declines, naming stage 2.
+#[test]
+fn two_hubs_beside_a_capacitor_decline_naming_stage_2() {
+    let d = vec![battery(0, 1, 0, 9.0, 0.5, 1e-3), resistor(1, 1, 3, 10.0), battery(2, 2, 0, 5.0, 0.2, 1e-3), resistor(3, 3, 2, 10.0), capacitor(4, 3, 0, 1e-6)];
+    let e = Engine::load(&program(4, d)).err().expect("declines");
     assert_eq!(e.code, ERR_UNSUPPORTED_TOPOLOGY);
-    assert!(e.message.contains("W3-H H2"), "{}", e.message);
+    assert!(e.message.contains("W3-H stage 2"), "{}", e.message);
+}
+
+/// Two supplies on one rail node still decline (no joint solve splits one
+/// rail between two sources).
+#[test]
+fn two_hubs_on_one_rail_node_still_decline() {
+    let d = vec![psu(0, 1, 0, 5.0, 0.01), psu(1, 1, 0, 5.0, 0.02), resistor(2, 1, 0, 100.0)];
+    let e = Engine::load(&program(2, d)).err().expect("declines");
+    assert_eq!(e.code, ERR_UNSUPPORTED_TOPOLOGY);
+    assert!(e.message.contains("more than one hub rail") && e.message.contains("W3-H stage 2"), "{}", e.message);
 }
 
 /// Every node and device of the two-section board against each half loaded
@@ -260,4 +305,30 @@ fn records_from_two_sections_come_back_in_device_order() {
         let devices: Vec<f64> = r.chunks(7).map(|c| c[0]).collect();
         assert_eq!(devices, vec![2.0, 3.0], "channel {channel}: {r:?}");
     }
+}
+
+/// W3-H3 stage 1b: a 12 V supply limited to 10 mA beside a 9 V cell on one
+/// tee: in CV it would source about 42 mA, so it settles in CC, its current
+/// at the limit; at a 50 mA limit it stays in CV at 12 V.
+#[test]
+fn a_cell_and_a_limited_supply_on_one_tee_settle_in_cc_and_out() {
+    let tee = |limit: f64| {
+        vec![
+            psu(0, 1, 0, 12.0, limit),
+            battery(1, 2, 0, 9.0, 0.3, 1.0),
+            resistor(2, 1, 3, 100.0),
+            resistor(3, 2, 3, 10.0),
+            resistor(4, 3, 0, 330.0),
+            resistor(5, 1, 0, 1000.0),
+            resistor(6, 2, 0, 2200.0),
+        ]
+    };
+    let cc = Engine::load(&program(4, tee(0.01))).expect("loads in CC");
+    let v = cc.voltages();
+    let i_psu = v[1] / 1000.0 + (v[1] - v[3]) / 100.0;
+    agree(i_psu, 0.01, "the supply at its limit");
+    assert!(v[1] < 12.0, "{v:?}");
+    let cv = Engine::load(&program(4, tee(0.05))).expect("loads in CV");
+    let v = cv.voltages();
+    agree(v[1], 12.0, "the supply at its setpoint");
 }
