@@ -17356,21 +17356,29 @@ fn exact_modes_deferred_rail_plan_is_cut_like_any_other() {
     assert!(!paths.is_empty() && paths.iter().all(|c| c.2), "the rail partition's deferred plans are cut: {paths:?}");
 }
 
-/// Cold 535 tpl 2's LED R8 twice on its {5.23 V, 0.275 A} supply: each LED
-/// (vf 3.37 V, ifMax 6.85 mA) charges its own 2.31 mF (nodes 2 and 3, each
-/// its own stepped partition), and a 74LS00's supply is node 3 (device 5).
-/// The two share the limit until the CC exit near 27.4 ms; in CV each LED's
-/// current then falls from 0.137 A through its rating within 20 ms.
+/// `ramp_fed_led` twice on its one ramp: each LED charges its own 1 mF
+/// (nodes 2 and 3, each its own stepped partition, both off any CC rail), and
+/// a 74LS00's supply is node 3 (device 5). Each LED is dark until the ramp
+/// passes its knee near 67 ms, then carries C dV/dt = 30 mA past its 20 mA
+/// rating within a few steps.
+///
+/// W3-D1e: this replaces cold 535 tpl 2's two LEDs on a PSU, whose CV fall
+/// the junction step control (W3-D1c) now takes in steps a quarter shorter
+/// in log stress than `STRESS_STEP_RATIO` (q 1096 to 960 to 771 ... 0.32 a
+/// step), so the probe never cut there. An LED turning on from dark through
+/// its rating moves q 0.43 to 0.77 in one 1 ms step the control accepts, so
+/// the cut is a real one with the control on.
 fn twin_led_branches_one_with_an_ic() -> Program {
-    let led = || vec![3.370604628158895, 2.4818603748546586, 0.006854894315031227, 0.0, 0.0, 0.0];
-    let cap = || vec![0.0023060961643505047, 0.023372750461450608, 0.0];
+    let led = || vec![2.0, 2.0, 0.02, 0.0, 0.0, 0.0];
     let mut p = program(4, vec![
-        fz(21, 0, &[1, 0], vec![5.234432841933891, 0.27456469733480177], vec![]),
-        fz(30, 1, &[1, 2], led(), vec![]),
-        fz(3, 2, &[2, 0], cap(), vec![]),
-        fz(30, 3, &[1, 3], led(), vec![]),
-        fz(3, 4, &[3, 0], cap(), vec![]),
+        fz(kinds::PULSE_SOURCE, 0, &[1, 0], vec![0.0, 6.0, 0.0, 0.2, 0.2, 10.0, 20.0], vec![0.0]),
+        fz(kinds::LED, 1, &[1, 2], led(), vec![]),
+        fz(kinds::CAPACITOR, 2, &[2, 0], vec![1e-3, 0.0, 0.0], vec![]),
+        fz(kinds::LED, 3, &[1, 3], led(), vec![]),
+        fz(kinds::CAPACITOR, 4, &[3, 0], vec![1e-3, 0.0, 0.0], vec![]),
         fz(50, 5, &[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vec![4.75, 5.25, 1.0, 1.0, 0.8, 1.0, 2.0, 0.0, 0.0, 0.0, 5.0, 0.008, 1.7951945369129708e-7], vec![0.0; 13]),
+        fz(kinds::RESISTOR, 6, &[2, 0], vec![1e4], vec![]),
+        fz(kinds::RESISTOR, 7, &[3, 0], vec![1e4], vec![]),
     ]);
     p.digital_slot_count = 32;
     p
@@ -17381,19 +17389,20 @@ fn a_held_ic_stops_the_stress_cut_in_its_own_partition_only() {
     // Ruling R90 (a), R80V2 B: no cut under a held IC's table (planned
     // again under it, cold 7 tpl 5 re-seeded under its held 555 at every
     // step), but only in a partition that IC stamps. A catch-up plans both
-    // LED partitions across the CV fall, 26 to 36 ms, with the 74LS00 on
-    // node 3 held through a test seam (`FORCE_HELD`) or not: node 2's
-    // partition is cut either way, node 3's only without the hold.
+    // LED partitions across both LEDs' turn-on, 50 to 100 ms (W3-D1e: off
+    // any CC rail, so under the junction step control; see the board), with
+    // the 74LS00 on node 3 held through a test seam (`FORCE_HELD`) or not:
+    // node 2's partition is cut either way, node 3's only without the hold.
     let run = |held: Option<usize>| {
         let mut rig = Rig::load(&twin_led_branches_one_with_an_ic()).unwrap();
-        rig.advance(0.026).unwrap();
+        rig.advance(0.05).unwrap();
         let s = rig.k.solver_mut();
         let (p2, p3) = (s.partition_of_node(2).unwrap().0 as usize, s.partition_of_node(3).unwrap().0 as usize);
         assert_ne!(p2, p3, "two partitions");
         let (drivers, live, voltages) = (s.driver_snapshot.clone(), s.live_params.clone(), s.voltages.clone());
         stepped::FORCE_HELD.with(|f| f.set(held));
         stepped::STRESS_CUT_LOG.with(|l| l.borrow_mut().clear());
-        let r = s.stepped.catch_up(&[p2, p3], 0.036, &drivers, &live, &voltages);
+        let r = s.stepped.catch_up(&[p2, p3], 0.1, &drivers, &live, &voltages);
         stepped::FORCE_HELD.with(|f| f.set(None));
         r.unwrap();
         let log = stepped::STRESS_CUT_LOG.with(|l| l.borrow().clone());
@@ -17413,16 +17422,22 @@ fn a_clamps_catch_up_steps_are_cut_like_any_plan() {
     // applies there too. A clamp step only ever shortens a trial already
     // planned and checked, and a ratio monotone over the step changes less
     // over a shorter one, so in a run a clamp rarely needs a cut; this test
-    // drives a 10 ms catch-up directly from 13.6 ms, just before cold 535
-    // tpl 2's CC exit, across its CV fall, and the steps it plans there are
-    // cut, so the probe cannot drop out of this path unseen.
-    let mut rig = Rig::load(&cold_535_tpl2()).unwrap();
-    rig.advance(0.0136).unwrap();
+    // drives a 50 ms catch-up directly from 50 ms across the ramp-fed LED's
+    // turn-on (`ramp_fed_led`), and the steps it plans there are cut, so the
+    // probe cannot drop out of this path unseen.
+    //
+    // W3-D1e: this drove cold 535 tpl 2's CV fall (13.6 to 23.6 ms). Off a CC
+    // rail its LED partition is under the junction step control (W3-D1c),
+    // which takes that fall at 0.32 in log stress a step, under the probe's
+    // 0.5, so nothing was cut there. The LED's turn-on through its rating is
+    // cut with the control on (q 0.43 to 0.77 over 1 ms, cut to 0.70 ms).
+    let mut rig = Rig::load(&ramp_fed_led()).unwrap();
+    rig.advance(0.05).unwrap();
     stepped::STRESS_CUT_PATHS.with(|l| l.borrow_mut().clear());
     let s = rig.k.solver_mut();
-    let p = s.partition_of_node(5).unwrap().0 as usize;
+    let p = s.partition_of_node(2).unwrap().0 as usize;
     let (drivers, live, voltages) = (s.driver_snapshot.clone(), s.live_params.clone(), s.voltages.clone());
-    s.stepped.catch_up(&[p], 0.0236, &drivers, &live, &voltages).unwrap();
+    s.stepped.catch_up(&[p], 0.1, &drivers, &live, &voltages).unwrap();
     let paths = stepped::STRESS_CUT_PATHS.with(|l| l.borrow().clone());
     assert!(paths.iter().any(|c| c.1), "a catch-up step was cut: {paths:?}");
 }
@@ -17643,14 +17658,18 @@ fn exact_mode_solves_the_rails_partition_block_by_block_as_it_solves_it_whole() 
     let run = |off: bool| {
         crate::lu::hub_seam::OFF.with(|c| c.set(off));
         crate::lu::hub_seam::USES.with(|c| c.set(0));
-        let mut e = Engine::load(&p).unwrap();
+        stepped::EXTRAP_LOG.with(|l| l.borrow_mut().clear());
+        let mut rig = Rig::load(&p).unwrap();
         let mut out = Vec::new();
         for k in 1..=40 {
-            e.advance(k as f64 * 5e-4).unwrap();
-            out.push((e.voltages().to_vec(), e.currents().to_vec()));
+            rig.advance(k as f64 * 5e-4).unwrap();
+            let last = rig.s().stepped.exact_commit_log.last().unwrap();
+            let h = last.mid.as_ref().map_or(last.t - last.t0, |m| last.t - m.0);
+            let extrap = stepped::EXTRAP_LOG.with(|l| l.borrow().iter().any(|e| e.1 && e.0 == last.t));
+            out.push((rig.s().voltages().to_vec(), rig.s().currents().to_vec(), h, extrap));
         }
         crate::lu::hub_seam::OFF.with(|c| c.set(false));
-        (out, crate::lu::hub_seam::USES.with(|c| c.get()), e.stat(10))
+        (out, crate::lu::hub_seam::USES.with(|c| c.get()), rig.s().stepped_steps())
     };
     let (whole, whole_uses, whole_steps) = run(true);
     let (blocks, uses, steps) = run(false);
@@ -17660,19 +17679,45 @@ fn exact_mode_solves_the_rails_partition_block_by_block_as_it_solves_it_whole() 
     // Within 1e-9 of each reading, past a floor of rounding: 1e-13 V, and
     // 1e-15 A for a current that rounds about zero (1e-14 A here differs
     // by its own size from one LU to the other).
-    let (mut worst, mut fails) = (0.0f64, 0u32);
-    for ((v1, i1), (v2, i2)) in whole.iter().zip(&blocks) {
-        for ((a, b), floor) in v1.iter().zip(v2).map(|p| (p, 1e-13)).chain(i1.iter().zip(i2).map(|p| (p, 1e-15))) {
+    //
+    // W3-D1e: a capacitor's current at the end of an extrapolated TR-BDF2
+    // pair (W3-D1c), (4 i_fine - i_coarse)/3, rounds to 3/2 (4 + 3 sqrt 2)
+    // C/h times its solves' voltage rounding e, h the pair's half step (the
+    // derivation is `exact_mode_blocks_and_whole_agree_within_each_paths_
+    // conditioning`'s). e is taken as the frame's widest voltage difference
+    // between the two LUs, at least one ulp of the capacitor's own node; a
+    // settled capacitor's reading floors there instead of at 1e-15 A where
+    // that is wider (three readings of 1.0e-15 to 2.4e-15 A at 300 steps).
+    let extrap_g = 1.5 * (4.0 + 3.0 * std::f64::consts::SQRT_2);
+    let (mut worst, mut fails, mut floor_worst) = (0.0f64, 0u32, 0.0f64);
+    for ((v1, i1, h1, x1), (v2, i2, h2, x2)) in whole.iter().zip(&blocks) {
+        assert_eq!(x1, x2, "the same commits");
+        let h = h1.min(*h2);
+        let e_frame = v1.iter().zip(v2).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max);
+        let cap_floor = |d: usize| {
+            let dev = &p.devices[d];
+            let v = dev.pins.iter().map(|pin| v1[pin.node].abs().max(v2[pin.node].abs())).fold(0.0f64, f64::max);
+            (dev.kind == kinds::CAPACITOR && *x1).then(|| extrap_g * dev.params[0] / h * e_frame.max(v * f64::EPSILON))
+        };
+        let volts = v1.iter().zip(v2).map(|p| (p, 1e-13, false));
+        let amps = i1.iter().zip(i2).enumerate().map(|(d, p)| match cap_floor(d) {
+            Some(f) => (p, f.max(1e-15), f > 1e-15),
+            None => (p, 1e-15, false),
+        });
+        for ((a, b), floor, derived) in volts.chain(amps) {
             let d = (a - b).abs();
             if a.abs().max(b.abs()) > 1e3 * floor {
                 worst = worst.max(d / a.abs().max(b.abs()));
+            }
+            if derived {
+                floor_worst = floor_worst.max(d / floor);
             }
             if d > 1e-9 * a.abs().max(b.abs()) + floor {
                 fails += 1;
             }
         }
     }
-    eprintln!("exact block elimination: {uses} systems split, {steps} steps; worst relative difference from the whole LU {worst:.3e} (readings above 1e-10 V, 1e-12 A)");
+    eprintln!("exact block elimination: {uses} systems split, {steps} steps; worst relative difference from the whole LU {worst:.3e} (readings above 1e-10 V, 1e-12 A); {} of 40 frames extrapolated, their capacitors within {floor_worst:.3e} of the derived floor where it is past 1e-15 A", whole.iter().filter(|f| f.3).count());
     assert_eq!(fails, 0, "block by block within rounding of the whole: {fails} readings past it");
     // The supply ran CC to CV.
     assert!((whole.last().unwrap().0[1] - 5.0).abs() < 1e-3, "the rail at the setpoint by 20 ms: {}", whole.last().unwrap().0[1]);
@@ -17712,17 +17757,50 @@ fn exact_mode_blocks_and_whole_agree_within_each_paths_conditioning() {
     // each current within 1e-9 of the reading plus g x the voltage bound,
     // g the device's own: 1/R, a capacitor's C/h over the last step, an
     // LED's |i|/(n Vt), a source's every conductance at its node.
+    //
+    // W3-D1e: the capacitor's g, derived. A TR-BDF2 step of length s ends
+    // in its BDF2 stage, i1 = G (v1 - k vg + m v0) with G = C (2 - gamma) /
+    // ((1 - gamma) s) = (2 + sqrt 2) C/s, k = 1/(gamma (2 - gamma)) = (sqrt 2
+    // + 1)/2 and m = (1 - gamma)^2 k = (sqrt 2 - 1)/2 (gamma = 2 - sqrt 2;
+    // `extrapolate_trbdf2`), so a rounding of up to e in each of the three
+    // voltages it reads moves i1 by up to G (1 + k + m) e = (4 + 3 sqrt 2)
+    // C/s e. A junction partition off a CC rail commits the pair's
+    // extrapolation (W3-D1c), i = (4 i_fine - i_coarse)/3, the fine half's
+    // s = h (the last half step, as `h` here) and the coarse's s = 2h, each
+    // solve rounded on its own: |di| <= (4/3 (4 + 3 sqrt 2) C/h + 1/3 (4 + 3
+    // sqrt 2) C/(2h)) e = 3/2 (4 + 3 sqrt 2) C/h e = 12.36 C/h e. The bound
+    // before W3-D1c, C/h, was 1/8.24 of the fine half's own (it held only
+    // because the readings round far inside e); the extrapolated steps take
+    // the factor 3/2 (4 + 3 sqrt 2) on the capacitors, and the other steps
+    // keep C/h.
+    //
+    // The readings past C/h at W3-D1c were none of these: at a stop on a
+    // clock edge (frames 6, 12, ... 54) the partition is seeded after the
+    // step, and a seeded capacitor publishes the seed's current, solved
+    // over `stepped::SEED_H` (1 ps) whatever the last step was: 4 uF there
+    // is 4e6 S, so 2^-28 A (3.7e-9 A, 1.7 ulp of 5 V at 4e6 S) apart, at
+    // 1.23 of C/h once the steps before the edge grew (1.05 of C/SEED_H x
+    // one ulp before W3-D1c, and 0.37 of C/h then). A seeded reading is
+    // bounded by the seed's own g, C/SEED_H, times the frame's widest
+    // voltage difference between the two LUs (at least one ulp of its
+    // node): the 1e-3 W0 bound times 4e6 S would admit amperes. The
+    // companion readings, extrapolated, are within 2.9e-9 of C/h vb.
+    const SEED_H: f64 = 1e-12;
+    let extrap_g = 1.5 * (4.0 + 3.0 * std::f64::consts::SQRT_2);
     let p = exact(forty_branches_and_a_clock());
     let vbound = |v: f64| 1e-3 * (1e-4 + 1e-3 * v.abs());
     let run = |off: bool| {
         crate::lu::hub_seam::OFF.with(|c| c.set(off));
+        stepped::EXTRAP_LOG.with(|l| l.borrow_mut().clear());
         let mut rig = Rig::load(&p).unwrap();
         let mut out = Vec::new();
         for k in 1..=60 {
             rig.advance(k as f64 / 60.0).unwrap();
             let last = rig.s().stepped.exact_commit_log.last().unwrap();
             let h = last.mid.as_ref().map_or(last.t - last.t0, |m| last.t - m.0);
-            out.push((rig.s().voltages().to_vec(), rig.s().currents().to_vec(), h));
+            let extrap = stepped::EXTRAP_LOG.with(|l| l.borrow().iter().any(|e| e.1 && e.0 == last.t));
+            let caps: HashMap<usize, f64> = last.caps.iter().copied().collect();
+            out.push((rig.s().voltages().to_vec(), rig.s().currents().to_vec(), h, extrap, caps));
         }
         crate::lu::hub_seam::OFF.with(|c| c.set(false));
         (out, rig.s().stepped.exact_commit_log.len())
@@ -17731,8 +17809,13 @@ fn exact_mode_blocks_and_whole_agree_within_each_paths_conditioning() {
     let (blocks, n_blocks) = run(false);
     assert_eq!(n_whole, n_blocks, "the same steps");
     let (mut v_worst, mut i_worst, mut short) = (0.0f64, (0.0f64, String::new()), 0.0f64);
-    for (k, ((v1, i1, h1), (v2, i2, h2))) in whole.iter().zip(&blocks).enumerate() {
+    let (mut extrap_frames, mut seeds) = (0, 0);
+    for (k, ((v1, i1, h1, x1, c1), (v2, i2, h2, x2, c2))) in whole.iter().zip(&blocks).enumerate() {
+        assert_eq!(x1, x2, "the same commits");
+        extrap_frames += usize::from(*x1);
         let h = h1.min(*h2);
+        let c_g = if *x1 { extrap_g } else { 1.0 };
+        let e_frame = v1.iter().zip(v2).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max);
         short = short.max(1.0 / h);
         for (a, b) in v1.iter().zip(v2) {
             v_worst = v_worst.max((a - b).abs() / vbound(a.abs().max(b.abs())));
@@ -17741,20 +17824,30 @@ fn exact_mode_blocks_and_whole_agree_within_each_paths_conditioning() {
             let vb = dev.pins.iter().map(|pin| vbound(v1[pin.node].abs().max(v2[pin.node].abs()))).fold(0.0f64, f64::max);
             let g = match dev.kind {
                 kinds::RESISTOR => 1.0 / dev.params[0],
-                kinds::CAPACITOR => dev.params[0] / h,
+                kinds::CAPACITOR => c_g * dev.params[0] / h,
                 kinds::LED => i1[d].abs().max(i2[d].abs()) / (2.0 * 0.0257) + 1e-12,
                 // A source's current is its node's KCL: every conductance there.
                 _ => p.devices.iter().filter(|o| o.kind == kinds::RESISTOR && o.pins.iter().any(|q| dev.pins.iter().any(|r| r.node == q.node && r.node != 0))).map(|o| 1.0 / o.params[0]).sum::<f64>()
-                    + p.devices.iter().filter(|o| o.kind == kinds::CAPACITOR && o.pins.iter().any(|q| dev.pins.iter().any(|r| r.node == q.node && r.node != 0))).map(|o| o.params[0] / h).sum::<f64>(),
+                    + p.devices.iter().filter(|o| o.kind == kinds::CAPACITOR && o.pins.iter().any(|q| dev.pins.iter().any(|r| r.node == q.node && r.node != 0))).map(|o| c_g * o.params[0] / h).sum::<f64>(),
+            };
+            // A capacitor whose published current is not its last commit's
+            // was seeded at this stop (a clock edge): the seed's own solve.
+            let seeded = dev.kind == kinds::CAPACITOR && (c1.get(&d).is_some_and(|&c| c != i1[d]) || c2.get(&d).is_some_and(|&c| c != i2[d]));
+            let (g, vb) = if seeded {
+                seeds += 1;
+                let v = dev.pins.iter().map(|pin| v1[pin.node].abs().max(v2[pin.node].abs())).fold(0.0f64, f64::max);
+                (dev.params[0] / SEED_H, e_frame.max(v * f64::EPSILON))
+            } else {
+                (g, vb)
             };
             let allowed = 1e-9 * i1[d].abs().max(i2[d].abs()) + g * vb;
             let r = (i1[d] - i2[d]).abs() / allowed;
             if r > i_worst.0 {
-                i_worst = (r, format!("frame {} device {d} (kind {}) {:e} against {:e}, g {g:e} S", k + 1, dev.kind, i1[d], i2[d]));
+                i_worst = (r, format!("frame {} device {d} (kind {}{}) {:e} against {:e}, g {g:e} S", k + 1, dev.kind, if seeded { ", seeded" } else { "" }, i1[d], i2[d]));
             }
         }
     }
-    eprintln!("exact blocks against whole, 1 s: voltages {v_worst:.3e} of their bound (1e-3 W0); currents {:.3e} of theirs, worst at {}; shortest last step {:.3e} s", i_worst.0, i_worst.1, 1.0 / short);
+    eprintln!("exact blocks against whole, 1 s: voltages {v_worst:.3e} of their bound (1e-3 W0); currents {:.3e} of theirs, worst at {}; shortest last step {:.3e} s; {extrap_frames} of 60 frames end on an extrapolated pair; {seeds} seeded capacitor readings", i_worst.0, i_worst.1, 1.0 / short);
     assert!(v_worst <= 1.0, "voltages within 1e-3 of W0");
     assert!(i_worst.0 <= 1.0, "currents within their paths' conditioning: {}", i_worst.1);
 }
@@ -21076,3 +21169,4 @@ fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_nea
     let at = st.event_t.expect("a rail event");
     assert!(at <= floor.max(st.cell_until), "the rail's next solve at {at:.17}, its crossings searched only to {:.17}", st.cell_until);
 }
+
