@@ -1,9 +1,9 @@
 {
   "$comment": [
     "W3-T2c: 127's mirror with two catalog PNPs (bjt-pnp, Is 1e-14, betaF 100, VA 100): q1 a high-side switch, emitter on the 12 V rail, its base pulled from 12 V to 7 V by the pulse through 10 kohm, 1 kohm collector load to ground; q2 a divider-biased common-emitter stage hung from the rail (r2 47k... mirrored: r2 10k to the rail, r1 47k to ground, re 1k to the rail, rc 4.7k to ground).",
-    "No capacitor: every sample is a DC point. Neither engine warns (the collector currents are far under the catalog's 600 mA i_c_max)."
+    "No capacitor: every sample is a DC point. Neither engine warns (the collector currents are far under the catalog's 600 mA i_c_max).",
+    "W3-T2e: passes since 0fe9f31 (static Newton converges on KCL at junction and kernel rows, not on the voltage step alone): q1's collector current is -1.1904468635e-2 A on the core against classic's -1.1904468632e-2 A. Its open item (an 85 uA KCL residual left by a 10.6 mV step the relative test passed at an 11.3 V node) is closed."
   ],
-  "status": "expected-fail",
-  "durationS": 0.03,
-  "openItem": "W3-T2c: q1 saturated (base at 7 V through 10 kohm, emitter on the 12 V rail) at 7.5 and 15 ms: the core's elementI.q1 is -1.19897e-2 A, classic's -1.19045e-2 A (8.5e-5 A, 7.1 W0), and elementI.vcc moves with it. The node voltages agree within W0 (base 11.28418 V against 11.28436 V), but at the core's own voltages the law (classic's bjtCurrents, evaluated) gives 1.19897e-2 A where rc carries 1.19043e-2 A: the core's solve stops with an 85 uA KCL residual at the collector that classic's does not leave (classic's voltages satisfy the law to 1e-11 A). 127, the NPN mirror with its nodes near ground, agrees to 1e-17; the same NPN lifted 12 V (scratch probe) moves 3.3e-7 A (0.03 W0): the miss grows with the node potential. A solver convergence defect, not the law; bjt_pnp is not promoted."
+  "status": "pass",
+  "durationS": 0.03
 }
