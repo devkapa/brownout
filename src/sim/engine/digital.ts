@@ -345,6 +345,17 @@ const IC_PIN_MAPS: Partial<Record<string, IcPinDef[]>> = {
   ],
 };
 
+// HC (74HC logic family and the 7402 quad NOR): the logic-pin topology is the LS
+// counterpart's (pin ids and order; the 7402's PHYSICAL pinout, 1Y 1A 1B on pins
+// 1-3, lives in its catalog pin_layout, not here). Same arrays, by reference.
+for (const [kind, like] of [
+  ["74ls02", "74ls00"], ["74hc02", "74ls00"],
+  ["74hc00", "74ls00"], ["74hc04", "74ls04"], ["74hc08", "74ls08"],
+  ["74hc32", "74ls32"], ["74hc86", "74ls86"], ["74hc283", "74ls283"],
+] as const) {
+  IC_PIN_MAPS[kind] = IC_PIN_MAPS[like];
+}
+
 /**
  * CD4511 BCD-to-7-segment truth table (ACTIVE-HIGH push-pull outputs, common-cathode display).
  *
@@ -430,6 +441,14 @@ const IC_GATE_KIND: Partial<Record<string, GateKind>> = {
   // 74HC14 uses the same NOT gate array; Schmitt hysteresis lives in the engine
   // and is applied before evalCombinationalIC sees the input voltages.
   "74hc14": "not",
+  // HC: the 7402 quad NOR (LS and HC) and the 74HC gates (TI SN74HC00/02/04/08/32/86 function tables).
+  "74ls02": "nor",
+  "74hc02": "nor",
+  "74hc00": "nand",
+  "74hc04": "not",
+  "74hc08": "and",
+  "74hc32": "or",
+  "74hc86": "xor",
 };
 
 /**
@@ -527,7 +546,7 @@ export function evalCombinationalIC(
     return result;
   }
 
-  if (kind === "74ls283") {
+  if (kind === "74ls283" || kind === "74hc283") {
     const bits = (id: string) => ((pinV[id] ?? 0) >= vth ? 1 : 0);
     let carry = bits("c0");
     for (let i = 1; i <= 4; i++) {

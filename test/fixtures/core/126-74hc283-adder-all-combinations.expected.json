@@ -1,0 +1,15 @@
+{
+  "$comment": [
+    "HC: a 74HC283 adding A = (a4 a3 a2 a1) = (B A B A) to B = (b4 b3 b2 b1) = (0 1 A B), C0 = 0, A and B from pulse sources.",
+    "B is high from 2.5 to 7.5 ms and from 17.5 to 22.5 ms (5 ms pulses, 15 ms period); A is high from 8.5 ms on. Every edge takes 1 us. The four input combinations in time order:",
+    "  0    to  2.5  ms  A 0  B 0",
+    "  2.5  to  7.5  ms  A 0  B 1",
+    "  7.5  to  8.5  ms  A 0  B 0",
+    "  8.5  to 17.5  ms  A 1  B 0",
+    " 17.5  to 22.5  ms  A 1  B 1",
+    "By hand the sum (C4 S4 S3 S2 S1) is 4, 15, 4, 11, 22 over the five intervals, so every carry path moves.",
+    "The harness samples at 0, 5, 10 and 20 ms: 00, 01, 10 and 11, one of each, on both engines."
+  ],
+  "status": "pass",
+  "durationS": 0.02
+}

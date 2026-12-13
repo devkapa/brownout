@@ -107,10 +107,11 @@ fn delay_set(ic: &IcRecord, reads: &[bool], last_reads: Option<&[bool]>, output_
             let (lh, hl) = (lh.unwrap_or(data_h), hl.unwrap_or(data_l));
             DelaySet { lh, hl, zh: ic.delay, zl: ic.delay, hz: ic.delay, lz: ic.delay }
         }
-        kinds::IC_74LS00 | kinds::IC_74LS04 | kinds::IC_74LS08 | kinds::IC_74LS283 => {
+        kinds::IC_74LS00 | kinds::IC_74LS04 | kinds::IC_74LS08 | kinds::IC_74LS283 | kinds::IC_74HC283 => {
             // R167 phase 2: the datasheet's tPLH/tPHL (pair 0; the 283's C4 output, index 4, its carry pair 1). A
             // record without the tail (a pre-DLY2 test record) keeps param 12 both ways.
-            let pair = if ic.kind == kinds::IC_74LS283 && output_index == 4 { 1 } else { 0 };
+            // HC: the 74HC283 reads its sum/carry pairs the same way.
+            let pair = if matches!(ic.kind, kinds::IC_74LS283 | kinds::IC_74HC283) && output_index == 4 { 1 } else { 0 };
             let (lh, hl) = ic.delays.get(pair).copied().unwrap_or((ic.delay, ic.delay));
             DelaySet { lh, hl, zh: ic.delay, zl: ic.delay, hz: ic.delay, lz: ic.delay }
         }
@@ -531,6 +532,14 @@ mod tests {
         let sum = request(&adder, 5, 0, &[false; 14], &[true; 14]);
         let carry = request(&adder, 5, 4, &[false; 14], &[true; 14]);
         assert_eq!(((sum.lh, sum.hl), (carry.lh, carry.hl)), ((16e-9, 15e-9), (11e-9, 12e-9)));
+        // HC: the 74HC283 the same way (sum 18, carry 16, CD74HC283 SCHS176E).
+        let hc = ic_with(crate::kinds::IC_74HC283, 15e-9, vec![(18e-9, 18e-9), (16e-9, 16e-9)]);
+        let (sum, carry) = (request(&hc, 5, 0, &[false; 14], &[true; 14]), request(&hc, 5, 4, &[false; 14], &[true; 14]));
+        assert_eq!(((sum.lh, sum.hl), (carry.lh, carry.hl)), ((18e-9, 18e-9), (16e-9, 16e-9)));
+        // The HC gates and the 7402 carry no tail: param 12 both ways.
+        let nor = ic_with(crate::kinds::IC_74LS02, 10e-9, vec![]);
+        let d = request(&nor, 4, 0, &[false; 12], &[true; 12]);
+        assert_eq!((d.lh, d.hl), (10e-9, 10e-9));
         // 153: strobe 16/21, data 10/17, select 19/25; select and data together: the larger per direction.
         let mux = ic_with(crate::kinds::IC_74LS153, 17e-9, vec![(16e-9, 21e-9), (10e-9, 17e-9), (19e-9, 25e-9)]);
         let last = levels153(false, false, false, false, false);

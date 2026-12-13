@@ -152,6 +152,14 @@ pub fn is_combinational_ic(kind: u32) -> bool {
             | kinds::IC_74HC14
             | kinds::IC_74LS47
             | kinds::IC_74LS245
+            | kinds::IC_74LS02
+            | kinds::IC_74HC00
+            | kinds::IC_74HC02
+            | kinds::IC_74HC04
+            | kinds::IC_74HC08
+            | kinds::IC_74HC32
+            | kinds::IC_74HC86
+            | kinds::IC_74HC283
     )
 }
 
@@ -226,8 +234,8 @@ pub fn output_inputs(kind: u32, out: usize) -> Option<&'static [usize]> {
     const QUAD: [[usize; 2]; 4] = [[0, 1], [3, 4], [6, 7], [9, 10]];
     const HEX: [[usize; 1]; 6] = [[0], [2], [4], [6], [8], [10]];
     match kind {
-        kinds::IC_74LS00 | kinds::IC_74LS08 | kinds::IC_74LS32 | kinds::IC_74LS86 => OUT_QUAD3.iter().position(|&o| o == out).map(|k| &QUAD[k][..]),
-        kinds::IC_74LS04 | kinds::IC_74HC14 => OUT_HEX2.iter().position(|&o| o == out).map(|k| &HEX[k][..]),
+        kinds::IC_74LS00 | kinds::IC_74LS08 | kinds::IC_74LS32 | kinds::IC_74LS86 | kinds::IC_74LS02 | kinds::IC_74HC00 | kinds::IC_74HC02 | kinds::IC_74HC08 | kinds::IC_74HC32 | kinds::IC_74HC86 => OUT_QUAD3.iter().position(|&o| o == out).map(|k| &QUAD[k][..]),
+        kinds::IC_74LS04 | kinds::IC_74HC14 | kinds::IC_74HC04 => OUT_HEX2.iter().position(|&o| o == out).map(|k| &HEX[k][..]),
         _ => None,
     }
 }
@@ -238,11 +246,11 @@ pub fn output_inputs(kind: u32, out: usize) -> Option<&'static [usize]> {
 /// logic pins" table) alike. `&[]` for a kind this crate does not know.
 pub fn output_capable(kind: u32) -> &'static [usize] {
     match kind {
-        kinds::IC_74LS00 | kinds::IC_74LS08 | kinds::IC_74LS32 | kinds::IC_74LS86 => &OUT_QUAD3,
-        kinds::IC_74LS04 | kinds::IC_74HC14 => &OUT_HEX2,
+        kinds::IC_74LS00 | kinds::IC_74LS08 | kinds::IC_74LS32 | kinds::IC_74LS86 | kinds::IC_74LS02 | kinds::IC_74HC00 | kinds::IC_74HC02 | kinds::IC_74HC08 | kinds::IC_74HC32 | kinds::IC_74HC86 => &OUT_QUAD3,
+        kinds::IC_74LS04 | kinds::IC_74HC14 | kinds::IC_74HC04 => &OUT_HEX2,
         kinds::IC_74LS157 => &OUT_157,
         kinds::IC_74LS153 => &OUT_153,
-        kinds::IC_74LS283 => &OUT_283,
+        kinds::IC_74LS283 | kinds::IC_74HC283 => &OUT_283,
         kinds::IC_74HC138 => &OUT_138,
         kinds::IC_74LS47 => &OUT_47,
         kinds::IC_74LS245 => &OUT_245,
