@@ -129,8 +129,8 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "crystal",
   // W1h H4c: the thermistor (code 12), its body temperature a stepped state (R56 5).
   "thermistor",
-  // W3-D1, landed and not promoted: the diode and the Schottky (codes 35, 36), the `led` junction path with the
-  // diode literals (compile/diodes.ts, core/src/devices/diode.rs).
+  // W3-D1: the diode and the Schottky (codes 35, 36), the `led` junction path with the diode literals
+  // (compile/diodes.ts, core/src/devices/diode.rs); promoted by W3-D1f (CORE_SUPPORTED_KINDS).
   "diode",
   "schottky_diode",
 ]);
@@ -204,6 +204,10 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "led",
   "rgb_led",
   "bicolor_led",
+  // W3-D1f: the diode and the Schottky (codes 35, 36), promoted under R174: the diode skeleton within W0 of its fine
+  // reference at every harness sample; the Schottky shares its path and law.
+  "diode",
+  "schottky_diode",
   "seg7_cc",
   "seg7_ca",
   "ne555",
