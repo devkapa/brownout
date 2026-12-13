@@ -5013,11 +5013,13 @@ export class SimEngine {
         if (comp && isArduinoBoardKind(comp.kind)) this._avrHeldInReset.add(id);
         continue;
       }
-      // R176 (EDGEIC6): an AVR board that was held in reset (at or below AVR_RESET_V) is reset as the power returns,
-      // at this step's end: its start-up from reset counts from here, so it runs nothing in this step.
+      // R176 (EDGEIC6): an AVR board that was held in reset (at or below AVR_RESET_V) is reset as the power returns.
+      // EDGEIC6b: the reset boots at this step's start, the instant a load or a source change brought the power back
+      // (the core resets there too), and the board steps this step as a board loaded then does: the step runs down
+      // h of its start-up hold, so it runs nothing yet.
       if (this._avrHeldInReset.delete(id)) {
         this.resetArduino(id);
-        continue;
+        this._mcuBootSimTime.set(id, this.simTime - h + AVR_START_UP_S);
       }
       // EDGEIC5: an AVR board still in its start-up from reset runs nothing (its pins stay inputs); the core takes
       // the hold's whole cycles off its owed ones (holdStartUp), so the step the hold ends in runs only its rest, and
