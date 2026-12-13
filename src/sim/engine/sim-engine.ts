@@ -549,6 +549,14 @@ export interface EepromState {
   pendingAddr: number | null;
   pendingByte: number | null;
   pollReads: number;
+  /**
+   * The address latched when /WE and /CE were last both brought low (the later
+   * of their falling edges), which the write that ends the pulse stores to
+   * (AT28C16 doc 0540B p.2, AT28C256 doc 0006M sec 4.2); null outside a pulse
+   * (EDGEIC3). Absent in a snapshot from before it existed: the write then
+   * takes the address at its rising edge, as it used to.
+   */
+  latchedAddr?: number | null;
   /** /OE and /CE were both low at the last committed step; a read cycle is the false-to-true edge. */
   prevReadCycle: boolean;
   sdpEnabled: boolean;
@@ -3564,6 +3572,7 @@ export class SimEngine {
             pendingAddr: null,
             pendingByte: null,
             pollReads: 0,
+            latchedAddr: null,
             prevReadCycle: false,
             sdpEnabled,
             sdpUnlocked: false,

@@ -13592,6 +13592,26 @@
             "arduino_uno"
           ],
           "reason": "W4AVR-47: the core answers getIcState for the clocked ICs a board drives (74hc595 { shift, latch }, 74hc165 { shift }, cd4017 and 74ls161 { count }, 74hc74 { q1, q1n, q2 }, 74ls173 { q1..q4 }) through bo_engine_device_state's IC layouts; runs on the core through the adapter. Was: W4AVR-46: an API gap, not classic-internal: getIcState parity. The row reads a chip's registers through getIcState (shift, count, q1), the public engine API devolt's app calls (Inspector chip state), which the core answers for a limited supply's { reg } only; on the core it ran and its first failing assertion is that read"
+        },
+        {
+          "describe": "28C16 and 28C256 write timing (EDGEIC3)",
+          "name": "28c16: the address is latched on the falling edge of /WE, not the rising edge",
+          "status": "portable",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC3: an Arduino board and an EEPROM, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "28C16 and 28C256 write timing (EDGEIC3)",
+          "name": "28c256: the address is latched on the falling edge of /WE, not the rising edge",
+          "status": "portable",
+          "kinds": [
+            "28c256",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC3: an Arduino board and an EEPROM, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
         }
       ]
     },

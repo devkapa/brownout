@@ -301,3 +301,67 @@ describe("other chains of MCU-clocked chips", () => {
     expect(engine.getIcState("pi")?.shift?.toString(16)).toBe("b2");
   });
 });
+
+// EDGEIC3: 28C16/28C256 write timing against the datasheets (Atmel AT28C16 doc 0540B p.2 "Byte Write"; AT28C256 doc
+// 0006M sec 4.2 "Byte Write"): the address is latched on the later falling edge of /WE or /CE, the data on the first
+// rising edge, and the write cycle (tWC) runs from that rising edge.
+const DDRD = 0x0a;
+const PORTD = 0x0b;
+const avr3 = {
+  ...avr,
+  /** sbiw r24, 1 */
+  sbiwR24: 0x9701,
+  /** brne back to the sbiw just before it */
+  brneBack1: 0xf7f1,
+};
+/** A busy wait of 4n + 1 cycles (ldi r24/r25, then sbiw/brne n times). */
+const wait = (n: number): number[] => [avr3.ldi(24, n & 0xff), avr3.ldi(25, (n >> 8) & 0xff), avr3.sbiwR24, avr3.brneBack1];
+/** PORTB/DDRB: A0-A2 (D8-D10) low and /WE (D13) high, driven; DDRD = IO0-IO5 (D2-D7); 6 ms of quiet, then `body`, then a halt. */
+const writerHex = (body: number[]): string =>
+  intelHex([
+    // PORTB before DDRB, so /WE goes from its pull-up straight to driven high, without a pulse.
+    avr.ldi(16, 0x20), avr.out(PORTB, 16), avr.ldi(16, 0x27), avr.out(DDRB, 16),
+    avr.ldi(16, 0), avr.out(PORTD, 16), avr.ldi(16, 0xfc), avr.out(DDRD, 16),
+    ...wait(24000),
+    ...body,
+    avr.halt,
+  ]);
+/** One /WE-controlled byte write: data (6 bits on IO0-IO5) and address set with /WE high, then /WE low and high (8 cycles). */
+const weWrite = (addr: number, data: number): number[] => [
+  avr.ldi(16, (data & 0x3f) << 2), avr.out(PORTD, 16), avr.ldi(16, 0x20 | (addr & 7)), avr.out(PORTB, 16),
+  avr.cbi(PORTB, 5), avr.sbi(PORTB, 5),
+];
+
+/** A 28C16/28C256 with A0-A2 on D8-D10, IO0-IO5 on D2-D7 (IO6, IO7 low), /WE on D13 (10k pull-up), /CE low, /OE high. */
+function writerBoard(kind: "28c16" | "28c256", hex: string): SimCircuit {
+  const pins = kind === "28c16" ? PINS_28C16 : PINS_28C256;
+  const addrBits = kind === "28c16" ? 11 : 15;
+  const params: Record<string, number> = kind === "28c256" ? { sdpBypass: 1 } : {};
+  return {
+    components: [uno(hex), part("rom", kind, pins, params), part("r_we", "resistor", ["a", "b"], { resistance: 10e3 })],
+    wires: [
+      wire("uno", "5v", "r_we", "a"), wire("r_we", "b", "rom", "/we"),
+      wire("uno", "5v", "rom", "vcc"), wire("uno", "gnd", "rom", "gnd"),
+      wire("uno", "gnd", "rom", "/ce"), wire("uno", "5v", "rom", "/oe"), wire("uno", "d13", "rom", "/we"),
+      ...[0, 1, 2].map((bit) => wire("uno", `d${8 + bit}`, "rom", `a${bit}`)),
+      ...Array.from({ length: addrBits - 3 }, (_, i) => wire("uno", "gnd", "rom", `a${i + 3}`)),
+      ...Array.from({ length: 6 }, (_, bit) => wire("uno", `d${2 + bit}`, "rom", `io${bit}`)),
+      wire("uno", "gnd", "rom", "io6"), wire("uno", "gnd", "rom", "io7"),
+    ],
+  };
+}
+
+describe("28C16 and 28C256 write timing (EDGEIC3)", () => {
+  for (const kind of ["28c16", "28c256"] as const) {
+    it(`${kind}: the address is latched on the falling edge of /WE, not the rising edge`, () => {
+      // Data 0x15 at address 0; /WE falls; A0 rises 125 ns later (after tAH = 50 ns) while /WE is low; /WE rises.
+      const hex = writerHex([
+        avr.ldi(16, 0x15 << 2), avr.out(PORTD, 16),
+        avr.cbi(PORTB, 5), avr.sbi(PORTB, 0), avr.sbi(PORTB, 5),
+      ]);
+      const engine = runFixed(writerBoard(kind, hex), 100e-6, kind === "28c16" ? 8e-3 : 18e-3);
+      const bytes = eepromBytes(engine, "rom");
+      expect([bytes[0], bytes[1]]).toEqual([0x15, 0xff]);
+    });
+  }
+});

@@ -1752,11 +1752,19 @@ function replayEepromMcuEdges(
     { "/we": st.lastWeHigh ? 1 : 0, "/ce": st.lastCeHigh ? 1 : 0 },
     (pin) => (ctx.logicHigh(comp, pin, x, power) ? 1 : 0),
     (before, after) => {
+      const readAddr = (levels: Readonly<Record<string, 0 | 1>>): number => {
+        let a = 0;
+        for (let i = 0; i < addrBits; i++) if (levels[`a${i}`]) a |= 1 << i;
+        return a;
+      };
+      // The later falling edge of /WE and /CE latches the address, set up before it (EDGEIC3).
+      if (!after["/we"] && !after["/ce"] && (before["/we"] || before["/ce"])) st.latchedAddr = readAddr(before);
       const weLatch = after["/we"] && !before["/we"] && !before["/ce"] && before["/oe"];
       const ceLatch = after["/ce"] && !before["/ce"] && !before["/we"] && before["/oe"];
+      const latched = st.latchedAddr ?? null;
+      if (weLatch || ceLatch) st.latchedAddr = null;
       if (!(weLatch || ceLatch) || st.writeCompletesAt !== null) return;
-      let addr = 0;
-      for (let i = 0; i < addrBits; i++) if (before[`a${i}`]) addr |= 1 << i;
+      const addr = latched ?? readAddr(before);
       let data = 0;
       for (let b = 0; b < 8; b++) if (before[`io${b}`]) data |= 1 << b;
       if (consumeEepromWrite(st, addr, data)) {
@@ -1851,12 +1859,22 @@ export const eepromModel: DeviceModel = {
     const oeHigh = !oeLow;
     const weLatch = weRising && ceLow && oeHigh;
     const ceLatch = ceRising && !weHigh && oeHigh;
+    const readAddr = (): number => {
+      let a = 0;
+      for (let i = 0; i < addrBits; i++) {
+        if (ctx.logicHigh(comp, `a${i}`, x, power)) a |= (1 << i);
+      }
+      return a;
+    };
+    // The address is latched on the later falling edge of /WE and /CE, the
+    // data on the first rising edge (AT28C16 doc 0540B p.2 "Byte Write",
+    // AT28C256 doc 0006M sec 4.2; EDGEIC3).
+    if (!weHigh && ceLow && (st.lastWeHigh || st.lastCeHigh)) st.latchedAddr = readAddr();
+    const latched = st.latchedAddr ?? null;
+    if (weLatch || ceLatch) st.latchedAddr = null;
 
     if ((weLatch || ceLatch) && st.writeCompletesAt === null) {
-      let addr = 0;
-      for (let i = 0; i < addrBits; i++) {
-        if (ctx.logicHigh(comp, `a${i}`, x, power)) addr |= (1 << i);
-      }
+      const addr = latched ?? readAddr();
       let data = 0;
       for (let b = 0; b < 8; b++) {
         if (ctx.logicHigh(comp, `io${b}`, x, power)) data |= (1 << b);
