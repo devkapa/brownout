@@ -58,6 +58,7 @@
  * falling edge.
  */
 
+import { judgeFineReference } from "./fine-reference.js";
 import { runHandBoundEntry } from "./hand-bound.js";
 import os from "node:os";
 import path from "node:path";
@@ -745,14 +746,19 @@ function runStimuliEntry(entry: CorpusEntry, circuit: SimCircuit): EntryResult {
   // classic, before Richardson; and the core is held to that rail at every sample it replayed.
   const railSplit = entry.analytic?.kind === "psu-rail" ? explainAnalyticMismatches(entry, circuit, afterLag) : { explained: [], remaining: afterLag };
   const railCore = judgeStimuliAnalyticCore(entry, circuit, coreSamples);
-  const richardsonSplit = explainRichardsonMismatches(circuit, phases, railSplit.remaining);
+  // R174: an entry with a fine reference is judged against it before Richardson; every core sample of a covered
+  // target is held to it (fineSplit.coreOff), and classic's distance is recorded on each mismatch it explains.
+  const fineSplit = entry.fineReference
+    ? judgeFineReference(entry.fineReference, circuit, coreSamples, railSplit.remaining)
+    : { explained: [], remaining: railSplit.remaining, coreOff: [] };
+  const richardsonSplit = explainRichardsonMismatches(circuit, phases, fineSplit.remaining);
   // The run the registry judges against: the phases replayed, back to back.
   // The edits: phase i's `set` lands at the sum of the earlier phases' durations.
   const edits = phases.map((ph, i) => ({ atS: phases.slice(0, i).reduce((sum, q) => sum + q.durationS, 0), ids: (ph.set ?? []).map((x) => x.id) }));
   const comparedRun = { endS: phases.reduce((sum, ph) => sum + ph.durationS, 0), edits: edits.filter((e) => e.ids.length > 0) };
   const { known, unexplained: unexplainedRaw } = classifyMismatches(circuit, richardsonSplit.remaining, undefined, comparedRun);
-  const unexplained = [...unexplainedRaw, ...(ne555?.extra ?? []), ...railCore];
-  const knownDivergences = [...cmp.knownDivergences, ...lagKnown, ...railSplit.explained, ...richardsonSplit.explained, ...known.map(toKnownDivergenceHit)];
+  const unexplained = [...unexplainedRaw, ...(ne555?.extra ?? []), ...railCore, ...fineSplit.coreOff];
+  const knownDivergences = [...cmp.knownDivergences, ...lagKnown, ...railSplit.explained, ...fineSplit.explained, ...richardsonSplit.explained, ...known.map(toKnownDivergenceHit)];
 
   if (unexplained.length === 0) {
     return { status: "pass", kinds: entry.kinds, classicWallMs, coreWallMs, knownDivergences, ...errorStats };
