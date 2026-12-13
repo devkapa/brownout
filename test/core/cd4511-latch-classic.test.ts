@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
@@ -32,7 +33,9 @@ function board(kind: "arduino_uno" | "arduino_nano"): SimCircuit {
 function shown(engine: { step?(h: number): void; advance?(t: number): void; getNetV(): Record<string, number> }, net: (pin: string) => string, at: number[]): number[] {
   const out: number[] = [];
   let k = 0;
-  for (const t of at) {
+  for (const sketchT of at) {
+    // EDGEIC5: the board's first cycle runs AVR_START_UP_S after the load on both engines; `at` is the sketch's time.
+    const t = AVR_START_UP_S + sketchT;
     while ((k + 1) * H <= t + 1e-12) {
       k++;
       if (engine.step) engine.step(H);

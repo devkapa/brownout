@@ -11,7 +11,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
-import { setAvr8Module } from "../../src/sim/engine/arduino.js";
+import { setAvr8Module, AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 
 const FIXTURES = join(__dirname, "../sim/engine/__fixtures__");
 const hexOf = (name: string): string => readFileSync(join(FIXTURES, `${name}.hex`), "utf8");
@@ -39,7 +39,16 @@ function boardCircuit(kind: Board, hex: string, extra: Part[] = []): SimCircuit 
   } as SimCircuit;
 }
 
-const step = (e: Engine, i: number): void => (e instanceof SimEngine ? e.step(H) : e.advance(i * H));
+// EDGEIC5: both engines run a board's first cycle AVR_START_UP_S after the load. Step numbers are the sketch's own,
+// after an unrecorded lead of whole steps that covers the start-up (leadIn, right after the first load).
+const LEAD = Math.ceil(AVR_START_UP_S / H);
+const step = (e: Engine, i: number): void => (e instanceof SimEngine ? e.step(H) : e.advance((LEAD + i) * H));
+function leadIn(classic: SimEngine, core: CoreEngine): void {
+  for (let i = 1; i <= LEAD; i++) {
+    classic.step(H);
+    core.advance(i * H);
+  }
+}
 
 /** Steps both engines to `to` (in steps of H from `from`), calling `at(i)` before each step. */
 function runTo(engines: Engine[], from: number, to: number, at?: (i: number) => void): void {
@@ -64,6 +73,7 @@ describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () =>
       classic.load(circuit);
       const core = new CoreEngine();
       core.load(circuit);
+      leadIn(classic, core);
       let textClassic = "";
       let textCore = "";
       const evClassic: Array<{ cycle: number; t: number; value: number }> = [];
@@ -101,6 +111,7 @@ describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () =>
       classic.load(circuit);
       const core = new CoreEngine();
       core.load(circuit);
+      leadIn(classic, core);
       runTo([classic, core], 1, 400, (i) => {
         // Typed mid-run, twice, at instants the board has run past (it runs ahead up to 1 ms).
         if (i === 203) for (const e of [classic, core]) e.writeSerialInput("U1", "hello");
@@ -127,6 +138,7 @@ describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () =>
       classic.load(circuit);
       const core = new CoreEngine();
       core.load(circuit);
+      leadIn(classic, core);
       const reads: number[] = [];
       runTo([classic, core], 1, 400, (i) => {
         if (i === 203) for (const e of [classic, core]) e.writeSerialInput("U1", "hello");
@@ -157,6 +169,7 @@ describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () =>
       classic.load(circuit);
       const core = new CoreEngine();
       core.load(circuit);
+      leadIn(classic, core);
       runTo([classic, core], 1, 400);
       const key = (e: object) => JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k !== "t").sort(([a], [b]) => a.localeCompare(b))));
       const busClassic = classic.drainMcuBusEvents()["U1"] ?? [];
@@ -183,6 +196,7 @@ describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () =>
       classic.load(before);
       const core = new CoreEngine();
       core.load(before);
+      leadIn(classic, core);
       runTo([classic, core], 1, 500);
       // Drained once before the reload, so the marks travel with the board too.
       const firstClassic = classic.drainSerialOutput()["U1"] ?? "";

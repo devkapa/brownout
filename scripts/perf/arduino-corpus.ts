@@ -34,6 +34,12 @@
  * message. One line per board, then the timing table (ms of wall time
  * per simulated second: classic step(h), the core at the same h, and the core alone at 1/60 s frames).
  * Exit 0 when no board FAILs. Not shipped: scripts/ is outside the package `files` list.
+ *
+ * EDGEIC5 (2026-12, coordinator ruling 2026-12-13): on both engines every board runs its first cycle AVR_START_UP_S
+ * (16K CK + 14 CK + 65 ms = 66.024875 ms, ATmega328/P Atmel-42735B Table 13-4 p.52 on the boards' 0xFF low fuse)
+ * after power-up or reset, and a 28C16/28C256 takes no write in its 5 ms VCC power-on delay. Every sketch's timeline
+ * therefore sits ~66 ms later than before this change, on both engines together: intended and datasheet-backed, so
+ * the verdicts must stay AGREES, while identity.ts against a pre-EDGEIC5 build DIFFERS on these boards by design.
  */
 import fs from "node:fs";
 import { createRequire } from "node:module";
