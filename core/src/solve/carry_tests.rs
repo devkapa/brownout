@@ -572,11 +572,14 @@ fn a_reload_seeded_from_a_carry_runs_the_digital_side_on_unchanged() {
 fn an_eeprom_carried_onto_another_image_starts_afresh() {
     let p = counting_board();
     let mut e = Engine::load(&p).unwrap();
-    e.advance(2.3e-3).unwrap();
+    // The EEPROM takes no write in its 5 ms power-on delay (EDGEIC5): the
+    // take is that much later, five clock periods, the same phase.
+    let t = 2.3e-3 + crate::digital::memory::EEPROM_POWER_ON_DELAY_S;
+    e.advance(t).unwrap();
     let buf = take(&mut e);
     let mut q = p.clone();
     q.devices[6].blob[1 + 22] = 1.0; // another image
-    let mut seeded = reload(&q, &buf, 2.3e-3);
+    let mut seeded = reload(&q, &buf, t);
     // The layout from value 2: hash, length, /we and /ce history, then the
     // pending write's address, byte and completion.
     assert!(!one(&buf, carry::FAMILY_IC, 6).values[8].is_nan(), "a write was in flight");

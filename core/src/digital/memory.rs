@@ -73,6 +73,12 @@ pub struct EepromState {
     /// EDGEIC3). `None` outside a pulse. Not carried (`carry_values`): a
     /// state seeded mid-pulse writes to the address at its rising edge.
     latched_addr: Option<usize>,
+    /// The VCC power-on delay (EDGEIC5): no write is accepted before this
+    /// time. [`EEPROM_POWER_ON_DELAY_S`] at power-on (the simulation starts
+    /// at 0 with the supply up); `INFINITY` while the supply is below the
+    /// 3.8 V sense, which the first powered edges-live evaluation after it
+    /// turns into its own time plus the delay.
+    writes_from: f64,
 }
 
 /// Opaque tag for this family's one `FamilyOutput::timers` producer, an
@@ -109,6 +115,7 @@ impl MemState {
                 dirty: false,
                 prev_read_cycle: false,
                 latched_addr: None,
+                writes_from: EEPROM_POWER_ON_DELAY_S,
             })
         }
     }
@@ -129,10 +136,16 @@ pub fn power_lost(state: &mut MemState) -> bool {
     }
 }
 
-/// The EEPROMs' VCC sense: "When VCC is below 3.8 V (typical) the write
+/// The EEPROMs' VCC sense: "if VCC is below 3.8V (typical) the write
 /// function is inhibited" (AT28C16 Atmel doc 0540B p.2 "Write Protection";
 /// AT28C256 Atmel doc 0006M p.4 sec 4.6.1 "Hardware Data Protection").
 pub const EEPROM_WRITE_INHIBIT_V: f64 = 3.8;
+
+/// The EEPROMs' VCC power-on delay: "once VCC has reached 3.8V the device
+/// will automatically time out 5 ms (typical) before allowing a write"
+/// (AT28C16 doc 0540B p.2 "Write Protection" (b); AT28C256 doc 0006M p.4 sec
+/// 4.6.1 (b)). No write is accepted within it (EDGEIC5).
+pub const EEPROM_POWER_ON_DELAY_S: f64 = 5e-3;
 
 /// An unpowered EEPROM evaluated with edges live, its supply at `v_supply`
 /// (EDGEIC5). Below [`EEPROM_WRITE_INHIBIT_V`] no /WE or /CE edge starts or
@@ -148,6 +161,7 @@ pub fn eeprom_vcc_sense(state: &mut MemState, v_supply: f64) {
             st.last_we_high = true;
             st.last_ce_high = true;
             st.latched_addr = None;
+            st.writes_from = f64::INFINITY;
         }
     }
 }
@@ -484,6 +498,10 @@ fn evaluate_eeprom_into(ic: &IcRecord, state: &mut EepromState, reads: &[bool], 
     // Step 2-3: latch and SDP, edges live only (memories point 4.2-4.3).
     let mut newly_accepted_at: Option<f64> = None;
     if edges_live {
+        if state.writes_from == f64::INFINITY {
+            // Powered again after the supply was below the 3.8 V sense.
+            state.writes_from = now + EEPROM_POWER_ON_DELAY_S;
+        }
         let ce_high = !ce_low;
         let oe_high = !oe_low;
         let we_rising = we_high && !state.last_we_high;
@@ -500,7 +518,7 @@ fn evaluate_eeprom_into(ic: &IcRecord, state: &mut EepromState, reads: &[bool], 
             state.latched_addr = None;
         }
 
-        if (we_latch || ce_latch) && state.pending.is_none() {
+        if (we_latch || ce_latch) && state.pending.is_none() && now >= state.writes_from {
             let data = bits(reads, io_base, 8) as u8;
             let addr = latched.unwrap_or(addr);
             if consume_eeprom_write(state, sdp_enabled, addr, data) {
@@ -757,6 +775,7 @@ mod tests {
             dirty: false,
             prev_read_cycle: false,
             latched_addr: None,
+            writes_from: 0.0,
         }
     }
 
@@ -1402,6 +1421,7 @@ impl crate::snapshot::HeapBytes for EepromState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.prev_read_cycle, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.latched_addr, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.writes_from, w); }
         n
     }
 }

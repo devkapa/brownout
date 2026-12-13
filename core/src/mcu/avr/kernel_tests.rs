@@ -3,7 +3,7 @@
 
 use super::board::{AvrBoard, Stop};
 use super::gpio::PinState;
-use super::host::CLOCK_HZ;
+use super::host::{AVR_START_UP_S, CLOCK_HZ};
 use super::periph_tests::hex_words;
 use crate::engine::Engine;
 use crate::kinds;
@@ -42,6 +42,32 @@ fn d13_high(e: &Engine) -> bool {
 }
 
 #[test]
+fn the_start_up_delay_is_16k_ck_plus_14_ck_plus_65_ms_on_the_boards_fuses() {
+    // ATmega328/P Atmel-42735B Table 13-4 p.52 on low fuse 0xFF (EDGEIC5):
+    // 66.024875 ms at 16 MHz. Classic's AVR_START_UP_S pins the same bits.
+    assert_eq!(AVR_START_UP_S.to_bits(), 0x3FB0_E701_96D8_F4F9_u64, "{AVR_START_UP_S:e}");
+    assert!((AVR_START_UP_S - 66.024875e-3).abs() < 1e-15);
+}
+
+#[test]
+fn a_sketch_s_first_pin_write_comes_after_the_start_up_delay() {
+    // EDGEIC5: from power-up the ATmega328P waits out its start-up from
+    // reset (AVR_START_UP_S, 66.02 ms) before cycle 0, its pins inputs until
+    // then. Blink's first digitalWrite(13, HIGH) at its own time t0 shows at
+    // AVR_START_UP_S + t0, not at t0.
+    let mut b = AvrBoard::new(hex_words(BLINK));
+    while b.advance((0.1 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let t0 = b.take_edges().into_iter().find(|e| e.pin == 13 && e.state == PinState::High).map(|e| e.cycle as f64 / CLOCK_HZ).expect("blink drives D13 high");
+    let mut e = Engine::load(&uno(BLINK)).unwrap();
+    e.advance(t0 + 1e-6).unwrap();
+    assert!(!d13_high(&e), "D13 high at {} s, before the start-up delay ran out", t0 + 1e-6);
+    e.advance(AVR_START_UP_S + t0 - 1e-6).unwrap();
+    assert!(!d13_high(&e), "D13 high before {} s", AVR_START_UP_S + t0);
+    e.advance(AVR_START_UP_S + t0 + 1e-6).unwrap();
+    assert!(d13_high(&e), "D13 low after {} s", AVR_START_UP_S + t0);
+}
+
+#[test]
 fn a_board_in_the_kernel_drives_its_pins_at_the_program_s_edge_times() {
     let mut b = AvrBoard::new(hex_words(BLINK));
     while b.advance((2.5 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
@@ -50,6 +76,8 @@ fn a_board_in_the_kernel_drives_its_pins_at_the_program_s_edge_times() {
     assert!(edges.len() >= 4, "blink toggles D13 every 500 ms: {edges:?}");
     let mut e = Engine::load(&uno(BLINK)).unwrap();
     for &(t, high) in &edges {
+        // The board's cycle 0 runs AVR_START_UP_S after power-up (EDGEIC5).
+        let t = t + AVR_START_UP_S;
         e.advance(t - 1e-6).unwrap();
         assert_eq!(d13_high(&e), !high, "before the edge at {t}");
         e.advance(t + 1e-6).unwrap();
@@ -66,20 +94,22 @@ fn a_board_in_the_kernel_drives_its_pins_at_the_program_s_edge_times() {
 
 #[test]
 fn an_outage_stops_the_board_and_its_clock_resumes_at_power_up() {
+    // Engine times are the board's own plus its start-up delay (EDGEIC5).
+    const T: f64 = AVR_START_UP_S;
     let mut e = Engine::load(&uno(BLINK)).unwrap();
-    e.advance(1.2).unwrap();
+    e.advance(1.2 + T).unwrap();
     // 2.9 V is not above 3 V: the board stops and stamps nothing.
     e.set_params(&[(2, 0, 2.9)]).unwrap();
-    e.advance(1.25).unwrap();
+    e.advance(1.25 + T).unwrap();
     assert!(e.voltages()[15].abs() < 1e-9, "an unpowered board drives nothing");
-    e.advance(3.0).unwrap();
+    e.advance(3.0 + T).unwrap();
     assert!(e.voltages()[15].abs() < 1e-9);
     e.set_params(&[(2, 0, 5.0)]).unwrap();
     // Off from 1.2 to 3.0: the clock lost 1.8 s, so blink's 1.5 s edge comes
     // at 3.3 s.
     let mut b = AvrBoard::new(hex_words(BLINK));
     while b.advance((2.0 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
-    let after: Vec<f64> = b.take_edges().into_iter().filter(|x| x.pin == 13 && x.cycle as f64 / CLOCK_HZ > 1.2).map(|x| x.cycle as f64 / CLOCK_HZ + 1.8).collect();
+    let after: Vec<f64> = b.take_edges().into_iter().filter(|x| x.pin == 13 && x.cycle as f64 / CLOCK_HZ > 1.2).map(|x| x.cycle as f64 / CLOCK_HZ + 1.8 + T).collect();
     let t = after[0];
     e.advance(t - 1e-6).unwrap();
     let before = d13_high(&e);
@@ -143,7 +173,7 @@ fn a_supply_ramp_through_3_v_powers_the_board_up_at_the_crossing_instant() {
     // The instant each first holds, bisected over fresh engines (one
     // advance each, so no step grid lands on it by construction).
     let first = |holds: &dyn Fn(&Engine) -> bool| {
-        let (mut a, mut b) = (0.0f64, t_up + first_high + 1e-3);
+        let (mut a, mut b) = (0.0f64, t_up + AVR_START_UP_S + first_high + 1e-3);
         while b - a > 1e-10 {
             let m = 0.5 * (a + b);
             let mut e = Engine::load(&p).unwrap();
@@ -156,7 +186,8 @@ fn a_supply_ramp_through_3_v_powers_the_board_up_at_the_crossing_instant() {
     // Loose: the engine integrates the RC; the exact claim is the next one.
     assert!((up - t_up).abs() < 1e-3 * t_up, "the RC ramp crosses 3 V at {up}, analytically {t_up}");
     let high = first(&d13_high);
-    assert!((high - (up + first_high)).abs() < 1e-9, "blink's first HIGH at {high}: the board's own {first_high} after power-up at {up}");
+    // The start-up delay counts from the power-up (EDGEIC5).
+    assert!((high - (up + AVR_START_UP_S + first_high)).abs() < 1e-9, "blink's first HIGH at {high}: the board's own {first_high} after its start-up delay from power-up at {up}");
 }
 
 const INT_EDGES: &str = include_str!("../../../../test/sim/engine/__fixtures__/int_edges.hex");
@@ -170,9 +201,10 @@ fn an_int0_input_is_watched_and_interrupts_at_its_crossing() {
     let mut p = uno(INT_EDGES);
     p.devices.push(dev(kinds::CAPACITOR, 25, &[4, 0], vec![1e-6, 0.0, 0.0]));
     let mut e = Engine::load(&p).unwrap();
-    e.advance(0.05).unwrap();
+    // 50 ms into the sketch, after the board's start-up delay (EDGEIC5).
+    let t0 = 0.05 + AVR_START_UP_S;
+    e.advance(t0).unwrap();
     assert!(!d13_high(&e));
-    let t0 = 0.05;
     e.set_params(&[(1, 0, 5.0)]).unwrap();
     // 1 kohm || 1 Mohm into 1 uF, toward 5 V * 1M / (1M + 1k).
     let r: f64 = 1000.0 * 1e6 / (1e6 + 1000.0);
@@ -207,11 +239,12 @@ fn a_crossing_just_after_int0_is_enabled_is_taken_at_its_instant() {
     assert!(t_w > 2e-3 && t_w < 2.2e-3, "{t_w}");
     let r: f64 = 1000.0 * 1e6 / (1e6 + 1000.0);
     let v_inf: f64 = 5.0 * 1e6 / (1e6 + 1000.0);
-    let tau = (t_w + 30e-6) / -(1.0 - 3.0 / v_inf).ln();
+    // The engine runs the board's cycle 0 at AVR_START_UP_S (EDGEIC5).
+    let tau = (AVR_START_UP_S + t_w + 30e-6) / -(1.0 - 3.0 / v_inf).ln();
     let mut p = uno(INT_EDGES);
     p.devices[1].params[0] = 5.0;
     p.devices.push(dev(kinds::CAPACITOR, 25, &[4, 0], vec![tau / r, 0.0, 0.0]));
-    let cross = t_w + 30e-6;
+    let cross = AVR_START_UP_S + t_w + 30e-6;
     let mut e = Engine::load(&p).unwrap();
     e.advance(cross - 2e-6).unwrap();
     assert!(!d13_high(&e), "before the crossing at {cross}");
@@ -230,7 +263,8 @@ fn a_rolled_back_watch_change_puts_the_solver_s_watch_back() {
     let mut p = uno(INT_EDGES);
     p.devices.push(dev(kinds::CAPACITOR, 25, &[4, 0], vec![1e-6, 0.0, 0.0]));
     let mut e = Engine::load(&p).unwrap();
-    e.advance(0.05).unwrap();
+    // 50 ms into the sketch, after the board's start-up delay (EDGEIC5).
+    e.advance(0.05 + AVR_START_UP_S).unwrap();
     let s = e.debug_solver_concrete_mut();
     assert!(s.debug_board_watch(4, DeviceId(0)).0, "INT0 enabled watches D2");
     let token = s.begin_instant();
@@ -239,7 +273,7 @@ fn a_rolled_back_watch_change_puts_the_solver_s_watch_back() {
     s.rollback_instant(token);
     assert!(s.debug_board_watch(4, DeviceId(0)).0, "the rolled-back disable is undone");
     e.set_params(&[(1, 0, 5.0)]).unwrap();
-    e.advance(0.06).unwrap();
+    e.advance(0.06 + AVR_START_UP_S).unwrap();
     assert!(d13_high(&e), "the ISR still answers D2");
 }
 
@@ -259,7 +293,8 @@ fn unwatching_a_board_pin_drops_the_supplier_its_watch_added() {
     p.devices.push(dev(kinds::CAPACITOR, 27, &[24, 0], vec![1e-6, 0.0, 0.0]));
     p.options.force_stepped = true;
     let mut e = Engine::load(&p).unwrap();
-    e.advance(0.05).unwrap();
+    // 50 ms into the sketch, after the board's start-up delay (EDGEIC5).
+    e.advance(0.05 + AVR_START_UP_S).unwrap();
     let s = e.debug_solver_concrete_mut();
     assert_ne!(s.partition_of_node(4), s.partition_of_node(24));
     s.debug_add_supplier(4, 24);
@@ -487,8 +522,12 @@ fn run_mode(load: &dyn Fn() -> Engine, stop_per_read: bool, end: f64, step: f64,
 }
 
 /// Both runs of `load`; they must agree at every look. The batched run's
-/// mask is returned.
+/// mask is returned. `end` and the edits' times are the sketch's own: the
+/// board's cycle 0 runs AVR_START_UP_S after the load (EDGEIC5), so both
+/// move by that much (the looks through the start-up must agree too).
 fn agree(name: &str, load: &dyn Fn() -> Engine, end: f64, step: f64, edits: &[(f64, Edit)], boards: &[u32]) -> u32 {
+    let edits: Vec<(f64, Edit)> = edits.iter().map(|(t, x)| (t + AVR_START_UP_S, x.clone())).collect();
+    let (end, edits) = (end + AVR_START_UP_S, &edits[..]);
     let (want, _) = run_mode(load, true, end, step, edits, boards);
     let (got, mask) = run_mode(load, false, end, step, edits, boards);
     assert_eq!(got.len(), want.len());
@@ -623,7 +662,7 @@ fn batched_reads_agree_with_read_stops_on_a_moving_supply() {
     params[sg::ENABLED] = 1.0;
     p.devices[2] = Device { kind: kinds::SIGNAL_GEN, component_index: 2, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
     p.devices.push(dev(kinds::VOLTAGE_SOURCE, 25, &[5, 0], vec![3.0]));
-    let (stop, _) = run_mode(&|| Engine::load(&p).unwrap(), true, 0.05, 1e-3, &[], &[0]);
+    let (stop, _) = run_mode(&|| Engine::load(&p).unwrap(), true, 0.05 + AVR_START_UP_S, 1e-3, &[], &[0]);
     let shown: Vec<bool> = stop.iter().map(|(_, v)| f64::from_bits(v[15]) > 2.5).collect();
     assert!(shown.iter().any(|&h| h) && shown.iter().any(|&h| !h), "D13 echoes D3 HIGH and LOW: {shown:?}");
     let mask = agree("triangle supply", &|| Engine::load(&p).unwrap(), 0.05, 1e-3, &[], &[0]);
@@ -645,7 +684,8 @@ fn batched_reads_agree_with_read_stops_on_a_moving_supply() {
 /// keeps the new mask: it stops at its reads of D3 as the charge crosses.
 #[test]
 fn batched_reads_agree_with_read_stops_after_a_reload_changes_the_mask() {
-    let t = 0.0071;
+    // 7.1 ms into the sketch, after the board's start-up delay (EDGEIC5).
+    let t = 0.0071 + AVR_START_UP_S;
     let load = |stop: bool| {
         let first = run_first(stop, t);
         move || {

@@ -29,6 +29,46 @@ use super::gpio::PinState;
 
 pub const CLOCK_HZ: f64 = 16e6;
 
+/// The Uno's and Nano's low fuse, 0xFF (Arduino AVR boards 1.8.7 boards.txt,
+/// `uno.bootloader.low_fuses` and both `nano.menu.cpu.atmega328*` entries):
+/// CKSEL[3:0] = 1111, low power crystal 8.0-16.0 MHz, and SUT[1:0] = 11
+/// (ATmega328/P datasheet Atmel-42735B 11/2016, Table 31-7 p.349-350, Table
+/// 13-3 p.51). EDGEIC5.
+pub const AVR_LOW_FUSE: u8 = 0xFF;
+
+/// The start-up from reset a low-power-crystal low fuse selects, in seconds
+/// at `CLOCK_HZ` and VCC = 5.0 V: ATmega328/P Atmel-42735B Table 13-4 p.52,
+/// the row CKSEL0 and SUT[1:0] pick, start-up time plus the additional delay
+/// from reset. The 65 ms and 4.1 ms are the watchdog-oscillator time-outs
+/// (8K and 512 cycles, Table 13-2 p.50). Sec 13.2.2 p.50: from reset "the
+/// start-up sequence for the clock includes both the time-out delay and the
+/// start-up time". Only CKSEL[3:1] = 100-111 (low power crystal) is modelled;
+/// any other clock source fails the build.
+pub const fn avr_start_up_s(low_fuse: u8) -> f64 {
+    assert!((low_fuse & 0x0F) >> 1 >= 0b100, "not a low power crystal CKSEL");
+    let cksel0 = low_fuse & 1;
+    let sut = (low_fuse >> 4) & 0b11;
+    // (start-up CK, reset CK, reset time-out s) per Table 13-4.
+    let (start_ck, reset_ck, time_out_s) = match (cksel0, sut) {
+        (0, 0b00) => (258, 14, 4.1e-3),
+        (0, 0b01) => (258, 14, 65e-3),
+        (0, 0b10) => (1024, 14, 0.0),
+        (0, 0b11) => (1024, 14, 4.1e-3),
+        (1, 0b00) => (1024, 14, 65e-3),
+        (1, 0b01) => (16 * 1024, 14, 0.0),
+        (1, 0b10) => (16 * 1024, 14, 4.1e-3),
+        _ => (16 * 1024, 14, 65e-3),
+    };
+    time_out_s + (start_ck + reset_ck) as f64 / CLOCK_HZ
+}
+
+/// The board's start-up from reset on its fuses: "Crystal Oscillator, slowly
+/// rising power", 16K CK + 14 CK + 65 ms = 66.024875 ms at 16 MHz. The
+/// board's cycle 0 runs this long after its power-up or reset, its pins
+/// inputs until then. Classic's twin is src/sim/engine/arduino.ts
+/// AVR_START_UP_S; the two must agree exactly.
+pub const AVR_START_UP_S: f64 = avr_start_up_s(AVR_LOW_FUSE);
+
 /// The longest the board runs ahead without a stop (1 ms): an idle sketch
 /// still comes back to the kernel each millisecond, so a power loss or a
 /// later phase's interrupt input is never more than this behind.
@@ -901,7 +941,8 @@ impl BoardHost {
         for (pin, s) in self.shown.iter_mut().enumerate() {
             *s = self.board.drive_state(pin);
         }
-        self.origin_time = now;
+        // The reset time-out and start-up (EDGEIC5): cycle 0 runs then.
+        self.origin_time = now + AVR_START_UP_S;
         self.origin_cycle = 0;
         self.spans.clear();
         self.pending = Some(Pending { at: now, stop: Stop::Deadline });
