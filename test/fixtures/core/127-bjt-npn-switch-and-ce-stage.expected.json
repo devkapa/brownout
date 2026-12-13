@@ -1,0 +1,8 @@
+{
+  "$comment": [
+    "W3-T2c: two catalog NPNs (bjt-npn, Is 1e-14, betaF 100, VA 75) on a 12 V rail. q1 is a low-side switch: a 0/5 V pulse (2.5 ms delay, 5 ms wide, 10 ms period, 1 us edges) drives its base through 10 kohm, 1 kohm collector load, so it swings between cut-off and saturation (about 0.43 mA base, 11.8 mA collector). q2 is a divider-biased common-emitter stage (47k/10k, rc 4.7k, re 1k), forward active at about 1.4 mA, an Early slope in play.",
+    "No capacitor: every sample is a DC point of the law, so core and classic must agree within W0 everywhere, edges included (the harness samples off the edges). The collector currents stay under the catalog's 600 mA i_c_max, so neither engine warns."
+  ],
+  "status": "pass",
+  "durationS": 0.03
+}

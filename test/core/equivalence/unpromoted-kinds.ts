@@ -69,13 +69,13 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     kind: "bjt_npn",
     ruling: "R174",
     reason:
-      "Implemented by W3-T1 on the device kernel (R120). Within W0 of the fine reference at every host step of six cadences (bjt-equivalence.test.ts, worst 0.95 W0) and of ngspice on the common-emitter stage (.op 1.1e-5 V, .tran 0.014 % of swing), but transistor_overcurrent has no Rust producer, so it is not promoted.",
+      "Implemented by W3-T1 on the device kernel (R120). Within W0 of the fine reference at every host step of six cadences (bjt-equivalence.test.ts, worst 0.95 W0), of ngspice on the common-emitter stage (.op 1.1e-5 V, .tran 0.014 % of swing) and of classic on fixture 127; transistor_overcurrent has its Rust producer since W3-T2c (records match classic, transistor-overcurrent.test.ts). Not promoted: it goes with bjt_pnp, whose saturated switch leaves a KCL residual in the core's solve (synthetic/128 row), a solver defect that grows with node potential and is not shown absent for the NPN.",
   },
   {
     kind: "bjt_pnp",
     ruling: "R174",
     reason:
-      "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0). It waits for transistor_overcurrent with bjt_npn.",
+      "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0), and its overcurrent warning matches classic's (W3-T2c). Not promoted: fixture 128's saturated high-side switch is 7.1 W0 off classic on its collector current (synthetic/128 row).",
   },
   // W3-T2: the MOSFETs on the device kernel. Ruling R177: every charge starts discharged at load, so classic's DC gate
   // seed is a ruled divergence and the start-up is judged against a fine reference (ngspice .tran UIC, RK4), not classic.
@@ -83,12 +83,12 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     kind: "nmos",
     ruling: "R177",
     reason:
-      "Implemented by W3-T2 on the device kernel (R120), level 1 with Cgs/Cgd and the body diode; waits for transistor_overcurrent.",
+      "Implemented by W3-T2 on the device kernel (R120), level 1 with Cgs/Cgd and the body diode; its overcurrent warning matches classic's (W3-T2c). Not promoted: the start-up window after load (W3-T2b NOTES: 10.6 W0 at 1 us on the ngspice power-on, gate current up to 24 W0 in the first 100 us).",
   },
   {
     kind: "pmos",
     ruling: "R177",
-    reason: "Implemented by W3-T2 with nmos's law at the opposite polarity; waits for transistor_overcurrent with nmos.",
+    reason: "Implemented by W3-T2 with nmos's law at the opposite polarity; its overcurrent warning matches classic's (W3-T2c); waits for the start-up window with nmos.",
   },
 ];
 
@@ -105,6 +105,21 @@ export interface NotYetRow {
 
 /** Both-engine comparisons that fail by design, one row per entry. */
 export const NOT_YET_ROWS: readonly NotYetRow[] = [
+  // W3-T2c: brownout's own fixture 01 runs on both engines since nmos and pmos joined CORE_IMPLEMENTED_KINDS (W3-T2b).
+  // Its four misses are the series LC branch's current, the inductor's R147 offset; its transistors agree.
+  {
+    entry: "brownout-fixture/01-passive-sensor-transistor-lab",
+    kind: "inductor",
+    numbers:
+      "t = 0: elementI.ind_choke core 5.0e-9 A, classic 0 (5.0 W0); t = 2.5 ms: cap_filter, ind_choke and r_lc_damp core 6.02e-8 A, classic 3.589e-7 A (2.99e-7 A, about 220 W0). No node voltage and no transistor misses.",
+  },
+  // W3-T2c: fixture 128's saturated PNP (its sidecar holds the open item).
+  {
+    entry: "synthetic/128-bjt-pnp-switch-and-ce-stage",
+    kind: "bjt_pnp",
+    numbers:
+      "7.5 and 15 ms, q1 saturated: elementI.q1 core -1.19897e-2 A, classic -1.19045e-2 A (8.5e-5 A, 7.1 W0); elementI.vcc -1.39622e-2 against -1.38761e-2 A. At the core's voltages the law gives 1.19897e-2 A where rc carries 1.19043e-2 A (an 85 uA KCL residual); classic's voltages satisfy it.",
+  },
   // W3-T2 (R177): the MOS skeletons against classic. Classic is not the reference for a MOSFET's charge (R177); these
   // rows hold the measured distance so a change on either side shows.
   {
