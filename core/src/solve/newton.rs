@@ -290,8 +290,9 @@ where
 /// next iteration, when KCL fails) solves, so a solve whose first passing
 /// iterate also satisfies KCL runs the same stamps, factors and iterations
 /// as [`solve_limited_on`] and returns the same float; without `polish` it
-/// adds that one stamp. `limiting = false` runs no `limit` at all (a
-/// partition without a kernel).
+/// adds that one stamp. A passing step within [`NEWTON_ABS`] on every node
+/// is not checked (W3-T2e: its residual is second order in that step), so
+/// without `polish` it then adds nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_checked_on<F, L, C>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, mut stamp: F, mut limit: L, mut currents: C) -> Result<(NewtonResult, lu::LuFactorization), String>
 where
@@ -311,16 +312,22 @@ where
     if !linear {
         limit(&mut x, None);
     }
-    let mut scale = vec![-1.0; n];
+    // Sized at the first check: most solves pass on a step below `NEWTON_ABS`
+    // and never check (below).
+    let mut scale: Vec<f64> = Vec::new();
     let mut iterations = 0u32;
-    // The factors of the iteration whose voltage step passed, `x` its iterate.
-    let mut passed: Option<lu::LuFactorization> = None;
+    // The factors of the iteration whose voltage step passed, `x` its
+    // iterate, and whether every node's step was within `NEWTON_ABS` alone.
+    let mut passed: Option<(lu::LuFactorization, bool)> = None;
     loop {
         let mut a = vec![0.0; size * size];
         let mut b = vec![0.0; size];
         stamp(&x, &mut a, &mut b);
-        if let Some(factors) = passed.take() {
-            if kcl_within(size, n, &a, &b, &x, &mut scale, &mut currents) {
+        if let Some((factors, small)) = passed.take() {
+            if small || {
+                scale.resize(n, -1.0);
+                kcl_within(size, n, &a, &b, &x, &mut scale, &mut currents)
+            } {
                 if polish {
                     iterations += 1;
                     let (mut polished, polish_factors) = factor_solve(size, a, b, hub)?;
@@ -337,18 +344,31 @@ where
         let (mut solved, factors) = factor_solve(size, a, b, hub)?;
         let limited = !linear && limit(&mut solved, Some(&x));
         let mut converged = !forced_unconverged && !limited;
+        let mut small = true;
         for k in 0..n {
             let (new, old) = (solved[k], x[k]);
-            if (new - old).abs() > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
+            let step = (new - old).abs();
+            if step > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
                 converged = false;
             }
+            small &= step <= NEWTON_ABS;
         }
         x = solved;
         if linear {
             return Ok((NewtonResult { x, iterations, converged: true }, factors));
         }
         if converged {
-            passed = Some(factors);
+            // W3-T2e: a passing step within `NEWTON_ABS` on every node needs no
+            // KCL check. The iterate solved the system linearised about the
+            // last one, so its residual is that linearisation's error, second
+            // order in the step: a junction's 0.5 i (dx / Vt)^2, 7e-10 i at
+            // 1 uV, far inside `KCL_REL` i. Only a step the relative term
+            // passed (0fe9f31's 10.6 mV at 11.3 V) is checked; the check run
+            // on every passing step cost +0.2 % of the SAP-1's instructions.
+            if small && !polish {
+                return Ok((NewtonResult { x, iterations, converged: true }, factors));
+            }
+            passed = Some((factors, small));
             continue;
         }
         if iterations >= max_iterations {
@@ -626,6 +646,29 @@ mod tests {
         assert_eq!(result.iterations, 1);
         assert!(result.converged);
         assert!((result.x[0] - 10.0).abs() < 1e-12);
+    }
+
+    /// W3-T2e: a passing step within `NEWTON_ABS` on every node is not KCL
+    /// checked (its residual is second order in the step), with or without
+    /// the polish; the answer is the one the voltage test alone gives.
+    #[test]
+    fn t2e_a_step_within_the_absolute_tolerance_runs_no_kcl_check() {
+        let stamp = |_x: &[f64], a: &mut [f64], b: &mut [f64]| {
+            a[0] = 1.0 / 1000.0;
+            b[0] = 10.0 / 1000.0;
+        };
+        for polish in [false, true] {
+            let checks = std::cell::Cell::new(0u32);
+            let currents = |_x: &[f64], scale: &mut [f64]| {
+                checks.set(checks.get() + 1);
+                scale[0] = 0.0;
+            };
+            // Nonlinear in name: iteration 1 steps 10 V, iteration 2 steps 0.
+            let (r, _) = solve_checked_on(1, 1, &[0.0], false, polish, None, stamp, |_, _| false, currents).unwrap();
+            assert!(r.converged && (r.x[0] - 10.0).abs() < 1e-12);
+            assert_eq!(r.iterations, 2 + u32::from(polish));
+            assert_eq!(checks.get(), 0, "polish {polish}: a 0 V step was KCL checked");
+        }
     }
 
     #[test]

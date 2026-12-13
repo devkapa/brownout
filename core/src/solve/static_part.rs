@@ -3035,19 +3035,34 @@ impl StaticPartitionSolver {
         if self.kernels_in(p_idx).is_some() {
             return self.newton_in_kernels(p_idx, now, drivers, gated, flips);
         }
-        self.newton_in_m::<NoKernels>(p_idx, now, drivers, gated, flips)
+        if !self.junctions[p_idx].is_empty() {
+            return self.newton_in_junctions(p_idx, now, drivers, gated, flips);
+        }
+        self.newton_in_m::<NoKernels, false>(p_idx, now, drivers, gated, flips)
     }
 
     /// [`Self::newton_in`] for a partition holding a device kernel, kept out
     /// of line so the `NoKernels` body compiles as before (D-K section 6).
     #[inline(never)]
     fn newton_in_kernels(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
-        self.newton_in_m::<WithKernels>(p_idx, now, drivers, gated, flips)
+        self.newton_in_m::<WithKernels, true>(p_idx, now, drivers, gated, flips)
+    }
+
+    /// [`Self::newton_in`] for a partition holding a junction and no kernel,
+    /// out of line for the same reason (W3-T2e): with the KCL-checked solve
+    /// compiled into the `NoKernels` body the SAP-1 cost +0.35 % instructions
+    /// over 7c605c8 at the same iteration count, +0.22 % with it out of line.
+    #[inline(never)]
+    fn newton_in_junctions(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+        self.newton_in_m::<NoKernels, true>(p_idx, now, drivers, gated, flips)
     }
 
     /// [`Self::newton_in`]'s body, stamping kernels when `M` says so. A
     /// kernel partition is polished once, as a junction one is (D-K 1.3).
-    fn newton_in_m<M: KernelMode>(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], mut flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+    /// `CHECKED`: the partition holds a kernel or a junction, so its solve
+    /// converges on KCL at their rows too (W3-T2d); `false` only for one
+    /// holding neither, which runs the loop it always ran.
+    fn newton_in_m<M: KernelMode, const CHECKED: bool>(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], mut flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
         let size = self.partitions[p_idx].len();
         let cold = std::mem::take(&mut self.cold_start[p_idx]);
         let x0: Vec<f64> = self.partitions[p_idx].iter().map(|&n| if cold { 0.0 } else { self.voltages[n] }).collect();
@@ -3096,33 +3111,37 @@ impl StaticPartitionSolver {
             // N1V item 2: a kernel partition limits each iterate through its
             // kinds' `limit`; every other one runs the loop it always ran.
             // W3-T2d: a partition holding a kernel or a junction converges on
-            // KCL at those devices' rows too, not on the voltage step alone.
-            let junctions = &self.junctions[p_idx];
-            let bnd = Bnd::new(&self.voltages);
-            let junction_currents = |x: &[f64], scale: &mut [f64]| {
-                for j in junctions.iter() {
-                    let v = pin_voltage(&j.anode, x, &bnd) - pin_voltage(&j.cathode, x, &bnd);
-                    let i = (j.law.current(v) + led::GMIN_D * v).abs();
-                    for pin in [&j.anode, &j.cathode] {
-                        if let Some(l) = pin.local.filter(|&l| l < scale.len()) {
-                            scale[l] = scale[l].max(i);
+            // KCL at those devices' rows too, not on the voltage step alone
+            // (`CHECKED`, constant per entry, so the IC-only body is as before).
+            debug_assert!(CHECKED || (!M::ON && self.junctions[p_idx].is_empty()));
+            let result = if CHECKED {
+                let junctions = &self.junctions[p_idx];
+                let bnd = Bnd::new(&self.voltages);
+                let junction_currents = |x: &[f64], scale: &mut [f64]| {
+                    for j in junctions.iter() {
+                        let v = pin_voltage(&j.anode, x, &bnd) - pin_voltage(&j.cathode, x, &bnd);
+                        let i = (j.law.current(v) + led::GMIN_D * v).abs();
+                        for pin in [&j.anode, &j.cathode] {
+                            if let Some(l) = pin.local.filter(|&l| l < scale.len()) {
+                                scale[l] = scale[l].max(i);
+                            }
                         }
                     }
-                }
-            };
-            let result = if M::ON {
-                let set = self.kernels_in(p_idx).expect("a kernel partition");
-                let currents = |x: &[f64], scale: &mut [f64]| {
-                    junction_currents(x, scale);
-                    set.for_each_terminal_at(x, &bnd, |pin, i, _| {
-                        if let Some(l) = pin.local.filter(|&l| l < scale.len()) {
-                            scale[l] = scale[l].max(i.abs());
-                        }
-                    });
                 };
-                newton::solve_checked_on(size, size, &x0, false, polish, hub, stamp, |new, old| set.limit(new, old, &bnd), currents)
-            } else if !junctions.is_empty() {
-                newton::solve_checked_on(size, size, &x0, false, polish, hub, stamp, |_, _| false, junction_currents)
+                if M::ON {
+                    let set = self.kernels_in(p_idx).expect("a kernel partition");
+                    let currents = |x: &[f64], scale: &mut [f64]| {
+                        junction_currents(x, scale);
+                        set.for_each_terminal_at(x, &bnd, |pin, i, _| {
+                            if let Some(l) = pin.local.filter(|&l| l < scale.len()) {
+                                scale[l] = scale[l].max(i.abs());
+                            }
+                        });
+                    };
+                    newton::solve_checked_on(size, size, &x0, false, polish, hub, stamp, |new, old| set.limit(new, old, &bnd), currents)
+                } else {
+                    newton::solve_checked_on(size, size, &x0, false, polish, hub, stamp, |_, _| false, junction_currents)
+                }
             } else {
                 newton::solve_keeping_factors_on(size, size, &x0, false, polish, hub, stamp)
             };
