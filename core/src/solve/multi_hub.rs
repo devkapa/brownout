@@ -144,7 +144,9 @@ impl JointRails {
             order: graph.order.clone(),
             u: graph.hubs.iter().map(|h| h.nominal).collect(),
             draw: vec![0.0; k],
-            t: 0.0,
+            // W3-H4: a host reloads at its previous time (`startTimeS`): the
+            // cells' charge advances from there, not from 0.
+            t: program.options.start_time,
             version: 0,
             due: None,
         };
@@ -283,6 +285,28 @@ impl JointRails {
         }
         due.is_finite().then_some(due)
     }
+
+    /// W3-H4: a joint cell's state in the README's battery layout (classic's
+    /// `getBatteryState`), projected to `now` on the held draw and committed
+    /// nowhere, as `hub_device_state` does for a one-hub cell. `None` for a
+    /// device that is not a joint cell.
+    fn cell_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
+        let j = self.devices.iter().position(|&d| d == device)?;
+        let m = self.models[j].as_ref()?;
+        let state = m.advance(&self.soc[j], self.draw[j] * (now - self.t).max(0.0)).state;
+        out.clear();
+        out.extend([state.soc, m.emf(state.soc), m.resistance(state.soc), m.capacity_coulombs() * state.soc, state.discharged, state.rejected]);
+        Some(out.len())
+    }
+
+    /// W3-H4: a carried battery record's counters for a joint cell (its
+    /// charge came in as the record's `soc0`, `carry::with_carried_soc`).
+    fn seed_cell(&mut self, device: usize, v: &[f64]) {
+        if let Some(j) = self.devices.iter().position(|&d| d == device).filter(|&j| self.models[j].is_some()) {
+            self.soc[j].discharged = v[4];
+            self.soc[j].rejected = v[5];
+        }
+    }
 }
 
 /// The sub-program section `s` solves: the program with every device of
@@ -314,7 +338,12 @@ impl MultiHubSolver {
         let graphs = if sections.joint.iter().any(|&j| j) { crate::rail_graph::rail_graphs(program) } else { Vec::new() };
         let mut joint = Vec::with_capacity(sections.count);
         for s in 0..sections.count as u32 {
-            let rails = if sections.joint[s as usize] { Some(Box::new(JointRails::new(program, &sections, s, &graphs)?)) } else { None };
+            let mut rails = if sections.joint[s as usize] { Some(Box::new(JointRails::new(program, &sections, s, &graphs)?)) } else { None };
+            if let Some(j) = rails.as_mut() {
+                for r in records.iter().filter(|r| crate::carry::known(r) && r.family == crate::carry::FAMILY_BATTERY) {
+                    j.seed_cell(r.device, r.values);
+                }
+            }
             let sub = section_program(program, &sections, s);
             let sub = match &rails {
                 Some(j) => j.substitute(sub),
@@ -356,13 +385,14 @@ impl MultiHubSolver {
         // A joint section's partitions solve once at the nominal rails, so
         // its first draws are read from a solve, then its rails settle.
         let mut readers = Vec::new();
+        let t0 = program.options.start_time;
         for s in 0..m.parts.len() {
             if m.joint[s].is_some() {
                 let p = &mut m.parts[s];
                 let all: Vec<PartitionId> = (0..p.partition_count() as u32).map(PartitionId).collect();
                 let drivers = Rc::clone(&p.driver_snapshot);
-                p.resolve_dirty_into(&all, 0.0, &drivers, &mut readers).map_err(BoError::unsupported_topology)?;
-                m.settle_joint(s, 0.0, &mut readers).map_err(BoError::unsupported_topology)?;
+                p.resolve_dirty_into(&all, t0, &drivers, &mut readers).map_err(BoError::unsupported_topology)?;
+                m.settle_joint(s, t0, &mut readers).map_err(BoError::unsupported_topology)?;
             }
         }
         m.merge_voltages();
@@ -880,7 +910,13 @@ impl PartitionSolver for MultiHubSolver {
     }
 
     fn device_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
-        self.parts[self.device_owner(device)].device_state(device, now, out)
+        let s = self.device_owner(device);
+        // W3-H4: a joint cell is a voltage source inside its section; its
+        // state is the joint rails'.
+        if let Some(n) = self.joint[s].as_ref().and_then(|j| j.cell_state(device, now, out)) {
+            return Some(n);
+        }
+        self.parts[s].device_state(device, now, out)
     }
 
     fn take_settle_change(&mut self) -> bool {
@@ -1037,6 +1073,17 @@ impl PartitionSolver for MultiHubSolver {
                     all.push((r.device, buf[at..at + len].to_vec()));
                 }
                 at += len;
+            }
+            // W3-H4: a joint cell's battery record, as a one-hub cell's.
+            if let Some(j) = self.joint[s].as_ref() {
+                let mut state = Vec::new();
+                for &d in &j.devices {
+                    if j.cell_state(d, now, &mut state).is_some() {
+                        let mut words = Vec::new();
+                        crate::carry::push(&mut words, d, crate::carry::FAMILY_BATTERY, &state);
+                        all.push((d, words));
+                    }
+                }
             }
         }
         all.sort_by_key(|(d, _)| *d);

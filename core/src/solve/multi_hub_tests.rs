@@ -332,3 +332,70 @@ fn a_cell_and_a_limited_supply_on_one_tee_settle_in_cc_and_out() {
     let v = cv.voltages();
     agree(v[1], 12.0, "the supply at its setpoint");
 }
+
+/// The two-cell tee of the joint tests, with 1 mAh cells that drain visibly.
+fn joint_tee() -> Program {
+    program(3, vec![battery(0, 1, 0, 9.0, 0.5, 1e-3), resistor(1, 1, 2, 10.0), battery(2, 2, 0, 5.0, 0.2, 1e-3), resistor(3, 2, 0, 100.0)])
+}
+
+/// W3-H4: a joint cell reports its state (classic's `getBatteryState`, the
+/// README's battery layout `[soc, OCV, R, remaining C, discharged,
+/// rejected]`): full at load, and after 0.2 s of about 0.38 A out of 3.6 C
+/// a lower charge whose OCV and R put its rail where the solve has it,
+/// `u1 = OCV - R i1`, within the `RAIL_DRIFT_V` the rail is held between its
+/// events. Reading it changes nothing.
+#[test]
+fn a_joint_cell_reports_its_state_of_charge() {
+    let mut e = Engine::load(&joint_tee()).expect("loads as joint rails");
+    assert_eq!(e.device_state(0).expect("a joint cell has state"), &[1.0, 9.0, 0.5, 3.6, 0.0, 0.0]);
+    e.advance(0.2).unwrap();
+    let s = e.device_state(0).expect("a joint cell has state").to_vec();
+    assert!(s[0] < 0.99 && s[0] > 0.9, "{s:?}");
+    agree(s[1], 9.0 * s[0], "OCV on the linear table");
+    agree(s[3], 3.6 * s[0], "remaining charge");
+    agree(s[4], 3.6 * (1.0 - s[0]), "discharged");
+    let v = e.voltages().to_vec();
+    let i1 = (v[1] - v[2]) / 10.0;
+    let i_cell = -e.currents()[0];
+    agree(i_cell.abs(), i1.abs(), "the cell's current is the tie's");
+    let drop = s[1] - s[2] * i1;
+    assert!((v[1] - drop).abs() <= crate::rails::RAIL_DRIFT_V, "the rail is the cell's OCV less its drop: {} vs {drop}", v[1]);
+    assert_eq!(e.device_state(0).unwrap().to_vec(), s, "polling twice reads the same");
+    // Cell 2 is driven backwards through the tie: it rejects the recharge
+    // (about 0.32 A for 0.2 s) and stays full.
+    let s2 = e.device_state(2).expect("the other joint cell has state").to_vec();
+    assert!(s2.len() == 6 && s2[0] == 1.0 && s2[5] > 0.05, "{s2:?}");
+}
+
+/// W3-H4: a joint cell's charge is carried: the take holds a battery record
+/// for each joint cell, and a reload from it at the run's time (as a host
+/// reloads, `startTimeS`) starts at the run's charge (not full), agrees at
+/// the carry, and continues the run.
+#[test]
+fn a_joint_cells_charge_is_carried() {
+    let mut run = Engine::load(&joint_tee()).expect("loads as joint rails");
+    run.advance(0.1).unwrap();
+    let carry = run.carry_take().unwrap().to_vec();
+    let cells: Vec<usize> = crate::carry::records(&carry).unwrap().iter().filter(|r| r.family == crate::carry::FAMILY_BATTERY).map(|r| r.device).collect();
+    assert_eq!(cells, vec![0, 2], "a battery record per joint cell");
+    let (s0, s2) = (run.device_state(0).unwrap().to_vec(), run.device_state(2).unwrap().to_vec());
+    let mut p = joint_tee();
+    p.carry = carry;
+    p.options.start_time = run.time();
+    let mut resumed = Engine::load(&p).expect("a carried joint board loads");
+    let (r0, r2) = (resumed.device_state(0).unwrap().to_vec(), resumed.device_state(2).unwrap().to_vec());
+    for (n, (got, want)) in r0.iter().zip(&s0).chain(r2.iter().zip(&s2)).enumerate() {
+        assert!((got - want).abs() <= 1e-12 * (1.0 + want.abs()), "state word {n}: {got} vs {want}");
+    }
+    for (n, (&got, &want)) in resumed.voltages().iter().zip(run.voltages()).enumerate() {
+        assert!((got - want).abs() <= 1e-4 + 1e-3 * want.abs(), "at the carry, node {n}: {got} vs {want}");
+    }
+    assert_eq!(resumed.time(), run.time());
+    run.advance(0.2).unwrap();
+    resumed.advance(0.2).unwrap();
+    for (n, (&got, &want)) in resumed.voltages().iter().zip(run.voltages()).enumerate() {
+        assert!((got - want).abs() <= 1e-4 + 1e-3 * want.abs(), "0.1 s on, node {n}: {got} vs {want}");
+    }
+    let (a, b) = (resumed.device_state(0).unwrap()[0], run.device_state(0).unwrap()[0]);
+    assert!((a - b).abs() <= 1e-6, "soc 0.1 s on: {a} vs {b}");
+}

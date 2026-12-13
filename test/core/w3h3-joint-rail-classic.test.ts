@@ -149,3 +149,60 @@ describe("W3-H3: joint rails that need stage 2 decline", () => {
     core.dispose();
   });
 });
+
+/**
+ * W3-H4: a joint cell reports `getBatteryState` (it reported none: inside its
+ * section it is a voltage source), and its charge carries across a reload
+ * (it restarted full). The board is the two draining cells; the reference is
+ * classic at 1 us (R174, as above: classic at 1 ms lags the charge by a step).
+ */
+describe("W3-H4: a joint cell's state", () => {
+  const drain = (): SimCircuit => tee(cell("bat1", 9, 0.5, 1e-5), cell("bat2", 6, 0.2, 2e-5), 100, 47, 220, 330, 150);
+  const FINE = 1e-6;
+
+  it("getBatteryState follows classic's fine reference every 1 ms", () => {
+    const circuit = drain();
+    const [ref, core] = [new SimEngine(), new CoreEngine()];
+    ref.load(circuit);
+    core.load(circuit);
+    for (let k = 1; k <= 20; k++) {
+      for (let j = 0; j < Math.round(1e-3 / FINE); j++) ref.step(FINE);
+      core.advance(k * 1e-3);
+      for (const id of ["bat1", "bat2"]) {
+        const want = ref.getBatteryState(id)!;
+        const got = core.getBatteryState(id);
+        expect(got, `${id} at ${k} ms`).toBeDefined();
+        expect(got!.profileId).toBe(want.profileId);
+        expect(Math.abs(got!.openCircuitVoltageV - want.openCircuitVoltageV), `${id} OCV at ${k} ms`).toBeLessThanOrEqual(w0v(want.openCircuitVoltageV));
+        // Charge in coulombs, held to W0's relative part of what has moved.
+        for (const key of ["dischargedCoulombs", "rejectedRechargeCoulombs", "remainingCapacityCoulombs"] as const) {
+          expect(Math.abs(got![key] - want[key]), `${id} ${key} at ${k} ms`).toBeLessThanOrEqual(1e-9 + 1e-3 * Math.abs(want[key]));
+        }
+      }
+    }
+    expect(core.getBatteryState("bat1")!.soc).toBeLessThan(0.98);
+    core.dispose();
+  });
+
+  it("a reload carries the joint cells' charge and continues the run", () => {
+    const [run, cut] = [new CoreEngine(), new CoreEngine()];
+    run.load(drain());
+    cut.load(drain());
+    run.advance(10e-3);
+    cut.advance(10e-3);
+    const before = ["bat1", "bat2"].map((id) => cut.getBatteryState(id)!);
+    cut.load(drain());
+    ["bat1", "bat2"].forEach((id, n) => {
+      const after = cut.getBatteryState(id)!;
+      expect(Math.abs(after.soc - before[n]!.soc), `${id} soc across the reload`).toBeLessThanOrEqual(1e-12);
+      expect(after.dischargedCoulombs).toBe(before[n]!.dischargedCoulombs);
+    });
+    run.advance(20e-3);
+    cut.advance(20e-3);
+    const [rv, cv] = [run.getNetV(), cut.getNetV()];
+    for (const net of Object.keys(rv)) expect(Math.abs((cv[net] ?? Number.NaN) - rv[net]!), `net ${net} 10 ms on`).toBeLessThanOrEqual(w0v(rv[net]!));
+    for (const id of ["bat1", "bat2"]) expect(Math.abs(cut.getBatteryState(id)!.soc - run.getBatteryState(id)!.soc), `${id} soc 10 ms on`).toBeLessThanOrEqual(1e-6);
+    run.dispose();
+    cut.dispose();
+  });
+});
