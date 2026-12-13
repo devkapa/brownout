@@ -121,6 +121,16 @@ describe("the harness runs every skeleton on both engines", () => {
     expect(problems).toEqual([]);
   });
 
+  it("the 74LS153 skeleton passes with its select-delay divergence used only in the 25 ns after each select edit (DLY2b)", () => {
+    const outcome = run.skeletonOutcomes.find(({ skeleton }) => skeleton.spec.kind === "74ls153")!;
+    expect(outcome.result.status).toBe("pass");
+    const hits = "knownDivergences" in outcome.result ? outcome.result.knownDivergences : [];
+    const used = hits.filter((h) => h.divergenceId === "r167-phase2-74ls153-datasheet-select-delay");
+    // The select edits land at 0.01 s (sa) and 0.02 s (sb); each hit is the sample 20.001 ns after, inside the 25 ns.
+    expect(used.map((h) => h.mismatch.id)).toEqual(["u1/1y", "u1/2y"]);
+    used.forEach((h, i) => expect(h.mismatch.sampleTime - 0.01 * (i + 1)).toBeCloseTo(20.001e-9, 15));
+  });
+
   it("every named not-yet row (unpromoted-kinds.ts) names a skeleton of an unpromoted kind that carries that kind, with numbers", () => {
     for (const row of NOT_YET_ROWS.filter((r) => r.entry.startsWith("skeleton/"))) { // a synthetic fixture's row is held by its sidecar's expected-fail (equivalence.test.ts, assertion a)
       const outcome = run.skeletonOutcomes.find((o) => o.skeleton.entry.id === row.entry);

@@ -747,7 +747,9 @@ function runStimuliEntry(entry: CorpusEntry, circuit: SimCircuit): EntryResult {
   const railCore = judgeStimuliAnalyticCore(entry, circuit, coreSamples);
   const richardsonSplit = explainRichardsonMismatches(circuit, phases, railSplit.remaining);
   // The run the registry judges against: the phases replayed, back to back.
-  const comparedRun = { endS: phases.reduce((sum, ph) => sum + ph.durationS, 0) };
+  // The edits: phase i's `set` lands at the sum of the earlier phases' durations.
+  const edits = phases.map((ph, i) => ({ atS: phases.slice(0, i).reduce((sum, q) => sum + q.durationS, 0), ids: (ph.set ?? []).map((x) => x.id) }));
+  const comparedRun = { endS: phases.reduce((sum, ph) => sum + ph.durationS, 0), edits: edits.filter((e) => e.ids.length > 0) };
   const { known, unexplained: unexplainedRaw } = classifyMismatches(circuit, richardsonSplit.remaining, undefined, comparedRun);
   const unexplained = [...unexplainedRaw, ...(ne555?.extra ?? []), ...railCore];
   const knownDivergences = [...cmp.knownDivergences, ...lagKnown, ...railSplit.explained, ...richardsonSplit.explained, ...known.map(toKnownDivergenceHit)];

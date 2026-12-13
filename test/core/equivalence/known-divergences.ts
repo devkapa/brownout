@@ -58,6 +58,7 @@
 import { buildCoreNodes, corePinKey, type CoreNodeBuild } from "../../../src/core/compile/topology.js";
 import { icPinMap } from "../../../src/sim/engine/digital.js";
 import { specsForComponent, thresholdsFor, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { datasheetPairS } from "../../../src/parts/datasheet-delays.js";
 import { collectClassicSamples } from "./sample.js";
 import type { Mismatch } from "./types.js";
 
@@ -331,11 +332,24 @@ export interface KnownDivergence {
    * Set only where the ruling covers the loads' draw (R61 (a)'s row).
    */
   readonly excusesLoadFailuresAndSupply?: boolean;
+  /**
+   * When set, the registration explains a mismatch only at a sample time inside one of these windows (DLY2b: a
+   * ruled delay seen only right after an edit). An empty list explains nothing.
+   */
+  readonly windows?: (circuit: SimCircuit, run?: ComparedRun) => readonly DivergenceWindow[];
 }
 
 /** The run a mismatch list was compared over: from load to `endS` simulated seconds. */
 export interface ComparedRun {
   readonly endS: number;
+  /** The param edits the run replayed: at `atS`, the ids of the components a phase's `set` changed (stimuli phases). */
+  readonly edits?: readonly { readonly atS: number; readonly ids: readonly string[] }[];
+}
+
+/** A stretch of simulated time, `[fromS, untilS]`, closed at both ends. */
+export interface DivergenceWindow {
+  readonly fromS: number;
+  readonly untilS: number;
 }
 
 /** `pinId` is on the datum/gnd net (node 0), or on a net some ideal `voltage_source` at 0 V also sits on — either way, held LOW regardless of anything else in the circuit. */
@@ -874,12 +888,41 @@ export const KNOWN_DIVERGENCES: readonly KnownDivergence[] = [
       "classic's own instants. A select edit that drops a Y is sampled 20.001 ns after the edit, just after classic's " +
       "commit and before the core's 25 ns select tPHL lands: the core still shows the old level there (DLY2: the P0-IC " +
       "skeleton's 1y at 0.010000020001 s and 2y at 0.020000020001 s, classic 0, core 1), and agrees from the next " +
-      "sample on. Correct-and-documented by the datasheet delays, not a bug in either engine.",
+      "sample on. Correct-and-documented by the datasheet delays, not a bug in either engine. Scoped (DLY2b) to the " +
+      "window from each edit on a 74LS153 select net to the edit plus the 25 ns select tPHL; anywhere else a 153 " +
+      "output must agree.",
     seeds: (circuit) => circuit.components.filter((c) => c.kind === "74ls153").map((c) => ({ componentId: c.id, outputPins: new Set(["1y", "2y"]) })),
+    windows: ls153SelectWindows,
   },
 ];
 
 // ─── Classification ─────────────────────────────────────────────────────────
+
+/** No windows: always. Otherwise inside one of them (1 ps of slack each side for the phase sums' rounding). */
+function inWindows(windows: readonly DivergenceWindow[] | undefined, t: number): boolean {
+  return windows === undefined || windows.some((w) => t >= w.fromS - 1e-12 && t <= w.untilS + 1e-12);
+}
+
+/**
+ * DLY2b: the windows in which a 74LS153's select path has not landed on the core: from each replayed edit of a
+ * component on one of its select nets (A, B) to the edit plus the table's slower select figure (25 ns tPHL).
+ */
+function ls153SelectWindows(circuit: SimCircuit, run?: ComparedRun): DivergenceWindow[] {
+  const select = datasheetPairS("74ls153", "select");
+  if (!select || !run?.edits?.length) return [];
+  const lagS = Math.max(select[0], select[1]);
+  const built = buildCoreNodes(circuit);
+  const selectNodes = new Set<number>();
+  for (const c of circuit.components.filter((x) => x.kind === "74ls153")) {
+    for (const pin of ["a", "b"]) {
+      const n = built.pinNode.get(corePinKey(c.id, pin));
+      if (n !== undefined && n !== 0) selectNodes.add(n);
+    }
+  }
+  const onSelect = (id: string) =>
+    circuit.components.find((c) => c.id === id)?.pins.some((p) => selectNodes.has(built.pinNode.get(corePinKey(id, p.id)) ?? -1)) ?? false;
+  return run.edits.filter((e) => e.ids.some(onSelect)).map((e) => ({ fromS: e.atS, untilS: e.atS + lagS }));
+}
 
 export interface DivergenceMatch {
   readonly mismatch: Mismatch;
@@ -1114,13 +1157,14 @@ export function classifyMismatches(
   const cones = registry.map((divergence) => ({
     divergence,
     cone: computeDivergenceCone(circuit, divergence.seeds(circuit, run)),
+    windows: divergence.windows?.(circuit, run),
   }));
   const live = cones.filter(({ cone }) => cone.components.size > 0 || cone.seedPins.size > 0 || cone.nets.size > 0);
 
   const known: DivergenceMatch[] = [];
   const unexplained: Mismatch[] = [];
   for (const mismatch of mismatches) {
-    const hit = live.find(({ cone }) => mismatchIsInCone(circuit, built, cone, mismatch));
+    const hit = live.find(({ cone, windows }) => inWindows(windows, mismatch.sampleTime) && mismatchIsInCone(circuit, built, cone, mismatch));
     if (hit) known.push({ mismatch, divergence: hit.divergence });
     else unexplained.push(mismatch);
   }
