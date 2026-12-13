@@ -42,7 +42,7 @@ import {
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
 import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, pulseVoltage } from "./digital.js";
-import { ARDUINO_IO_PINS, AVR_START_UP_CYCLES, AVR_START_UP_S, type PinEvent } from "./arduino.js";
+import { ARDUINO_IO_PINS, AVR_RESET_V, AVR_START_UP_CYCLES, AVR_START_UP_S, type PinEvent } from "./arduino.js";
 import { type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, mcuFactory } from "./mcu.js";
 import { type I2cDevice, Ssd1306 } from "./i2c-devices.js";
 import { Bmp280 } from "./bmp280.js";
@@ -3116,6 +3116,9 @@ export class SimEngine {
     for (const id of [...this._mcuClocks.keys()]) {
       if (!circuit.components.some((c) => c.id === id)) this._mcuClocks.delete(id);
     }
+    for (const id of [...this._avrHeldInReset]) {
+      if (!circuit.components.some((c) => c.id === id)) this._avrHeldInReset.delete(id);
+    }
 
     const prevCaps = this.state.caps;
     const prevCapsI = this.state.capsI;
@@ -5007,6 +5010,13 @@ export class SimEngine {
         mcu.clearStepPinEvents?.();
         const still = mcu.clock?.();
         if (still) this._mcuClockLost(id, mcu, still.cycles, h);
+        if (comp && isArduinoBoardKind(comp.kind)) this._avrHeldInReset.add(id);
+        continue;
+      }
+      // R176 (EDGEIC6): an AVR board that was held in reset (at or below AVR_RESET_V) is reset as the power returns,
+      // at this step's end: its start-up from reset counts from here, so it runs nothing in this step.
+      if (this._avrHeldInReset.delete(id)) {
+        this.resetArduino(id);
         continue;
       }
       // EDGEIC5: an AVR board still in its start-up from reset runs nothing (its pins stay inputs); the core takes
@@ -5997,6 +6007,8 @@ export class SimEngine {
    * and on resetArduino, from the simulation time the core booted at.
    */
   private _mcuClocks = new Map<string, { mcu: MicrocontrollerCore; spans: Array<{ fromCycle: number; origin: number }> }>();
+  /** R176 (EDGEIC6): AVR boards found unpowered (held in reset) at an advance and not yet powered again. */
+  private _avrHeldInReset = new Set<string>();
 
   private _mcuClockFor(id: string, mcu: MicrocontrollerCore) {
     let clock = this._mcuClocks.get(id);
@@ -6968,7 +6980,7 @@ export class SimEngine {
     const gndNode = this._pinNode(comp.id, "gnd");
     const vcc = xGuess ? this._vAt(xGuess, vccNode) : this._netVoltageForPin(comp.id, "5v");
     const gnd = xGuess ? this._vAt(xGuess, gndNode) : this._netVoltageForPin(comp.id, "gnd");
-    return vcc - gnd > 3.0;
+    return vcc - gnd > AVR_RESET_V;
   }
 
   /** Whether an MCU board is powered enough to run. The Pico is USB(VBUS)-powered

@@ -123,6 +123,20 @@ export const AVR_START_UP_CYCLES = avrStartUpCycles(AVR_LOW_FUSE);
 /** AVR_START_UP_CYCLES in seconds (66.024875 ms), for display and tests only; the core's AVR_START_UP_S twin. */
 export const AVR_START_UP_S = AVR_START_UP_CYCLES / CLOCK_HZ;
 
+/**
+ * R176 (EDGEIC6): the board runs while v(5v) - v(gnd) is strictly above this; at or below it the ATmega328P is held
+ * in reset. The Uno's and Nano's extended fuse is 0xFD (Arduino AVR boards 1.8.7 boards.txt: uno.bootloader.
+ * extended_fuses, nano.menu.cpu.atmega328.bootloader.extended_fuses), BODLEVEL[2:0] = 101: the brown-out detector
+ * resets the chip below VBOT, 2.7 V typical (2.5 min, 2.9 max; ATmega328/P datasheet Atmel-42735B 11/2016, Table
+ * 32-8 BODLEVEL Fuse Coding, p.370-371). That is above the power-on reset threshold VPOT (1.5 V typical rising, 1.0 V
+ * falling, Table 32-7 p.370), so with BOD enabled VBOT alone decides. The 50 mV BOD hysteresis (VHYST, Table 32-7) is
+ * not modelled: one threshold at the typical VBOT. When the power returns the board resets (SimEngine.resetArduino:
+ * EEPROM kept, data space zero-filled by the new core, where real SRAM holds undefined values), takes
+ * AVR_START_UP_CYCLES and runs the sketch from address 0. The core's twin is core/src/digital/power.rs
+ * BOARD_POWERED_V; the two must agree.
+ */
+export const AVR_RESET_V = 2.7;
+
 // Flash size for ATmega328P: 32 KiB = 0x8000 16-bit words.
 const FLASH_WORDS = 0x8000;
 const EEPROM_BYTES = 1024;

@@ -317,3 +317,47 @@ describe("MCU board bus event times across a power loss (W4AVR-26)", () => {
     });
   }
 });
+
+describe("R176 (EDGEIC6): an AVR board resets at or below VBOT and starts its sketch over when the power returns", () => {
+  // boot_count counts its boots in EEPROM byte 0 and prints "boot n" (9600 baud). Uno/Nano extended fuse 0xFD:
+  // BOD at VBOT 2.7 V typical (ATmega328/P 42735B Table 32-8); VPOT 1.5 V typical rising (Table 32-7).
+  const BOOT = readFileSync(join(FIXTURES, "boot_count.hex"), "utf8");
+  const said = (e: Engine): string => e.drainSerialOutput()["U1"] ?? "";
+  for (const kind of BOARDS) {
+    for (const [what, low] of [["the battery pulled and restored", 0], ["a dip to 2.0 V, below VBOT and above VPOT", 2.0]] as const) {
+      it(`${kind}: ${what}: the sketch boots again after the start-up from reset, its EEPROM kept, on both engines`, () => {
+        const [classic, core] = pair(supplied(kind, 5, BOOT));
+        const both = [classic, core];
+        runTo(both, 1000);
+        for (const e of both) {
+          expect(said(e)).toBe("boot 1\r\n");
+          expect(e.readMcuEeprom("U1")![0]).toBe(1);
+        }
+        for (const e of both) e.load(supplied(kind, low, BOOT));
+        runTo(both, 1500);
+        for (const e of both) e.load(supplied(kind, 5, BOOT));
+        const back = k;
+        // Inside the start-up from reset the board runs nothing.
+        runTo(both, back + LEAD - 20);
+        for (const e of both) expect(said(e), "nothing inside the start-up").toBe("");
+        runTo(both, back + LEAD + 1000);
+        for (const e of both) {
+          expect(said(e), "the sketch ran again from address 0").toBe("boot 2\r\n");
+          expect(e.readMcuEeprom("U1")![0], "the EEPROM kept boot 1").toBe(2);
+        }
+      });
+    }
+
+    it(`${kind}: a sag to 2.8 V, above VBOT, leaves the board running on both engines`, () => {
+      const [classic, core] = pair(supplied(kind, 5));
+      const both = [classic, core];
+      runTo(both, 500);
+      for (const e of both) uart(e);
+      for (const e of both) e.load(supplied(kind, 2.8));
+      runTo(both, 1500);
+      const during = both.map((e) => uart(e));
+      for (const u of during) expect(u.length, "bytes printed during the sag").toBeGreaterThan(5);
+      expectSameUart(during[0]!, during[1]!, 5);
+    });
+  }
+});
