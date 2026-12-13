@@ -193,7 +193,7 @@ function replayMcuWrites(
   pins: readonly string[],
   levels: Record<string, 0 | 1>,
   solved: (pin: string) => 0 | 1,
-  onWrite: (before: Readonly<Record<string, 0 | 1>>, after: Readonly<Record<string, 0 | 1>>) => void,
+  onWrite: (before: Readonly<Record<string, 0 | 1>>, after: Readonly<Record<string, 0 | 1>>, key: McuReplayKey | null) => void,
   feedback?: OwnOutputFeedback,
   report?: McuReplayReport,
 ): Record<string, 0 | 1> {
@@ -217,7 +217,7 @@ function replayMcuWrites(
         next[pin] = level;
       }
       if (!next) return;
-      onWrite(current, next);
+      onWrite(current, next, key);
       current = next;
       report?.sink.record(key, report.outputs(current));
     }
@@ -230,9 +230,9 @@ function replayMcuWrites(
     for (const { pin, level } of edges.groups[g]!) {
       if (level !== null) next[pin] = level;
     }
-    onWrite(current, next);
-    current = next;
     const key = edges.keys?.[g] ?? null;
+    onWrite(current, next, key);
+    current = next;
     report?.sink.record(key, report.outputs(current));
     settle(key);
   }
@@ -1751,7 +1751,11 @@ function replayEepromMcuEdges(
     pins,
     { "/we": st.lastWeHigh ? 1 : 0, "/ce": st.lastCeHigh ? 1 : 0 },
     (pin) => (ctx.logicHigh(comp, pin, x, power) ? 1 : 0),
-    (before, after) => {
+    (before, after, key) => {
+      // When this write happened: its cycle's distance before the end of the
+      // MCU step, which the pass replaying it stands at (EDGEIC3).
+      const at = key && edges.clock ? ctx.simTime() - (edges.clock.cycles - key.cycle) / edges.clock.hz : ctx.simTime();
+      completeEepromWriteIfDue(st, at, addrBits);
       const readAddr = (levels: Readonly<Record<string, 0 | 1>>): number => {
         let a = 0;
         for (let i = 0; i < addrBits; i++) if (levels[`a${i}`]) a |= 1 << i;
@@ -1770,11 +1774,29 @@ function replayEepromMcuEdges(
       if (consumeEepromWrite(st, addr, data)) {
         st.pendingAddr = addr;
         st.pendingByte = data;
-        st.writeCompletesAt = ctx.simTime() + EEPROM_T_WC[kind];
+        st.writeCompletesAt = at + EEPROM_T_WC[kind];
         st.pollReads = 0;
       }
     },
   );
+}
+
+/**
+ * Finish a write cycle whose tWC has run out by `at` (the image takes the
+ * byte, polling ends). A replayed write is checked at its own edge's time,
+ * so a write in the cycle's last microseconds is still ignored and one just
+ * after it is accepted, wherever the step boundaries fall (EDGEIC3).
+ */
+function completeEepromWriteIfDue(st: EepromState, at: number, addrBits: number): void {
+  if (st.writeCompletesAt === null || at < st.writeCompletesAt) return;
+  if (st.pendingAddr !== null && st.pendingByte !== null) {
+    st.bytes[st.pendingAddr & ((1 << addrBits) - 1)] = st.pendingByte & 0xff;
+    st.dirty = true;
+  }
+  st.writeCompletesAt = null;
+  st.pendingAddr = null;
+  st.pendingByte = null;
+  st.pollReads = 0;
 }
 
 export const eepromModel: DeviceModel = {
@@ -1834,21 +1856,13 @@ export const eepromModel: DeviceModel = {
     const addrBits = comp.kind === "28c16" ? 11 : 15;
     const addrMask = (1 << addrBits) - 1;
 
-    if (st.writeCompletesAt !== null && ctx.simTime() >= st.writeCompletesAt) {
-      if (st.pendingAddr !== null && st.pendingByte !== null) {
-        st.bytes[st.pendingAddr & addrMask] = st.pendingByte & 0xff;
-        st.dirty = true;
-      }
-      st.writeCompletesAt = null;
-      st.pendingAddr = null;
-      st.pendingByte = null;
-      st.pollReads = 0;
-    }
-
     // An MCU's pulses inside its last step come first (EDGEIC). They leave
     // /WE and /CE where the MCU left them, so the step-end read below finds
-    // an edge only on a control the MCU does not drive.
+    // an edge only on a control the MCU does not drive. Each replayed write
+    // finishes a due write cycle at its own time (EDGEIC3), and the step's
+    // end finishes one after them.
     const replayed = replayEepromMcuEdges(ctx, comp, x, power, st);
+    completeEepromWriteIfDue(st, ctx.simTime(), addrBits);
     if (replayed) {
       st.lastWeHigh = replayed["/we"] === 1;
       st.lastCeHigh = replayed["/ce"] === 1;

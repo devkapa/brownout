@@ -132,6 +132,13 @@ export interface McuInputEdges {
    * Groups are in key order. Absent on a handout built outside this engine.
    */
   readonly keys?: ReadonlyArray<McuReplayKey>;
+  /**
+   * The MCU's clock where the step that made these edges ended (EDGEIC3), so
+   * a part can place a group's cycle in time: it happened
+   * (cycles - key.cycle) / hz before the pass that replays it. Absent on a
+   * handout built outside this engine.
+   */
+  readonly clock?: { readonly cycles: number; readonly hz: number };
 }
 
 /** The order of one McuInputEdges group within an MCU step (EDGEIC). */

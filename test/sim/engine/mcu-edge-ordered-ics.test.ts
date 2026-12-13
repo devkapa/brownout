@@ -364,4 +364,15 @@ describe("28C16 and 28C256 write timing (EDGEIC3)", () => {
       expect([bytes[0], bytes[1]]).toEqual([0x15, 0xff]);
     });
   }
+
+  it("28c16: the write cycle runs from the /WE pulse, so writes tWC + 20 us apart all land, and writes tWC - 20 us apart land every other one", () => {
+    // tWC = 0.5 ms (EEPROM_T_WC). A write is 8 cycles; wait(2078) is 8313: one write every 8321 cycles = 520.06 us.
+    // 70 us steps, so the pulses fall at every phase of a step.
+    const apart = (n: number) => writerHex(Array.from({ length: 8 }, (_, i) => [...weWrite(i, 0x10 + i), ...wait(n)]).flat());
+    const slow = eepromBytes(runFixed(writerBoard("28c16", apart(2078)), 70e-6, 12e-3), "rom");
+    expect([...slow.subarray(0, 8)]).toEqual([0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]);
+    // 7681 cycles = 480.06 us apart: each write lands while the one before is still in its cycle, so it is ignored.
+    const fast = eepromBytes(runFixed(writerBoard("28c16", apart(1918)), 70e-6, 12e-3), "rom");
+    expect([...fast.subarray(0, 8)]).toEqual([0x10, 0xff, 0x12, 0xff, 0x14, 0xff, 0x16, 0xff]);
+  });
 });

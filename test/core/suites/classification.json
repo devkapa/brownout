@@ -13612,6 +13612,16 @@
             "arduino_uno"
           ],
           "reason": "EDGEIC3: an Arduino board and an EEPROM, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
+        },
+        {
+          "describe": "28C16 and 28C256 write timing (EDGEIC3)",
+          "name": "28c16: the write cycle runs from the /WE pulse, so writes tWC + 20 us apart all land, and writes tWC - 20 us apart land every other one",
+          "status": "portable",
+          "kinds": [
+            "28c16",
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC3: an Arduino board and an EEPROM, both CORE_SUPPORTED_KINDS; runs on the core through the adapter."
         }
       ]
     },

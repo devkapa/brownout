@@ -5226,15 +5226,18 @@ export class SimEngine {
         for (const pin of pins) start[pin] = level;
       }
     }
+    // EDGEIC3: each group's cycle and the clock at the step's end, so a part
+    // whose response is timed (an EEPROM's write cycle) times it from the edge.
+    const clock = mcuId === null ? undefined : this.state.arduinos.get(mcuId)?.clock?.();
     if (links === null) {
       if (groups.length === 0) return null;
-      return { start, groups };
+      return { start, groups, keys: cycles.map((cycle) => ({ cycle, depth: 0 })), clock };
     }
     const merged = fed === null ? null : this._upstreamReplayChanges(upstream!, fed, mcuId);
     if (merged === null) {
       if (groups.length === 0) return null;
       if (mcuId !== null && links.producers.has(comp.id)) this._replayMcuOf.set(comp.id, mcuId);
-      return { start, groups, keys: cycles.map((cycle) => ({ cycle, depth: 0 })) };
+      return { start, groups, keys: cycles.map((cycle) => ({ cycle, depth: 0 })), clock };
     }
     mcuId ??= merged.mcuId;
     if (links.producers.has(comp.id)) this._replayMcuOf.set(comp.id, mcuId);
@@ -5258,7 +5261,7 @@ export class SimEngine {
         u++;
       }
     }
-    return { start, groups: outGroups, keys };
+    return { start, groups: outGroups, keys, clock: this.state.arduinos.get(mcuId)?.clock?.() };
   }
 
   /**
