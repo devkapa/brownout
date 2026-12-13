@@ -1249,7 +1249,7 @@ mod tests {
 
     // --- W1c: combinational IC records --------------------------------------
 
-    /// A 74LS00 record: vcc, gnd, then 12 logic pins, 13 params, a blob of
+    /// A 74LS00 record: vcc, gnd, then 12 logic pins, 15 params, a blob of
     /// the slot base plus one flag per logic pin. `slot_base` and `flags`
     /// are what the tests below break.
     fn ls00_record(slot_base: f64, fam_flags: f64, pin_flag: f64) -> Vec<f64> {
@@ -1259,8 +1259,8 @@ mod tests {
         for _ in 0..12 {
             rec.extend(simple_pin(2.0));
         }
-        rec.push(kinds::ic_param::COUNT as f64);
-        rec.extend([4.75, 5.25, fam_flags, 1.0, 0.8, 1.0, 2.0, 0.0, 0.0, 0.0, 5.0, 0.008, 20e-9]);
+        rec.push((kinds::ic_param::COUNT + 2) as f64); // 13 params and the R167 phase 2 `data` pair
+        rec.extend([4.75, 5.25, fam_flags, 1.0, 0.8, 1.0, 2.0, 0.0, 0.0, 0.0, 5.0, 0.008, 20e-9, 9e-9, 10e-9]);
         rec.push(13.0);
         rec.push(slot_base);
         rec.extend([pin_flag; 12]);
