@@ -339,6 +339,11 @@ by the driven level the transition involves: a level path gives `dH = tPLH`,
 | Kind | `P` | Pairs, in order | Typical ns (`dH`, `dL`) |
 |---|---|---|---|
 | `74ls157` | 2 | `strobe`, `select` (R167) | 13, 14, 15, 18 |
+| `74ls153` | 3 | `strobe`, `data`, `select` (R167 phase 2) | 16, 21; 10, 17; 19, 25 |
+| `74ls00`, `74ls04` | 1 | `data` (R167 phase 2) | 9, 10 |
+| `74ls08` | 1 | `data` (R167 phase 2) | 8, 10 |
+| `74ls86` | 2 | `data` (other input LOW), `dataOtherHigh` (R167 phase 2) | 12, 10; 20, 13 |
+| `74ls283` | 2 | `sum` (C0 or A/B to a sum), `carry` (A/B to C4) (R167 phase 2) | 16, 15; 11, 12 |
 | `74ls245` | 2 | `oeEnable`, `oeDisable` | 25, 27; 15, 15 |
 | `74ls161` | 4 | `clkQ`, `clrQ`, `clkRco`, `entRco` | 13, 18; 20, 20 (tPHL only published); 20, 18; 9, 9 |
 | `74ls173` | 4 | `clkQ`, `clrQ`, `mnEnable`, `mnDisable` | 17, 22; 26, 26 (tPHL only); 15, 18; 11, 11 |
@@ -346,8 +351,9 @@ by the driven level the transition involves: a level path gives `dH = tPLH`,
 | `74ls189` | 5 | `addrO`, `csEnable`, `csDisable`, `weEnable`, `weDisable` | 37, 37; 10, 10; the rest unpublished for the LS part, so param 12 (20 ns) |
 | `28c16`, `28c256` | 5 | `addrIo`, `ceEnable`, `ceDisable`, `oeEnable`, `oeDisable` | 150, 150; 150, 150; 50, 50; 70, 70; 50, 50 (datasheet MAXIMA: none publishes a typical) |
 
-The other nine W1c kinds carry no tail, and every one of their transitions
-uses param 12 in both directions. The EEPROMs' further params are
+The other W1c kinds (`74ls32`, `74hc14`, `74hc138`, `74ls47`) carry no tail, and every one of their transitions
+uses param 12 in both directions; R167 phase 2 sets their param 12 from the datasheet table's data row (14, 13,
+18, 100 ns) because their datasheet figure is the same both ways. The EEPROMs' further params are
 `23 tWC = 10e-3` (classic's `T_WC`, both kinds) and `24 sdp =
 kind === "28c256" && Number(params.sdpBypass ?? 0) === 0 ? 1 : 0` (0 on a
 28c16).
@@ -3136,6 +3142,10 @@ their own, and the source KCL does with W1a point 2's branch fold.
    | Kind | Outputs | `lh`/`hl` by cause | `zh`/`zl` | `hz`/`lz` |
    |---|---|---|---|---|
    | `74ls157` | `1y..4y` | param 12 (A/B data); `strobe` when the `/oe` read changed, `select` when `sel` changed (R167), the latest per direction | - | - |
+   | `74ls153` | `1y`, `2y` | `data` (the section's own `c0..c3`, and no identified cause); `strobe` (the section's `/g`); `select` (`a`/`b`) (R167 phase 2), the latest per direction | - | - |
+   | `74ls00`, `74ls04`, `74ls08` | every `y` | `data` (R167 phase 2) | - | - |
+   | `74ls86` | every `y` | `data` when the other input of the gate whose input moved is LOW, `dataOtherHigh` when HIGH; both inputs moved: the larger per direction (R167 phase 2) | - | - |
+   | `74ls283` | `s1..s4` / `c4` | `sum` / `carry` (R167 phase 2) | - | - |
    | `74ls245` | `a1..a8`, `b1..b8` | param 12 (data) | `oeEnable`, from `/oe` or `dir` | `oeDisable`, from `/oe` or `dir` |
    | `74ls161` | `qa..qd` | `clkQ` (a clock edge: count or load); `clrQ` (`/clr`) | - | - |
    | `74ls161` | `rco` | `clkRco` (the count changed on an edge); `clrQ` (a clear); `entRco` (`ent` changed alone) | - | - |

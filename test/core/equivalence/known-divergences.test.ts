@@ -896,3 +896,43 @@ describe("w1h-74hc595-coincident-clock-capture (R61 (a))", () => {
     ]);
   });
 });
+
+// ---- r167-phase2-74ls153-datasheet-select-delay, scoped to the select window (DLY2b) ---------------------------
+
+describe("r167-phase2-74ls153-datasheet-select-delay: only inside the select edit's 25 ns window", () => {
+  const LS153 = ["/1g", "b", "1c3", "1c2", "1c1", "1c0", "1y", "gnd", "2y", "2c0", "2c1", "2c2", "2c3", "a", "/2g", "vcc"];
+  const board = circuit(
+    [
+      part("vcc", "voltage_source", ["pos", "neg"], { voltage: 5 }),
+      part("sa", "voltage_source", ["pos", "neg"], { voltage: 0 }),
+      part("other", "voltage_source", ["pos", "neg"], { voltage: 0 }),
+      part("u1", "74ls153", LS153),
+      part("r1y", "resistor", ["a", "b"], { resistance: 1e11 }),
+      part("ro", "resistor", ["a", "b"], { resistance: 1000 }),
+    ],
+    [
+      wire("u1", "vcc", "vcc", "pos"),
+      wire("u1", "gnd", "vcc", "neg"),
+      wire("u1", "a", "sa", "pos"),
+      wire("sa", "neg", "vcc", "neg"),
+      wire("u1", "1y", "r1y", "a"),
+      wire("r1y", "b", "vcc", "neg"),
+      wire("other", "pos", "ro", "a"),
+      wire("ro", "b", "vcc", "neg"),
+      wire("other", "neg", "vcc", "neg"),
+    ],
+  );
+  const at = (sampleTime: number): Mismatch => ({ sampleTime, category: "digitalState", id: "u1/1y", classicValue: 0, coreValue: 1, detail: "differs" });
+  const run = { endS: 0.03, edits: [{ atS: 0.01, ids: ["sa"] }, { atS: 0.02, ids: ["other"] }] };
+  const explained = (m: Mismatch) => classifyMismatches(board, [m], KNOWN_DIVERGENCES, run).known.map((k) => k.divergence.id);
+
+  it("explains a 1y sample 20.001 ns after an edit on the select net", () => {
+    expect(explained(at(0.010000020001))).toEqual(["r167-phase2-74ls153-datasheet-select-delay"]);
+  });
+  it("explains nothing past the 25 ns select tPHL, before the edit, after an edit off the select nets, or with no edits", () => {
+    expect(explained(at(0.010000026))).toEqual([]);
+    expect(explained(at(0.0099))).toEqual([]);
+    expect(explained(at(0.020000020001))).toEqual([]);
+    expect(classifyMismatches(board, [at(0.010000020001)], KNOWN_DIVERGENCES, { endS: 0.03 }).known).toEqual([]);
+  });
+});

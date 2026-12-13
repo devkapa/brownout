@@ -543,13 +543,13 @@ describe("decodeProgram validation — each check the contract requires", () => 
 // of ProgramWriter/decodeProgram directly.)
 
 describe("blob[0] + digitalSlots <= S — a digital-slot-owning kind (74ls00: 12 logic pins, 4 output slots)", () => {
-  /** A minimal, structurally-valid 74ls00 record: 14 pins (all node 0, closed), 13 zeroed params, a blob of [slotBase, 12 zeroed pin flags]. Only `slotBase` varies between tests — the exact param/flag VALUES are format.ts's business only insofar as they're finite, which is checked elsewhere (kind-specific value rules like famFlags' range live in core/src/kinds.rs, not here). */
+  /** A minimal, structurally-valid 74ls00 record: 14 pins (all node 0, closed), 15 zeroed params (13 and the R167 `data` pair), a blob of [slotBase, 12 zeroed pin flags]. Only `slotBase` varies between tests — the exact param/flag VALUES are format.ts's business only insofar as they're finite, which is checked elsewhere (kind-specific value rules like famFlags' range live in core/src/kinds.rs, not here). */
   function ls00Device(slotBase: number) {
     return {
       kindCode: CORE_KIND_CODE["74ls00"],
       componentIndex: 0,
       pins: Array.from({ length: 14 }, () => pin(0)),
-      params: Array.from({ length: 13 }, () => 0),
+      params: Array.from({ length: 15 }, () => 0), // 13 IC params and the `data` pair (R167 phase 2)
       blob: [slotBase, ...Array.from({ length: 12 }, () => 0)],
     };
   }
@@ -620,7 +620,7 @@ describe("blob[0] + digitalSlots <= S — a digital-slot-owning kind (74ls00: 12
       // 7-value header (MAGIC..channelSlotCount, indices 0-6) + kindCode +
       // componentIndex + pinCount (3) + 14 pins x 4 values (56) + paramCount
       // (1) + 13 params + blobCount (1) = 81: blob[0] (slotBase) itself.
-      const blobStart = 7 + 3 + 14 * 4 + 1 + 13 + 1;
+      const blobStart = 7 + 3 + 14 * 4 + 1 + 15 + 1; // 15 params: 13 and the R167 `data` pair
       expect(program[blobStart]).toBe(0); // sanity: this really is slotBase
       expect(() => decodeProgram(mutated(program, blobStart, -1))).toThrow(
         /blob\[0\] \(digital slot base\) -1, expected a non-negative integer/,

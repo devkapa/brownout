@@ -356,8 +356,14 @@ impl IcRecord {
             io_max: (p[ic_param::IO_MAX] > 0.0).then_some(p[ic_param::IO_MAX]),
             delay: p[ic_param::DELAY],
             slot_base: device.blob[0] as usize,
-            delays: (0..kinds::delay_pairs(device.kind)).map(|k| (p[ic_param::COUNT + 2 * k], p[ic_param::COUNT + 2 * k + 1])).collect(),
-            extra: p[ic_param::COUNT + 2 * kinds::delay_pairs(device.kind)..].to_vec(),
+            // A loaded program always carries the whole tail (the kind's shape checks the param count); a record
+            // built by hand without it (a test written before R167 phase 2 gave the gates a tail) gets the pairs it
+            // has, and `delay::delay_set` times a missing pair with param 12.
+            delays: (0..kinds::delay_pairs(device.kind))
+                .take_while(|k| ic_param::COUNT + 2 * k + 1 < p.len())
+                .map(|k| (p[ic_param::COUNT + 2 * k], p[ic_param::COUNT + 2 * k + 1]))
+                .collect(),
+            extra: p.get(ic_param::COUNT + 2 * kinds::delay_pairs(device.kind)..).unwrap_or(&[]).to_vec(),
         }
     }
 }
