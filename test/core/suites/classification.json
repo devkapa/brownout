@@ -9097,122 +9097,90 @@
         {
           "describe": "zener_diode — forward conduction (regression)",
           "name": "carries 4.0–5.0 mA through a 5V/1kΩ circuit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "zener_diode — reverse blocking well below vz",
           "name": "passes less than 1 nA at 3V reverse-bias (2.1V below vz)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "zener_diode — reverse blocking well below vz",
           "name": "node voltage stays near supply (no regulation well below vz)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "zener_diode — regulation at vz (the point of the part)",
           "name": "regulates the cathode at ~5.1V with ~8mA through the loop",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — unidirectional blocking below vbr",
           "name": "blocks at 5V (below vbr=6.8V)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — unidirectional clamping at vbr",
           "name": "clamps at 12V: cathode held near 6.8V, ~23mA flows",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — bidirectional symmetric clamping",
           "name": "clamps in forward polarity: anode held near 6.8V, ~25mA",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — bidirectional symmetric clamping",
           "name": "clamps symmetrically in reversed polarity: same |V| and |I|",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "ptc_fuse — normal conduction below hold current",

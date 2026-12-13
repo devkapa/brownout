@@ -44,7 +44,7 @@ function rc(resistance = 10_000): SimCircuit {
 function rcWithDiode(): SimCircuit {
   const base = rc();
   return {
-    components: [...base.components, part("d1", "zener_diode", ["a", "k"])],
+    components: [...base.components, part("d1", "speaker", ["a", "k"])],
     wires: [...base.wires, wire("r1", "b", "d1", "a"), wire("d1", "k", "vsrc", "neg")],
   };
 }
@@ -101,7 +101,7 @@ describe('engine: "auto" — the choice at load', () => {
     const runner = new HeadlessRunner(AUTO);
     runner.load(rcWithDiode());
     expect(runner.activeEngine).toBe("classic");
-    expect(runner.engineFallbackReasons).toEqual(["unsupported-kind:zener_diode"]);
+    expect(runner.engineFallbackReasons).toEqual(["unsupported-kind:speaker"]);
     expect(runner.run({ durationS: 1e-3 }).hitMinStep).toBe(false);
   });
 

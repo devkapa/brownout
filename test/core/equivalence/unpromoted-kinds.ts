@@ -61,6 +61,20 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-D1 on the diode's path, its skeleton passing against classic (4.5e-15 V); it shares the diode's code and law, so it waits for the diode's R174 promotion.",
   },
+  // W3-D2: the breakdown law as a second junction-law form on the diode's path. Not every sample is within W0 of its
+  // reference (core/src/solve/breakdown_tests.rs; ship-logs/w3d2/NOTES.md), so neither kind is promoted.
+  {
+    kind: "zener_diode",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-D2 (classic's breakdown law, golden within 4 ulp). The zener regulator into a resistor holds the node to 0.048 W0 of the closed form at six cadences, but the zener current misses W0 (up to 9.7 W0 at the every-event cadence: a W0-correct node at 5.1 V moves a knee current by its error over Vt), so it is not promoted.",
+  },
+  {
+    kind: "tvs_diode",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-D2 (classic's breakdown law and the bidirectional two-knee law, golden within 4 ulp). The TVS clamping a ramp holds its node to 0.14 W0 of the closed form, but its current misses W0 (up to 38 W0), and onto a capacitor the node misses W0 at 1 ms and every event (1.20 and 2.89 W0, as the RC alone does), so it is not promoted.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */
