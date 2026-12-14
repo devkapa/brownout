@@ -2900,7 +2900,12 @@ impl PartitionedSolver {
             let m = 0.5 * (a + b);
             let mut xm: Vec<f64> = xa.iter().zip(&xb).map(|(u, w)| 0.5 * (u + w)).collect();
             let pm = power(m, &mut xm)?;
-            if (pm - 0.5 * (pa + pb)).abs() <= tol_p || depth >= 12 {
+            // The piece keeps its middle as a knot: its two lines are off
+            // the power by about a quarter of the chord's miss at `m` where
+            // the power is locally parabolic, so a miss of 2 `tol_p` leaves
+            // them within `tol_p` with a factor 2 for the junction's knee
+            // (RAMP15: 4 `tol_p` measured 1.65e-3 C on the 0d led, 2 6.3e-4).
+            if (pm - 0.5 * (pa + pb)).abs() <= 2.0 * tol_p || depth >= 12 {
                 knots.push((m, pm));
                 knots.push((b, pb));
             } else {
