@@ -272,6 +272,16 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   `w3r5_the_t0_instant_of_a_regulator_cold_start_reads_the_capacitors_own_charge` and test/core/w3r-cold-start.test.ts.
   Classic is not changed (frozen; a CLASSIC CHANGE needs the datasheet's current-limit citation and its own
   fail-first).
+- **W3R7, a rated resistor's burn-out latched at a single long step's end (classic's 25 s step artifact).** A
+  catalog 7805 from 12 V into a 5 ohm catalog `resistor` (0.25 W): the load dissipates 5 W, so its
+  `resistor_overload` stress (rate `P / P_max - 1` = 19/s) latches ~53 ms in; the load opens and the regulator idles
+  at its quiescent loss near 27 C. Classic at its normal 10 ms step latches it at 60 ms and agrees; in ONE 25 s step
+  classic latches it only at the step's end, so the 7805 dissipated 7 W for the whole step and tripped thermal
+  shutdown. That trip is the step's artifact, not the circuit's (ship-logs/w3r probe-tep-7805.log). The core latches
+  at the crossing (the latch is scheduled, R174), so it never trips there. Orchestrator ruling: the case
+  thermal-engine-physics "shuts an overheated 7805 down" was reworked with a load that survives (a 0.92 A
+  `current_source` sink: 6.5 W, shutdown at ~24.3 s, restart ~1.9 s later) and passes on both engines; no resistor
+  load can stand in, since every resistor resolves the catalog's 0.25 W rating.
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's

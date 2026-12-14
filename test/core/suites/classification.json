@@ -8285,17 +8285,14 @@
         {
           "describe": "engine package thermal coupling",
           "name": "shuts an overheated 7805 down, cools with hysteresis, and restarts",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
+            "current_source",
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: the core heats the regulator (W3R6) but this case asserts classic's one 25 s step: its 0.25 W catalog `resistor` load at 5 W latches resistor_overload at the step's end, so classic heats the 7805 at 7 W for all 25 s and trips. The core latches the load at its crossing, 53 ms in (classic at 10 ms steps: 60 ms), so the 7805 stays near 27 C at the Iq loss and never trips (ship-logs/w3r/probe-tep-7805.log). Classic at fine steps agrees with the core; the case needs a load that does not burn out, or a ruling (R174).",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3R7: runs on the core and passes. Reworked by the orchestrator's ruling: the 0.25 W catalog resistor load burnt out (classic latched it at its single 25 s step's end, the core at 53 ms, so the 7805 never tripped there; R174 note in core/README.md); a 0.92 A sink survives and the 7805 genuinely overheats: 20 s at 6.5 W, then shutdown by 25 s on both engines (ship-logs/w3r w3r7-probe-tep.log, w3r7-tep.log)."
         }
       ]
     },
