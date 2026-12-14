@@ -2851,7 +2851,9 @@ impl PartitionedSolver {
             return None;
         }
         let nodes = self.stepped.shape_of(p)?.nodes.clone();
-        let seed: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
+        // Each solve starts from the last one's solution (the bisection runs
+        // left to right, so that is the nearest instant solved).
+        let mut seed: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
         let mut values = self.voltages.clone();
         let mut power = |t: f64| -> Option<f64> {
             for &(w, slope, sine) in &motion {
@@ -2865,6 +2867,7 @@ impl PartitionedSolver {
             for (l, &n) in nodes.iter().enumerate() {
                 values[n] = x[l];
             }
+            seed = x;
             let v = values[j.anode] - values[j.cathode];
             Some((v * j.law.current(v)).max(0.0))
         };
