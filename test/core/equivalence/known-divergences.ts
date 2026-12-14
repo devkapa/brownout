@@ -606,6 +606,9 @@ function riseSchedule(comp: SimComponent, vih: number): RiseSchedule {
   const rising = v2 > v1;
   const len = rising ? tr : tf;
   const vFrom = rising ? v1 : v2, vTo = rising ? v2 : v1;
+  // RAMP11: a pulse between equal levels (+0 and -0 included) never rises: no crossing to divide out (canClock
+  // already refuses it; this keeps the schedule itself finite). Its first rise is at infinity, which coincides with none.
+  if (vTo === vFrom) return { base: Number.POSITIVE_INFINITY, per: 0, periodic: false, offsets: [] };
   const step = len === 0;
   const crossing = ((vih - vFrom) * len) / (vTo - vFrom);
   const offsets = step ? [rising ? tr / 2 : (tr + pw) + tf / 2] : rising ? [crossing] : [tr + pw, crossing];
