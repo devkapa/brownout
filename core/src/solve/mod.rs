@@ -1859,8 +1859,9 @@ pub(crate) fn compile_dyn_shape(p_idx: usize, nodes: &[usize], local_index: &[Op
                 let pin = |i: usize| resolve(device.pins[i].node);
                 coupled.push(DynCoupled { device_index: d, pins: [pin(0), pin(1), pin(2), pin(3)], params: device.params.clone() });
             }
-            // W1h H4c: `partition::build` declines a self-shorted thermistor
-            // (it has no free pin to hold its temperature).
+            // W1h H4c: a self-shorted thermistor on a free node stamps
+            // nothing (its `1/R` cancels on the one node) and its body
+            // relaxes to the ambient at `v = 0` (P0MAG2).
             Some(Placement::Thermistor) => {
                 thermistors.push(DynThermistor { device_index: d, pins: [resolve(device.pins[0].node), resolve(device.pins[1].node)], params: device.params.clone() });
             }
@@ -4089,7 +4090,9 @@ impl PartitionedSolver {
                     cap_devices.push((d, u, w));
                     switches.insert(d, SwitchInfo { kind: device.kind, pin_count: device.pins.len(), owner: owner_of(device) });
                     live_params.insert(d, device.params.clone());
-                    if u != w && local_index[u].is_none() && local_index[w].is_none() {
+                    // P0MAG2: a self-shorted one on a fixed node is a fixed
+                    // pair with `V = 0`.
+                    if local_index[u].is_none() && local_index[w].is_none() {
                         let d_v = fixed[u].expect("a fixed node always carries a voltage") - fixed[w].expect("a fixed node always carries a voltage");
                         fixed_pair_thermistors.push(FixedPairThermistor::new(d, (u, w), program.options.start_time, d_v, &device.params));
                     }

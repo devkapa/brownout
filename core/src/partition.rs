@@ -626,11 +626,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     for device in &program.devices {
         match device.kind {
             kinds::INDUCTOR => {
+                // P0MAG2: a self-shorted one on a free node is its
+                // partition's stepped state too (no voltage, its body relaxes
+                // to the ambient).
                 let (u, w) = (device.pins[0].node, device.pins[1].node);
-                if u != w {
-                    if let Some((p, _)) = local_index[u].or(local_index[w]) {
-                        state_device[p] = true;
-                    }
+                if let Some((p, _)) = local_index[u].or(local_index[w]) {
+                    state_device[p] = true;
                 }
             }
             // Both windings carry state whatever either's pins are (`M`
@@ -643,11 +644,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             // W1h H4c (R56 5): the thermistor's body temperature is a
             // stepped state too; where it has no partition it declines below.
             kinds::THERMISTOR => {
+                // P0MAG2: a self-shorted one on a free node is its
+                // partition's stepped state too (no voltage, its body relaxes
+                // to the ambient).
                 let (u, w) = (device.pins[0].node, device.pins[1].node);
-                if u != w {
-                    if let Some((p, _)) = local_index[u].or(local_index[w]) {
-                        state_device[p] = true;
-                    }
+                if let Some((p, _)) = local_index[u].or(local_index[w]) {
+                    state_device[p] = true;
                 }
             }
             _ => {}
@@ -796,20 +798,23 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // closed form (`P = V^2 / R(T)`). One with no partition across two
     // fixed, distinct nodes integrates it on its own for a constant `V`
     // (P0-MAG, `solve::FixedPairThermistor`), so it declines only where that
-    // pair moves after load (a ramp, a waveform, the rail); a self-shorted one
-    // (one node) is not ported, nor one in a partition on the hub rail, in
+    // pair moves after load (a ramp, a waveform, the rail). A self-shorted one
+    // (one node) has no voltage whatever moves its node, so its body relaxes
+    // to the ambient as a fixed pair's with `V = 0` on a fixed node, or as
+    // its partition's stepped state on a free one (P0MAG2). One in a
+    // partition on the hub rail, in
     // either rail mode, whose band bounds (`solve::curvature`) read no
     // partition state. All fall back to classic.
     for device in program.devices.iter().filter(|d| d.kind == kinds::THERMISTOR) {
         let (u, w) = (device.pins[0].node, device.pins[1].node);
-        let part = local_index[u].or(local_index[w]).map(|(p, _)| p).filter(|_| u != w);
+        let part = local_index[u].or(local_index[w]).map(|(p, _)| p);
         let on_rail = |p: usize| match rail {
             Some(t) if t.exact => partitions[p].contains(&t.rail) || reads[p].binary_search(&t.rail).is_ok(),
             Some(_) => hub[p],
             None => false,
         };
         match part {
-            None if u == w => return Err(BoError::unsupported_topology(format!("thermistor (component {}) with no free pin: its body temperature has no closed form (R56 5)", device.component_index))),
+            None if u == w => {}
             None if live[u] || live[w] || ramp_node[u] || ramp_node[w] => {
                 return Err(BoError::unsupported_topology(format!("thermistor (component {}) across a fixed pair that moves: its body temperature is integrated for a constant voltage only (R56 5)", device.component_index)))
             }

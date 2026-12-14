@@ -677,12 +677,10 @@ fn a_thermistor_follows_a_live_ambient() {
 }
 
 #[test]
-fn a_thermistor_partition_is_stepped_and_one_self_shorted_or_across_a_moving_pair_declines() {
+fn a_thermistor_partition_is_stepped_and_one_across_a_moving_pair_declines() {
     let mut e = Engine::load(&thermistor_divider(3950.0, 25.0)).unwrap();
     e.advance(1.0).unwrap();
     assert!(e.stat(10) > 0.0, "stepped steps");
-    let shorted = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), resistor(2, 2, 0, 1000.0), thermistor(3, 2, 2, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
-    assert_eq!(Engine::load(&shorted).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY), "a self-shorted thermistor has no free pin of its own");
     // P0-MAG: across a fixed pair a clock moves, its body is integrated for a
     // constant voltage only.
     let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
@@ -1022,5 +1020,106 @@ fn a_cc_rail_seed_counts_the_winding_on_its_capacitor_cluster() {
         w0_v(&format!("rail at {t:e}"), u, u_x);
         w0_v(&format!("node 2 at {t:e}"), v2, v2_x);
         w0_i(&format!("winding at {t:e}"), i, i_x);
+    }
+}
+
+
+/// The R174 fine reference of the thermistor skeleton (fine-reference.ts
+/// `thermistorDividerReference`, P0MAG2): the body's lag ODE `dT/dt =
+/// (ambient + V(T)^2 / (R(T) d) - T) / tau`, `V(T)` the divider's node, by
+/// RK4 at `h`, the ambient stepping at `edges`; the body at each `samples`.
+fn divider_body_rk4(v: f64, rf: f64, rn: f64, beta: f64, d: f64, tau: f64, ambients: &[f64], edges: &[f64], samples: &[f64], h: f64) -> Vec<f64> {
+    let r = |t: f64| r_of(rn, beta, t);
+    let node = |t: f64| v * r(t) / (rf + r(t));
+    let slope = |amb: f64, t: f64| (amb + node(t) * node(t) / r(t) / d - t) / tau;
+    let (mut time, mut temp) = (0.0f64, ambients[0]);
+    let mut out = Vec::new();
+    for &s in samples {
+        while time < s - 1e-15 {
+            let next_edge = edges.iter().copied().find(|&e| e > time + 1e-15).unwrap_or(f64::INFINITY);
+            let tn = (time + h).min(s).min(next_edge);
+            let hh = tn - time;
+            let amb = ambients[edges.iter().filter(|&&e| tn > e + 1e-15).count()];
+            let k1 = slope(amb, temp);
+            let k2 = slope(amb, temp + 0.5 * hh * k1);
+            let k3 = slope(amb, temp + 0.5 * hh * k2);
+            let k4 = slope(amb, temp + hh * k3);
+            temp += hh / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            time = tn;
+        }
+        out.push(temp);
+    }
+    out
+}
+
+/// P0MAG2: the thermistor skeleton on the core against its R174 fine
+/// reference: 5 V through 10 k into an NTC (10 k, beta 3950, d 1 mW/C, tau
+/// 3 ms), the ambient 25, 60, -10, 25 C at 10 ms intervals, sampled every
+/// 0.1 ms. The divider node, the thermistor's current and the series
+/// resistor's (the tighter: W0 of 0.1 mA is 1.1e-7 A, 1.1 mV of the node)
+/// are each within W0 of the reference at every sample. The stepped body
+/// stamped `R` at its committed temperature, a step behind the node it
+/// solved, which left rf's current 3.10 W0 off at 30.1 ms.
+#[test]
+fn the_thermistor_skeleton_is_within_w0_of_its_fine_reference_at_every_sample() {
+    let (v, rf, rn, beta, d, tau) = (5.0, 10_000.0, 10_000.0, 3950.0, 0.001, 0.003);
+    let ambients = [25.0, 60.0, -10.0, 25.0];
+    let edges = [0.01, 0.02, 0.03];
+    let samples: Vec<f64> = (1..=400).map(|k| k as f64 * 1e-4).collect();
+    let body = divider_body_rk4(v, rf, rn, beta, d, tau, &ambients, &edges, &samples, tau / 800.0);
+    let coarse = divider_body_rk4(v, rf, rn, beta, d, tau, &ambients, &edges, &samples, tau / 400.0);
+    let p = program(3, vec![source(0, 1, 0, v), resistor(1, 1, 2, rf), thermistor(2, 2, 0, rn, beta, d, tau, ambients[0])], Options::default());
+    let mut e = Engine::load(&p).unwrap();
+    let mut worst = [(0.0f64, 0.0f64); 3];
+    for (k, &t) in samples.iter().enumerate() {
+        if let Some(j) = edges.iter().position(|&x| (x - e.time()).abs() < 1e-12) {
+            e.set_params(&[(2, 4, ambients[j + 1])]).unwrap();
+        }
+        e.advance(t).unwrap();
+        let r = r_of(rn, beta, body[k]);
+        let n1 = v * r / (rf + r);
+        let rc = r_of(rn, beta, coarse[k]);
+        assert!((n1 - v * rc / (rf + rc)).abs() <= 1e-3 * (100e-6 + 1e-3 * n1), "the reference agrees with itself at h/2 at {t:e}");
+        let i = n1 / r;
+        let got = [e.voltages()[2], e.currents()[2], e.currents()[1]];
+        let w0 = [100e-6 + 1e-3 * n1, 1e-9 + 1e-3 * i, 1e-9 + 1e-3 * i];
+        let want = [n1, i, i];
+        for q in 0..3 {
+            let ratio = (got[q] - want[q]).abs() / w0[q];
+            if ratio > worst[q].0 {
+                worst[q] = (ratio, t);
+            }
+        }
+    }
+    eprintln!("thermistor skeleton worst W0: n1 {:.3} at {:e}, th1 {:.3} at {:e}, rf {:.3} at {:e}", worst[0].0, worst[0].1, worst[1].0, worst[1].1, worst[2].0, worst[2].1);
+    for (q, name) in ["n1", "th1's current", "rf's current"].iter().enumerate() {
+        assert!(worst[q].0 <= 1.0, "{name}: {:.3} W0 at {:e}", worst[q].0, worst[q].1);
+    }
+}
+
+/// P0MAG2: a self-shorted thermistor loads, on a free node (its partition's
+/// stepped state) and on a fixed one (a fixed pair with `V = 0`). It has no
+/// voltage, so it carries no current, leaves the divider it sits on as it
+/// was, and its body relaxes from where it is to a moved ambient as
+/// `T = amb + (T0 - amb) exp(-t / tau)`. It declined before (no free pin).
+#[test]
+fn a_self_shorted_thermistor_carries_nothing_and_relaxes_to_its_ambient() {
+    let free = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), resistor(2, 2, 0, 1000.0), thermistor(3, 2, 2, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
+    let fixed = program(2, vec![source(0, 1, 0, 5.0), resistor(1, 1, 0, 1000.0), thermistor(2, 1, 1, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
+    for (p, th, node, v) in [(free, 3usize, 2usize, 2.5), (fixed, 2, 1, 5.0)] {
+        let mut e = Engine::load(&p).expect("a self-shorted thermistor loads");
+        advance_fine(&mut e, 2.0, 0.25);
+        exact(&format!("node {node} before"), e.voltages()[node], v);
+        exact("no current before", e.currents()[th], 0.0);
+        exact("body at its ambient before", e.device_state(th as u32).unwrap()[0], 25.0);
+        e.set_params(&[(th as u32, 4, 60.0)]).unwrap();
+        for t in [5.0, 17.0, 40.0] {
+            advance_fine(&mut e, t, 0.25);
+            let want = 60.0 + (25.0 - 60.0) * (-(t - 2.0) / 15.0f64).exp();
+            let got = e.device_state(th as u32).unwrap()[0];
+            assert!((got - want).abs() <= 1e-9 * want, "component {th}: T at {t}: got {got}, want {want}");
+            exact(&format!("node {node} at {t}"), e.voltages()[node], v);
+            exact(&format!("no current at {t}"), e.currents()[th], 0.0);
+        }
     }
 }

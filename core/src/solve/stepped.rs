@@ -1019,7 +1019,15 @@ fn take_trbdf2(
     let nk = kernel_charge_slot(shape);
     vh[nt..nk].copy_from_slice(&a.vc[nt..nk]);
     let h_2 = h * (1.0 - g) / (2.0 - g);
-    let mut b = solve_step(shape, live_params, h_2, &vh, &a.x, &a.i, Method::Be, newton_iters, ic_ctx, at, POLISH.with(|f| f.get()))?;
+    let staged = !shape.thermistors.is_empty();
+    if staged {
+        THERM_STAGE_H.with(|c| c.set(Some((1.0 - g) * h)));
+    }
+    let b = solve_step(shape, live_params, h_2, &vh, &a.x, &a.i, Method::Be, newton_iters, ic_ctx, at, POLISH.with(|f| f.get()));
+    if staged {
+        THERM_STAGE_H.with(|c| c.set(None));
+    }
+    let mut b = b?;
     for (j, th) in shape.thermistors.iter().enumerate() {
         let slot = nt + j;
         let params = live_params.get(&th.device_index).unwrap_or(&th.params);
@@ -2957,7 +2965,7 @@ pub(crate) fn fixed_winding_by_flux(m: &DynCoupled, h: f64, from: &[f64], bnd: &
 /// seed's charge balance ([`ChargeBalance::row`]) all take them, so a winding
 /// is one of its nodes' branches wherever KCL is read.
 #[allow(clippy::too_many_arguments)]
-fn stamp_state_devices(shape: &DynShape, _live_params: &HashMap<usize, Vec<f64>>, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], bnd: &Bnd) {
+fn stamp_state_devices(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], bnd: &Bnd) {
     let nc = shape.capacitors.len();
     for (k, ind) in shape.inductors.iter().enumerate() {
         let contrib = inductor_companion(ind, h, vc_from[nc + k], i_prev[nc + k], method);
@@ -2971,9 +2979,34 @@ fn stamp_state_devices(shape: &DynShape, _live_params: &HashMap<usize, Vec<f64>>
     }
     let nt = thermistor_slot(shape, 0);
     for (k, th) in shape.thermistors.iter().enumerate() {
-        let r = thermistor_r(&th.params, vc_from[nt + k]);
+        let params = live_params.get(&th.device_index).unwrap_or(&th.params);
+        let r = thermistor_r(&th.params, thermistor_stamp_temp(params, vc_from[nt + k], i_prev[nt + k], h));
         stamp_two_terminal(size, a, b, &th.pins[0], &th.pins[1], 1.0 / r, 0.0, bnd);
     }
+}
+
+thread_local! {
+    /// P0MAG2: the real interval of TR-BDF2's second stage, `(1 - g) h`, while
+    /// it is solved over its BDF2 step `h_2` (`take_trbdf2`): the interval a
+    /// thermistor's stamp predicts its body over. `None` elsewhere.
+    static THERM_STAGE_H: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// P0MAG2: the body temperature a thermistor is stamped at over a step of
+/// `h` from its committed `t_prev`: the lag's end over the step
+/// ([`thermistor_next`]) driven by `v_prev`, the terminal voltage its last
+/// step ended on, so the divider the step solves sits at about the body the
+/// step ends in. Stamped at `t_prev` (classic's `R(T_prev)`) the node lagged
+/// the body by a step: 3.10 W0 on the skeleton's series current 0.1 ms after
+/// an ambient move (P0-MAG). The step's end temperature is still the lag
+/// driven by the end voltage it solved; only the stamp moves. A seed
+/// (`SEED_H`) stamps the committed body.
+fn thermistor_stamp_temp(params: &[f64], t_prev: f64, v_prev: f64, h: f64) -> f64 {
+    if h == SEED_H {
+        return t_prev;
+    }
+    let h = THERM_STAGE_H.with(|c| c.get()).unwrap_or(h);
+    thermistor_next(params, t_prev, v_prev, h)
 }
 
 /// The state past the capacitors that a step of `h` from `(vc_from, i_prev)`
