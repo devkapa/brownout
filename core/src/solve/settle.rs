@@ -2894,7 +2894,7 @@ impl PartitionedSolver {
         moving.extend(motion.iter().map(|m| m.0));
         let thevenin = self.stepped.junction_thevenin(p, &self.live_params, &self.voltages, &moving, &mut self.slow_scratch.thevenin, &mut k);
         self.slow_scratch.led_moving.put(moving);
-        if let Some((v_th, r, law)) = thevenin.filter(|_| self.stepped.shape_of(p).is_some_and(|s| s.junctions[0].anode.node == j.anode && s.junctions[0].cathode.node == j.cathode)) {
+        if let Some((v_th, r, law)) = thevenin.filter(|_| self.stepped.one_junction(p) == Some((j.anode, j.cathode))) {
             let power = |t: f64, v: &mut f64| -> Option<f64> {
                 let u = v_th + motion.iter().zip(&k).map(|(m, c)| c * moved(t, m)).sum::<f64>();
                 for _ in 0..60 {

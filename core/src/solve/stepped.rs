@@ -3699,9 +3699,6 @@ struct Partition {
     /// `partition::build`'s own union rule decides it before this solver
     /// even exists.
     holds_free_ic_supply: bool,
-    /// RAMP16: the nodes its stamps read off its boundary
-    /// ([`SteppedSolver::boundary_nodes`]), a build-time fact of `shape`.
-    boundary: Vec<usize>,
     /// Whether this partition's pre-image is already in the open window's
     /// journal ([`SteppedSolver::journal`]).
     journaled: bool,
@@ -3858,15 +3855,7 @@ impl Partition {
             vc0[thermistor_slot(&shape, k)] = th.params[crate::kinds::thermistor_param::AMBIENT_C];
         }
         let regimes = shape.kernels.as_ref().is_some_and(|k| k.has_regimes());
-        let mut boundary = Vec::new();
-        let pins = shape.stamped.iter().flat_map(|s| s.pins.iter()).chain(shape.junctions.iter().flat_map(|j| [&j.anode, &j.cathode]));
-        for pin in pins.filter(|pin| pin.local.is_none()) {
-            if !boundary.contains(&pin.node) {
-                boundary.push(pin.node);
-            }
-        }
         Partition {
-            boundary,
             regimes,
             pend_regimes: Vec::new(),
             chatter: Vec::new(),
@@ -4089,6 +4078,10 @@ impl PartitionSnapshot {
 #[derive(Clone)]
 pub struct SteppedSolver {
     partitions: HashMap<usize, Partition>,
+    /// RAMP16: each partition's [`StepFacts`], by partition index (empty
+    /// for one this solver does not own), built with the solver: what an
+    /// LED or divider visit reads without a lookup in `partitions`.
+    facts: crate::shared::Shared<[StepFacts]>,
     node_owner: crate::shared::Shared<HashMap<usize, (usize, usize)>>,
     method: Method,
     /// `Step` events this solver wants scheduled, drained by
@@ -4271,7 +4264,7 @@ impl SteppedSolver {
     /// Each table this solver shares with snapshots, by address (W2a tests).
     #[cfg(test)]
     pub(crate) fn shared_tables(&self) -> Vec<(&'static str, usize)> {
-        vec![("node_owner", crate::shared::Shared::addr(&self.node_owner)), ("ics", crate::shared::Shared::addr(&self.ics)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers))]
+        vec![("node_owner", crate::shared::Shared::addr(&self.node_owner)), ("ics", crate::shared::Shared::addr(&self.ics)), ("facts", crate::shared::Shared::addr(&self.facts)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers))]
     }
 }
 
@@ -4349,7 +4342,9 @@ impl SteppedSolver {
             part.rail_ic = part.hub && rail_ic.as_ref().is_some_and(|r| r[p_idx]);
             parts.insert(p_idx, part);
         }
+        let facts: Vec<StepFacts> = (0..kinds.len()).map(|p| parts.get(&p).map(|part: &Partition| StepFacts::of(part, &ics)).unwrap_or_default()).collect();
         SteppedSolver {
+            facts: facts.into(),
             partitions: parts,
             node_owner: node_owner.into(),
             method: Method::from_option(program.options.integration),
@@ -4762,15 +4757,15 @@ impl SteppedSolver {
 
     /// RAMP14 2: whether partition `p` holds no state, no kernel and no IC
     /// pin (junctions allowed), so [`Self::stateless_solve`] applies.
+    /// RAMP16: read off [`StepFacts`].
     pub(crate) fn stateless(&self, p: usize) -> bool {
-        let Some(part) = self.partitions.get(&p) else { return false };
-        let shape = &part.shape;
-        let stateless = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
-        if !stateless || shape.kernels.is_some() || part.holds_free_ic_supply {
-            return false;
-        }
-        let free = |node: usize| shape.nodes.contains(&node);
-        !self.ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node)))
+        self.facts.get(p).is_some_and(|f| f.stateless)
+    }
+
+    /// RAMP16: partition `p`'s one junction's `(anode, cathode)` nodes, when
+    /// it holds exactly one ([`StepFacts`]).
+    pub(crate) fn one_junction(&self, p: usize) -> Option<(usize, usize)> {
+        self.facts.get(p)?.junction
     }
 
     /// RAMP14 2: a [`Self::stateless`] partition `p`'s solution with its
@@ -4835,11 +4830,22 @@ impl SteppedSolver {
         let n = shape.n;
         let (la, lc) = (jn.anode.local, jn.cathode.local);
         let across = |x: &[f64]| la.map_or(0.0, |l| x[l]) - lc.map_or(0.0, |l| x[l]);
-        let TheveninScratch { a: sa, b: sb, z: sz, x: sx, a1: sa1, b1: sb1, shifted: ss, piv: sp } = scratch;
-        let (mut a, mut b, mut z, mut x, mut a1, mut b1, mut shifted) = (sa.take(), sb.take(), sz.take(), sx.take(), sa1.take(), sb1.take(), ss.take());
+        let TheveninScratch { a: sa, b: sb, z: sz, x: sx, a1: sa1, b1: sb1, shifted: ss, piv: sp, branches: sbr } = scratch;
+        let (mut a, mut b, mut z, mut x, mut a1, mut b1, mut shifted, mut branches) = (sa.take(), sb.take(), sz.take(), sx.take(), sa1.take(), sb1.take(), ss.take(), sbr.take());
+        // RAMP16: `stamp_linear_base`'s branches, read once (its live
+        // parameters looked up once): each stamp below is its own sequence.
+        crate::solve::linear_elements(shape, live_params, |pa, pb, g, inj| branches.push((*pa, *pb, g, inj)));
+        let stamp = |a: &mut [f64], b: &mut [f64], bnd: &crate::solve::Bnd| {
+            for l in 0..n {
+                a[l * n + l] += crate::solve::static_part::NODE_RSHUNT_G;
+            }
+            for (pa, pb, g, inj) in &branches {
+                crate::solve::stamp_two_terminal(n, a, b, pa, pb, *g, *inj, bnd);
+            }
+        };
         a.resize(n * n, 0.0);
         b.resize(n, 0.0);
-        crate::solve::stamp_linear_base(shape, n, &mut a, &mut b, live_params, &crate::solve::Bnd::new(values));
+        stamp(&mut a, &mut b, &crate::solve::Bnd::new(values));
         let Ok(lu) = crate::lu::lu_factor_with(a, n, sp.take()) else { return None };
         let out = (|| {
             z.resize(n, 0.0);
@@ -4862,7 +4868,7 @@ impl SteppedSolver {
                 a1.resize(n * n, 0.0);
                 b1.clear();
                 b1.resize(n, 0.0);
-                crate::solve::stamp_linear_base(shape, n, &mut a1, &mut b1, live_params, &crate::solve::Bnd::new(&shifted));
+                stamp(&mut a1, &mut b1, &crate::solve::Bnd::new(&shifted));
                 for (d, b0) in b1.iter_mut().zip(&b) {
                     *d -= b0;
                 }
@@ -4879,6 +4885,7 @@ impl SteppedSolver {
         for (slot, buf) in [(&mut scratch.b, b), (&mut scratch.z, z), (&mut scratch.x, x), (&mut scratch.a1, a1), (&mut scratch.b1, b1), (&mut scratch.shifted, shifted)] {
             slot.put(buf);
         }
+        scratch.branches.put(branches);
         out
     }
 
@@ -4886,7 +4893,7 @@ impl SteppedSolver {
     /// pin order. RAMP16: built with the partition (`Partition::new`), not
     /// per call.
     pub(crate) fn boundary_nodes(&self, p: usize) -> &[usize] {
-        self.partitions.get(&p).map_or(&[], |part| &part.boundary)
+        self.facts.get(p).map_or(&[], |f| &f.boundary)
     }
 
     /// RAMP14: partition `p`'s solve as one linear system when it holds no
@@ -4900,6 +4907,10 @@ impl SteppedSolver {
     /// its sources by. `None` otherwise.
     #[allow(clippy::type_complexity)]
     pub(crate) fn linear_system(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>) -> Option<(Vec<f64>, Vec<(usize, Vec<f64>)>)> {
+        // RAMP16: the checks below, read off `StepFacts` first.
+        if !self.facts.get(p).is_some_and(|f| f.linear) {
+            return None;
+        }
         let part = self.partitions.get(&p)?;
         let shape = &part.shape;
         let stateless = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
@@ -10211,6 +10222,44 @@ pub(crate) struct StatelessScratch {
     piv: Vec<usize>,
 }
 
+/// RAMP16: build-time facts of a stepped partition an LED or divider
+/// visit reads (`SteppedSolver::facts`): the boundary nodes its stamps
+/// read, in pin order ([`SteppedSolver::boundary_nodes`]), whether it is
+/// [`SteppedSolver::stateless`], whether `linear_system` applies, and its
+/// one junction's nodes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StepFacts {
+    boundary: Vec<usize>,
+    stateless: bool,
+    linear: bool,
+    junction: Option<(usize, usize)>,
+}
+
+impl StepFacts {
+    fn of(part: &Partition, ics: &[(usize, digital::IcRecord)]) -> Self {
+        let shape = &part.shape;
+        let mut boundary = Vec::new();
+        let pins = shape.stamped.iter().flat_map(|s| s.pins.iter()).chain(shape.junctions.iter().flat_map(|j| [&j.anode, &j.cathode]));
+        for pin in pins.filter(|pin| pin.local.is_none()) {
+            if !boundary.contains(&pin.node) {
+                boundary.push(pin.node);
+            }
+        }
+        let no_state = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
+        let free = |node: usize| shape.nodes.contains(&node);
+        let no_ic_pin = !ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node)));
+        StepFacts {
+            boundary,
+            stateless: no_state && shape.kernels.is_none() && !part.holds_free_ic_supply && no_ic_pin,
+            linear: no_state && !shape.nonlinear() && !part.holds_free_ic_supply && no_ic_pin,
+            junction: match &shape.junctions[..] {
+                [j] => Some((j.anode.node, j.cathode.node)),
+                _ => None,
+            },
+        }
+    }
+}
+
 /// RAMP16: [`SteppedSolver::junction_thevenin`]'s buffers, empty between
 /// calls, so an LED step's Thevenin view allocates nothing.
 #[derive(Clone, Debug, Default)]
@@ -10223,6 +10272,7 @@ pub(crate) struct TheveninScratch {
     b1: crate::shared::Scratch<f64>,
     shifted: crate::shared::Scratch<f64>,
     piv: crate::shared::Scratch<usize>,
+    branches: crate::shared::Scratch<(crate::solve::DynPin, crate::solve::DynPin, f64, f64)>,
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
@@ -10533,7 +10583,6 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.holds_free_ic_supply, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.boundary, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.on_rail, w); }
@@ -10647,6 +10696,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.partitions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.facts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_owner, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.method, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scheduled, w); }
@@ -10768,6 +10818,18 @@ impl crate::snapshot::HeapBytes for Crossing {
     }
 }
 
+impl crate::snapshot::HeapBytes for StepFacts {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.boundary, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stateless, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.linear, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.junction, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for TheveninScratch {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -10780,6 +10842,7 @@ impl crate::snapshot::HeapBytes for TheveninScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.b1, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shifted, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.piv, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.branches, w); }
         n
     }
 }
