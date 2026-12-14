@@ -30,12 +30,6 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
       "Implemented by P0-MAG, not promoted. The skeleton fails against classic and against the truth: the core's winding current carries an offset of V * 0.1 us / L after every pulse-source edge (5.0e-5 A on the skeleton, 1 to 6 W0 for 400 us after an edge) and reads the 1 us ramp as a midpoint step (README Sources point 3).",
   },
   {
-    kind: "coupled_inductor",
-    ruling: "R147",
-    reason:
-      "Implemented by P0-MAG, not promoted. The core is right and classic's 1 ms backward Euler step is wrong by up to 87000 W0, but the core is 1.0 to 5.7 W0 off the truth on the secondary current for about 1 ms after each edge, and reads 24 nA at t = 0 where the truth is 0.",
-  },
-  {
     kind: "crystal",
     ruling: "R147",
     reason:
@@ -114,18 +108,6 @@ export const NOT_YET_ROWS: readonly NotYetRow[] = [
     kind: "inductor",
     numbers:
       "P0MAG3, against the R174 exact reference (seriesInductorReference): inside the 1 us rise at 0.99 us l1 2.9383e-4 A against 2.4418e-4 (203 W0, the midpoint step across the ramp), 54 of 120 samples over on the currents and 24 on n1 (21.2 W0 at 10.002 ms); rx.a's net while the switch is open reads -5.08e-5 V on the core against the inductor node's 0.05 V (334 W0 at 18.002 ms), a floating net the reference ties to the node through rx.",
-  },
-  {
-    entry: "synthetic/100-inductor-rl",
-    kind: "inductor",
-    numbers:
-      "5 V through 100 ohm into 10 mH (dcr 2 ohm) from no current. 250 us: closed form i = 4.5192e-2 A, n1 = 0.48079 V; core 4.5201e-2 A (0.2 W0) and n1 = 0.47986 V (1.6 W0, 9.3e-4 V); classic backward Euler 4.5055e-2 A (3 W0) and n1 = 0.49447 V (25 W0). 500 us: n1 truth 0.12793 V, core 0.12770 V (1.0 W0), classic 0.13096 V. Classic's trapezoid equals the core to the digit. 1 ms: core within 0.1 W0.",
-  },
-  {
-    entry: "skeleton/coupled_inductor",
-    kind: "coupled_inductor",
-    numbers:
-      "P0MAG3, against the R174 exact reference (fine-reference.ts coupledTransformerReference, exp(A h)): nets within W0 everywhere (n1 0.52, n2 0.84 W0 worst at 21.1 ms); 37 of 351 sample-quantities over, all on 6 elementI targets: rx and sx 6.30 W0 at 24.1 ms (core 1.6007e-6 A, reference 1.6172e-6), rl 5.72 W0 at 11.2 ms (1.1422e-6 against 1.1545e-6), sg, rs and tx 2.50 W0 at 10.2 ms (6.4432e-4 against 6.4271e-4). Each is a decaying winding tail about 1% off (the step controller's per-step tolerance accumulated along the decay, P0-MAG's REL_TOL finding), not the load seed (P0MAG3 fixed that; these numbers are unchanged by it).",
   },
   {
     entry: "skeleton/crystal",

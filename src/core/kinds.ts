@@ -272,6 +272,11 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // self-heating boards at three cadences under both options, a thermistor across a fixed pair against its closed form
   // and an independent RK4. The stepped body is stamped at the temperature its step predicts (core/README.md, P0-MAG-2).
   "thermistor",
+  // P0MAG4 (R174): every sample within W0 of its references: its skeleton against the exact solution (fine-reference.ts
+  // coupledTransformerReference, exp(A h); worst 0.43 W0 on the secondary's tail at 24.1 ms), the transformer and open
+  // secondary closed forms and RK4 twins in magnetics_tests.rs (the tail 0.45 W0 at 1 ms horizons), the open secondary
+  // at load (core/README.md, P0-MAG-3). A winding's step error is held to a share of its move (stepped.rs).
+  "coupled_inductor",
 ]);
 
 /**
