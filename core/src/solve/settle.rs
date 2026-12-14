@@ -2898,7 +2898,7 @@ impl PartitionedSolver {
             let power = |t: f64, v: &mut f64| -> Option<f64> {
                 let u = v_th + motion.iter().zip(&k).map(|(m, c)| c * moved(t, m)).sum::<f64>();
                 for _ in 0..60 {
-                    let (g, ieq) = law.companion(*v);
+                    let (g, ieq) = law.companion_one_exp(*v);
                     let next = (u - r * ieq) / (1.0 + r * g);
                     let done = (next - *v).abs() <= 1e-9 * (1.0 + next.abs());
                     *v = next;
