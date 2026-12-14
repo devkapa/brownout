@@ -6646,6 +6646,15 @@ impl SteppedSolver {
             });
         };
         admit(part.shape.kernels.as_ref().expect("kernels"), &seen, true, &mut props);
+        // W3-R2: flips of kinds with per-solve active sets alone are classic's
+        // in-solve selections: each re-solve is the whole step from the
+        // committed state under BE (the discontinuity's method), and the last
+        // one is the step's result, charges and currents with it.
+        let whole = ends.is_empty() && chatter.is_empty() && !props.is_empty() && {
+            let set = part.shape.kernels.as_ref().expect("kernels");
+            props.iter().all(|&(dev, _)| set.active_sets(dev))
+        };
+        let mut whole_end: Option<StepResult> = None;
         let mut flips = 0;
         while !props.is_empty() {
             if flips >= FLIP_MAX {
@@ -6664,7 +6673,13 @@ impl SteppedSolver {
                 }
             }
             flips += 1;
-            x = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?.x;
+            if whole {
+                let r = solve(&part.shape, t1, h, &part.vc, &x, &part.i_prev, &mut iters).map_err(msg)?;
+                x = r.x.clone();
+                whole_end = Some(r);
+            } else {
+                x = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?.x;
+            }
             part.shape.kernels.as_ref().expect("kernels").proposals_at(&x, &bnd1, &mut props);
             admit(part.shape.kernels.as_ref().expect("kernels"), &seen, false, &mut props);
         }
@@ -6684,6 +6699,9 @@ impl SteppedSolver {
             x = held_fit(&mut part.shape, &held, &bnd1, &[], &[], |s| solve(s, t1, SEED_H, &vc1, &x, &i1, &mut iters)).map_err(msg)?.r.x;
         }
         accepted.x = x;
+        if let Some(r) = whole_end.filter(|_| !new_holds) {
+            (accepted.vc, accepted.i, accepted.lu, accepted.stage) = (r.vc, r.i, r.lu, None);
+        }
         let set = part.shape.kernels.as_mut().expect("kernels");
         let after = set.regime_devices();
         part.pend_regimes = after.iter().zip(&before).filter(|(n, o)| n.1 != o.1).map(|(n, _)| *n).collect();

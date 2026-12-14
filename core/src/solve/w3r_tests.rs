@@ -180,3 +180,57 @@ fn w3r_lm317_input_step_under_its_headroom_stays_off_as_classic_per_solve_headro
         assert!((e.voltages()[2] - 5.0).abs() < 0.05, "host {host}: 15 V: REG again, V_out {}", e.voltages()[2]);
     }
 }
+
+/// W3R2 item 2 (regulator-cc-exit "enters CC on the first 10 ns step"):
+/// a 7805 settled in REG into 100 ohm || 100 uF whose load steps 0.2 %
+/// over its 1 A limit (a switch adds the parallel resistor) enters CC on
+/// the first 10 ns step, as classic's entry clamp does inside that step's
+/// solve, and delivers exactly the limit on every step after (no REG frame
+/// over the limit, no located crossing).
+#[test]
+fn w3r_7805_with_100uf_enters_cc_on_the_first_10ns_step_and_holds_the_limit() {
+    let over = 5.0 / 1.002;
+    let rx = 1.0 / (1.0 / over - 1.0 / 100.0);
+    let mut b = board_7805(12.0, 100.0);
+    b.node_count = 4;
+    b.devices[1].params[param_iq()] = 0.0;
+    b.devices.push(Device { kind: kinds::SWITCH, component_index: 3, pins: vec![pin(2), pin(3)], params: vec![0.0], blob: vec![] });
+    b.devices.push(res(4, 3, 0, rx));
+    b.devices.push(Device { kind: kinds::CAPACITOR, component_index: 5, pins: vec![pin(2), pin(0)], params: vec![1e-4, 0.0, 0.0], blob: vec![] });
+    let mut e = Engine::load(&b).expect("loads");
+    let mut t = 0.0;
+    for _ in 0..200 {
+        t += 1e-4;
+        e.advance(t).expect("advances");
+    }
+    let settled = e.voltages()[2];
+    assert!((settled - 5.0).abs() < 1e-6, "settled REG at 5 V, got {settled}");
+    e.set_params(&[(3, 0, 1.0)]).expect("live param");
+    // The rail's fall on each 10 ns step under CC is (I_load - limit) h / C,
+    // the same on every early step (tau = R C = 0.5 ms): the first step's
+    // fall equals the next ones' when CC holds over the whole first step, as
+    // classic's entry clamp makes it (the switch's own on-resistance sets
+    // I_load, so the test compares the steps with each other).
+    let mut bad = Vec::new();
+    let mut falls = Vec::new();
+    let mut prev = settled;
+    for k in 1..=2000 {
+        t += 1e-8;
+        e.advance(t).expect("advances");
+        let i = e.currents()[1];
+        let v = e.voltages()[2];
+        if k <= 3 {
+            falls.push(v - prev);
+        }
+        prev = v;
+        if (i.abs() - 1.0).abs() > 1e-9 && bad.len() < 6 {
+            bad.push((k, i, v));
+        }
+    }
+    assert!(bad.is_empty(), "steps off the 1 A limit (step, elementI, V_out): {bad:?}");
+    assert!(falls[2] < 0.0 && (falls[0] / falls[2] - 1.0).abs() < 1e-3, "the rail's fall on steps 1, 2, 3: {falls:?} (CC over the whole first step: equal)");
+}
+
+fn param_iq() -> usize {
+    crate::devices::regulator::param::IQ
+}

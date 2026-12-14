@@ -110,6 +110,7 @@ impl DeviceKernel for Regulator {
     const INTERNAL: usize = 0;
     const DYNAMIC: bool = false;
     const REGIMES: u8 = 4;
+    const ACTIVE_SETS: bool = true;
     type State = ();
     fn eval(&self, v: &[f64], _st: &(), regime: u8, want: Want, out: &mut Eval) {
         let (i, d) = self.pass(v, regime);
@@ -179,29 +180,15 @@ impl DeviceKernel for Regulator {
         }
     }
 
-    /// Signed distances, positive while `regime` holds; slot 0 is the one a
-    /// CC/REG ping-pong holds on.
-    fn switching(&self, v: &[f64], _st: &(), regime: u8, out: &mut [f64]) {
-        let h = v[IN] - v[REF];
-        let entry = |r: u8| self.entry().map_or(1.0, |e| e - self.pass(v, r).0.abs());
-        match regime {
-            REG => {
-                out[0] = entry(REG);
-                out[1] = h - (self.vreg + self.vdrop);
-                out[2] = h - self.off_at();
-            }
-            DROPOUT => {
-                out[0] = entry(DROPOUT);
-                out[1] = (self.vreg + self.vdrop) - h;
-                out[2] = h - self.off_at();
-            }
-            CC => {
-                out[0] = self.compliance(h) - (v[OUT] - v[REF]);
-                out[1] = h - self.off_at();
-            }
-            _ => out[0] = self.off_at() - h,
-        }
-    }
+    /// W3-R2: no boundary is located. Classic re-selects every regulator
+    /// regime inside the solve of the step whose iterate crosses it (the
+    /// headroom, entry and compliance active sets), never at a bracketed
+    /// crossing, so the core takes each flip over the whole step that
+    /// proposed it (`ACTIVE_SETS`, `regime_instant`). Locating the CC entry
+    /// cut a 10 ns step at the crossing and integrated it under REG
+    /// (regulator-cc-exit's 100 uF cases), and the 0.6.1 cold-start
+    /// trajectory read 4.7e-6 A off classic at the CC exit (2.1e-7 A without).
+    fn switching(&self, _v: &[f64], _st: &(), _regime: u8, _out: &mut [f64]) {}
     /// Classic's `elementI` is the branch unknown `x[k]`: minus the pass current.
     fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
         e.i[OUT]

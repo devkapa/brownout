@@ -84,6 +84,11 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     const DYNAMIC: bool;
     /// 1 = smooth; more = a regime device (D-K 1.5, package G).
     const REGIMES: u8;
+    /// W3-R2: classic re-selects this kind's regime inside each Newton solve
+    /// (per-solve active sets, w3-classic-semantics 1.4): its flips are taken
+    /// over the whole step that proposed them, never located
+    /// ([`within_solve`](Self::within_solve) filters them).
+    const ACTIVE_SETS: bool = false;
     /// Committed state: regime latch, held temperature (W1g's `T_hold`).
     type State: Copy + Default + std::fmt::Debug + PartialEq;
     /// Terminal count, pins then internal unknowns.
@@ -1058,6 +1063,12 @@ fn regime_family_mut<K: DeviceKernel>(set: &mut crate::shared::Shared<[Placed<K>
     }
 }
 
+/// Whether `p`'s kind has per-solve active sets (W3-R2).
+#[inline]
+fn active_sets_of<K: DeviceKernel>(_: &Placed<K>) -> bool {
+    K::ACTIVE_SETS
+}
+
 /// Whether `p`'s kind is a regime kind (D-K 1.5).
 #[inline]
 fn is_regime<K: DeviceKernel>(_: &Placed<K>) -> bool {
@@ -1853,6 +1864,19 @@ impl KernelSet {
         for_each_kernel!(self, p => {
             if is_regime(p) && p.device == device {
                 out = p.admit(first, seen, to);
+            }
+        });
+        out
+    }
+
+    /// W3-R2: whether `device` is of a kind with per-solve active sets
+    /// ([`DeviceKernel::ACTIVE_SETS`]).
+    pub(crate) fn active_sets(&self, device: u32) -> bool {
+        #[allow(unused_mut)]
+        let mut out = false;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = active_sets_of(p);
             }
         });
         out
