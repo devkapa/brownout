@@ -33,14 +33,16 @@ function boardPins(kind: Board): string[] {
 
 const board = (id: string, kind: Board, hex: string): Part => ({ id, kind, pins: boardPins(kind).map((p) => ({ id: p })), params: { vcc: 5, hex: hexOf(hex), usb_power: 1 } }) as Part;
 
-function oledCircuit(kind: Board, { sda = "a4", vcc = "5v" as string | null, params = {} as Record<string, unknown> } = {}): SimCircuit {
+// GATE37B: `gndReturn` false puts the panel's GND on a 100 ohm resistor whose far leg is loose (no supply return).
+function oledCircuit(kind: Board, { sda = "a4", vcc = "5v" as string | null, params = {} as Record<string, unknown>, gndReturn = true } = {}): SimCircuit {
   return {
     components: [
       board("U1", kind, "adafruit_ssd1306"),
       { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
       { id: "O1", kind: "ssd1306", pins: [{ id: "gnd" }, { id: "vcc" }, { id: "scl" }, { id: "sda" }], params } as Part,
+      ...(gndReturn ? [] : [{ id: "RG", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100 } } as Part]),
     ],
-    wires: [wire("U1", "gnd", "G", "gnd"), wire("U1", "gnd", "O1", "gnd"), ...(vcc ? [wire("U1", vcc, "O1", "vcc")] : []), wire("U1", "a5", "O1", "scl"), wire("U1", sda, "O1", "sda")],
+    wires: [wire("U1", "gnd", "G", "gnd"), gndReturn ? wire("U1", "gnd", "O1", "gnd") : wire("O1", "gnd", "RG", "a"), ...(vcc ? [wire("U1", vcc, "O1", "vcc")] : []), wire("U1", "a5", "O1", "scl"), wire("U1", sda, "O1", "sda")],
   } as SimCircuit;
 }
 
@@ -185,6 +187,19 @@ describe("SSD1306 on a board's I2C bus, core vs classic (W4AVR-34)", () => {
       }
     });
   }
+
+  it("GND with no supply return (a loose 100 ohm leg): the panel reads unpowered, dark and asleep, on both engines (GATE37B)", () => {
+    for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+      const run = runBoth(oledCircuit(kind, { gndReturn: false }), 0.4);
+      expect(run.classicDisplay.at(-1)!.O1, `${kind} classic`).toMatchObject({ kind: "ssd1306", on: false });
+      expectSameDisplays(run);
+      expectSameBus(run);
+      expectW0(run);
+      expect(run.core.at(-2)!.elementI.O1, kind).toBeLessThan(2e-5);
+      // The control, GND returned, lights (the first case above).
+      expect(runBoth(oledCircuit(kind), 0.4).core.at(-2)!.elementI.O1).toBeGreaterThan(0.015);
+    }
+  });
 
   it("the panel keeps its frame across a reload, and a new panel height is a new (dark) module, as classic", () => {
     const withResistor = (c: SimCircuit) => ({
