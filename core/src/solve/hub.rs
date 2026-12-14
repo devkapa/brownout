@@ -3753,6 +3753,8 @@ impl PartitionedSolver {
                 // ramp's start, or an end the reads already published)
                 // re-aims a rule-2a capacitor on the node all the same.
                 self.reaim_fixed_pair_caps(node, now);
+                // RAMP10 (B): and re-drives the slow devices on it.
+                self.note_ramp_corner(node, now);
             }
         }
         // A ramp corner changes the slope the stepped partitions follow: they

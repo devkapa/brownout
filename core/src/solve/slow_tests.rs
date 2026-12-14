@@ -844,6 +844,45 @@ fn a_stress_only_drive_on_a_long_cc_ramp_raises_its_stress_where_it_crosses_its_
     assert!(hi >= t_ref - 1e-9 && hi <= t_ref + 2.0 * crate::kernel::NO_PROGRESS_DT + 1e-9, "the stress rises at {hi} s, the device crosses its rating at {t_ref} s");
 }
 
+/// RAMP10 B: a CV rail (5 V, 1 A: at most 0.25 A is drawn) and a 20 ohm
+/// with a thermal record (100 C/W, 10 ms) from it to a pulse that falls 5 ->
+/// 0 V over 50 ms from 10 ms and rises back over 50 ms: the rail is fixed,
+/// so no CC segment carries the resistor's motion, and its power goes 0 ->
+/// 1.25 W with the ramp.
+fn cv_ramp_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![5.0, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 1.0), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, thermal(2, 100.0, 1e-2)])
+}
+
+#[test]
+fn a_static_thermal_device_on_a_ramping_node_under_a_cv_rail_is_re_driven_to_r130() {
+    // RAMP10 B: on a9d197c the drive was held between host stops (no
+    // publish between them, and nothing re-drove it): 0.18 C off at 1 ms
+    // stops. Reference as RAMP9's (one-pole over the published nets, 4 and
+    // 2 us stops, Richardson).
+    let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
+    let (coarse, fine) = (one_pole_reference(&cv_ramp_board(), 4e-6, &checks), one_pole_reference(&cv_ramp_board(), 2e-6, &checks));
+    let reference: Vec<f64> = coarse.iter().zip(&fine).map(|(c, f)| 2.0 * f - c).collect();
+    let ambient = Engine::load(&cv_ramp_board()).unwrap().device_state(2).unwrap()[0];
+    for stop in [1e-3, 1.0 / 60.0, 0.11] {
+        let mut e = Engine::load(&cv_ramp_board()).unwrap();
+        let mut t = 0.0f64;
+        let mut worst: f64 = 0.0;
+        for (c, &check) in checks.iter().enumerate() {
+            while t < check {
+                t = (t + stop).min(check);
+                e.advance(t).unwrap();
+            }
+            assert!(e.voltages()[1] > 4.999, "CV at {t} s: {}", e.voltages()[1]);
+            let got = e.device_state(2).unwrap()[0];
+            let rise = reference[c] - ambient;
+            worst = worst.max((got - reference[c]).abs());
+            close(got, reference[c], 1e-3 + 1e-3 * rise.abs(), &format!("T at {check} s, stops of {stop} s (Richardson {}, h {})", reference[c], fine[c]));
+        }
+        eprintln!("stops of {stop} s: worst |T - ref| {worst:.3e} C");
+    }
+}
+
 #[test]
 fn the_re_anchor_deadlines_are_the_bounds_own_roots() {
     // R21's deadline is the largest δ inside the bound; each case's root is

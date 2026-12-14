@@ -2367,7 +2367,7 @@ impl PartitionedSolver {
     fn pair_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpVoltage, f64)> {
         let sd = &self.slow_model.devs[i];
         if matches!(sd.class, Class::Static | Class::FixedPair) {
-            return self.rail_volts(i, n0, n1, now);
+            return self.rail_volts(i, n0, n1, now).or_else(|| self.ramp_pin_volts(i, n0, n1, now));
         }
         if sd.class != Class::ClosedForm {
             return None;
@@ -2413,6 +2413,29 @@ impl PartitionedSolver {
             (NodeV::Fixed(_), NodeV::Fixed(_)) => return None,
         };
         Some((v, by_a.min(by_b)))
+    }
+
+    /// RAMP10 (B): a ramp's corner that leaves `node` where it was (a ramp's
+    /// start, or an end the reads already published) publishes nothing, but
+    /// it changes how the node moves: the static and fixed-pair devices on it
+    /// are re-driven, so a drive held over the ramp (`ramp_pin_volts`)
+    /// starts, or ends, at the corner and not at the next host stop.
+    pub(super) fn note_ramp_corner(&mut self, node: usize, now: f64) {
+        if !self.slow_model.any {
+            return;
+        }
+        for i in 0..self.slow_model.devs.len() {
+            let sd = &self.slow_model.devs[i];
+            if !sd.cold && matches!(sd.class, Class::Static | Class::FixedPair) && sd.nodes.contains(&node) {
+                // A corner may solve nothing (RAMP6), so no settle would
+                // visit it: its re-anchor, one floor step after the corner
+                // (an event at the corner's own instant split a budgeted
+                // run from an unsplit one, R86 (a)).
+                let dev = sd.device;
+                let token = self.slow.token(dev) | crate::events::SLOW_ANCHOR;
+                self.pending_schedule.push((now + REDRIVE_MIN_DT, EventKind::Slow { device: DeviceId(dev as u32), token }));
+            }
+        }
     }
 
     /// R30: notes every static or fixed-pair device the rail reaches when the
@@ -2537,10 +2560,12 @@ impl PartitionedSolver {
 
     /// RAMP10: whether static or fixed-pair device `i`'s drive is held over
     /// a known motion with a deadline of [`Self::moving_drive_by`]: a CC rail
-    /// segment a running ramp moves.
-    fn on_known_motion(&self, i: usize, _now: f64) -> bool {
+    /// segment a running ramp moves, or a pin a ramp moves now.
+    fn on_known_motion(&self, i: usize, now: f64) -> bool {
         let sd = &self.slow_model.devs[i];
-        matches!(sd.class, Class::Static | Class::FixedPair) && self.hub.as_ref().and_then(|h| h.state.cap_seg.as_ref()).is_some_and(|s| s.ramp != 0.0)
+        matches!(sd.class, Class::Static | Class::FixedPair)
+            && (self.hub.as_ref().and_then(|h| h.state.cap_seg.as_ref()).is_some_and(|s| s.ramp != 0.0)
+                || sd.nodes.iter().any(|&n| self.wave.node_ramp_span(n).is_some_and(|(_, from, until)| from <= now && now < until)))
     }
 
     /// RAMP10: the voltage across pins `(n0, n1)` of device `i` at which its
@@ -2576,6 +2601,36 @@ impl PartitionedSolver {
             }
             _ => None,
         }
+    }
+
+    /// RAMP10 (B): a static or fixed-pair device with a pin a running ramp
+    /// moves, off any CC rail segment (a CV rail, or none): nothing publishes
+    /// between host stops and the ramp's corners, so its drive was held at
+    /// the last publish. Its voltage is read where the ramp has it now (a
+    /// re-drive is no publish) and held, re-driven by [`Self::moving_drive_by`]
+    /// with the ramp's own slope as the motion (`b`, exact: `a = 0`). Only for
+    /// kinds whose drive reads this voltage (a resistor, fuse, pot or PTC);
+    /// `None` when no pin is on a running ramp.
+    fn ramp_pin_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpVoltage, f64)> {
+        let sd = &self.slow_model.devs[i];
+        if !matches!(sd.kind, kinds::RESISTOR | kinds::FUSE | kinds::POTENTIOMETER | kinds::TRIMMER | kinds::PTC_FUSE) {
+            return None;
+        }
+        let (mut v, mut rate, mut moving) = (0.0, 0.0, false);
+        for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
+            match self.wave.node_ramp_span(node) {
+                Some((slope, from, until)) if from <= now && now < until => {
+                    moving = true;
+                    v += sign * self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
+                    rate += sign * slope;
+                }
+                _ => v += sign * self.voltages[node],
+            }
+        }
+        if !moving {
+            return None;
+        }
+        Some((ExpVoltage::new(v, 0.0, 1.0, now), self.moving_drive_by(i, n0, n1, v, rate.abs(), 0.0, now)))
     }
 
     /// The voltage width device `i`'s drive may move by from `v` inside a
