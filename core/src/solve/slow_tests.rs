@@ -682,6 +682,29 @@ fn re_anchors_never_come_closer_than_two_nanoseconds() {
 }
 
 #[test]
+fn a_cc_rail_segment_under_a_load_ramp_re_drives_only_at_its_ends() {
+    // RAMP8 (50-psu's board without its chip): 5 V, 0.1 A into 100 uF, and a
+    // 20 ohm rated 0.1 W (so it is not cold, R38 (a)) to a pulse that falls
+    // 5 -> 0 V in 1 us at 10 ms, the rail charged by then. At 3 V on the fall
+    // the load reaches 0.1 A and the rail goes CC with the ramp still
+    // running (`seg.ramp != 0`), a segment with no exact form for the
+    // resistor's voltage. Its drive is held over the segment and re-driven
+    // where the segment ends (the ramp's end, or a regime change), not every
+    // 2 ns of it: 298 re-anchors in the window on f4ad132. Held, its thermal
+    // state stayed within 1.5e-7 C of the re-anchored one on 50-psu with a
+    // thermal record (RAMP8 slowstate), 6.5e-6 C from the fine reference.
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![5.0, 0.0, 1e-2, 1e-6, 1e-6, 3e-3, 1e-2], blob: vec![0.0] };
+    let p = program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, rating(2, 0.1, 20.0)]);
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(1e-2).unwrap();
+    let before = e.stat(22);
+    e.advance(1e-2 + 1e-6).unwrap();
+    let n = e.stat(22) - before;
+    assert!(e.voltages()[1] < 4.9999, "the rail went CC in the window: {}", e.voltages()[1]);
+    assert!(n <= 4.0, "{n} re-anchors in the 1 us window");
+}
+
+#[test]
 fn the_re_anchor_deadlines_are_the_bounds_own_roots() {
     // R21's deadline is the largest δ inside the bound; each case's root is
     // solved here by hand. A linear segment: `|a| S δ + |dx| W min(δ²/2,

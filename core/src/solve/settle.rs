@@ -2466,7 +2466,16 @@ impl PartitionedSolver {
         let v_at = c + sigma * seg.at(now);
         let slope: f64 = seg.modes_at(now).iter().map(|&(_, s)| s.abs()).sum();
         let tol = DEVICE_TOL_V + DEVICE_TOL_REL * v_at.abs();
-        let by = if slope > 0.0 { now + tol / (sigma.abs() * slope) } else { f64::INFINITY };
+        // RAMP8 (R179): a segment a running ramp moves (`seg.ramp != 0`)
+        // lasts no longer than the ramp's window, and ends at a regime
+        // change too, where `note_rail_segment` re-drives every device the
+        // rail reaches. Inside it the drive is held and not re-anchored per
+        // tolerance (a re-anchor every 2 ns, 250-500 per 1 us window on
+        // 50-psu): disabling those left every net and branch identical at
+        // every cadence to the R174 fine reference (RAMP7 item 3), and a
+        // thermal record within 1.5e-7 C of the re-anchored run, 6.5e-6 C
+        // from the fine reference (RAMP8 slowstate).
+        let by = if slope > 0.0 && seg.ramp == 0.0 { now + tol / (sigma.abs() * slope) } else { f64::INFINITY };
         Some((ExpVoltage::new(v_at, 0.0, 1.0, now), by))
     }
 
