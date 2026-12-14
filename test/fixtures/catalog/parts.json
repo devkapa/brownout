@@ -9653,7 +9653,7 @@
         "logic_family": "CMOS",
         "v_input": { "v_il_max": 0.6, "v_ih_min": 2.2 },
         "icc_max": 0.003,
-        "notes": "Supply modelled as a 200-ohm behavioural load (~25 mA at 5 V) representing logic + backlight draw. RS/RW/E/D0-D7 are high-impedance logic inputs with no invented physical pull-down; an undriven input follows the simulator's disclosed floating-input decision model. RW read-back is not supported in v1; tie RW to GND. Custom CGRAM glyphs (codes 0x00-0x07) display as space. Katakana ROM region (0xA0-0xFF) not simulated. HD44780 ROM quirks (0x5C=yen, 0x7E/0x7F=arrows) treated as ASCII. 4-bit and 8-bit modes both supported via function-set DL bit."
+        "notes": "Supply modelled as a 200-ohm behavioural load (~25 mA at 5 V) representing logic + backlight draw. RS, RW and D0-D7 have the controller's own pull-up MOS (HD44780U ADE-207-272(Z) Rev 0.0, -Ip typical 50 uA at 3 V p.48, 125 uA at 5 V p.51), modelled as a resistor from VDD at that current, so an open line reads HIGH; E has none (p.54 note 5) and is a high-impedance logic input with no invented physical pull-down. RW read-back is not supported in v1; tie RW to GND. Custom CGRAM glyphs (codes 0x00-0x07) display as space. Katakana ROM region (0xA0-0xFF) not simulated. HD44780 ROM quirks (0x5C=yen, 0x7E/0x7F=arrows) treated as ASCII. 4-bit and 8-bit modes both supported via function-set DL bit."
       },
       "bom": {
         "bomFamily": "hd44780-module",
