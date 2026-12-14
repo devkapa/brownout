@@ -1541,24 +1541,26 @@ impl StaticPartitionSolver {
     /// from the junctions placed at load, in their load order: a failed
     /// device's dropped, a held law applied (README W1g points 4 and 12).
     fn rebuild_junctions(&mut self, p: usize) {
-        let placed: Vec<DynJunction> = self.junction_full[p]
-            .iter()
-            .filter_map(|j| {
-                let state = self.stamp_states.get(&j.device).copied().unwrap_or_default();
-                if state.failed {
-                    return None;
-                }
-                let mut placed = place_junction(j, p, &self.local_index, &self.fixed).expect("placed in this partition at load");
-                if let Some(law) = state.law {
-                    placed.law = law;
-                }
-                Some(placed)
-            })
-            .collect();
+        // INT2PERF2: refilled in place. A fresh list per restamp was a
+        // malloc/free pair per call, and W3-D2's wider `JunctionLaw` took the
+        // SAP-1's past dlmalloc's small bins (256 bytes) onto its slower
+        // large-chunk path.
+        let placed = &mut self.junctions[p];
+        placed.clear();
+        placed.extend(self.junction_full[p].iter().filter_map(|j| {
+            let state = self.stamp_states.get(&j.device).copied().unwrap_or_default();
+            if state.failed {
+                return None;
+            }
+            let mut placed = place_junction(j, p, &self.local_index, &self.fixed).expect("placed in this partition at load");
+            if let Some(law) = state.law {
+                placed.law = law;
+            }
+            Some(placed)
+        }));
         if let Some(hub) = self.hubs[p].as_mut() {
-            hub.shape.junctions = placed.clone();
+            hub.shape.junctions.clone_from(placed);
         }
-        self.junctions[p] = placed;
     }
 
     /// Every junction law this solver stamps or folds into the KCL, with the
