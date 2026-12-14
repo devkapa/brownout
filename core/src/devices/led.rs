@@ -102,13 +102,22 @@ impl JunctionLaw {
     /// (classic's `stampDiodeShockley`, EL:693-742). The branch current
     /// anode to cathode is `g * (vA - vK) + ieq`.
     pub fn companion(&self, v_prev: f64) -> (f64, f64) {
+        let (g, ieq, _) = self.companion_and_current(v_prev);
+        (g, ieq)
+    }
+
+    /// [`Self::companion`] and the `I(v_prev)` it is built from (W3-T2f:
+    /// the KCL check reads a junction's current off the stamp about the
+    /// iterate instead of evaluating the law again).
+    #[inline]
+    pub fn companion_and_current(&self, v_prev: f64) -> (f64, f64, f64) {
         let v = if v_prev > self.vsat { self.vsat } else { v_prev };
         let e = (v / self.vtn).exp();
         let gd = (self.is * e) / self.vtn;
         let id = self.current(v_prev);
         let g = gd + GMIN_D;
         let ieq = id - gd * v_prev;
-        (g, ieq)
+        (g, ieq, id)
     }
 }
 

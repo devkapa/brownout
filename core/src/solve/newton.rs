@@ -39,6 +39,9 @@ pub const KCL_REL: f64 = 1e-3;
 /// currents it sums: this many ulps of them are added to the tolerance so a
 /// row the solve cannot round better never fails the test.
 const KCL_FLOOR_ULPS: f64 = 64.0;
+/// W3-T2f: a partition up to this many unknowns keeps the check's current
+/// scales on the stack; a larger one allocates them once, at its first check.
+const KCL_STACK: usize = 8;
 
 /// The result of a Newton solve.
 #[derive(Debug, Clone)]
@@ -254,13 +257,22 @@ fn factor_solve(size: usize, mut a: Vec<f64>, mut b: Vec<f64>, hub: Option<usize
 /// "not checked") to the largest nonlinear device current into row `i`; a
 /// row it leaves negative holds no nonlinear device, satisfies KCL to the
 /// previous solve's rounding, and is not tested.
-fn kcl_within<C>(size: usize, n: usize, a: &[f64], b: &[f64], x: &[f64], scale: &mut [f64], currents: &mut C) -> bool
+///
+/// W3-T2f: only `rows` are cleared and tested, the rows a junction or kernel
+/// terminal touches (the caller's list, built at load), so `currents` must
+/// write no row outside them.
+#[allow(clippy::too_many_arguments)]
+fn kcl_within<C>(size: usize, a: &[f64], b: &[f64], x: &[f64], rows: &[u32], scale: &mut [f64], currents: &mut C) -> bool
 where
     C: FnMut(&[f64], &mut [f64]),
 {
-    scale.fill(-1.0);
+    for &i in rows {
+        scale[i as usize] = -1.0;
+    }
     currents(x, scale);
-    for (i, &s) in scale.iter().enumerate().take(n) {
+    for &i in rows {
+        let i = i as usize;
+        let s = scale[i];
         if s < 0.0 {
             continue;
         }
@@ -293,8 +305,11 @@ where
 /// adds that one stamp. A passing step within [`NEWTON_ABS`] on every node
 /// is not checked (W3-T2e: its residual is second order in that step), so
 /// without `polish` it then adds nothing.
+///
+/// `rows` (W3-T2f): the rows `currents` raises, every one below `n`; no
+/// other row is cleared or tested.
 #[allow(clippy::too_many_arguments)]
-pub fn solve_checked_on<F, L, C>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, mut stamp: F, mut limit: L, mut currents: C) -> Result<(NewtonResult, lu::LuFactorization), String>
+pub fn solve_checked_on<F, L, C>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, rows: &[u32], mut stamp: F, mut limit: L, mut currents: C) -> Result<(NewtonResult, lu::LuFactorization), String>
 where
     F: FnMut(&[f64], &mut [f64], &mut [f64]),
     L: FnMut(&mut [f64], Option<&[f64]>) -> bool,
@@ -312,9 +327,14 @@ where
     if !linear {
         limit(&mut x, None);
     }
-    // Sized at the first check: most solves pass on a step below `NEWTON_ABS`
-    // and never check (below).
-    let mut scale: Vec<f64> = Vec::new();
+    debug_assert!(rows.iter().all(|&r| (r as usize) < n));
+    // The current scales, on the stack for a small partition (W3-T2f: an
+    // allocation per checked solve was a measurable share of the check's
+    // cost on the SAP-1's LED partitions); a large one sizes `heap` at its
+    // first check, and most solves pass on a step below `NEWTON_ABS` and
+    // never check (below).
+    let mut stack = [0.0f64; KCL_STACK];
+    let mut heap: Vec<f64> = Vec::new();
     let mut iterations = 0u32;
     // The factors of the iteration whose voltage step passed, `x` its
     // iterate, and whether every node's step was within `NEWTON_ABS` alone.
@@ -325,8 +345,13 @@ where
         stamp(&x, &mut a, &mut b);
         if let Some((factors, small)) = passed.take() {
             if small || {
-                scale.resize(n, -1.0);
-                kcl_within(size, n, &a, &b, &x, &mut scale, &mut currents)
+                let scale: &mut [f64] = if n <= KCL_STACK {
+                    &mut stack[..n]
+                } else {
+                    heap.resize(n, -1.0);
+                    &mut heap
+                };
+                kcl_within(size, &a, &b, &x, rows, scale, &mut currents)
             } {
                 if polish {
                     iterations += 1;
@@ -664,7 +689,7 @@ mod tests {
                 scale[0] = 0.0;
             };
             // Nonlinear in name: iteration 1 steps 10 V, iteration 2 steps 0.
-            let (r, _) = solve_checked_on(1, 1, &[0.0], false, polish, None, stamp, |_, _| false, currents).unwrap();
+            let (r, _) = solve_checked_on(1, 1, &[0.0], false, polish, None, &[0], stamp, |_, _| false, currents).unwrap();
             assert!(r.converged && (r.x[0] - 10.0).abs() < 1e-12);
             assert_eq!(r.iterations, 2 + u32::from(polish));
             assert_eq!(checks.get(), 0, "polish {polish}: a 0 V step was KCL checked");
