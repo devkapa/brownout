@@ -6281,6 +6281,23 @@ Constants, all from P3:35-38 unless marked new:
      committed by the catch-up, which makes its `Step` event stale (the
      partition's version moves); before R175 that event stayed current with
      nothing pending and committed an empty trial at the same instant.
+   - **Slow devices on a ramp: the re-drive rule** (R179, RAMP8-RAMP11). A
+     static or fixed-pair device whose voltage a running ramp moves has no
+     exact form for its drive (one exponential has no linear term), so the
+     drive is held and re-driven by a deadline from the ramp's known motion:
+     on a CC rail segment the ramp moves, `|ΔV| <= B τ + A τ²/2` from the
+     segment's slope and curvature; on a pin a ramp moves off any CC
+     segment, the ramp's own slope (exact). The deadline is that bound's
+     root at the width the drive may move by: a thermal device's share of
+     R130's tolerance (half of `1e-3 P + 1e-9 W`, and its rise term); a
+     stress drive under its rating the distance from `|V|` to the rating
+     (a threshold: the integrator only bleeds there), from either side;
+     above its rating also R29's width (`1e-8 V + 1e-4 |V|`), since the
+     integral there is the time to failure. A drive with neither is held
+     to the segment's ends. A ramp corner that moves no node still
+     re-drives the static and fixed-pair devices on it one floor step
+     (`2 NO_PROGRESS_DT`) after the corner, and no two re-anchors of a
+     device come closer than that floor.
 
 4. **Load settling** (owner decision 8, events point 6). The rail joins the
    frozen settle: each settle pass solves the rail after the partitions and

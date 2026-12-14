@@ -388,7 +388,8 @@ pub fn sine_crossings(params: &[f64], ta: f64, tb: f64, v: f64, rising: bool) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeClass {
     /// Piecewise constant: the level changes only at events (`dc`, `square`, `noise`, and a `pulse` whose ramps
-    /// are all midpoint steps, W1f Q5). The partition stays static and re-solves at each event.
+    /// are all steps: of length 0, or between equal levels, R175). The partition stays static and re-solves at
+    /// each event.
     Constant,
     /// Piecewise linear: between events the value follows a straight line (`triangle`, `ramp`, `pwl` with two
     /// points or more, and a `pulse` with a resolved ramp). Each event's [`SgEvent::run`] is the line to follow.
@@ -401,7 +402,7 @@ pub enum ShapeClass {
 pub enum EventKind {
     /// The delay boundary of a continuous shape: the hold ends and the waveform begins.
     Start,
-    /// A jump of the level: a square edge, a ramp reset, a pulse midpoint step.
+    /// A jump of the level: a square edge, a ramp reset, a pulse ramp of length 0.
     Edge,
     /// A change of slope at a continuous level: a triangle trough or peak, a pulse ramp's start or end.
     Corner,
@@ -449,7 +450,8 @@ pub struct SgLevel {
 ///   (never past the next trough), after the delay.
 /// - `ramp`: event 0 at `delay` (`Start`, from the hold, or from the dropped reset's line where classic reads a reset), then the resets at `origin + n P`, after the delay.
 /// - `pulse`: [`Pulse`]'s schedule with `v1 = offset - amplitude`, `v2 = offset + amplitude`, `td = delay`,
-///   `per = P`: midpoint steps for a ramp under W1f Q5's threshold, start/mid/end for a resolved one.
+///   `per = P`: one step for a ramp of length 0, start/mid/end for any other (R175: every ramp with a length is
+///   resolved).
 /// - `pwl`: one event per knot at its absolute time (the delay is ignored, Q-O73); two knots at one time are two
 ///   events in authored order, and the second's level is the one after the step.
 /// - `noise`: event `k` is bucket `k + 1`'s boundary, `(delay + (k + 1) * 1e-4) - 1e-12`; bucket 0 holds from

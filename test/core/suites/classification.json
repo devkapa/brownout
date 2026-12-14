@@ -9067,7 +9067,7 @@
             "pulse_gen",
             "resistor"
           ],
-          "reason": "New case (F4, W1f). The catalog pulse-source part (pulse_gen) through a divider against pulseVoltage on its flat segments, where its 1 us ramps are midpoint steps (Sources point 3)."
+          "reason": "New case (F4, W1f). The catalog pulse-source part (pulse_gen) through a divider against pulseVoltage on its flat segments, where its 1 us ramps were midpoint steps until R175 resolved them (Sources point 3)."
         },
         {
           "describe": "gate 1 supplemental — pulse_source",
