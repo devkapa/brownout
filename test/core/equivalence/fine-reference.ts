@@ -259,3 +259,124 @@ export function judgeFineReference(
   }
   return { explained, remaining, coreOff };
 }
+
+/**
+ * W3-O4: one op-amp unit in a resistor network (a non-inverting amplifier, `rf` from OUT to IN- and `rg` from IN- to
+ * ground, or a follower with neither), its IN+ on a source stepped per phase. The law is classic's (w3o NOTES "Classic's
+ * op-amp law"; AR:144-200, EL:1351-1407) taken to its continuous limit: the gain stage `p` follows `T = A (V+ - V-)`
+ * through the single pole `w_p = 2 pi GBW / A`, its rate clamped to the slew rate, `p` held inside `[GND + low,
+ * VCC - high]`; the output is `p` behind `R_out`, so with the network's load `R_l = rf + rg` the output is `k p`, `k =
+ * R_l / (R_l + R_out)`. Between edges the unit's own equation `dp/dt = sat_SR(K (p_inf - p))` is linear, `K = w_p (1 +
+ * A beta k)`, `p_inf = A V+ / (1 + A beta k)`, and is solved exactly (the slew ramp to the boundary `|K (p_inf - p)| =
+ * SR`, then the exponential, then the rail), never by either engine. Classic's backward Euler on that pole at its fixed
+ * sample step (1 ms, `lambda = w_p h = 0.063` on an lm358) leaves `1 / (1 + lambda (1 + A beta k))` of each edit's step
+ * at the next sample (8.3e-4 V of a 2.6 V step at gain 2): the R174 case.
+ */
+export interface OpAmpUnitParts {
+  /** The op-amp, its pins of the unit (dual pin names), the supply source and the input source. */
+  readonly amp: string;
+  readonly out: string;
+  readonly inMinus: string;
+  readonly supply: string;
+  readonly input: string;
+  /** The feedback (OUT to IN-) and gain (IN- to ground) resistors; both absent for a follower. */
+  readonly rf?: string;
+  readonly rg?: string;
+  /** The input source's voltage in each phase (its `set`s land at the phases' starts). */
+  readonly inputByPhase: readonly number[];
+  /** The phase boundaries, s. */
+  readonly edgesS: readonly number[];
+  /** Classic's model figures (AR:75-137; the catalog's headroom and package quiescent current). */
+  readonly law: { a: number; gbwHz: number; slew: number; rOut: number; headroomHigh: number; headroomLow: number; iq: number; iSrc: number; iSnk: number };
+}
+
+export function opAmpUnitReference(parts: OpAmpUnitParts): FineReferenceSpec["evaluate"] {
+  return (circuit, samples) => {
+    const comp = (id: string) => {
+      const c = circuit.components.find((x) => x.id === id);
+      if (!c) throw new Error(`fine reference: no component "${id}"`);
+      return c;
+    };
+    const res = (id: string | undefined) => (id === undefined ? NaN : num((comp(id).params as Record<string, unknown>)?.resistance, NaN));
+    const vs = num((comp(parts.supply).params as Record<string, unknown>)?.voltage, NaN);
+    comp(parts.amp);
+    const { a, gbwHz, slew, rOut, headroomHigh, headroomLow, iq, iSrc, iSnk } = parts.law;
+    const follower = parts.rf === undefined && parts.rg === undefined;
+    const rl = follower ? Infinity : res(parts.rf) + res(parts.rg);
+    const beta = follower ? 1 : res(parts.rg) / rl;
+    const k = follower ? 1 : rl / (rl + rOut);
+    if (!(rl > 0) || !(beta > 0 && beta <= 1) || !(vs > 0)) throw new Error("fine reference: the op-amp unit's network or supply is not readable");
+    const vLow = headroomLow;
+    const vHigh = vs - headroomHigh;
+    const wp = (2 * Math.PI * gbwHz) / a;
+    const kk = wp * (1 + a * beta * k);
+    const edges = [...parts.edgesS].sort((x, y) => x - y);
+    const phaseAt = (t: number) => edges.filter((e) => t > e + 1e-15).length;
+    const pInf = (phase: number) => (a * parts.inputByPhase[phase]!) / (1 + a * beta * k);
+    const clampRail = (p: number) => Math.min(Math.max(p, vLow), vHigh);
+    // One exact interval of length h in one phase: the slew ramp to its boundary, the exponential, the rail.
+    const advance = (p: number, phase: number, h: number) => {
+      const target = pInf(phase);
+      const boundary = slew / kk; // |p_inf - p| above this slews
+      let left = h;
+      if (Math.abs(target - p) > boundary) {
+        const dir = Math.sign(target - p);
+        const pb = target - dir * boundary;
+        const tb = Math.abs(pb - p) / slew;
+        if (tb >= left) return clampRail(p + dir * slew * left);
+        p = pb;
+        left -= tb;
+      }
+      return clampRail(target + (p - target) * Math.exp(-kk * left));
+    };
+    const run = (h: number) => {
+      const order = samples.map((_, i) => i).sort((x, y) => samples[x]!.simTime - samples[y]!.simTime);
+      const out = samples.map(() => 0);
+      let t = 0;
+      let p = clampRail(pInf(0)); // the load's operating point, GBW and slew off (AR:785-790)
+      for (const i of order) {
+        const s = samples[i]!;
+        while (t < s.simTime - 1e-15) {
+          const nextEdge = edges.find((e) => e > t + 1e-15) ?? Infinity;
+          const tn = Math.min(t + h, s.simTime, nextEdge);
+          p = advance(p, phaseAt(tn), tn - t);
+          t = tn;
+        }
+        out[i] = p;
+      }
+      return out;
+    };
+    const fine = run(1e-7);
+    const half = run(5e-8);
+    fine.forEach((f, i) => {
+      const w0 = VOLT_ABS_TOL + VOLT_REL_TOL * Math.abs(half[i]!);
+      if (!(Math.abs(f - half[i]!) <= 0.1 * w0)) {
+        throw new Error(`fine reference: h and h/2 disagree by ${(Math.abs(f - half[i]!) / w0).toFixed(3)} W0 at t=${samples[i]!.simTime}`);
+      }
+    });
+    const vo = half.map((p) => k * p);
+    const iOut = follower ? vo.map(() => 0) : vo.map((v) => v / rl); // out of the unit's output, into the network
+    iOut.forEach((i, n) => {
+      if (i > iSrc || -i > iSnk) throw new Error(`fine reference: the op-amp unit reaches its current limit at t=${samples[n]!.simTime}`);
+    });
+    const built = buildCoreNodes(circuit);
+    const netOf = (component: string, pin: string) => {
+      const node = built.pinNode.get(corePinKey(component, pin));
+      const net = node === undefined ? null : built.netIdOfNode[node];
+      if (!net) throw new Error(`fine reference: ${component}.${pin} does not resolve to a net`);
+      return net;
+    };
+    const netV = new Map<string, number[]>([[netOf(parts.amp, parts.out), vo]]);
+    if (!follower) netV.set(netOf(parts.amp, parts.inMinus), vo.map((v) => beta * v));
+    const elementI = new Map<string, number[]>([
+      [parts.amp, iOut.map((i) => -i)], // classic's branch x_k: the current INTO the output
+      [parts.input, iOut.map(() => 0)],
+      [parts.supply, iOut.map((i) => -(iq + i))],
+    ]);
+    if (!follower) {
+      elementI.set(parts.rf!, iOut);
+      elementI.set(parts.rg!, iOut);
+    }
+    return { netV, elementI };
+  };
+}

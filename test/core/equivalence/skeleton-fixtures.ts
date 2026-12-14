@@ -24,7 +24,7 @@ import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import rawCatalog from "../../helpers/catalog.js";
 import { kindsOf } from "./kinds-of.js";
 import { detectOpenInput } from "./open-input.js";
-import { diodeRectifierReference, type FineReferenceSpec } from "./fine-reference.js";
+import { diodeRectifierReference, opAmpUnitReference, type FineReferenceSpec } from "./fine-reference.js";
 import type { StimulusPhase } from "./stimuli.js";
 import type { CorpusEntry } from "./types.js";
 
@@ -326,12 +326,33 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     parts: [V("v1", 5), V("vin", 0.5), R("rf", 10000), R("rg", 10000), ["oa1", "lm358"]],
     nets: [["v1.pos", "oa1.8"], ["v1.neg", "oa1.4", "gnd"], ["vin.pos", "oa1.3"], ["vin.neg", "gnd"], ["oa1.1", "rf.a"], ["rf.b", "oa1.2", "rg.a"], ["rg.b", "gnd"]],
     phases: [settle(0.01), set("vin", { voltage: 1.5 }, 0.01), set("vin", { voltage: 0.2 }, 0.01)],
+    // R174 (W3-O4): classic's backward Euler on the 10 Hz open-loop pole at its 1 ms step leaves 1 / (1 + lambda (1 + A
+    // beta k)) of each edit's step at the next sample (n2 0.40082 V, 1.7 W0 off the 0.39999 V the pole has long reached).
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic integrates the op-amp's 10 Hz open-loop pole by backward Euler at its 1 ms sample step (lambda = 0.063), so 1/3142 of each edit's step is still left at the next sample (8.3e-4 V of the 2.6 V fall); the reference is the unit's continuous single-pole and slew law in its network, solved exactly between edges (fine-reference.ts, opAmpUnitReference).",
+      evaluate: opAmpUnitReference({
+        amp: "oa1", out: "1", inMinus: "2", supply: "v1", input: "vin", rf: "rf", rg: "rg", inputByPhase: [0.5, 1.5, 0.2], edgesS: [0.01, 0.02],
+        law: { a: 1e5, gbwHz: 1e6, slew: 3e5, rOut: 50, headroomHigh: 1.5, headroomLow: 0.02, iq: 7e-4, iSrc: 0.04, iSnk: 0.02 },
+      }),
+    },
   },
   {
     kind: "mcp6002", pkg: "W3-O", cite: `${LS}wave4-opamps.test.ts: MCP6002 unit 1 voltage follower on a single supply`,
     parts: [V("v1", 3.3), V("vin", 1), ["oa1", "mcp6002"]],
     nets: [["v1.pos", "oa1.8"], ["v1.neg", "oa1.4", "gnd"], ["vin.pos", "oa1.3"], ["vin.neg", "gnd"], ["oa1.1", "oa1.2"]],
     phases: [settle(0.01), set("vin", { voltage: 2.5 }, 0.01), set("vin", { voltage: 0.1 }, 0.01)],
+    // R174 (W3-O4): as the lm358's, a follower (beta 1): 1/6284 of the 2.4 V fall left at 1 ms (n2 0.10038 V, 1.9 W0).
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic integrates the op-amp's 10 Hz open-loop pole by backward Euler at its 1 ms sample step (lambda = 0.063), so 1/6284 of each edit's step is still left at the next sample (3.8e-4 V of the 2.4 V fall); the reference is the follower's continuous single-pole and slew law, solved exactly between edges (fine-reference.ts, opAmpUnitReference).",
+      evaluate: opAmpUnitReference({
+        amp: "oa1", out: "1", inMinus: "2", supply: "v1", input: "vin", inputByPhase: [1, 2.5, 0.1], edgesS: [0.01, 0.02],
+        law: { a: 1e5, gbwHz: 1e6, slew: 6e5, rOut: 50, headroomHigh: 0.02, headroomLow: 0.02, iq: 2e-4, iSrc: 0.023, iSnk: 0.023 },
+      }),
+    },
   },
   {
     kind: "lm386", pkg: "W3-O", cite: `${LS}wave4-opamps.test.ts: LM386 power amplifier, gain 20, input at its pin 3 with the speaker load`,
