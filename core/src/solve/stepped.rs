@@ -1368,13 +1368,6 @@ struct OwnStep {
     x_off: Vec<f64>,
     sens: Option<(StepSens, StepSens, StepSens)>,
     exit: Option<Vec<digital::power::PowerHold>>,
-    /// RAMP5: how far past Filippov's exit the step's end lies, signed:
-    /// the larger of the powered state's flow into the window and the
-    /// unpowered state's out of it (each the edge row's residual, inward
-    /// positive). `exit` is set exactly when it is positive; it is
-    /// continuous in the step's length, so [`static_window`] locates the
-    /// exit on it by regula falsi.
-    past_exit: f64,
 }
 
 /// The ICs with a supply node in partition `ic_ctx.p_idx` that slide there
@@ -1612,7 +1605,6 @@ fn solve_own_two_state(
     let (r_on, r_off) = (at_edge(&a_on, &f_on, &z_on), at_edge(&a_off, &f_off, &z_off));
     let inward = if floor { -1.0 } else { 1.0 };
     let (on_in, off_out) = (r_on * inward > 0.0, r_off * inward < 0.0);
-    let past_exit = (r_on * inward).max(-(r_off * inward));
     let w = if r_on == 0.0 && r_off == 0.0 { w0 } else { w.clamp(0.0, 1.0) };
     if on_in || off_out {
         let holds: Vec<PowerHold> = if on_in {
@@ -1636,7 +1628,7 @@ fn solve_own_two_state(
         }
         let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), ..*ic_ctx };
         let mut solved = solve_step_noting(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, &ctx, at, false, None)?;
-        solved.own = Some(Rc::new(OwnStep { devices, w, x_on: Vec::new(), x_off: Vec::new(), sens: None, exit: Some(holds), past_exit }));
+        solved.own = Some(Rc::new(OwnStep { devices, w, x_on: Vec::new(), x_off: Vec::new(), sens: None, exit: Some(holds) }));
         return Ok(solved);
     }
     let mix = |a: f64, b: f64| w * a + (1.0 - w) * b;
@@ -1697,7 +1689,7 @@ fn solve_own_two_state(
         rail_q,
         stage: None,
         two: None,
-        own: Some(Rc::new(OwnStep { devices, w, x_on, x_off, sens, exit: None, past_exit })),
+        own: Some(Rc::new(OwnStep { devices, w, x_on, x_off, sens, exit: None })),
         rail_gain: None,
         fine_end: None,
     })
@@ -3313,18 +3305,15 @@ fn holds_around(ic_ctx: &IcStampCtx) -> bool {
 /// any instant is a function of its boundary there alone, so the step to
 /// `t0 + h` is the static solve at that instant (backward Euler over a
 /// network with no capacitor), and no step-doubling pair bounds it. What
-/// the partition holds that changes discretely inside the step is located
-/// on the ramp's time by static solves, to the stepped path's crossing
-/// tolerance (`CROSS_TOLERANCE_V` past the level, or a bracket of
-/// `H_MIN * 1e-3`), and the step ends there:
+/// the partition holds that changes discretely inside the step is taken at
+/// the step's end (RAMP8, R179):
 /// - a free chip whose supply this partition holds crossing an edge of its
 ///   power window: its verdict is held at the step's start's (a probe) so
-///   the solves are continuous, and regula falsi finds where the held
-///   supply reaches the edge; there the solve is the free one under W1c
-///   point 1a (`hold_around`), which enters the slide or the hold the chip
-///   takes (returned with its table, dated at the step's end);
-/// - a sliding chip's exit (`OwnStep::exit`): bisection on the instant the
-///   slide's solve first leaves.
+///   the solve is continuous; past the edge at the step's end, the solve
+///   there is the free one under W1c point 1a (`hold_around`), which enters
+///   the slide or the hold the chip takes (returned with its table, dated
+///   at the step's end);
+/// - a sliding chip's exit (`OwnStep::exit`): the step's solve exits.
 ///
 /// IC input thresholds the partition's watches read are cut after it, as
 /// any step's are (`refine_crossing_h`). Returns the step's length, its
@@ -3393,98 +3382,32 @@ fn static_window(
             })
             .fold(f64::NEG_INFINITY, f64::max)
     };
-    let exits = |r: &StepResult| r.own.as_ref().is_some_and(|o| o.exit.is_some());
-    let mut h = h;
-    let mut end = solve(h, x0, &probe_ctx, newton_iters)?;
-    // A slide's exit inside the step: bisection on its instant.
-    if exits(&end) {
-        // RAMP5: the exit's own residual (`OwnStep::past_exit`) is
-        // continuous in the step's length, so once a sliding point brackets
-        // it with the exiting end, regula falsi (Illinois) closes the same
-        // H_MIN * 1e-3 bracket the bisection did in a few solves instead of
-        // ~17 two-state ones (the rise of a ramped feed out of a slide).
-        let g = |r: &StepResult| r.own.as_ref().map_or(f64::NAN, |o| o.past_exit);
-        let (mut lo, mut hi) = (0.0, h);
-        let (mut g_lo, mut g_hi) = (f64::NAN, g(&end));
-        let mut side = 0i8;
-        let mut from = x0.to_vec();
-        for _ in 0..CROSS_REFINE_MAX_ITERS {
-            if hi - lo <= H_MIN * 1e-3 {
-                break;
-            }
-            let falsi = g_lo < 0.0 && g_hi > 0.0;
-            let tau = if falsi { lo + (-g_lo / (g_hi - g_lo)).clamp(1e-3, 1.0 - 1e-3) * (hi - lo) } else { 0.5 * (lo + hi) };
-            let step = solve(tau, &from, &probe_ctx, newton_iters)?;
-            let g_t = g(&step);
-            if exits(&step) {
-                hi = tau;
-                g_hi = g_t;
-                end = step;
-                if side == 1 {
-                    g_lo *= 0.5;
-                }
-                side = 1;
-            } else {
-                lo = tau;
-                g_lo = g_t;
-                from.clone_from(&step.x);
-                if side == -1 {
-                    g_hi *= 0.5;
-                }
-                side = -1;
-            }
-        }
-        h = hi;
-    }
-    let f_hi0 = past(&end.x);
-    if gated.is_empty() || f_hi0 <= 0.0 {
+    // RAMP8 (R179): what changes discretely inside the step is taken at
+    // the step's end, the instant this solve already lands on, not located
+    // inside it: a slide's exit (its solve there exits and is the step) and
+    // a free chip's power edge (the free solve below, from this solve's
+    // solution). The located instants (RAMP5's regula falsi on the exit's
+    // residual, and on the held supply's distance past the edge) left
+    // every read identical at every cadence to the R174 fine reference
+    // (RAMP7 item 3) and cost the pulse-fed gate a third of its wall time.
+    let end = solve(h, x0, &probe_ctx, newton_iters)?;
+    if gated.is_empty() || past(&end.x) <= 0.0 {
         return Ok((h, end, None));
     }
-    // A free chip's edge inside the step: regula falsi on the held supply's
-    // distance past it, as a crossing is refined (`refine_crossing_h`).
-    let (mut lo, mut f_lo) = (0.0, past(x0).min(-CROSS_TOLERANCE_V));
     if past(x0) > 0.0 {
         // Already within Newton's tolerance past its edge at the start (a
         // plan cut short of it): the stepped trials take it.
         return Err(StepError::NoConverge);
     }
-    let (mut hi, mut f_hi) = (h, f_hi0);
-    let mut far = f_hi;
-    let mut side = 0i8;
-    let mut from = x0.to_vec();
-    let mut x_hi = end.x.clone();
-    for _ in 0..CROSS_REFINE_MAX_ITERS {
-        if far <= CROSS_TOLERANCE_V || hi - lo <= H_MIN * 1e-3 {
-            break;
-        }
-        let frac = (-f_lo / (f_hi - f_lo)).clamp(1e-3, 1.0 - 1e-3);
-        let h_try = lo + frac * (hi - lo);
-        let step = solve(h_try, &from, &probe_ctx, newton_iters)?;
-        let f = past(&step.x);
-        if f > 0.0 {
-            (hi, f_hi, far) = (h_try, f, f);
-            x_hi = step.x;
-            if side == 1 {
-                f_lo *= 0.5;
-            }
-            side = 1;
-        } else {
-            (lo, f_lo) = (h_try, f);
-            from.clone_from(&step.x);
-            if side == -1 {
-                f_hi *= 0.5;
-            }
-            side = -1;
-        }
-    }
-    // Just past the edge the free solve, under W1c point 1a, from the held
+    // Past the edge the free solve, under W1c point 1a, from the held
     // solution there: its first iterate reads the verdict past the edge.
     // From the near side, a Newton whose first update moved the supply
     // the few uV across the edge stopped there as converged, the verdict
     // read at its start (powered) and its supply under the floor.
-    let mut free = |ctx: &IcStampCtx, noting: Option<Noting>| solve_step_noting(shape, live_params, hi, vc0, &x_hi, i_prev, Method::Be, newton_iters, ctx, t0 + hi, false, noting);
+    let x_end = end.x;
+    let mut free = |ctx: &IcStampCtx, noting: Option<Noting>| solve_step_noting(shape, live_params, h, vc0, &x_end, i_prev, Method::Be, newton_iters, ctx, t0 + h, false, noting);
     let (step, held) = hold_around(ic_ctx, &mut free)?;
-    Ok((hi, step, held))
+    Ok((h, step, held))
 }
 
 /// W1c point 1a around one solve of a stepped partition (`solve`, a seed or
@@ -10330,7 +10253,6 @@ impl crate::snapshot::HeapBytes for OwnStep {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.x_off, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sens, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.past_exit, w); }
         n
     }
 }

@@ -21278,6 +21278,28 @@ fn a_windowed_reader_takes_no_stepped_trial_at_its_window_end() {
     }
     let trials = crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get()) - before;
     assert_eq!(trials, 0, "no step-doubling trial around the windows at 1 ms frames");
-    // The supply reads its static values between the edges: 5.5 V high, 4.5 V low through 30 ohm into the chip.
-    assert!(sup[1] > sup[5], "the supply is higher in the high phase: {sup:?}");
+    // RAMP11/12: the supply holds, to the bit within each flat stretch, and
+    // within W0 (R172) of the same board with the pulse replaced by a fixed
+    // source at that stretch's level (5.5 V high: 2..5 ms; 4.5 V low: 6..10
+    // ms, the chip sliding at its floor), advanced to the same instant: not
+    // merely a higher value high than low. Not to 1e-9: high, the twin reads
+    // 4.3e-5 V above the windowed reader at 2 ms (RAMP12, measured; 1/100 of
+    // W0 there, and 1/12,000 of the 0.54 V between the stretches).
+    let twin = |v: f64, t: f64| {
+        let mut p = pulse_fed_gate_ramped();
+        p.devices[0] = source(0, 2, 0, v);
+        let mut r = Rig::load(&p).unwrap();
+        r.advance(t).unwrap();
+        r.v(1)
+    };
+    for (first, last, v) in [(1, 3, 5.5), (5, 9, 4.5)] {
+        for k in first..=last {
+            if k > first {
+                assert_eq!(sup[k].to_bits(), sup[k - 1].to_bits(), "held flat at {} ms: {sup:?}", k + 1);
+            }
+            let want = twin(v, (k + 1) as f64 * 1e-3);
+            eprintln!("windowed reader at {} ms: {:.15} vs the {v} V twin's {want:.15} ({:+.3e})", k + 1, sup[k], sup[k] - want);
+            assert!((sup[k] - want).abs() <= 1e-4 + 1e-3 * want.abs(), "the supply at {} ms: {} vs the {v} V twin's {want}", k + 1, sup[k]);
+        }
+    }
 }
