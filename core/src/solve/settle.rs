@@ -3069,6 +3069,29 @@ impl PartitionedSolver {
                 }
                 true
             }
+            4 => {
+                // W3R7: classic's `failureStress` for `resistor_overload` (a
+                // rated resistor, potentiometer, trimmer or array channel):
+                // the integrator at `now`, in the threshold's units, only
+                // while above 0 and only for a key that has not latched
+                // (classic deletes the entry at the latch). Read-only.
+                let code = FailureKind::ResistorOverload as u32;
+                for sd in &self.slow_model.devs {
+                    if !matches!(sd.kind, kinds::RESISTOR | kinds::POTENTIOMETER | kinds::TRIMMER) {
+                        continue;
+                    }
+                    let Some(s) = self.slow.stress(sd.device) else { continue };
+                    let (device, pin) = (sd.program_device as u32, sd.channel.map_or(-1, |c| c as i32));
+                    if self.slow.latched().iter().any(|r| r.device == device && r.code == code && r.pin == pin) {
+                        continue;
+                    }
+                    let value = s.value_at(now);
+                    if value > 0.0 {
+                        out.extend([f64::from(device), f64::from(code), f64::from(pin), now, value, s.threshold, 0.0]);
+                    }
+                }
+                true
+            }
             _ => false,
         }
     }

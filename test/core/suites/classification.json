@@ -8746,39 +8746,36 @@
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
           "name": "bounds the first accepted recovery step at 5 V when load eases to 100 Ω",
-          "status": "classic-only",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
-          "disposition": "classic-internal"
+          "reason": "W3R7: runs on the core and passes. saveState().failureStress is the core's resistor_overload stress readout (bo_engine_records channel 4, CoreEngine.getFailureStress(), in classic's key and units; test/core/w3r-failure-stress.test.ts pins it against classic); before it the adapter's snapshot had no such field (ship-logs/w3r/failfirst-w3r7-rows.log)."
         },
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
           "name": "keeps a near-open 1 GΩ output bounded on the first accepted step",
-          "status": "classic-only",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
-          "disposition": "classic-internal"
+          "reason": "W3R7: runs on the core and passes. saveState().failureStress is the core's resistor_overload stress readout (bo_engine_records channel 4, CoreEngine.getFailureStress(), in classic's key and units; test/core/w3r-failure-stress.test.ts pins it against classic); before it the adapter's snapshot had no such field (ship-logs/w3r/failfirst-w3r7-rows.log)."
         },
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
           "name": "holds 5 V when an SPST opens the load, without an RSHUNT-voltage frame",
-          "status": "classic-only",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
-          "disposition": "classic-internal"
+          "reason": "W3R7: runs on the core and passes. saveState().failureStress is the core's resistor_overload stress readout (bo_engine_records channel 4, CoreEngine.getFailureStress(), in classic's key and units; test/core/w3r-failure-stress.test.ts pins it against classic); before it the adapter's snapshot had no such field (ship-logs/w3r/failfirst-w3r7-rows.log)."
         },
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
@@ -8794,14 +8791,13 @@
         {
           "describe": "LM317 — same-step recovery from current limit",
           "name": "recovers into its divider-defined 5 V compliance without a ~96 V near-open step",
-          "status": "classic-only",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
-          "disposition": "classic-internal"
+          "reason": "W3R7: runs on the core and passes. saveState().failureStress is the core's resistor_overload stress readout (bo_engine_records channel 4, CoreEngine.getFailureStress(), in classic's key and units; test/core/w3r-failure-stress.test.ts pins it against classic); before it the adapter's snapshot had no such field (ship-logs/w3r/failfirst-w3r7-rows.log)."
         },
         {
           "describe": "LM317 — same-step recovery from current limit",

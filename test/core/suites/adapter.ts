@@ -167,6 +167,8 @@ export interface CoreSuiteSnapshot {
   };
   /** Classic's `snapshot.servos`: each servo's `getServoState` at the save (W4AVR-41), so a case can compare a restore against it. */
   readonly servos: Map<string, ServoEngineState>;
+  /** Classic's `snapshot.failureStress` for `resistor_overload` (W3R7): `CoreEngine.getFailureStress()` at the save. */
+  readonly failureStress: Map<string, number>;
 }
 
 export interface CoreSuiteEngineOptions {
@@ -483,6 +485,7 @@ export class SimEngine implements EngineReadout {
         displayState: core.getDisplayState(),
       }),
       servos: this._servoStates(core),
+      failureStress: core.getFailureStress(),
     };
   }
 

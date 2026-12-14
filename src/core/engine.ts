@@ -53,6 +53,7 @@ import {
   CORE_RECORD_CHANNEL,
   decodeRecords,
   failureListFromRecords,
+  failureStressFromRecords,
   failuresFromRecords,
   ptcTrippedFromRecords,
   thermalReadout,
@@ -1729,6 +1730,20 @@ export class CoreEngine implements EngineReadout {
     }
     const message = coreCall((exports) => readCoreErrorMessage(exports));
     throw new CoreLoadError(`bo_engine_reset_failures failed (code ${code}): ${message}`);
+  }
+
+  /**
+   * @internal Harness instrumentation, not public API, as
+   * {@link takeLatchedFailures}. W3R7: channel 4 as classic's
+   * `saveState().failureStress` map: each rated resistor, potentiometer,
+   * trimmer or array channel whose `resistor_overload` integrator is above 0
+   * and has not latched, under classic's failure key, in classic's units
+   * (the integral of `P / P_max - 1`; it latches at 1). Read at the engine's
+   * time; commits nothing. A fresh map per call.
+   */
+  getFailureStress(): Map<string, number> {
+    const compiled = this._requireLoaded();
+    return failureStressFromRecords(this._collectRecords(CORE_RECORD_CHANNEL.failureStress), compiled);
   }
 
   /**

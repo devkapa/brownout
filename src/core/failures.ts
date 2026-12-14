@@ -34,7 +34,7 @@ import { stepThermalDevice, type ThermalDeviceProfile } from "../sim/thermal-phy
 export const CORE_RECORD_STRIDE = 7;
 
 /** `bo_engine_records` channels. */
-export const CORE_RECORD_CHANNEL = { failures: 0, warnings: 1, ptcTripped: 2, latchLog: 3 } as const;
+export const CORE_RECORD_CHANNEL = { failures: 0, warnings: 1, ptcTripped: 2, latchLog: 3, failureStress: 4 } as const;
 
 /**
  * The failure kinds the core records: since W4AVR-25 every one classic has,
@@ -262,6 +262,21 @@ export function failuresFromRecords(records: readonly CoreSlowRecord[], names: R
 }
 
 /** Channel 3, the latch log, as a list of failures, each with its latch's `since`. */
+/**
+ * Channel 4 (W3R7) as classic's `saveState().failureStress`: each record's
+ * `failureKey` to its integrator (`value`). Only `resistor_overload` (code 1)
+ * is published; an array channel is keyed `ch<pin + 1>`, as its failure is.
+ */
+export function failureStressFromRecords(records: readonly CoreSlowRecord[], names: RecordNames): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const record of records) {
+    if (record.code !== 1) throw new Error(`records: channel 4 carries resistor_overload only, not code ${record.code}`);
+    const componentId = deviceIdOf(names, record);
+    out.set(failureKey("resistor_overload", componentId, record.pin >= 0 ? `ch${record.pin + 1}` : ""), record.value);
+  }
+  return out;
+}
+
 export function failureListFromRecords(records: readonly CoreSlowRecord[], names: RecordNames): SimFailure[] {
   return records.map((record) => failureFromRecord(record, names).failure);
 }

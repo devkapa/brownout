@@ -769,12 +769,12 @@ pub trait PartitionSolver {
     }
 
     /// One `bo_engine_records` channel at `now`, 7 f64 a record, into `out`
-    /// (cleared first). `false` for an unknown channel. Channels 0-2 project
-    /// without committing anything; channel 3 is a take.
+    /// (cleared first). `false` for an unknown channel. Channels 0-2 and 4
+    /// project without committing anything; channel 3 is a take.
     fn collect_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
         let _ = now;
         out.clear();
-        channel <= 3
+        channel <= 4
     }
 
     /// The W1g device state (thermal, PTC) of `device` at `now`, or `None`

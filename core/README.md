@@ -1055,7 +1055,7 @@ export lands in its list in the same change that adds it.
 | `bo_engine_device_state` | `(h, device: u32) -> i32` | Collect one device's runtime state into the engine's state buffer; returns its length in f64 (`>= 0`, the per-kind layout below). `-8` for an index out of range or a kind with no device state, `-5` with no program. | v2 (W1f) |
 | `bo_engine_device_state_ptr` | `(h) -> *const f64` | The buffer from the last collect, valid until the next call on that engine. | v2 (W1f) |
 | `bo_engine_reset_failures` | `(h) -> i32` | Classic's `resetFailures()`, applied as ONE event at the current time (W1g point 13). `0`; `-5` with no program; `-4` or `-7` when the re-solve at that instant fails, and then the reset rolls back and the engine is exactly as it was. | v2 (W1g) |
-| `bo_engine_records` | `(h, channel: u32) -> i32` | Collect one channel's records into the engine's record buffer; returns its length in f64, a multiple of 7. Channel `0` failures, `1` warnings (empty in W1), `2` tripped PTCs, `3` the latch log. `-8` for any other channel, `-5` with no program. Channels 0-2 are read-only: they project to the current time and commit nothing. Collecting channel 3 empties it (below). | v2 (W1g) |
+| `bo_engine_records` | `(h, channel: u32) -> i32` | Collect one channel's records into the engine's record buffer; returns its length in f64, a multiple of 7. Channel `0` failures, `1` warnings (empty in W1), `2` tripped PTCs, `3` the latch log, `4` resistor overload stress (W3R7). `-8` for any other channel, `-5` with no program. Channels 0-2 and 4 are read-only: they project to the current time and commit nothing. Collecting channel 3 empties it (below). | v2 (W1g) |
 | `bo_engine_records_ptr` | `(h) -> *const f64` | The buffer from the last collect, valid until the next call on that engine. | v2 (W1g) |
 | `bo_engine_snapshot` | `(h) -> u32` | Copy the whole engine into the handle's snapshot table ("Snapshots" below) and return the snapshot's id; `0` for an unusable handle, with the message. | v2 (W2a) |
 | `bo_engine_restore` | `(h, id: u32) -> i32` | Put snapshot `id` back; it stays restorable. `-8` for an id this handle does not hold, `-5` for an unusable handle. | v2 (W2a) |
@@ -1154,6 +1154,17 @@ since, value, limit, aux`.
   back with a failed instant; `bo_engine_reset_failures` leaves it alone,
   and a load empties it. It exists so that the harness sees every latch over
   a run, not a poll (Equivalence harness rules, W1g).
+
+- **Channel 4, resistor overload stress** (W3R7). Classic's
+  `saveState().failureStress` entry for `resistor_overload`: one record per
+  rated `resistor`, `potentiometer`, `trimmer` or `resistor_array` channel
+  whose key has not latched and whose integrator is above 0 at the read,
+  code `1`, `pin` as on channel 0 (`-1`, or the array channel 0-based),
+  `since` the read time, `value` the integrator (the integral of
+  `P / P_max - 1`, recovering at 1/s, in classic's units: it latches at
+  `limit`, `RESISTOR_DAMAGE_THRESHOLD` = 1), `aux` 0. Read-only, projected
+  to the read time. A key that latches drops out, as classic deletes it.
+  `CoreEngine.getFailureStress()` decodes it under classic's keys.
 
 **`bo_engine_reset_failures`** (W1g, W1g point 13). No argument. It applies
 as one event at the current time, like `bo_engine_set_params`: it does not
@@ -1812,6 +1823,10 @@ message builders live in `src/core/failures.ts`, which the facade calls):
   the announce queue, re-derives the static warnings with `since` = the
   current time and queues them again (SE:2407-2448). On `-4` or `-7` it sets
   `lastConverged = false` and changes nothing else (W1g point 13).
+- **`getFailureStress()`** (W3R7): channel 4 as classic's
+  `saveState().failureStress` map, `failureKey(kind, id, pinId)` to the
+  integrator. Harness instrumentation like `takeLatchedFailures()`
+  (`@internal`); the suite adapter's `saveState().failureStress` reads it.
 - **`takeLatchedFailures()`**: channel 3 as `SimFailure` objects, each with
   its latch's `since`. Harness instrumentation, classic has no counterpart,
   and it is NOT public API: marked `@internal` in the declarations, left

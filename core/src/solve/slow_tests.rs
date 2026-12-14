@@ -287,6 +287,33 @@ fn a_resistor_at_twice_its_rating_on_a_fixed_pair_latches_at_one_second_and_then
 }
 
 #[test]
+fn w3r7_channel_4_reads_a_rated_resistors_overload_stress_until_it_latches() {
+    // W3R7 item 2: classic's `saveState().failureStress` entry for
+    // `resistor_overload`: the integral of `P / P_max - 1` (recovering at
+    // 1/s), in the threshold's units, present only while above 0 and gone
+    // once the key latches. 0.5 W through a 0.25 W rating: rate 1/s.
+    let mut rig = Rig::load(&resistor_2x());
+    let t0 = rig.k.time();
+    rig.advance(0.5);
+    let r = rig.records(4);
+    assert_eq!(r.len(), 1, "{r:?}");
+    let [dev, code, pin, since, value, limit, aux] = r[0];
+    assert_eq!((dev, code, pin, aux), (1.0, 1.0, -1.0, 0.0), "resistor_overload, no pin");
+    close(since, 0.5, 1e-12, "the read time");
+    close(value, 0.5 - t0, 1e-9, "S = (2 - 1) * t");
+    assert_eq!(limit, 1.0, "RESISTOR_DAMAGE_THRESHOLD");
+    // A read commits nothing: the same read twice, then the latch at 1 s.
+    assert_eq!(rig.records(4), r);
+    rig.advance(1.5);
+    assert_eq!(rig.records(0).len(), 1, "latched");
+    assert!(rig.records(4).is_empty(), "a latched key has no stress entry, as classic deletes it");
+    // An unrated resistor never has one.
+    let mut cold = Rig::load(&program(2, vec![source(0, 1, 0, 5.0), resistor(1, 1, 0, 50.0)]));
+    cold.advance(0.5);
+    assert!(cold.records(4).is_empty());
+}
+
+#[test]
 fn a_fuse_at_twice_its_rating_latches_at_a_tenth_of_a_second_and_opens() {
     // 0.1 V across a 0.1 ohm fuse rated 0.5 A: 1 A, rate (1/0.5)^2 - 1 = 3,
     // threshold 0.3, so t = 0.1 (probe F `fuse2x`: classic 0.1018).
