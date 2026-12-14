@@ -341,7 +341,7 @@ pub(crate) fn inductive_windings(device: &Device) -> impl Iterator<Item = (usize
 pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose supply moves (it may slide) has no two-state view yet";
 /// W3-G: regimes are held, located and committed by the stepped solver
 /// only; a regime kind elsewhere would keep the regime it loaded with.
-pub(crate) const KERNEL_DECLINE_REGIME: &str = "a regime kernel outside a stepped partition (static, on a hub rail, or every pin fixed) holds no regime yet";
+pub(crate) const KERNEL_DECLINE_REGIME: &str = "a regime kernel outside a stepped partition (static, or every pin fixed) holds no regime yet";
 pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a plain capacitor to a node nothing moves, loads the rail's Newton, not yet built";
 
 /// N14 item 1, N16 item 2 (d): whether kernel `device` is a plain
@@ -981,10 +981,13 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 }
             }
         };
-        // W3-G: a regime kind steps, off the hub rail, or declines.
+        // W3-G: a regime kind steps or declines (HUBREG: on a hub rail too).
         let declined = declined.or_else(|| {
             let stepped = part.is_some_and(|p| kinds_by_partition[p] == PartitionKind::Stepped);
-            (devices::kernel::is_regime_kind(device.kind) && (!stepped || device.pins.iter().any(|pin| on_rail(pin.node)))).then_some(KERNEL_DECLINE_REGIME)
+            // HUBREG: a regime kernel on the rail made the hub exact
+            // (`classify_hub`), so the rail is free and in its partition.
+            debug_assert!(!devices::kernel::is_regime_kind(device.kind) || rail.is_none_or(|t| t.exact || device.pins.iter().all(|pin| pin.node != t.rail)), "a regime kernel on a rail the shortcut solves");
+            (devices::kernel::is_regime_kind(device.kind) && !stepped).then_some(KERNEL_DECLINE_REGIME)
         });
         if let Some(tag) = declined {
             return Err(BoError::unsupported_topology(format!("device kernel (component {}): {tag}", device.component_index)));
@@ -1394,7 +1397,13 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
         }
         _ => device.params[0],
     };
-    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut, u0 }))
+    // HUBREG (ruling R182 (2)): a regime kernel with a pin on the rail puts
+    // the hub in exact mode (Rails point 9): the rail joins the stepped
+    // partition, whose regime code (decide, locate, flip re-solve, hold,
+    // journal, carry) then holds the kernel's regime. The rail loop has no
+    // regime code of its own and gets none.
+    let regime_on_rail = program.devices.iter().any(|d| crate::devices::kernel::is_regime_kind(d.kind) && d.pins.iter().any(|p| p.node == rail));
+    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || regime_on_rail, u0 }))
 }
 
 /// W3-H: two hub candidates on one rail node (`hub_sections`): two supplies

@@ -2219,10 +2219,17 @@ impl PartitionedSolver {
         // W3-C5: a supply-gated regime device (the lm393) alternating at its
         // power edge (`PowerEdge`): it slides there as the regime's chatter,
         // not under a power hold, and is named the same way, from the
-        // power-up the alternation began at. Its supply is never the hub's
-        // (a regime kernel on a hub rail is declined), so no limit.
-        for (d, since, floor) in self.stepped.power_chatter() {
-            let rec = crate::slow::LatchRecord { device: d, code: crate::slow::warnings::WarningKind::RailIcPowerChatter as u32, pin: -1, since, value: floor, limit: f64::NAN, aux: 0.0 };
+        // power-up the alternation began at. HUBREG: one on a hub rail sits
+        // in exact mode's rail partition; a bench supply in CC there names
+        // its limit, as `slide_warnings_into` does for a rail IC. Elsewhere
+        // its feed is a series path: no limit.
+        let cc_limit = self.exact.as_ref().and_then(|x| match (&x.kind, x.reg) {
+            (crate::rails::HubKind::Psu { i_limit, .. }, crate::devices::sources::Regime::Cc) => Some((x.partition, *i_limit)),
+            _ => None,
+        });
+        for (d, since, floor, part) in self.stepped.power_chatter() {
+            let limit = cc_limit.filter(|&(p, _)| p == part).map_or(f64::NAN, |(_, i)| i);
+            let rec = crate::slow::LatchRecord { device: d, code: crate::slow::warnings::WarningKind::RailIcPowerChatter as u32, pin: -1, since, value: floor, limit, aux: 0.0 };
             if !self.slow.warnings().iter().any(|w| w.key() == rec.key()) && !fresh.iter().any(|f: &crate::slow::LatchRecord| f.key() == rec.key()) {
                 fresh.push(rec);
             }

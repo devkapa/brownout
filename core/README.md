@@ -5893,6 +5893,16 @@ Constants, all from P3:35-38 unless marked new:
 9. **Exact mode** (`NO_RAIL_SHORTCUT = 1`, load-time only, W1f Q10;
    orchestrator lock: "merges hub-coupled partitions with the rail node as
    an unknown"; kept as locked, W1f Q3).
+   - **A regime kernel on the rail** (HUBREG, ruling R182 (2)): a hub whose
+     rail carries a pin of a regime kind (`is_regime_kind`, the lm393 today)
+     is classified in exact mode whatever `NO_RAIL_SHORTCUT` says
+     (`partition::classify_hub`). The rail loop has no regime code: in the
+     rail's stepped partition the kernel's regime is decided, located,
+     flipped, held and journaled by the stepped solver's own (`regime.rs`,
+     `regime_instant`), its carry and snapshot with it. Before HUBREG such a
+     kernel declined at load. A regime kernel reading the rail only through
+     other parts steps against the rail's line as before. Its
+     `rail_ic_power_chatter` on a bench supply in CC names the limit.
    - The rail node is a free node. Every partition that reads it, and every
      direct device, joins one partition with it, classified by the usual
      rules (on the SAP-1 it holds nearly the whole board and is stepped),

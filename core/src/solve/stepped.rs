@@ -6594,11 +6594,11 @@ impl SteppedSolver {
     /// W3-C5: every supply-gated regime device alternating at its power
     /// edge (`PowerEdge::since`), as `(device, since, floor)`, in device
     /// order.
-    pub(crate) fn power_chatter(&self) -> Vec<(u32, f64, f64)> {
+    pub(crate) fn power_chatter(&self) -> Vec<(u32, f64, f64, usize)> {
         if !self.power_edges {
             return Vec::new();
         }
-        let mut out: Vec<(u32, f64, f64)> = self.partitions.values().flat_map(|part| part.power.iter().filter_map(|e| e.since.map(|t| (e.device, t, e.floor)))).collect();
+        let mut out: Vec<(u32, f64, f64, usize)> = self.partitions.iter().flat_map(|(&p, part)| part.power.iter().filter_map(move |e| e.since.map(|t| (e.device, t, e.floor, p)))).collect();
         out.sort_by_key(|e| e.0);
         out
     }

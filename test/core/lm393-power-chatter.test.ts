@@ -27,7 +27,7 @@ const wire = (a: string, ap: string, b: string, bp: string) => ({ from_component
 /**
  * `psu`: the rail is a {9 V, 20 mA} bench supply's, in current limit at the edge. Otherwise a 9 V source feeds the rail
  * through 1 kohm (7.2 mA at 1.8 V, under the 36 mA sink): the same chatter with no current-limited supply, and a rail
- * the core holds in a stepped partition (a regime kernel on a hub rail is declined at load, see below).
+ * the core holds in a stepped partition (with the bench supply, the hub's rail in exact mode: HUBREG, see below).
  */
 function lm393OnStarvedRail(psu: boolean): SimCircuit {
   const components: Component[] = [
@@ -78,11 +78,29 @@ describe("an lm393 that cannot power up on its own starved rail", () => {
     expectChatter(runner, ["psu", "pos"], 0.9e-6, "Supply stuck at 1.8 V (limit 20 mA)");
   });
 
-  it("core, bench supply: declined at load (a regime kernel on a hub rail), so classic runs it", () => {
+  // HUBREG (ruling R182 (2)): a regime kernel on a hub rail loads; the hub is classified in exact mode and the rail's
+  // stepped partition holds the chip's regime. Classic's reference holds to the power-on level (20 mA into 10 nF);
+  // there the core runs on, the chip alternating across the level (within the floor step, 2 H_MIN at 2e6 V/s), and
+  // latches classic's warning once, naming the supply's limit. (Before HUBREG it was declined at load.)
+  it("core, bench supply: runs on at its power-on level and latches rail_ic_power_chatter with the limit once", () => {
     const runner = new HeadlessRunner({ engine: "core", coreSupportedKinds: CORE_IMPLEMENTED_KINDS });
     runner.load(lm393OnStarvedRail(true));
-    expect(runner.activeEngine).toBe("classic");
-    expect(runner.engineFallbackReasons.join()).toContain("a regime kernel outside a stepped partition");
+    expect([runner.activeEngine, runner.engineFallbackReasons]).toEqual(["core", []]);
+    const rail = runner.netIdFor("psu", "pos")!;
+    runner.run({ durationS: 0.8e-6 });
+    expect(Math.abs(runner.snapshot().netV[rail]! - 1.6)).toBeLessThan(100e-6 + 1.6e-3);
+    const result = runner.run({ durationS: 1e-3 - 0.8e-6 });
+    expect(result.hitMinStep).toBe(false);
+    expect(runner.simTime).toBeCloseTo(1e-3, 12);
+    expect(Math.abs(runner.snapshot().netV[rail]! - POWER_ON)).toBeLessThan(0.1);
+    const warnings = runner.readout.takeNewWarnings();
+    expect(warnings.map((w) => [w.code, w.componentId])).toEqual([["rail_ic_power_chatter", "cmp"]]);
+    expect(warnings[0]!.value).toBeCloseTo(POWER_ON, 9);
+    expect(warnings[0]!.detail).toBe("Supply stuck at 1.8 V (limit 20 mA)");
+    expect(warnings[0]!.since).toBeGreaterThan(0.9e-6 * (1 - 1e-3));
+    expect(warnings[0]!.since).toBeLessThan(0.9e-6 * (1 + 1e-3) + 2e-8);
+    runner.run({ durationS: 1e-4 });
+    expect(runner.readout.takeNewWarnings()).toEqual([]);
   });
 
   // W3-C5: the 1 kohm board on both engines. Classic stops at the hosts' floor there; the core runs on, the chip

@@ -79,6 +79,8 @@ mod regime_tests;
 #[cfg(test)]
 mod w3c_tests;
 #[cfg(test)]
+mod hubreg_tests;
+#[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
 mod overload_tests;
@@ -3950,7 +3952,7 @@ impl PartitionedSolver {
         let slide_ok: crate::shared::Shared<[bool]> = {
             let mut ok = vec![false; device_count];
             let on_rail = |ic: &digital::IcRecord| rail.is_some_and(|r| ic.vcc.node == r.rail || ic.gnd.node == r.rail);
-            if !program.options.no_rail_shortcut {
+            if !(program.options.no_rail_shortcut || rail.is_some_and(|r| r.exact)) {
                 for (pos, (d, ic)) in ics.iter().enumerate() {
                     ok[*d] = !self_fed[pos] && !on_rail(ic);
                 }
