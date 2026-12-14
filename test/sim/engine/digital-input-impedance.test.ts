@@ -100,7 +100,7 @@ describe("high-impedance behavioral inputs", () => {
     });
   }
 
-  it("keeps MAX7219 and HD44780 catalog copy aligned with the stamps", () => {
+  it("keeps MAX7219 and HD44780 catalog copy aligned with the high-Z stamps", () => {
     const notesOf = (uid: string): string => catalog.parts.find((part) => part.uid === uid)?.electrical_specs?.notes ?? "";
     // The MAX7219's inputs are high-Z; the HD44780's DB0-DB7, RS and R/W have pull-up MOS (p.51), E has none (p.54).
     const max = notesOf("max7219-matrix");
