@@ -499,3 +499,18 @@ fn w3o_limit_released_after_a_reload_without_the_limiting_load() {
         }
     }
 }
+
+#[test]
+fn w3o_the_load_publishes_the_clamped_operating_point() {
+    // W3-O4 item 3 (ngspice's lm358-rail-clamp at t = 0): an lm358 follower
+    // of 4.5 V on 5 V reads its 3.5 V rail at the load, before any step
+    // (classic's load stores the bounded target, AR:785-790, 895-985), and
+    // unit 2 (a follower of ground) its 0.02 V low rail; VCC carries the
+    // 0.7 mA quiescent only.
+    let p = program(5, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 4.5), dual(kinds::LM358, 2, 3, 3, 2, 1, 4)]);
+    let e = Engine::load(&p).expect("the follower loads");
+    let (o, o2, i) = (e.voltages()[3], e.voltages()[4], e.currents()[0].abs());
+    assert!((o - 3.5).abs() <= w0(3.5), "at the load: OUT1 {o} V, want the 3.5 V rail");
+    assert!((o2 - 0.02).abs() <= w0(0.02), "at the load: OUT2 {o2} V, want the 0.02 V low rail");
+    assert!((i - 7e-4).abs() <= 1e-9 + 1e-3 * 7e-4, "at the load: VCC {i:e} A, want the 0.7 mA quiescent");
+}

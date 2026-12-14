@@ -5958,7 +5958,29 @@ impl SteppedSolver {
                     tie_hook::called();
                     tie_rail_loops(&part.shape, &part.x, &mut part.vc, rail, voltages[rail], over);
                 }
-                let (seed, holds) = seed_holding(&part.shape, live_params, &part.vc, &part.x, &ic_ctx)?;
+                let (mut seed, mut holds) = seed_holding(&part.shape, live_params, &part.vc, &part.x, &ic_ctx)?;
+                // W3-O4: a free regime device outside its held regime at the
+                // seed takes the regime its law takes there, and the seed is
+                // solved again (at most FLIP_MAX times), as a step's start
+                // does (W3-O2, `outside_at`): the seed is published, so a
+                // follower of 4.5 V on 5 V read 4.49995 V at the load, past
+                // its 3.5 V rail (classic's load stores the bounded target,
+                // AR:785-790 and 895-985), until its first step.
+                if part.regimes {
+                    let bnd0 = ic_ctx.bnd.at_time(ic_ctx.ramps, now);
+                    let mut flips = Vec::new();
+                    for _ in 0..crate::solve::regime::FLIP_MAX {
+                        part.shape.kernels.as_ref().expect("a regime partition has kernels").outside_at(&seed.x, &bnd0, &mut flips);
+                        if flips.is_empty() {
+                            break;
+                        }
+                        let set = part.shape.kernels.as_mut().expect("a regime partition has kernels");
+                        for &(d, r) in &flips {
+                            set.set_held(d, crate::solve::regime::Held::pure(r));
+                        }
+                        (seed, holds) = seed_holding(&part.shape, live_params, &part.vc, &seed.x, &ic_ctx)?;
+                    }
+                }
                 taken = holds;
                 // `i_src` stays as it is: the step after a seed is backward
                 // Euler, whose bill reads only its end current (`plan_step`).
