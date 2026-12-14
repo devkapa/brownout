@@ -54,7 +54,7 @@ fn junction_forward_voltage(vf_at_25c: f64, t_c: f64) -> f64 {
 /// override's own temperature scaling, SPICE's silicon-bandgap law. `emission`
 /// is the junction's own `n` (not yet floored — that happens here, exactly
 /// as classic's local `nn` does, and nowhere else).
-fn saturation_current_at_temperature(is_at_25c: f64, t_c: f64, emission: f64) -> f64 {
+pub(crate) fn saturation_current_at_temperature(is_at_25c: f64, t_c: f64, emission: f64) -> f64 {
     let t_nom = NOMINAL_TEMP_C + 273.15;
     let t = (t_c + 273.15).max(1.0);
     let n = emission.max(0.1);

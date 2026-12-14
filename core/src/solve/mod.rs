@@ -67,6 +67,8 @@ mod breakdown_tests;
 #[cfg(test)]
 mod diode_tests;
 #[cfg(test)]
+mod bjt_tests;
+#[cfg(test)]
 mod knee_tests;
 #[cfg(test)]
 mod fineref_tests;

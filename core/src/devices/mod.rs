@@ -41,6 +41,7 @@
 pub mod battery;
 pub mod comparator;
 pub mod breakdown;
+pub(crate) mod bjt;
 pub mod diode;
 pub mod ics;
 pub(crate) mod kernel;

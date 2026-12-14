@@ -69,6 +69,22 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-D2 (classic's breakdown law and the bidirectional two-knee law, golden within 4 ulp). The TVS clamping a ramp holds its node to 0.14 W0 of the closed form, but its current misses W0 (up to 38 W0), and onto a capacitor the node misses W0 at 1 ms and every event (1.20 and 2.89 W0, as the RC alone does), so it is not promoted.",
   },
+  // W3-T1: the BJTs, the device kernel's first catalog kinds. Every sample of their checks is within W0 of its reference
+  // (the six-cadence fixtures against the fine reference, the ngspice stage, the skeletons against classic), but classic's
+  // `transistor_overcurrent` warning (w3-classic-semantics.md 3.7) has no Rust producer yet, so a promoted BJT board would
+  // lose a warning classic gives: promotion waits for it.
+  {
+    kind: "bjt_npn",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-T1 on the device kernel (R120). Within W0 of the fine reference at every host step of six cadences (bjt-equivalence.test.ts, worst 0.95 W0) and of ngspice on the common-emitter stage (.op 1.1e-5 V, .tran 0.014 % of swing), but transistor_overcurrent has no Rust producer, so it is not promoted.",
+  },
+  {
+    kind: "bjt_pnp",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0). It waits for transistor_overcurrent with bjt_npn.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */

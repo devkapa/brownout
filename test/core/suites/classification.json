@@ -169,16 +169,12 @@
         {
           "describe": "reference physics — BJT and MOSFET DC sanity",
           "name": "NPN forced-bias collector current matches forward-active Ebers-Moll within 1%",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "bjt_npn"
           ],
-          "reason": "bjt_npn is W3 (decision 13's list; transistor_overcurrent is explicitly called out as W3 in section 2.4, Q-O46); out of W1 scope entirely.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "An NPN (W3-T1, the device kernel's Ebers-Moll at the literal Is 1e-16) with its base and collector forced by ideal sources: the kernel's readout at a fixed point."
         },
         {
           "describe": "reference physics — BJT and MOSFET DC sanity",
@@ -14927,6 +14923,32 @@
             "voltage_source"
           ],
           "reason": "Static reverse bias: the reported current is -Is, the GMIN shunt excluded."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/bjt-family-supplemental.test.ts",
+      "cases": [
+        {
+          "describe": "bjt_pnp on a rail (W3-T1 supplemental)",
+          "name": "bjt_pnp with its collector forced to ground reads the forward-active law, negative (leaving the collector)",
+          "status": "portable",
+          "kinds": [
+            "bjt_pnp",
+            "voltage_source"
+          ],
+          "reason": "A PNP (W3-T1, the device kernel at the opposite polarity) with every terminal forced by ideal sources: the kernel's readout at a fixed point."
+        },
+        {
+          "describe": "bjt_pnp on a rail (W3-T1 supplemental)",
+          "name": "bjt_pnp sourcing a 1 kohm collector load sits on the node's KCL, -Ic(v) = v / R + 1e-12 v, by bisection",
+          "status": "portable",
+          "kinds": [
+            "bjt_pnp",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "A PNP (W3-T1) sourcing a resistor from a 5 V rail: one free node solved by the kernel's Newton."
         }
       ]
     },

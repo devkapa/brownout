@@ -170,6 +170,7 @@ is dispatched; a code without a record layout is reserved and rejected as
 | Memories | 80 `74ls189`, 81 `28c16`, 82 `28c256` |
 | Slow physics | 90 `rating`, 91 `thermal` (both synthetic: emitted by the compiler, never a component kind) |
 | MCU boards | 100 `arduino_uno`, 101 `arduino_nano` (block 100-109; 102-109 reserved; cargo feature `avr`) |
+| Transistors | 110 `bjt_npn`, 111 `bjt_pnp` (W3-T1, the device kernel's first catalog kinds; block 110-119, 112 and 113 for W3-T2's `nmos`, `pmos`) |
 
 The W1e rows and sections cite classic by file and line at `3b22a3e`: `SE`
 `src/sim/engine/sim-engine.ts`, `SC` `src/sim/engine/devices/semiconductors.ts`,
@@ -224,6 +225,8 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 30 | `led` | `pins[0]` (anode), `pins[1]` (cathode) (positional, SC:356-357) | the 6 `led` params (LED records below) | empty | W1e |
 | 35 | `diode` | `pins[0]` (anode), `pins[1]` (cathode) (positional, SC:356-357) | the 6 `led` params, the diode literals (vf 0.7, n 1, iRated 0.1; compile/diodes.ts) | empty | W3-D1 |
 | 36 | `schottky_diode` | as `diode` | as `diode` | empty | W3-D1 |
+| 110 | `bjt_npn` | `pins[0]` (collector), `pins[1]` (base), `pins[2]` (emitter) (positional, SC:739-748); an open base is no device | `[Is, betaF, betaR, nF, nR, earlyVoltage]` (`bjt_param`; literals 1e-16, 100, 1, 1, 1; `earlyVoltage` by `modelParam`, 0 none; compile/transistors.ts) | empty | W3-T1 |
+| 111 | `bjt_pnp` | as `bjt_npn` | as `bjt_npn` | empty | W3-T1 |
 | 31 | `rgb_led` | `r_a`, `g_a`, `b_a`, `com_k` (by id, SC:618-623) | the 6 `rgb_led` params | `[channelBase]`, 3 channel slots | W1e |
 | 32 | `bicolor_led` | `a1`, `a2`, `k` (by id, SC:551-552) | the 5 `bicolor_led` params | `[channelBase]`, 2 channel slots | W1e |
 | 33, 34 | `seg7_cc`, `seg7_ca` | `a b c d e f g dp com com2` (by id; segments in channel order, DI:1206) | the 2 `seg7` params | `[channelBase]`, 8 channel slots | W1e |

@@ -20,13 +20,14 @@
 //! (`partition::build`), the static-iterated solve, the source KCL and the
 //! `elementI` readout. Charges (`DYNAMIC`), internal unknowns (`INTERNAL`),
 //! regimes and hub partitions are N2 and G; `partition::build` declines a
-//! kernel anywhere N1 does not solve it. No catalog kind is a kernel yet:
-//! [`family_of`] names only the test families until a kind's package lands.
+//! kernel anywhere N1 does not solve it. W3-T1's `bjt_npn` and `bjt_pnp` are
+//! the first catalog kinds on it ([`family_of`]); the rest land with their packages.
 
 // A release build compiles no kernel family yet, so the scaffold's items have
 // no caller there until the first kind lands; the test build exercises them.
 #![cfg_attr(not(test), allow(dead_code, unused_variables, unused_mut))]
 
+use crate::devices::bjt::Bjt;
 use crate::program::Device;
 use crate::shared::Shared;
 use crate::solve::{pin_voltage, Bnd, DynPin};
@@ -889,6 +890,8 @@ impl KernelMode for WithKernels {
 /// `&Self` would not be exhaustive.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum KernelFamily {
+    /// W3-T1: `bjt_npn` and `bjt_pnp` (one law, the kind sets its polarity).
+    Bjt,
     #[cfg(test)]
     TestDiode,
     #[cfg(test)]
@@ -948,6 +951,7 @@ impl ChargeAt<'_> {
 /// kind, today's release) it is empty and costs nothing.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KernelSet {
+    pub bjts: Shared<[Placed<Bjt>]>,
     #[cfg(test)]
     pub test_diodes: Shared<[Placed<TestDiode>]>,
     #[cfg(test)]
@@ -974,6 +978,7 @@ pub(crate) struct KernelSet {
 macro_rules! for_each_kernel {
     ($set:expr, $p:ident => $body:block) => {{
         let _set = $set;
+        for $p in _set.bjts.iter() $body
         #[cfg(test)]
         {
             for $p in _set.test_diodes.iter() $body
@@ -997,6 +1002,7 @@ macro_rules! for_each_kernel {
 macro_rules! for_each_regime_mut {
     ($set:expr, $p:ident => $body:block) => {{
         let _set = $set;
+        regime_family_mut(&mut _set.bjts, |$p| $body);
         #[cfg(test)]
         {
             regime_family_mut(&mut _set.test_diodes, |$p| $body);
@@ -1038,10 +1044,11 @@ pub(crate) const SWITCHING_MAX: usize = 4;
 pub(crate) use for_each_kernel;
 
 /// The kernel family a kind code compiles to, `None` for every other kind.
-/// No catalog kind yet: each lands with its package (W3-D2, T, O, ...).
+/// W3-T1's BJTs are the first catalog kinds; the rest land with their packages.
 #[inline]
 pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
     match kind {
+        crate::kinds::BJT_NPN | crate::kinds::BJT_PNP => Some(KernelFamily::Bjt),
         #[cfg(test)]
         TEST_DIODE_KIND => Some(KernelFamily::TestDiode),
         #[cfg(test)]
@@ -1119,6 +1126,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES > 1,
         Some(KernelFamily::Lm393) => Lm393::REGIMES > 1,
         Some(KernelFamily::Tl431) => Tl431::REGIMES > 1,
+        Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         None => false,
     }
 }
@@ -1145,6 +1153,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES,
         Some(KernelFamily::Lm393) => Lm393::REGIMES,
         Some(KernelFamily::Tl431) => Tl431::REGIMES,
+        Some(KernelFamily::Bjt) => Bjt::REGIMES,
         None => 1,
     }
 }
@@ -1171,6 +1180,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestComparator) => TestComparator::DYNAMIC,
         Some(KernelFamily::Lm393) => Lm393::DYNAMIC,
         Some(KernelFamily::Tl431) => Tl431::DYNAMIC,
+        Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         None => false,
     }
 }
@@ -1198,6 +1208,7 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestComparator => Some(TestComparator::T),
         KernelFamily::Lm393 => Some(Lm393::T),
         KernelFamily::Tl431 => Some(Tl431::T),
+        KernelFamily::Bjt => Some(Bjt::T),
     }
 }
 
@@ -1215,6 +1226,9 @@ impl KernelSet {
     pub(crate) fn terminals(&self) -> Vec<(KernelFamily, u32, Vec<usize>)> {
         #[allow(unused_mut)]
         let mut out = Vec::new();
+        for (i, p) in self.bjts.iter().enumerate() {
+            out.push((KernelFamily::Bjt, i as u32, p.pins[..Bjt::T].iter().map(|q| q.node).collect()));
+        }
         #[cfg(test)]
         {
             for (i, p) in self.test_diodes.iter().enumerate() {
@@ -1274,6 +1288,7 @@ impl KernelSet {
             KernelFamily::TestComparator => self.test_comparators[index as usize].terminal_current(t, voltages),
             KernelFamily::Lm393 => self.lm393[index as usize].terminal_current(t, voltages),
             KernelFamily::Tl431 => self.tl431[index as usize].terminal_current(t, voltages),
+            KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -1814,6 +1829,7 @@ impl KernelSet {
 pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device) -> bool, resolve: impl Fn(usize) -> DynPin) -> Option<Box<KernelSet>> {
     #[derive(Default)]
     struct Vecs {
+        bjts: Vec<Placed<Bjt>>,
         #[cfg(test)]
         test_diodes: Vec<Placed<TestDiode>>,
         #[cfg(test)]
@@ -1838,6 +1854,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
     for (d, device) in program.devices.iter().enumerate() {
         if is_kernel_kind(device.kind) && owns(device) {
             match family_of(device.kind) {
+                Some(KernelFamily::Bjt) => v.bjts.push(Placed::new(d, device, Bjt::from_device(device, program.options.ambient_c), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestDiode) => v.test_diodes.push(Placed::new(d, device, TestDiode::from_params(&device.params), &resolve)),
                 #[cfg(test)]
@@ -1861,9 +1878,9 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         }
     }
     #[cfg(test)]
-    let set = KernelSet { test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
+    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
     #[cfg(not(test))]
-    let set = KernelSet { lm393: v.lm393.into(), tl431: v.tl431.into() };
+    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2020,7 +2037,6 @@ impl DeviceKernel for TestComparator {
 /// SPICE3's `pnjlim`: a junction voltage's step past `vcrit` taken on the
 /// logarithm of the current, so `exp(v / vt)` grows at most by about `e`
 /// per iterate.
-#[cfg(test)]
 pub(crate) fn pnjlim(vnew: f64, vold: f64, vt: f64, vcrit: f64) -> f64 {
     if vnew > vcrit && (vnew - vold).abs() > 2.0 * vt {
         if vold > 0.0 {
@@ -2646,11 +2662,11 @@ mod tests {
     }
 
     #[test]
-    fn a_production_build_has_no_kernel_kind_in_the_catalog_range() {
-        // W3-C landed the first two: the lm393 and the tl431.
+    fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
+        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs; every other kind waits for its package.
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP];
         for kind in 0..1000u32 {
-            let landed = matches!(kind, crate::kinds::LM393 | crate::kinds::TL431);
-            assert_eq!(is_kernel_kind(kind), landed, "kind {kind} must not be a kernel until its package lands");
+            assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
     }
 }
@@ -2697,6 +2713,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.bjts, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_diodes, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_vccs, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_exp, w); }
