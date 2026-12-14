@@ -6593,10 +6593,13 @@ impl SteppedSolver {
     /// regimes, and a change or a hold makes the next trio BE.
     #[cold]
     #[inline(never)]
-    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, ends: &[(u32, crate::solve::regime::Held, f64)], accepted: &mut StepResult) -> Result<(), String> {
+    /// Returns whether the step was re-solved whole (W3-R2's `ACTIVE_SETS`):
+    /// `accepted` is then a backward Euler step from the committed state, and
+    /// the caller bills it from that solve (W3R3), not the trial's.
+    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, ends: &[(u32, crate::solve::regime::Held, f64)], accepted: &mut StepResult) -> Result<bool, String> {
         use crate::solve::regime::{Held, CHATTER, FLIP_MAX};
         if part.pend_regimes.is_empty() && ends.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let t1 = part.t + h;
         let bnd1 = ic_ctx.bnd.at_time(ic_ctx.ramps, t1);
@@ -6699,6 +6702,7 @@ impl SteppedSolver {
             x = held_fit(&mut part.shape, &held, &bnd1, &[], &[], |s| solve(s, t1, SEED_H, &vc1, &x, &i1, &mut iters)).map_err(msg)?.r.x;
         }
         accepted.x = x;
+        let replaced = whole_end.is_some() && !new_holds;
         if let Some(r) = whole_end.filter(|_| !new_holds) {
             (accepted.vc, accepted.i, accepted.lu, accepted.stage) = (r.vc, r.i, r.lu, None);
         }
@@ -6716,7 +6720,7 @@ impl SteppedSolver {
         }
         set.restore_regimes(&order);
         part.newton_iterations += iters;
-        Ok(())
+        Ok(replaced)
     }
 
     fn commit(part: &mut Partition) {
@@ -7972,8 +7976,21 @@ impl SteppedSolver {
         }
         // W3-G2 (D-K 1.5): the trial's end re-solved under the regimes it
         // proposed, and each hold's duty refitted (`regime_instant`).
-        if part.regimes && !held_here && held_table.get().is_none() {
-            Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
+        let whole = part.regimes && !held_here && held_table.get().is_none() && Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
+        // W3R3: a step re-solved whole is the backward Euler step from the
+        // committed state that `accepted` now holds: it is billed, and
+        // committed, as that one solve (no pair, no stage), not as the trial.
+        let method = if whole { Method::Be } else { method };
+        if whole {
+            if let Some(e) = billed {
+                let bnd = ic_ctx.bnd.at_time(ramps, part.t + h);
+                let i_1 = source_current(&e, &part.shape, live_params, h, &vc0, &i_prev, Method::Be, &ic_ctx, &bnd, &accepted.x);
+                (part.pend_charge, part.pend_i_src) = (i_1 * h, i_1);
+            }
+            #[cfg(test)]
+            {
+                part.pend_mid = (None, vec![None]);
+            }
         }
         let stage_sens = accepted.stage.as_deref().map(|st| (st.h_2, st.vh.clone()));
         part.pend_x = accepted.x;

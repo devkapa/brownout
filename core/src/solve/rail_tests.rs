@@ -21194,3 +21194,26 @@ fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_nea
     assert!(at <= floor.max(st.cell_until), "the rail's next solve at {at:.17}, its crossings searched only to {:.17}", st.cell_until);
 }
 
+
+/// W3R3 item 2: a step a regulator's CC entry re-solves whole (W3R2's
+/// `ACTIVE_SETS`, `regime_instant`) is billed from the accepted solve, not
+/// the trial it replaced. A 12 V, 0.1 ohm cell through 0.1 ohm feeds a 7805
+/// (`[in 2, gnd 0, out 3, datum 0, X 4]`, Iq 0) into 100 ohm and 1 kohm +
+/// 1 uF (the capacitor makes the partition step; through 1 kohm its cold
+/// start draws 5 mA, so the cell's input never sags); at 1 ms a switch adds
+/// the load that takes it 0.2 % over its 1 A limit, and the step after the
+/// switch enters CC: the trial solved it under REG, the accepted solve under
+/// CC (backward Euler). Every committed step's bill is the source's charge
+/// over the solve committed. Fails on the base: a step's bill was the
+/// trial's.
+#[test]
+fn w3r3_a_regulator_step_re_solved_whole_is_billed_from_the_accepted_solve() {
+    let over = 5.0 / 1.002;
+    let rx = 1.0 / (1.0 / over - 1.0 / 100.0);
+    let reg = Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(2), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let p = exact(program(7, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg, resistor(3, 3, 0, 100.0), capacitor(4, 6, 0, 1e-6, 0.0), switch(5, 3, 5, false), resistor(6, 5, 0, rx), resistor(7, 3, 6, 1e3)]));
+    let rig = run_closing_at_1ms(&p, 1e-5, 5);
+    let check = assert_each_step_charged_at_its_committed_current(&rig, &p, rig.k.time(), "a 7805 entering CC on a cell");
+    assert!(check.steps > 0, "not vacuous: the cell's partition committed steps");
+    assert_eq!(rig.state(2), vec![2.0], "the 7805 holds CC (nodes 1..5 {:?}, currents {:?})", (1..6).map(|n| rig.v(n)).collect::<Vec<_>>(), (0..7).map(|d| rig.i(d)).collect::<Vec<_>>());
+}
