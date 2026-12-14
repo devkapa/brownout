@@ -468,3 +468,49 @@ fn w3c4_lm393_with_no_supply_return_is_unpowered() {
 
 const VCC_PIN: usize = crate::devices::comparator::VCC;
 const GND_PIN: usize = crate::devices::comparator::GND;
+
+/// W3-C5 item 1 (lm393-power-chatter.test.ts, the 1 kohm board): 9 V through
+/// 1 kohm charges 10 nF on the rail an lm393 sits on, IN1- and OUT1 on the
+/// rail, IN1+ on ground, unit 2's pins open (as compile gives them). At the
+/// power-on level 0.9 vcc_min = 1.8 V (-10 us ln 0.8 = 2.231 us by hand)
+/// unit 1 sinks the rail through 50 ohm (36 mA against the 7.2 mA the
+/// resistor feeds), which takes the rail back under that level; unpowered it
+/// releases. The kernel stamped `R_out` only on an iterate inside its window,
+/// so no Newton converged past the flip at any step: the core stopped at the
+/// floor there (an advance in one call reported the start of the step that
+/// located the flip, 1.27 us). The window is the regime's (`regime_of`,
+/// switching 2 and 3): the core runs on, the rail held at that level.
+#[test]
+fn w3c5_lm393_on_a_rail_that_powers_up_runs_on_at_its_power_on_level() {
+    let mut chip = lm393(3, 2, 2, 0, 2);
+    for (k, n) in [(4usize, 3usize), (5, 4), (6, 5)] {
+        chip.pins[k] = PinRecord { node: n, flags: crate::program::PIN_FLAG_OPEN, open_hash: 0, dead_hash: 0 };
+    }
+    let p = program(6, vec![
+        vsrc(0, 1, 9.0),
+        res(1, 1, 2, 1e3),
+        Device { kind: kinds::CAPACITOR, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-8, 0.0, 0.0], blob: vec![] },
+        chip,
+    ]);
+    let on = -10e-6 * 0.8f64.ln();
+    for host in [20e-6, 1e-5, 1e-6, 1e-7] {
+        REGIME_LOG.with(|l| l.borrow_mut().clear());
+        let mut e = Engine::load(&p).expect("the board loads");
+        let mut t = 0.0f64;
+        while t < 20e-6 - 1e-15 {
+            t = (t + host).min(20e-6);
+            e.advance(t).unwrap_or_else(|err| panic!("host {host}: the advance to {t:e} s failed at {:e} s: {err:?}", e.time()));
+            let v = e.voltages()[2];
+            // A host instant may fall between a power-on crossing and its
+            // location: within 10 mV of the level.
+            assert!(v <= 1.81, "host {host}: the rail {v} V at {t:e} s passes the power-on level");
+            if t >= 5e-6 {
+                assert!(v >= 1.7, "host {host}: the rail {v} V at {t:e} s falls from the power-on level");
+            }
+        }
+        let flips = REGIME_LOG.with(|l| l.borrow().clone());
+        assert!(flips.len() > 10, "host {host}: it sinks and releases at the power-on level: {flips:?}");
+        assert_eq!((flips[0].1, flips[0].2), (3, 1), "host {host}: unit 1 sinks first");
+        assert!((flips[0].0 - on).abs() <= 1e-3 * on, "host {host}: first sinks at {:e} s, want {on:e} s", flips[0].0);
+    }
+}

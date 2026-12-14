@@ -11,8 +11,8 @@
 //!
 //! Regime: bit `u` set = unit `u + 1` SINKING (classic `outN = 0`); regime 0
 //! (both released) is classic's `NaN` start. The held regime stamps `R_out`
-//! from each sinking unit's output to GND while the iterate is powered, and
-//! nothing otherwise (classic's stamp returns when `!powered`). `regime_of` is
+//! from each sinking unit's output to GND (classic's stamp returns when
+//! `!powered`: here the window is the regime's, see `eval`). `regime_of` is
 //! classic's `commitState`: unpowered releases both; else `d > +1 mV`
 //! releases, `d < -1 mV` sinks, inside the band keeps. The framework locates
 //! the crossing and commits there (Q-W3-52: zero delay, where classic lags
@@ -108,8 +108,14 @@ impl DeviceKernel for Lm393 {
     const REGIMES: u8 = 4;
     type State = ();
     fn eval(&self, v: &[f64], _st: &(), regime: u8, want: Want, out: &mut Eval) {
+        // W3-C5: no per-iterate power gate. The window is the regime's:
+        // `regime_of` releases both units unpowered and switching 2 and 3
+        // locate its edges, so a sinking regime is a powered one. Gated per
+        // iterate, a unit whose own sink takes its supply under the power-on
+        // level alternated inside one Newton at every step size, and the core
+        // stopped at the floor on a plain power-up (lm393-power-chatter).
         let vs = v[VCC] - v[GND];
-        if regime == 0 || !self.powered(vs) {
+        if regime == 0 {
             return;
         }
         let (r, dr) = self.r_out(vs);
