@@ -3758,7 +3758,11 @@ impl PartitionedSolver {
         // A ramp corner changes the slope the stepped partitions follow: they
         // restart there as after any discontinuity (Sources point 3).
         if edge.moves_boundary && (was_ramping || edge.ramp.is_some() || edge.sine) {
-            dirty.extend(self.wave_parts[w].iter().map(|&p| PartitionId(p as u32)));
+            // RAMP6: a static reader solves at instants, so a corner that
+            // leaves every value where it was (a ramp's start) gives it
+            // nothing to solve; one whose node moved is dirty above.
+            let kinds = &self.partition_kinds;
+            dirty.extend(self.wave_parts[w].iter().filter(|&&p| kinds[p as usize] != PartitionKind::Static).map(|&p| PartitionId(p as u32)));
             // A PSU's rail follows a ramp on a direct device's far node
             // (`direct_ramp`, R99 (3)), so it solves again where the slope
             // changes, the value there unchanged or not.
