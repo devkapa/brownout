@@ -383,6 +383,7 @@ impl RampEval {
     /// (s - d) + phi)` ([`Self::sine_term`]'s sign in `b`), classic's own
     /// phase form. `None` when no sine moves it, or before its delay (it
     /// holds its `t' = 0` value there, and the delay's edge re-drives).
+    #[inline]
     pub(crate) fn sine_motion(&self, node: usize, t: f64) -> Option<(f64, f64, f64, f64)> {
         use crate::kinds::signal_gen_param as sg;
         let (w, sign) = self.sine_term(node)?;

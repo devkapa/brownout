@@ -1837,31 +1837,14 @@ impl PartitionedSolver {
             let zero = PowerDrive::Constant(0.0);
             let idle = old.temp0 == old.cfg.ambient_c && old.drive == zero && new == zero;
             if !idle && (backward || old.drive != new) {
-                // RAMP14: up to `now`, a divider node's exact motion, from
-                // where the integrator stands (a re-solve that is no step's
-                // end, a ramp's end, closes the stretch since the last step).
-                let step = if backward && old.t0 < now { self.step_power(i, old.t0, from.unwrap_or(now), now) } else { None };
-                // RAMP14 2: an LED's, re-solved through its junction law.
-                let knots = if backward && step.is_none() && old.t0 < now { self.led_step_knots(i, old.t0, now) } else { None };
+                // RAMP14: the stretch since the integrator's last close, a
+                // divider node's or an LED's motion along the step.
+                let stepped = backward && old.t0 < now && self.close_step_power(i, dev, old.t0, from, now);
                 let th = self.sw().thermal_mut(dev).expect("checked above");
                 if backward {
-                    match (step, knots) {
-                        (Some((d, start)), _) => {
-                            th.close(start);
-                            th.drive = d;
-                            th.close(now);
-                        }
-                        (None, Some(knots)) => {
-                            th.close(knots[0].0);
-                            for w in knots.windows(2) {
-                                th.drive = PowerDrive::Line { p: w[0].1, slope: (w[1].1 - w[0].1) / (w[1].0 - w[0].0), t: w[0].0 };
-                                th.close(w[1].0);
-                            }
-                        }
-                        (None, None) => {
-                            if let Some(t) = from {
-                                th.close(t);
-                            }
+                    if !stepped {
+                        if let Some(t) = from {
+                            th.close(t);
                         }
                     }
                     th.drive = new;
@@ -2804,6 +2787,35 @@ impl PartitionedSolver {
             }
             _ => None,
         }
+    }
+
+    /// RAMP14: thermal device `i`'s (`dev`'s) integrator closed from `t0`
+    /// (where it stands) to `now` along the step's motion, a divider node's
+    /// exact one ([`Self::step_power`]) or an LED's re-solved knots
+    /// ([`Self::led_step_knots`]); `false`, touching nothing, where neither
+    /// applies. RAMP15: out of `visit_noted`'s line, which every device's
+    /// visit runs (the SAP-1's did not grow).
+    #[inline(never)]
+    fn close_step_power(&mut self, i: usize, dev: usize, t0: f64, from: Option<f64>, now: f64) -> bool {
+        // Up to `now`, a divider node's exact motion, from where the
+        // integrator stands (a re-solve that is no step's end, a ramp's end,
+        // closes the stretch since the last step).
+        if let Some((d, start)) = self.step_power(i, t0, from.unwrap_or(now), now) {
+            let th = self.sw().thermal_mut(dev).expect("checked by the caller");
+            th.close(start);
+            th.drive = d;
+            th.close(now);
+            return true;
+        }
+        // RAMP14 2: an LED's, re-solved through its junction law.
+        let Some(knots) = self.led_step_knots(i, t0, now) else { return false };
+        let th = self.sw().thermal_mut(dev).expect("checked by the caller");
+        th.close(knots[0].0);
+        for w in knots.windows(2) {
+            th.drive = PowerDrive::Line { p: w[0].1, slope: (w[1].1 - w[0].1) / (w[1].0 - w[0].0), t: w[0].0 };
+            th.close(w[1].0);
+        }
+        true
     }
 
     /// RAMP14 2: LED `i`'s power from `t0` (where its integrator stands) to
