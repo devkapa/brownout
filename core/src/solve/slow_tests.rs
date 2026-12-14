@@ -1091,8 +1091,9 @@ fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_track_the_fine_reference_betwe
     // cases still held between host stops (a node the ramp moves through a
     // divider, an LED's junction): their asserts are the other way round,
     // and flip when one is covered. RAMP14 1 covers a divider node (the
-    // partition's sensitivity to the source's node), by ramp and by sine.
-    const HELD: [&str; 1] = ["led"];
+    // partition's sensitivity to the source's node), by ramp and by sine;
+    // RAMP14 2 an LED's junction (re-solved along the step).
+    const HELD: [&str; 0] = [];
     let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
     let temps = |board: &Program, stop: f64| -> Vec<f64> {
         let mut e = Engine::load(board).unwrap();

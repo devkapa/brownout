@@ -1841,15 +1841,24 @@ impl PartitionedSolver {
                 // where the integrator stands (a re-solve that is no step's
                 // end, a ramp's end, closes the stretch since the last step).
                 let step = if backward && old.t0 < now { self.step_power(i, old.t0, from.unwrap_or(now), now) } else { None };
+                // RAMP14 2: an LED's, re-solved through its junction law.
+                let knots = if backward && step.is_none() && old.t0 < now { self.led_step_knots(i, old.t0, now) } else { None };
                 let th = self.sw().thermal_mut(dev).expect("checked above");
                 if backward {
-                    match step {
-                        Some((d, start)) => {
+                    match (step, knots) {
+                        (Some((d, start)), _) => {
                             th.close(start);
                             th.drive = d;
                             th.close(now);
                         }
-                        None => {
+                        (None, Some(knots)) => {
+                            th.close(knots[0].0);
+                            for w in knots.windows(2) {
+                                th.drive = PowerDrive::Line { p: w[0].1, slope: (w[1].1 - w[0].1) / (w[1].0 - w[0].0), t: w[0].0 };
+                                th.close(w[1].0);
+                            }
+                        }
+                        (None, None) => {
                             if let Some(t) = from {
                                 th.close(t);
                             }
@@ -1867,7 +1876,7 @@ impl PartitionedSolver {
             if self.thermal_gate {
                 let (v, g) = match new {
                     PowerDrive::Constant(p) => self.thermal_gate_width(i, p, now),
-                    PowerDrive::Squared { .. } | PowerDrive::Sine { .. } => (0.0, 0.0),
+                    PowerDrive::Squared { .. } | PowerDrive::Sine { .. } | PowerDrive::Line { .. } => (0.0, 0.0),
                 };
                 let th = self.slow.thermal(dev).expect("checked above");
                 if th.gate_v.to_bits() != v.to_bits() || th.gate_g.to_bits() != g.to_bits() {
@@ -2795,6 +2804,87 @@ impl PartitionedSolver {
             }
             _ => None,
         }
+    }
+
+    /// RAMP14 2: LED `i`'s power from `t0` (where its integrator stands) to
+    /// `now` on a stateless stepped partition (its junction, no capacitor)
+    /// the ramps or a sine on its boundary move, as `(t, P)` knots from where
+    /// that motion holds: the partition re-solved through the junction law
+    /// (`SteppedSolver::stateless_solve`) with its boundary where the sources
+    /// have it, at instants bisected until the power at each piece's middle
+    /// is within half of R130's tolerance (`1e-3 C + 1e-3` of the rise,
+    /// through `R_theta`) of the piece's line; the integrator takes each
+    /// piece's line exactly (`PowerDrive::Line`). The backward rule held the
+    /// step's end power over it (0.354 C off the fine reference at 0.1 s
+    /// stops, RAMP12 0d). At most 2^12 pieces; `None` for anything else.
+    fn led_step_knots(&mut self, i: usize, t0: f64, now: f64) -> Option<Vec<(f64, f64)>> {
+        let sd = &self.slow_model.devs[i];
+        if !sd.thermal || self.slow.is_failed(sd.device) {
+            return None;
+        }
+        let e = &self.led_devices[sd.led?];
+        if e.absent() || self.led_two_state(e).is_some() {
+            return None;
+        }
+        let j = *e.junctions.first()?;
+        let p = sd.parts.iter().copied().find(|&p| self.partition_kinds[p] == PartitionKind::Stepped)?;
+        let th = *self.slow.thermal(sd.device)?;
+        if !(th.cfg.r_theta > 0.0) {
+            return None;
+        }
+        let mut motion: Vec<(usize, f64, Option<(f64, f64, f64, f64)>)> = Vec::new();
+        let mut start = t0;
+        for w in self.stepped.boundary_nodes(p) {
+            if let Some(m) = self.wave.sine_motion(w, t0) {
+                motion.push((w, 0.0, Some(m)));
+            } else if self.wave.sine_term(w).is_some() {
+                return None;
+            } else {
+                let (slope, since) = self.wave.node_rate_since(w, now);
+                if slope != 0.0 {
+                    motion.push((w, slope, None));
+                    start = start.max(since);
+                }
+            }
+        }
+        if motion.is_empty() || !(start < now) {
+            return None;
+        }
+        let nodes = self.stepped.shape_of(p)?.nodes.clone();
+        let seed: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
+        let mut values = self.voltages.clone();
+        let mut power = |t: f64| -> Option<f64> {
+            for &(w, slope, sine) in &motion {
+                values[w] = self.voltages[w]
+                    + match sine {
+                        Some((b, omega, d, phi)) => b * ((omega * (t - d) + phi).sin() - (omega * (now - d) + phi).sin()),
+                        None => slope * (t - now),
+                    };
+            }
+            let x = self.stepped.stateless_solve(p, &self.live_params, &values, &seed)?;
+            for (l, &n) in nodes.iter().enumerate() {
+                values[n] = x[l];
+            }
+            let v = values[j.anode] - values[j.cathode];
+            Some((v * j.law.current(v)).max(0.0))
+        };
+        let rise = (th.temperature_at(now) - th.cfg.ambient_c).abs();
+        let tol_p = 0.5 * (1e-3 + 1e-3 * rise) / th.cfg.r_theta;
+        let (ps, pe) = (power(start)?, power(now)?);
+        let mut knots = vec![(start, ps)];
+        let mut stack = vec![(start, ps, now, pe, 0u32)];
+        while let Some((a, pa, b, pb, depth)) = stack.pop() {
+            let m = 0.5 * (a + b);
+            let pm = power(m)?;
+            if (pm - 0.5 * (pa + pb)).abs() <= tol_p || depth >= 12 {
+                knots.push((m, pm));
+                knots.push((b, pb));
+            } else {
+                stack.push((m, pm, b, pb, depth + 1));
+                stack.push((a, pa, m, pm, depth + 1));
+            }
+        }
+        Some(knots)
     }
 
     /// RAMP13: a static or fixed-pair device with a pin a running sine

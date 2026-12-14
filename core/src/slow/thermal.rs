@@ -302,6 +302,10 @@ pub enum PowerDrive {
     /// RAMP13: a resistor whose voltage a running sine moves: `P(t) = gain *
     /// V(t)^2`, `V` the sine's own closed form ([`sine_temperature`]).
     Sine { gain: f64, v: SineVoltage },
+    /// RAMP14: one piece of a junction's power re-solved along a step,
+    /// `P(t) = p + slope (t - t)`: the one-pole's exact response to a line
+    /// (`T - target(P - slope tau)` decays). Set and closed within one visit.
+    Line { p: f64, slope: f64, t: f64 },
 }
 
 /// A device's lazy thermal integrator: `T` at `t0` and what drives it from
@@ -337,6 +341,14 @@ impl ThermalEntry {
             PowerDrive::Constant(p) => one_pole(self.temp0, self.cfg.target_c(p), t - self.t0, self.cfg.tau_s),
             PowerDrive::Squared { gain, v } => forced_temperature(&self.cfg, self.temp0, gain, &v.rebased(self.t0), t),
             PowerDrive::Sine { gain, v } => sine_temperature(&self.cfg, self.temp0, self.t0, gain, &v, t),
+            PowerDrive::Line { p, slope, t: at } => {
+                let dt = t - self.t0;
+                if !(dt > 0.0) {
+                    return self.temp0;
+                }
+                let p0 = p + slope * (self.t0 - at);
+                one_pole(self.temp0, self.cfg.target_c(p0 - slope * self.cfg.tau_s), dt, self.cfg.tau_s) + self.cfg.r_theta * slope * dt
+            }
         }
     }
 
@@ -352,6 +364,7 @@ impl ThermalEntry {
                 let volts = v.at(t);
                 gain * volts * volts
             }
+            PowerDrive::Line { p, slope, t: at } => p + slope * (t - at),
         }
     }
 
@@ -389,6 +402,7 @@ impl ThermalEntry {
             PowerDrive::Constant(p) => Some(p),
             PowerDrive::Squared { gain, v } => v.constant_value().map(|volts| gain * volts * volts),
             PowerDrive::Sine { gain, v } => (v.b == 0.0 || v.omega == 0.0).then(|| gain * v.at(self.t0) * v.at(self.t0)),
+            PowerDrive::Line { p, slope, .. } => (slope == 0.0).then_some(p),
         }
     }
 
@@ -829,6 +843,37 @@ mod tests {
     }
 
     #[test]
+    fn a_line_drive_matches_rk4_and_does_not_depend_on_where_it_is_closed() {
+        // RAMP14 2: `PowerDrive::Line` against RK4 on the same ODE, rising
+        // and falling, off and well inside the package's pole.
+        for (p, slope, tau) in [(0.05, 3.0, 1e-2), (0.2, -1.5, 1e-2), (0.01, 0.02, 3.0)] {
+            let cfg = ThermalConfig { ambient_c: 25.0, r_theta: 100.0, tau_s: tau, shutdown: None, holds_junction: false };
+            let (t_ref, t0, temp0) = (1e-3, 2e-3, 31.0);
+            let t1 = t0 + 0.05f64.min(3.0 * tau);
+            let n = 200_000u64;
+            let h = (t1 - t0) / n as f64;
+            let rate = |t: f64, y: f64| (cfg.target_c(p + slope * (t - t_ref)) - y) / tau;
+            let mut y = temp0;
+            for k in 0..n {
+                let t = t0 + k as f64 * h;
+                let k1 = rate(t, y);
+                let k2 = rate(t + h / 2.0, y + h / 2.0 * k1);
+                let k3 = rate(t + h / 2.0, y + h / 2.0 * k2);
+                let k4 = rate(t + h, y + h * k3);
+                y += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            }
+            let mut e = ThermalEntry::new(cfg, t0);
+            e.temp0 = temp0;
+            e.drive = PowerDrive::Line { p, slope, t: t_ref };
+            let got = e.temperature_at(t1);
+            assert!((got - y).abs() < 1e-9 * (1.0 + y.abs()), "slope {slope}: closed form {got}, rk4 {y}");
+            e.close(t0 + 0.37 * (t1 - t0));
+            let split = e.temperature_at(t1);
+            assert!((split - got).abs() < 1e-12 * got.abs(), "slope {slope}: split {split} vs {got}");
+        }
+    }
+
+    #[test]
     fn a_voltage_that_does_not_relax_is_a_constant_power() {
         // `b == 0` with `tau = INF` is INF/INF in the modes, and `tau = 0`
         // divides by zero: both returned NaN. `tau = INF` holds `a + b`, and
@@ -901,6 +946,7 @@ impl crate::snapshot::HeapBytes for PowerDrive {
             PowerDrive::Constant(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             PowerDrive::Squared { gain, v } => crate::snapshot::HeapBytes::heap_bytes(gain, w) + crate::snapshot::HeapBytes::heap_bytes(v, w),
             PowerDrive::Sine { gain, v } => crate::snapshot::HeapBytes::heap_bytes(gain, w) + crate::snapshot::HeapBytes::heap_bytes(v, w),
+            PowerDrive::Line { p, slope, t } => crate::snapshot::HeapBytes::heap_bytes(p, w) + crate::snapshot::HeapBytes::heap_bytes(slope, w) + crate::snapshot::HeapBytes::heap_bytes(t, w),
         }
     }
 }

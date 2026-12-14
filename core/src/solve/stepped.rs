@@ -4749,6 +4749,53 @@ impl SteppedSolver {
         self.partitions.get(&p).map(|part| &part.shape)
     }
 
+    /// RAMP14 2: partition `p`'s solution with its boundary at `values`
+    /// (global, the boundary nodes read from it), when it holds no state, no
+    /// kernel and no IC pin, junctions allowed: Newton through the junctions'
+    /// companions from `x0` to a step under 1e-12 of each node. What a
+    /// stateless partition a ramp or sine moves sits at between its steps.
+    /// `None` otherwise, or when it does not converge in 60 iterations.
+    pub(crate) fn stateless_solve(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], x0: &[f64]) -> Option<Vec<f64>> {
+        let part = self.partitions.get(&p)?;
+        let shape = &part.shape;
+        let stateless = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
+        if !stateless || shape.kernels.is_some() || part.holds_free_ic_supply || x0.len() != shape.n {
+            return None;
+        }
+        let free = |node: usize| shape.nodes.contains(&node);
+        if self.ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node))) {
+            return None;
+        }
+        let (n, bnd) = (shape.n, crate::solve::Bnd::new(values));
+        let mut x = x0.to_vec();
+        for _ in 0..60 {
+            let (mut a, mut b) = (vec![0.0; n * n], vec![0.0; n]);
+            crate::solve::stamp_linear_base(shape, n, &mut a, &mut b, live_params, &bnd);
+            crate::solve::stamp_junctions(&shape.junctions, n, &mut a, &mut b, &x, &bnd);
+            let next = crate::lu::solve(a, n, b).ok()?;
+            let done = next.iter().zip(&x).all(|(v, w)| (v - w).abs() <= 1e-12 * (1.0 + v.abs()));
+            x = next;
+            if done {
+                return Some(x);
+            }
+        }
+        None
+    }
+
+    /// RAMP14 2: the nodes partition `p`'s stamps read off its boundary.
+    pub(crate) fn boundary_nodes(&self, p: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        if let Some(part) = self.partitions.get(&p) {
+            let pins = part.shape.stamped.iter().flat_map(|s| s.pins.iter()).chain(part.shape.junctions.iter().flat_map(|j| [&j.anode, &j.cathode]));
+            for pin in pins.filter(|pin| pin.local.is_none()) {
+                if !out.contains(&pin.node) {
+                    out.push(pin.node);
+                }
+            }
+        }
+        out
+    }
+
     /// RAMP14: partition `p`'s solve as one linear system when it holds no
     /// state and nothing nonlinear (no capacitor, inductor, thermistor,
     /// junction, kernel or IC pin): `A x = b + sum_w c_w V_w`, the rail a

@@ -858,6 +858,7 @@ mod tests {
                         PowerDrive::Constant(p) => out.extend([1, p.to_bits()]),
                         PowerDrive::Squared { gain, v } => out.extend([2, gain.to_bits(), v.a.to_bits(), v.b.to_bits(), v.tau.to_bits(), v.t_seg.to_bits()]),
                         PowerDrive::Sine { gain, v } => out.extend([3, gain.to_bits(), v.k.to_bits(), v.b.to_bits(), v.omega.to_bits(), v.d.to_bits(), v.phi.to_bits()]),
+                        PowerDrive::Line { p, slope, t } => out.extend([4, p.to_bits(), slope.to_bits(), t.to_bits()]),
                     }
                 }
             }
