@@ -1363,29 +1363,62 @@ impl PartitionedSolver {
     }
 
     /// PSUNL (N21 item 2.1): each nonlinear charge-only pair on the rail
-    /// (`rail_charge_pairs`) takes its `dq/dv` at its charge as it stands
-    /// at `now` (in CC the segment's rail, esr 0; otherwise its anchor), and
-    /// the rail's `C_rail` and `esr_eff` follow, before the rail solve aims
-    /// its segment. Every catalog build has none.
+    /// (`rail_charge_pairs`) takes a capacitance from its charge as it
+    /// stands at `now` (in CC the segment's rail, esr 0; otherwise its
+    /// anchor), and the rail's `C_rail` and `esr_eff` follow, before the rail
+    /// solve aims its segment. Every catalog build has none.
+    ///
+    /// PSUNL2: the band `x ± dv` of the rail `x` where its `dq/dv` stays
+    /// within `RAIL_CHARGE_C_SHARE` of its value at `x` is kept
+    /// (`rail_charge_band` watches its ends), and in CC the capacitance is
+    /// the secant `(q(x + s dv) - q(x)) / (s dv)` across the half the rail
+    /// was travelling into (`s`, the ending segment's direction): a segment
+    /// that runs to the band's end moves exactly `q`'s charge for a
+    /// quadratic `q` (the tangent at `x` moved `c1 dv^2` less each band, the
+    /// same sign every band). With no segment ending here (a CC entry, CV)
+    /// it is the tangent.
+    /// The band and the secant are in the rail's own voltage: the pair's
+    /// rail row `dq_r/dv_r` (`KernelSet::rail_charge`), so a kernel of
+    /// three or more terminals reads the same way (item 2.3).
     fn refresh_rail_charge_pairs(&mut self, now: f64) -> Result<(), String> {
         if self.rail_charge_pairs.is_empty() {
             return Ok(());
         }
         let Some(hub) = self.hub.as_ref() else { return Ok(()) };
-        let seg_u = hub.state.cap_seg.as_ref().filter(|_| hub.state.reg == Regime::Cc).map(|s| s.at(now));
+        let seg = hub.state.cap_seg.as_ref().filter(|_| hub.state.reg == Regime::Cc);
+        let seg_u = seg.map(|s| s.at(now));
+        let travel = seg.map_or(0.0, |s| {
+            let r = s.charge_slope_at(now);
+            if r > 0.0 { 1.0 } else if r < 0.0 { -1.0 } else { 0.0 }
+        });
         let node = hub.node;
-        for &(k, d) in &self.rail_charge_pairs {
+        for j in 0..self.rail_charge_pairs.len() {
+            let (k, d, _) = self.rail_charge_pairs[j];
             let cap = &self.fixed_pair_capacitors[k as usize];
-            let vc = match seg_u {
-                Some(u) if cap.nodes.0 == node => u - self.voltages[cap.nodes.1],
-                Some(u) => self.voltages[cap.nodes.0] - u,
-                None => cap.charge(now),
-            };
-            let c = self.kernels.pair_capacitance(d as usize, vc).unwrap_or(f64::NAN);
-            if !(c > 0.0 && c.is_finite()) {
-                return Err(format!("a nonlinear charge on the bench supply's rail (device {d}) has dq/dv {c:e} at {vc} V: no rail capacitor"));
+            // The rail where the pair's charge stands (PSUNL2 item 2.3: its
+            // rail terminal's; every other terminal is still).
+            let x = seg_u.unwrap_or_else(|| {
+                let vc = cap.charge(now);
+                if cap.nodes.0 == node { self.voltages[cap.nodes.1] + vc } else { self.voltages[cap.nodes.0] - vc }
+            });
+            let at = |x: f64| self.kernels.rail_charge(d as usize, &self.voltages, node, x);
+            let tangent = at(x).map_or(f64::NAN, |a| a.1);
+            if !(tangent > 0.0 && tangent.is_finite()) {
+                return Err(format!("a nonlinear charge on the bench supply's rail (device {d}) has dq/dv {tangent:e} at {x} V: no rail capacitor"));
             }
+            let held = |x: f64| at(x).is_some_and(|a| (a.1 - tangent).abs() <= RAIL_CHARGE_C_SHARE * tangent);
+            let mut dv = x.abs().max(1.0);
+            for _ in 0..64 {
+                if held(x - dv) && held(x + dv) {
+                    break;
+                }
+                dv *= 0.5;
+            }
+            let q = |x: f64| at(x).map_or(f64::NAN, |a| a.0);
+            let secant = (q(x + travel * dv) - q(x)) / (travel * dv);
+            let c = if travel != 0.0 && secant > 0.0 && secant.is_finite() { secant } else { tangent };
             self.fixed_pair_capacitors[k as usize].c = c;
+            self.rail_charge_pairs[j].2 = dv;
         }
         let caps: Vec<(u32, f64)> = self.hub.as_ref().unwrap().caps.iter().map(|&(k, _)| (k, self.fixed_pair_capacitors[k as usize].c)).collect();
         let c_rail: f64 = caps.iter().map(|(_, c)| c).sum();
@@ -1396,24 +1429,16 @@ impl PartitionedSolver {
     }
 
     /// PSUNL (N21 item 2.1): the rails `u ± dv` past which a nonlinear
-    /// charge-only pair's `dq/dv` has moved `RAIL_CHARGE_C_SHARE` of the
-    /// value its CC segment was aimed at (`refresh_rail_charge_pairs`): a
-    /// threshold of the segment's watch, where the rail solves again.
+    /// charge-only pair's `dq/dv` has moved `RAIL_CHARGE_C_SHARE` of its
+    /// value where its CC segment was aimed (`refresh_rail_charge_pairs`
+    /// keeps `dv`; PSUNL2: the secant's band ends there): a threshold of
+    /// the segment's watch, where the rail solves again.
     fn rail_charge_band(&self, u: f64, th: &mut Vec<f64>) {
-        let Some(hub) = self.hub.as_ref() else { return };
-        for &(k, d) in &self.rail_charge_pairs {
-            let cap = &self.fixed_pair_capacitors[k as usize];
-            let vc = if cap.nodes.0 == hub.node { u - self.voltages[cap.nodes.1] } else { self.voltages[cap.nodes.0] - u };
-            let held = |x: f64| self.kernels.pair_capacitance(d as usize, x).is_some_and(|c| (c - cap.c).abs() <= RAIL_CHARGE_C_SHARE * cap.c);
-            let mut dv = vc.abs().max(1.0);
-            for _ in 0..64 {
-                if held(vc - dv) && held(vc + dv) {
-                    break;
-                }
-                dv *= 0.5;
+        for &(_, _, dv) in &self.rail_charge_pairs {
+            if dv > 0.0 {
+                th.push(u + dv);
+                th.push(u - dv);
             }
-            th.push(u + dv);
-            th.push(u - dv);
         }
     }
 

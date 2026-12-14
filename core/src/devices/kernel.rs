@@ -1617,15 +1617,20 @@ impl KernelSet {
         });
     }
 
-    /// PSUNL (N21 item 2.1): a charge-only pair's capacitance `dq/dv` at
-    /// `vd = v0 - v1` ([`charge_pair`]): its charge matrix's `c[0][0]` there.
-    pub(crate) fn pair_capacitance(&self, device: usize, vd: f64) -> Option<f64> {
+    /// PSUNL (N21 item 2.1, PSUNL2 item 1): a [`charge_pair`] kernel's
+    /// charge into its terminal on `rail` and its rail row `dq_r/dv_r`, the
+    /// rail at `x` and every other terminal at `voltages`: `(q_r, c_rr)`.
+    pub(crate) fn rail_charge(&self, device: usize, voltages: &[f64], rail: usize, x: f64) -> Option<(f64, f64)> {
         let mut out = None;
         for_each_kernel!(self, p => {
-            if p.dynamic() && p.device as usize == device && p.t() == 2 {
-                let mut e = Eval::ZERO;
-                p.eval_k(&[vd, 0.0], &p.state, p.regime, Want { jacobian: true, charge: true }, &mut e);
-                out = Some(e.c[0][0]);
+            if p.dynamic() && p.device as usize == device {
+                if let Some(r) = (0..p.t()).find(|&t| p.pins[t].node == rail) {
+                    let mut v = p.voltages_global(voltages);
+                    v[r] = x;
+                    let mut e = Eval::ZERO;
+                    p.eval_k(&v[..p.t()], &p.state, p.regime, Want { jacobian: true, charge: true }, &mut e);
+                    out = Some((e.q[r], e.c[r][r]));
+                }
             }
         });
         out

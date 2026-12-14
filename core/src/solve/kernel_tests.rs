@@ -2300,8 +2300,16 @@ fn n14_a_capacitor_kernel_on_a_bench_supplys_rail_carries_across_a_reload_as_its
 /// kernel current)` at each of `stops` (ascending), and the crossing's
 /// instant (infinite when it is not reached by the last stop).
 fn psu_rail_charge_truth(v: f64, vf: f64, c: f64, c1: f64, (vd0, t0): (f64, f64), stops: &[f64]) -> (Vec<(f64, f64)>, f64) {
+    psu_rail_charge_truth_with(v, vf, c, c1, &|_| 0.0, (vd0, t0), stops)
+}
+
+/// PSUNL2 (N21 item 2.2): `psu_rail_charge_truth` with the kernel's own
+/// current `ij(vd)` (a junction law) beside its charge: `C(vd) dvd/dt =
+/// I_lim - G (vd + vf) - ij(vd)`, the kernel's current `C f + ij` in CC and
+/// `ij(v - vf)` once the rail holds.
+fn psu_rail_charge_truth_with(v: f64, vf: f64, c: f64, c1: f64, ij: &dyn Fn(f64) -> f64, (vd0, t0): (f64, f64), stops: &[f64]) -> (Vec<(f64, f64)>, f64) {
     let (i_lim, g) = (0.02, 1.0 / 1e3 + NODE_RSHUNT_G);
-    let f = |vd: f64| (i_lim - g * (vd + vf)) / (c + 2.0 * c1 * vd);
+    let f = |vd: f64| (i_lim - g * (vd + vf) - ij(vd)) / (c + 2.0 * c1 * vd);
     let rk4 = |vd: f64, dt: f64| {
         let k1 = f(vd);
         let k2 = f(vd + 0.5 * dt * k1);
@@ -2309,7 +2317,11 @@ fn psu_rail_charge_truth(v: f64, vf: f64, c: f64, c1: f64, (vd0, t0): (f64, f64)
         let k4 = f(vd + dt * k3);
         vd + dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
     };
-    let (h, mut t, mut vd, mut t_cv) = (1e-9_f64, t0, vd0, f64::INFINITY);
+    // 1 ns to 1 ms (the 2.1 runs); a longer run (PSUNL3) steps 1e-6 of it:
+    // 0.2 us to 0.2 s, under 1e-3 of the 0.25 ms the fastest ramp (5 V at
+    // 20 mA into 1 uF) takes, and RK4's error goes as that ratio's 4th power.
+    let h = stops.last().map_or(1e-9, |&s| (s * 1e-6).max(1e-9));
+    let (mut t, mut vd, mut t_cv) = (t0, vd0, f64::INFINITY);
     let mut out = Vec::with_capacity(stops.len());
     for &s in stops {
         while t < s && t_cv.is_infinite() {
@@ -2330,7 +2342,7 @@ fn psu_rail_charge_truth(v: f64, vf: f64, c: f64, c1: f64, (vd0, t0): (f64, f64)
                 (vd, t) = (next, t + dt);
             }
         }
-        out.push(if s >= t_cv { (v, 0.0) } else { (vd + vf, (c + 2.0 * c1 * vd) * f(vd)) });
+        out.push(if s >= t_cv { (v, ij(v - vf)) } else { (vd + vf, (c + 2.0 * c1 * vd) * f(vd) + ij(vd)) });
     }
     (out, t_cv)
 }
@@ -2380,6 +2392,85 @@ fn psunl_a_nonlinear_charge_on_a_bench_supplys_rail_follows_its_fine_reference()
         assert!((p - u * i).abs() <= 1e-9 * (u * i).abs() + 1e-15, "at {t:e}: heat {p:e} against v i {:e}", u * i);
     }
 }
+
+/// PSUNL2 (N21 item 2.1, the secant): each of the four `psu_rail_charge_board`
+/// runs (50 V and 5 V, to ground and to the 3 V source) at each host cadence
+/// against the RK4 reference (`psu_rail_charge_truth`), `q = c v + c1 v^2`:
+/// `((v, to, host), worst rail share of W0, worst current share)`, judged as
+/// `psunl_a_nonlinear_charge_on_a_bench_supplys_rail_follows_its_fine_reference`
+/// judges them (a stop within W0's time of the CC -> CV switch reads either
+/// side of it).
+fn psu_rail_charge_shares(c: f64, c1: f64) -> Vec<((f64, usize, f64), f64, f64)> {
+    psu_rail_charge_shares_with(c, c1, None, &[(50.0, 0), (5.0, 0), (50.0, 2), (5.0, 2)])
+}
+
+/// PSUNL2 (N21 item 2.2): `psu_rail_charge_shares` with a Shockley junction
+/// law `(vtn, is, vsat)` in the kernel beside its charge (params `[c, vtn,
+/// is, vsat, c1]`), on the `(setpoint, far node)` boards given.
+fn psu_rail_charge_shares_with(c: f64, c1: f64, law: Option<(f64, f64, f64)>, boards: &[(f64, usize)]) -> Vec<((f64, usize, f64), f64, f64)> {
+    let ij = |vd: f64| law.map_or(0.0, |(vtn, is, vsat)| led::JunctionLaw::shockley(vtn, is, vsat).current(vd) + led::GMIN_D * vd);
+    let mut out = Vec::new();
+    for &(v, to) in boards {
+        let vf = if to == 2 { 3.0 } else { 0.0 };
+        let mut p = psu_rail_charge_board(true, v, to, c1);
+        if let Some((vtn, is, vsat)) = law {
+            p.devices[2].params = vec![c, vtn, is, vsat, c1];
+        }
+        for host in HOST_CADENCES {
+            let (trace, _) = run_trace(&p, host, PSU_RAIL_T_END);
+            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+            let (truth, t_cv) = psu_rail_charge_truth_with(v, vf, c, c1, &ij, (0.0, 0.0), &stops);
+            // The CC -> CV switch steps the charge current to 0: a stop
+            // within the time the rail takes to move W0 there (its slope
+            // `i / C`) reads either side of it.
+            let i_cc = 0.02 - (1.0 / 1e3 + NODE_RSHUNT_G) * v;
+            let w0_t = (1e-4 + 1e-3 * v) * (c + 2.0 * c1 * (v - vf)) / (i_cc - ij(v - vf));
+            let (mut eu_max, mut ei_max) = (0.0_f64, 0.0_f64);
+            for ((t, vs, is), (u, i)) in trace.iter().zip(&truth) {
+                let i_err = |i: f64| (is[2] - i).abs() / (1e-9 + 1e-3 * i.abs());
+                let other = if *t < t_cv { ij(v - vf) } else { i_cc };
+                let ei = if (t - t_cv).abs() <= w0_t { i_err(*i).min(i_err(other)) } else { i_err(*i) };
+                eu_max = eu_max.max((vs[1] - u).abs() / (1e-4 + 1e-3 * u.abs()));
+                ei_max = ei_max.max(ei);
+            }
+            out.push(((v, to, host), eu_max, ei_max));
+        }
+    }
+    out
+}
+
+#[test]
+fn psunl2_a_quadratic_rail_charge_moves_by_its_secant() {
+    // N21 item 2.1, refined (PSUNL2 item 1): the segment held the pair's
+    // tangent `C(vc)` across its band, so the charge each band moved erred
+    // by `c1 dv^2` of `q`, the same sign every band: 0.033 W0 of the rail
+    // at 50 V by the end. Aimed at the secant `(q(vc + dv) - q(vc)) / dv`
+    // across the band the segment travels, the charge a band moves is
+    // exactly `q`'s for a quadratic `q`, and the rail's error is the
+    // segment's shape inside the band only. PSUNL3, to 0.2 s: no worse
+    // than the tangent at any host cadence, the finest included (rail 2.9e-4
+    // W0 against 0.033, current 0.090 against 0.171): a band ends at an
+    // event, so a host stop rarely cuts one short of its secant's end.
+    let shares = psu_rail_charge_shares(1e-6, 2e-7);
+    for s in &shares {
+        println!("PSUNL2 secant vs RK4 {:?}: rail {:.4} W0, current {:.4} W0", s.0, s.1, s.2);
+    }
+    let worst = shares.iter().fold((0.0_f64, 0.0_f64), |w, s| (w.0.max(s.1), w.1.max(s.2)));
+    println!("PSUNL2 secant vs RK4: worst W0 shares (rail, current) {worst:?}");
+    assert!(worst.0 <= RAIL_SECANT_SHARES.0 && worst.1 <= RAIL_SECANT_SHARES.1, "worst W0 shares (rail, current) {worst:?} against {RAIL_SECANT_SHARES:?}");
+}
+
+/// PSUNL3: the PSUNL2 runs go to 0.2 s, so the 1/60 s and 0.1 s host
+/// cadences stop past the 1 ms the 2.1 runs end at (12 and 2 stops).
+const PSU_RAIL_T_END: f64 = 0.2;
+
+/// PSUNL3: the shares of W0 a nonlinear rail charge's rail and current stay
+/// within against the RK4 reference on the PSUNL2 boards to 0.2 s, at every
+/// host cadence. Measured (PSUNL3, secant): rail 2.9e-4 W0 (the tangent's
+/// 0.033), so 1e-3. The current reads the band's `C` against `dq/dv` where
+/// the rail stands, which the band holds within `RAIL_CHARGE_C_SHARE` (1e-4,
+/// 0.1 W0): measured 0.090 W0 (the tangent's 0.171), so that 0.1.
+const RAIL_SECANT_SHARES: (f64, f64) = (1e-3, 0.1);
 
 #[test]
 fn psunl_a_nonlinear_charge_on_a_bench_supplys_rail_carries_across_a_reload() {
