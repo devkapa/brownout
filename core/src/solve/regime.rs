@@ -283,6 +283,27 @@ pub(crate) struct RegimeRecord {
     pub pending: Vec<(u32, Held)>,
     /// W3-G3: each device's last flip (the chatter detector's streaks).
     pub chatter: Vec<Chatter>,
+    /// W3-C5: the pending trial's power-edge flips (`Partition::pend_power`).
+    pub pend_power: Vec<(u32, bool, f64)>,
+    /// W3-C5: each supply-gated device's power edge (`PowerEdge`).
+    pub power: Vec<PowerEdge>,
+}
+
+/// W3-C5: a supply-gated regime device's power edge (classic's
+/// `rail_ic_power_chatter`, SUPPLY_GATED_KINDS): `on` the commit that last
+/// took it from released to a sinking regime, `starved` whether a release
+/// since read its supply under its power-on level `floor` (its own draw, or
+/// another's, took the supply out of its window), and `since` the power-up a starved release followed, when a power-up follows it
+/// in turn: the chip alternates at its power edge, which classic stops at
+/// and warns of. `since` (`None` until then) stays until a flip that is not
+/// a starved release.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PowerEdge {
+    pub device: u32,
+    pub on: f64,
+    pub starved: bool,
+    pub since: Option<f64>,
+    pub floor: f64,
 }
 
 #[cfg(test)]
@@ -385,6 +406,21 @@ impl crate::snapshot::HeapBytes for RegimeRecord {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_power, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.power, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for PowerEdge {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.on, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.starved, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.floor, w); }
         n
     }
 }

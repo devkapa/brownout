@@ -85,16 +85,34 @@ describe("an lm393 that cannot power up on its own starved rail", () => {
     expect(runner.engineFallbackReasons.join()).toContain("a regime kernel outside a stepped partition");
   });
 
-  // OPEN (W3-C4 item 2, not ported): on the core this board stops at the hosts' floor at 1.27 us, before the
-  // 2.23 us at which its rail reaches the power-on level (the charge curve puts it near 1.07 V there) (ship-logs/w3c3/NOTES.md). `it.fails` keeps it running: it
-  // turns red the day the core passes, and the case then becomes a plain `it`.
-  for (const engine of ["classic", "core"] as const) {
-    (engine === "core" ? it.fails : it)(`${engine}, 1 kohm from 9 V: stops at its power-on level and latches rail_ic_power_chatter`, () => {
-      const runner = new HeadlessRunner({ engine, coreSupportedKinds: CORE_IMPLEMENTED_KINDS });
-      runner.load(lm393OnStarvedRail(false));
-      expect([runner.activeEngine, runner.engineFallbackReasons]).toEqual([engine, []]);
-      // By hand: the rail charges as 9 (1 - exp(-t / 10 us)), reaching 1.8 V at -10 us ln(0.8) = 2.231 us.
-      expectChatter(runner, ["rs", "b"], -10e-6 * Math.log(0.8), "Supply stuck at 1.8 V");
-    });
-  }
+  // W3-C5: the 1 kohm board on both engines. Classic stops at the hosts' floor there; the core runs on, the chip
+  // alternating at its power-on level as the regime's chatter (as a chip's power hold slides, ic-engine.test.ts), and
+  // latches the same warning once, its `since` the power-up the alternation began at. (Before W3-C5 the core stopped at
+  // the floor at the flip, reported at 1.27 us, with no warning: the kernel's per-iterate power gate.)
+  const ON = -10e-6 * Math.log(0.8);
+  it("classic, 1 kohm from 9 V: stops at its power-on level and latches rail_ic_power_chatter", () => {
+    const runner = new HeadlessRunner({ engine: "classic", coreSupportedKinds: CORE_IMPLEMENTED_KINDS });
+    runner.load(lm393OnStarvedRail(false));
+    expect([runner.activeEngine, runner.engineFallbackReasons]).toEqual(["classic", []]);
+    // By hand: the rail charges as 9 (1 - exp(-t / 10 us)), reaching 1.8 V at -10 us ln(0.8) = 2.231 us.
+    expectChatter(runner, ["rs", "b"], ON, "Supply stuck at 1.8 V");
+  });
+
+  it("core, 1 kohm from 9 V: runs on at its power-on level and latches rail_ic_power_chatter once", () => {
+    const runner = new HeadlessRunner({ engine: "core", coreSupportedKinds: CORE_IMPLEMENTED_KINDS });
+    runner.load(lm393OnStarvedRail(false));
+    expect([runner.activeEngine, runner.engineFallbackReasons]).toEqual(["core", []]);
+    const rail = runner.netIdFor("rs", "b")!;
+    const result = runner.run({ durationS: 1e-3 });
+    expect(result.hitMinStep).toBe(false);
+    expect(runner.simTime).toBeCloseTo(1e-3, 12);
+    expect(Math.abs(runner.snapshot().netV[rail]! - POWER_ON)).toBeLessThan(0.1);
+    const warnings = runner.readout.takeNewWarnings();
+    expect(warnings.map((w) => [w.code, w.componentId])).toEqual([["rail_ic_power_chatter", "cmp"]]);
+    expect(warnings[0]!.value).toBeCloseTo(POWER_ON, 9);
+    expect(warnings[0]!.detail).toBe("Supply stuck at 1.8 V");
+    expect(Math.abs(warnings[0]!.since - ON)).toBeLessThan(1e-3 * ON);
+    runner.run({ durationS: 1e-4 });
+    expect(runner.readout.takeNewWarnings()).toEqual([]);
+  });
 });

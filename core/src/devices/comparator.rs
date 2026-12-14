@@ -161,6 +161,9 @@ impl DeviceKernel for Lm393 {
         out[2] = vs - self.lo;
         out[3] = self.hi - vs;
     }
+    fn supply_floor(&self, v: &[f64]) -> Option<(f64, f64)> {
+        self.lo.is_finite().then(|| (v[VCC] - v[GND], self.lo))
+    }
     fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
         // Unit 1 only, positive into OUT1 (Q-W3-56).
         e.i[OUT1]

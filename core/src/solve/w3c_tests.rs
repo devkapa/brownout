@@ -514,3 +514,48 @@ fn w3c5_lm393_on_a_rail_that_powers_up_runs_on_at_its_power_on_level() {
         assert!((flips[0].0 - on).abs() <= 1e-3 * on, "host {host}: first sinks at {:e} s, want {on:e} s", flips[0].0);
     }
 }
+
+/// W3-C5 item 3: classic's `rail_ic_power_chatter` for the lm393 on the 1
+/// kohm board above: the chip alternates at its power-on level, which
+/// classic stops at and names (lm393-power-chatter.test.ts). The core runs
+/// on there (the regime's chatter, as a chip's power hold slides) and
+/// latches one record from the power-up the alternation began at: device 3,
+/// code 3, pin -1, since that power-up, the floor 1.8 V, no limit (no bench
+/// supply), aux 0. Fed through 100 ohm (72 mA at 1.8 V against the 36 mA
+/// sink) the chip powers up and stays up: no record.
+#[test]
+fn w3c5_lm393_alternating_at_its_power_on_level_latches_rail_ic_power_chatter_once() {
+    let board = |r: f64| {
+        let mut chip = lm393(3, 2, 2, 0, 2);
+        for (k, n) in [(4usize, 3usize), (5, 4), (6, 5)] {
+            chip.pins[k] = PinRecord { node: n, flags: crate::program::PIN_FLAG_OPEN, open_hash: 0, dead_hash: 0 };
+        }
+        program(6, vec![
+            vsrc(0, 1, 9.0),
+            res(1, 1, 2, r),
+            Device { kind: kinds::CAPACITOR, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-8, 0.0, 0.0], blob: vec![] },
+            chip,
+        ])
+    };
+    let on = -10e-6 * 0.8f64.ln();
+    for host in [20e-6, 1e-6, 1e-7] {
+        for (r, chatters) in [(1e3, true), (100.0, false)] {
+            let mut e = Engine::load(&board(r)).expect("the board loads");
+            let mut t = 0.0f64;
+            while t < 20e-6 - 1e-15 {
+                t = (t + host).min(20e-6);
+                e.advance(t).expect("the board advances");
+            }
+            let recs: Vec<f64> = e.records(1).expect("channel 1").to_vec();
+            if !chatters {
+                assert!(recs.is_empty(), "host {host}, {r} ohm: powered for good, no warning: {recs:?}");
+                continue;
+            }
+            assert_eq!(recs.len(), 7, "host {host}: one record: {recs:?}");
+            assert_eq!((recs[0], recs[1], recs[2], recs[6]), (3.0, 3.0, -1.0, 0.0), "host {host}: {recs:?}");
+            assert!((recs[3] - on).abs() <= 1e-3 * on, "host {host}: since {:e} s, want the power-up at {on:e} s", recs[3]);
+            assert_eq!(recs[4], 0.9 * 2.0, "host {host}: the floor");
+            assert!(recs[5].is_nan(), "host {host}: no limit: {}", recs[5]);
+        }
+    }
+}

@@ -148,6 +148,13 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
     fn element_current(&self, v: &[f64], e: &Eval) -> f64;
+    /// W3-C5: a supply-gated regime kind's supply (`vcc - gnd`) at `v` and
+    /// its power-on level (classic's `_icPowerInfo` floor), for the
+    /// power-edge chatter (`rail_ic_power_chatter`); `None` for a kind with
+    /// no supply window, or one that can never power up.
+    fn supply_floor(&self, _v: &[f64]) -> Option<(f64, f64)> {
+        None
+    }
     /// Its charge network's topology, voltage-free (N8 item 3): whether a
     /// capacitance can couple terminal `t` to terminal `u > t` (`None`: to
     /// the datum, a row of `C` that does not sum to zero) at some voltage. A
@@ -566,6 +573,12 @@ impl<K: DeviceKernel> Placed<K> {
         }
         let v = self.voltages(x, bnd);
         self.k.switching(&v[..K::T], &self.state, self.regime, out);
+    }
+
+    /// W3-C5: [`DeviceKernel::supply_floor`] at the iterate `x`.
+    pub(crate) fn supply_floor_at(&self, x: &[f64], bnd: &Bnd) -> Option<(f64, f64)> {
+        let v = self.voltages(x, bnd);
+        self.k.supply_floor(&v[..K::T])
     }
 
     /// W3-G2: the first boundary distance at `x` whatever the hold (the
@@ -1772,6 +1785,19 @@ impl KernelSet {
         for_each_kernel!(self, p => {
             if is_regime(p) && p.device == device {
                 out = Some((p.distance_at(x, bnd), p.regime_from(x, bnd, from)));
+            }
+        });
+        out
+    }
+
+    /// W3-C5: regime device `device`'s supply and power-on level at `x`
+    /// ([`DeviceKernel::supply_floor`]).
+    pub(crate) fn supply_floor_of(&self, device: u32, x: &[f64], bnd: &Bnd) -> Option<(f64, f64)> {
+        #[allow(unused_mut)]
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = p.supply_floor_at(x, bnd);
             }
         });
         out

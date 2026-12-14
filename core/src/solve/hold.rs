@@ -2212,15 +2212,33 @@ impl PartitionedSolver {
     /// so a failed instant takes its latch with it. A slide at the ceiling
     /// latches nothing yet: its message is still to be worded.
     pub(super) fn latch_slide_warnings(&mut self, now: f64) {
-        if self.holds_active == 0 {
-            return;
+        let mut fresh = Vec::new();
+        if self.holds_active != 0 {
+            self.slide_warnings_into(now, &mut fresh);
         }
+        // W3-C5: a supply-gated regime device (the lm393) alternating at its
+        // power edge (`PowerEdge`): it slides there as the regime's chatter,
+        // not under a power hold, and is named the same way, from the
+        // power-up the alternation began at. Its supply is never the hub's
+        // (a regime kernel on a hub rail is declined), so no limit.
+        for (d, since, floor) in self.stepped.power_chatter() {
+            let rec = crate::slow::LatchRecord { device: d, code: crate::slow::warnings::WarningKind::RailIcPowerChatter as u32, pin: -1, since, value: floor, limit: f64::NAN, aux: 0.0 };
+            if !self.slow.warnings().iter().any(|w| w.key() == rec.key()) && !fresh.iter().any(|f: &crate::slow::LatchRecord| f.key() == rec.key()) {
+                fresh.push(rec);
+            }
+        }
+        for rec in fresh {
+            self.sw().latch_warning(rec);
+        }
+    }
+
+    /// Every sliding chip's record not latched yet (`latch_slide_warnings`).
+    fn slide_warnings_into(&self, now: f64, fresh: &mut Vec<crate::slow::LatchRecord>) {
         let hub = self.hub.as_ref();
         let cc_limit = hub.and_then(|hub| match (hub.state.reg, hub.psu_setpoint()) {
             (crate::devices::sources::Regime::Cc, Some((_, i_limit))) => Some(i_limit),
             _ => None,
         });
-        let mut fresh = Vec::new();
         // Every sliding chip: one on the hub rail, and one whose supply sits
         // in a static or stepped partition (R53-P11), whose feed is a series
         // path, never the PSU's limit itself.
@@ -2238,9 +2256,6 @@ impl PartitionedSolver {
             if !self.slow.warnings().iter().any(|w| w.key() == rec.key()) {
                 fresh.push(rec);
             }
-        }
-        for rec in fresh {
-            self.sw().latch_warning(rec);
         }
     }
 
