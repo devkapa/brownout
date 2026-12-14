@@ -3276,17 +3276,8 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
         let level = crate::solve::hold::edge_levels(&edges, floor).into_iter().find(|l| l.iter().any(|&i| mates[i].0 == d)).unwrap_or_default();
         let group: Vec<usize> = level.iter().map(|&i| mates[i].0).collect();
         let edge = crate::solve::hold::group_edge(level.iter().map(|&i| mates[i].1), floor, s);
-        // The supply's capacitors to a node off the partition, at the edge.
-        let v_edge = edge + v_gnd;
-        let mut vc_edge = vc.to_vec();
-        for (k, cap) in shape.capacitors.iter().enumerate() {
-            let (a, b) = (cap.pins[0].local.filter(|&l| l < shape.n), cap.pins[1].local.filter(|&l| l < shape.n));
-            match (a, b) {
-                (Some(l), None) if Some(l) == row => vc_edge[k] = v_edge - ic_ctx.bnd.get(cap.pins[1].node),
-                (None, Some(l)) if Some(l) == row => vc_edge[k] = ic_ctx.bnd.get(cap.pins[0].node) - v_edge,
-                _ => {}
-            }
-        }
+        // The supply's charges to nodes off the partition, at the edge.
+        let vc_edge = charges_at_edge(shape, vc, &seed.x, &ic_ctx.bnd, row, edge + v_gnd);
         let mut table = ic_ctx.bnd.holds.to_vec();
         for &m in &group {
             if table.len() <= m {
@@ -3301,6 +3292,71 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
             let duty = digital::power::PowerHold::duty(own.w);
             return Some((solved, group.iter().map(|&m| (m, duty)).collect()));
         }
+    }
+    None
+}
+
+/// `vc` with the charges on the supply's row `row` read at `v_edge` (ruling
+/// R113 (3), F2): a capacitor from the row to a node off the partition, and
+/// (N1V-K4) a dynamic kernel whose terminals are the row and nodes off the
+/// partition, its charges at those terminals with the row's at `v_edge`
+/// (`KernelSet::charges_with_row_at`, the capacitor's rule through its own
+/// law). Every other state slot as it was.
+fn charges_at_edge(shape: &DynShape, vc: &[f64], x: &[f64], bnd: &Bnd, row: Option<usize>, v_edge: f64) -> Vec<f64> {
+    let mut vc_edge = vc.to_vec();
+    let Some(row) = row else { return vc_edge };
+    for (k, cap) in shape.capacitors.iter().enumerate() {
+        let (a, b) = (cap.pins[0].local.filter(|&l| l < shape.n), cap.pins[1].local.filter(|&l| l < shape.n));
+        match (a, b) {
+            (Some(l), None) if l == row => vc_edge[k] = v_edge - bnd.get(cap.pins[1].node),
+            (None, Some(l)) if l == row => vc_edge[k] = bnd.get(cap.pins[0].node) - v_edge,
+            _ => {}
+        }
+    }
+    if let Some(set) = &shape.kernels {
+        let k0 = kernel_charge_slot(shape);
+        set.charges_with_row_at(x, bnd, shape.n, row, v_edge, &mut vc_edge[k0..]);
+    }
+    vc_edge
+}
+
+/// N1V-K4: the furthest a sliding chip's supply charge may sit from its edge
+/// at a re-seed and still be read there ([`sliding_supply_charges`]): a
+/// tenth of W0's voltage floor (100 uV), so the reading moves no published
+/// voltage by a share of W0 the judge would see.
+const SLIDE_SEED_SNAP_V: f64 = 1e-5;
+
+/// N1V-K4: a re-seed of the partition holding the supply of a chip that
+/// slides (held at a duty, ruling R113 (3)): `vc` with the supply's charges
+/// read at the slide's edge ([`charges_at_edge`]), as [`seed_on_edge`] reads
+/// them entering, where they sit within [`SLIDE_SEED_SNAP_V`] of it; `None`
+/// where no such chip is held. The step that enters a slide ends with its
+/// supply's charge where its own solve left it: a step the R113 4 (a) cut
+/// lands within `CROSS_TOLERANCE_V` of the edge, but a step at `H_MIN` is
+/// left uncut (a chip on its edge would step at the floor), and a partition
+/// on the narrowest band (a device kernel's, D-K 1.6 / R120 question 9)
+/// re-seeds at every rail move and steps at `H_MIN`. Its re-seed pins the
+/// supply at the edge through the charges' `C / SEED_H` companions:
+/// `n4_a_charged_kernel_on_a_sliding_chips_free_supply...`'s 2.2 uF
+/// entered 1.2 uV past its floor, read as 2.6 A, and the seed's duty was
+/// -755 (Filippov's exit, held off, 51 holds, `-4`).
+fn sliding_supply_charges(shape: &DynShape, vc: &[f64], x: &[f64], ic_ctx: &IcStampCtx) -> Option<Vec<f64>> {
+    use digital::power::HoldKind;
+    let local = |node: usize| ic_ctx.node_owner.get(&node).filter(|&&(p, _)| p == ic_ctx.p_idx).map(|&(_, l)| l);
+    let read = |node: usize| local(node).map_or_else(|| ic_ctx.bnd.get(node), |l| x[l]);
+    let sliding = |d: usize| matches!(ic_ctx.bnd.hold(d).kind, HoldKind::Duty(_));
+    for (d, ic) in ic_ctx.ics.iter() {
+        let Some(row) = local(ic.vcc.node).filter(|_| sliding(*d) && !ic.vcc.open && !ic.gnd.open) else { continue };
+        let v_gnd = read(ic.gnd.node);
+        let s = read(ic.vcc.node) - v_gnd;
+        let (lo, hi) = digital::levels::power_window(ic);
+        let floor = (s - lo).abs() <= (s - hi).abs();
+        let mates = ic_ctx.ics.iter().filter(|(m, mic)| sliding(*m) && !mic.vcc.open && !mic.gnd.open && (mic.vcc.node, mic.gnd.node) == (ic.vcc.node, ic.gnd.node)).map(|(_, mic)| mic);
+        let edge = crate::solve::hold::group_edge(mates, floor, s);
+        if (s - edge).abs() > SLIDE_SEED_SNAP_V {
+            continue;
+        }
+        return Some(charges_at_edge(shape, vc, x, &ic_ctx.bnd, Some(row), edge + v_gnd));
     }
     None
 }
@@ -5967,6 +6023,11 @@ impl SteppedSolver {
                     #[cfg(test)]
                     tie_hook::called();
                     tie_rail_loops(&part.shape, &part.x, &mut part.vc, rail, voltages[rail], over);
+                }
+                // N1V-K4: a sliding chip's supply charges read at its edge
+                // and carried from here (`sliding_supply_charges`).
+                if let Some(vc) = sliding_supply_charges(&part.shape, &part.vc, &part.x, &ic_ctx) {
+                    part.vc = vc;
                 }
                 let (seed, holds) = seed_holding(&part.shape, live_params, &part.vc, &part.x, &ic_ctx)?;
                 taken = holds;

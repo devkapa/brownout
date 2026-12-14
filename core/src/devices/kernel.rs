@@ -1606,6 +1606,34 @@ impl KernelSet {
         });
     }
 
+    /// N1V-K4: the charges of every dynamic device whose terminals are local
+    /// node `row` and nodes off the partition (no local index below `n`),
+    /// with the row's terminals read at `v_row` and the others at `bnd`, into
+    /// its slots of `q` (the kernel charge slots, in slot order); the other
+    /// devices' slots are left. A capacitor's rule (`stepped::charges_at_edge`)
+    /// through the device's own law.
+    pub(crate) fn charges_with_row_at(&self, x: &[f64], bnd: &Bnd, n: usize, row: usize, v_row: f64, q: &mut [f64]) {
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                let t = p.t();
+                let pins = &p.pins[..t];
+                if pins.iter().any(|pin| pin.local == Some(row)) && pins.iter().all(|pin| pin.local == Some(row) || pin.local.is_none_or(|l| l >= n)) {
+                    let mut v = p.voltages(x, bnd);
+                    for k in 0..t {
+                        if pins[k].local == Some(row) {
+                            v[k] = v_row;
+                        }
+                    }
+                    let mut e = Eval::ZERO;
+                    p.eval_k(&v[..t], &p.state, p.regime, Want { jacobian: false, charge: true }, &mut e);
+                    q[s..s + t].copy_from_slice(&e.q[..t]);
+                }
+                s += t;
+            }
+        });
+    }
+
     /// N1V-K3: the local index of every terminal of every dynamic device,
     /// pins and internal unknowns (a terminal read through the boundary has
     /// none): the nodes its charges are functions of, which the own-supply
