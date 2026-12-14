@@ -8696,23 +8696,31 @@
         },
         {
           "name": "'7805' — OFF pass path leaves an externally biased output high-impedance with zero pass current",
-          "status": "portable",
+          "status": "not-yet",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ],
+          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but this case's part carries a thermal identity and the core declines it (unsupported-feature:thermal:reg) until the regulator's thermal record lands (W3R2 item 3, not done). 2ce3063 listed it portable by mistake; it fell back to classic there too (w3r2-suites.log)."
         },
         {
           "name": "'LM317' — OFF pass path leaves an externally biased output high-impedance with zero pass current",
-          "status": "portable",
+          "status": "not-yet",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ],
+          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but this case's part carries a thermal identity and the core declines it (unsupported-feature:thermal:reg) until the regulator's thermal record lands (W3R2 item 3, not done). 2ce3063 listed it portable by mistake; it fell back to classic there too (w3r2-suites.log)."
         },
         {
           "describe": "7805 — CC mode: 9 V in, 2 Ω load (unlimited would be 2.5 A)",
@@ -15410,18 +15418,14 @@
         {
           "describe": "'linear_reg 0.2% over' with 100 uF on the output",
           "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3R2: runs on the core (linear_reg/lm317 regime kernel); classic's in-solve CC entry is taken over the whole 10 ns step (ACTIVE_SETS, 0459a1c), so the first step delivers the limit and the rail falls as classic's."
         },
         {
           "describe": "'linear_reg 0.2% over' with 100 uF on the output",
@@ -15434,18 +15438,14 @@
         {
           "describe": "'lm317 21% over' with 100 uF on the output",
           "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3R2: runs on the core (linear_reg/lm317 regime kernel); classic's in-solve CC entry is taken over the whole 10 ns step (ACTIVE_SETS, 0459a1c), so the first step delivers the limit and the rail falls as classic's."
         },
         {
           "describe": "'lm317 21% over' with 100 uF on the output",
@@ -15458,18 +15458,14 @@
         {
           "describe": "'linear_reg 20 ppm over' with 100 uF on the output",
           "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3R2: runs on the core (linear_reg/lm317 regime kernel); classic's in-solve CC entry is taken over the whole 10 ns step (ACTIVE_SETS, 0459a1c), so the first step delivers the limit and the rail falls as classic's."
         },
         {
           "describe": "'linear_reg 20 ppm over' with 100 uF on the output",
