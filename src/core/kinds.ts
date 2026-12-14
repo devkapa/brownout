@@ -252,6 +252,9 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "servo",
   "hd44780",
   "max7219",
+  // W3-T2g: the bipolar transistors; fixtures 127 and 128 and the six-cadence cases agree with classic within W0 (R172).
+  "bjt_npn",
+  "bjt_pnp",
 ]);
 
 /**
