@@ -4943,6 +4943,56 @@ Constants, all from P3:35-38 unless marked new:
    1 mV step-controller error on the capacitor through the LED's
    exponential.
 
+   **The cell step** (BATRAIL, ruling R183; `Hub::cell_norton`,
+   `sync_stepped_cc`). A stepped hub partition on a battery cell (`r > 0`,
+   no rail capacitor, no active closed-form hub partition on the rail, no
+   charged kernel directly on it) steps with the rail as an unknown through
+   the CC step's row, with the cell's Norton in place of the limit:
+   `dl = E / r` and `g_all + 1 / r`, as exact mode stamps the cell
+   (`ExactKind::battery`). It has no setpoint (`v` infinite), so it never
+   leaves. Before, the step integrated against the rail held as solved
+   before the commit that planned it (EDGE2's "a step or two old"), which
+   the step-doubling estimate could not see (both members read the same
+   held rail), and the controller grew the steps to 41-94 us: R53-P11's
+   `sp_board` (a), a 74LS00 fed from a 4.3 V, 5 ohm cell through 100 ohm
+   and 2.2 uF, charged its supply 4.06 W0 off a fine reference at 0.1 ms
+   from host 1e-4 on (5.48 W0 at 0.3 ms, N1V-K8), and powered on late;
+   now (a) 0.264 W0 and (c) 0.297 W0 worst at the six cadences
+   (`rail_tests::r53_p11_boards_charge_their_supply_within_w0_of_the_fine_reference_before_power_at_six_cadences`;
+   exact mode 0.26). A rail move the step integrates is no event for that
+   partition: one past its band on a cell is re-aimed and keeps its step
+   (`SteppedSolver::reaim`), as on the bare CC rail. The guards about a
+   PSU's CC semantics treat the cell as a held rail (R113 4 (a)'s
+   power-edge cut, `holds_around`, `keep_coarse`, the EDGE crossing cap),
+   and each Newton iterate of the step notes its gated chips' verdicts at
+   the held rail for `hold_around`, as `solve_step_noting` does.
+   **Accuracy divergence** (identity `--full` against int2 `57d3cbe`, 2956
+   runs, 617,636 readings): one board moves, `49-battery-led-rc` (a 5 V,
+   0.9 ohm cell, an LED through 220 ohm and a 10 kohm, 10 uF RC), under
+   `forceStepped` only (60 Hz and 1 ms frames, both read cadences); under
+   the default options its partitions are closed-form and it reads
+   identical. Against exact mode by the trapezoid at 2 us stops (itself
+   within 3.3e-5 W0 of the 10 us one), the rail's error is unchanged
+   (0.00039 and 0.00007 W0 worst), the step and event counts are equal
+   (57 and 220 steps), and the RC node shifts up at every stop by the
+   rail's rise over one step from the falling RC draw, the move the step
+   now integrates (12.2 uV at 0.1 s on 60 Hz frames, 1.1 uV on 1 ms
+   frames). With the cell's capacity raised to 1000 Ah, so that SoC no
+   longer pulls the rail down, the shift is the same 12.3 uV, and the rail
+   rises 1.8 mV/s there: 12 uV is that rise over 6.7 ms, the mean step of
+   the two partitions' 56 steps in 0.2 s. Where
+   the controller's own error has the same sign the RC node reads a little
+   farther (60 Hz: worst 0.0354 to 0.0391 W0; 1 ms: 0.0013 to 0.0016 W0
+   in the first 6 ms), where it has the other sign closer (1 ms from 17 ms
+   on: 0.0011 to 0.0009 W0 at 0.193 s): the held rail's lag had been
+   cancelling part of the controller's error. Every reading within 0.04 of
+   W0. The SAP-1 boards read identical under the default options, ideal
+   (identity's own) and battery (`sap1-max-battery-*` named with
+   `--frozen`/`--running`, 24 s and the 3 s sparse pass: 5,818 readings),
+   so the fix moves none of the battery SAP-1's readings and none of its
+   rail's error. None of its seven capacitors is on the rail (the 555s'
+   timing and CV capacitors).
+
    **The CC step with a rail capacitor** (ruling R68, superseding R47 (a)
    for this case; F5c's R42 prototype, ported). With rail capacitors the
    CC rail was the capacitors' segment, a boundary over each step, and a
