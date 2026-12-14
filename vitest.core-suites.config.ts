@@ -14,7 +14,10 @@
  *      left uncollected rather than silently exercised against the core;
  *   3. aliases those files' own `import { SimEngine } from ".../sim-engine.js"`
  *      to test/core/suites/adapter.ts's core-backed stand-in, via a Vite
- *      `resolveId` plugin scoped to those files' OWN specifiers only.
+ *      `resolveId` plugin scoped to those files' OWN specifiers only (and,
+ *      since P0-IC, their import of test/helpers/avr-running-engine.ts,
+ *      whose own sim-engine.js import the plugin cannot see, to the core
+ *      stand-in beside the adapter: test/core/suites/engine-alias.ts).
  *
  * The classic suite files listed here are NEVER edited -- this file, and
  * adapter.ts, do 100% of the work.
@@ -39,6 +42,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { CoreGateReporter, caseFullName } from "./test/core/suites/gate-reporter.js";
+import { aliasTarget } from "./test/core/suites/engine-alias.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -88,8 +92,9 @@ function escapeRegExp(value: string): string {
 // blocks do), and an unanchored title would select both.
 const TEST_NAME_PATTERN = new RegExp(`^(?:${PORTABLE_NAMES.map(escapeRegExp).join("|")})$`);
 
-const ADAPTER_PATH = path.resolve(ROOT, "test/core/suites/adapter.ts");
-const SIM_ENGINE_PATH = path.resolve(ROOT, "src/sim/engine/sim-engine.ts");
+// Which module answers which import: engine-alias.ts (classic SimEngine ->
+// adapter.ts and, since P0-IC, test/helpers/avr-running-engine.ts -> its core
+// stand-in), held by engine-alias.test.ts.
 const ALLOWLISTED_IMPORTERS = new Set(SUITE_FILES.map((file) => path.resolve(ROOT, file)));
 
 function stripQuery(id: string): string {
@@ -137,9 +142,9 @@ function engineAliasPlugin(): MinimalPlugin {
       // resolveId from that sub-resolution, so it cannot recurse into itself).
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
-      if (path.resolve(stripQuery(resolved.id)) !== SIM_ENGINE_PATH) return null;
-
-      return ADAPTER_PATH;
+      const rel = (file: string) => path.relative(ROOT, file).split(path.sep).join("/");
+      const target = aliasTarget(rel(importerPath), rel(path.resolve(stripQuery(resolved.id))));
+      return target === null ? null : path.resolve(ROOT, target);
     },
   };
 }
