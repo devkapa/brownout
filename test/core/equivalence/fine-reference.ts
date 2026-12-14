@@ -349,3 +349,333 @@ export function judgeFineReference(
   }
   return { explained, remaining, coreOff };
 }
+
+// ---- P0MAG3: exact references for the linear magnetics skeletons ----------------------------------------------------
+
+type Mat = number[][];
+
+function matMul(a: Mat, b: Mat): Mat {
+  const n = a.length;
+  const m = b[0]!.length;
+  const out: Mat = a.map(() => new Array<number>(m).fill(0));
+  for (let i = 0; i < n; i++) for (let k = 0; k < b.length; k++) {
+    const aik = a[i]![k]!;
+    if (aik !== 0) for (let j = 0; j < m; j++) out[i]![j]! += aik * b[k]![j]!;
+  }
+  return out;
+}
+
+/**
+ * `exp(a h)` by balancing (a diagonal similarity that evens each state's row and column, so a capacitor's volts beside
+ * an inductor's amps do not set the scaling), then scaling and squaring on 30 Taylor terms.
+ */
+function expm(a: Mat, h: number): Mat {
+  const n = a.length;
+  const d = new Array<number>(n).fill(1);
+  const bal = () => a.map((row, i) => row.map((v, j) => (v * h * d[j]!) / d[i]!));
+  for (let pass = 0; pass < 20; pass++) {
+    const m = bal();
+    for (let i = 0; i < n; i++) {
+      let r = 0;
+      let c = 0;
+      for (let j = 0; j < n; j++) if (j !== i) { r += Math.abs(m[i]![j]!); c += Math.abs(m[j]![i]!); }
+      if (r > 0 && c > 0) d[i]! *= Math.sqrt(r / c);
+    }
+  }
+  const m = bal();
+  const norm = Math.max(...m.map((row) => row.reduce((acc, v) => acc + Math.abs(v), 0)));
+  const sq = Math.max(0, Math.ceil(Math.log2(norm / 0.25)));
+  const x = m.map((row) => row.map((v) => v / 2 ** sq));
+  let term: Mat = x.map((row, i) => row.map((_, j) => (i === j ? 1 : 0)));
+  let e: Mat = term.map((row) => [...row]);
+  for (let k = 1; k <= 30; k++) {
+    term = matMul(term, x).map((row) => row.map((v) => v / k));
+    e = e.map((row, i) => row.map((v, j) => v + term[i]![j]!));
+  }
+  for (let k = 0; k < sq; k++) e = matMul(e, e);
+  return e.map((row, i) => row.map((v, j) => (v * d[i]!) / d[j]!));
+}
+
+/** A pulse_source's value and the corners of its waveform up to `horizon` (spec: v1 before td, then tr, pw, tf, per). */
+function pulseOf(params: Record<string, unknown>, horizon: number): { vs: (t: number) => number; corners: number[] } {
+  const [v1, v2, td, tr, tf, pw, per] = [num(params.v1, 0), num(params.v2, 5), num(params.td, 0), num(params.tr, 0), num(params.tf, 0), num(params.pw, 0), num(params.per, 0)];
+  const vs = (t: number) => {
+    if (t < td) return v1;
+    const tc = per > 0 ? (t - td) % per : t - td;
+    if (tc < tr) return v1 + ((v2 - v1) * tc) / tr;
+    if (tc < tr + pw) return v2;
+    if (tc < tr + pw + tf) return v2 - ((v2 - v1) * (tc - tr - pw)) / tf;
+    return v1;
+  };
+  const corners: number[] = [];
+  for (let start = td; start <= horizon; start += per > 0 ? per : Infinity) {
+    for (const c of [0, tr, tr + pw, tr + pw + tf]) if (start + c <= horizon) corners.push(start + c);
+    if (!(per > 0)) break;
+  }
+  return { vs, corners };
+}
+
+/**
+ * The exact solution of a linear circuit `x' = A_p x + b_p vs(t)` from rest, `vs` a pulse_source (linear between its
+ * corners), the phase `p` changing at `edgesS`: each stretch between corners, edges and samples is stepped by
+ * `exp(Aug dt)` of the augmented system `(x, vs, dvs/dt)`, which is exact for an input linear over the step; `dt` is
+ * `h0` and the stretch's remainder. No integration error: the h and h/2 runs agree to rounding, which is checked.
+ * Returns the state at each sample.
+ */
+function ltiFromRest(
+  system: (phase: number) => { a: Mat; b: number[] },
+  pulse: { vs: (t: number) => number; corners: number[] },
+  edgesS: readonly number[],
+  samples: readonly Pick<StimulusStepSample, "simTime" | "phaseIndex">[],
+  h0: number,
+): number[][] {
+  const edges = [...edgesS].sort((x, y) => x - y);
+  const phaseAt = (t: number) => edges.filter((e) => t > e + 1e-15).length;
+  const n = system(0).a.length;
+  const cache = new Map<string, Mat>();
+  const phi = (phase: number, dt: number) => {
+    const key = `${phase}:${dt}`;
+    let f = cache.get(key);
+    if (!f) {
+      const { a, b } = system(phase);
+      const aug: Mat = Array.from({ length: n + 2 }, (_, i) => new Array<number>(n + 2).fill(0));
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) aug[i]![j] = a[i]![j]!;
+        aug[i]![n] = b[i]!;
+      }
+      aug[n]![n + 1] = 1;
+      f = expm(aug, dt);
+      cache.set(key, f);
+    }
+    return f;
+  };
+  const stops = [...new Set([...pulse.corners, ...edges, ...samples.map((s) => s.simTime)])].filter((t) => t > 0).sort((x, y) => x - y);
+  const byTime = new Map<number, number[]>();
+  let x = new Array<number>(n).fill(0);
+  let t = 0;
+  for (const stop of stops) {
+    const phase = phaseAt(stop);
+    const span = stop - t;
+    const slope = (pulse.vs(stop - 1e-3 * span) - pulse.vs(t + 1e-3 * span)) / (0.998 * span);
+    const steps = Math.floor(span / h0 + 1e-9);
+    const rest = span - steps * h0;
+    const z = new Array<number>(n + 2).fill(0);
+    const advance = (f: Mat, dt: number) => {
+      for (let i = 0; i < n; i++) z[i] = x[i]!;
+      z[n] = pulse.vs(t + 1e-3 * dt) - slope * 1e-3 * dt;
+      z[n + 1] = slope;
+      const next = new Array<number>(n).fill(0);
+      for (let i = 0; i < n; i++) {
+        let acc = 0;
+        for (let j = 0; j < n + 2; j++) acc += f[i]![j]! * z[j]!;
+        next[i] = acc;
+      }
+      x = next;
+      t += dt;
+    };
+    if (steps > 0) {
+      const f = phi(phase, h0);
+      for (let k = 0; k < steps; k++) advance(f, h0);
+    }
+    if (rest > 1e-15) advance(phi(phase, rest), rest);
+    t = stop;
+    byTime.set(stop, [...x]);
+  }
+  return samples.map((s) => (s.simTime > 0 ? byTime.get(s.simTime)! : new Array<number>(n).fill(0)));
+}
+
+function componentParams(circuit: SimCircuit, id: string): Record<string, unknown> {
+  const c = circuit.components.find((x) => x.id === id);
+  if (!c) throw new Error(`fine reference: no component "${id}"`);
+  return (c.params ?? {}) as Record<string, unknown>;
+}
+
+function netOfPin(circuit: SimCircuit, component: string, pin: string): string {
+  const built = buildCoreNodes(circuit);
+  const node = built.pinNode.get(corePinKey(component, pin));
+  const net = node === undefined ? null : built.netIdOfNode[node];
+  if (!net) throw new Error(`fine reference: ${component}.${pin} does not resolve to a net`);
+  return net;
+}
+
+/** Runs `outputs` on the h and h/2 states and refuses itself unless they agree within 0.1 W0 everywhere. */
+function checkedOutputs(
+  samples: readonly Pick<StimulusStepSample, "simTime" | "phaseIndex">[],
+  run: (h: number) => number[][],
+  h0: number,
+  outputs: (x: number[], k: number) => { netV: Record<string, number>; elementI: Record<string, number> },
+): FineReferenceValues {
+  const fine = run(h0);
+  const half = run(h0 / 2);
+  const netV = new Map<string, number[]>();
+  const elementI = new Map<string, number[]>();
+  samples.forEach((s, k) => {
+    const a = outputs(fine[k]!, k);
+    const b = outputs(half[k]!, k);
+    for (const [category, target, va, vb] of [
+      ...Object.entries(b.netV).map(([id, v]) => ["netV", id, a.netV[id]!, v] as const),
+      ...Object.entries(b.elementI).map(([id, v]) => ["elementI", id, a.elementI[id]!, v] as const),
+    ]) {
+      const [abs, rel] = category === "netV" ? [VOLT_ABS_TOL, VOLT_REL_TOL] : [AMP_ABS_TOL, AMP_REL_TOL];
+      const w0 = abs + rel * Math.abs(vb);
+      if (!(Math.abs(va - vb) <= 0.1 * w0)) throw new Error(`fine reference: h and h/2 disagree by ${(Math.abs(va - vb) / w0).toFixed(3)} W0 on ${target} at t=${s.simTime}`);
+      const map = category === "netV" ? netV : elementI;
+      if (!map.has(target)) map.set(target, new Array<number>(samples.length).fill(0));
+      map.get(target)![k] = vb;
+    }
+  });
+  return { netV, elementI };
+}
+
+/** A skeleton whose switch puts a shunt resistor across part of it in some phases. */
+export interface SwitchedShuntParts {
+  readonly source: string;
+  readonly series: string;
+  readonly magnetic: string;
+  readonly load?: string;
+  readonly switch: string;
+  readonly shunt: string;
+  /** The phase indices in which the switch is closed (its `set`s land at those phases' starts). */
+  readonly closedPhases: readonly number[];
+  /** The phase boundaries. */
+  readonly edgesS: readonly number[];
+}
+
+/**
+ * P0MAG3: the coupled_inductor skeleton's reference, exact (`ltiFromRest`): a pulse_source through `series` into
+ * winding 1 (a1 to b1 on the source's minus), winding 2 (a2 to b2 on ground) into `load` with `shunt` across it while
+ * the switch is closed. Winding equations `v1 = L1 di1/dt + M di2/dt`, `v2 = M di1/dt + L2 di2/dt`, `M = k sqrt(L1 L2)`
+ * (k as the compiler clamps it), each winding's DCR in series, and the 1e-12 S node shunt on both winding nodes.
+ */
+export function coupledTransformerReference(parts: SwitchedShuntParts): FineReferenceSpec["evaluate"] {
+  return (circuit, samples) => {
+    const horizon = Math.max(0, ...samples.map((s) => s.simTime));
+    const pulse = pulseOf(componentParams(circuit, parts.source), horizon);
+    const rs = num(componentParams(circuit, parts.series).resistance, NaN);
+    const rl = num(componentParams(circuit, parts.load!).resistance, NaN);
+    const rx = num(componentParams(circuit, parts.shunt).resistance, NaN);
+    const tp = componentParams(circuit, parts.magnetic);
+    const l1 = Math.max(1e-12, num(tp.l1, 1e-3));
+    const l2 = Math.max(1e-12, num(tp.l2, 1e-3));
+    const k = Math.min(0.9999, Math.max(0, num(tp.k, 0.98)));
+    const dcr1 = Math.max(0, num(tp.dcr1, 0));
+    const dcr2 = Math.max(0, num(tp.dcr2, 0));
+    const m = k * Math.sqrt(l1 * l2);
+    const det = l1 * l2 - m * m;
+    const inv = [[l2 / det, -m / det], [-m / det, l1 / det]];
+    const g2 = (phase: number) => 1 / rl + (parts.closedPhases.includes(phase) ? 1 / rx : 0) + NODE_SHUNT;
+    const a1 = 1 / (1 + rs * NODE_SHUNT);
+    // v1 = a1 (vs - rs i1) at the winding's node, v2 = -i2 / g2; L i' = (v1 - dcr1 i1, v2 - dcr2 i2).
+    const system = (phase: number) => {
+      const d = [[-a1 * rs - dcr1, 0], [0, -1 / g2(phase) - dcr2]];
+      return { a: matMul(inv, d), b: [inv[0]![0]! * a1, inv[1]![0]! * a1] };
+    };
+    const n1 = netOfPin(circuit, parts.magnetic, "a1");
+    const n2 = netOfPin(circuit, parts.magnetic, "a2");
+    const nx = netOfPin(circuit, parts.shunt, "a");
+    const h0 = 1e-6;
+    return checkedOutputs(samples, (h) => ltiFromRest(system, pulse, parts.edgesS, samples, h), h0, (x, idx) => {
+      const s = samples[idx]!;
+      const vs = pulse.vs(s.simTime);
+      const v1 = a1 * (vs - rs * x[0]!);
+      const v2 = -x[1]! / g2(s.phaseIndex);
+      const closed = parts.closedPhases.includes(s.phaseIndex);
+      const iSeries = (vs - v1) / rs;
+      return {
+        netV: { [n1]: v1, [n2]: v2, [nx]: closed ? v2 : 0 },
+        elementI: { [parts.source]: -iSeries, [parts.series]: iSeries, [parts.magnetic]: x[0]!, [parts.load!]: v2 / rl, [parts.shunt]: closed ? v2 / rx : 0, [parts.switch]: closed ? v2 / rx : 0 },
+      };
+    });
+  };
+}
+
+/**
+ * P0MAG3: the inductor skeleton's reference, exact (`ltiFromRest`): a pulse_source through `series` into an inductor
+ * (its DCR in series) to the source's minus, with `shunt` from the source across `series` while the switch is closed;
+ * the 1e-12 S node shunt on the inductor's node.
+ */
+export function seriesInductorReference(parts: SwitchedShuntParts): FineReferenceSpec["evaluate"] {
+  return (circuit, samples) => {
+    const horizon = Math.max(0, ...samples.map((s) => s.simTime));
+    const pulse = pulseOf(componentParams(circuit, parts.source), horizon);
+    const r1 = num(componentParams(circuit, parts.series).resistance, NaN);
+    const rx = num(componentParams(circuit, parts.shunt).resistance, NaN);
+    const lp = componentParams(circuit, parts.magnetic);
+    const l = Math.max(1e-12, num(lp.inductance, 1e-3));
+    const dcr = Math.max(0, num(lp.dcr, 0));
+    const gs = (phase: number) => 1 / r1 + (parts.closedPhases.includes(phase) ? 1 / rx : 0);
+    // n = (gs vs - i) / (gs + G); L i' = n - dcr i.
+    const system = (phase: number) => {
+      const g = gs(phase);
+      return { a: [[(-1 / (g + NODE_SHUNT) - dcr) / l]], b: [g / (g + NODE_SHUNT) / l] };
+    };
+    const nn = netOfPin(circuit, parts.magnetic, "a");
+    const nx = netOfPin(circuit, parts.shunt, "a");
+    return checkedOutputs(samples, (h) => ltiFromRest(system, pulse, parts.edgesS, samples, h), 1e-6, (x, idx) => {
+      const s = samples[idx]!;
+      const vs = pulse.vs(s.simTime);
+      const g = gs(s.phaseIndex);
+      const node = (g * vs - x[0]!) / (g + NODE_SHUNT);
+      const closed = parts.closedPhases.includes(s.phaseIndex);
+      const ix = closed ? (vs - node) / rx : 0;
+      return {
+        netV: { [nn]: node, [nx]: closed ? vs : node / (1 + rx * NODE_SHUNT) },
+        elementI: { [parts.source]: -(vs - node) / r1 - ix, [parts.series]: (vs - node) / r1, [parts.shunt]: ix, [parts.switch]: ix, [parts.magnetic]: x[0]! },
+      };
+    });
+  };
+}
+
+/**
+ * P0MAG3: the crystal skeleton's reference, exact (`ltiFromRest`): a pulse_source through `series` into the crystal's
+ * pin a, pin b into `load` to ground with `shunt` across it while the switch is closed. The crystal is classic's
+ * decomposition (`crystalParams`): `Cs` with `rs` in series (a to m), `Ls` (m to b), `C0` (a to b); the 1e-12 S node
+ * shunt on a and b. States: `vCs`, the motional current, `vC0`.
+ */
+export function seriesCrystalReference(parts: SwitchedShuntParts): FineReferenceSpec["evaluate"] {
+  return (circuit, samples) => {
+    const horizon = Math.max(0, ...samples.map((s) => s.simTime));
+    const pulse = pulseOf(componentParams(circuit, parts.source), horizon);
+    const rs = num(componentParams(circuit, parts.series).resistance, NaN);
+    const rl = num(componentParams(circuit, parts.load!).resistance, NaN);
+    const rx = num(componentParams(circuit, parts.shunt).resistance, NaN);
+    // classic's crystalParams (model-families.ts), mirrored: importing it here reorders the device registry's module
+    // initialisation for a file that imports this one first.
+    const cp = componentParams(circuit, parts.magnetic);
+    const omegaS = 2 * Math.PI * Math.max(1e-3, num(cp.fSeries, 1e6));
+    const rsx = Math.max(1e-3, num(cp.rs, 50));
+    const ls = (Math.max(1, num(cp.q, 50_000)) * rsx) / omegaS;
+    const xp = { rs: rsx, ls, cs: 1 / (omegaS * omegaS * ls), c0: Math.max(0, num(cp.c0, 5)) * 1e-12 };
+    const gb = (phase: number) => 1 / rl + (parts.closedPhases.includes(phase) ? 1 / rx : 0) + NODE_SHUNT;
+    // vb = (vs / rs - vC0 (1 / rs + G)) / (1 / rs + gb + G); the crystal's current a to b is gb vb.
+    const vbOf = (phase: number, vs: number, vc0: number) => (vs / rs - vc0 * (1 / rs + NODE_SHUNT)) / (1 / rs + gb(phase) + NODE_SHUNT);
+    const system = (phase: number) => {
+      const den = 1 / rs + gb(phase) + NODE_SHUNT;
+      const g = gb(phase);
+      return {
+        a: [
+          [0, 1 / xp.cs, 0],
+          [-1 / xp.ls, -xp.rs / xp.ls, 1 / xp.ls],
+          [0, -1 / xp.c0, (-g * (1 / rs + NODE_SHUNT)) / den / xp.c0],
+        ],
+        b: [0, 0, g / rs / den / xp.c0],
+      };
+    };
+    if (!(xp.c0 > 0)) throw new Error("fine reference: the crystal's reference is written for c0 > 0");
+    const na = netOfPin(circuit, parts.magnetic, "a");
+    const nb = netOfPin(circuit, parts.magnetic, "b");
+    const nx = netOfPin(circuit, parts.shunt, "a");
+    return checkedOutputs(samples, (h) => ltiFromRest(system, pulse, parts.edgesS, samples, h), 1e-8, (x, idx) => {
+      const s = samples[idx]!;
+      const vs = pulse.vs(s.simTime);
+      const vb = vbOf(s.phaseIndex, vs, x[2]!);
+      const va = vb + x[2]!;
+      const closed = parts.closedPhases.includes(s.phaseIndex);
+      const iSeries = (vs - va) / rs;
+      return {
+        netV: { [na]: va, [nb]: vb, [nx]: closed ? vb : 0 },
+        elementI: { [parts.source]: -iSeries, [parts.series]: iSeries, [parts.magnetic]: gb(s.phaseIndex) * vb, [parts.load!]: vb / rl, [parts.shunt]: closed ? vb / rx : 0, [parts.switch]: closed ? vb / rx : 0 },
+      };
+    });
+  };
+}
