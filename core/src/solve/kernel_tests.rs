@@ -2528,6 +2528,67 @@ fn psunl2_a_three_terminal_charge_on_a_bench_supplys_rail_follows_its_fine_refer
 }
 
 #[test]
+fn psunl4_a_three_terminal_charge_on_a_bench_supplys_rail_carries_across_a_reload_and_a_snapshot_bit_for_bit() {
+    // PSUNL4 (next to 2.1's carry test): TestTriangle with the rail on
+    // terminal 0 and on terminal 2 (the `rail_pair_terminals` path). Its
+    // family 11 record, taken, loaded back and taken again, is the same
+    // bits; a snapshot restore runs on to the same bits as the run; and the
+    // reload goes on as the run that never reloaded, within W0.
+    let (c01, c12, c20) = (1e-6, 5e-7, 2e-6);
+    let placements = [(vec![pin(1), pin(0), pin(2)], vec![c01, c12, c20]), (vec![pin(0), pin(2), pin(1)], vec![c12, c01, c20])];
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for (v, t) in [(50.0, 0.3e-3), (5.0, 0.6e-3)] {
+        for (pins, params) in &placements {
+            let mut p = psu_rail_charge_board(true, v, 0, 0.0);
+            p.devices[2] = Device { kind: TEST_TRIANGLE_KIND, component_index: 2, pins: pins.clone(), params: params.clone(), blob: vec![] };
+            let mut run = Engine::load(&p).expect("loads");
+            run.advance(t).expect("advances");
+            let mut fork = run.snapshot();
+            let carry = run.carry_take().expect("a carry").to_vec();
+            assert!(crate::carry::records(&carry).unwrap().iter().any(|r| r.device == 2 && r.family == crate::carry::FAMILY_KERNEL_CHARGE), "{v} V: the kernel's record");
+            let mut warm = p.clone();
+            warm.carry = carry.clone();
+            warm.options.start_time = t;
+            let mut wk = Engine::load(&warm).expect("the carried program loads");
+            let back = wk.carry_take().expect("a carry").to_vec();
+            let (r0, r1) = (crate::carry::records(&carry).unwrap(), crate::carry::records(&back).unwrap());
+            assert_eq!(r0.len(), r1.len(), "{v} V: the records");
+            for (a, b) in r0.iter().zip(&r1) {
+                assert_eq!((a.device, a.family), (b.device, b.family));
+                if (a.device, a.family) != (2, crate::carry::FAMILY_KERNEL_CHARGE) {
+                    continue;
+                }
+                // The still terminals and the kind come back to the bit;
+                // the rail terminal is the reloaded CC segment's `at(now)`,
+                // which the plain two-terminal kernel (2.1's) reads a few
+                // ulp off too: within 4 ulp of the run's.
+                let rail = pins.iter().position(|q| q.node == 1).expect("the rail terminal") + 2;
+                for (n, (x, y)) in a.values.iter().zip(b.values.iter()).enumerate() {
+                    if n == rail {
+                        assert!((x - y).abs() <= 4.0 * f64::EPSILON * x.abs(), "{v} V {pins:?}: rail terminal {x:e} reloads as {y:e}");
+                    } else {
+                        assert_eq!(x.to_bits(), y.to_bits(), "{v} V {pins:?}: record value {n} reloads to the same bits");
+                    }
+                }
+            }
+            for s in [t + 0.01e-3, t + 0.1e-3, t + 0.4e-3, 1.5e-3] {
+                run.advance(s).expect("advances");
+                fork.advance(s).expect("the fork advances");
+                wk.advance(s).expect("advances");
+                assert_eq!(bits(fork.voltages()), bits(run.voltages()), "{v} V at {s:e}: snapshot voltages");
+                assert_eq!(bits(fork.currents()), bits(run.currents()), "{v} V at {s:e}: snapshot currents");
+                for (node, (x, y)) in wk.voltages().iter().zip(run.voltages()).enumerate() {
+                    assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "{v} V {pins:?} at {s:e}: node {node}: {x:e} against the run's {y:e}");
+                }
+                for (d, (x, y)) in wk.currents().iter().zip(run.currents()).enumerate() {
+                    assert!((x - y).abs() <= 1e-9 + 1e-3 * y.abs(), "{v} V {pins:?} at {s:e}: device {d}: {x:e} against the run's {y:e}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn psunl2_a_charge_on_a_bench_supplys_rail_to_a_moving_node_still_declines() {
     // N21 item 2.4, pinned: a charge pair from a bench supply's rail to a
     // node a waveform moves (a 100 Hz sine) would add `c_rf dv_f/dt` to the
