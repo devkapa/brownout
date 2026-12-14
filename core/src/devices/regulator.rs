@@ -6,12 +6,16 @@
 //! negative while delivering) whose constraint is picked by a regime:
 //! REG `V_out - V_R = Vreg`, DROPOUT `V_out - V_in = -vdropout`, CC
 //! `x[k] = -iLimit`, OFF `x[k] = 0` (`R` the reference pin: `gnd` for the
-//! fixed part, `adj` for the LM317). The core's kernels are nodal (no
-//! internal unknown before N2), so REG and DROPOUT are the same constraint
-//! held by a Norton servo of conductance [`G_SERVO`]: the pass current is
-//! `G_SERVO (target - V_out)`, delivered into `out` and drawn from `in`.
-//! Its DC error is `I / G_SERVO` (1 nV at 1 A).
-//! CC and OFF are classic's constant currents exactly.
+//! fixed part, `adj` for the LM317). W3R3: the core carries the same branch
+//! unknown, as a fifth terminal `X` on an internal node compile allocates
+//! for the part (after every net and every other internal node; no readout
+//! names it): its "voltage" is `x[k]` in amperes, `-x[k]` passes from `in`
+//! to `out`, and its row is the regime's constraint, classic's own row:
+//! REG `V_out - V_R - Vreg`, DROPOUT `V_out - V_in + vdropout`, CC
+//! `x + iLimit`, OFF `x`. The output equals the regime's target exactly (the
+//! node shunt every row carries is cancelled on `X`'s row), so a load a
+//! millionth over the limit enters CC as classic's does (the 1e9 S servo it
+//! replaces read 2e-10 A low at 1 A into 5 ohm, under the entry margin).
 //!
 //! Regimes are classic's numbers (`0 REG, 1 DROPOUT, 2 CC, 3 OFF`). Classic
 //! picks CC and the compliance exit inside each Newton solve (per-solve
@@ -23,9 +27,9 @@
 //! `1.001 limit` ever applies) as the CC entry and the compliance clamp's
 //! `V_out - V_R >= max(0, min(Vreg, H - vdropout))` as the CC exit.
 //!
-//! Terminals: `[in, ref, out, gnd]`, where `gnd` is the datum (node 0)
+//! Terminals: `[in, ref, out, gnd, X]`, where `gnd` is the datum (node 0)
 //! compile adds for the LM317's 100 kohm adjust pull-down (`R_PULL`, 0 for
-//! the fixed part). The quiescent current `Iq` flows from `in` into the
+//! the fixed part) and `X` the branch unknown's internal node. The quiescent current `Iq` flows from `in` into the
 //! reference pin unless the part is OFF (section 13.2).
 
 use crate::devices::kernel::{DeviceKernel, Eval, Want};
@@ -34,6 +38,8 @@ pub const IN: usize = 0;
 pub const REF: usize = 1;
 pub const OUT: usize = 2;
 pub const GND: usize = 3;
+/// The branch unknown `x[k]` (amperes, negative while delivering).
+pub const X: usize = 4;
 
 pub mod param {
     /// The regulated voltage above the reference pin (`vout`, `vref`).
@@ -52,9 +58,6 @@ pub const DROPOUT: u8 = 1;
 pub const CC: u8 = 2;
 pub const OFF: u8 = 3;
 
-/// The servo's conductance in REG and DROPOUT, siemens.
-pub const G_SERVO: f64 = 1e9;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Regulator {
     pub vreg: f64,
@@ -70,14 +73,14 @@ impl Regulator {
         Regulator { vreg: p[param::VREG], vdrop: p[param::VDROP], ilimit: p[param::ILIMIT], iq: p[param::IQ], g_pull: if r > 0.0 { 1.0 / r } else { 0.0 } }
     }
 
-    /// The pass current (delivered into `out`, drawn from `in`) under
-    /// `regime` and its slopes `[d/dV_in, d/dV_R, d/dV_out]`.
-    pub(crate) fn pass(&self, v: &[f64], regime: u8) -> (f64, [f64; 3]) {
+    /// The constraint row of `regime` at `v` (classic's branch row) and its
+    /// slopes `[d/dV_in, d/dV_R, d/dV_out, d/dx]`.
+    fn constraint(&self, v: &[f64], regime: u8) -> (f64, [f64; 4]) {
         match regime {
-            REG => (G_SERVO * (self.vreg - (v[OUT] - v[REF])), [0.0, G_SERVO, -G_SERVO]),
-            DROPOUT => (G_SERVO * ((v[IN] - self.vdrop) - v[OUT]), [G_SERVO, 0.0, -G_SERVO]),
-            CC => (self.ilimit, [0.0; 3]),
-            _ => (0.0, [0.0; 3]),
+            REG => (v[OUT] - v[REF] - self.vreg, [0.0, -1.0, 1.0, 0.0]),
+            DROPOUT => (v[OUT] - v[IN] + self.vdrop, [-1.0, 0.0, 1.0, 0.0]),
+            CC => (v[X] + self.ilimit, [0.0, 0.0, 0.0, 1.0]),
+            _ => (v[X], [0.0, 0.0, 0.0, 1.0]),
         }
     }
 
@@ -106,21 +109,28 @@ impl Regulator {
 }
 
 impl DeviceKernel for Regulator {
-    const PINS: usize = 4;
+    const PINS: usize = 5;
     const INTERNAL: usize = 0;
     const DYNAMIC: bool = false;
     const REGIMES: u8 = 4;
     const ACTIVE_SETS: bool = true;
     type State = ();
     fn eval(&self, v: &[f64], _st: &(), regime: u8, want: Want, out: &mut Eval) {
-        let (i, d) = self.pass(v, regime);
-        out.i[IN] += i;
-        out.i[OUT] -= i;
+        // `-x` passes from `in` to `out` in every regime; X's row is the
+        // regime's constraint, less the node shunt stamp_linear_base puts on
+        // every local row (so REG and DROPOUT hold their target exactly).
+        let (c, d) = self.constraint(v, regime);
+        let shunt = crate::solve::static_part::NODE_RSHUNT_G;
+        out.i[IN] -= v[X];
+        out.i[OUT] += v[X];
+        out.i[X] += c - shunt * v[X];
         if want.jacobian {
-            for (l, &t) in [IN, REF, OUT].iter().enumerate() {
-                out.g[IN][t] += d[l];
-                out.g[OUT][t] -= d[l];
+            out.g[IN][X] -= 1.0;
+            out.g[OUT][X] += 1.0;
+            for (l, &t) in [IN, REF, OUT, X].iter().enumerate() {
+                out.g[X][t] += d[l];
             }
+            out.g[X][X] -= shunt;
         }
         if regime != OFF && self.iq > 0.0 {
             out.i[IN] += self.iq;
@@ -145,12 +155,14 @@ impl DeviceKernel for Regulator {
         if h <= self.off_at() {
             return OFF;
         }
-        let over = |r: u8| self.entry().is_some_and(|e| self.pass(v, r).0.abs() > e);
+        // The branch unknown is the held regime's own current (classic reads
+        // `x[k]`), so the entry clamp tests it under REG or DROPOUT.
+        let over = || self.entry().is_some_and(|e| v[X].abs() > e);
         match now {
-            REG if over(REG) => CC,
+            REG if over() => CC,
             REG => self.by_headroom(h),
             DROPOUT if h >= self.vreg + self.vdrop => REG,
-            DROPOUT if over(DROPOUT) => CC,
+            DROPOUT if over() => CC,
             DROPOUT => DROPOUT,
             CC if v[OUT] - v[REF] >= self.compliance(h) => self.by_headroom(h),
             CC => CC,
@@ -189,9 +201,9 @@ impl DeviceKernel for Regulator {
     /// (regulator-cc-exit's 100 uF cases), and the 0.6.1 cold-start
     /// trajectory read 4.7e-6 A off classic at the CC exit (2.1e-7 A without).
     fn switching(&self, _v: &[f64], _st: &(), _regime: u8, _out: &mut [f64]) {}
-    /// Classic's `elementI` is the branch unknown `x[k]`: minus the pass current.
-    fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
-        e.i[OUT]
+    /// Classic's `elementI` is the branch unknown `x[k]`.
+    fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
+        v[X]
     }
 }
 

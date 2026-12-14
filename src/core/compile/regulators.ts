@@ -2,9 +2,11 @@
  * W3-R: the `linear_reg` (code 115) and `lm317` (code 116) records, one regime
  * kernel for both (core/src/devices/regulator.rs; w3-classic-semantics section 13).
  *
- * Pins `[in, ref, out, datum]`: `ref` is the `gnd` pin of the fixed part and the
+ * Pins `[in, ref, out, datum, X]`: `ref` is the `gnd` pin of the fixed part and the
  * `adj` pin of the LM317; the datum is node 0, where the LM317's 100 kohm adjust
- * pull-down returns (classic `stampResistor(adj, ground, 1e5)`, AR:1430).
+ * pull-down returns (classic `stampResistor(adj, ground, 1e5)`, AR:1430); `X` is the
+ * part's internal node (topology.ts), the branch unknown `x[k]` in amperes (W3R3).
+ * No net names it, so no readout reads it.
  * Params `[vreg, vdropout, iLimit, iq, r_pull]`, read as classic reads them
  * (AR:1293-1295, 1425-1427: `Number(param ?? default)`, nothing clamped) with the
  * quiescent current from classic's own `regulatorQuiescentCurrent` (an explicit
@@ -13,7 +15,7 @@
 import type { SimCircuit } from "../../sim/engine/sim-engine.js";
 import { regulatorQuiescentCurrent } from "../../sim/engine/sim-engine.js";
 import type { ProgramPinInput } from "../format.js";
-import { buildPinRecord, type CoreNodeBuild } from "./topology.js";
+import { buildPinRecord, openPinHashPrefix, deadBandHashPrefix, regulatorBranchNodeKey, type CoreNodeBuild } from "./topology.js";
 
 type SimComponent = SimCircuit["components"][number];
 
@@ -50,9 +52,15 @@ export function compileRegulator(
   for (const [name, value] of [[d.vreg, vreg], ["vdropout", vdropout], ["iLimit", iLimit]] as const) {
     if (!Number.isFinite(value)) return { ok: false, reason: `malformed:${component.id}:non-finite-${name}` };
   }
+  const x = built.internalNodes.get(regulatorBranchNodeKey(component.id));
+  if (x === undefined) {
+    // buildCoreNodes allocates one per regulator with two pins or more, so this is a compiler bug.
+    throw new Error(`compileRegulator: ${component.id} has no branch node`);
+  }
+  const xPin: ProgramPinInput = { node: x, open: false, openHigh: false, openHash: openPinHashPrefix(component.id, "\u0000x"), deadHash: deadBandHashPrefix(component.id, "\u0000x") };
   return {
     ok: true,
-    pins: [...order.map((id) => buildPinRecord(built, openKeys, component.kind, component.id, id)), DATUM_PIN],
+    pins: [...order.map((id) => buildPinRecord(built, openKeys, component.kind, component.id, id)), DATUM_PIN, xPin],
     params: [vreg, vdropout, iLimit, regulatorQuiescentCurrent(component), d.rPull],
   };
 }

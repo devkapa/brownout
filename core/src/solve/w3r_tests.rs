@@ -38,8 +38,10 @@ fn res(component_index: usize, a: usize, b: usize, r: f64) -> Device {
 }
 
 /// `[in, ref, out, datum]`, params `[vreg, vdropout, iLimit, iq, r_pull]`.
-fn reg(kind: u32, component_index: usize, i: usize, r: usize, o: usize, params: [f64; 5]) -> Device {
-    Device { kind, component_index, pins: vec![pin(i), pin(r), pin(o), pin(0)], params: params.to_vec(), blob: vec![] }
+/// The regulator's record: `[in, ref, out, datum, X]`, `X` its branch
+/// unknown's internal node (W3R3; compile allocates one per part).
+fn reg(kind: u32, component_index: usize, i: usize, r: usize, o: usize, x: usize, params: [f64; 5]) -> Device {
+    Device { kind, component_index, pins: vec![pin(i), pin(r), pin(o), pin(0), pin(x)], params: params.to_vec(), blob: vec![] }
 }
 
 fn program(node_count: usize, devices: Vec<Device>) -> Program {
@@ -49,9 +51,9 @@ fn program(node_count: usize, devices: Vec<Device>) -> Program {
 const R7805: [f64; 5] = [5.0, 2.0, 1.0, 6.5e-3, 0.0];
 const RLM317: [f64; 5] = [1.25, 2.0, 1.5, 50e-6, 1e5];
 
-/// vs on node 1, the 7805 [1, 0, 2], the load node 2 -> 0 (device 2).
+/// vs on node 1, the 7805 [1, 0, 2] (X on node 3), the load node 2 -> 0 (device 2).
 fn board_7805(vin: f64, rl: f64) -> Program {
-    program(3, vec![vsrc(0, 1, vin), reg(kinds::LINEAR_REG, 1, 1, 0, 2, R7805), res(2, 2, 0, rl)])
+    program(4, vec![vsrc(0, 1, vin), reg(kinds::LINEAR_REG, 1, 1, 0, 2, 3, R7805), res(2, 2, 0, rl)])
 }
 
 /// Runs `board` at every cadence, checking node `node` against `want` and
@@ -106,7 +108,7 @@ fn w3r_lm317_divider_setpoint_follows_its_closed_form_at_six_cadences() {
     let va = (1.25 / 240.0 + 50e-6) / (1.0 / 720.0 + 1.0 / 1e5 + g);
     let vo = va + 1.25;
     let i = -(1.25 / 240.0 + g * vo);
-    let board = program(4, vec![vsrc(0, 1, 9.0), reg(kinds::LM317, 1, 1, 3, 2, RLM317), res(2, 2, 3, 240.0), res(3, 3, 0, 720.0)]);
+    let board = program(5, vec![vsrc(0, 1, 9.0), reg(kinds::LM317, 1, 1, 3, 2, 4, RLM317), res(2, 2, 3, 240.0), res(3, 3, 0, 720.0)]);
     at_six_cadences("LM317 240/720 at 9 V", &board, 2, vo, i);
     println!("lm317: V_out {vo} V, V_adj {va} V");
 }
@@ -115,9 +117,9 @@ fn w3r_lm317_divider_setpoint_follows_its_closed_form_at_six_cadences() {
 fn w3r_7805_live_input_and_load_steps_take_each_regime_on_the_first_sample() {
     // board_7805's 100 ohm plus a switch (device 3, open) to 2 ohm (device 4).
     let mut b = board_7805(10.0, 100.0);
-    b.node_count = 4;
-    b.devices.push(Device { kind: kinds::SWITCH, component_index: 3, pins: vec![pin(2), pin(3)], params: vec![0.0], blob: vec![] });
-    b.devices.push(res(4, 3, 0, 2.0));
+    b.node_count = 5;
+    b.devices.push(Device { kind: kinds::SWITCH, component_index: 3, pins: vec![pin(2), pin(4)], params: vec![0.0], blob: vec![] });
+    b.devices.push(res(4, 4, 0, 2.0));
     let mut e = Engine::load(&b).expect("loads");
     let mut t = 0.0;
     // `want` the output (None: not checked), `i_want` the regulator's elementI (None: not checked).
@@ -161,7 +163,7 @@ fn w3r_kind_codes_linear_reg_115_and_lm317_116_outside_the_ic_block() {
 fn w3r_lm317_input_step_under_its_headroom_stays_off_as_classic_per_solve_headroom_set() {
     // vs node 1; LM317 [in 1, adj 3, out 2]; R1 240 out -> adj; R2 720 adj -> 0; RL 100 out -> 0.
     // The skeleton's part: no catalog uid, so no quiescent current (compile's regulatorQuiescentCurrent).
-    let board = program(4, vec![vsrc(0, 1, 12.0), reg(kinds::LM317, 1, 1, 3, 2, [1.25, 2.0, 1.5, 0.0, 1e5]), res(2, 2, 3, 240.0), res(3, 3, 0, 720.0), res(4, 2, 0, 100.0)]);
+    let board = program(5, vec![vsrc(0, 1, 12.0), reg(kinds::LM317, 1, 1, 3, 2, 4, [1.25, 2.0, 1.5, 0.0, 1e5]), res(2, 2, 3, 240.0), res(3, 3, 0, 720.0), res(4, 2, 0, 100.0)]);
     for host in [1e-3, 1e-4] {
         let mut e = Engine::load(&board).expect("loads");
         e.advance(0.01).expect("advances");
@@ -192,10 +194,10 @@ fn w3r_7805_with_100uf_enters_cc_on_the_first_10ns_step_and_holds_the_limit() {
     let over = 5.0 / 1.002;
     let rx = 1.0 / (1.0 / over - 1.0 / 100.0);
     let mut b = board_7805(12.0, 100.0);
-    b.node_count = 4;
+    b.node_count = 5;
     b.devices[1].params[param_iq()] = 0.0;
-    b.devices.push(Device { kind: kinds::SWITCH, component_index: 3, pins: vec![pin(2), pin(3)], params: vec![0.0], blob: vec![] });
-    b.devices.push(res(4, 3, 0, rx));
+    b.devices.push(Device { kind: kinds::SWITCH, component_index: 3, pins: vec![pin(2), pin(4)], params: vec![0.0], blob: vec![] });
+    b.devices.push(res(4, 4, 0, rx));
     b.devices.push(Device { kind: kinds::CAPACITOR, component_index: 5, pins: vec![pin(2), pin(0)], params: vec![1e-4, 0.0, 0.0], blob: vec![] });
     let mut e = Engine::load(&b).expect("loads");
     let mut t = 0.0;
@@ -233,4 +235,25 @@ fn w3r_7805_with_100uf_enters_cc_on_the_first_10ns_step_and_holds_the_limit() {
 
 fn param_iq() -> usize {
     crate::devices::regulator::param::IQ
+}
+
+/// W3R3 item 1: regulator-cc-exit's "a millionth over its limit" boards. The
+/// REG candidate passes 1 + delta A, past the entry clamp's
+/// 1 + 1e-12 + 1e-6 A by 1e-11 A (delta 1.00001e-6) or 1e-10 A (1.0001e-6):
+/// classic enters CC and holds exactly 1 A. A REG/DROPOUT law with a DC error
+/// over 1e-11 A (the 1e9 S servo's I / (G R) = 2e-10 A) never enters CC.
+#[test]
+fn w3r_7805_a_millionth_over_its_limit_enters_cc_exactly() {
+    for delta in [1.00001e-6, 1.0001e-6] {
+        let mut b = board_7805(12.0, 5.0 / (1.0 + delta));
+        b.devices[1].params[param_iq()] = 0.0;
+        let mut e = Engine::load(&b).expect("loads");
+        let mut t = 0.0;
+        for k in 0..200 {
+            t += 1e-4;
+            e.advance(t).expect("advances");
+            let i = e.currents()[1];
+            assert!((i + 1.0).abs() <= 1e-12, "delta {delta:e}, step {k}: elementI {i:e}, CC holds exactly -1 A");
+        }
+    }
 }

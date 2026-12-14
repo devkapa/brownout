@@ -729,8 +729,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
   // W3-R: pins `[in, gnd|adj, out, datum]`, params `[vreg, vdropout, iLimit, iq, r_pull]`.
-  [CORE_KIND_CODES.linear_reg, { pins: 4, pinsMax: 4, params: 5, blob: { exact: 0 }, liveParams: [] }],
-  [CORE_KIND_CODES.lm317, { pins: 4, pinsMax: 4, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.linear_reg, { pins: 5, pinsMax: 5, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.lm317, { pins: 5, pinsMax: 5, params: 5, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],

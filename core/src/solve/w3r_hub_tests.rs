@@ -47,15 +47,15 @@ fn battery(ci: usize, pos: usize, e: f64, r: f64) -> Device {
     Device { kind: kinds::BATTERY_PACK, component_index: ci, pins: vec![pin(pos), pin(0)], params, blob: vec![2.0, 0.0, 0.0, 1.0, e] }
 }
 
-/// A 7805 (`[in, gnd, out, datum]`, params `[vreg, vdropout, iLimit, iq, r_pull]`) on node 1, out node 2.
+/// A 7805 (`[in, gnd, out, datum, X]`, params `[vreg, vdropout, iLimit, iq, r_pull]`) on node 1, out node 2, X node 3.
 fn r7805(ci: usize) -> Device {
-    Device { kind: kinds::LINEAR_REG, component_index: ci, pins: vec![pin(1), pin(0), pin(2), pin(0)], params: vec![5.0, 2.0, 1.0, 6.5e-3, 0.0], blob: vec![] }
+    Device { kind: kinds::LINEAR_REG, component_index: ci, pins: vec![pin(1), pin(0), pin(2), pin(0), pin(3)], params: vec![5.0, 2.0, 1.0, 6.5e-3, 0.0], blob: vec![] }
 }
 
 #[test]
 fn w3r_hub_7805_on_a_bench_supply_rail_loads_and_regulates() {
     // 9 V / 1 A supply on node 1; the 7805 into 100 ohm: REG, 5 V; the supply delivers 50 mA + Iq.
-    let b = program(3, vec![psu(0, 1, 9.0, 1.0), r7805(1), res(2, 2, 0, 100.0)]);
+    let b = program(4, vec![psu(0, 1, 9.0, 1.0), r7805(1), res(2, 2, 0, 100.0)]);
     let mut e = Engine::load(&b).expect("a regulator on a bench supply's rail loads (hubreg)");
     e.advance(0.01).expect("advances");
     let o = e.voltages()[2];
@@ -67,7 +67,7 @@ fn w3r_hub_7805_on_a_bench_supply_rail_loads_and_regulates() {
 fn w3r_hub_7805_on_a_battery_rail_loads_and_drops_out_by_its_internal_resistance() {
     // 7.4 V battery with 0.5 ohm on node 1; 7805 into 10 ohm: 0.5 A + Iq sags the rail 0.25 V,
     // headroom 7.15 V >= 7 V: REG at 5 V.
-    let b = program(3, vec![battery(0, 1, 7.4, 0.5), r7805(1), res(2, 2, 0, 10.0)]);
+    let b = program(4, vec![battery(0, 1, 7.4, 0.5), r7805(1), res(2, 2, 0, 10.0)]);
     let mut e = Engine::load(&b).expect("a regulator on a battery's rail loads (hubreg)");
     e.advance(0.01).expect("advances");
     let (rail, o) = (e.voltages()[1], e.voltages()[2]);
