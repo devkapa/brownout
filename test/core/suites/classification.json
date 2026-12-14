@@ -12813,7 +12813,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. Waits for the core's AC analysis (W6-B).",
+          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. P0MAG2: loadedComponents is not the only gap: runSmallSignalAc goes on to engine.dcOperatingPoint(), matrixDimensions(), netRow(), acDeviceContext() and isolatedSectionAnchorRows() (src/sim/engine/ac-analysis.ts:265-289), classic's MNA internals with no core counterpart, so the adapter was not given loadedComponents. Waits for the core's AC analysis (W6-B).",
           "package": "W6-B",
           "blockedBy": [
             "P0-MAG",
@@ -12829,7 +12829,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. Waits for the core's AC analysis (W6-B).",
+          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. P0MAG2: loadedComponents is not the only gap: runSmallSignalAc goes on to engine.dcOperatingPoint(), matrixDimensions(), netRow(), acDeviceContext() and isolatedSectionAnchorRows() (src/sim/engine/ac-analysis.ts:265-289), classic's MNA internals with no core counterpart, so the adapter was not given loadedComponents. Waits for the core's AC analysis (W6-B).",
           "package": "W6-B",
           "blockedBy": [
             "P0-MAG",
@@ -12870,17 +12870,13 @@
         {
           "describe": "coupled inductor — transient winding equations",
           "name": "an open secondary follows v2 = (M / L1) v1 at every step",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "coupled_inductor"
           ],
-          "reason": "Ran through the adapter and fails its own 1 uV bound by 0.1 %: |v2 - 1.6 v1| is 1.1541e-6 V at every step, sign flipping once (1.1509e-6 at step 34 against 1.1509e-6 allowed). The t = 0 seed step lets the node shunt (1e-12 S) put 7e-12 A into the open winding; the trapezoid then keeps that leakage-mode offset undamped (L2 (1 - k^2) di2/dt), alternating step to step. 100x inside W0 (100 uV); the test is not loosened (reported to the orchestrator). P0-MAG measured the same offset under backward Euler, since a linear stepped partition always steps the trapezoid or TR-BDF2. The fix is the stepped partition's seed and step, in stepped.rs, which P0-MAG may not edit (core/README.md, Registered divergences, P0-MAG).",
-          "package": "P0-MAG",
-          "blockedBy": [
-            "P0-MAG"
-          ]
+          "reason": "P0MAG2: ran through the adapter and passed. The floor step after the load seed landed the node shunt's 8 pA through the open winding in one backward Euler solve (L2 (1 - k^2) di / h = 1.15e-6 V, kept by the trapezoid at every step); a winding partition's floor step now commits its two backward Euler halves (core/README.md, Registered divergences, P0-MAG)."
         },
         {
           "describe": "coupled inductor — transient winding equations",

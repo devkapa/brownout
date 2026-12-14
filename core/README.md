@@ -259,34 +259,40 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 **Registered divergences, P0-MAG** (R174: where classic is less accurate than an independent reference, the core is
 judged against the reference; the numbers are W0, `100 uV + 1e-3 |v|` and `1 nA + 1e-3 |i|`):
 
-- **P0-MAG-1, a coupled winding's current under a sine (neither engine within W0 at a zero crossing).** Winding 1
-  (1 mH) straight across an ideal 1 V, 1 kHz sine, winding 2 (4 mH, k 0.8) open (magnetics-crystal's turns-ratio
-  case): from rest, `v2 = 1.6 sin(wt)` and `i1 = (1 - cos(wt)) / (w L1)`, a 0.318 mA swing. Sampled every 50 us for
-  3 ms on the headless runner's defaults, `v2` is within W0 on both engines; `i1` is off the closed form by 6.3e-4 of
-  the swing on the core (the stepped partition's step control, `stepped::REL_TOL` 1e-3; 1.2e5 W0 at 3 ms, where the
-  truth is 0 and W0 is 1 nA) and by 4.5e-2 of the swing on classic. The fix is the step control's (`stepped.rs`);
-  `coupled_inductor` stays unpromoted (`magnetics_tests.rs`,
-  `a_coupled_inductor_whose_primary_a_sine_fixes_steps_its_free_secondary`).
+- **P0-MAG-1, a coupled winding's current under a sine: resolved on the core (P0MAG2).** Winding 1 (1 mH) straight
+  across an ideal 1 V, 1 kHz sine, winding 2 (4 mH, k 0.8) open (magnetics-crystal's turns-ratio case): from rest,
+  `v2 = 1.6 sin(wt)` and `i1 = (1 - cos(wt)) / (w L1)`, a 0.318 A swing. The stepped partition's companion
+  integrated `v1 / L1` by the step control (6.3e-4 of the swing off, 1.2e5 W0 at 3 ms where the truth is 0); a
+  winding whose pins a moving source fixes now ends each step at its flux (`stepped::fixed_winding_by_flux`), within
+  W0 of the closed form at every 50 us and 0.1 ms sample, zero crossings included (`magnetics_tests.rs`). Classic
+  stays 4.5e-2 of the swing off.
 - **P0-MAG-2, the thermistor divider's body lag (classic one host step late).** Classic stamps the body temperature
   committed before the step, so its divider lags each ambient move by a whole host step. On the thermistor skeleton
-  (5 V through 10 k into an NTC, tau 3 ms, `tempC` 25, 60, -10, 25 at 10 ms intervals, 1 ms steps), against the
-  body's lag ODE by RK4 at tau/400 and tau/800 (`test/core/equivalence/fine-reference.ts`,
-  `thermistorDividerReference`): classic is 255 W0 off on the divider node and 268 W0 on the thermistor's current at
-  11 ms; the core is 0.68 W0 on the node and 0.73 W0 on the thermistor's current, but 3.10 W0 on the series
-  resistor's and the source's current at 30.1 ms (sampled every 0.1 ms), so `thermistor` stays unpromoted
-  (`unpromoted-kinds.ts`). A thermistor across two fixed nodes (`solve::FixedPairThermistor`, below) has no lag:
-  environment.test.ts's self-heating case (5 V across 10 k, tau 50 ms, 200 steps of 5 ms) is 3e-10 C off an RK4 at
-  tau/8000 on the core, 0.082 W0 (1.9e-3 C) on classic.
-- **Open, not a divergence: the open secondary's offset.** coupled-inductor-transient's "an open secondary follows
-  v2 = (M / L1) v1 at every step" bounds `|v2 - (M/L1) v1|` by `1e-6 + 1e-6 |v1|`; the core holds a constant 1.15e-6 V
-  (0.012 W0) under either integration option, left by the load seed (`SEED_H` with the node shunt leaves `v2` 1.15e-2 V
-  off at load, and the trapezoid's undamped mode of the current-fed secondary keeps it). The case stays not-yet; the
-  fix is the stepped partition's seed (`stepped.rs`).
+  (5 V through 10 k into an NTC, tau 3 ms, `tempC` 25, 60, -10, 25 at 10 ms intervals), against the body's lag ODE by
+  RK4 at tau/400 and tau/800 (`test/core/equivalence/fine-reference.ts`, `thermistorDividerReference`, and its twin
+  in `magnetics_tests.rs`): classic is 255 W0 off on the divider node and 268 W0 on the thermistor's current at
+  11 ms. The core stamps a stepped thermistor at the body its step predicts (the lag over the step from the
+  committed body, driven by the last end voltage) and reads the body's power through that same resistance (P0MAG2),
+  and is within W0 at every 0.1 ms sample: n1 0.022 W0, th1's current 0.030 W0, rf's 0.029 W0 (stamped at the
+  committed body it was 3.10 W0 on rf's current at 30.1 ms); `thermistor` is promoted. A
+  thermistor across two fixed nodes (`solve::FixedPairThermistor`, below) has no lag: environment.test.ts's
+  self-heating case (5 V across 10 k, tau 50 ms, 200 steps of 5 ms) is 3e-10 C off an RK4 at tau/8000 on the core,
+  0.082 W0 (1.9e-3 C) on classic.
+- **The open secondary's offset: resolved (P0MAG2).** coupled-inductor-transient's "an open secondary follows
+  v2 = (M / L1) v1 at every step" bounds `|v2 - (M/L1) v1|` by `1e-6 + 1e-6 |v1|`. The load seed leaves each winding's
+  current at rest while the network it solved draws the node shunt's 8 pA through the open winding; the floor step
+  after it (10 ns) landed that current in one backward Euler solve, `L2 (1 - k^2) di / h` = 1.15e-6 V on the winding,
+  which the trapezoid, undamped on that mode, then kept at every step. A floor step of a partition holding a winding
+  now commits its two backward Euler halves, whose second starts from the landed current. Still open, not judged
+  by the case: the reading at load itself, `v2` 1.15e-2 V (1.4 W0) under `(M/L1) v1`, the seed's own 1 ps backward
+  Euler balance of the shunt against the leakage (`L2 (1 - k^2) G / SEED_H` = 1.44e-3).
 
 **P0-MAG semantics.** A thermistor across two fixed, distinct nodes is no partition's: `solve::FixedPairThermistor`
 integrates `dT/dt = (ambient + V^2 / (R(T) d) - T) / tau` for the pair's constant `V` by RK4 on a grid of `tau/64`
 anchored at the last edit (an ambient edit, or a reload, re-anchors it), whatever the host cadence; its current is
-`V / max(1, R(T))`. It declines where the pair moves after load (a ramp, a waveform, the rail) and when self-shorted.
+`V / max(1, R(T))`. It declines where the pair moves after load (a ramp, a waveform, the rail). A self-shorted
+thermistor has no voltage: on a fixed node it is a fixed pair at `V = 0`, on a free one its partition's stepped
+state, and either way it carries nothing and its body relaxes to the ambient (P0MAG2).
 Its body is carried across a reload (`FAMILY_THERMISTOR`) and saved in snapshots. A coupled inductor with a free pin
 is stepped state of that pin's partition whatever moves its fixed winding: the partition reads that winding's
 voltage at each step's instant. Kind codes are unchanged (12, 15, 17; the crystal compiles to a capacitor, an

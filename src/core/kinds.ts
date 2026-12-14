@@ -267,6 +267,11 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
   // (test/core/equivalence/unpromoted-kinds.ts).
   "tl431",
+  // P0MAG2 (R174): every sample within W0 of its references: its skeleton against the body's lag ODE by RK4
+  // (fine-reference.ts thermistorDividerReference; worst 0.03 W0 in its Rust twin, magnetics_tests.rs), P0-MAGV V6's
+  // self-heating boards at three cadences under both options, a thermistor across a fixed pair against its closed form
+  // and an independent RK4. The stepped body is stamped at the temperature its step predicts (core/README.md, P0-MAG-2).
+  "thermistor",
 ]);
 
 /**
