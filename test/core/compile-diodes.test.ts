@@ -35,10 +35,10 @@ function record(kind: string, params: Record<string, number | string>, catalogUi
 }
 
 describe("compileDiode (W3-D1)", () => {
-  it("is implemented on the core but not promoted to auto routing", () => {
+  it("is implemented on the core and promoted to auto routing (W3-D1f, R174)", () => {
     for (const kind of ["diode", "schottky_diode"]) {
       expect(CORE_IMPLEMENTED_KINDS.has(kind)).toBe(true);
-      expect(CORE_SUPPORTED_KINDS.has(kind)).toBe(false);
+      expect(CORE_SUPPORTED_KINDS.has(kind)).toBe(true);
     }
     expect([CORE_KIND_CODES.diode, CORE_KIND_CODES.schottky_diode]).toEqual([35, 36]);
   });
