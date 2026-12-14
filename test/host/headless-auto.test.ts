@@ -44,12 +44,21 @@ function rc(resistance = 10_000): SimCircuit {
 function rcWithDiode(): SimCircuit {
   const base = rc();
   return {
-    components: [...base.components, part("d1", "speaker", ["a", "k"])],
+    components: [...base.components, part("d1", "diode", ["a", "k"])],
     wires: [...base.wires, wire("r1", "b", "d1", "a"), wire("d1", "k", "vsrc", "neg")],
   };
 }
 
 const AUTO = { engine: "auto", coreSupportedKinds: CORE_IMPLEMENTED_KINDS } as const;
+/**
+ * The implemented kinds less the diode: the kind a fallback case needs left out, left out by the case itself. A
+ * case that waited for a kind the core does not run yet broke each time one landed (the diode at W3-D1, the zener
+ * standing in for it at W3-D2); a kind list the test owns does not move when the core grows.
+ */
+const AUTO_WITHOUT_DIODE = {
+  engine: "auto",
+  coreSupportedKinds: new Set([...CORE_IMPLEMENTED_KINDS].filter((kind) => kind !== "diode")),
+} as const;
 
 /** Reports the next `advance` whose convergence the runner reads as failed (-4/-7 without a real one). */
 function failNextAdvance(): void {
@@ -98,10 +107,12 @@ describe('engine: "auto" — the choice at load', () => {
   });
 
   it("runs it on classic, with the reason, when one kind is not", () => {
-    const runner = new HeadlessRunner(AUTO);
+    // The classic leg comes from the kind list, not from a kind the core has yet to run.
+    expect(CORE_IMPLEMENTED_KINDS.has("diode")).toBe(true);
+    const runner = new HeadlessRunner(AUTO_WITHOUT_DIODE);
     runner.load(rcWithDiode());
     expect(runner.activeEngine).toBe("classic");
-    expect(runner.engineFallbackReasons).toEqual(["unsupported-kind:speaker"]);
+    expect(runner.engineFallbackReasons).toEqual(["unsupported-kind:diode"]);
     expect(runner.run({ durationS: 1e-3 }).hitMinStep).toBe(false);
   });
 
@@ -347,7 +358,7 @@ describe('engine: "auto" — a core failure in the middle of a run replays on cl
   });
 
   it("a runner that never fell back keeps choosing at each load", () => {
-    const runner = new HeadlessRunner(AUTO);
+    const runner = new HeadlessRunner(AUTO_WITHOUT_DIODE);
     runner.load(rcWithDiode());
     expect(runner.activeEngine).toBe("classic");
     runner.load(rc());

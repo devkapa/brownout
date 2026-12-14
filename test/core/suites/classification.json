@@ -18201,18 +18201,15 @@
         {
           "describe": "engine: \"auto\" — the choice at load",
           "name": "runs it on classic, with the reason, when one kind is not",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "diode",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds diode, not on the core yet.",
-          "package": "W3-D1",
-          "blockedBy": [
-            "W3-D1"
-          ]
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C. Its classic leg comes from a diode its own kind list leaves out (W3-D: the diode runs on the core since W3-D1).",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "engine: \"auto\" — the choice at load",
@@ -18386,18 +18383,15 @@
         {
           "describe": "engine: \"auto\" — a core failure in the middle of a run replays on classic",
           "name": "a runner that never fell back keeps choosing at each load",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "diode",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds diode, not on the core yet.",
-          "package": "W3-D1",
-          "blockedBy": [
-            "W3-D1"
-          ]
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C. Its classic leg comes from a diode its own kind list leaves out (W3-D: the diode runs on the core since W3-D1).",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "engine: \"auto\" — the replay history stays small",
@@ -18745,17 +18739,14 @@
         {
           "describe": "engine: \"core\" — simTime carries across an engine switch (decision: time continuity across live-edit reloads)",
           "name": "core -> classic -> core: simTime never resets or rewinds, matching a classic-only runner's own reload guarantee",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "diode",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds diode, not on the core yet.",
-          "package": "W3-D1",
-          "blockedBy": [
-            "W3-D1"
-          ]
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C. Its classic leg comes from a diode its own kind list leaves out (W3-D: the diode runs on the core since W3-D1).",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "engine: \"core\" — run()'s integrationMethod legality (decision: core-mode run() validates it exactly like classic)",
@@ -18771,17 +18762,14 @@
         {
           "describe": "engine: \"core\" — run()'s integrationMethod legality (decision: core-mode run() validates it exactly like classic)",
           "name": "a legal t=0 integrationMethod request is recorded even in core mode, so a later fallback to classic honours it",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "diode",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds diode, not on the core yet.",
-          "package": "W3-D1",
-          "blockedBy": [
-            "W3-D1"
-          ]
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C. Its classic leg comes from a diode its own kind list leaves out (W3-D: the diode runs on the core since W3-D1).",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "engine: \"core\" — a non-converged advance() is reported on the result, not thrown (decision: -4/-7 is non-convergence, not a load error)",
