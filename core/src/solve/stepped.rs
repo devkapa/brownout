@@ -1031,7 +1031,8 @@ fn take_trbdf2(
     for (j, th) in shape.thermistors.iter().enumerate() {
         let slot = nt + j;
         let params = live_params.get(&th.device_index).unwrap_or(&th.params);
-        b.vc[slot] = thermistor_next(params, a.vc[slot], b.i[slot], (1.0 - g) * h);
+        let stamped = thermistor_stamp_temp(params, a.vc[slot], a.i[slot], (1.0 - g) * h);
+        b.vc[slot] = thermistor_next_at(params, a.vc[slot], b.i[slot], (1.0 - g) * h, stamped);
     }
     // P0MAG2: a winding a moving source fixes ends at its flux over the
     // second stage's real interval `(1 - g) h` from the first stage's end
@@ -3054,7 +3055,8 @@ fn state_device_ends(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h
     for (k, th) in shape.thermistors.iter().enumerate() {
         let params = live_params.get(&th.device_index).unwrap_or(&th.params);
         let v = pin_voltage(&th.pins[0], x, bnd) - pin_voltage(&th.pins[1], x, bnd);
-        vc[nt + k] = thermistor_next(params, vc_from[nt + k], v, h);
+        let stamped = thermistor_stamp_temp(params, vc_from[nt + k], i_prev[nt + k], h);
+        vc[nt + k] = thermistor_next_at(params, vc_from[nt + k], v, h, stamped);
         i[nt + k] = v;
     }
     // N4 item 2: each dynamic kernel terminal's charge at the solved `x`
@@ -3090,9 +3092,19 @@ pub(crate) fn thermistor_r(params: &[f64], t_c: f64) -> f64 {
 /// `[-272.15, 1000]` (a non-finite result is the ambient). `params` are the
 /// live ones (the ambient moves with `setEnvironment`).
 pub(crate) fn thermistor_next(params: &[f64], t_prev: f64, v: f64, h: f64) -> f64 {
+    thermistor_next_at(params, t_prev, v, h, t_prev)
+}
+
+/// [`thermistor_next`] with the power read through `R(t_stamped)`, the
+/// resistance the step stamped (P0MAG2, [`thermistor_stamp_temp`]): the
+/// power the solved network put into the body, `v^2 / R` of the same `R`
+/// that set `v`. Read through `R(t_prev)` beside a `v` solved at the
+/// predicted body, the power was another resistor's, and at a 5 ms host
+/// cadence the body ran 0.088 K off its ODE.
+pub(crate) fn thermistor_next_at(params: &[f64], t_prev: f64, v: f64, h: f64, t_stamped: f64) -> f64 {
     use crate::kinds::thermistor_param::{AMBIENT_C, DISSIPATION, TAU};
     let ambient = params[AMBIENT_C];
-    let power = v * v / thermistor_r(params, t_prev).max(1.0);
+    let power = v * v / thermistor_r(params, t_stamped).max(1.0);
     let target = ambient + power / params[DISSIPATION].max(1e-6);
     let next = target + (t_prev - target) * (-h / params[TAU].max(1e-6)).exp();
     if next.is_finite() {
