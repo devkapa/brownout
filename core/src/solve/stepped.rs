@@ -4765,10 +4765,12 @@ impl SteppedSolver {
     /// RAMP14 2: a [`Self::stateless`] partition `p`'s solution with its
     /// boundary at `values` (global, the boundary nodes read from it):
     /// Newton through the junctions' companions from `x` (in place) to a
-    /// step under 1e-12 of each node. What a stateless partition a ramp or
-    /// sine moves sits at between its steps. `false` when it does not
-    /// converge in 60 iterations. RAMP15: the linear part is stamped once
-    /// per solve and every buffer is `scratch`'s (the same arithmetic).
+    /// step under 1e-9 of each node (RAMP15; the iterate after it is then
+    /// within ~1e-16, Newton's square, far under any power tolerance). What
+    /// a stateless partition a ramp or sine moves sits at between its steps.
+    /// `false` when it does not converge in 60 iterations. RAMP15: the
+    /// linear part is stamped once per solve and every buffer is
+    /// `scratch`'s (the same arithmetic).
     pub(crate) fn stateless_solve(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], x: &mut [f64], scratch: &mut StatelessScratch) -> bool {
         let Some(part) = self.partitions.get(&p) else { return false };
         let shape = &part.shape;
@@ -4796,7 +4798,7 @@ impl SteppedSolver {
             if !solved {
                 return false;
             }
-            let done = b.iter().zip(x.iter()).all(|(v, w)| (v - w).abs() <= 1e-12 * (1.0 + v.abs()));
+            let done = b.iter().zip(x.iter()).all(|(v, w)| (v - w).abs() <= 1e-9 * (1.0 + v.abs()));
             x.copy_from_slice(b);
             if done {
                 return true;
