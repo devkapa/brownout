@@ -2862,17 +2862,65 @@ impl PartitionedSolver {
         if motion.is_empty() || !(start < now) || !self.stepped.stateless(p) {
             return None;
         }
+        let rise = (th.temperature_at(now) - th.cfg.ambient_c).abs();
+        let tol_p = 0.5 * (1e-3 + 1e-3 * rise) / th.cfg.r_theta;
+        // How far each moving node is from where it stands at `now`.
+        let moved = |t: f64, &(_, slope, sine): &(usize, f64, Option<(f64, f64, f64, f64)>)| match sine {
+            Some((b, omega, d, phi)) => b * ((omega * (t - d) + phi).sin() - (omega * (now - d) + phi).sin()),
+            None => slope * (t - now),
+        };
+        // RAMP15: the end is the committed solution itself (the power the
+        // integrator holds from `now`, `led_power`'s), not a re-solve.
+        let v = self.voltages[j.anode] - self.voltages[j.cathode];
+        let pe = (v * j.law.current(v)).max(0.0);
+        // RAMP15: one junction in a linear rest is one unknown, its own
+        // voltage against the partition's Thevenin view of it, which the
+        // boundary moves along a line in `dV_th/dV_w`.
+        let moving: Vec<usize> = motion.iter().map(|m| m.0).collect();
+        let thevenin = self.stepped.junction_thevenin(p, &self.live_params, &self.voltages, &moving);
+        if let Some((v_th, r, k, law)) = thevenin.filter(|_| self.stepped.shape_of(p).is_some_and(|s| s.junctions[0].anode.node == j.anode && s.junctions[0].cathode.node == j.cathode)) {
+            let power = |t: f64, v: &mut f64| -> Option<f64> {
+                let u = v_th + motion.iter().zip(&k).map(|(m, c)| c * moved(t, m)).sum::<f64>();
+                for _ in 0..60 {
+                    let (g, ieq) = law.companion(*v);
+                    let next = (u - r * ieq) / (1.0 + r * g);
+                    let done = (next - *v).abs() <= 1e-9 * (1.0 + next.abs());
+                    *v = next;
+                    if done {
+                        return v.is_finite().then(|| (*v * j.law.current(*v)).max(0.0));
+                    }
+                }
+                None
+            };
+            let knots = led_knots(start, now, v, pe, tol_p, |a, b| 0.5 * (a + b), power);
+            // Tests hold the reduction to the whole partition's Newton.
+            #[cfg(test)]
+            if let Some(knots) = &knots {
+                let nodes = self.stepped.shape_of(p)?.nodes.clone();
+                let (mut scratch, mut values) = (crate::solve::stepped::StatelessScratch::default(), self.voltages.clone());
+                for &(t, pk) in &knots[..knots.len() - 1] {
+                    for m in &motion {
+                        values[m.0] = self.voltages[m.0] + moved(t, m);
+                    }
+                    let mut x: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
+                    assert!(self.stepped.stateless_solve(p, &self.live_params, &values, &mut x, &mut scratch));
+                    for (l, &n) in nodes.iter().enumerate() {
+                        values[n] = x[l];
+                    }
+                    let v = values[j.anode] - values[j.cathode];
+                    let full = (v * j.law.current(v)).max(0.0);
+                    assert!((full - pk).abs() <= 1e-9 * full.abs() + 1e-15, "LED knot at {t}: Thevenin {pk} vs Newton {full}");
+                }
+            }
+            return knots;
+        }
         let nodes = self.stepped.shape_of(p)?.nodes.clone();
         let mut scratch = crate::solve::stepped::StatelessScratch::default();
         let mut values = self.voltages.clone();
         // Solves at `t` from `x` (the seed, in place).
-        let mut power = |t: f64, x: &mut [f64]| -> Option<f64> {
-            for &(w, slope, sine) in &motion {
-                values[w] = self.voltages[w]
-                    + match sine {
-                        Some((b, omega, d, phi)) => b * ((omega * (t - d) + phi).sin() - (omega * (now - d) + phi).sin()),
-                        None => slope * (t - now),
-                    };
+        let power = |t: f64, x: &mut Vec<f64>| -> Option<f64> {
+            for m in &motion {
+                values[m.0] = self.voltages[m.0] + moved(t, m);
             }
             if !self.stepped.stateless_solve(p, &self.live_params, &values, x, &mut scratch) {
                 return None;
@@ -2883,37 +2931,8 @@ impl PartitionedSolver {
             let v = values[j.anode] - values[j.cathode];
             Some((v * j.law.current(v)).max(0.0))
         };
-        let rise = (th.temperature_at(now) - th.cfg.ambient_c).abs();
-        let tol_p = 0.5 * (1e-3 + 1e-3 * rise) / th.cfg.r_theta;
-        // RAMP15: the end is the committed solution itself (the power the
-        // integrator holds from `now`, `led_power`'s), not a re-solve; the
-        // start is seeded from it, and each middle from its ends' mean (a
-        // line's error, second order in the piece), so Newton starts close.
         let x_now: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
-        let v = self.voltages[j.anode] - self.voltages[j.cathode];
-        let pe = (v * j.law.current(v)).max(0.0);
-        let mut x_start = x_now.clone();
-        let ps = power(start, &mut x_start)?;
-        let mut knots = vec![(start, ps)];
-        let mut stack = vec![(start, ps, x_start, now, pe, x_now, 0u32)];
-        while let Some((a, pa, xa, b, pb, xb, depth)) = stack.pop() {
-            let m = 0.5 * (a + b);
-            let mut xm: Vec<f64> = xa.iter().zip(&xb).map(|(u, w)| 0.5 * (u + w)).collect();
-            let pm = power(m, &mut xm)?;
-            // The piece keeps its middle as a knot: its two lines are off
-            // the power by about a quarter of the chord's miss at `m` where
-            // the power is locally parabolic, so a miss of 2 `tol_p` leaves
-            // them within `tol_p` with a factor 2 for the junction's knee
-            // (RAMP15: 4 `tol_p` measured 1.65e-3 C on the 0d led, 2 6.3e-4).
-            if (pm - 0.5 * (pa + pb)).abs() <= 2.0 * tol_p || depth >= 12 {
-                knots.push((m, pm));
-                knots.push((b, pb));
-            } else {
-                stack.push((m, pm, xm.clone(), b, pb, xb, depth + 1));
-                stack.push((a, pa, xa, m, pm, xm, depth + 1));
-            }
-        }
-        Some(knots)
+        led_knots(start, now, x_now, pe, tol_p, |a: &Vec<f64>, b: &Vec<f64>| a.iter().zip(b).map(|(u, w)| 0.5 * (u + w)).collect(), power)
     }
 
     /// RAMP13: a static or fixed-pair device with a pin a running sine
@@ -4090,4 +4109,33 @@ impl crate::snapshot::HeapBytes for SlowScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_sens, w); }
         n
     }
+}
+
+/// RAMP14 2 / RAMP15: an LED step's `(t, P)` knots over `[start, now]`,
+/// bisected until the power at each piece's middle is within 2 `tol_p` of
+/// the piece's line, at most 2^12 pieces. The piece keeps its middle as a
+/// knot: its two lines are off the power by about a quarter of that miss
+/// where the power is locally parabolic, so within `tol_p` with a factor 2
+/// for the junction's knee (4 `tol_p` measured 1.65e-3 C on the 0d led, 2
+/// 6.3e-4). `power(t, x)` solves at `t` from the seed `x` (in place); the
+/// start is seeded from the end's solution `x_now`, each middle from its
+/// ends' `mid` (a line's error, second order in the piece).
+fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, mid: impl Fn(&S, &S) -> S, mut power: impl FnMut(f64, &mut S) -> Option<f64>) -> Option<Vec<(f64, f64)>> {
+    let mut x_start = x_now.clone();
+    let ps = power(start, &mut x_start)?;
+    let mut knots = vec![(start, ps)];
+    let mut stack = vec![(start, ps, x_start, now, pe, x_now, 0u32)];
+    while let Some((a, pa, xa, b, pb, xb, depth)) = stack.pop() {
+        let m = 0.5 * (a + b);
+        let mut xm = mid(&xa, &xb);
+        let pm = power(m, &mut xm)?;
+        if (pm - 0.5 * (pa + pb)).abs() <= 2.0 * tol_p || depth >= 12 {
+            knots.push((m, pm));
+            knots.push((b, pb));
+        } else {
+            stack.push((m, pm, xm.clone(), b, pb, xb, depth + 1));
+            stack.push((a, pa, xa, m, pm, xm, depth + 1));
+        }
+    }
+    Some(knots)
 }

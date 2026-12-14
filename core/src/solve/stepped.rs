@@ -4807,6 +4807,52 @@ impl SteppedSolver {
         false
     }
 
+    /// RAMP15: a [`Self::stateless`] partition `p` holding one junction
+    /// and nothing else nonlinear, seen from that junction: `v = V_th - r
+    /// I(v)`, exact for the linear rest, with `V_th` the junction's voltage
+    /// while it carries nothing (the boundary at `values`) and `r` the
+    /// resistance the partition shows it. The companion iteration `v <-
+    /// (V_th - r ieq) / (1 + r g)` is [`Self::stateless_solve`]'s Newton
+    /// reduced to its one unknown. `V_th` is affine in the boundary, so a
+    /// unit step of each node in `moving` gives `dV_th/dV_w` exactly.
+    /// `(V_th, r, [dV_th/dV_w], law)`; `None` for any other partition.
+    pub(crate) fn junction_thevenin(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], moving: &[usize]) -> Option<(f64, f64, Vec<f64>, crate::devices::led::JunctionLaw)> {
+        let shape = &self.partitions.get(&p)?.shape;
+        let [jn] = &shape.junctions[..] else { return None };
+        let n = shape.n;
+        let (la, lc) = (jn.anode.local, jn.cathode.local);
+        let across = |x: &[f64]| la.map_or(0.0, |l| x[l]) - lc.map_or(0.0, |l| x[l]);
+        let (mut a, mut b) = (vec![0.0; n * n], vec![0.0; n]);
+        crate::solve::stamp_linear_base(shape, n, &mut a, &mut b, live_params, &crate::solve::Bnd::new(values));
+        let lu = crate::lu::lu_factor(std::mem::take(&mut a), n).ok()?;
+        let mut z = vec![0.0; n];
+        for (l, sign) in [(la, 1.0), (lc, -1.0)] {
+            if let Some(l) = l {
+                z[l] += sign;
+            }
+        }
+        lu.solve(&mut z).ok()?;
+        let r = across(&z);
+        let pins = |vals: &[f64]| (if la.is_none() { vals[jn.anode.node] } else { 0.0 }) - (if lc.is_none() { vals[jn.cathode.node] } else { 0.0 });
+        let mut x = b.clone();
+        lu.solve(&mut x).ok()?;
+        let v_th = across(&x) + pins(values);
+        let mut shifted = values.to_vec();
+        let mut k = Vec::with_capacity(moving.len());
+        for &w in moving {
+            shifted[w] = values[w] + 1.0;
+            let (mut a1, mut b1) = (vec![0.0; n * n], vec![0.0; n]);
+            crate::solve::stamp_linear_base(shape, n, &mut a1, &mut b1, live_params, &crate::solve::Bnd::new(&shifted));
+            for (d, b0) in b1.iter_mut().zip(&b) {
+                *d -= b0;
+            }
+            lu.solve(&mut b1).ok()?;
+            k.push(across(&b1) + pins(&shifted) - pins(values));
+            shifted[w] = values[w];
+        }
+        (r.is_finite() && v_th.is_finite() && k.iter().all(|c| c.is_finite())).then_some((v_th, r, k, jn.law))
+    }
+
     /// RAMP14 2: the nodes partition `p`'s stamps read off its boundary.
     pub(crate) fn boundary_nodes(&self, p: usize) -> Vec<usize> {
         let mut out = Vec::new();
