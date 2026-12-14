@@ -2748,12 +2748,16 @@ impl PartitionedSolver {
         let terms = self.step_terms(p, n0, n1)?;
         let (mut rate, mut b, mut form, mut ok, mut start) = (0.0, 0.0, None::<(f64, f64, f64)>, true, t0);
         for &(w, c) in &terms {
-            if let Some((amp, omega, d, phi)) = self.wave.sine_motion(w, t0) {
-                ok &= form.is_none_or(|f| f == (omega, d, phi));
-                form = Some((omega, d, phi));
-                b += c * amp;
-            } else if self.wave.sine_term(w).is_some() {
-                ok = false;
+            if self.wave.sine_term(w).is_some() {
+                // RAMP16: one `sine_term` walk (`sine_motion` is `None`
+                // without one).
+                if let Some((amp, omega, d, phi)) = self.wave.sine_motion(w, t0) {
+                    ok &= form.is_none_or(|f| f == (omega, d, phi));
+                    form = Some((omega, d, phi));
+                    b += c * amp;
+                } else {
+                    ok = false;
+                }
             } else {
                 let (slope, since) = self.wave.node_rate_since(w, now);
                 if slope != 0.0 {
@@ -2846,11 +2850,11 @@ impl PartitionedSolver {
         }
         let mut motion: Vec<(usize, f64, Option<(f64, f64, f64, f64)>)> = Vec::new();
         let mut start = t0;
+        // RAMP16: one `sine_term` walk per node (`sine_motion` is `None`
+        // without one), the common case of a visit nothing moves.
         for &w in self.stepped.boundary_nodes(p) {
-            if let Some(m) = self.wave.sine_motion(w, t0) {
-                motion.push((w, 0.0, Some(m)));
-            } else if self.wave.sine_term(w).is_some() {
-                return None;
+            if self.wave.sine_term(w).is_some() {
+                motion.push((w, 0.0, Some(self.wave.sine_motion(w, t0)?)));
             } else {
                 let (slope, since) = self.wave.node_rate_since(w, now);
                 if slope != 0.0 {

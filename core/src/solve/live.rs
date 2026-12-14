@@ -345,7 +345,9 @@ impl RampEval {
     /// told apart; a corner re-solves the partitions reading the node.
     pub(crate) fn node_rate_since(&self, node: usize, t: f64) -> (f64, f64) {
         let Some(&k) = self.fixer.get(node).filter(|&&k| k != u32::MAX) else { return (0.0, f64::NEG_INFINITY) };
-        if self.sine_term(node).is_some() {
+        // RAMP16: `sine_term` is `None` off a `ramping` node, read here
+        // before the call (a visit nothing moves walks the path with none).
+        if self.ramping.get(node).copied().unwrap_or(false) && self.sine_term(node).is_some() {
             return (self.node_rate(node, t), f64::NEG_INFINITY);
         }
         let r = &self.resolved[k as usize];
