@@ -9534,7 +9534,7 @@
             "voltage_source",
             "resistor"
           ],
-          "reason": "W3. Verified by running against the core (W1g): load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm393).",
+          "reason": "W3-C2: ran on the core and failed (output_sag [] where classic latches ['u1.1']): the lm393 runs on the core since W3-C, but its output-sag diagnostic (classic's _drivenOutputTargets lm393 case, SE:8814) is not ported. Was: W3. Verified by running against the core (W1g): load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm393).",
           "package": "W3-C",
           "blockedBy": [
             "W3-C"
@@ -14959,6 +14959,130 @@
             "voltage_source"
           ],
           "reason": "Static reverse bias: the reported current is -Is, the GMIN shunt excluded."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/wave4-comparator-shunt.test.ts",
+      "cases": [
+        {
+          "describe": "catalog entries — lm393 and tl431",
+          "name": "lm393 part is defined and correct",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "catalog entries — lm393 and tl431",
+          "name": "tl431 part is defined and correct",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "LM393 — comparator unit 1 released (IN+ > IN-)",
+          "name": "OUT1 ≈ 5 V when IN1+ > IN1- (pull-up holds high, no sink)",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — comparator unit 1 sinking (IN+ < IN-)",
+          "name": "OUT1 ≈ 39 mV when sinking (voltage divider: R_sink=78.125Ω / 10kΩ pull-up)",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — threshold crossing flips output state",
+          "name": "output is released when IN+>IN- and sinking when IN+<IN- (two separate runs)",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — hysteresis band: dither within ±1 mV does not flip committed state",
+          "name": "committed output stays released when dithered within ±1 mV of threshold",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — dual units operate independently",
+          "name": "unit 1 released and unit 2 sinking simultaneously in the same chip",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — unpowered: output released (hi-Z), no sink",
+          "name": "unpowered LM393 has released output — pull-up holds OUT1 at ~5 V",
+          "status": "not-yet",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: ran against the core and fell back (unsupported-feature:lm393-open-supply:cmp). The case leaves VCC (pin 8) and GND (pin 4) unwired; classic reads an open supply pin as suppliesConnected false (unpowered, both outputs released), which the kernel, reading only the two supply node voltages, does not reproduce, so compile/comparators.ts declines it. Waits for the open-supply port (classic's _isOpenPin / _noSupplyReturnIds gating).",
+          "package": "W3-C",
+          "blockedBy": [
+            "W3-C"
+          ]
+        },
+        {
+          "describe": "TL431 — adjustable shunt regulator Vout = Vref*(1+R1/R2)",
+          "name": "cathode ≈ 4.99 V and shunt current ≈ 7 mA with R1=R2=10k on 12 V supply",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "tl431",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "TL431 — REF tied directly to cathode → cathode regulates at Vref",
+          "name": "cathode ≈ 2.495 V when REF is shorted to cathode",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "tl431",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "TL431 — REF below Vref: device off, cathode floats near supply",
+          "name": "cathode ≈ 12 V when REF is tied to GND (device off)",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "tl431",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
         }
       ]
     }
@@ -24675,162 +24799,6 @@
           ],
           "reason": "Imports or calls a classic-internal export of sim-engine.js that the adapter does not provide.",
           "disposition": "classic-internal"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/wave4-comparator-shunt.test.ts",
-      "cases": [
-        {
-          "describe": "catalog entries — lm393 and tl431",
-          "name": "lm393 part is defined and correct",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "catalog entries — lm393 and tl431",
-          "name": "tl431 part is defined and correct",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "LM393 — comparator unit 1 released (IN+ IN-) OUT1 ≈ 5 V when IN1+",
-          "name": "IN1- (pull-up holds high, no sink)",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — comparator unit 1 sinking (IN+ < IN-)",
-          "name": "OUT1 ≈ 39 mV when sinking (voltage divider: R_sink=78.125Ω / 10kΩ pull-up)",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — threshold crossing flips output state",
-          "name": "output is released when IN+>IN- and sinking when IN+<IN- (two separate runs)",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — hysteresis band: dither within ±1 mV does not flip committed state",
-          "name": "committed output stays released when dithered within ±1 mV of threshold",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — dual units operate independently",
-          "name": "unit 1 released and unit 2 sinking simultaneously in the same chip",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — unpowered: output released (hi-Z), no sink",
-          "name": "unpowered LM393 has released output — pull-up holds OUT1 at ~5 V",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "TL431 — adjustable shunt regulator Vout = Vref*(1+R1/R2)",
-          "name": "cathode ≈ 4.99 V and shunt current ≈ 7 mA with R1=R2=10k on 12 V supply",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "tl431",
-            "voltage_source"
-          ],
-          "reason": "Builds tl431, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "TL431 — REF tied directly to cathode → cathode regulates at Vref",
-          "name": "cathode ≈ 2.495 V when REF is shorted to cathode",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "tl431",
-            "voltage_source"
-          ],
-          "reason": "Builds tl431, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "TL431 — REF below Vref: device off, cathode floats near supply",
-          "name": "cathode ≈ 12 V when REF is tied to GND (device off)",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "tl431",
-            "voltage_source"
-          ],
-          "reason": "Builds tl431, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
         }
       ]
     },

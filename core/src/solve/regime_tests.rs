@@ -115,12 +115,11 @@ fn g_a_snapshot_taken_before_the_crossing_replays_it_and_one_taken_after_holds_t
 
 #[test]
 fn g_a_regime_kernel_that_would_not_step_declines() {
-    // No capacitor: the clamp's partition is static, where nothing holds
-    // or locates a regime yet.
+    // No capacitor: W3-C steps a regime kernel's partition whatever its
+    // capacitor count (the static placement), so it loads.
     let mut p = board();
     p.devices.remove(2);
-    let err = Engine::load(&p).err().expect("a static regime kernel declines");
-    assert!(format!("{err:?}").contains(KERNEL_DECLINE_REGIME), "{err:?}");
+    Engine::load(&p).expect("a capacitor-free regime kernel steps (W3-C)");
     // Every pin fixed: the clamp straight across the source.
     let mut p = board();
     p.devices[3].pins = vec![pin(1), pin(0)];

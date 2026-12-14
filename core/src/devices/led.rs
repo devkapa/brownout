@@ -40,7 +40,7 @@ pub(crate) const N_LED: f64 = 2.0;
 pub const GMIN_D: f64 = 1e-12;
 
 /// Classic's `thermalVoltage` (SE:156-159): `kT/q` at `t_c` °C.
-fn thermal_voltage(t_c: f64) -> f64 {
+pub(crate) fn thermal_voltage(t_c: f64) -> f64 {
     K_B_OVER_Q * (t_c + 273.15).max(1.0)
 }
 

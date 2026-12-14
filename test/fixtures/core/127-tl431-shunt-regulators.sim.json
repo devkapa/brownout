@@ -1,0 +1,196 @@
+{
+  "id": "core-127-tl431-shunt-regulators",
+  "components": [
+    {
+      "id": "gnd",
+      "kind": "ground",
+      "pins": [
+        {
+          "id": "gnd"
+        }
+      ],
+      "params": {}
+    },
+    {
+      "id": "vs",
+      "kind": "voltage_source",
+      "pins": [
+        {
+          "id": "pos"
+        },
+        {
+          "id": "neg"
+        }
+      ],
+      "params": {
+        "voltage": 12
+      }
+    },
+    {
+      "id": "rs",
+      "kind": "resistor",
+      "pins": [
+        {
+          "id": "a"
+        },
+        {
+          "id": "b"
+        }
+      ],
+      "params": {
+        "resistance": 1000
+      }
+    },
+    {
+      "id": "r1",
+      "kind": "resistor",
+      "pins": [
+        {
+          "id": "a"
+        },
+        {
+          "id": "b"
+        }
+      ],
+      "params": {
+        "resistance": 10000
+      }
+    },
+    {
+      "id": "r2",
+      "kind": "resistor",
+      "pins": [
+        {
+          "id": "a"
+        },
+        {
+          "id": "b"
+        }
+      ],
+      "params": {
+        "resistance": 10000
+      }
+    },
+    {
+      "id": "u1",
+      "kind": "tl431",
+      "pins": [
+        {
+          "id": "ref"
+        },
+        {
+          "id": "anode"
+        },
+        {
+          "id": "cathode"
+        }
+      ],
+      "params": {}
+    },
+    {
+      "id": "rs2",
+      "kind": "resistor",
+      "pins": [
+        {
+          "id": "a"
+        },
+        {
+          "id": "b"
+        }
+      ],
+      "params": {
+        "resistance": 1000
+      }
+    },
+    {
+      "id": "u2",
+      "kind": "tl431",
+      "pins": [
+        {
+          "id": "ref"
+        },
+        {
+          "id": "anode"
+        },
+        {
+          "id": "cathode"
+        }
+      ],
+      "params": {}
+    }
+  ],
+  "wires": [
+    {
+      "from_component": "vs",
+      "from_pin": "neg",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "vs",
+      "from_pin": "pos",
+      "to_component": "rs",
+      "to_pin": "a"
+    },
+    {
+      "from_component": "rs",
+      "from_pin": "b",
+      "to_component": "u1",
+      "to_pin": "cathode"
+    },
+    {
+      "from_component": "u1",
+      "from_pin": "cathode",
+      "to_component": "r1",
+      "to_pin": "a"
+    },
+    {
+      "from_component": "r1",
+      "from_pin": "b",
+      "to_component": "u1",
+      "to_pin": "ref"
+    },
+    {
+      "from_component": "u1",
+      "from_pin": "ref",
+      "to_component": "r2",
+      "to_pin": "a"
+    },
+    {
+      "from_component": "r2",
+      "from_pin": "b",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "u1",
+      "from_pin": "anode",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    },
+    {
+      "from_component": "vs",
+      "from_pin": "pos",
+      "to_component": "rs2",
+      "to_pin": "a"
+    },
+    {
+      "from_component": "rs2",
+      "from_pin": "b",
+      "to_component": "u2",
+      "to_pin": "cathode"
+    },
+    {
+      "from_component": "u2",
+      "from_pin": "cathode",
+      "to_component": "u2",
+      "to_pin": "ref"
+    },
+    {
+      "from_component": "u2",
+      "from_pin": "anode",
+      "to_component": "gnd",
+      "to_pin": "gnd"
+    }
+  ]
+}

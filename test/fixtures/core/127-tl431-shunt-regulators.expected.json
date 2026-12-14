@@ -1,0 +1,35 @@
+{
+  "$comment": [
+    "W3-C2: two tl431 shunt regulators on one supply: u1 programmed by a 10k/10k divider (wave4-comparator-shunt.test.ts's adjustable case, cathode about 5.06 V at 12 V through 1 k) and u2 with REF tied to its cathode (about 2.507 V). The supply steps 12, 9, 15 V over three 10 ms phases.",
+    "Classic's law exactly on both engines (core/src/devices/shunt_ref.rs); the core is within W0 of the bisected closed form at six cadences (core/src/solve/w3c_tests.rs) and of an ngspice behavioural deck (ship-logs/w3c/tl431-op.cir)."
+  ],
+  "status": "pass",
+  "durationS": 0.03,
+  "phases": [
+    {
+      "durationS": 0.01
+    },
+    {
+      "set": [
+        {
+          "id": "vs",
+          "params": {
+            "voltage": 9
+          }
+        }
+      ],
+      "durationS": 0.01
+    },
+    {
+      "set": [
+        {
+          "id": "vs",
+          "params": {
+            "voltage": 15
+          }
+        }
+      ],
+      "durationS": 0.01
+    }
+  ]
+}

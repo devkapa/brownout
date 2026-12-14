@@ -230,9 +230,10 @@ const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdo
 /**
  * Kinds whose record bakes the ambient in at load: the LED family's junctions read the program's `AMBIENT_C`, and a
  * `battery_pack`'s temperature factor and initial operating point are computed from it by `compileBatteryPack`
- * (compile/sources.ts). A part with a thermal record reads it too (`compiled.thermalDevices`).
+ * (compile/sources.ts). The `tl431` record carries the ambient as its own param (its `Vt`, compile/comparators.ts).
+ * A part with a thermal record reads it too (`compiled.thermalDevices`).
  */
-const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "battery_pack"]);
+const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "tl431", "battery_pack"]);
 
 /**
  * Whether this is a development build, for diagnostics a production host must

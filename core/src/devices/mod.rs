@@ -39,15 +39,20 @@
 //!   stamps them by node.
 
 pub mod battery;
+pub mod comparator;
 pub mod diode;
 pub mod ics;
 pub(crate) mod kernel;
 pub mod led;
 pub mod passives;
 pub mod seg7;
+pub mod shunt_ref;
 pub mod sources;
 pub mod switches;
 pub mod variable;
+/// W3-C goldens from classic (`scripts/gen-w3c-golden.ts`).
+#[cfg(test)]
+pub(crate) mod w3c_golden;
 
 use crate::kinds;
 
