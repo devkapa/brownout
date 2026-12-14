@@ -111,7 +111,16 @@ pub(crate) struct Fit<R> {
 /// capacitor's that the step was too short to bring back); past it too,
 /// the hold is released into that side. The others are fitted again
 /// without it. `root` is that keeping duty, where the release is located.
-pub(crate) fn fit_holds<R, E>(w0: &[f64], still: &[f64], mut eval: impl FnMut(&[f64], &[Option<bool>]) -> Result<(Vec<f64>, R), E>) -> Result<Fit<R>, E> {
+///
+/// FLOORFLIP2: with `release` false (the flip instant's fit, `SEED_H` with
+/// the charges held) a root past `[0, 1]` neither saturates nor releases:
+/// the hold keeps its duty `w0`, as one under [`GAIN_MIN`] does. The
+/// instant cannot move a capacitor's boundary, whatever its gain over
+/// `SEED_H` (3.6e-6 V per unit duty for the lm393 sinking a bench supply's
+/// 10 nF rail, over `GAIN_MIN`), and the next trial's located crossing
+/// releases a hold (`regime_instant`); released here, each CHATTER hold of
+/// that rail flipped instead, every 20 ps.
+pub(crate) fn fit_holds<R, E>(w0: &[f64], still: &[f64], release: bool, mut eval: impl FnMut(&[f64], &[Option<bool>]) -> Result<(Vec<f64>, R), E>) -> Result<Fit<R>, E> {
     const EPS: f64 = 1e-9;
     let k = w0.len();
     let mut w: Vec<f64> = w0.iter().map(|x| x.clamp(0.0, 1.0)).collect();
@@ -187,6 +196,11 @@ pub(crate) fn fit_holds<R, E>(w0: &[f64], still: &[f64], mut eval: impl FnMut(&[
             return Ok(Fit { w, root, released, r });
         }
         for j in out {
+            if !release {
+                fixed[j] = true;
+                w[j] = w0[j].clamp(0.0, 1.0);
+                continue;
+            }
             if inside(keep[j]) {
                 fixed[j] = true;
             } else {
@@ -330,7 +344,7 @@ mod tests {
             let w: Vec<f64> = w.iter().zip(rel).map(|(&x, r)| r.map_or(x, |b| if b { 1.0 } else { 0.0 })).collect();
             Ok((vec![2.0 * (w[0] - 0.25) + 0.5 * (w[1] - 0.6), 0.3 * (w[0] - 0.25) + 1.0 * (w[1] - 0.6)], ()))
         };
-        let fit = fit_holds(&[0.5, 0.5], &[], f).unwrap();
+        let fit = fit_holds(&[0.5, 0.5], &[], true, f).unwrap();
         assert!((fit.w[0] - 0.25).abs() < 1e-12 && (fit.w[1] - 0.6).abs() < 1e-12, "{:?}", fit.w);
         // Root (1.4, 0.2) jointly: the first is released at 1, the second
         // refitted alone with it there.
@@ -338,13 +352,13 @@ mod tests {
             let w: Vec<f64> = w.iter().zip(rel).map(|(&x, r)| r.map_or(x, |b| if b { 1.0 } else { 0.0 })).collect();
             Ok((vec![(w[0] - 1.4) + 0.5 * (w[1] - 0.2), 0.5 * (w[0] - 1.4) + (w[1] - 0.2)], ()))
         };
-        let fit = fit_holds(&[0.5, 0.5], &[], g).unwrap();
+        let fit = fit_holds(&[0.5, 0.5], &[], true, g).unwrap();
         assert_eq!(fit.released, vec![Some(true), None]);
         assert!((fit.root[0] - 1.4).abs() < 1e-12 && (fit.w[1] - 0.4).abs() < 1e-12, "{:?} {:?}", fit.root, fit.w);
         // Kept, saturated: the root is 1.4 but the duty that holds the
         // distance at its start's 0.5 is 0.9 (inside): held at 1, not released.
         let h = |w: &[f64], _: &[Option<bool>]| -> Result<(Vec<f64>, ()), ()> { Ok((vec![w[0] - 1.4], ())) };
-        let fit = fit_holds(&[0.5], &[-0.5], h).unwrap();
+        let fit = fit_holds(&[0.5], &[-0.5], true, h).unwrap();
         assert_eq!((fit.released.clone(), fit.w.clone()), (vec![None], vec![1.0]));
         assert!((fit.root[0] - 0.9).abs() < 1e-12, "{:?}", fit.root);
     }

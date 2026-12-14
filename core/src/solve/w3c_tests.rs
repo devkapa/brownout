@@ -17,7 +17,7 @@ use crate::devices::w3c_golden::{LM393_ROWS, TL431_ROWS};
 use crate::engine::Engine;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
-use crate::solve::stepped::REGIME_LOG;
+use crate::solve::stepped::{REGIME_HOLD_LOG, REGIME_LOG};
 
 fn pin(node: usize) -> PinRecord {
     PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 }
@@ -480,6 +480,8 @@ const GND_PIN: usize = crate::devices::comparator::GND;
 /// floor there (an advance in one call reported the start of the step that
 /// located the flip, 1.27 us). The window is the regime's (`regime_of`,
 /// switching 2 and 3): the core runs on, the rail held at that level.
+/// FLOORFLIP2: the alternation there is the CHATTER run, held on the power
+/// edge (the hold fits switching 2, `Lm393::hold_boundary`).
 #[test]
 fn w3c5_lm393_on_a_rail_that_powers_up_runs_on_at_its_power_on_level() {
     let mut chip = lm393(3, 2, 2, 0, 2);
@@ -495,12 +497,17 @@ fn w3c5_lm393_on_a_rail_that_powers_up_runs_on_at_its_power_on_level() {
     let on = -10e-6 * 0.8f64.ln();
     for host in [20e-6, 1e-5, 1e-6, 1e-7] {
         REGIME_LOG.with(|l| l.borrow_mut().clear());
+        REGIME_HOLD_LOG.with(|l| l.borrow_mut().clear());
         let mut e = Engine::load(&p).expect("the board loads");
         let mut t = 0.0f64;
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         while t < 20e-6 - 1e-15 {
             t = (t + host).min(20e-6);
             e.advance(t).unwrap_or_else(|err| panic!("host {host}: the advance to {t:e} s failed at {:e} s: {err:?}", e.time()));
             let v = e.voltages()[2];
+            if t >= 1.5 * on {
+                (lo, hi) = (lo.min(v), hi.max(v));
+            }
             // A host instant may fall between a power-on crossing and its
             // location: within 10 mV of the level.
             assert!(v <= 1.81, "host {host}: the rail {v} V at {t:e} s passes the power-on level");
@@ -509,7 +516,10 @@ fn w3c5_lm393_on_a_rail_that_powers_up_runs_on_at_its_power_on_level() {
             }
         }
         let flips = REGIME_LOG.with(|l| l.borrow().clone());
-        assert!(flips.len() > 10, "host {host}: it sinks and releases at the power-on level: {flips:?}");
+        println!("w3c5 host {host}: the rail after the power-up {lo:.6}-{hi:.6} V, {} flips", flips.len());
+        assert!(flips.len() >= 2, "host {host}: it sinks and releases at the power-on level: {flips:?}");
+        let holds = REGIME_HOLD_LOG.with(|l| l.borrow().clone());
+        assert!(holds.iter().any(|h| h.1 == 3 && h.2.duty > 0.0 && h.2.duty < 1.0 && h.2.regime & h.2.to == 0), "host {host}: the alternation is held: {holds:?}");
         assert_eq!((flips[0].1, flips[0].2), (3, 1), "host {host}: unit 1 sinks first");
         assert!((flips[0].0 - on).abs() <= 1e-3 * on, "host {host}: first sinks at {:e} s, want {on:e} s", flips[0].0);
     }

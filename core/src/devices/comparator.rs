@@ -161,6 +161,31 @@ impl DeviceKernel for Lm393 {
         out[2] = vs - self.lo;
         out[3] = self.hi - vs;
     }
+    /// FLOORFLIP2: a hold between two powered regimes sits on the input
+    /// band of the unit they differ in; one between a sinking regime and 0
+    /// on that unit's band or on the power edge (`switching` 2 or 3),
+    /// whichever is nearer (regime 0 is both "released" and "unpowered").
+    /// A unit held on its band sits at `d = +-HYST`, where `unit_of` keeps
+    /// either side, so the law cannot tell them apart; the distances can:
+    /// the hold's own is driven to 0.
+    fn hold_boundary(&self, v: &[f64], st: &(), from: u8, to: u8) -> usize {
+        let diff = from ^ to;
+        if from != 0 && to != 0 {
+            return diff.trailing_zeros().min(1) as usize;
+        }
+        let mut d = [0.0; 4];
+        self.switching(v, st, from, &mut d);
+        let mut best = diff.trailing_zeros().min(1) as usize;
+        for k in (0..2).filter(|&u| diff & (1 << u) != 0).chain([2, 3]) {
+            if d[k].abs() < d[best].abs() {
+                best = k;
+            }
+        }
+        best
+    }
+    fn supply_edge(&self) -> Option<usize> {
+        self.lo.is_finite().then_some(2)
+    }
     fn supply_floor(&self, v: &[f64]) -> Option<(f64, f64)> {
         self.lo.is_finite().then(|| (v[VCC] - v[GND], self.lo))
     }
