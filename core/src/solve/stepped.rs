@@ -5383,8 +5383,14 @@ impl SteppedSolver {
     /// no step and its horizon clamp moves it on unsolved. Not while the
     /// charge or exact mode's deferred plans read its steps, on the rail, or
     /// beside a supply that steps.
+    ///
+    /// RAMP6: a ramp ending at the partition's instant counts as ended. Its
+    /// `Step` there commits before the corner's `Source` event (same
+    /// instant) clears it, and the plan after that commit was a stepped
+    /// trial past the window, which the corner then discarded.
     fn flat_between_ramps(&self, p: usize) -> bool {
-        self.ramp_static(p) && !self.ramps.as_deref().is_some_and(|r| self.partitions[&p].ramp_window.iter().any(|&n| r.ramping[n]))
+        let part = &self.partitions[&p];
+        self.ramp_static(p) && !self.ramps.as_deref().is_some_and(|r| part.ramp_window.iter().any(|&n| r.ramping[n] && r.node_ramp(n).is_none_or(|(_, end)| end > part.t)))
     }
 
     /// R178: whether partition `p` is stepped only for the ramps it reads

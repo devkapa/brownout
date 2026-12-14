@@ -21260,3 +21260,24 @@ fn an_led_junction_across_a_resolved_ramp_reads_its_current_at_the_ramps_value()
         assert!((got - want).abs() <= 1e-9 + 1e-3 * want.abs(), "LED at {t}: {got} vs {want} at a fixed {v} V");
     }
 }
+
+#[test]
+fn a_windowed_reader_takes_no_stepped_trial_at_its_window_end() {
+    // RAMP6: the static path's last step ends on the window's end, where the
+    // partition's Step commits before the corner's Source event clears the
+    // ramp. The plan after that commit read the ramp as running with no
+    // window left (a stepped trial past the end, 1 per rise at 1 ms frames
+    // on fb57e08, which the corner then discarded); the ramp ending at the
+    // partition's instant now counts as ended and the partition holds flat.
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let before = crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get());
+    let mut sup = Vec::new();
+    for k in 1..=12 {
+        rig.advance(k as f64 * 1e-3).unwrap();
+        sup.push(rig.v(1));
+    }
+    let trials = crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get()) - before;
+    assert_eq!(trials, 0, "no step-doubling trial around the windows at 1 ms frames");
+    // The supply reads its static values between the edges: 5.5 V high, 4.5 V low through 30 ohm into the chip.
+    assert!(sup[1] > sup[5], "the supply is higher in the high phase: {sup:?}");
+}
