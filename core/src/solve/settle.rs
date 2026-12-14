@@ -25,7 +25,7 @@ use crate::kinds;
 use crate::partition::{self, PartitionKind};
 use crate::program::Program;
 use crate::slow::failures::{self, FailureKind};
-use crate::slow::stress::{PtcDrive, PtcParams, SegmentRate, StepMean, StressDrive};
+use crate::slow::stress::{PtcDrive, PtcParams, SegmentRate, SineRate, StepMean, StressDrive};
 use crate::slow::thermal::{PowerDrive, Shutdown, ThermalConfig};
 use crate::slow::{is_due, warnings, ExpVoltage, LatchKey, LatchRecord, SineVoltage, SlowEventKind};
 
@@ -2775,10 +2775,14 @@ impl PartitionedSolver {
                     out.stress = Some(match seg {
                         // rate = k V^2 - 1 with k = rPower/(R^2 pMax) (point 5).
                         Some(v) => StressDrive::Segment(SegmentRate { k: if sd.r_power > 0.0 { sd.r_power / (r * r * sd.p_max) } else { 0.0 }, c: 1.0, recovery: failures::RESISTOR_RECOVERY, v }),
-                        None => {
-                            let d = failures::resistor_overload(dv, r, sd.r_power, sd.p_max);
-                            StressDrive::Constant { rate: d.rate, recovery: d.recovery, zero: 1.0, q: failures::resistor_q(dv, r, sd.r_power, sd.p_max) }
-                        }
+                        None => match self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now).filter(|_| sd.r_power > 0.0) {
+                            // RAMP13: a running sine's exact motion.
+                            Some(v) => StressDrive::Sine(SineRate { k: sd.r_power / (r * r * sd.p_max), c: 1.0, recovery: failures::RESISTOR_RECOVERY, v }),
+                            None => {
+                                let d = failures::resistor_overload(dv, r, sd.r_power, sd.p_max);
+                                StressDrive::Constant { rate: d.rate, recovery: d.recovery, zero: 1.0, q: failures::resistor_q(dv, r, sd.r_power, sd.p_max) }
+                            }
+                        },
                     });
                 }
                 if sd.thermal {
@@ -2800,6 +2804,11 @@ impl PartitionedSolver {
                     Some(v) => {
                         let k = if i_rating > 0.0 { 1.0 / ((r_normal * i_rating) * (r_normal * i_rating)) } else { 0.0 };
                         StressDrive::Segment(SegmentRate { k, c: 1.0, recovery: failures::FUSE_RECOVERY, v })
+                    }
+                    None if i_rating > 0.0 && self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now).is_some() => {
+                        // RAMP13: a running sine's exact motion.
+                        let v = self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now).expect("checked in the guard");
+                        StressDrive::Sine(SineRate { k: 1.0 / ((r_normal * i_rating) * (r_normal * i_rating)), c: 1.0, recovery: failures::FUSE_RECOVERY, v })
                     }
                     None => {
                         let dv = dv_now;

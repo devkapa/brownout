@@ -827,6 +827,7 @@ mod tests {
             match d {
                 StressDrive::Constant { rate, recovery, zero, .. } => out.extend([1, rate.to_bits(), recovery.to_bits(), zero.to_bits()]),
                 StressDrive::Segment(g) => out.extend([2, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.a.to_bits(), g.v.b.to_bits(), g.v.tau.to_bits(), g.v.t_seg.to_bits()]),
+                StressDrive::Sine(g) => out.extend([4, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.k.to_bits(), g.v.b.to_bits(), g.v.omega.to_bits(), g.v.d.to_bits(), g.v.phi.to_bits()]),
                 StressDrive::Max(m) => {
                     out.push(3);
                     for g in &m.segs {

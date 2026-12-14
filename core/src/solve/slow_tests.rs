@@ -997,6 +997,53 @@ fn a_fuse_on_a_pin_ramp_over_its_rating_blows_at_the_closed_form_time_with_a_han
     }
 }
 
+#[test]
+fn a_fuse_on_a_running_sine_blows_at_the_reference_time_whatever_the_host_stop() {
+    // RAMP13 1 (stress): a fuse (20 ohm, 35 mA: rating at 0.7 V) straight
+    // across a 50 Hz sine, 0.2 V + 1.0 V sin. Its voltage is the sine
+    // itself, so `S' = (V/0.7)^2 - 1` above the rating, else the bleed,
+    // floored at 0; the reference integrates that directly here (midpoint,
+    // 0.2 us steps). The held drive took the sine's value at each host stop.
+    use crate::kinds::signal_gen_param as sg;
+    use crate::slow::failures::{FUSE_I2T_THRESHOLD, FUSE_RECOVERY};
+    let (offset, amp, f) = (0.2, 1.0, 50.0);
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = amp;
+    params[sg::OFFSET] = offset;
+    params[sg::FREQUENCY] = f;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 0, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
+    let board = program(2, vec![sine, fuse(1, 1, 0, 20.0, 0.035)]);
+    let rate = |t: f64| {
+        let v: f64 = offset + amp * (2.0 * std::f64::consts::PI * f * t).sin();
+        let r = (v / 0.7) * (v / 0.7) - 1.0;
+        if r > 0.0 { r } else { -FUSE_RECOVERY }
+    };
+    let (h, mut s, mut t, mut t_ref) = (2e-7, 0.0f64, 0.0f64, f64::NAN);
+    while t < 2.0 {
+        let next = (s + h * rate(t + 0.5 * h)).max(0.0);
+        if next >= FUSE_I2T_THRESHOLD {
+            t_ref = t + h * (FUSE_I2T_THRESHOLD - s) / (next - s);
+            break;
+        }
+        (s, t) = (next, t + h);
+    }
+    assert!(t_ref > 0.1 && t_ref < 2.0, "it blows after several periods: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let mut t = 0.0f64;
+        while t < 2.0 {
+            t = (t + stop).min(2.0);
+            e.advance(t).unwrap();
+        }
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 1.0).map(|c| c[3]).expect("the fuse blows");
+        eprintln!("stops of {stop} s: blow {got:.12e} s ({:+.3e} s vs the reference {t_ref:.12e})", got - t_ref);
+        close(got, t_ref, 1e-6 * t_ref, &format!("blow time, stops of {stop} s"));
+    }
+}
+
 /// RAMP12 0d: [`cv_ramp_board`] with its resistor's far end moved by
 /// something B (1f33125) does not re-drive: a sine (`sine`), the pulse
 /// through a second 20 ohm (`divider`, net 3), or the pulse on the cathode
