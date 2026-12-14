@@ -684,28 +684,41 @@ fn re_anchors_never_come_closer_than_two_nanoseconds() {
 #[test]
 fn a_cc_rail_segment_under_a_load_ramp_re_drives_only_at_its_ends() {
     // RAMP8 (50-psu's board without its chip): 5 V, 0.1 A into 100 uF, and a
-    // 20 ohm rated 0.1 W (so it is not cold, R38 (a)) to a pulse that falls
-    // 5 -> 0 V in 1 us at 10 ms, the rail charged by then. At 3 V on the fall
-    // the load reaches 0.1 A and the rail goes CC with the ramp still
-    // running (`seg.ramp != 0`), a segment with no exact form for the
-    // resistor's voltage. Its drive is held over the segment and re-driven
-    // where the segment ends (the ramp's end, or a regime change), not every
-    // 2 ns of it: 298 re-anchors in the window on f4ad132. Held, its thermal
-    // state stayed within 1.5e-7 C of the re-anchored one on 50-psu with a
-    // thermal record (RAMP8 slowstate), 6.5e-6 C from the fine reference.
-    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![5.0, 0.0, 1e-2, 1e-6, 1e-6, 3e-3, 1e-2], blob: vec![0.0] };
-    let p = program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, rating(2, 0.1, 20.0)]);
-    let mut e = Engine::load(&p).unwrap();
-    e.advance(1e-2).unwrap();
-    let before = e.stat(22);
-    e.advance(1e-2 + 1e-6).unwrap();
-    let n = e.stat(22) - before;
-    assert!(e.voltages()[1] < 4.9999, "the rail went CC in the window: {}", e.voltages()[1]);
-    // RAMP10: its stress drive is re-driven where its bound reaches its
-    // rating (sqrt(20 * 0.1) = 1.41 V, crossed on the fall) and where it
-    // could cross back (a distance from it that grows as it moves away): 8
-    // in the window, still not one per 2 ns.
-    assert!(n <= 12.0, "{n} re-anchors in the 1 us window");
+    // 20 ohm to a pulse that falls 5 -> 0 V in 1 us at 10 ms, the rail
+    // charged by then. At 3 V on the fall the load reaches 0.1 A and the
+    // rail goes CC with the ramp still running (`seg.ramp != 0`), a segment
+    // with no exact form for the resistor's voltage. Its drive is held over
+    // the segment and re-driven where the segment ends (the ramp's end, or a
+    // regime change), not every 2 ns of it: 298 re-anchors in the window on
+    // f4ad132. Held, its thermal state stayed within 1.5e-7 C of the
+    // re-anchored one on 50-psu with a thermal record (RAMP8 slowstate),
+    // 6.5e-6 C from the fine reference.
+    let window = |p_max: f64| {
+        let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![5.0, 0.0, 1e-2, 1e-6, 1e-6, 3e-3, 1e-2], blob: vec![0.0] };
+        let p = program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, rating(2, p_max, 20.0)]);
+        let mut e = Engine::load(&p).unwrap();
+        e.advance(1e-2).unwrap();
+        let before = e.stat(22);
+        let clock = std::time::Instant::now();
+        e.advance(1e-2 + 1e-6).unwrap();
+        let n = e.stat(22) - before;
+        eprintln!("rated {p_max} W: {n} re-anchors in the 1 us window, {:?}", clock.elapsed());
+        assert!(e.voltages()[1] < 4.9999, "the rail went CC in the window: {}", e.voltages()[1]);
+        n
+    };
+    // Rated 1.27 W (|V| 5.04 V, over anything the board can put across it,
+    // yet not cold, R38 (a)): under its rating the stress drive is a
+    // threshold (RAMP10): re-driven only where its bound could reach the
+    // rating, so a handful in the window, not one per 2 ns.
+    let n = window(1.27);
+    assert!(n <= 12.0, "{n} re-anchors in the 1 us window, under the rating");
+    // RAMP11 (0a): rated 0.1 W (|V| 1.41 V, crossed on the fall) it is over
+    // its rating for most of the window, where its stress integral is its
+    // time to failure and its rate is held to R29's tolerance: that part
+    // alone pays, about one re-anchor per floor step (357 measured; 8 on
+    // 1f33125, which held the rate within ~x2 there).
+    let n = window(0.1);
+    assert!(n > 100.0 && n <= 1.2 * 1e-6 / (2.0 * crate::kernel::NO_PROGRESS_DT), "{n} re-anchors in the 1 us window, over the rating");
 }
 
 /// RAMP9: the long-ramp board: 5 V, 0.1 A into 100 uF, a 20 ohm with a
@@ -842,6 +855,71 @@ fn a_stress_only_drive_on_a_long_cc_ramp_raises_its_stress_where_it_crosses_its_
     }
     eprintln!("stress raised from {hi:.9e} s ({:.3e} s after the reference)", hi - t_ref);
     assert!(hi >= t_ref - 1e-9 && hi <= t_ref + 2.0 * crate::kernel::NO_PROGRESS_DT + 1e-9, "the stress rises at {hi} s, the device crosses its rating at {t_ref} s");
+}
+
+/// RAMP11 (0a): [`long_ramp_board`] with a 20 ohm fuse rated 35 mA in the
+/// resistor's place: CC throughout, it carries 0.1 A before the ramp
+/// (rate (0.1/0.035)^2 - 1 = 7.2 /s) and 0.105 A once the rail's 2 ms lag
+/// has settled on the fall (8.0 /s), so it blows (0.3) mid-segment.
+fn long_ramp_fuse_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), fuse(2, 1, 2, 20.0, 0.035), pulse])
+}
+
+/// The fine reference for [`long_ramp_fuse_board`]'s blow time: the fuse's
+/// integrator (`S' = (I/Ir)^2 - 1` while positive, else `-0.3`, floored at
+/// 0) run on the published nets at stops `h` apart (readings within W0 of
+/// classic, R172), `I^2` linear over a stop, the 0.3 crossing interpolated.
+fn fuse_blow_reference(h: f64) -> f64 {
+    let (r, ir) = (20.0, 0.035);
+    let mut e = Engine::load(&long_ramp_fuse_board()).unwrap();
+    let rate = |e: &Engine| ((e.voltages()[1] - e.voltages()[2]) / r / ir).powi(2) - 1.0;
+    let (mut s, mut q0, mut k) = (0.0f64, rate(&e), 0u64);
+    loop {
+        k += 1;
+        e.advance(k as f64 * h).unwrap();
+        let q1 = rate(&e);
+        // Exact for a rate linear over the stop, both ends positive (the
+        // fuse stays above its rating once the rail has charged).
+        let ds = if q0 > 0.0 && q1 > 0.0 { 0.5 * (q0 + q1) * h } else { -0.3 * h };
+        if s + ds >= 0.3 {
+            // Where the trapezoid reaches 0.3: solve q0 x + (q1 - q0) x^2 / (2h) = 0.3 - s.
+            let (need, a) = (0.3 - s, 0.5 * (q1 - q0) / h);
+            let x = if a.abs() < 1e-300 { need / q0 } else { 2.0 * need / (q0 + (q0 * q0 + 4.0 * a * need).sqrt()) };
+            return (k - 1) as f64 * h + x;
+        }
+        s = (s + ds).max(0.0);
+        q0 = q1;
+    }
+}
+
+#[test]
+fn a_fuse_over_its_rating_on_a_long_cc_ramp_blows_at_the_fine_reference_time() {
+    // RAMP11 (0a): above its rating a stress drive's integral is the time to
+    // failure, so it is tracked to R29's tolerance, not held until |V| has
+    // moved by its distance from the rating (1.3 V here: the whole segment,
+    // 0.7 V at 2 V and 2.1 V, ~11 % of the rate). Reference: Richardson over
+    // 2 and 1 us stops.
+    let (coarse, fine) = (fuse_blow_reference(2e-6), fuse_blow_reference(1e-6));
+    let t_ref = 2.0 * fine - coarse;
+    eprintln!("fuse blow: reference {t_ref:.9e} s (h 1 us {fine:.9e}, 2 us {coarse:.9e})");
+    assert!(t_ref > 1.2e-2 && t_ref < 6e-2, "it blows mid-segment: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&long_ramp_fuse_board()).unwrap();
+        let mut t = 0.0f64;
+        while t < 0.1 {
+            t = (t + stop).min(0.1);
+            e.advance(t).unwrap();
+        }
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 2.0).map(|c| c[3]).expect("the fuse blows");
+        eprintln!("stops of {stop} s: blow {got:.9e} s ({:+.3e} s)", got - t_ref);
+        // R29 holds the voltage to 1e-4 relative, the rate to ~2.3e-4 (`2 q /
+        // (q - 1)` of it), and the held drive is on either side of the true
+        // one, so the integral's error stays well under that: 1e-4 of the
+        // blow time (1f33125: +1.35e-3, here +2.8e-5; the reference's two
+        // estimates differ by 9e-10 relative).
+        close(got, t_ref, 1e-4 * t_ref, &format!("blow time, stops of {stop} s"));
+    }
 }
 
 /// RAMP10 B: a CV rail (5 V, 1 A: at most 0.25 A is drawn) and a 20 ohm

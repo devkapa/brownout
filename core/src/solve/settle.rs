@@ -2550,6 +2550,11 @@ impl PartitionedSolver {
         let mut w = if self.slow_model.devs[i].thermal { self.ramp_drive_width(i, v, now) } else { f64::INFINITY };
         if let Some(level) = self.stress_level(i, n0, n1) {
             w = w.min((v.abs() - level).abs());
+            // RAMP11 (0a): above it the stress integral is the time to
+            // failure, so the rate is held to R29's tolerance there.
+            if v.abs() > level {
+                w = w.min(DEVICE_TOL_V + DEVICE_TOL_REL * v.abs());
+            }
         }
         if !(w < f64::INFINITY) {
             return f64::INFINITY;
