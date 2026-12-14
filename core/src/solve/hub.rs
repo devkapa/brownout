@@ -183,11 +183,20 @@ impl Hub {
     /// `dyn_direct`: a charged kernel is a direct device of the rail, which
     /// follows the rail's published slope as a rail capacitor does (N13):
     /// such a rail is not stepped as the row either.
-    pub(super) fn cell_norton(&self, dyn_direct: bool) -> Option<(f64, f64)> {
+    ///
+    /// BATRAIL4: and how fast `E / r` falls across the step, `E` on the
+    /// drain's line from the sync (`cell_soc_after`'s `e_dot`): the cell
+    /// drawn at the current the next solve charges SoC with (`held_i`),
+    /// so `E` within the step is `E` at the SoC that charge leaves, exact
+    /// within one OCV-table segment at that current. Held at the sync's SoC,
+    /// a 1 mAh cell's rail (49-battery-led-rc) stepped 0.04 W0 off exact.
+    pub(super) fn cell_norton(&self, dyn_direct: bool) -> Option<(f64, f64, f64)> {
         let m = self.battery().filter(|_| !dyn_direct && self.c_rail == 0.0 && self.caps.is_empty() && self.state.cap_seg.is_none() && !self.cf_hubs.iter().any(|&p| self.contrib[p].active))?;
         let soc = self.state.battery.soc;
         let (e, r) = (m.emf(soc), m.resistance(soc));
-        (r > 0.0).then_some((e / r, 1.0 / r))
+        let capacity = m.capacity_coulombs();
+        let e_dot = if capacity > 0.0 { -rails::soc_slopes(m, soc).0 * self.state.held_i.max(0.0) / capacity } else { 0.0 };
+        (r > 0.0).then_some((e / r, 1.0 / r, e_dot / r))
     }
 
     fn battery(&self) -> Option<&BatteryModel> {
@@ -2988,9 +2997,9 @@ impl PartitionedSolver {
             // estimate could not see (both members read the same held rail):
             // R53-P11's (a) charged its supply 5.48 W0 off from host 1e-4 on.
             // It has no setpoint, so no CC exit (`v` infinite: never beyond).
-            let (v, i_limit, g_cell) = match (hub.psu(), hub.cell_norton(self.dyn_direct_kernels(hub))) {
-                (Some((v, i_limit)), _) if hub.state.reg == Regime::Cc => (v, i_limit, 0.0),
-                (None, Some((inject, g))) => (f64::INFINITY, inject, g),
+            let (v, i_limit, g_cell, dl_rate) = match (hub.psu(), hub.cell_norton(self.dyn_direct_kernels(hub))) {
+                (Some((v, i_limit)), _) if hub.state.reg == Regime::Cc => (v, i_limit, 0.0, 0.0),
+                (None, Some((inject, g, rate))) => (f64::INFINITY, inject, g, rate),
                 _ => return None,
             };
             let cap = if hub.c_rail > 0.0 {
@@ -3028,7 +3037,7 @@ impl PartitionedSolver {
             let a_all = a_p + i_d - g_d * u;
             let (a_rate, a_from, a_until) = ramp.map_or((0.0, now, now), |r| (r.adot, r.from, r.until));
             let dl = if g_cell > 0.0 { i_limit } else { direction(v) * i_limit };
-            Some(stepped::CcRail { rail: hub.node, dl, v, a_all, g_all: g_p + g_d + g_cell, a_rate, t_a: now, a_from, a_until, own, cap, edges })
+            Some(stepped::CcRail { rail: hub.node, dl, dl_rate, v, a_all, g_all: g_p + g_d + g_cell, a_rate, t_a: now, a_from, a_until, own, cap, edges })
         });
         self.stepped.cc = cc;
     }

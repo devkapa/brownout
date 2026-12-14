@@ -21235,3 +21235,59 @@ fn r53_p11_boards_charge_their_supply_within_w0_of_the_fine_reference_before_pow
         eprintln!("({variant}) before power: worst share of W0 {worst:.3}");
     }
 }
+
+/// BATRAIL4: a cell whose SoC moves fast (OCV `5 soc`, 0.9 ohm with no
+/// depletion term, so only E moves with SoC; `cap_ah`) into 200 ohm, with a
+/// 1 k + 10 nF RC on the rail stepped as a hub partition
+/// (`force_stepped`), which steps against the cell's Norton row
+/// (`Hub::cell_norton`). Its rail and RC node against the exact ODE (RK4
+/// at 0.5 us: `soc' = -(E - u) / (0.9 Q)`, `vc' = (u - vc) / 10 us`, `u`
+/// from the rail's KCL; the RC's 50 nC, 1.4e-5 of a 1 uAh cell, is in it):
+/// the worst error over the stops, in W0, and when.
+fn draining_cell_stepped_rail_error(cap_ah: f64, stops: &[f64]) -> (f64, f64) {
+    let mut p = program(3, vec![battery_with(0, 1, 0, 0.9, 0.0, cap_ah, 1.0, vec![2.0, 0.0, 0.0, 1.0, 5.0]), resistor(1, 1, 0, 200.0), resistor(2, 1, 2, 1000.0), capacitor(3, 2, 0, 1e-8, 0.0)]);
+    p.options.force_stepped = true;
+    let mut rig = Rig::load(&p).unwrap();
+    assert!(!rig.s().stepped.hub_partitions().is_empty(), "the RC's partition is a stepped hub partition");
+    let q = 3600.0 * cap_ah;
+    let rail = |soc: f64, vc: f64| (5.0 * soc / 0.9 + vc / 1000.0) / (1.0 / 0.9 + 1.0 / 200.0 + 1.0 / 1000.0);
+    let f = |soc: f64, vc: f64| {
+        let u = rail(soc, vc);
+        (-(5.0 * soc - u) / (0.9 * q), (u - vc) / 1e-5)
+    };
+    let (mut soc, mut vc, mut t_ref, h) = (1.0f64, 0.0f64, 0.0f64, 5e-7);
+    let w0 = |v: f64| 1e-4 + 1e-3 * v.abs();
+    let (mut worst, mut worst_t) = (0.0f64, 0.0);
+    for &t in stops {
+        while t_ref < t - 1e-12 {
+            let (k1, l1) = f(soc, vc);
+            let (k2, l2) = f(soc + 0.5 * h * k1, vc + 0.5 * h * l1);
+            let (k3, l3) = f(soc + 0.5 * h * k2, vc + 0.5 * h * l2);
+            let (k4, l4) = f(soc + h * k3, vc + h * l3);
+            soc += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            vc += h / 6.0 * (l1 + 2.0 * l2 + 2.0 * l3 + l4);
+            t_ref += h;
+        }
+        rig.advance(t).unwrap();
+        let u = rail(soc, vc);
+        let err = ((rig.v(1) - u).abs() / w0(u)).max((rig.v(2) - vc).abs() / w0(vc));
+        if err > worst {
+            (worst, worst_t) = (err, t);
+        }
+    }
+    (worst, worst_t)
+}
+#[test]
+fn a_draining_cells_stepped_rail_follows_its_e_within_the_step() {
+    // BATRAIL4: the cell's E held at the sync's SoC across a stepped step
+    // (E falling 34 V/s at the start of a 1 uAh cell) put the stepped RC
+    // node 7.72 W0 off the exact ODE at 37.5 ms (6.46 at 22.5 ms). On the
+    // drain's line from the sync (`Hub::cell_norton`'s rate): 0.064 W0, the
+    // RC's lag behind the rail, which is no SoC term (constant from 2.5 ms).
+    let stops: Vec<f64> = (1..=20).map(|k| k as f64 * 2.5e-3).collect();
+    for cap_ah in [1e-6, 1e-5] {
+        let (worst, at) = draining_cell_stepped_rail_error(cap_ah, &stops);
+        eprintln!("BATRAIL4 {cap_ah:e} Ah: worst {worst:.4} W0 at {at} s");
+        assert!(worst < 0.1, "{cap_ah:e} Ah: the stepped rail or RC node {worst:.4} W0 off the exact ODE at {at} s");
+    }
+}

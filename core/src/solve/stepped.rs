@@ -631,6 +631,9 @@ pub(crate) struct CcRail {
     pub rail: usize,
     /// `dir·iLimit` and the setpoint `V`, where CC ends.
     pub dl: f64,
+    /// BATRAIL4: how fast `dl` moves from `t_a` (a cell's `E / r` falling
+    /// with its SoC across the step, `Hub::cell_norton`); 0 on a PSU.
+    pub dl_rate: f64,
     pub v: f64,
     /// Every partition's and direct device's draw as `a + g u` at the last
     /// rail solve, and each stepped hub partition's own share of it.
@@ -755,7 +758,7 @@ impl CcRail {
             CapStep { c: rc.c, esr: rc.esr, q, i }
         });
         let (edge_up, edge_dn) = self.edges_at(u0);
-        CcStep { rail: self.rail, dl: self.dl, v: self.v, a_o: self.a_all - a, g_o: self.g_all - g, a_rate: self.a_rate, t_a: self.t_a, a_from: self.a_from, a_until: self.a_until, u0, coupled, seed: false, cv: false, cap, edge_up, edge_dn }
+        CcStep { rail: self.rail, dl: self.dl, dl_rate: self.dl_rate, v: self.v, a_o: self.a_all - a, g_o: self.g_all - g, a_rate: self.a_rate, t_a: self.t_a, a_from: self.a_from, a_until: self.a_until, u0, coupled, seed: false, cv: false, cap, edge_up, edge_dn }
     }
 }
 
@@ -828,6 +831,8 @@ pub(crate) struct Committed {
 struct CcStep {
     rail: usize,
     dl: f64,
+    /// [`CcRail::dl_rate`]: the cell's `dl` at `t` is [`CcStep::dl_at`].
+    dl_rate: f64,
     v: f64,
     a_o: f64,
     g_o: f64,
@@ -856,6 +861,15 @@ struct CcStep {
 }
 
 impl CcStep {
+    /// The cell's `E / r` at `t` (BATRAIL4, [`CcRail::dl_rate`]): moved from
+    /// the sync's `t_a` on the drain's line; `dl` itself on a PSU.
+    fn dl_at(&self, t: f64) -> f64 {
+        if self.dl_rate == 0.0 {
+            return self.dl;
+        }
+        self.dl + self.dl_rate * (t - self.t_a).max(0.0)
+    }
+
     /// The rest's draw at `t` (R99 (3)): `a_o` moved by the running ramps
     /// to `t`, read inside their span, as the step reads its own boundary
     /// at its own instant (`Bnd::at_time`). Held where the rail last solved,
@@ -1565,7 +1579,7 @@ fn solve_own_two_state(
                     }
                     _ => {
                         g_u += c.g_o;
-                        f += c.g_o * z[ui] + c.a_o - c.dl;
+                        f += c.g_o * z[ui] + c.a_o - c.dl_at(at);
                         if let Some((g, q)) = cap.and_then(|q| q.companion((!c.seed).then_some(h), method)) {
                             g_u += g;
                             f += g * (z[ui] - q);
@@ -1877,7 +1891,7 @@ fn take_cc_two_state(
             }
             _ => {
                 a[row + 2 * n] += cc.g_o;
-                b[2 * n] += cc.dl - cc.a_o_at(at);
+                b[2 * n] += cc.dl_at(at) - cc.a_o_at(at);
                 if let Some((g, q)) = cap.and_then(|c| c.companion((!cc.seed).then_some(h), method)) {
                     a[row + 2 * n] += g;
                     b[2 * n] += g * q;
@@ -1989,7 +2003,7 @@ fn take_cc_step(
                     }
                     _ => {
                         a[row + n] += cc.g_o;
-                        b[n] += cc.dl - cc.a_o_at(at);
+                        b[n] += cc.dl_at(at) - cc.a_o_at(at);
                         if let Some((g, q)) = cap.and_then(|c| c.companion((!cc.seed).then_some(h), method)) {
                             a[row + n] += g;
                             b[n] += g * q;
@@ -6079,7 +6093,7 @@ impl SteppedSolver {
                     // tpl 3: 1.33 mF from the rail to a node 5.5 uF holds,
                     // 5.2e-7 A over the row's draw, the loop's rail 1.4 uV
                     // under the seed's for 50 passes).
-                    sens.i = cc.dl - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
+                    sens.i = cc.dl_at(now) - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
                 } else if let Some(balance) = rail_capacitors(&part.shape, &bnd, &x, u) {
                     let z: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
                     sens.i = balance.draw(&part.shape, live_params, SEED_H, &vc_from, &ic_ctx, &bnd, &z);
@@ -9234,7 +9248,7 @@ mod tests {
     /// rail of R80 (a)): `edges_at` reads the bracket at any rail.
     #[test]
     fn the_edge_bracket_of_a_cc_rail_is_read_at_the_rail_it_is_given() {
-        let rail = CcRail { rail: 1, dl: 0.4, v: 11.0, a_all: 0.0, g_all: 0.0, a_rate: 0.0, t_a: 0.0, a_from: 0.0, a_until: 0.0, own: vec![(0, 0.0, 0.0)], cap: None, edges: vec![4.270625, 4.275, 4.279375] };
+        let rail = CcRail { rail: 1, dl: 0.4, dl_rate: 0.0, v: 11.0, a_all: 0.0, g_all: 0.0, a_rate: 0.0, t_a: 0.0, a_from: 0.0, a_until: 0.0, own: vec![(0, 0.0, 0.0)], cap: None, edges: vec![4.270625, 4.275, 4.279375] };
         // the published rail 4.274999999 sits just below the floor, the rail the
         // committed state was solved with just above it
         assert_eq!(rail.edges_at(4.274999999), (4.275, 4.270625));
@@ -10108,6 +10122,7 @@ impl crate::snapshot::HeapBytes for CcRail {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl_rate, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.a_all, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.g_all, w); }
@@ -10178,6 +10193,7 @@ impl crate::snapshot::HeapBytes for CcStep {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl_rate, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.a_o, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.g_o, w); }
