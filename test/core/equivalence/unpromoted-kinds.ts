@@ -47,14 +47,8 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by P0-MAG, not promoted. The core is within 0.7 W0 of the RK4 truth; classic, which stamps the temperature committed a step earlier, is off by up to 415 W0 at its 1 ms step, so the plain comparison against classic fails by design. Promotion waits for a closed-form (truth) counterpart in the table, R134 (3) (a).",
   },
-  // W3-C, W3-C2. R174: a kind is promoted when every sample is within W0 of its reference. The tl431 was (W3-C2: closed
-  // forms at six cadences, ngspice, fixture 127 and its skeleton) and is promoted; the lm393 is not.
-  {
-    kind: "lm393",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-C as a regime kernel (code 44). Its skeleton, its wave4 cases on the core (5 of 6; the unpowered one declines) and its static goldens pass, but on a Schmitt relaxation oscillator against its piecewise closed form it is within W0 only at a 10 us cadence: coarser cadences reach 2.46 W0 on the levels and 2.7e-2 of a phase on the 4th edge, because the step after each algebraic jump of OUT is backward Euler and the error compounds. It stays unpromoted until step control after output jumps is fixed (W3-D1d's area). Also not ported: the open-supply gating (compile declines), supply-gating chatter and the output_sag diagnostic.",
-  },
+  // W3-C, W3-C2, W3-C3. R174: a kind is promoted when every sample is within W0 of its reference. The tl431 was
+  // (W3-C2) and the lm393 was (W3-C3: the step after a flip restarts the trapezoid), and both are promoted.
   // W3-D2: the breakdown law as a second junction-law form on the diode's path. Not every sample is within W0 of its
   // reference (core/src/solve/breakdown_tests.rs; ship-logs/w3d2/NOTES.md), so neither kind is promoted.
   {

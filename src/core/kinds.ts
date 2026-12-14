@@ -264,9 +264,14 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "max7219",
   // W3-C2 (R174): every sample within W0 of its references: the bisected closed forms at six cadences
   // (core/src/solve/w3c_tests.rs), an ngspice B-source deck of classic's law (test/core/tl431-ngspice.test.ts, worst
-  // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
-  // (test/core/equivalence/unpromoted-kinds.ts).
+  // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases.
   "tl431",
+  // W3-C3 (R174): every sample within W0 of the Schmitt relaxation oscillator's piecewise closed form at six cadences
+  // (worst 0.211 W0, every edge within W0 of IN1- at its crossing; core/src/solve/w3c_tests.rs), an ngspice B-source
+  // deck of classic's law (test/core/lm393-ngspice.test.ts, RMS at most 0.0072 % of the swing), and classic on its
+  // skeleton, the wave4 cases (the unpowered one included) and ls47's output_sag case. Not ported: classic's
+  // supply-gating chatter warning for SUPPLY_GATED_KINDS and its no-supply-return gating (ship-logs/w3c3/NOTES.md).
+  "lm393",
 ]);
 
 /**
