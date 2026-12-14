@@ -766,10 +766,15 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         _ => vec![false; partitions.len()],
     };
     // W1h H4b (R56 6): a winding on the hub rail is not ported (the rail's
-    // segment and CC step carry no inductive state), nor one across a fixed
-    // pair whose voltage moves after load (a ramp, a waveform, the rail): its
-    // closed form holds only for a constant `V`. A coupled inductor with no
-    // free pin has nowhere to keep its two currents. All fall back to classic.
+    // segment and CC step carry no inductive state), nor an inductor across a
+    // fixed pair whose voltage moves after load (a ramp, a waveform, the
+    // rail): it belongs to no partition, and its closed form
+    // (`solve::FixedPairInductor`) holds only for a constant `V`. A coupled
+    // inductor with no free pin has nowhere to keep its two currents. All fall
+    // back to classic. A coupled inductor with a free pin is stepped state of
+    // that pin's partition whatever moves its other winding (P0-MAG): the
+    // partition reads every fixed pin of it (`partition_reads`), so it is
+    // stepped and each step reads that winding's voltage at its own instant.
     for device in &program.devices {
         if device.kind == kinds::COUPLED_INDUCTOR && device.pins.iter().all(|p| fixed[p.node].is_some()) {
             return Err(BoError::unsupported_topology(format!("coupled_inductor (component {}) with every pin on a fixed node: not ported", device.component_index)));
@@ -782,7 +787,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             if rail.is_some_and(|t| u == t.rail || w == t.rail) {
                 return Err(BoError::unsupported_topology(format!("{name} (component {}) with a pin on the hub rail: not ported (R56 6)", device.component_index)));
             }
-            if fixed[u].is_some() && fixed[w].is_some() && (live[u] || live[w] || ramp_node[u] || ramp_node[w]) {
+            if device.kind == kinds::INDUCTOR && fixed[u].is_some() && fixed[w].is_some() && (live[u] || live[w] || ramp_node[u] || ramp_node[w]) {
                 return Err(BoError::unsupported_topology(format!("{name} (component {}) across a fixed pair that moves: its response is not ported (R56 6)", device.component_index)));
             }
         }

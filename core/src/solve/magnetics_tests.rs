@@ -15,6 +15,7 @@ use crate::engine::Engine;
 use crate::error::ERR_UNSUPPORTED_TOPOLOGY;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
+use crate::solve::stepped;
 
 fn pin(node: usize) -> PinRecord {
     PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 }
@@ -273,6 +274,54 @@ fn a_coupled_inductor_with_no_free_pin_or_a_pin_on_the_hub_rail_declines() {
     let psu = dev(kinds::BENCH_PSU, 0, &[1, 0], vec![5.0, 1.0]);
     let on_rail = program(4, vec![psu, dev(kinds::COUPLED_INDUCTOR, 1, &[1, 2, 3, 0], vec![1e-3, 1e-3, 0.9, 0.0, 0.0]), resistor(2, 2, 0, 10.0), resistor(3, 3, 0, 10.0)], Options::default());
     assert_eq!(Engine::load(&on_rail).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
+}
+
+/// A 1 V, 1 kHz sine `signal_gen` with no source resistance (an ideal source
+/// fixing its node, W1h H3b), `pos` on `node`, `neg` on ground.
+fn sine_source(ci: usize, node: usize) -> Device {
+    use crate::kinds::signal_gen_param as sg;
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = 1.0;
+    params[sg::FREQUENCY] = 1000.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::TR] = 1e-6;
+    params[sg::TF] = 1e-6;
+    params[sg::PW] = 5e-4;
+    params[sg::SEED] = 1.0;
+    params[sg::ENABLED] = 1.0;
+    Device { kind: kinds::SIGNAL_GEN, component_index: ci, pins: vec![pin(node), pin(0)], params, blob: vec![0.0] }
+}
+
+#[test]
+fn a_coupled_inductor_whose_primary_a_sine_fixes_steps_its_free_secondary() {
+    // P0-MAG (magnetics-crystal's turns-ratio case): winding 1 (1 mH) straight
+    // across an ideal 1 V, 1 kHz sine, winding 2 (4 mH, k = 0.8) open on node
+    // 2. Only winding 2 has a free pin, so the coupled pair is stepped state
+    // of node 2's partition, which reads the sine at each step's instant. The
+    // node shunt (1e-12 S) is all that loads the secondary, so i2 is about 0
+    // and the winding equations give, from rest at t = 0,
+    //   v2 = (M / L1) v1 = 1.6 sin(wt),  i1 = (1 - cos(wt)) / (w L1).
+    let p = program(3, vec![sine_source(0, 1), dev(kinds::COUPLED_INDUCTOR, 1, &[1, 0, 2, 0], vec![1e-3, 4e-3, 0.8, 0.0, 0.0])], Options::default());
+    let mut e = Engine::load(&p).expect("a coupled inductor with a free winding loads whatever moves its fixed one");
+    let w = 2.0 * std::f64::consts::PI * 1000.0;
+    for k in 1..=40 {
+        let t = k as f64 * 0.1e-3;
+        e.advance(t).unwrap();
+        w0_v(&format!("node 1 (the sine) at {t:e}"), e.voltages()[1], (w * t).sin());
+        w0_v(&format!("v2 at {t:e}"), e.voltages()[2], 1.6 * (w * t).sin());
+        let state = e.device_state(1).unwrap().to_vec();
+        w0_i(&format!("i2 state at {t:e}"), state[1], 0.0);
+        exact(&format!("elementI is winding 1's current at {t:e}"), e.currents()[1], state[0]);
+        // The sine carries winding 1's current (KCL at node 1).
+        exact(&format!("the sine's current at {t:e}"), e.currents()[0], -state[0]);
+        // Winding 1's current is the step controller's integral of v1 / L1:
+        // within 1e-3 of the swing (the controller's relative tolerance,
+        // `stepped::REL_TOL`), not W0 of the truth where it crosses zero
+        // (core/README.md, divergence row P0-MAG-1).
+        let i1 = (1.0 - (w * t).cos()) / (w * 1e-3);
+        assert!((state[0] - i1).abs() <= stepped::REL_TOL * 2.0 / (w * 1e-3), "i1 at {t:e}: got {:e}, want {i1:e}", state[0]);
+    }
 }
 
 // ---- P0-MAG: the line's machinery (capacitor-current work, snapshot, carry) --

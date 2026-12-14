@@ -12732,17 +12732,12 @@
         {
           "describe": "coupled inductor — transformer turns ratio at 1 kHz (transient)",
           "name": "open secondary follows k*sqrt(l2/l1) within 2%",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "coupled_inductor",
             "signal_gen"
           ],
-          "reason": "Ran through the adapter: the core declines it (topology: a coupled_inductor across a fixed pair that moves, R56 6: the signal_gen drives winding 1 directly, so its response is a closed form of a moving pair, not ported). The loaded case beside it, with a series resistor, is portable.",
-          "package": "P0-MAG",
-          "blockedBy": [
-            "P0-SG",
-            "P0-MAG"
-          ]
+          "reason": "P0-MAG: a coupled inductor with a free pin is stepped state of that pin's partition whatever moves its other winding (partition::build); the signal_gen sine across winding 1 is read at each step's instant. Ran through the adapter and passed (core/src/solve/magnetics_tests.rs, a_coupled_inductor_whose_primary_a_sine_fixes_steps_its_free_secondary)."
         },
         {
           "describe": "coupled inductor — transformer turns ratio at 1 kHz (transient)",
@@ -12883,7 +12878,7 @@
             "resistor",
             "coupled_inductor"
           ],
-          "reason": "Ran through the adapter and fails its own 1 uV bound by 0.1 %: |v2 - 1.6 v1| is 1.1541e-6 V at every step, sign flipping once (1.1509e-6 at step 34 against 1.1509e-6 allowed). The t = 0 seed step lets the node shunt (1e-12 S) put 7e-12 A into the open winding; the trapezoid then keeps that leakage-mode offset undamped (L2 (1 - k^2) di2/dt), alternating step to step. 100x inside W0 (100 uV); the test is not loosened (reported to the orchestrator).",
+          "reason": "Ran through the adapter and fails its own 1 uV bound by 0.1 %: |v2 - 1.6 v1| is 1.1541e-6 V at every step, sign flipping once (1.1509e-6 at step 34 against 1.1509e-6 allowed). The t = 0 seed step lets the node shunt (1e-12 S) put 7e-12 A into the open winding; the trapezoid then keeps that leakage-mode offset undamped (L2 (1 - k^2) di2/dt), alternating step to step. 100x inside W0 (100 uV); the test is not loosened (reported to the orchestrator). P0-MAG measured the same offset under backward Euler, since a linear stepped partition always steps the trapezoid or TR-BDF2. The fix is the stepped partition's seed and step, in stepped.rs, which P0-MAG may not edit (core/README.md, Registered divergences, P0-MAG).",
           "package": "P0-MAG",
           "blockedBy": [
             "P0-MAG"

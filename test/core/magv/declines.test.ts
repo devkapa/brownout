@@ -48,7 +48,10 @@ const rows: [string, (n: Net) => void, "load" | "decline", string][] = [
   ["L across a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "decline", MOVES],
   ["L across an ideal signal_gen", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "decline", MOVES],
   ["L across a Norton signal_gen", (n) => { n.add("g", "signal_gen", sine(50), "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "load", ""],
-  ["transformer primary across an ideal signal_gen", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); n.add("rl", "resistor", { resistance: 100 }, "s", "0"); }, "decline", MOVES],
+  ["transformer primary across an ideal signal_gen", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); n.add("rl", "resistor", { resistance: 100 }, "s", "0"); }, "load", ""],
+  // P0-MAG: the secondary's partition holds both winding currents and reads the sine at each step's instant.
+  ["transformer primary across an ideal signal_gen, secondary open", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); }, "load", ""],
+  ["transformer primary across a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); n.add("rl", "resistor", { resistance: 100 }, "s", "0"); }, "load", ""],
   ["L behind R from a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("l1", "inductor", L, "a", "0"); }, "load", ""],
   ["L on a battery rail", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "decline", HUB],
   ["L behind R on a battery rail", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("l1", "inductor", L, "a", "0"); }, "load", ""],
