@@ -7075,16 +7075,12 @@
         {
           "describe": "engine catalog model identity",
           "name": "does not borrow package quiescent current from a kind-mismatched UID",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "voltage_source"
           ],
-          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but a catalog part with a thermal identity (reg-7805, lm317 uids) declines unsupported-feature:thermal: the regulator's thermal record (dissipation, 150/135 C shutdown read one step late, Q-W3-69) is not built yet. Verified on the core (W3-R trial).",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) with the regulator's thermal record (W3R6: classic's SE:8213 drive, its shutdown forcing OFF at the crossing) and passes (ship-logs/w3r/w3r6-suites.log)."
         }
       ]
     },
@@ -8295,7 +8291,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but a catalog part with a thermal identity (reg-7805, lm317 uids) declines unsupported-feature:thermal: the regulator's thermal record (dissipation, 150/135 C shutdown read one step late, Q-W3-69) is not built yet. Verified on the core (W3-R trial).",
+          "reason": "W3-R: the core heats the regulator (W3R6) but this case asserts classic's one 25 s step: its 0.25 W catalog `resistor` load at 5 W latches resistor_overload at the step's end, so classic heats the 7805 at 7 W for all 25 s and trips. The core latches the load at its crossing, 53 ms in (classic at 10 ms steps: 60 ms), so the 7805 stays near 27 C at the Iq loss and never trips (ship-logs/w3r/probe-tep-7805.log). Classic at fine steps agrees with the core; the case needs a load that does not burn out, or a ruling (R174).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
@@ -8696,31 +8692,23 @@
         },
         {
           "name": "'7805' — OFF pass path leaves an externally biased output high-impedance with zero pass current",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ],
-          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but this case's part carries a thermal identity and the core declines it (unsupported-feature:thermal:reg) until the regulator's thermal record lands (W3R2 item 3, not done). 2ce3063 listed it portable by mistake; it fell back to classic there too (w3r2-suites.log)."
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) with the regulator's thermal record (W3R6: classic's SE:8213 drive, its shutdown forcing OFF at the crossing) and passes (ship-logs/w3r/w3r6-suites.log)."
         },
         {
           "name": "'LM317' — OFF pass path leaves an externally biased output high-impedance with zero pass current",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ],
-          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but this case's part carries a thermal identity and the core declines it (unsupported-feature:thermal:reg) until the regulator's thermal record lands (W3R2 item 3, not done). 2ce3063 listed it portable by mistake; it fell back to classic there too (w3r2-suites.log)."
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) with the regulator's thermal record (W3R6: classic's SE:8213 drive, its shutdown forcing OFF at the crossing) and passes (ship-logs/w3r/w3r6-suites.log)."
         },
         {
           "describe": "7805 — CC mode: 9 V in, 2 Ω load (unlimited would be 2.5 A)",
