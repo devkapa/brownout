@@ -85,6 +85,14 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0). It waits for transistor_overcurrent with bjt_npn.",
   },
+  // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
+  // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
+  {
+    kind: "raspberry_pi_pico",
+    ruling: "R174",
+    reason:
+      "3V3 back-fed regulator not ported (W7-R7g); blocked on N1V-K (charged kernels on a sliding supply). Implemented by W7-R7d (kind 102; the corpus boards agree with classic, 5 of 5), but it is not promoted until the regulator lands: its skeleton, a bench supply on the 3V3 pin with USB off, is declined with topology:ic-pins:u.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */
