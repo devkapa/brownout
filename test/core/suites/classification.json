@@ -15069,13 +15069,13 @@
         {
           "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
           "name": "returns to REG once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "reason": "W3R3: runs on the core and passes (w3r3-ccexit-all.log). The regulator's branch unknown x[k] is an internal node with classic's constraint row, so REG/DROPOUT hold their target exactly and the entry clamp reads classic's own current (the 1e9 S servo's 2e-10 A DC error kept these loads out of CC).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
@@ -15298,34 +15298,36 @@
         {
           "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
           "name": "'linear_reg' keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "reason": "W3R3: runs on the core within W0 but not the case's pin, which is classic's fixed-step backward Euler truncation (5e-8 A / 5e-10 V, tighter than W0). The core integrates the continuous trajectory: classic at h/10 and h/100 converges onto the core's value (ship-logs/w3r/probe-trunc.log: linear_reg i(4.05 ms) classic 0.0951466 at h, 0.0951232 at h/100, continuous 0.0951229, core 0.0951300; lm317 v(1 ms) classic 1.963906588 at h, 1.963956312 at h/100, core 1.963956814; old-exit v(1 us) classic 4.998004789 at h, continuous 4.998002398, core 4.998002399).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
-          ]
+          ],
+          "disposition": "classic-internal"
         },
         {
           "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
           "name": "lm317 keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "reason": "W3R3: runs on the core within W0 but not the case's pin, which is classic's fixed-step backward Euler truncation (5e-8 A / 5e-10 V, tighter than W0). The core integrates the continuous trajectory: classic at h/10 and h/100 converges onto the core's value (ship-logs/w3r/probe-trunc.log: linear_reg i(4.05 ms) classic 0.0951466 at h, 0.0951232 at h/100, continuous 0.0951229, core 0.0951300; lm317 v(1 ms) classic 1.963906588 at h, 1.963956312 at h/100, core 1.963956814; old-exit v(1 us) classic 4.998004789 at h, continuous 4.998002398, core 4.998002399).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
-          ]
+          ],
+          "disposition": "classic-internal"
         },
         {
           "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
@@ -15370,18 +15372,19 @@
         {
           "describe": "'linear_reg': 100 uF output capacitor discharging through the old exit window",
           "name": "holds reg 2 on every fixed step from the load step on, on the 0.6.1 trajectory",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "reason": "W3R3: runs on the core within W0 but not the case's pin, which is classic's fixed-step backward Euler truncation (5e-8 A / 5e-10 V, tighter than W0). The core integrates the continuous trajectory: classic at h/10 and h/100 converges onto the core's value (ship-logs/w3r/probe-trunc.log: linear_reg i(4.05 ms) classic 0.0951466 at h, 0.0951232 at h/100, continuous 0.0951229, core 0.0951300; lm317 v(1 ms) classic 1.963906588 at h, 1.963956312 at h/100, core 1.963956814; old-exit v(1 us) classic 4.998004789 at h, continuous 4.998002398, core 4.998002399).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
-          ]
+          ],
+          "disposition": "classic-internal"
         },
         {
           "describe": "'linear_reg': 100 uF output capacitor discharging through the old exit window",
@@ -15478,14 +15481,14 @@
         {
           "describe": "'lm317 20 ppm over' with 100 uF on the output",
           "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "reason": "W3R3: runs on the core and passes (w3r3-ccexit-all.log). The regulator's branch unknown x[k] is an internal node with classic's constraint row, so REG/DROPOUT hold their target exactly and the entry clamp reads classic's own current (the 1e9 S servo's 2e-10 A DC error kept these loads out of CC).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
@@ -15502,13 +15505,13 @@
         {
           "describe": "linear_reg a millionth over its limit, no capacitor",
           "name": "holds CC at exactly 1 A when the load is 0.00000100001 over (fixed and headless)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "reason": "W3R3: runs on the core and passes (w3r3-ccexit-all.log). The regulator's branch unknown x[k] is an internal node with classic's constraint row, so REG/DROPOUT hold their target exactly and the entry clamp reads classic's own current (the 1e9 S servo's 2e-10 A DC error kept these loads out of CC).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
@@ -15517,13 +15520,13 @@
         {
           "describe": "linear_reg a millionth over its limit, no capacitor",
           "name": "holds CC at exactly 1 A when the load is 0.0000010001 over (fixed and headless)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "reason": "W3R3: runs on the core and passes (w3r3-ccexit-all.log). The regulator's branch unknown x[k] is an internal node with classic's constraint row, so REG/DROPOUT hold their target exactly and the entry clamp reads classic's own current (the 1e9 S servo's 2e-10 A DC error kept these loads out of CC).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
