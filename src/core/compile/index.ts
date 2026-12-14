@@ -47,6 +47,7 @@ import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
 import { compileBreakdownDiode, compileDiode } from "./diodes.js";
 import { compileLm393, compileTl431 } from "./comparators.js";
+import { compileRegulator } from "./regulators.js";
 import { compileBjt } from "./transistors.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
@@ -754,6 +755,24 @@ export function compileCircuit(
             ? compileLm393(built, openKeys, component)
             : // A non-finite ambient is already a reason above; the placeholder keeps the record finite.
               compileTl431(built, openKeys, component, Number.isFinite(ambientC) ? ambientC : AMBIENT_DEFAULT_C);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // `linear_reg` (code 115) and `lm317` (code 116), W3-R: one regime
+      // kernel record each (compile/regulators.ts), the datum as a fourth pin.
+      case "linear_reg":
+      case "lm317": {
+        const result = compileRegulator(built, openKeys, component);
         if (!result.ok) {
           reasons.add(result.reason);
           return;

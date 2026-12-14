@@ -139,6 +139,10 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // compile/comparators.ts, core/src/devices/comparator.rs and shunt_ref.rs.
   "lm393",
   "tl431",
+  // W3-R: the linear regulators (codes 115 and 116, one regime kernel), compile/regulators.ts,
+  // core/src/devices/regulator.rs.
+  "linear_reg",
+  "lm317",
   // W3-D2, landed and not promoted: the zener and the TVS (codes 37, 38), the breakdown law as a second junction-law
   // form on the same path (compile/diodes.ts, core/src/devices/breakdown.rs).
   "zener_diode",
@@ -369,6 +373,9 @@ export const CORE_KIND_CODES = {
   // W3-C2: the tl431 has no supply range, so it is outside the 40-89 IC block compile/thermal.ts scans for
   // `vcc_range` (112 and 113 are W3-T2's MOSFETs).
   tl431: 114,
+  // W3-R: the linear regulators, one regime kernel; no supply range, so outside the IC block.
+  linear_reg: 115,
+  lm317: 116,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -721,6 +728,9 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   // params `[ambient_c]`. No blob, no slots.
   [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
+  // W3-R: pins `[in, gnd|adj, out, datum]`, params `[vreg, vdropout, iLimit, iq, r_pull]`.
+  [CORE_KIND_CODES.linear_reg, { pins: 4, pinsMax: 4, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.lm317, { pins: 4, pinsMax: 4, params: 5, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],

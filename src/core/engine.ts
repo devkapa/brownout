@@ -215,6 +215,10 @@ const EMPTY_STATE_LAYOUT = [] as const;
  * and output delay slots, are not read through it). Bits read 0 or 1, registers as whole numbers.
  */
 const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
+  // W3-R: a linear regulator's committed regime, classic's `icState.reg` (0 REG, 1 DROPOUT, 2 CC, 3 OFF), held by
+  // its regime kernel (core/src/solve/mod.rs `regulator_device_state`).
+  linear_reg: ["reg"],
+  lm317: ["reg"],
   "74hc595": ["shift", "latch"],
   "74hc165": ["shift"],
   cd4017: ["count"],
@@ -1378,7 +1382,8 @@ export class CoreEngine implements EngineReadout {
    * as classic creates no entry. W4AVR-47: the clocked ICs of
    * `IC_STATE_LAYOUT` read their registers under classic's keys (a 595's
    * `{ shift, latch }`, ...), without classic's clock histories and delay
-   * slots. Every other kind is `undefined`: the rest of classic's IC
+   * slots. W3-R: `linear_reg` and `lm317` read `{ reg }`, the regime their
+   * kernel holds. Every other kind is `undefined`: the rest of classic's IC
    * `icState` objects are not mirrored (W1f Q11). Not on `EngineReadout`,
    * for the same reason as `getBatteryState`.
    */

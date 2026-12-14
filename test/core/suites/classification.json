@@ -7080,7 +7080,7 @@
             "linear_reg",
             "voltage_source"
           ],
-          "reason": "W3. Verified by running against the core (W1g): load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg).",
+          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but a catalog part with a thermal identity (reg-7805, lm317 uids) declines unsupported-feature:thermal: the regulator's thermal record (dissipation, 150/135 C shutdown read one step late, Q-W3-69) is not built yet. Verified on the core (W3-R trial).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
@@ -8295,7 +8295,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3. Verified by running against the core (W1g): load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). The 7805 is W3 (W1g point 19.3).",
+          "reason": "W3-R: the regulator runs on the core (linear_reg/lm317, codes 115/116), but a catalog part with a thermal identity (reg-7805, lm317 uids) declines unsupported-feature:thermal: the regulator's thermal record (dissipation, 150/135 C shutdown read one step late, Q-W3-69) is not built yet. Verified on the core (W3-R trial).",
           "package": "W3-R",
           "blockedBy": [
             "W3-R"
@@ -8553,487 +8553,363 @@
         {
           "describe": "7805 — REG mode: 9 V in, 100 Ω load",
           "name": "Vout = 5.0 V ± 50 mV (REG constraint)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — REG mode: 9 V in, 100 Ω load",
           "name": "I_load = 50 mA ± 5 mA (Vout/Rload = 5.0/100)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — REG mode: 9 V in, 100 Ω load",
           "name": "elementI[reg] ≈ I_load: input current ≈ output current",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — REG mode: 9 V in, 100 Ω load",
           "name": "engine converged (no NaN in net voltages)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — DROPOUT mode: 6 V in (headroom < 7 V)",
           "name": "Vout ≈ 4.0 V ± 100 mV (DROPOUT: Vin − vdropout = 6−2 = 4.0 V)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — DROPOUT mode: 6 V in (headroom < 7 V)",
           "name": "Vout < 5.0 V (confirms it is NOT regulating at nominal)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "name": "7805 — unpowered/low-input behaviour never creates a negative output at Vin=0 V",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "name": "7805 — unpowered/low-input behaviour never creates a negative output at Vin=1 V",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "name": "7805 — unpowered/low-input behaviour never creates a negative output at Vin=2 V",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — same-solve input headroom transitions",
           "name": "turns the pass path off in the same accepted step when IN is disconnected",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — same-solve input headroom transitions",
           "name": "cold-loads a disconnected seed directly into a bounded OFF solution",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — same-solve input headroom transitions",
           "name": "enters 4 V dropout on the first 10 V → 6 V step and restores 5 V without an 8 V frame",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — same-solve input headroom transitions",
           "name": "restores regulation in the first accepted step after reconnecting IN",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "name": "'7805' — OFF pass path leaves an externally biased output high-impedance with zero pass current",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "name": "'LM317' — OFF pass path leaves an externally biased output high-impedance with zero pass current",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — CC mode: 9 V in, 2 Ω load (unlimited would be 2.5 A)",
           "name": "I ≈ 1.0 A ± 0.1 A (CC clamp = iLimit)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — CC mode: 9 V in, 2 Ω load (unlimited would be 2.5 A)",
           "name": "Vout ≈ 2.0 V ± 0.2 V (I×Rload = 1.0×2 = 2.0 V in CC)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — CC mode: 9 V in, 2 Ω load (unlimited would be 2.5 A)",
           "name": "Vout < 5.0 V (confirms current-limited, not regulating at nominal)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
           "name": "bounds the first accepted recovery step at 5 V when load eases to 100 Ω",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
+          "disposition": "classic-internal"
         },
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
           "name": "keeps a near-open 1 GΩ output bounded on the first accepted step",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
+          "disposition": "classic-internal"
         },
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
           "name": "holds 5 V when an SPST opens the load, without an RSHUNT-voltage frame",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "linear_reg",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
+          "disposition": "classic-internal"
         },
         {
           "describe": "7805 — RECOVERY: CC → REG when load eases",
           "name": "enters CC within the first accepted step after a 100 Ω → 2 Ω load switch",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — same-step recovery from current limit",
           "name": "recovers into its divider-defined 5 V compliance without a ~96 V near-open step",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "Reads classic's own snapshot map (saveState().failureStress, keyed by part id), which the core's opaque snapshot does not expose; the regulator runs on the core since W3-R (ran through the adapter: 'Cannot read properties of undefined (reading \"get\")').",
+          "disposition": "classic-internal"
         },
         {
           "describe": "LM317 — same-step recovery from current limit",
           "name": "enters its 100 mA limit in the same solve as a near-open → 10 Ω switch",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — same-step recovery from current limit",
           "name": "recovers at the divider setpoint when a downstream SPST opens",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — same-solve input headroom transitions",
           "name": "turns off without driving an isolated IN node when input power is removed",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — same-solve input headroom transitions",
           "name": "cold-loads a disconnected adjustable-regulator seed into OFF",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — same-solve input headroom transitions",
           "name": "enters dropout on the first 10 V → 6 V step and restores the divider setpoint",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — same-solve input headroom transitions",
           "name": "restores regulation in the first accepted step after reconnecting IN",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "AMS1117-3.3 — REG mode: 5 V in, 100 Ω load",
           "name": "Vout = 3.3 V ± 50 mV (REG constraint)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "linear_reg",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:linear_reg). A 7805 / AMS1117 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — adjustable: 12 V in, R1=240 Ω, R2=720 Ω → 5.0 V out",
           "name": "Vout = 5.0 V ± 100 mV (1.25 × (1+720/240) = 1.25×4 = 5.0 V)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "LM317 — adjustable: 12 V in, R1=240 Ω, R2=720 Ω → 5.0 V out",
           "name": "V_out − V_adj ≈ 1.25 V ± 50 mV (internal Vref constraint)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm317",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm317). A LM317 regulator case; linear_reg and lm317 are W3-R.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
         },
         {
           "describe": "bench_psu — CC fold: V=10, iLimit=0.5 A, 2 Ω load",
@@ -15073,6 +14949,589 @@
             "voltage_source"
           ],
           "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/regulator-cc-exit.test.ts",
+      "cases": [
+        {
+          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
+          "name": "holds reg 2 on every fixed step",
+          "status": "not-yet",
+          "kinds": [
+            "dcdc_converter",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
+          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
+          "name": "returns to REG once the load lightens under the limit (fixed steps)",
+          "status": "not-yet",
+          "kinds": [
+            "dcdc_converter",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
+          "name": "returns to REG once the load lightens under the limit (headless runner)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
+          "name": "holds reg 2 on every fixed step",
+          "status": "portable",
+          "kinds": [
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
+          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
+          "name": "returns to REG once the load lightens under the limit (fixed steps)",
+          "status": "portable",
+          "kinds": [
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
+          "name": "returns to REG once the load lightens under the limit (headless runner)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
+          "name": "holds reg 2 on every fixed step",
+          "status": "portable",
+          "kinds": [
+            "lm317",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
+          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
+          "name": "returns to REG once the load lightens under the limit (fixed steps)",
+          "status": "not-yet",
+          "kinds": [
+            "lm317",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
+          "name": "returns to REG once the load lightens under the limit (headless runner)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
+          "name": "holds reg 2 on every fixed step",
+          "status": "portable",
+          "kinds": [
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
+          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
+          "name": "returns to DROPOUT once the load lightens under the limit (fixed steps)",
+          "status": "portable",
+          "kinds": [
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
+          "name": "returns to DROPOUT once the load lightens under the limit (headless runner)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
+          "name": "holds reg 2 on every fixed step",
+          "status": "not-yet",
+          "kinds": [
+            "dcdc_converter",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
+          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
+          "name": "returns to DROPOUT once the load lightens under the limit (fixed steps)",
+          "status": "not-yet",
+          "kinds": [
+            "dcdc_converter",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
+          "name": "returns to DROPOUT once the load lightens under the limit (headless runner)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg, 1 A into 4.97 ohm, input …': CC to DROPOUT without a reload",
+          "name": "goes straight from CC to DROPOUT on the step the ceiling falls under the CC output (fixed 0.1 ms steps)",
+          "status": "portable",
+          "kinds": [
+            "linear_reg",
+            "pulse_source",
+            "resistor"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'linear_reg, 1 A into 4.97 ohm, input …': CC to DROPOUT without a reload",
+          "name": "goes straight from CC to DROPOUT, once the ceiling reaches the CC output, under the headless runner",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'dcdc-buck-5v, 0.5 A into 14.8 ohm, in…': CC to DROPOUT without a reload",
+          "name": "goes straight from CC to DROPOUT on the step the ceiling falls under the CC output (fixed 0.1 ms steps)",
+          "status": "not-yet",
+          "kinds": [
+            "dcdc_converter",
+            "pulse_source",
+            "resistor"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc-buck-5v, 0.5 A into 14.8 ohm, in…': CC to DROPOUT without a reload",
+          "name": "goes straight from CC to DROPOUT, once the ceiling reaches the CC output, under the headless runner",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'dcdc_converter': LED load slightly over the limit",
+          "name": "holds reg 2 on every fixed step, then returns to REG when the LED's resistor grows",
+          "status": "not-yet",
+          "kinds": [
+            "dcdc_converter",
+            "led",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc_converter': LED load slightly over the limit",
+          "name": "runs 50 ms under the headless runner without rejected steps, then returns to REG",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg': LED load slightly over the limit",
+          "name": "holds reg 2 on every fixed step, then returns to REG when the LED's resistor grows",
+          "status": "portable",
+          "kinds": [
+            "led",
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'linear_reg': LED load slightly over the limit",
+          "name": "runs 50 ms under the headless runner without rejected steps, then returns to REG",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'lm317': LED load slightly over the limit",
+          "name": "holds reg 2 on every fixed step, then returns to REG when the LED's resistor grows",
+          "status": "portable",
+          "kinds": [
+            "led",
+            "lm317",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel, codes 115/116) and passes (ship-logs/w3r/trial4.log)."
+        },
+        {
+          "describe": "'lm317': LED load slightly over the limit",
+          "name": "runs 50 ms under the headless runner without rejected steps, then returns to REG",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
+          "name": "'dcdc_converter' keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "dcdc_converter",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
+          "name": "'linear_reg' keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
+          "name": "lm317 keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "lm317",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
+          "name": "'dcdc_converter' changes regime once under the headless runner, at the setpoint",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
+          "name": "'lm317' changes regime once under the headless runner, at the setpoint",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'dcdc_converter': 100 uF output capacitor discharging through the old exit window",
+          "name": "holds reg 2 on every fixed step from the load step on, on the 0.6.1 trajectory",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "dcdc_converter",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc_converter': 100 uF output capacitor discharging through the old exit window",
+          "name": "runs 50 ms of the discharge under the headless runner without flicker",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg': 100 uF output capacitor discharging through the old exit window",
+          "name": "holds reg 2 on every fixed step from the load step on, on the 0.6.1 trajectory",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "'linear_reg': 100 uF output capacitor discharging through the old exit window",
+          "name": "runs 50 ms of the discharge under the headless runner without flicker",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'dcdc_converter 0.2% over' with 100 uF on the output",
+          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "dcdc_converter",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds dcdc_converter, not on the core yet.",
+          "package": "W3-X",
+          "blockedBy": [
+            "W3-X"
+          ]
+        },
+        {
+          "describe": "'dcdc_converter 0.2% over' with 100 uF on the output",
+          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg 0.2% over' with 100 uF on the output",
+          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "'linear_reg 0.2% over' with 100 uF on the output",
+          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'lm317 21% over' with 100 uF on the output",
+          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "lm317",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "'lm317 21% over' with 100 uF on the output",
+          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'linear_reg 20 ppm over' with 100 uF on the output",
+          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "'linear_reg 20 ppm over' with 100 uF on the output",
+          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "'lm317 20 ppm over' with 100 uF on the output",
+          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "lm317",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "'lm317 20 ppm over' with 100 uF on the output",
+          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "linear_reg a millionth over its limit, no capacitor",
+          "name": "holds CC at exactly 1 A when the load is 0.00000100001 over (fixed and headless)",
+          "status": "not-yet",
+          "kinds": [
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
+        },
+        {
+          "describe": "linear_reg a millionth over its limit, no capacitor",
+          "name": "holds CC at exactly 1 A when the load is 0.0000010001 over (fixed and headless)",
+          "status": "not-yet",
+          "kinds": [
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-R: runs on the core (linear_reg/lm317 regime kernel) and fails: see trial4.log for the assertion. The kernel holds REG/DROPOUT by a 1e9 S Norton servo (no internal unknown before N2) and enters CC at the step's located crossing, not inside the solve as classic's per-solve entry clamp does; the case's 1e-9-level or first-10-ns-step assertions are tighter than that. Verified on the core (W3-R trial, ship-logs/w3r/trial4.log).",
+          "package": "W3-R",
+          "blockedBy": [
+            "W3-R"
+          ]
         }
       ]
     }
@@ -21996,621 +22455,6 @@
           ],
           "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
           "disposition": "host-selects-engine"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/regulator-cc-exit.test.ts",
-      "cases": [
-        {
-          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
-          "name": "holds reg 2 on every fixed step",
-          "status": "not-yet",
-          "kinds": [
-            "dcdc_converter",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
-          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
-          "name": "returns to REG once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
-          "kinds": [
-            "dcdc_converter",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
-          "name": "returns to REG once the load lightens under the limit (headless runner)",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
-          "name": "holds reg 2 on every fixed step",
-          "status": "not-yet",
-          "kinds": [
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
-          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
-          "name": "returns to REG once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
-          "kinds": [
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg, 12 V -> 5 V, 1 A': slight overload",
-          "name": "returns to REG once the load lightens under the limit (headless runner)",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
-          "name": "holds reg 2 on every fixed step",
-          "status": "not-yet",
-          "kinds": [
-            "lm317",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm317, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
-          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
-          "name": "returns to REG once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
-          "kinds": [
-            "lm317",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm317, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'lm317, 12 V in, 240/720 ohm divider, …': slight overload",
-          "name": "returns to REG once the load lightens under the limit (headless runner)",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
-          "name": "holds reg 2 on every fixed step",
-          "status": "not-yet",
-          "kinds": [
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
-          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
-          "name": "returns to DROPOUT once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
-          "kinds": [
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg in dropout, 6 V in (4 V ce…': slight overload",
-          "name": "returns to DROPOUT once the load lightens under the limit (headless runner)",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
-          "name": "holds reg 2 on every fixed step",
-          "status": "not-yet",
-          "kinds": [
-            "dcdc_converter",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
-          "name": "runs 50 ms under the headless runner without rejected steps, reg 2 on every step",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
-          "name": "returns to DROPOUT once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
-          "kinds": [
-            "dcdc_converter",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
-          "name": "returns to DROPOUT once the load lightens under the limit (headless runner)",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg, 1 A into 4.97 ohm, input …': CC to DROPOUT without a reload",
-          "name": "goes straight from CC to DROPOUT on the step the ceiling falls under the CC output (fixed 0.1 ms steps)",
-          "status": "not-yet",
-          "kinds": [
-            "linear_reg",
-            "pulse_source",
-            "resistor"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg, 1 A into 4.97 ohm, input …': CC to DROPOUT without a reload",
-          "name": "goes straight from CC to DROPOUT, once the ceiling reaches the CC output, under the headless runner",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'dcdc-buck-5v, 0.5 A into 14.8 ohm, in…': CC to DROPOUT without a reload",
-          "name": "goes straight from CC to DROPOUT on the step the ceiling falls under the CC output (fixed 0.1 ms steps)",
-          "status": "not-yet",
-          "kinds": [
-            "dcdc_converter",
-            "pulse_source",
-            "resistor"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc-buck-5v, 0.5 A into 14.8 ohm, in…': CC to DROPOUT without a reload",
-          "name": "goes straight from CC to DROPOUT, once the ceiling reaches the CC output, under the headless runner",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'dcdc_converter': LED load slightly over the limit",
-          "name": "holds reg 2 on every fixed step, then returns to REG when the LED's resistor grows",
-          "status": "not-yet",
-          "kinds": [
-            "dcdc_converter",
-            "led",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc_converter': LED load slightly over the limit",
-          "name": "runs 50 ms under the headless runner without rejected steps, then returns to REG",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg': LED load slightly over the limit",
-          "name": "holds reg 2 on every fixed step, then returns to REG when the LED's resistor grows",
-          "status": "not-yet",
-          "kinds": [
-            "led",
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg': LED load slightly over the limit",
-          "name": "runs 50 ms under the headless runner without rejected steps, then returns to REG",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'lm317': LED load slightly over the limit",
-          "name": "holds reg 2 on every fixed step, then returns to REG when the LED's resistor grows",
-          "status": "not-yet",
-          "kinds": [
-            "led",
-            "lm317",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm317, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'lm317': LED load slightly over the limit",
-          "name": "runs 50 ms under the headless runner without rejected steps, then returns to REG",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
-          "name": "'dcdc_converter' keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "dcdc_converter",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
-          "name": "'linear_reg' keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
-          "name": "lm317 keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "lm317",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm317, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
-          "name": "'dcdc_converter' changes regime once under the headless runner, at the setpoint",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
-          "name": "'lm317' changes regime once under the headless runner, at the setpoint",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'dcdc_converter': 100 uF output capacitor discharging through the old exit window",
-          "name": "holds reg 2 on every fixed step from the load step on, on the 0.6.1 trajectory",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "dcdc_converter",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc_converter': 100 uF output capacitor discharging through the old exit window",
-          "name": "runs 50 ms of the discharge under the headless runner without flicker",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg': 100 uF output capacitor discharging through the old exit window",
-          "name": "holds reg 2 on every fixed step from the load step on, on the 0.6.1 trajectory",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg': 100 uF output capacitor discharging through the old exit window",
-          "name": "runs 50 ms of the discharge under the headless runner without flicker",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'dcdc_converter 0.2% over' with 100 uF on the output",
-          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "dcdc_converter",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
-        },
-        {
-          "describe": "'dcdc_converter 0.2% over' with 100 uF on the output",
-          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg 0.2% over' with 100 uF on the output",
-          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg 0.2% over' with 100 uF on the output",
-          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'lm317 21% over' with 100 uF on the output",
-          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "lm317",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm317, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'lm317 21% over' with 100 uF on the output",
-          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'linear_reg 20 ppm over' with 100 uF on the output",
-          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'linear_reg 20 ppm over' with 100 uF on the output",
-          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "'lm317 20 ppm over' with 100 uF on the output",
-          "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "lm317",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm317, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "'lm317 20 ppm over' with 100 uF on the output",
-          "name": "runs 50 ms under the headless runner in CC from the load step, at exactly the limit",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
-          "disposition": "host-selects-engine"
-        },
-        {
-          "describe": "linear_reg a millionth over its limit, no capacitor",
-          "name": "holds CC at exactly 1 A when the load is 0.00000100001 over (fixed and headless)",
-          "status": "not-yet",
-          "kinds": [
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
-        },
-        {
-          "describe": "linear_reg a millionth over its limit, no capacitor",
-          "name": "holds CC at exactly 1 A when the load is 0.0000010001 over (fixed and headless)",
-          "status": "not-yet",
-          "kinds": [
-            "linear_reg",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds linear_reg, not on the core yet.",
-          "package": "W3-R",
-          "blockedBy": [
-            "W3-R"
-          ]
         }
       ]
     },

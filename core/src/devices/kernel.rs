@@ -33,6 +33,7 @@ use crate::shared::Shared;
 use crate::solve::{pin_voltage, Bnd, DynPin};
 use crate::devices::comparator::Lm393;
 use crate::devices::shunt_ref::Tl431;
+use crate::devices::regulator::Regulator;
 
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
@@ -911,6 +912,8 @@ pub(crate) enum KernelFamily {
     /// W3-C: the lm393 (a regime kind) and the tl431 (smooth).
     Lm393,
     Tl431,
+    /// W3-R: `linear_reg` and `lm317`, one regime kernel (`devices::regulator`).
+    Regulator,
 }
 
 impl Clone for KernelFamily {
@@ -970,6 +973,7 @@ pub(crate) struct KernelSet {
     pub test_comparators: Shared<[Placed<TestComparator>]>,
     pub lm393: Shared<[Placed<Lm393>]>,
     pub tl431: Shared<[Placed<Tl431>]>,
+    pub regulators: Shared<[Placed<Regulator>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -992,6 +996,7 @@ macro_rules! for_each_kernel {
         }
         for $p in _set.lm393.iter() $body
         for $p in _set.tl431.iter() $body
+        for $p in _set.regulators.iter() $body
     }};
 }
 
@@ -1016,6 +1021,7 @@ macro_rules! for_each_regime_mut {
         }
         regime_family_mut(&mut _set.lm393, |$p| $body);
         regime_family_mut(&mut _set.tl431, |$p| $body);
+        regime_family_mut(&mut _set.regulators, |$p| $body);
     }};
 }
 
@@ -1067,6 +1073,7 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_COMPARATOR_KIND => Some(KernelFamily::TestComparator),
         crate::kinds::LM393 => Some(KernelFamily::Lm393),
         crate::kinds::TL431 => Some(KernelFamily::Tl431),
+        crate::kinds::LINEAR_REG | crate::kinds::LM317 => Some(KernelFamily::Regulator),
         _ => None,
     }
 }
@@ -1126,6 +1133,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES > 1,
         Some(KernelFamily::Lm393) => Lm393::REGIMES > 1,
         Some(KernelFamily::Tl431) => Tl431::REGIMES > 1,
+        Some(KernelFamily::Regulator) => Regulator::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         None => false,
     }
@@ -1153,6 +1161,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES,
         Some(KernelFamily::Lm393) => Lm393::REGIMES,
         Some(KernelFamily::Tl431) => Tl431::REGIMES,
+        Some(KernelFamily::Regulator) => Regulator::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
         None => 1,
     }
@@ -1180,6 +1189,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestComparator) => TestComparator::DYNAMIC,
         Some(KernelFamily::Lm393) => Lm393::DYNAMIC,
         Some(KernelFamily::Tl431) => Tl431::DYNAMIC,
+        Some(KernelFamily::Regulator) => Regulator::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         None => false,
     }
@@ -1208,6 +1218,7 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestComparator => Some(TestComparator::T),
         KernelFamily::Lm393 => Some(Lm393::T),
         KernelFamily::Tl431 => Some(Tl431::T),
+        KernelFamily::Regulator => Some(Regulator::T),
         KernelFamily::Bjt => Some(Bjt::T),
     }
 }
@@ -1262,6 +1273,9 @@ impl KernelSet {
         for (i, p) in self.tl431.iter().enumerate() {
             out.push((KernelFamily::Tl431, i as u32, p.pins[..Tl431::T].iter().map(|q| q.node).collect()));
         }
+        for (i, p) in self.regulators.iter().enumerate() {
+            out.push((KernelFamily::Regulator, i as u32, p.pins[..Regulator::T].iter().map(|q| q.node).collect()));
+        }
         out
     }
 
@@ -1288,6 +1302,7 @@ impl KernelSet {
             KernelFamily::TestComparator => self.test_comparators[index as usize].terminal_current(t, voltages),
             KernelFamily::Lm393 => self.lm393[index as usize].terminal_current(t, voltages),
             KernelFamily::Tl431 => self.tl431[index as usize].terminal_current(t, voltages),
+            KernelFamily::Regulator => self.regulators[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
         }
     }
@@ -1848,6 +1863,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_comparators: Vec<Placed<TestComparator>>,
         lm393: Vec<Placed<Lm393>>,
         tl431: Vec<Placed<Tl431>>,
+        regulators: Vec<Placed<Regulator>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1873,14 +1889,15 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestComparator) => v.test_comparators.push(Placed::new(d, device, TestComparator::from_params(&device.params), &resolve)),
                 Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_params(&device.params), &resolve)),
                 Some(KernelFamily::Tl431) => v.tl431.push(Placed::new(d, device, Tl431::from_params(&device.params), &resolve)),
+                Some(KernelFamily::Regulator) => v.regulators.push(Placed::new(d, device, Regulator::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
+    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), regulators: v.regulators.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
+    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), regulators: v.regulators.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2664,7 +2681,7 @@ mod tests {
     #[test]
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
         // W3-C landed the lm393 and the tl431, W3-T1 the BJTs; every other kind waits for its package.
-        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP];
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LINEAR_REG, crate::kinds::LM317];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -2724,6 +2741,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_comparators, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lm393, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tl431, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.regulators, w); }
         n
     }
 }

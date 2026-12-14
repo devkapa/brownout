@@ -55,6 +55,19 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-C as a regime kernel (code 44). Its skeleton, its wave4 cases on the core (5 of 6; the unpowered one declines) and its static goldens pass, but on a Schmitt relaxation oscillator against its piecewise closed form it is within W0 only at a 10 us cadence: coarser cadences reach 2.46 W0 on the levels and 2.7e-2 of a phase on the 4th edge, because the step after each algebraic jump of OUT is backward Euler and the error compounds. It stays unpromoted until step control after output jumps is fixed (W3-D1d's area). Also not ported: the open-supply gating (compile declines), supply-gating chatter and the output_sag diagnostic.",
   },
+  // W3-R: the linear regulators, one regime kernel (codes 115, 116). Not every case is within W0 of classic yet.
+  {
+    kind: "linear_reg",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-R as a regime kernel (REG/DROPOUT held by a 1e9 S Norton servo, CC and OFF exact). Its closed forms at six cadences (core/src/solve/w3r_tests.rs), its skeleton and the steady wave5 cases pass, but CC is entered at the step's located crossing rather than inside the solve (classic's per-solve entry clamp), so the 10 ns output-capacitor and 0.6.1-trajectory cases of regulator-cc-exit fail, and a catalog part with a thermal identity declines (no regulator thermal record). ship-logs/w3r/NOTES.md.",
+  },
+  {
+    kind: "lm317",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-R on linear_reg's kernel (adj pin as the reference, 100 kohm pull-down to the datum). The divider closed form passes at six cadences, but its skeleton fails against classic and the same CC-entry and thermal gaps as linear_reg apply. ship-logs/w3r/NOTES.md.",
+  },
   // W3-D2: the breakdown law as a second junction-law form on the diode's path. Not every sample is within W0 of its
   // reference (core/src/solve/breakdown_tests.rs; ship-logs/w3d2/NOTES.md), so neither kind is promoted.
   {
