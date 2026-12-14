@@ -129,6 +129,8 @@ const FEATURE_GATED_KINDS: &[(&str, bool)] = &[
     ("servo", cfg!(feature = "avr")),
     ("hd44780", cfg!(feature = "avr")),
     ("max7219", cfg!(feature = "avr")),
+    // W7-R7d: the Pico (kind 102) has its code only with both `avr` and `rp2040`.
+    ("raspberry_pi_pico", cfg!(all(feature = "avr", feature = "rp2040"))),
 ];
 
 fn rust_kind_code(name: &str) -> Option<u32> {
