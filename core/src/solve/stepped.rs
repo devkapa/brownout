@@ -3268,7 +3268,58 @@ fn solve_initial_x(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc:
 fn seed_noting(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f64], x_from: &[f64], ic_ctx: &IcStampCtx, noting: Option<Noting>) -> Result<StepResult, StepError> {
     let i_prev = vec![0.0; state_slots(shape)]; // BE never reads `i_prev`; only trap does.
     let mut newton_iters = 0u64;
-    solve_step_noting(shape, live_params, SEED_H, vc, x_from, &i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, noting)
+    let seed = solve_step_noting(shape, live_params, SEED_H, vc, x_from, &i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, noting)?;
+    if shape.coupled.is_empty() {
+        return Ok(seed);
+    }
+    Ok(seed_windings_unstepped(shape, live_params, vc, &i_prev, ic_ctx, seed))
+}
+
+/// P0MAG3: a seed of a partition holding a coupled inductor, solved from
+/// winding currents the network already draws, so the seed's 1 ps step does
+/// not read that draw as flux. A winding's committed current can be one the
+/// network cannot carry: an open secondary's only path is the node shunt
+/// (1e-12 S), which draws 8 pA under 8 V through a winding at rest. The
+/// seed's backward Euler step lands it over `SEED_H` as flux, `L2 (1 - k^2)
+/// di / SEED_H` = 1.15e-2 V on `v2` (1.4 W0 off `(M / L1) v1`): the residual
+/// `tau / SEED_H` of the leakage-and-shunt mode (`tau = L' G` = 1.4 fs) from
+/// its whole 8 V. Each further seed from the end currents of the last leaves
+/// that residual's `tau / SEED_H` again, while the network's real rate moves
+/// every winding by the same `h r` each time: two further seeds, then one
+/// from the start less those `h r` moves, leave `3 (tau / SEED_H)^3` of the
+/// 8 V (7e-8 V) and a single `h r`, as the one seed did. Only the published
+/// node voltages and winding voltages move: the committed winding currents
+/// stay at rest (the floor step after a seed lands the draw in two backward
+/// Euler halves), and a seed whose network draws nothing through a winding
+/// solves to the one seed's voltages. A further seed that fails keeps the
+/// last that solved.
+fn seed_windings_unstepped(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f64], i_prev: &[f64], ic_ctx: &IcStampCtx, seed: StepResult) -> StepResult {
+    const PASSES: usize = 2;
+    let nl = shape.capacitors.len() + shape.inductors.len();
+    let slots = nl..nl + 2 * shape.coupled.len();
+    let solve = |from: &[f64], x_from: &[f64]| {
+        let mut newton_iters = 0u64;
+        solve_step_noting(shape, live_params, SEED_H, from, x_from, i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, None).ok()
+    };
+    let mut start = vc.to_vec();
+    let mut last = seed;
+    for _ in 0..PASSES {
+        let mut next = start.clone();
+        next[slots.clone()].copy_from_slice(&last.vc[slots.clone()]);
+        let Some(solved) = solve(&next, &last.x) else { return last };
+        start = next;
+        last = solved;
+    }
+    // `start` holds the committed currents plus every pass's move but the
+    // last's; each pass's real-rate move is about the last's.
+    let mut from = vc.to_vec();
+    for s in slots {
+        from[s] = start[s] - PASSES as f64 * (last.vc[s] - start[s]);
+    }
+    match solve(&from, &last.x) {
+        Some(solved) => solved,
+        None => last,
+    }
 }
 
 /// Both modes (default mode's retry `PartitionedSolver::retry_stepped_holds`,

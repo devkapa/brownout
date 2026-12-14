@@ -350,12 +350,17 @@ fn a_sine_driven_primarys_current_is_within_w0_at_every_host_sample() {
 /// only the node shunt loads it and `v2 = (M / L1) v1` at every step, held
 /// to the TS case's own `1e-6 + 1e-6 |v1|`. The floor step after the load
 /// seed landed the shunt's 8 pA in one backward Euler solve, `L' di / h` =
-/// 1.15e-6 V on the winding, which the trapezoid kept at every step.
+/// 1.15e-6 V on the winding, which the trapezoid kept at every step. At load
+/// (P0MAG3) the seed's own 1 ps step read the same 8 pA as flux, `L' di /
+/// SEED_H` = 1.15e-2 V low on `v2` (1.4 W0).
 #[test]
 fn an_open_secondary_follows_m_over_l1_of_the_primary_from_load() {
     for options in [Options::default(), trap()] {
         let p = program(4, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 200.0), dev(kinds::COUPLED_INDUCTOR, 2, &[2, 0, 3, 0], vec![1e-3, 4e-3, 0.8, 0.0, 0.0])], options);
         let mut e = Engine::load(&p).unwrap();
+        let (v1, v2) = (e.voltages()[2], e.voltages()[3]);
+        assert!((v2 - 1.6 * v1).abs() <= 1e-6 + 1e-6 * v1.abs(), "at load (integration {}): v1 = {v1:e}, v2 = {v2:e}, off {:e}", options.integration, v2 - 1.6 * v1);
+        w0_v("v1 at load", v1, 5.0);
         for k in 1..=40 {
             e.advance(k as f64 * 5e-7).unwrap();
             let (v1, v2) = (e.voltages()[2], e.voltages()[3]);
