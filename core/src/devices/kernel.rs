@@ -1606,6 +1606,23 @@ impl KernelSet {
         });
     }
 
+    /// N1V-K3: the local index of every terminal of every dynamic device,
+    /// pins and internal unknowns (a terminal read through the boundary has
+    /// none): the nodes its charges are functions of, which the own-supply
+    /// two-state step shares between its states as a capacitor's
+    /// (`stepped::solve_own_two_state`).
+    pub(crate) fn charge_locals(&self, mut f: impl FnMut(usize)) {
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                for pin in &p.pins[..p.t()] {
+                    if let Some(l) = pin.local {
+                        f(l);
+                    }
+                }
+            }
+        });
+    }
+
     /// Every dynamic device's index and its slots' range, in slot order.
     pub(crate) fn charge_devices(&self) -> Vec<(usize, std::ops::Range<usize>)> {
         #[allow(unused_mut)]

@@ -362,8 +362,8 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
     assert!(Engine::load(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 220.0), charge])).is_ok());
     // 2. A kernel in the partition of a free IC supply node (the 74LS04's
     // vcc through 10 ohm; the diode on that node): N1V-K, a memoryless one
-    // is solved in the chip's two states and loads; one with charges still
-    // declines SLIDING (`n4_a_charged_kernel_beside...`).
+    // is solved in the chip's two states and loads; N1V-K3, one with charges
+    // too (`n4_a_charged_kernel_on_a_sliding_chips_free_supply...`).
     let ls04 = {
         use crate::kinds::ic_param;
         let mut pins = vec![pin(2), pin(0)];
@@ -832,17 +832,15 @@ fn n4_a_core_refuses_a_carry_record_type_it_does_not_know() {
     }
 }
 
-#[test]
-fn n4_a_charged_kernel_beside_a_chip_whose_supply_moves_declines_sliding() {
-    // The two-state paths assume capacitor-only state: a charged kernel
-    // beside a sliding chip stays behind the SLIDING decline (not the
-    // winding's free-supply one).
+/// rail_tests' `ls00` with `VCC_MIN` 4.4 V (floor 0.9 x 4.4 = 3.96 V): a
+/// 74LS00 on `vcc`, its inputs on the datum (every output HIGH), 1y on
+/// `y1`, its other outputs open; its digital slot 0.
+fn ls00_floor_396(ci: usize, vcc: usize, y1: usize) -> Device {
     use crate::kinds::ic_param;
-    let led = red_led(2, 2, 0);
-    let mut pins = vec![pin(2), pin(0)];
-    pins.extend((0..12).map(|_| pin(0)));
+    let mut pins = vec![pin(vcc), pin(0)];
+    pins.extend([0, 0, y1, 0, 0, 3, 0, 0, 5, 0, 0, 6].iter().map(|&n| pin(n)));
     let mut params = vec![0.0; ic_param::COUNT];
-    params[ic_param::VCC_MIN] = 4.75;
+    params[ic_param::VCC_MIN] = 4.4;
     params[ic_param::VCC_MAX] = 5.25;
     params[ic_param::FAM_FLAGS] = kinds::FAM_TTL as f64;
     params[ic_param::VIL_FIXED] = 1.0;
@@ -851,11 +849,84 @@ fn n4_a_charged_kernel_beside_a_chip_whose_supply_moves_declines_sliding() {
     params[ic_param::VIH] = 2.0;
     params[ic_param::NOMINAL] = 5.0;
     params[ic_param::IO_MAX] = 0.008;
-    params[ic_param::DELAY] = 20e-9;
+    params[ic_param::DELAY] = 10e-9;
     let mut blob = vec![0.0];
-    blob.extend((0..12).map(|i| if i % 2 == 0 { kinds::PIN_FLOATING_INPUT as f64 } else { 0.0 }));
-    let ls04 = Device { kind: kinds::IC_74LS04, component_index: 3, pins, params, blob };
-    declines_with(&program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 10.0), charged_diode(&led, 2, 1e-7), ls04]), KERNEL_DECLINE_SLIDING);
+    blob.extend((0..12).map(|i| if i % 3 == 2 { 0.0 } else { kinds::PIN_FLOATING_INPUT as f64 }));
+    Device { kind: kinds::IC_74LS00, component_index: ci, pins, params, blob }
+}
+
+/// Every node and device current of `p` at each of `samples`, the host
+/// stopping every `host` seconds (0: at every event) and at each sample.
+fn sampled_at(p: &Program, host: f64, samples: &[f64]) -> Vec<(Vec<f64>, Vec<f64>)> {
+    let mut e = Engine::load(p).unwrap_or_else(|er| panic!("the board loads: {}", er.message));
+    let (mut t, mut out) = (0.0f64, Vec::new());
+    for &s in samples {
+        while t < s {
+            t = if host > 0.0 { (t + host).min(s) } else { e.next_event_time().min(s).max(t + 1e-12) };
+            e.advance(t).unwrap_or_else(|er| panic!("host {host:e} at {t:e}: {} {}", er.code, er.message));
+        }
+        out.push((e.voltages().to_vec(), e.currents().to_vec()));
+    }
+    out
+}
+
+#[test]
+fn n4_a_charged_kernel_on_a_sliding_chips_free_supply_runs_within_w0_of_the_fine_reference_at_six_cadences() {
+    // N1V-K3 (N1V-K2's item 4 design): rail_tests' `sp_board` (a), a 4.3 V
+    // cell (5 ohm) through 100 ohm to the chip's supply (node 4), 2.2 uF
+    // there, a 74LS00 (floor 3.96 V) whose 1y (node 2) drives 1 kohm. The
+    // node charges (tau 231 us), the chip powers past its floor at about
+    // 0.52 ms, its draw pulls the node back and it slides there (ruling
+    // R113 (3): the supply's stepped partition solved in its two states,
+    // duty 0.9189). Here the 2.2 uF is a test charge kernel with a
+    // capacitor's law: its terminals' nodes are shared between the two
+    // states, as a capacitor's are, and its charge slots end after the
+    // capacitors'. Case 2 adds the design's limit 5: a 10 nF test charge
+    // from the supply to 1y, a node only the chip drives (HIGH powered,
+    // the load's 0 V unpowered), forced to one value in both states. The
+    // fine reference (R174's ratio): the capacitor twin (catalog
+    // capacitors, R113 (3)'s own path) with the host every 0.2 us, h / 50
+    // of the finest cadence. Every node and every device current at each
+    // sample, through the charge, the powering and the slide, within W0 at
+    // six cadences. Before N1V-K3 the kernel boards declined at the load
+    // (KERNEL_DECLINE_SLIDING).
+    let samples = [2e-4, 4e-4, 5.2e-4, 5.5e-4, 6e-4, 8e-4, 1e-3, 1.5e-3, 2e-3, 3e-3];
+    let floor = 0.9 * 4.4;
+    let board = |kernel: bool, across: bool| {
+        let charge = |ci: usize, a: usize, b: usize, c: f64| if kernel { kernel_cap(ci, a, b, c) } else { capacitor(ci, a, b, c) };
+        let mut devices = vec![battery(0, 1, 0, 4.3, 5.0), resistor(1, 1, 4, 100.0), charge(2, 4, 0, 2.2e-6), ls00_floor_396(3, 4, 2), resistor(4, 2, 0, 1000.0)];
+        if across {
+            devices.push(charge(5, 4, 2, 1e-8));
+        }
+        let mut p = program(7, devices);
+        p.digital_slot_count = 4;
+        p
+    };
+    for across in [false, true] {
+        let fine = sampled_at(&board(false, across), 2e-7, &samples);
+        let mut worst = (0.0f64, 0.0f64);
+        for host in HOST_CADENCES {
+            let got = sampled_at(&board(true, across), host, &samples);
+            for (k, ((v, i), (fv, fi))) in got.iter().zip(&fine).enumerate() {
+                let what = format!("across {across}, host {host:e}, at {:e}", samples[k]);
+                for (node, (x, y)) in v.iter().zip(fv).enumerate() {
+                    let share = (x - y).abs() / (1e-4 + 1e-3 * y.abs());
+                    worst.0 = worst.0.max(share);
+                    assert!(share <= 1.0, "{what}: node {node} {x:e} against the fine reference's {y:e} ({share:.3} W0)");
+                }
+                for (d, (x, y)) in i.iter().zip(fi).enumerate() {
+                    let share = (x - y).abs() / (1e-9 + 1e-3 * y.abs());
+                    worst.1 = worst.1.max(share);
+                    assert!(share <= 1.0, "{what}: device {d} {x:e} A against the fine reference's {y:e} ({share:.3} W0)");
+                }
+                if samples[k] >= 1e-3 {
+                    assert!((v[4] - floor).abs() <= 1e-4 + 1e-3 * floor, "{what}: the supply {} V slides at the floor", v[4]);
+                    assert!(v[2] > 1.0, "{what}: 1y powered at the duty's share: {} V", v[2]);
+                }
+            }
+        }
+        println!("N1V-K3 n4, across {across}: worst share of W0 (voltage, current) over six cadences: {worst:?}");
+    }
 }
 
 #[test]
@@ -942,19 +1013,24 @@ fn n5_a_charged_kernel_compares_its_charge_current_only_where_a_capacitor_does()
 }
 
 #[test]
-fn n5_a_two_state_solve_refuses_a_charged_kernels_state_in_every_build() {
-    // N5 item 6: the two-state paths carry capacitor state only. The load
-    // declines a charged kernel beside a sliding chip (N4's SLIDING test);
-    // the solve's own precondition was a `debug_assert`, gone in release.
-    // It is a refusal now, in this build whichever it is (the gate runs
-    // this suite in debug and in release).
+fn n5_a_two_state_solve_refuses_a_windings_state_in_every_build() {
+    // N5 item 6: the own-supply two-state step's precondition was a
+    // `debug_assert`, gone in release; it is a refusal now, in this build
+    // whichever it is (the gate runs this suite in debug and in release).
+    // N1V-K3: a kernel's charge passes it (its terminals shared between the
+    // states, as a capacitor's); a winding's state is still refused there
+    // (`partition::build` declines it in a free supply's partition first).
     let p = charged_board().0;
     let pb = crate::partition::build(&p).unwrap();
     let (part, _) = pb.local_index[2].expect("the anode is free");
     let shape = crate::solve::compile_dyn_shape(part, &pb.partitions[part], &pb.local_index, &pb.fixed, &p);
-    match crate::solve::stepped::capacitor_state_only(&shape) {
+    assert!(crate::solve::stepped::capacitor_state_only(&shape).is_ok(), "a charged kernel's partition passes the two-state precondition");
+    let rl = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), Device { kind: kinds::INDUCTOR, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-3, 0.0, 0.0], blob: vec![] }]);
+    let pb = crate::partition::build(&rl).unwrap();
+    let (part, _) = pb.local_index[2].expect("free");
+    match crate::solve::stepped::capacitor_state_only(&crate::solve::compile_dyn_shape(part, &pb.partitions[part], &pb.local_index, &pb.fixed, &rl)) {
         Err(crate::solve::stepped::StepError::Failed(m)) => assert!(m.contains(KERNEL_DECLINE_SLIDING), "{m}"),
-        other => panic!("a charged kernel's partition passed the two-state precondition: {other:?}"),
+        other => panic!("a winding's partition passed the two-state precondition: {other:?}"),
     }
     let rc = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1e3), capacitor(2, 2, 0, 1e-6)]);
     let pb = crate::partition::build(&rc).unwrap();

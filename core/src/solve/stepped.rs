@@ -1330,16 +1330,18 @@ fn two_state_of(shape: &DynShape, ic_ctx: &IcStampCtx) -> Option<(usize, f64)> {
     found
 }
 
-/// The two-state paths' precondition (R103 (b), R113 (3)): every state slot
-/// is a capacitor's. A winding, a thermistor or a kernel's charge is
-/// declined before a chip may slide (`partition::build`, the SLIDING
-/// decline); a partition that reached a two-state solve with one anyway is
-/// refused here, in every build, as that decline (N5 item 6).
+/// The own-supply two-state step's precondition (R103 (b), R113 (3)):
+/// every state slot is a capacitor's or a kernel's charge (N1V-K3: its
+/// terminals' nodes shared between the states as a capacitor's are,
+/// [`solve_own_two_state`]). A winding or a thermistor is declined before
+/// a chip may slide (`partition::build`, the free-supply decline); a
+/// partition that reached the two-state solve with one anyway is refused
+/// here, in every build (N5 item 6).
 pub(crate) fn capacitor_state_only(shape: &DynShape) -> Result<(), StepError> {
-    if state_slots(shape) == shape.capacitors.len() {
+    if kernel_charge_slot(shape) == shape.capacitors.len() {
         return Ok(());
     }
-    Err(StepError::Failed(format!("stepped: {} (a state other than a capacitor's in a two-state solve)", crate::partition::KERNEL_DECLINE_SLIDING)))
+    Err(StepError::Failed(format!("stepped: {} (a winding's or a thermistor's state in a two-state solve)", crate::partition::KERNEL_DECLINE_SLIDING)))
 }
 
 /// Ruling R113 (3): a chip whose supply node this stepped partition holds
@@ -1463,6 +1465,18 @@ fn solve_own_two_state(
                 shared[l] = true;
             }
         }
+    }
+    // N1V-K3: a dynamic kernel's charges are functions of its terminals'
+    // voltages; with those shared, each charge is one value in both states
+    // (it cannot jump between them, a capacitor's reason) and its companion
+    // the same in both rows. The supply's row keeps its pin (checked first
+    // below).
+    if let Some(set) = &shape.kernels {
+        set.charge_locals(|l| {
+            if l < n {
+                shared[l] = true;
+            }
+        });
     }
     let u_fixed = ext.map_or(0.0, |r| bnd_on.get(r));
     let (xi, ui) = (2 * n, 2 * n + 1);
@@ -1625,13 +1639,13 @@ fn solve_own_two_state(
     let (x_on, x_off) = (z[..n].to_vec(), z[n..2 * n].to_vec());
     let x: Vec<f64> = x_on.iter().zip(&x_off).map(|(&a, &b)| mix(a, b)).collect();
     let bnd = bnd_on;
-    // `partition::build` declines a winding, a thermistor or a charged kernel
-    // in a partition holding an IC's free supply, so the joint system carries
-    // capacitors only; held in release too (N5 item 6), where the joint
-    // system would drop such a state silently.
+    // `partition::build` declines a winding or a thermistor in a partition
+    // holding an IC's free supply, so the joint system carries capacitors
+    // and kernel charges only; held in release too (N5 item 6), where the
+    // joint system would drop such a state silently.
     capacitor_state_only(shape)?;
-    let mut vc = vec![0.0; shape.capacitors.len()];
-    let mut i_new = vec![0.0; shape.capacitors.len()];
+    let mut vc = vec![0.0; state_slots(shape)];
+    let mut i_new = vec![0.0; state_slots(shape)];
     let xz: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
     for (idx, c) in shape.capacitors.iter().enumerate() {
         let contrib = companion(c, h, vc_from[idx], i_prev[idx], method);
@@ -1641,6 +1655,14 @@ fn solve_own_two_state(
             Method::Be => vc_from[idx] + (h / c.c) * i_new[idx],
             Method::Trap => vc_from[idx] + (h / (2.0 * c.c)) * (i_new[idx] + i_prev[idx]),
         };
+    }
+    // N1V-K3: the kernel charges' ends, appended after the capacitors', on
+    // the step's companion at the published blend (equal to each state's
+    // solution at their shared terminals). The capacitors here take their
+    // companion's current too (no seed or sliver branch rule in this path),
+    // so a charge with a capacitor's law ends as its capacitor twin does.
+    if let Some(set) = &shape.kernels {
+        kernel_charge_ends(shape, set, h, method, vc_from, i_prev, &xz, &bnd, &mut vc, &mut i_new);
     }
     // A hub partition's sensitivity in the rail (a CC rail's taken at the
     // rail the step solved, as each state's is in `take_cc_two_state`):
