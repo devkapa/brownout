@@ -152,12 +152,20 @@ impl DeviceKernel for Regulator {
     /// clamps' thresholds (see the module text).
     fn regime_of(&self, v: &[f64], _st: &(), now: u8) -> u8 {
         let h = v[IN] - v[REF];
-        if h <= self.off_at() {
-            return OFF;
-        }
         // The branch unknown is the held regime's own current (classic reads
         // `x[k]`), so the entry clamp tests it under REG or DROPOUT.
         let over = || self.entry().is_some_and(|e| v[X].abs() > e);
+        // W3R4: a REG or DROPOUT iterate drawing past the limit sags its
+        // input by a current the part cannot pass: that headroom is the
+        // iterate's own, not the circuit's, so the limit (CC) is asked for,
+        // not OFF. Classic tests the headroom first and so latched a 7805
+        // cold-starting into a bare 100 uF from a 0.2 ohm cell at 0 V (the
+        // REG iterate's C 5 V / h sagged the cell under the dropout, and its
+        // per-solve set never restores capability); a real part charges it
+        // at the limit.
+        if h <= self.off_at() && !(matches!(now, REG | DROPOUT) && over()) {
+            return OFF;
+        }
         match now {
             REG if over() => CC,
             REG => self.by_headroom(h),

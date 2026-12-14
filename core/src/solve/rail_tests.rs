@@ -21217,3 +21217,35 @@ fn w3r3_a_regulator_step_re_solved_whole_is_billed_from_the_accepted_solve() {
     assert!(check.steps > 0, "not vacuous: the cell's partition committed steps");
     assert_eq!(rig.state(2), vec![2.0], "the 7805 holds CC (nodes 1..5 {:?}, currents {:?})", (1..6).map(|n| rig.v(n)).collect::<Vec<_>>(), (0..7).map(|d| rig.i(d)).collect::<Vec<_>>());
 }
+
+/// W3R4 item 1: a 7805 (`[in 2, gnd 0, out 3, datum 0, X 4]`, 1 A limit, Iq
+/// 0) cold-starts from a 12 V, 0.2 ohm cell (0.1 ohm inside, 0.1 ohm lead:
+/// a regime kernel on the cell's rail itself waits on wip/hubreg) into a
+/// bare 100 uF. A real 7805
+/// charges it at its 1 A limit (the input sags to 11.8 V, 9.8 V of headroom
+/// at worst, so DROPOUT and OFF are never asked for): v(t) = t / C until 5 V
+/// at 0.5 ms, then REG. Fine reference: that ramp, exact under BE whatever
+/// the step (the current is constant). The REG trial's step would drive
+/// C 5 V / h through the cell, sagging the trial's input under the dropout;
+/// the within-solve active set took that sag as a capability loss and
+/// latched OFF at 0 V. Fails on the base: the output holds at 0 V, OFF.
+#[test]
+fn w3r4_a_7805_cold_starting_into_a_bare_100_uf_from_a_cell_charges_at_its_limit() {
+    let reg = Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(2), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let p = exact(program(5, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg, capacitor(3, 3, 0, 1e-4, 0.0)]));
+    let mut rig = Rig::load(&p).unwrap();
+    let mut seen = Vec::new();
+    for k in 1..=100 {
+        let t = k as f64 * 1e-5;
+        rig.advance(t).unwrap();
+        seen.push((t, rig.state(2)[0], rig.v(2), rig.v(3), rig.i(2)));
+    }
+    for &(t, r, vin, vout, i) in &seen {
+        if t < 0.5e-3 - 1e-9 {
+            let want = t / 1e-4;
+            assert!(r == 2.0 && (vout - want).abs() <= 1e-4 + 1e-3 * want && (i + 1.0).abs() <= 1e-9 + 1e-3 && (vin - 11.8).abs() <= 1e-3, "CC at t {t:e}: regime {r}, in {vin}, out {vout} (want {want}), i {i}; all {seen:?}");
+        } else if t > 0.55e-3 {
+            assert!(r == 0.0 && (vout - 5.0).abs() <= 1e-4 + 5e-3, "REG at t {t:e}: regime {r}, out {vout}; all {seen:?}");
+        }
+    }
+}
