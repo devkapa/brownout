@@ -334,6 +334,10 @@ pub(super) struct SlowScratch {
     pub led_k: crate::shared::Scratch<f64>,
     pub led_knots: crate::shared::Scratch<(f64, f64)>,
     pub led_stack: crate::shared::Scratch<(f64, f64, f64, f64, f64, f64, u32)>,
+    /// RAMP16: by slow index, `(t, v)`: an LED junction's committed voltage
+    /// at its last visit, the seed of the start re-solve of a step that
+    /// starts there (`led_step_knots`).
+    pub led_last: Vec<(f64, f64)>,
 }
 
 /// One device's drives at an instant.
@@ -2852,6 +2856,12 @@ impl PartitionedSolver {
             return None;
         }
         let j = *e.junctions.first()?;
+        // RAMP16: where the junction stands now, kept for the next step.
+        let v = self.voltages[j.anode] - self.voltages[j.cathode];
+        if self.slow_scratch.led_last.len() <= i {
+            self.slow_scratch.led_last.resize(i + 1, (f64::NAN, 0.0));
+        }
+        let last = std::mem::replace(&mut self.slow_scratch.led_last[i], (now, v));
         let p = sd.parts.iter().copied().find(|&p| self.partition_kinds[p] == PartitionKind::Stepped)?;
         let th = *self.slow.thermal(sd.device)?;
         if !(th.cfg.r_theta > 0.0) {
@@ -2885,7 +2895,6 @@ impl PartitionedSolver {
         };
         // RAMP15: the end is the committed solution itself (the power the
         // integrator holds from `now`, `led_power`'s), not a re-solve.
-        let v = self.voltages[j.anode] - self.voltages[j.cathode];
         let pe = (v * j.law.current(v)).max(0.0);
         // RAMP15: one junction in a linear rest is one unknown, its own
         // voltage against the partition's Thevenin view of it, which the
@@ -2908,8 +2917,13 @@ impl PartitionedSolver {
                 }
                 None
             };
+            // RAMP16: a step starting where this LED's last visit stood
+            // seeds the start's re-solve with that committed solution: its
+            // first Newton step is then under the stop (1e-9), and the
+            // knot is that step's iterate, one companion and no more.
+            let seed = (last.0 == start && last.1.is_finite()).then_some(last.1);
             let (mut knots, mut stack) = (self.slow_scratch.led_knots.take(), self.slow_scratch.led_stack.take());
-            let knots = led_knots(start, now, v, pe, tol_p, |a, b| 0.5 * (a + b), power, &mut knots, &mut stack).map(|()| knots);
+            let knots = led_knots(start, now, v, pe, tol_p, seed, |a, b| 0.5 * (a + b), power, &mut knots, &mut stack).map(|()| knots);
             self.slow_scratch.led_stack.put(stack);
             // Tests hold the reduction to the whole partition's Newton.
             #[cfg(test)]
@@ -2954,7 +2968,7 @@ impl PartitionedSolver {
         };
         let x_now: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
         let (mut knots, mut stack) = (Vec::new(), Vec::new());
-        let knots = led_knots(start, now, x_now, pe, tol_p, |a: &Vec<f64>, b: &Vec<f64>| a.iter().zip(b).map(|(u, w)| 0.5 * (u + w)).collect(), power, &mut knots, &mut stack).map(|()| knots);
+        let knots = led_knots(start, now, x_now, pe, tol_p, None, |a: &Vec<f64>, b: &Vec<f64>| a.iter().zip(b).map(|(u, w)| 0.5 * (u + w)).collect(), power, &mut knots, &mut stack).map(|()| knots);
         self.slow_scratch.led_motion.put(motion);
         knots
     }
@@ -3982,10 +3996,11 @@ impl PartitionedSolver {
 /// start is seeded from the end's solution `x_now`, each middle from its
 /// ends' `mid` (a line's error, second order in the piece). RAMP16: the
 /// knots are written to `knots`, the pieces kept on `stack` (the caller's
-/// buffers; `None` leaves them to be cleared).
+/// buffers; `None` leaves them to be cleared). `seed`, the start's seed
+/// when the caller has a better one than `x_now` (where it last stood).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, mid: impl Fn(&S, &S) -> S, mut power: impl FnMut(f64, &mut S) -> Option<f64>, knots: &mut Vec<(f64, f64)>, stack: &mut Vec<(f64, f64, S, f64, f64, S, u32)>) -> Option<()> {
-    let mut x_start = x_now.clone();
+fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, seed: Option<S>, mid: impl Fn(&S, &S) -> S, mut power: impl FnMut(f64, &mut S) -> Option<f64>, knots: &mut Vec<(f64, f64)>, stack: &mut Vec<(f64, f64, S, f64, f64, S, u32)>) -> Option<()> {
+    let mut x_start = seed.unwrap_or_else(|| x_now.clone());
     let ps = power(start, &mut x_start)?;
     knots.clear();
     knots.push((start, ps));
@@ -4171,6 +4186,7 @@ impl crate::snapshot::HeapBytes for SlowScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_k, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_knots, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_stack, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_last, w); }
         n
     }
 }
