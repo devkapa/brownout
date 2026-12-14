@@ -281,7 +281,13 @@ impl JunctionLaw {
     /// rounding (an `exp` of 35 rounds at ~1e-15 of itself) into a change a
     /// step's error makes ~1e-5 of the current: a judged ratio that moved
     /// with the stamp's arithmetic, and a kernel junction's steps with it.
+    ///
+    /// A breakdown form (W3-D2) is differenced as `current` gives it: the
+    /// closed forms above are the Shockley form's alone (INT2).
     pub fn current_change(&self, a: f64, b: f64) -> f64 {
+        if !matches!(self.form, LawForm::Shockley) {
+            return self.current(a) - self.current(b);
+        }
         if a <= self.vsat && b <= self.vsat {
             self.is * (b / self.vtn).exp() * ((a - b) / self.vtn).exp_m1()
         } else if a >= self.vsat && b >= self.vsat {

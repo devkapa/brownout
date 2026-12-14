@@ -207,4 +207,23 @@ mod tests {
         }
         assert!(!is_breakdown_kind(kinds::DIODE));
     }
+
+    /// INT2: the step control's current terms (`JunctionLaw::current_change`,
+    /// W3-D1d) read a breakdown law's own change: in the reverse knee and on
+    /// either side of it, `I(a) - I(b)` as `current` gives it, not the
+    /// Shockley form's (which knows no breakdown and reads ~0 there).
+    #[test]
+    fn current_change_follows_the_breakdown_form() {
+        let laws = [
+            law(&device(kinds::ZENER_DIODE, [0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]), 25.0),
+            law(&device(kinds::TVS_DIODE, [1.1, 1.0, 0.1, 6.8, 0.005, 1.0, 0.0]), 25.0),
+        ];
+        for l in laws {
+            for (a, b) in [(-5.2, -5.21), (-7.0, -6.9), (-6.95, -7.05), (0.6, 0.61), (6.9, 7.0), (-1.0, -1.1)] {
+                let want = l.current(a) - l.current(b);
+                let got = l.current_change(a, b);
+                assert!((got - want).abs() <= 1e-9 * want.abs().max(1e-12), "({a}, {b}): {got} vs {want}");
+            }
+        }
+    }
 }
