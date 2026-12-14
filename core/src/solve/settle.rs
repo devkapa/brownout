@@ -3987,13 +3987,11 @@ impl PartitionedSolver {
 }
 
 /// RAMP14 2 / RAMP15: an LED step's `(t, P)` knots over `[start, now]`,
-/// bisected until the power at each piece's middle is within 2 `tol_p` of
-/// the piece's line, at most 2^12 pieces. The piece keeps its middle as a
-/// knot: its two lines are off the power by about a quarter of that miss
-/// where the power is locally parabolic, so within `tol_p` with a factor 2
-/// for the junction's knee (4 `tol_p` measured 1.65e-3 C on the 0d led, 2
-/// 6.3e-4). `power(t, x)` solves at `t` from the seed `x` (in place); the
-/// start is seeded from the end's solution `x_now`, each middle from its
+/// bisected until the power at each piece's middle is within `tol_p` of
+/// the piece's line, at most 2^12 pieces; the piece keeps its middle as a
+/// knot. RAMP17: back from RAMP15's 2 `tol_p` (6.26e-4 C on the 0d led, 1
+/// `tol_p` 3.12e-4): accuracy is not traded for ops. `power(t, x)` solves
+/// at `t` from the seed `x` (in place); the start is seeded from the end's solution `x_now`, each middle from its
 /// ends' `mid` (a line's error, second order in the piece). RAMP16: the
 /// knots are written to `knots`, the pieces kept on `stack` (the caller's
 /// buffers; `None` leaves them to be cleared). `seed`, the start's seed
@@ -4010,7 +4008,7 @@ fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, seed
         let m = 0.5 * (a + b);
         let mut xm = mid(&xa, &xb);
         let pm = power(m, &mut xm)?;
-        if (pm - 0.5 * (pa + pb)).abs() <= 2.0 * tol_p || depth >= 12 {
+        if (pm - 0.5 * (pa + pb)).abs() <= tol_p || depth >= 12 {
             knots.push((m, pm));
             knots.push((b, pb));
         } else {
