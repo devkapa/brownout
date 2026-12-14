@@ -9311,32 +9311,24 @@
         {
           "describe": "diagnostics: zener-over-dissipation",
           "name": "fires zener-over-dissipation when TVS dissipates above p_max",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2) on an ideal source through a resistor, its live readings fed to analyzeLive. Ran on the core and passed (W3-D): the 9 V / 22 ohm case within W0 of classic at every 100 us step (worst 2.6e-7 V, 9.6e-7 A of a 96.5 mA junction current, 0.01 W0); the 30 V / 100 ohm case opens its resistor (resistor_overload) at 49.147 ms on the core, the analytic latch, against classic's 49.2 ms step end, the one 100 us sample between them the registered analytic trip time (core/README.md, resistor_overload; Q-O31)."
         },
         {
           "describe": "diagnostics: zener-over-dissipation",
           "name": "does NOT fire reverse-overvoltage for zener or TVS (intended breakdown)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2) on an ideal source through a resistor, its live readings fed to analyzeLive. Ran on the core and passed (W3-D): the 9 V / 22 ohm case within W0 of classic at every 100 us step (worst 2.6e-7 V, 9.6e-7 A of a 96.5 mA junction current, 0.01 W0); the 30 V / 100 ohm case opens its resistor (resistor_overload) at 49.147 ms on the core, the analytic latch, against classic's 49.2 ms step end, the one 100 us sample between them the registered analytic trip time (core/README.md, resistor_overload; Q-O31)."
         },
         {
           "describe": "diagnostics: ptc-tripped finding",
