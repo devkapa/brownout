@@ -63,6 +63,9 @@
 
 use std::collections::HashMap;
 
+#[path = "linexp.rs"]
+mod linexp;
+
 use crate::devices::{self, passives};
 use crate::digital;
 use crate::drivers::Driver;
@@ -3841,6 +3844,9 @@ struct Partition {
     /// the same form, for [`ExactCommit`].
     #[cfg(test)]
     pend_mid: MidHalf,
+    /// LINEXP: the exact step's system, keyed by its assembled matrix
+    /// (derived: rebuilt bit-identically, so not snapshotted).
+    linexp: Option<Box<linexp::ExactSys>>,
 }
 
 #[cfg(test)]
@@ -3964,6 +3970,7 @@ impl Partition {
             pend_dense: PendDense::default(),
             #[cfg(test)]
             pend_mid: (None, Vec::new()),
+            linexp: None,
         }
     }
 }
@@ -7231,6 +7238,17 @@ impl SteppedSolver {
         let start_state = (part.h, part.changing, part.cc_exited);
         self.plan_start.insert(p_idx, start_state);
         let mut h = part.h.min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        // LINEXP: a linear partition holding a winding, with no IC pin, watch
+        // or hold on it, steps exactly to its horizon (`linexp`); the error
+        // controller has nothing to hold. Anything else, or a system the
+        // exact step declines, takes the trapezoid below.
+        let linexp_h = H_MAX.min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        let linexp_ok = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len())
+            && part.watches.is_empty()
+            && !part.regimes
+            && !held_here
+            && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        let mut linexp_step = if linexp_ok { linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, linexp_h, &part.vc) } else { None };
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
         #[cfg(test)]
@@ -7255,6 +7273,14 @@ impl SteppedSolver {
         let holding = part.regimes && !held_here && part.shape.kernels.as_ref().is_some_and(|k| k.regime_devices().iter().any(|d| d.1.duty > 0.0));
         let mut ends: Vec<(u32, crate::solve::regime::Held, f64)> = Vec::new();
         loop {
+            if let Some((step, mid)) = linexp_step.take() {
+                h = linexp_h;
+                ratio = 0.0;
+                accepted = step;
+                half = Some(mid);
+                growth = Some(0.0);
+                break;
+            }
             let attempt = if holding && held_table.get().is_none() {
                 attempt_held(&mut part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, &mut ends)
             } else {
@@ -10438,6 +10464,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_mid, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.linexp, w); }
         n
     }
 }
