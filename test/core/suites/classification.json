@@ -15005,6 +15005,302 @@
           "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/wave4-opamps.test.ts",
+      "cases": [
+        {
+          "describe": "catalog entries exist",
+          "name": "lm358 part is defined and correct",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "catalog entries exist",
+          "name": "mcp6002 part is defined and correct",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "catalog entries exist",
+          "name": "lm386 part is defined with gain param and enumeration",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "LM358 unit 1 — voltage follower",
+          "name": "output ≈ 2.0 V (within ±10 mV)",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM358 unit 1 — non-inverting amplifier gain 2",
+          "name": "output ≈ 1.0 V for Vin=0.5 V with Rf=Rg=10 kΩ (within ±20 mV)",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM358 unit 1 — inverting amplifier with mid-rail reference",
+          "name": "output ≈ 3.25 V for Vin=1.0 V, Rf/Rin=0.5 with 2.5 V reference (within ±50 mV)",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM358 — saturation at vHigh = vcc − 1.5 V",
+          "name": "LM358 clips at vcc−1.5 = 3.5 V when ideal gain would produce 6.0 V",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM358 — saturation at vHigh = vcc − 1.5 V",
+          "name": "MCP6002 clips at vcc−0.02 = 4.98 V (rail-to-rail, different headroom from LM358)",
+          "status": "portable",
+          "kinds": [
+            "mcp6002",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "MCP6002 — voltage follower at minimum 1.8 V supply",
+          "name": "output ≈ 0.9 V at 1.8 V supply (within ±20 mV)",
+          "status": "portable",
+          "kinds": [
+            "mcp6002",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM386 — audio amplifier DC bias model",
+          "name": "output ≈ 3.5 V for gain=20, +IN=0.05 V above GND, -IN=GND (within ±100 mV)",
+          "status": "portable",
+          "kinds": [
+            "lm386",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM386 — audio amplifier DC bias model",
+          "name": "output saturates to vHigh = VS-0.5 = 4.5 V when ideal exceeds rail",
+          "status": "portable",
+          "kinds": [
+            "lm386",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "unpowered op-amp — matrix remains non-singular, no crash, no NaN",
+          "name": "LM358 without supply wires: converges, Vout is finite (not NaN)",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the core declines an op-amp with an open supply pin (compile/opamps.ts: classic reads it as unpowered, `suppliesConnected`); unported. Was: Builds lm358, not on the core yet.",
+          "package": "W3-O",
+          "blockedBy": [
+            "W3-O"
+          ]
+        },
+        {
+          "describe": "LM358 — per-unit independence (unit 1 and unit 2 simultaneously)",
+          "name": "unit 1 ≈ 1.0 V and unit 2 ≈ 3.0 V in the same part simultaneously",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM358 — high closed-loop gain is accurate (A=1e5)",
+          "name": "×100 amp reads ~3.0 V, not the ~2.73 V a low open-loop gain would give",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "LM358 — recovers from output saturation (no latch)",
+          "name": "clamps at 3.5 V then returns to ~3.0 V after the input is lowered",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/opamp-dynamics.test.ts",
+      "cases": [
+        {
+          "describe": "dominant-pole backward-Euler companion",
+          "name": "satisfies the declared first-order differential equation exactly",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "dominant-pole backward-Euler companion",
+          "name": "limits a large-signal step to slewRate*h and commits current-limit hysteresis",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "real-sine closed-loop bandwidth",
+          "name": "an LM358 follower is flat below GBW and about -3 dB at unity-gain bandwidth",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "signal_gen",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: passes on the core, but it never steps the engine, so the classic shadow (ship-logs/w3o/shadow) compared nothing; judged with signal_gen at W6-B. Was: Builds lm358, signal_gen, not on the core yet.",
+          "package": "W6-B",
+          "blockedBy": [
+            "P0-SG",
+            "W3-O",
+            "W6-B"
+          ]
+        },
+        {
+          "describe": "large-signal slew and rollback",
+          "name": "moves no faster than the configured rate and repeats identically after restore",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "source/sink current limiting",
+          "name": "enters current limit in the same accepted solve when a hard load is switched in",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "ptc_fuse",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: ran on the core; the electrical readings agree with classic within 4.4e-10 W0, but the case reads classic's saveState() internals (icState limit1, ptcs tripStress), which the core's snapshot does not carry. Was: Builds lm358, not on the core yet.",
+          "package": "W3-O",
+          "blockedBy": [
+            "W3-O"
+          ]
+        },
+        {
+          "describe": "source/sink current limiting",
+          "name": "caps sourced short/load current with the documented negative branch sign",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "source/sink current limiting",
+          "name": "caps sink current when a low target is pulled toward VCC",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "source/sink current limiting",
+          "name": "recovers to bounded voltage operation in the solve where a limiting load is removed",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: ran on the core and failed: after the 1 ohm load is removed (state kept by id) the core holds OUT1 at 1.95 V and draws 5.14 mA from VCC for the whole 100 us step (classic: 2.00 V, 0.70 mA; 6340 W0 on I(vcc)). Open: the hot-reload regime/pole state after a source limit. Was: Builds lm358, not on the core yet.",
+          "package": "W3-O",
+          "blockedBy": [
+            "W3-O"
+          ]
+        },
+        {
+          "describe": "output energy is returned to the package rails",
+          "name": "the VCC source supplies output load current plus quiescent current",
+          "status": "portable",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every net voltage and element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow, worst 0.78 W0)."
+        },
+        {
+          "describe": "output energy is returned to the package rails",
+          "name": "removes package and output-stage supply draw in the solve where V+ is disconnected",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-O3: the core declines an op-amp with an open supply pin (compile/opamps.ts); unported. Was: Builds lm358, not on the core yet.",
+          "package": "W3-O",
+          "blockedBy": [
+            "W3-O"
+          ]
+        },
+        {
+          "describe": "op-amp catalog model disclosure",
+          "name": "declares editable typical dynamics, current limits, units, and validity limits",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        }
+      ]
     }
   ],
   "unwired": [
@@ -21563,157 +21859,6 @@
       ]
     },
     {
-      "file": "test/sim/engine/opamp-dynamics.test.ts",
-      "cases": [
-        {
-          "describe": "dominant-pole backward-Euler companion",
-          "name": "satisfies the declared first-order differential equation exactly",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "dominant-pole backward-Euler companion",
-          "name": "limits a large-signal step to slewRate*h and commits current-limit hysteresis",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "real-sine closed-loop bandwidth",
-          "name": "an LM358 follower is flat below GBW and about -3 dB at unity-gain bandwidth",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "signal_gen",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, signal_gen, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W3-O",
-            "W6-B"
-          ]
-        },
-        {
-          "describe": "large-signal slew and rollback",
-          "name": "moves no faster than the configured rate and repeats identically after restore",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "source/sink current limiting",
-          "name": "enters current limit in the same accepted solve when a hard load is switched in",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "ptc_fuse",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "source/sink current limiting",
-          "name": "caps sourced short/load current with the documented negative branch sign",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "source/sink current limiting",
-          "name": "caps sink current when a low target is pulled toward VCC",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "source/sink current limiting",
-          "name": "recovers to bounded voltage operation in the solve where a limiting load is removed",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "output energy is returned to the package rails",
-          "name": "the VCC source supplies output load current plus quiescent current",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "output energy is returned to the package rails",
-          "name": "removes package and output-stage supply draw in the solve where V+ is disconnected",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "op-amp catalog model disclosure",
-          "name": "declares editable typical dynamics, current limits, units, and validity limits",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
       "file": "test/sim/engine/power-off-stall.test.ts",
       "cases": [
         {
@@ -24719,211 +24864,6 @@
           ],
           "reason": "Imports or calls a classic-internal export of sim-engine.js that the adapter does not provide.",
           "disposition": "classic-internal"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/wave4-opamps.test.ts",
-      "cases": [
-        {
-          "describe": "catalog entries exist",
-          "name": "lm358 part is defined and correct",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "catalog entries exist",
-          "name": "mcp6002 part is defined and correct",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "catalog entries exist",
-          "name": "lm386 part is defined with gain param and enumeration",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "LM358 unit 1 — voltage follower",
-          "name": "output ≈ 2.0 V (within ±10 mV)",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM358 unit 1 — non-inverting amplifier gain 2",
-          "name": "output ≈ 1.0 V for Vin=0.5 V with Rf=Rg=10 kΩ (within ±20 mV)",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM358 unit 1 — inverting amplifier with mid-rail reference",
-          "name": "output ≈ 3.25 V for Vin=1.0 V, Rf/Rin=0.5 with 2.5 V reference (within ±50 mV)",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM358 — saturation at vHigh = vcc − 1.5 V",
-          "name": "LM358 clips at vcc−1.5 = 3.5 V when ideal gain would produce 6.0 V",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM358 — saturation at vHigh = vcc − 1.5 V",
-          "name": "MCP6002 clips at vcc−0.02 = 4.98 V (rail-to-rail, different headroom from LM358)",
-          "status": "not-yet",
-          "kinds": [
-            "mcp6002",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds mcp6002, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "MCP6002 — voltage follower at minimum 1.8 V supply",
-          "name": "output ≈ 0.9 V at 1.8 V supply (within ±20 mV)",
-          "status": "not-yet",
-          "kinds": [
-            "mcp6002",
-            "voltage_source"
-          ],
-          "reason": "Builds mcp6002, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM386 — audio amplifier DC bias model",
-          "name": "output ≈ 3.5 V for gain=20, +IN=0.05 V above GND, -IN=GND (within ±100 mV)",
-          "status": "not-yet",
-          "kinds": [
-            "lm386",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm386, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM386 — audio amplifier DC bias model",
-          "name": "output saturates to vHigh = VS-0.5 = 4.5 V when ideal exceeds rail",
-          "status": "not-yet",
-          "kinds": [
-            "lm386",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm386, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "unpowered op-amp — matrix remains non-singular, no crash, no NaN",
-          "name": "LM358 without supply wires: converges, Vout is finite (not NaN)",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM358 — per-unit independence (unit 1 and unit 2 simultaneously)",
-          "name": "unit 1 ≈ 1.0 V and unit 2 ≈ 3.0 V in the same part simultaneously",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM358 — high closed-loop gain is accurate (A=1e5)",
-          "name": "×100 amp reads ~3.0 V, not the ~2.73 V a low open-loop gain would give",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
-        },
-        {
-          "describe": "LM358 — recovers from output saturation (no latch)",
-          "name": "clamps at 3.5 V then returns to ~3.0 V after the input is lowered",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
         }
       ]
     },

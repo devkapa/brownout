@@ -445,3 +445,16 @@ fn w3o_rail_clamp_then_recovers_without_windup() {
         assert_eq!(e.voltages()[3].to_bits(), v.to_bits(), "the rewound run repeats at +{k} us");
     }
 }
+
+#[test]
+fn w3o_follower_of_ground_rests_on_the_low_rail() {
+    // W3-O3: a unit with IN+ on GND and IN- on its own output (every `dual`'s
+    // unit 2, and the suites' unwired unit 2) reads classic's low rail, GND +
+    // 0.02 V (AR:774-779: target = clamp(A (0 - V_out)), the fixed point is
+    // vLow). The all-zero start is the unconstrained pole's own fixed point
+    // (T = p = 0, below the rail) and must not be held as the pole regime.
+    for kind in [kinds::LM358, kinds::MCP6002] {
+        let p = program(5, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 2.0), dual(kind, 2, 3, 3, 2, 1, 4)]);
+        settles(&p, 4, 0.02, "unit 2 follower of ground");
+    }
+}

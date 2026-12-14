@@ -222,9 +222,14 @@ impl OpAmp {
             HIGH
         } else if inner_now == LOW && d <= 0.0 {
             LOW
-        } else if vp >= vhigh && d > 0.0 {
+        } else if vp >= vhigh && t >= vhigh {
+            // W3-O3: entered when `p` is at or past the rail and the pole's
+            // own end point `T` is too (not only while it pushes: `T` in
+            // `[vhigh, p]` is a pole equilibrium past the rail, e.g. the
+            // all-zero start of a follower of ground). Inside HIGH, `d >= 0`
+            // is `T >= vhigh`, so entry and hold agree on the boundary.
             HIGH
-        } else if vp <= vlow && d < 0.0 {
+        } else if vp <= vlow && t <= vlow {
             LOW
         } else if d >= cs {
             UP
