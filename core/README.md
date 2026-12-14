@@ -255,6 +255,21 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   whatever its size. The core commits at the located crossing (zero delay). Datasheet (TI SLCS005AH, rev. April 2025,
   p10): section 5.11 Switching Characteristics (LM393, VCC 5 V, RL 5.1 kohm to 5 V, CL 15 pF), response time 1.3 us typ
   for a 100 mV step with 5 mV overdrive, 0.3 us typ for a TTL-level step; neither engine models it.
+- **GATE37B, ne555 with a 1 kohm in its GND lead (classic unpowered, core powered).** 5 V supply, TRIG low, RESET
+  high, OUT on 10 kohm to ground (ship-logs/gate37/probe555.mts). With 100 ohm in the lead the engines agree to W0
+  (GND 0.488 V, OUT 4.890 V). From 300 ohm upward classic reads the 555 unpowered (GND 0 V, OUT 0 V, no current,
+  at 300, 500, 600, 700, 800, 1000 and 2000 ohm), the core keeps it powered (GND 0.729 / 1.210 / 1.449 / 1.686 /
+  1.922 / 2.385 / 4.218 V, OUT 4.880 V, about 2.4 mA through the lead). From 500 ohm the supply across the chip
+  (5 V less GND) is under classic's `vcc_range.min * 0.9 = 4.05` V floor, so there no powered state is
+  self-consistent; at 300 ohm the powered state (4.27 V) is, yet classic still reads it unpowered. On a stiff supply the two floors agree (off at 4.0 V,
+  on at 4.1 V, both engines). Datasheet (TI SLFS022K, rev. March 2026): section 5.3 Recommended Operating Conditions
+  (p4), VCC 4.5 to 16 V for the NE555; section 5.5 Electrical Characteristics (continued) (p6), supply current, output
+  high, no load, VCC = 5 V: 2 mA typ, 5 mA max. A real NE555 on a 1 kohm return conducts its 2 mA or more through
+  it whatever its supply, so a GND node at 0 V with no current (classic) is not physical; with 2.6 V across it the
+  chip is outside the recommended range, where the datasheet promises nothing, so neither OUT level is a datasheet
+  figure. The core's current through the lead is the physical half, so it is registered rather than fixed: the
+  engines resolve the self-referential power verdict (powered raises GND, which unpowers it) differently, classic
+  by its held-off power state, the core by its chatter resolution. Classic is frozen (R172); no core change.
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
