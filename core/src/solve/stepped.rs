@@ -874,6 +874,12 @@ impl CcStep {
         dir * u - self.v.abs()
     }
 
+    /// BATRAIL (ruling R183): a cell's Norton row (`Hub::cell_norton`), not a
+    /// PSU in CC: no setpoint (`v` infinite), so it never leaves.
+    fn cell(&self) -> bool {
+        self.v.is_infinite()
+    }
+
     fn past_setpoint(&self, u: f64) -> bool {
         self.beyond(u) > 0.0
     }
@@ -1184,7 +1190,7 @@ fn solve_step_noting(
         return solve_two_state(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, polish, noting, device, w);
     }
     if let Some(cc) = ic_ctx.cc {
-        return take_cc_step(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, cc, cc.cv);
+        return take_cc_step(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, cc, cc.cv, noting);
     }
     let n = shape.n;
     // The boundary at the step's own end, where backward Euler and the
@@ -1938,6 +1944,7 @@ fn take_cc_step(
     at: f64,
     cc: CcStep,
     cv: bool,
+    mut noting: Option<Noting>,
 ) -> Result<StepResult, StepError> {
     let n = shape.n;
     let size = n + 1;
@@ -1957,7 +1964,7 @@ fn take_cc_step(
         .then(|| rail_capacitors(shape, &bnd, x_from, cc.u0))
         .flatten();
     let cap = cc.cap.filter(|_| !cv);
-    let solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
+    let mut solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
         let mut z0: Vec<f64> = x_from[..n].to_vec();
         z0.push(if cv { cc.v } else { cc.u0 });
         let stamp = |z: &[f64], a: &mut [f64], b: &mut [f64]| {
@@ -1991,11 +1998,30 @@ fn take_cc_step(
                 }
             }
         };
+        // BATRAIL: each iterate's gated-IC verdicts, as `solve_step_noting`
+        // notes them for `hold_around` (a cell's row holds free IC supplies
+        // around its solve, `holds_around`); the rail's chips are judged at
+        // the held rail, as `hold_power_at` judges them. Without the note
+        // `hold_around` found no chip alternating and failed the seed at
+        // `sp_board`'s slide entry.
+        let noted = |z: &[f64], a: &mut [f64], b: &mut [f64]| {
+            if let Some((gated, flips)) = noting.as_mut() {
+                for (k, &(d, ic)) in gated.iter().enumerate() {
+                    let v = |node: usize| match ic_ctx.node_owner.get(&node) {
+                        Some(&(p, l)) if p == ic_ctx.p_idx => z[l],
+                        _ if node == cc.rail => cc.u0,
+                        _ => bnd.get(node),
+                    };
+                    flips.note(k, digital::power::verdict(ic, v(ic.vcc.node), v(ic.gnd.node), bnd.hold(d)));
+                }
+            }
+            stamp(z, a, b);
+        };
         // N2V item 2: a kernel's `limit` between iterates, the rail (unknown
         // `n`) an unknown it may limit through.
         let solved = match &shape.kernels {
-            Some(set) => newton::solve_limited_on(size, size, &z0, linear, true, None, stamp, |new, old| set.limit(new, old, &bnd)),
-            None => newton::solve_keeping_factors(size, size, &z0, linear, true, stamp),
+            Some(set) => newton::solve_limited_on(size, size, &z0, linear, true, None, noted, |new, old| set.limit(new, old, &bnd)),
+            None => newton::solve_keeping_factors(size, size, &z0, linear, true, noted),
         };
         let (result, mut factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
         *newton_iters += result.iterations as u64;
@@ -3302,7 +3328,7 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
 /// (`hold_around`): either mode, a partition holding a free IC supply, off
 /// a CC rail.
 fn holds_around(ic_ctx: &IcStampCtx) -> bool {
-    ic_ctx.free_supply && ic_ctx.iterated && ic_ctx.cc.is_none()
+    ic_ctx.free_supply && ic_ctx.iterated && ic_ctx.cc.map_or(true, |c| c.cell())
 }
 
 /// W1c point 1a around one solve of a stepped partition (`solve`, a seed or
@@ -7092,7 +7118,7 @@ impl SteppedSolver {
         let mut coarse_x: Vec<f64> = Vec::new();
         // The coarse member is kept only where the crossing-time cap below
         // reads it: a watching partition off a CC rail.
-        let keep_coarse = !part.watches.is_empty() && ic_ctx.cc.is_none();
+        let keep_coarse = !part.watches.is_empty() && ic_ctx.cc.map_or(true, |c| c.cell());
         // W3-G3: a partition a hold holds solves its trials with the duties
         // inside them (`attempt_held`); `ends` the holds' ends and roots.
         let holding = part.regimes && !held_here && part.shape.kernels.as_ref().is_some_and(|k| k.regime_devices().iter().any(|d| d.1.duty > 0.0));
@@ -7223,7 +7249,8 @@ impl SteppedSolver {
         if cap_on && !part.watches.is_empty() && half.is_some() && ic_ctx.cc.is_some() {
             EDGE_CC_SKIPS.with(|c| c.set(c.get() + 1));
         }
-        if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc) {
+        // BATRAIL: a cell's row is capped as a held rail is.
+        if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc.filter(|c| !c.cell())) {
             let order = if method == Method::Trap || trb { 2 } else { 1 };
             let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
             let rt = crossing_time_ratio(&part.watches, &mut env, &x0, part.t, &m.x, &accepted.x, h, &coarse_x, order);
@@ -7266,7 +7293,7 @@ impl SteppedSolver {
             };
             let first = match first {
                 Some((f, _)) if f > 0.0 => {
-                    accepted = take_cc_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, part.t + h, cc, true).map_err(StepError::into_message)?;
+                    accepted = take_cc_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, part.t + h, cc, true, None).map_err(StepError::into_message)?;
                     half = None;
                     part.cc_exited = clamp;
                     None
@@ -7467,7 +7494,8 @@ impl SteppedSolver {
         // `sp_board` (a) charged from a 0.3 ms host stop over a 157 us step
         // to 4.10 V judged off, and slid from 1.13 ms where 20 us stops slid
         // from 0.70 ms; cut, both enter at the floor's crossing.
-        if (exact.is_some() || part.holds_free_ic_supply) && ic_ctx.cc.is_none() {
+        // BATRAIL: a cell's row (`CcStep::cell`) is no CC rail: it is cut so too.
+        if (exact.is_some() || part.holds_free_ic_supply) && ic_ctx.cc.map_or(true, |c| c.cell()) {
             let gated: Vec<(usize, &digital::IcRecord)> = ics.iter().filter(|(d, ic)| !held(*d) && !ic.vcc.open && !ic.gnd.open && (in_p(ic.vcc.node) || in_p(ic.gnd.node))).map(|(d, ic)| (*d, ic)).collect();
             {
                 let supply = |x: &[f64], ic: &digital::IcRecord| {

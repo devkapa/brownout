@@ -176,6 +176,20 @@ impl Hub {
         self.psu()
     }
 
+    /// BATRAIL (ruling R183): the cell's Norton `(E / r, 1 / r)` its stepped
+    /// hub partitions step against (`sync_stepped_cc`): a cell of `r > 0`
+    /// with no rail capacitor and no closed-form hub partition on the rail
+    /// (whose coupled path, `RailState::cell`, the rail follows instead).
+    /// `dyn_direct`: a charged kernel is a direct device of the rail, which
+    /// follows the rail's published slope as a rail capacitor does (N13):
+    /// such a rail is not stepped as the row either.
+    pub(super) fn cell_norton(&self, dyn_direct: bool) -> Option<(f64, f64)> {
+        let m = self.battery().filter(|_| !dyn_direct && self.c_rail == 0.0 && self.caps.is_empty() && self.state.cap_seg.is_none() && !self.cf_hubs.iter().any(|&p| self.contrib[p].active))?;
+        let soc = self.state.battery.soc;
+        let (e, r) = (m.emf(soc), m.resistance(soc));
+        (r > 0.0).then_some((e / r, 1.0 / r))
+    }
+
     fn battery(&self) -> Option<&BatteryModel> {
         match &self.kind {
             HubKind::Battery(m) => Some(m),
@@ -2336,6 +2350,11 @@ impl PartitionedSolver {
     /// the rail's end-of-step slope at the solve just made
     /// ([`Self::rail_end_slope`]), held until the next. N18 item 2: owed
     /// here, computed at its first read ([`Self::rail_slope`]).
+    /// Whether a charged (dynamic) kernel is a direct device of `hub`'s rail.
+    fn dyn_direct_kernels(&self, hub: &Hub) -> bool {
+        hub.direct_kernels.iter().any(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize]))
+    }
+
     #[cold]
     #[inline(never)]
     fn note_rail_slope(&mut self, now: f64, drivers: &[Driver]) {
@@ -2785,7 +2804,10 @@ impl PartitionedSolver {
             // not restarted: it keeps the step its controller chose
             // (`SteppedSolver::reaim`). The CC exit's re-solve and a power
             // flip's are discontinuities and restart.
-            let reaim: Vec<usize> = if !cc_exit && matches!(rule, rails::BandRule::Flat(_)) { past_stepped.clone() } else { Vec::new() };
+            // BATRAIL: so is one on a cell it steps against (`cell_norton`):
+            // its step integrates the rail's move, which is no event for it.
+            let on_cell = self.hub.as_ref().is_some_and(|h| h.cell_norton(self.dyn_direct_kernels(h)).is_some());
+            let reaim: Vec<usize> = if !cc_exit && (on_cell || matches!(rule, rails::BandRule::Flat(_))) { past_stepped.clone() } else { Vec::new() };
             let mut flipped_cf = Vec::new();
             self.closed_form.hubs_past_band(u, rule, &mut flipped_cf);
             if cc_exit {
@@ -2957,10 +2979,20 @@ impl PartitionedSolver {
     /// caller takes it back after the call it is for.
     pub(super) fn sync_stepped_cc(&mut self, now: f64) {
         let cc = self.hub.as_ref().and_then(|hub| {
-            let (v, i_limit) = hub.psu()?;
-            if hub.state.reg != Regime::Cc {
-                return None;
-            }
+            // BATRAIL (ruling R183): a cell of `r > 0` with no rail capacitor
+            // and no closed-form hub partition on its rail is the CC row with
+            // the cell's Norton, as exact mode stamps it (`ExactKind::battery`):
+            // `Σ draws(u) + u / r = E / r`, so `dl = E / r` and `g_all + 1 / r`.
+            // Held as solved before the commit that planned it, the rail a step
+            // integrated against was a step or two old, which the step-doubling
+            // estimate could not see (both members read the same held rail):
+            // R53-P11's (a) charged its supply 5.48 W0 off from host 1e-4 on.
+            // It has no setpoint, so no CC exit (`v` infinite: never beyond).
+            let (v, i_limit, g_cell) = match (hub.psu(), hub.cell_norton(self.dyn_direct_kernels(hub))) {
+                (Some((v, i_limit)), _) if hub.state.reg == Regime::Cc => (v, i_limit, 0.0),
+                (None, Some((inject, g))) => (f64::INFINITY, inject, g),
+                _ => return None,
+            };
             let cap = if hub.c_rail > 0.0 {
                 if hub.cf_hubs.iter().any(|&p| hub.contrib[p].active) {
                     return None;
@@ -2995,7 +3027,8 @@ impl PartitionedSolver {
             let ramp = self.direct_ramp(u);
             let a_all = a_p + i_d - g_d * u;
             let (a_rate, a_from, a_until) = ramp.map_or((0.0, now, now), |r| (r.adot, r.from, r.until));
-            Some(stepped::CcRail { rail: hub.node, dl: direction(v) * i_limit, v, a_all, g_all: g_p + g_d, a_rate, t_a: now, a_from, a_until, own, cap, edges })
+            let dl = if g_cell > 0.0 { i_limit } else { direction(v) * i_limit };
+            Some(stepped::CcRail { rail: hub.node, dl, v, a_all, g_all: g_p + g_d + g_cell, a_rate, t_a: now, a_from, a_until, own, cap, edges })
         });
         self.stepped.cc = cc;
     }

@@ -6237,7 +6237,11 @@ impl PartitionedSolver {
                 self.seal_rail_slope();
                 self.begin_dynamic_writes_list(&[p]);
                 self.stepped.restore_plan_start(p);
+                // BATRAIL: on a cell's rail the replan steps against it as
+                // the commit's trial did (`sync_stepped_cc`).
+                self.sync_stepped_cc(now);
                 let planned = self.stepped.replan(&[p], now, &drivers, &drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers);
+                self.stepped.cc = None;
                 self.on_error(planned.map(drop))?;
                 // What read `p`'s old trial as its supply plans against the new one.
                 let dependents = self.stepped.replan_dependents(p, now, &drivers, &self.live_params, &self.voltages);
