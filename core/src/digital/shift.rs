@@ -80,13 +80,17 @@ pub struct Hc595State {
     pub ser_last: Option<bool>,
 }
 
-/// `74hc165` state: the shift register (bit `i` is `d<i>`, `q7` is bit 7) and
-/// the clock's last read level. The clock's level is tracked whether or not
-/// `cp_inh` lets it through, so releasing `cp_inh` alone never clocks (Q-O61).
+/// `74hc165` state: the shift register (bit `i` is `d<i>`, `q7` is bit 7),
+/// the clock's last read level and `/pl`'s. The clock's level is tracked
+/// whether or not `cp_inh` lets it through, so releasing `cp_inh` alone never
+/// clocks (Q-O61). `last_load` is `/pl`'s level at the last live evaluation,
+/// high when no load holds: classic's `lastLoad`, which nothing reads back but
+/// `getIcState` (P0-IC); it starts low, as classic's default record does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hc165State {
     pub shift: u8,
     pub last_clk: bool,
+    pub last_load: bool,
 }
 
 impl Hc595State {
@@ -97,7 +101,7 @@ impl Hc595State {
 
 impl Hc165State {
     pub fn power_on(_ic: &IcRecord) -> Self {
-        Hc165State { shift: 0, last_clk: false }
+        Hc165State { shift: 0, last_clk: false, last_load: false }
     }
 }
 
@@ -137,16 +141,21 @@ impl Hc595State {
 }
 
 impl Hc165State {
-    /// W2c's carry layout: `[shift, last_clk]`.
-    pub const CARRY_LEN: usize = 2;
+    /// W2c's carry layout: `[shift, last_clk, last_load]` (P0-IC appended
+    /// `last_load`: classic's reload carries `lastLoad` with the rest of the
+    /// record).
+    pub const CARRY_LEN: usize = 3;
 
     pub fn carry_values(&self, out: &mut Vec<f64>) {
-        out.extend([f64::from(self.shift), crate::carry::ic::bit(self.last_clk)]);
+        use crate::carry::ic::bit;
+        out.extend([f64::from(self.shift), bit(self.last_clk), bit(self.last_load)]);
     }
 
     pub fn carry_seed(&mut self, v: &[f64]) -> Result<(), String> {
+        use crate::carry::ic::bit_of;
         self.shift = byte_of(v[0], "165's shift register")?;
-        self.last_clk = crate::carry::ic::bit_of(v[1])?;
+        self.last_clk = bit_of(v[1])?;
+        self.last_load = bit_of(v[2])?;
         Ok(())
     }
 }
@@ -259,7 +268,8 @@ pub fn evaluate_595(ic: &IcRecord, state: &mut Hc595State, reads: &[bool], last_
 /// evaluation (level-sensitive, and it wins over a clock edge); otherwise a
 /// rising `cp` with `cp_inh` low shifts `ds` into bit 0. `last_clk` follows
 /// `cp` at every live evaluation, so an edge that arrived while `cp_inh` held
-/// is consumed and releasing `cp_inh` alone never clocks (Q-O61).
+/// is consumed and releasing `cp_inh` alone never clocks (Q-O61); `last_load`
+/// follows `/pl` the same way (classic's `lastLoad`, P0-IC).
 ///
 /// Targets: `q7` is bit 7 and `/q7` its complement. The delay is the cause of
 /// the change of bit 7: a shift edge `clkQ`, a load that began with `/pl`
@@ -284,6 +294,7 @@ pub fn evaluate_165(ic: &IcRecord, state: &mut Hc165State, reads: &[bool], last_
             edge_shift = true;
         }
         state.last_clk = cp_now;
+        state.last_load = !pl_low;
     }
 
     let q7 = state.shift & 0x80 != 0;
@@ -915,7 +926,26 @@ mod tests {
         let out = rig.step_live(r165(false, false, false, false, 0xFF), false).clone();
         assert_eq!(rig.st.shift, 0);
         assert!(!rig.st.last_clk);
+        assert!(!rig.st.last_load);
         assert_eq!(out.slots, vec![0.0, 1.0], "the frozen view is the stored register");
+    }
+
+    /// P0-IC: `last_load` is `/pl`'s level at each live evaluation (classic's
+    /// `lastLoad`: 1 with no load held, 0 while `/pl` is low), whatever the
+    /// clock does; it starts low, as classic's default record.
+    #[test]
+    fn hc165_last_load_follows_pl_at_each_live_evaluation() {
+        let mut rig = Rig165::new();
+        assert!(!rig.st.last_load, "classic's default record has lastLoad 0");
+        rig.step(r165(true, false, false, false, 0));
+        assert!(rig.st.last_load, "/pl high: no load held");
+        rig.step(r165(false, true, false, false, 0b1011_0010));
+        assert!(!rig.st.last_load, "/pl low: the load holds");
+        assert_eq!(rig.st.shift, 0b1011_0010);
+        rig.step(r165(true, true, false, false, 0));
+        assert!(rig.st.last_load);
+        rig.step(r165(true, false, true, false, 0));
+        assert!(rig.st.last_load, "the clock and cp_inh leave it alone");
     }
 
     #[test]
@@ -987,6 +1017,7 @@ impl crate::snapshot::HeapBytes for Hc165State {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shift, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_clk, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_load, w); }
         n
     }
 }

@@ -1,6 +1,6 @@
 /**
  * W4AVR-47: `getIcState` on the core against classic for the clocked ICs a board drives (74hc595 { shift, latch },
- * 74hc165 { shift }, cd4017 and 74ls161 { count }, 74hc74 { q1, q1n, q2 }, 74ls173 { q1..q4 }).
+ * 74hc165 { shift, lastClk, lastLoad } (P0-IC), cd4017 and 74ls161 { count }, 74hc74 { q1, q1n, q2 }, 74ls173 { q1..q4 }).
  *
  * Which instant each side reports: the core's record after `advance(k h)` holds every edge the board wrote up to
  * k h, at the edge's own cycle; classic stamps a step with the drive state the previous step left, so its record
@@ -103,8 +103,9 @@ const CASES: Case[] = [
       ...POWER, ["gnd", "cp_inh"], ["gnd", "ds"], ["gnd", "d0"], ["5v", "d1"], ["gnd", "d2"], ["gnd", "d3"],
       ["5v", "d4"], ["5v", "d5"], ["gnd", "d6"], ["5v", "d7"], ["d8", "/pl"], ["d9", "cp"],
     ]),
-    keys: ["shift"],
-    end: { shift: 0x90 },
+    // P0-IC: with classic's clock and load histories, CP's and /PL's levels at the last evaluation.
+    keys: ["shift", "lastClk", "lastLoad"],
+    end: { shift: 0x90, lastClk: 0, lastLoad: 1 },
   },
   {
     name: "cd4017",

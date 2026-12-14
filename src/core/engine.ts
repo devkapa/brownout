@@ -216,7 +216,8 @@ const EMPTY_STATE_LAYOUT = [] as const;
  */
 const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
   "74hc595": ["shift", "latch"],
-  "74hc165": ["shift"],
+  // P0-IC: with classic's clock and load histories, appended (mcu-165-readback's step digest reads the whole record).
+  "74hc165": ["shift", "lastClk", "lastLoad"],
   cd4017: ["count"],
   "74ls161": ["count"],
   "74hc74": ["q1", "q1n", "q2"],
