@@ -35,7 +35,7 @@ function ic(id: string, kind: string): Component {
  * The chip `u` with VCC on the 5 V rail and GND on `rg`'s leg a (far leg b on ground when `ret`, else loose), `high`
  * pins on the rail, `low` pins on ground, and `out` on a 10 kohm pull-down.
  */
-function board(kind: string, pins: { vcc: string; gnd: string; high: string[]; low: string[]; out: string }, ret: boolean): SimCircuit {
+function board(kind: string, pins: { vcc: string; gnd: string; high: string[]; low: string[]; out: string; up?: boolean }, ret: boolean): SimCircuit {
   const components: Component[] = [
     { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} },
     { id: "vext", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } },
@@ -50,12 +50,14 @@ function board(kind: string, pins: { vcc: string; gnd: string; high: string[]; l
     ...(ret ? [wire("rg", "b", "G", "gnd")] : []),
     ...pins.high.map((p) => wire("vext", "pos", "u", p)),
     ...pins.low.map((p) => wire("G", "gnd", "u", p)),
+    // `up`: the output is a low when powered, so the 10 kohm goes to the rail and an unpowered chip reads high.
     wire("u", pins.out, "rpd", "a"),
-    wire("rpd", "b", "G", "gnd"),
+    pins.up ? wire("rpd", "b", "vext", "pos") : wire("rpd", "b", "G", "gnd"),
   ];
   return { components, wires };
 }
 
+const L = Array.from({ length: 11 }, (_, i) => `a${i}`);
 const FAMILIES: { name: string; kind: string; pins: Parameters<typeof board>[1] }[] = [
   // 1A low: 1Y high when powered.
   { name: "combinational", kind: "74hc04", pins: { vcc: "vcc", gnd: "gnd", high: [], low: ["1a"], out: "1y" } },
@@ -71,6 +73,26 @@ const FAMILIES: { name: string; kind: string; pins: Parameters<typeof board>[1] 
   },
   // RESET (4) high, TRIG (2) and THR (6) low: OUT (3) high when powered.
   { name: "ne555", kind: "ne555", pins: { vcc: "8", gnd: "1", high: ["4"], low: ["2", "6"], out: "3" } },
+  // GATE37B: the other gated kinds, one case each. `up` ones drive a low when powered (a pull-up reads them waiting).
+  { name: "nand", kind: "74ls00", pins: { vcc: "vcc", gnd: "gnd", high: [], low: ["1a", "1b"], out: "1y" } },
+  { name: "inverter", kind: "74ls04", pins: { vcc: "vcc", gnd: "gnd", high: [], low: ["1a"], out: "1y" } },
+  { name: "schmitt", kind: "74hc14", pins: { vcc: "vcc", gnd: "gnd", high: [], low: ["1a"], out: "1y" } },
+  { name: "and", kind: "74hc08", pins: { vcc: "vcc", gnd: "gnd", high: ["1a", "1b"], low: [], out: "1y" } },
+  { name: "or", kind: "74hc32", pins: { vcc: "vcc", gnd: "gnd", high: ["1a"], low: ["1b"], out: "1y" } },
+  { name: "xor", kind: "74ls86", pins: { vcc: "vcc", gnd: "gnd", high: ["1a"], low: ["1b"], out: "1y" } },
+  { name: "mux", kind: "74ls157", pins: { vcc: "vcc", gnd: "gnd", high: ["1a"], low: ["sel", "/oe", "1b"], out: "1y" } },
+  { name: "mux4", kind: "74ls153", pins: { vcc: "vcc", gnd: "gnd", high: ["1c0"], low: ["/1g", "a", "b"], out: "1y" } },
+  { name: "adder", kind: "74ls283", pins: { vcc: "vcc", gnd: "gnd", high: ["c0"], low: ["a1", "b1"], out: "s1" } },
+  { name: "buffer", kind: "74ls245", pins: { vcc: "vcc", gnd: "gnd", high: ["dir", "a1"], low: ["/oe"], out: "b1" } },
+  { name: "decoder", kind: "74hc138", pins: { vcc: "vcc", gnd: "gnd", high: ["e3"], low: ["e1n", "e2n", "a0", "a1", "a2"], out: "y1n" } },
+  { name: "bcd-7seg", kind: "cd4511", pins: { vcc: "vcc", gnd: "gnd", high: ["lt_n", "bl_n"], low: ["a", "b", "c", "d", "le"], out: "a_out" } },
+  { name: "shift-out", kind: "74hc595", pins: { vcc: "vcc", gnd: "gnd", high: ["/srclr"], low: ["/oe", "srclk", "rclk", "ser"], out: "qa", up: true } },
+  { name: "shift-in", kind: "74hc165", pins: { vcc: "vcc", gnd: "gnd", high: ["/pl"], low: ["cp", "cp_inh", "ds", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"], out: "q7", up: true } },
+  { name: "divider", kind: "cd4060", pins: { vcc: "vcc", gnd: "gnd", high: ["reset"], low: ["clk_in"], out: "q14", up: true } },
+  { name: "counter161", kind: "74ls161", pins: { vcc: "vcc", gnd: "gnd", high: ["/load", "enp", "ent"], low: ["/clr", "clk", "a", "b", "c", "d"], out: "qa", up: true } },
+  { name: "register173", kind: "74ls173", pins: { vcc: "vcc", gnd: "gnd", high: [], low: ["m", "n", "clk", "g1", "g2", "/clr", "d1", "d2", "d3", "d4"], out: "q1", up: true } },
+  { name: "ram189", kind: "74ls189", pins: { vcc: "vcc", gnd: "gnd", high: ["/we"], low: ["/cs", "a0", "a1", "a2", "a3", "d1"], out: "/o1", up: true } },
+  { name: "memory256", kind: "28c256", pins: { vcc: "vcc", gnd: "gnd", high: ["/we"], low: ["/ce", "/oe", ...L, "a11", "a12", "a13", "a14"], out: "io0" } },
 ];
 
 const STEPS = 40;
@@ -115,14 +137,24 @@ describe("a supply-gated chip whose GND has no return reads unpowered on both en
       const c = board(kind, pins, false);
       expect(compileCircuit(c, CORE_IMPLEMENTED_KINDS).ok).toBe(true);
       const { classic, core } = runBoth(c, pins.out);
-      expect(classic, "classic").toBeLessThan(0.1);
-      expect(core, "core").toBeLessThan(0.1);
+      if (pins.up) {
+        expect(classic, "classic").toBeGreaterThan(4.9);
+        expect(core, "core").toBeGreaterThan(4.9);
+      } else {
+        expect(classic, "classic").toBeLessThan(0.1);
+        expect(core, "core").toBeLessThan(0.1);
+      }
     });
 
     it(`${name} (${kind}): control, the resistor's far leg on ground: powered, OUT driven high, nets within W0`, () => {
       const { classic, core } = runBoth(board(kind, pins, true), pins.out);
-      expect(classic, "classic").toBeGreaterThan(3.5);
-      expect(core, "core").toBeGreaterThan(3.5);
+      if (pins.up) {
+        expect(classic, "classic").toBeLessThan(1);
+        expect(core, "core").toBeLessThan(1);
+      } else {
+        expect(classic, "classic").toBeGreaterThan(3.5);
+        expect(core, "core").toBeGreaterThan(3.5);
+      }
     });
   }
 });
