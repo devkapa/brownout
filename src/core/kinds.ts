@@ -271,6 +271,14 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
   // (test/core/equivalence/unpromoted-kinds.ts).
   "tl431",
+  // W3-R (R174), W3R7: the linear regulators (codes 115, 116). Every gate-1 case that builds one runs on the core and
+  // passes (49 portable; the rest classic-internal or engine-independent), their skeletons pass, the closed forms hold
+  // at six cadences (core/src/solve/w3r_tests.rs), the catalog thermal record trips, cools and restarts within W0's
+  // thermal share of classic (test/core/w3r-thermal.test.ts), and the overload stress reads as classic's
+  // (test/core/w3r-failure-stress.test.ts). The cold start through a series resistance is a registered divergence
+  // (core/README.md, W3R5): there classic is off the physics and the core follows it.
+  "linear_reg",
+  "lm317",
 ]);
 
 /**
