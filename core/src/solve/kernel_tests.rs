@@ -2526,6 +2526,37 @@ fn psunl2_a_three_terminal_charge_on_a_bench_supplys_rail_follows_its_fine_refer
     println!("PSUNL2 2.3 vs RK4: worst W0 shares (rail, current) {worst:?}");
 }
 
+#[test]
+fn psunl2_a_charge_on_a_bench_supplys_rail_to_a_moving_node_still_declines() {
+    // N21 item 2.4, pinned: a charge pair from a bench supply's rail to a
+    // node a waveform moves (a 100 Hz sine) would add `c_rf dv_f/dt` to the
+    // rail's draw. The CC segment holds a draw that is constant or a line
+    // (`CapSeg::ramp`), not a sine's, and `classify_hub` refuses even the
+    // plain twin capacitor there, so neither side of it is built yet: it
+    // declines DIRECT, the two-terminal pair and the three-terminal one.
+    // PSUNL3: building it depends on RAMP13 item 2's exponential-plus-linear
+    // drive form for the CC rail segment (wip/ramp, not on this branch), so
+    // it is left declined.
+    use crate::kinds::signal_gen_param as sg;
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = 1.0;
+    params[sg::FREQUENCY] = 100.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 3, pins: vec![pin(2), pin(0)], params, blob: vec![0.0] };
+    let mut p = psu_rail_charge_board(true, 5.0, 2, 2e-7);
+    p.devices[3] = sine.clone();
+    declines_with(&p, KERNEL_DECLINE_DIRECT);
+    p.devices[2] = Device { kind: TEST_TRIANGLE_KIND, component_index: 2, pins: vec![pin(1), pin(0), pin(2)], params: vec![1e-6, 5e-7, 2e-6], blob: vec![] };
+    declines_with(&p, KERNEL_DECLINE_DIRECT);
+    // The same boards with the far node still (the 3 V source) load.
+    let mut still = psu_rail_charge_board(true, 5.0, 2, 2e-7);
+    assert!(Engine::load(&still).is_ok());
+    still.devices[2] = p.devices[2].clone();
+    assert!(Engine::load(&still).is_ok());
+}
+
 /// PSUNL3: the PSUNL2 runs go to 0.2 s, so the 1/60 s and 0.1 s host
 /// cadences stop past the 1 ms the 2.1 runs end at (12 and 2 stops).
 const PSU_RAIL_T_END: f64 = 0.2;
