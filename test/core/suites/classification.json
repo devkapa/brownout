@@ -2650,13 +2650,14 @@
         {
           "describe": "infrastructure — catalog prop_delay_ns override",
           "name": "74ls47 uses catalog-declared prop_delay_ns=35 — output delay observable",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "voltage_source",
             "resistor",
             "74ls47"
           ],
-          "reason": "W2i: portable since W2c's load carry-forward (core/README.md, Carry). The reload that changes the BCD input carries the 74ls47's committed outputs, so the new value is an ordinary transition that waits the catalog's 35 ns, and 25 ns after the reload digitalState still shows the old one. It failed before the carry (a reload was a first observation with zero delay)."
+          "reason": "Behaviour differs by design and is documented (R167 phase 2, ruled core only; R180 option A). Classic waits the catalog's prop_delay_ns=35 and the case reads the old output at 25 ns and the new one after 35 ns. The core honours the verified datasheet delay in src/parts/datasheet-delays.ts (74LS47 100 ns, TI SDLS111 p11, MAX; no typical is published), so it still shows 0 at 45 ns. Accuracy wins over the catalog figure. Core-side counterpart, stricter: test/core/r167-divergence-delays.test.ts (0 at 95 ns, 1 by 105 ns).",
+          "disposition": "classic-internal"
         }
       ]
     },
@@ -2666,13 +2667,14 @@
         {
           "describe": "digital realism — IC supply validity",
           "name": "leaves an unpowered 74LS00 output to the external bias network instead of publishing a driven digital state",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "74ls00",
             "resistor",
             "voltage_source"
           ],
-          "reason": "The 74LS00's vcc/gnd pins are left entirely unwired (OPEN), so core/README.md rule 1 (powered = false when a supply pin is OPEN) must leave the IC unpowered: no digitalState entry, and the output node floats to whatever the external resistor divider sets it to. Exercises rules 1, 8 and 9 (power gate, output stage, power loss) with no classic-internal call."
+          "reason": "Behaviour differs by design and is documented (R167 phase 2, ruled core only; R180 option A). The case dates the commit against 1a > 3.0 V, which is 13.9 ns after the VT+ crossing on its RC ramp. Classic waits the catalog's 15 ns and passes; the core honours the datasheet figure in src/parts/datasheet-delays.ts (74HC14 12 ns typical at 4.5 V, TI SCLS085L p6, DLY2b), so its commit lands 12.0 ns after the VT+ crossing, before the proxy. Core-side counterpart, stricter: test/core/r167-divergence-delays.test.ts (commit minus the analytic crossing within [12, 13) ns).",
+          "disposition": "classic-internal"
         },
         {
           "describe": "digital realism — IC supply validity",
