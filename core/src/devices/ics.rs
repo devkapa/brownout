@@ -901,7 +901,7 @@ fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64]
         // EDGEIC6c: an HD44780's line pull-ups, gated the same way.
         if entry.record.kind == kinds::HD44780 {
             for (i, &driver) in digital::pullup_pins(&entry.record).zip(entry.output_drivers[1..].iter()) {
-                push_level(out, live, driver, if datum_pullup(&entry.record, i) { Mode::Low } else { Mode::High }, DelaySet::uniform(0.0));
+                push_level(out, live, driver, if lcd_datum_pullup(&entry.record, i) { Mode::Low } else { Mode::High }, DelaySet::uniform(0.0));
             }
         }
         return;
@@ -1588,6 +1588,14 @@ fn datum_pullup(ic: &IcRecord, pin: usize) -> bool {
     ic.logic[pin].node == 0 && ic.gnd.node == 0 && ic.vcc.node != 0
 }
 
+/// EDGEIC6d: whether an HD44780 line sits on the datum, wherever its VSS is:
+/// classic stamps the pull-up from `vdd` to the datum whatever the supply's
+/// own pins (a [`datum_pullup`] with the `gnd` condition dropped). The driver
+/// registers on `vdd` with its LOW end (`lo_node`) on the datum.
+fn lcd_datum_pullup(ic: &IcRecord, pin: usize) -> bool {
+    ic.logic[pin].node == 0 && ic.vcc.node != 0
+}
+
 fn push_level(out: &mut Vec<DriverRequest>, live: Option<&[Driver]>, driver: DriverId, level: Mode, delays: DelaySet) {
     if live.is_some_and(|live| live[driver.0 as usize].request_is_noop(level)) {
         return;
@@ -2249,13 +2257,16 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             // LCD's supply curve (`drivers::HD44780_PULLUP`).
             if record.kind == kinds::HD44780 {
                 for i in digital::pullup_pins(&record) {
-                    let (node, partition) = if datum_pullup(&record, i) {
+                    let datum = lcd_datum_pullup(&record, i);
+                    let (node, partition) = if datum {
                         (record.vcc.node, partition)
                     } else {
                         let node = record.logic[i].node;
                         (node, kernel.solver().partition_of_node(node).or(partition))
                     };
-                    let mut pull = Driver::new_ic_output(node, record.vcc.node, record.gnd.node, device_index, false);
+                    // A datum line's LOW end is the datum itself (node 0),
+                    // whether or not the LCD's `vss` is there (EDGEIC6d).
+                    let mut pull = Driver::new_ic_output(node, record.vcc.node, if datum { 0 } else { record.gnd.node }, device_index, false);
                     pull.stage = DriverStage::Pullup;
                     pull.conductance = crate::drivers::HD44780_PULLUP;
                     output_drivers.push(kernel.add_driver(pull, partition));

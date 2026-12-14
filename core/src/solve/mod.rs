@@ -2329,7 +2329,7 @@ fn board_part_current(power: &digital::power::IcPower, ic: &digital::IcRecord, i
                 let g = power.weight * hd44780_pullup_g(power.vs);
                 return match d.committed() {
                     Some(crate::events::Mode::High) => g * (voltages[ic.vcc.node] - voltages[d.node]),
-                    Some(crate::events::Mode::Low) => g * v,
+                    Some(crate::events::Mode::Low) => g * (voltages[ic.vcc.node] - voltages[d.lo_node]),
                     _ => 0.0,
                 };
             }
@@ -2370,7 +2370,9 @@ fn stage_branches(power: &digital::power::IcPower, driver: &Driver, ic: &digital
         };
         let branch = match driver.committed() {
             Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, g)),
-            Some(Mode::Low) => Some((ic.gnd.node, g)),
+            // `lo_node` is `ic.gnd.node`, but for an HD44780 datum line's
+            // pull-up (EDGEIC6d), whose LOW end is the datum.
+            Some(Mode::Low) => Some((driver.lo_node, g)),
             _ => None,
         };
         return [branch, None];

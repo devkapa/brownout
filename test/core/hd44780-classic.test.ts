@@ -415,4 +415,21 @@ describe("EDGEIC6c: the HD44780's input pull-ups, core vs classic", () => {
     }
     expectAligned(run);
   });
+
+  it("a line on the datum with the LCD's VSS off it still draws its pull-up, from VDD to the datum, as classic", () => {
+    // The corpus wiring with the LCD's VSS lifted to a 0.3 V source (its neg on the datum): R/W stays on the datum, so
+    // its pull-up is a resistor from VDD across to the datum, beside the LCD's 200 ohm VDD-VSS load.
+    const base = lcdCircuit("arduino_uno", { bus: FOUR_BIT, hex: fourBitOpenLowHex() });
+    const vb = { id: "VB", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 0.3 } } as Part;
+    const c = {
+      components: [...base.components, vb],
+      wires: [...base.wires.filter((w) => !(w.to_component === "LCD1" && w.to_pin === "vss")), wire("VB", "pos", "LCD1", "vss"), wire("VB", "neg", "U1", "gnd")],
+    } as SimCircuit;
+    const run = runBoth(c, 0.005);
+    // The R/W pull-up (5 V over 40 kohm) is in classic's current out of the lifted VSS source's partner, the supply.
+    for (const f of [run.classic.at(-1)!, run.core.at(-1)!]) expect(f.elementI.LCD1!, "the LCD's supply current").toBeGreaterThan(4.4 / 200);
+    // The R/W pull-up (5 V over 40 kohm) is a current the datum-side source carries: it is in classic's I(VB), and the core's.
+    expect(run.core.at(-1)!.elementI.VB! - run.classic.at(-1)!.elementI.VB!, "core's I(VB) past classic's").toBeCloseTo(0, 6);
+    expectAligned(run);
+  });
 });
