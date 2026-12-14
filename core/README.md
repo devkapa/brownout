@@ -256,6 +256,23 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   p10): section 5.11 Switching Characteristics (LM393, VCC 5 V, RL 5.1 kohm to 5 V, CL 15 pF), response time 1.3 us typ
   for a 100 mV step with 5 mV overdrive, 0.3 us typ for a TTL-level step; neither engine models it.
 
+**Registered divergences, W3-R** (R174: where classic is off the fine reference, the core follows the reference):
+
+- **W3R5, 7805 cold start through any input series resistance (classic latches at 0 V).** A `linear_reg` (vout 5,
+  vdropout 2, iLimit 1) from a 12 V `battery_pack` (rInternal 0.2, or 0.1 plus a 0.1 ohm lead, or a `voltage_source`
+  plus 0.2 ohm) into a bare 100 uF. Fine reference (physics; exact under backward Euler at any step, the current
+  being constant): the part charges the capacitor at its 1 A limit, `v = t / C`, the input sagging to 11.8 V (9.8 V of
+  headroom, never DROPOUT or OFF), 5 V at 0.5 ms, then REG. Classic (ship-logs/w3r probe-cold.mts, probe-dbg.mts) holds
+  the output at 0 V with `x = 0` at h = 10 us, 1 us and 100 ns alike, 5 V off at 1 ms (980 W0) and 3 V at 0.3 ms
+  (968 W0): its REG iterate's `C 5 V / h` sags the input under the dropout, the headroom active set is read before
+  the entry clamp, and the per-solve sets never restore capability. With an ideal source classic rides the ramp. The
+  core asks CC before the headroom floor for a REG or DROPOUT iterate past the entry clamp (W3R4, `regulator.rs`),
+  and its seed runs the same per-solve sets (W3R5: at t = 0 CC, `x = -1`, the output at the capacitor's 0 V), so it
+  rides the ramp: pinned by `w3r4_a_7805_cold_starting_into_a_bare_100_uf_from_a_cell_charges_at_its_limit`,
+  `w3r5_the_t0_instant_of_a_regulator_cold_start_reads_the_capacitors_own_charge` and test/core/w3r-cold-start.test.ts.
+  Classic is not changed (frozen; a CLASSIC CHANGE needs the datasheet's current-limit citation and its own
+  fail-first).
+
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
 `usb_power`), `idleCurrent` (classic `MCU_BOARD_IDLE_CURRENT_A`: 0.045 Uno, 0.020
