@@ -5220,7 +5220,9 @@ impl PartitionedSolver {
     /// W3-R: a linear regulator's committed regime `[reg]` (classic's
     /// `icState.reg`: 0 REG, 1 DROPOUT, 2 CC, 3 OFF), from the stepped
     /// partition that holds its kernel; a held ping-pong reads its own regime.
-    fn regulator_device_state(&self, device: usize, out: &mut Vec<f64>) -> Option<usize> {
+    /// W3R6: with a code 91 record, `[reg, T, P, shutdown]`, the thermal row
+    /// of a resistor or `led` (`slow_state_of`) projected to `now` after it.
+    fn regulator_device_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
         if !matches!(self.device_kinds.get(device), Some(&kinds::LINEAR_REG) | Some(&kinds::LM317)) {
             return None;
         }
@@ -5229,6 +5231,9 @@ impl PartitionedSolver {
         let h = held.into_iter().find(|d| d.0 as usize == device)?;
         out.clear();
         out.push(f64::from(h.1.regime));
+        if let Some(th) = self.slow.thermal(device) {
+            out.extend([th.temperature_at(now), th.power_at(now), f64::from(u8::from(th.shutdown))]);
+        }
         Some(out.len())
     }
 
@@ -7077,7 +7082,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn device_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
-        self.slow_device_state(device, now, out).or_else(|| self.hub_device_state(device, now, out)).or_else(|| self.inductive_device_state(device, now, out)).or_else(|| self.regulator_device_state(device, out))
+        self.slow_device_state(device, now, out).or_else(|| self.hub_device_state(device, now, out)).or_else(|| self.inductive_device_state(device, now, out)).or_else(|| self.regulator_device_state(device, now, out))
     }
 
     fn take_settle_change(&mut self) -> bool {

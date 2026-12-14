@@ -23,8 +23,11 @@ import { CORE_KIND_CODES, CORE_RATING_PARAM, CORE_THERMAL_PARAM } from "../kinds
 
 type SimComponent = SimCircuit["components"][number];
 
-/** The kinds the core heats in W1 (core/README.md, "Thermal record"). Every other profile is W3's. */
-export const CORE_THERMAL_KINDS: ReadonlySet<string> = new Set(["resistor", "led"]);
+/**
+ * The kinds the core heats (core/README.md, "Thermal record"): W1's resistor and LED, and W3-R's regulators
+ * (W3R6: classic's SE:8213 drive, a shutdown forcing OFF). Every other profile is declined.
+ */
+export const CORE_THERMAL_KINDS: ReadonlySet<string> = new Set(["resistor", "led", "linear_reg", "lm317"]);
 
 /**
  * Kinds that take a code 90 record: one per resistor, identity or not (Q-O47), and one per `ferrite_bead`, which
@@ -216,7 +219,7 @@ export function checkSlowRecords(deviceKinds: readonly string[], records: readon
       fail(index, `a rating record names device ${device}, a ${kind}, not a resistor`);
     }
     if (code === CORE_KIND_CODES.thermal && !CORE_THERMAL_KINDS.has(kind)) {
-      fail(index, `a thermal record names device ${device}, a ${kind}, not a resistor or led`);
+      fail(index, `a thermal record names device ${device}, a ${kind}, not a resistor, led, linear_reg or lm317`);
     }
 
     // Ascending device, 90 before 91: the pair (device, code) strictly

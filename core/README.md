@@ -903,7 +903,10 @@ never heats (Q-O47).
 **Reader rules for codes 90 and 91.** They come after every component
 record and after W1f's code 26 anchors, in ascending `device`, 90 before 91
 for one device. `device` names an earlier non-synthetic record: a `resistor`
-for 90, a `resistor` or `led` for 91. At most one of each code per device,
+for 90, a `resistor`, `led`, `linear_reg` or `lm317` for 91 (the regulators
+since W3R6: classic's SE:8213 drive, `(V_in - V_out)+ |x| + (V_in - V_R)+ Iq`,
+and a shutdown that forces OFF at its crossing; their `bo_engine_device_state`
+row is `reg` then the thermal row). At most one of each code per device,
 and exactly one 90 per resistor. Every value is finite, with `rThetaJA > 0`,
 `tauS > 0`, `hasShutdown` in `{0, 1}`, `tripC = restartC = 0` when
 `hasShutdown = 0`, and `restartC < tripC` otherwise. `kinds.rs` checks the
@@ -1088,6 +1091,8 @@ kind:
 | `resistor`, `led` with a code 91 record | 3 | `0 temperatureC`, `1 dissipatedPowerW`, `2 thermalShutdown` (0 or 1) (W1g point 3) |
 | `resistor`, `led` without one | 0 | none |
 | `ptc_fuse` | 3 | `0 tripped` (0 or 1), `1 tripStress`, `2 recoveryTime` (W1g point 10) |
+| `linear_reg`, `lm317` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-R) |
+| `linear_reg`, `lm317` with a code 91 record | 4 | `0 reg`, then the thermal row: `1 temperatureC`, `2 dissipatedPowerW`, `3 thermalShutdown` (W3R6) |
 | `74hc595` | 2 | `0 shift`, `1 latch` (W4AVR-47: classic `getIcState`'s registers, bit 0 `qa`) |
 | `74hc165` | 1 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7) |
 | `cd4017`, `74ls161` | 1 | `0 count` |

@@ -230,6 +230,9 @@ const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
 };
 /** A `resistor` or `led` with a code 91 record (W1g point 3); `thermalShutdown` is 0 or 1. */
 const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdown"] as const;
+/** W3R6: a `linear_reg` or `lm317` with a code 91 record: its regime, then the thermal row. */
+const REGULATOR_THERMAL_STATE_LAYOUT = ["reg", ...THERMAL_STATE_LAYOUT] as const;
+const REGULATOR_KINDS: ReadonlySet<string> = new Set(["linear_reg", "lm317"]);
 
 /**
  * Kinds whose record bakes the ambient in at load: the LED family's junctions read the program's `AMBIENT_C`, and a
@@ -1393,7 +1396,12 @@ export class CoreEngine implements EngineReadout {
     // engine's time. A board's pin write is an edge at its own cycle here, where classic stamps it a step later
     // (R172 (iv)'s one-step lag): the record at core time t is classic's after the step ending at t + h.
     const icLayout = IC_STATE_LAYOUT[compiled.devices.find((device) => device.componentId === componentId)?.kind ?? ""];
-    if (icLayout !== undefined) return { ...this._readDeviceState(compiled, componentId, icLayout) };
+    if (icLayout !== undefined) {
+      if (this._isHeatedRegulator(compiled, componentId)) {
+        return { reg: this._readDeviceState(compiled, componentId, REGULATOR_THERMAL_STATE_LAYOUT).reg };
+      }
+      return { ...this._readDeviceState(compiled, componentId, icLayout) };
+    }
     const iLimit = compiled.benchPsuLimits.get(componentId);
     if (iLimit === undefined) return undefined;
     if (!(iLimit > 0)) {
@@ -1644,7 +1652,7 @@ export class CoreEngine implements EngineReadout {
     const compiled = this._requireLoaded();
     const thermal = compiled.thermalDevices.get(componentId);
     if (thermal === undefined) return undefined;
-    const state = this._readDeviceState(compiled, componentId, THERMAL_STATE_LAYOUT);
+    const state = this._thermalRow(compiled, componentId);
     return thermalReadout(
       thermal.profile,
       thermal.catalogUid,
@@ -1669,7 +1677,22 @@ export class CoreEngine implements EngineReadout {
       return this._readDeviceState(compiled, componentId, CORE_DEVICE_STATE_LAYOUT.thermistor).temperatureC;
     }
     if (!compiled.thermalDevices.has(componentId)) return undefined;
-    return this._readDeviceState(compiled, componentId, THERMAL_STATE_LAYOUT).temperatureC;
+    return this._thermalRow(compiled, componentId).temperatureC;
+  }
+
+  /** W3R6: whether `componentId` is a `linear_reg` or `lm317` with a code 91 record (its row leads with `reg`). */
+  private _isHeatedRegulator(compiled: CompiledCircuit, componentId: string): boolean {
+    const kind = compiled.devices.find((device) => device.componentId === componentId)?.kind;
+    return kind !== undefined && REGULATOR_KINDS.has(kind) && compiled.thermalDevices.has(componentId);
+  }
+
+  /** A heated device's `[T, P, shutdown]`: a regulator's after its `reg` (README, `bo_engine_device_state`). */
+  private _thermalRow(compiled: CompiledCircuit, componentId: string): DeviceState<typeof THERMAL_STATE_LAYOUT> {
+    if (this._isHeatedRegulator(compiled, componentId)) {
+      const { temperatureC, dissipatedPowerW, thermalShutdown } = this._readDeviceState(compiled, componentId, REGULATOR_THERMAL_STATE_LAYOUT);
+      return { temperatureC, dissipatedPowerW, thermalShutdown };
+    }
+    return this._readDeviceState(compiled, componentId, THERMAL_STATE_LAYOUT);
   }
 
   /**

@@ -356,6 +356,9 @@ fn w3r6_a_7805_in_thermal_shutdown_stays_off_across_a_reload_and_a_restore() {
     let mut a = Engine::load(&p).expect("loads");
     a.advance(t_a).expect("advances");
     check("live", state(&mut a, t_a), true);
+    // README `bo_engine_device_state`: `[reg, T, P, shutdown]` with a code 91 record.
+    let row = a.device_state(1).expect("a regulator row").to_vec();
+    assert!(row.len() == 4 && row[0] == 3.0 && row[2] == 0.0 && row[3] == 1.0 && row[1] < trip, "row {row:?}");
     let snap = a.snapshot();
     let mut q = p.clone();
     q.options.start_time = a.time();
