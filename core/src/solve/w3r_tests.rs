@@ -147,3 +147,36 @@ fn w3r_kind_codes_linear_reg_115_and_lm317_116_outside_the_ic_block() {
         assert_eq!(crate::devices::kernel::regime_count(code), 4);
     }
 }
+
+/// W3R2 item 1 (the lm317 skeleton's "expected pass, got fail"): classic's
+/// per-solve headroom active set (sim-engine `_regulatorHeadroomRegime`,
+/// w3-classic-semantics 1.4) lets a regulator's capability only fall inside
+/// one solve, REG -> DROPOUT -> OFF. An LM317 (240/720, 100 ohm load)
+/// regulating from 12 V whose input steps to 5 V sees headroom
+/// `V_in - V_adj = 5 - 3.72 = 1.28 V <= vdropout` under REG and goes OFF;
+/// under OFF the output collapses and the headroom (5 V) would ask for REG
+/// again, which the active set refuses. Classic's every sample from there
+/// is 0 V (its commit says REG, and the next solve repeats the same path).
+#[test]
+fn w3r_lm317_input_step_under_its_headroom_stays_off_as_classic_per_solve_headroom_set() {
+    // vs node 1; LM317 [in 1, adj 3, out 2]; R1 240 out -> adj; R2 720 adj -> 0; RL 100 out -> 0.
+    // The skeleton's part: no catalog uid, so no quiescent current (compile's regulatorQuiescentCurrent).
+    let board = program(4, vec![vsrc(0, 1, 12.0), reg(kinds::LM317, 1, 1, 3, 2, [1.25, 2.0, 1.5, 0.0, 1e5]), res(2, 2, 3, 240.0), res(3, 3, 0, 720.0), res(4, 2, 0, 100.0)]);
+    for host in [1e-3, 1e-4] {
+        let mut e = Engine::load(&board).expect("loads");
+        e.advance(0.01).expect("advances");
+        assert!((e.voltages()[2] - 5.0).abs() < 0.05, "12 V: REG, V_out {}", e.voltages()[2]);
+        e.set_params(&[(0, 0, 5.0)]).expect("live param");
+        let mut t = 0.01;
+        for k in 0..10 {
+            t += host;
+            e.advance(t).expect("advances");
+            let (o, a) = (e.voltages()[2], e.voltages()[3]);
+            assert!(o.abs() <= w0(0.0) && a.abs() <= w0(0.0), "host {host}: sample {k} after 12 -> 5 V: V_out {o} V, V_adj {a} V, want 0 (OFF, classic)");
+        }
+        e.set_params(&[(0, 0, 15.0)]).expect("live param");
+        t += host;
+        e.advance(t).expect("advances");
+        assert!((e.voltages()[2] - 5.0).abs() < 0.05, "host {host}: 15 V: REG again, V_out {}", e.voltages()[2]);
+    }
+}

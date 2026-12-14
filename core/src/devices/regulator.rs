@@ -156,6 +156,29 @@ impl DeviceKernel for Regulator {
             _ => self.by_headroom(h),
         }
     }
+    /// W3-R2: classic's per-solve active sets inside one instant (sim-engine
+    /// `_regulatorHeadroomRegime`, `_useCurrentLimitEntryClamp` and
+    /// `_useCurrentLimitComplianceClamp`): after the first selection the
+    /// headroom regimes only lose capability, REG -> DROPOUT -> OFF; CC is
+    /// entered at any point (the entry clamp) and left by its compliance
+    /// (into the headroom regime the law names), after which CC is not
+    /// entered again in that solve (the compliance clamp holds).
+    fn within_solve(&self, first: bool, seen: u32, now: u8, to: u8) -> u8 {
+        let capability = |r: u8| match r {
+            REG => 2,
+            DROPOUT => 1,
+            _ => 0,
+        };
+        if to == CC {
+            return if seen & (1 << CC) != 0 && now != CC { now } else { CC };
+        }
+        if now == CC || first || capability(to) < capability(now) {
+            to
+        } else {
+            now
+        }
+    }
+
     /// Signed distances, positive while `regime` holds; slot 0 is the one a
     /// CC/REG ping-pong holds on.
     fn switching(&self, v: &[f64], _st: &(), regime: u8, out: &mut [f64]) {

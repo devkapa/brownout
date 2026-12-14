@@ -6632,6 +6632,20 @@ impl SteppedSolver {
         for &(dev, hd) in &chatter {
             part.shape.kernels.as_mut().expect("kernels").set_held(dev, hd);
         }
+        // W3-R2: classic's per-solve active sets (`DeviceKernel::within_solve`):
+        // the instant's re-solves are classic's iterates after the first, the
+        // trial end's proposals its first selection; `seen` the regimes each
+        // device has held at this instant.
+        let mut seen: Vec<(u32, u32)> = before.iter().map(|d| (d.0, 1u32 << d.1.regime)).collect();
+        let admit = |set: &crate::devices::kernel::KernelSet, seen: &[(u32, u32)], first: bool, props: &mut Vec<(u32, u8)>| {
+            props.retain_mut(|(dev, r)| {
+                let now = set.regime_devices().into_iter().find(|d| d.0 == *dev).map_or(*r, |d| d.1.regime);
+                let s = seen.iter().find(|d| d.0 == *dev).map_or(0, |d| d.1);
+                *r = set.admit(*dev, first, s, *r);
+                *r != now
+            });
+        };
+        admit(part.shape.kernels.as_ref().expect("kernels"), &seen, true, &mut props);
         let mut flips = 0;
         while !props.is_empty() {
             if flips >= FLIP_MAX {
@@ -6645,10 +6659,14 @@ impl SteppedSolver {
             }
             for &(dev, r) in &props {
                 part.shape.kernels.as_mut().expect("kernels").set_regime(dev, r);
+                if let Some(s) = seen.iter_mut().find(|d| d.0 == dev) {
+                    s.1 |= 1u32 << r;
+                }
             }
             flips += 1;
             x = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?.x;
             part.shape.kernels.as_ref().expect("kernels").proposals_at(&x, &bnd1, &mut props);
+            admit(part.shape.kernels.as_ref().expect("kernels"), &seen, false, &mut props);
         }
         if !chatter.is_empty() {
             let bnd_p = ic_ctx.bnd.at_time(ic_ctx.ramps, t1 + h);

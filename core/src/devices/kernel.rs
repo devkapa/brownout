@@ -116,6 +116,18 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// One signed distance per regime boundary, for the crossing search.
     fn switching(&self, _v: &[f64], _st: &Self::State, _regime: u8, _out: &mut [f64]) {}
     fn commit(&self, _v: &[f64], _st: &mut Self::State, _regime: u8) {}
+    /// W3-R2: classic's per-solve active sets (w3-classic-semantics 1.4) for
+    /// a kind whose regime classic re-selects inside one Newton solve: the
+    /// regime taken when [`regime_of`](Self::regime_of) proposes `to` from
+    /// `now` at one of an instant's re-solves (`regime_instant`, the
+    /// analogue of classic's iterates after the first), `seen` the regimes
+    /// held at that instant so far (bit `r` for regime `r`, the trial's own
+    /// regime first) and `first` true for the trial end's own proposal
+    /// (classic's first selection, from its second iterate). Returning
+    /// `now` refuses the flip. Default: every flip is taken.
+    fn within_solve(&self, _first: bool, _seen: u32, _now: u8, to: u8) -> u8 {
+        to
+    }
     /// `k` with `|f''| <= k |f'|` (the hub's curvature band); `None` keeps
     /// `NARROWEST_BAND` (R120 question 9 (a)).
     fn curvature(&self, _v: &[f64]) -> Option<f64> {
@@ -586,6 +598,15 @@ impl<K: DeviceKernel> Placed<K> {
         }
         let v = self.voltages(x, bnd);
         self.k.regime_of(&v[..K::T], &self.state, self.regime)
+    }
+
+    /// W3-R2: the regime taken for a proposed flip to `to` inside one
+    /// instant ([`DeviceKernel::within_solve`]); a held device takes it.
+    pub(crate) fn admit(&self, first: bool, seen: u32, to: u8) -> u8 {
+        if self.duty > 0.0 {
+            return to;
+        }
+        self.k.within_solve(first, seen, self.regime, to)
     }
 
     /// W3-G2: the regime the law takes at `x` from `from` (the hold's
@@ -1822,6 +1843,19 @@ impl KernelSet {
                 out.extend_from_slice(&d);
             }
         });
+    }
+
+    /// W3-R2: `to` filtered by `device`'s per-solve active set
+    /// ([`DeviceKernel::within_solve`]); `to` for a device not in the set.
+    pub(crate) fn admit(&self, device: u32, first: bool, seen: u32, to: u8) -> u8 {
+        #[allow(unused_mut)]
+        let mut out = to;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = p.admit(first, seen, to);
+            }
+        });
+        out
     }
 
     /// W3-G: `(device, regime)` for every regime device whose law at the
