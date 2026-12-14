@@ -32,7 +32,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 const HOST_CADENCES: [f64; 6] = [1e-5, 1e-4, 1e-3, 1.0 / 60.0, 0.1, 0.0];
-const LM393_PARAMS: [f64; 3] = [2.0, 36.0, 0.016];
+const LM393_PARAMS: [f64; 4] = [2.0, 36.0, 0.016, 0.0];
 
 #[test]
 fn w3c_tl431_kernel_matches_classics_stamp_and_reported_current() {
@@ -367,7 +367,8 @@ fn w3c2_kind_codes_lm393_44_in_the_ic_block_and_tl431_114_outside_it() {
     // W3-T2's MOSFETs, 41-43 W3-O's op-amps). 45 is free again.
     assert_eq!((kinds::LM393, kinds::TL431), (44, 114));
     let l = kinds::shape(44).expect("lm393 has a shape");
-    assert_eq!((l.name, l.pins, l.params), ("lm393", 8, 3));
+    // W3-C4: a fourth param, `no_return` (classic's `_noSupplyReturnIds`).
+    assert_eq!((l.name, l.pins, l.params), ("lm393", 8, 4));
     let t = kinds::shape(114).expect("tl431 has a shape");
     assert_eq!((t.name, t.pins, t.params), ("tl431", 3, 1));
     assert!(kinds::shape(45).is_none(), "code 45 is unassigned after the move");
@@ -432,6 +433,37 @@ fn w3c3_lm393_with_an_open_supply_pin_is_unpowered() {
             assert_eq!(sags, 0, "open pin {open}, host {host}: no output_sag");
         }
     }
+}
+
+/// W3-C4: classic's no-supply-return gating (`_noSupplyReturnIds`): both
+/// supply pins wired, GND only on a 1 kohm resistor whose far leg is loose
+/// (node 5), so compile sets `no_return` 1. IN1+ 1 V < IN1- 3 V would sink
+/// OUT1; the chip is unpowered, so it releases and the pull-up holds OUT1 at
+/// 5 V, with no output_sag. `no_return` 0 reads the supply window as before,
+/// and a value other than 0 or 1 does not load.
+#[test]
+fn w3c4_lm393_with_no_supply_return_is_unpowered() {
+    let board = |flag: f64| {
+        let mut chip = lm393(5, 4, 3, 2, 1);
+        chip.pins[GND_PIN] = pin(5);
+        chip.params[crate::devices::comparator::param::NO_RETURN] = flag;
+        program(7, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 1.0), vsrc(2, 3, 3.0), res(3, 1, 4, 1e4), res(4, 5, 6, 1e3), chip])
+    };
+    for host in HOST_CADENCES {
+        let mut e = Engine::load(&board(1.0)).expect("the board loads");
+        let mut t = 0.0;
+        for _ in 0..10 {
+            t = if host > 0.0 { t + host } else { e.next_event_time().min(0.01).max(t + 1e-6) };
+            e.advance(t).expect("the board advances");
+            let o = e.voltages()[4];
+            assert!((o - 5.0).abs() <= w0(5.0), "host {host}: OUT1 {o} V at {t:e}, want 5 V (released)");
+        }
+        let sags = e.records(0).expect("channel 0").chunks_exact(7).filter(|r| r[1] == 5.0).count();
+        assert_eq!(sags, 0, "host {host}: no output_sag");
+    }
+    assert!(crate::devices::comparator::check(0, &[2.0, 36.0, 0.016, 0.5], &[]).is_err(), "no_return 0.5 is rejected");
+    assert!(crate::devices::comparator::Lm393::from_device(&board(1.0).devices[5]).lo.is_infinite());
+    assert!(crate::devices::comparator::Lm393::from_device(&board(0.0).devices[5]).lo.is_finite());
 }
 
 const VCC_PIN: usize = crate::devices::comparator::VCC;

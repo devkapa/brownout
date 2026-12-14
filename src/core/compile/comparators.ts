@@ -52,7 +52,12 @@ function missingPin(component: SimComponent, order: readonly string[]): string |
   return order.find((id) => !ids.has(id));
 }
 
-export function compileLm393(built: CoreNodeBuild, openKeys: ReadonlySet<string>, component: SimComponent): ComparatorCompileResult {
+export function compileLm393(
+  built: CoreNodeBuild,
+  openKeys: ReadonlySet<string>,
+  component: SimComponent,
+  noSupplyReturn = false,
+): ComparatorCompileResult {
   const missing = missingPin(component, LM393_PIN_ORDER);
   if (missing !== undefined) {
     return { ok: false, reason: `malformed:${component.id}:missing-pin-${missing}` };
@@ -70,11 +75,12 @@ export function compileLm393(built: CoreNodeBuild, openKeys: ReadonlySet<string>
   // W3-C3: an unwired VCC (pin 8) or GND (pin 4) is compiled with its open
   // flag; the kernel reads it as classic's suppliesConnected false (unpowered,
   // both outputs released, no output_sag): core/src/devices/comparator.rs
-  // `supply_open`. W3-C2 declined it.
+  // `supply_open`. W3-C2 declined it. W3-C4: both pins wired but no supply return outside the chip (classic's
+  // `_noSupplyReturnIds`, compile/sources.ts noSupplyReturnIds) is the same unpowered chip, carried as param 3.
   return {
     ok: true,
     pins: LM393_PIN_ORDER.map((id) => buildPinRecord(built, openKeys, component.kind, component.id, id)),
-    params: [vccMin, vccMax, ioMax],
+    params: [vccMin, vccMax, ioMax, noSupplyReturn ? 1 : 0],
   };
 }
 

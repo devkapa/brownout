@@ -4,9 +4,10 @@
 //!
 //! Record (kind `kinds::LM393`): eight positional pins in catalog order
 //! `1..8` = `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC`; params
-//! `[vcc_min, vcc_max, io_max]` (the catalog's `vcc_range` and `io_max`,
-//! classic's `icPowerInfo` window `[min 0.9, max 1.1]` and its sink
-//! `R_out = max(50, min(1000, vSupply / (io_max 4)))`).
+//! `[vcc_min, vcc_max, io_max, no_return]` (the catalog's `vcc_range` and
+//! `io_max`, classic's `icPowerInfo` window `[min 0.9, max 1.1]` and its sink
+//! `R_out = max(50, min(1000, vSupply / (io_max 4)))`; W3-C4: `no_return` 1
+//! when classic's `_noSupplyReturnIds` holds the chip, else 0).
 //!
 //! Regime: bit `u` set = unit `u + 1` SINKING (classic `outN = 0`); regime 0
 //! (both released) is classic's `NaN` start. The held regime stamps `R_out`
@@ -37,7 +38,10 @@ pub mod param {
     pub const VCC_MIN: usize = 0;
     pub const VCC_MAX: usize = 1;
     pub const IO_MAX: usize = 2;
-    pub const COUNT: usize = 3;
+    /// W3-C4: 1 when the chip's supply has no return outside itself
+    /// (classic's `_noSupplyReturnIds`, compile/sources.ts), else 0.
+    pub const NO_RETURN: usize = 3;
+    pub const COUNT: usize = 4;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,7 +59,9 @@ impl Lm393 {
     /// W3-C3: classic's `suppliesConnected` (`_icPowerInfo`, SE:7010): an
     /// unwired VCC or GND pin (`PIN_FLAG_OPEN` on its record) leaves the chip
     /// unpowered whatever its supply nodes read, so its window starts at
-    /// `+inf`: it stamps nothing and releases both units.
+    /// `+inf`: it stamps nothing and releases both units. W3-C4: so does a
+    /// supply with no return outside the chip (`param::NO_RETURN`, classic's
+    /// `_noSupplyReturnIds` in the same `suppliesConnected`).
     pub(crate) fn from_device(d: &crate::program::Device) -> Self {
         let mut k = Self::from_params(&d.params);
         if supply_open(d) {
@@ -156,10 +162,11 @@ impl DeviceKernel for Lm393 {
 }
 
 /// The reader's check: finite, ordered window, positive `io_max`.
-/// W3-C3: whether the record's VCC or GND pin is unwired (classic's
-/// `suppliesConnected` false).
+/// W3-C3: whether the record's VCC or GND pin is unwired, or (W3-C4) its
+/// supply has no return outside the chip: classic's `suppliesConnected` false.
 pub(crate) fn supply_open(d: &crate::program::Device) -> bool {
-    [VCC, GND].iter().any(|&p| d.pins.get(p).is_some_and(|r| r.flags & crate::program::PIN_FLAG_OPEN != 0))
+    d.params.get(param::NO_RETURN).is_some_and(|&f| f != 0.0)
+        || [VCC, GND].iter().any(|&p| d.pins.get(p).is_some_and(|r| r.flags & crate::program::PIN_FLAG_OPEN != 0))
 }
 
 pub fn check(_: usize, p: &[f64], _: &[f64]) -> Result<(), String> {
@@ -168,6 +175,9 @@ pub fn check(_: usize, p: &[f64], _: &[f64]) -> Result<(), String> {
     }
     if !(p[param::IO_MAX].is_finite() && p[param::IO_MAX] > 0.0) {
         return Err(format!("params[{}]: io_max {} is not finite and positive", param::IO_MAX, p[param::IO_MAX]));
+    }
+    if p[param::NO_RETURN] != 0.0 && p[param::NO_RETURN] != 1.0 {
+        return Err(format!("params[{}]: no_return {} is not 0 or 1", param::NO_RETURN, p[param::NO_RETURN]));
     }
     Ok(())
 }

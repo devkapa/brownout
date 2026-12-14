@@ -38,6 +38,8 @@ import {
   authoredBatteryCharge,
   batteryModelForComponent,
   batteryOperatingPointFor,
+  COMBINATIONAL_IC_KINDS,
+  supplyPinsForComponent,
 } from "../../sim/engine/sim-engine.js";
 import { sourceReturnPinId } from "../../sim/engine/graph.js";
 import { getDeviceModel } from "../../sim/engine/device-registry.js";
@@ -378,7 +380,8 @@ export interface SectionAnchor {
  * device registry: the coupled inductor's two windings are two groups, so a
  * floating secondary gets an anchor of its own; every other kind the core
  * implements declares none and is one group of all its declared pins), with node 0,
- * the reference net, as ground. Each section that does not contain node 0
+ * the reference net, as ground; an lm393 with no supply return (`noSupplyReturnIds`) joins none, as classic's waiting
+ * parts do (W3-C4). Each section that does not contain node 0
  * gets one anchor: the return pin (`sourceReturnPinId`, GR:56-59) of the
  * first source in circuit order that has one in the section, else the
  * section's lowest node. Classic's net row `r` is core node `r + 1` in both
@@ -389,7 +392,60 @@ export interface SectionAnchor {
  * component for a return pin, else the first component in circuit order with
  * a pin on the lowest node's net.
  */
-export function findSectionAnchors(circuit: SimCircuit, built: CoreNodeBuild): SectionAnchor[] {
+/**
+ * Classic's `SUPPLY_GATED_KINDS` (SE:1476-1481, module-private there, so restated here; test/core/compile-comparators
+ * .test.ts checks `noSupplyReturnIds` against classic's own `_noSupplyReturnIds` on every board it builds): parts whose
+ * supply pins join a section only once their vcc and gnd already share one.
+ */
+export const SUPPLY_GATED_KINDS: ReadonlySet<string> = new Set<string>([
+  "ne555",
+  ...COMBINATIONAL_IC_KINDS,
+  "74ls161", "74ls173", "74ls189", "74hc595", "74hc165", "74hc74",
+  "cd4017", "cd4511", "cd4060", "28c16", "28c256",
+  "hd44780", "max7219", "lm393", "ssd1306", "bmp280", "dht",
+]);
+
+/**
+ * W3-C4: the gated kinds whose no-supply-return verdict the core carries (the lm393's record has a no-return param,
+ * core/src/devices/comparator.rs). Only these leave the section union while waiting, as classic's do: a waiting part
+ * of another gated kind still joins, since its kernel would still conduct across the two sections (not ported).
+ */
+export const NO_RETURN_GATED_KINDS: ReadonlySet<string> = new Set<string>(["lm393"]);
+
+/** One gated part's union-find closure (classic's `join`, SE:4871-4887). */
+function joinComponent(
+  component: SimCircuit["components"][number],
+  nodeOf: (componentId: string, pinId: string) => number | undefined,
+  find: (i: number) => number,
+  parent: Int32Array,
+): void {
+  const groups = getDeviceModel(component.kind)?.galvanicGroups?.(component) ?? [component.pins.map((pin) => pin.id)];
+  for (const group of groups) {
+    let root = -1;
+    for (const pinId of group) {
+      const node = nodeOf(component.id, pinId);
+      if (node === undefined) continue;
+      const r = find(node);
+      if (root < 0) root = r;
+      else if (r !== root) parent[r] = root;
+    }
+  }
+}
+
+/**
+ * Classic's `_noSupplyReturnIds` (`_compileIsolatedSectionAnchors`, SE:6564-6593): every part of a supply-gated kind
+ * whose vcc and gnd pins both have nodes waits; every other part joins its pins. A waiting part joins once its vcc
+ * and gnd share a section, repeated to a fixed point (chips powering each other resolve in any order). The parts
+ * still waiting have no supply return outside themselves: classic reads them unpowered (`suppliesConnected` false).
+ */
+export function noSupplyReturnIds(circuit: SimCircuit, built: CoreNodeBuild): ReadonlySet<string> {
+  return supplyReturnUnion(circuit, built).waiting;
+}
+
+function supplyReturnUnion(
+  circuit: SimCircuit,
+  built: CoreNodeBuild,
+): { parent: Int32Array; find: (i: number) => number; waiting: ReadonlySet<string> } {
   const parent = new Int32Array(built.nodeCount);
   for (let i = 0; i < parent.length; i++) parent[i] = i;
   const find = (i: number): number => {
@@ -401,22 +457,45 @@ export function findSectionAnchors(circuit: SimCircuit, built: CoreNodeBuild): S
   };
   const nodeOf = (componentId: string, pinId: string): number | undefined =>
     built.pinNode.get(corePinKey(componentId, pinId));
-
+  type Gated = { component: SimCircuit["components"][number]; vcc: number; gnd: number };
+  let waiting: Gated[] = [];
   for (const component of circuit.components) {
-    // Classic's `join` (SE:4871-4887): the model's groups, else every declared pin as one. The registry is
-    // populated by the sim-engine import above; a kind with no model is one group.
-    const groups = getDeviceModel(component.kind)?.galvanicGroups?.(component) ?? [component.pins.map((pin) => pin.id)];
-    for (const group of groups) {
-      let root = -1;
-      for (const pinId of group) {
-        const node = nodeOf(component.id, pinId);
-        if (node === undefined) continue;
-        const r = find(node);
-        if (root < 0) root = r;
-        else if (r !== root) parent[r] = root;
+    if (SUPPLY_GATED_KINDS.has(component.kind)) {
+      const { vccPin, gndPin } = supplyPinsForComponent(component);
+      const vcc = vccPin === null ? undefined : nodeOf(component.id, vccPin);
+      const gnd = gndPin === null ? undefined : nodeOf(component.id, gndPin);
+      if (vcc !== undefined && gnd !== undefined) {
+        waiting.push({ component, vcc, gnd });
+        continue;
       }
     }
+    joinComponent(component, nodeOf, find, parent);
   }
+  for (let joined = true; joined;) {
+    joined = false;
+    const still: Gated[] = [];
+    for (const part of waiting) {
+      if (find(part.vcc) === find(part.gnd)) {
+        joinComponent(part.component, nodeOf, find, parent);
+        joined = true;
+      } else {
+        still.push(part);
+      }
+    }
+    waiting = still;
+  }
+  // W3-C4: a waiting part of a kind the core does not gate joins after all (its kernel conducts between its pins
+  // whatever classic's verdict), so the sections stay the ones the core has always built for it.
+  for (const part of waiting) {
+    if (!NO_RETURN_GATED_KINDS.has(part.component.kind)) joinComponent(part.component, nodeOf, find, parent);
+  }
+  return { parent, find, waiting: new Set(waiting.map((part) => part.component.id)) };
+}
+
+export function findSectionAnchors(circuit: SimCircuit, built: CoreNodeBuild): SectionAnchor[] {
+  const { find } = supplyReturnUnion(circuit, built);
+  const nodeOf = (componentId: string, pinId: string): number | undefined =>
+    built.pinNode.get(corePinKey(componentId, pinId));
 
   const groundRoot = find(0);
   const anchors = new Map<number, SectionAnchor>();

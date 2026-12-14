@@ -107,7 +107,8 @@ pub(super) struct SagIc {
     /// W3-C3: a kernel device's cells (an lm393's two open-collector
     /// outputs; `pos` is `usize::MAX`, `outputs` its pin records, no
     /// drivers): its `(vcc, gnd)` nodes and `[vcc_min, vcc_max]` (`vcc_min`
-    /// `+inf` for an unwired supply pin, `comparator::supply_open`), from which
+    /// `+inf` for an unwired supply pin or, W3-C4, no supply return:
+    /// `comparator::supply_open`), from which
     /// [`PartitionedSolver::sag_power`] judges it as classic's
     /// `_icPowerInfo` does.
     pub kernel: Option<(usize, usize, f64, f64)>,

@@ -269,8 +269,8 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // W3-C3 (R174): every sample within W0 of the Schmitt relaxation oscillator's piecewise closed form at six cadences
   // (worst 0.211 W0, every edge within W0 of IN1- at its crossing; core/src/solve/w3c_tests.rs), an ngspice B-source
   // deck of classic's law (test/core/lm393-ngspice.test.ts, RMS at most 0.0072 % of the swing), and classic on its
-  // skeleton, the wave4 cases (the unpowered one included) and ls47's output_sag case. Not ported: classic's
-  // supply-gating chatter warning for SUPPLY_GATED_KINDS and its no-supply-return gating (ship-logs/w3c3/NOTES.md).
+  // skeleton, the wave4 cases (the unpowered one included) and ls47's output_sag case. W3-C4: classic's no-supply-return
+  // gating (_noSupplyReturnIds: compile/sources.ts, the record's no_return param; wave4's no-return cases).
   "lm393",
 ]);
 
@@ -722,9 +722,9 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   [CORE_KIND_CODES.seg7_ca, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   // NE555: pins `8 1 2 3 4 5 6 7`, the 13 IC params with 7-9, 11 and 12 forced to 0, blob `[slotBase, 0 x 6]`.
-  // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max]`; tl431 pins `[ref, anode, cathode]`,
+  // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max, no_return]` (W3-C4 added no_return); tl431 pins `[ref, anode, cathode]`,
   // params `[ambient_c]`. No blob, no slots.
-  [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 4, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],

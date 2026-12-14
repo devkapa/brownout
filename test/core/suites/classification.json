@@ -15034,6 +15034,28 @@
           "reason": "W3-C3: runs on the core and passes. The case leaves VCC (pin 8) and GND (pin 4) unwired; classic reads an open supply pin as suppliesConnected false (unpowered, both outputs released), and so does the kernel from the pin record's open flag (comparator.rs supply_open). Was not-yet (W3-C2: compile declined it, unsupported-feature:lm393-open-supply:cmp)."
         },
         {
+          "describe": "LM393 — supply wired with no return path: unpowered, output released",
+          "name": "an LM393 whose GND reaches only a loose resistor leg releases OUT1 to its pull-up",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C4: runs on the core and passes. Both supply pins are wired but GND reaches only a loose resistor leg: classic's _noSupplyReturnIds reads the chip unpowered, and so does the kernel from the record's no-return param (compile/sources.ts noSupplyReturnIds, comparator.rs)."
+        },
+        {
+          "describe": "LM393 — supply wired with no return path: unpowered, output released",
+          "name": "the same LM393 with the resistor's far leg on the rail's return sinks OUT1",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C4: runs on the core and passes; the control for the no-return case (the return exists, so the chip is powered and sinks)."
+        },
+        {
           "describe": "TL431 — adjustable shunt regulator Vout = Vref*(1+R1/R2)",
           "name": "cathode ≈ 4.99 V and shunt current ≈ 7 mA with R1=R2=10k on 12 V supply",
           "status": "portable",
