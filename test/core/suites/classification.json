@@ -13462,17 +13462,13 @@
         {
           "describe": "circuits the readback must not touch",
           "name": "reads a 74HC165 with no MCU at step end byte-identically",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74hc165",
             "clock_gen",
             "voltage_source"
           ],
-          "reason": "Builds 74hc165, not on the core yet.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
+          "reason": "P0-IC: the core's 74hc165 getIcState carries classic's whole record, { shift, lastClk, lastLoad } (bo_engine_device_state's 165 layout appended lastClk and lastLoad); netV and digitalState already matched classic's bit for bit, so the per-step digest equals classic's. Runs on the core through the adapter. Was: Builds 74hc165, not on the core yet."
         },
         {
           "describe": "a Raspberry Pi Pico reading a 74HC165 mid-step",
@@ -14454,62 +14450,46 @@
         {
           "describe": "74HC595 QH' daisy chain (pulse-driven)",
           "name": "carries the first byte sent to the far chip",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74hc595",
             "pulse_source",
             "voltage_source"
           ],
-          "reason": "Builds 74hc595, not on the core yet.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
+          "reason": "P0-IC: runs on the core through the adapter. Its engine comes from avrRunningEngine(), which ran classic inside the core-suites project until P0-IC redirected a suite file's import of that helper to the core stand-in (test/core/suites/avr-running-engine.ts); with no board in the circuit it is the adapter unchanged. The core's QH' cascade output (stage 8, outside /OE and upstream of the storage register) already matched classic. Was: Builds 74hc595, not on the core yet."
         },
         {
           "describe": "74HC595 QH' daisy chain (pulse-driven)",
           "name": "shows QH' at the eighth-stage bit as bits shift out of it",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74hc595",
             "pulse_source",
             "voltage_source"
           ],
-          "reason": "Builds 74hc595, not on the core yet.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
+          "reason": "P0-IC: runs on the core through the adapter. Its engine comes from avrRunningEngine(), which ran classic inside the core-suites project until P0-IC redirected a suite file's import of that helper to the core stand-in (test/core/suites/avr-running-engine.ts); with no board in the circuit it is the adapter unchanged. The core's QH' cascade output (stage 8, outside /OE and upstream of the storage register) already matched classic. Was: Builds 74hc595, not on the core yet."
         },
         {
           "describe": "74HC595 QH' daisy chain (pulse-driven)",
           "name": "keeps QH' driven while /OE disables the eight outputs",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74hc595",
             "pulse_source",
             "voltage_source"
           ],
-          "reason": "Builds 74hc595, not on the core yet.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
+          "reason": "P0-IC: runs on the core through the adapter. Its engine comes from avrRunningEngine(), which ran classic inside the core-suites project until P0-IC redirected a suite file's import of that helper to the core stand-in (test/core/suites/avr-running-engine.ts); with no board in the circuit it is the adapter unchanged. The core's QH' cascade output (stage 8, outside /OE and upstream of the storage register) already matched classic. Was: Builds 74hc595, not on the core yet."
         },
         {
           "describe": "74HC595 QH' daisy chain (pulse-driven)",
           "name": "keeps QH' on the shift register when tied clocks lag the storage register",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74hc595",
             "pulse_source",
             "voltage_source"
           ],
-          "reason": "Builds 74hc595, not on the core yet.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
+          "reason": "P0-IC: runs on the core through the adapter. Its engine comes from avrRunningEngine(), which ran classic inside the core-suites project until P0-IC redirected a suite file's import of that helper to the core stand-in (test/core/suites/avr-running-engine.ts); with no board in the circuit it is the adapter unchanged. The core's QH' cascade output (stage 8, outside /OE and upstream of the storage register) already matched classic. Was: Builds 74hc595, not on the core yet."
         },
         {
           "describe": "74HC595 QH' daisy chain (MCU-driven)",
