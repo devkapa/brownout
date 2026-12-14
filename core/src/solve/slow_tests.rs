@@ -704,6 +704,75 @@ fn a_cc_rail_segment_under_a_load_ramp_re_drives_only_at_its_ends() {
     assert!(n <= 4.0, "{n} re-anchors in the 1 us window");
 }
 
+/// RAMP9: the long-ramp board: 5 V, 0.1 A into 100 uF, a 20 ohm with a
+/// thermal record (100 C/W, 10 ms) to a pulse that falls 2.5 -> 0 V over 50
+/// ms from 10 ms and rises back over 50 ms (a slow triangle). The load wants
+/// more than 0.1 A at every point of it, so the rail is CC throughout (4.5 V
+/// before the ramp) and one segment the ramp moves spans each 50 ms side.
+fn long_ramp_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, thermal(2, 100.0, 1e-2)])
+}
+
+/// The R174 fine reference for [`long_ramp_board`]'s resistor temperature at
+/// `checks`: the one-pole (`T_inf = T_amb + R_theta P`, tau) taken exactly
+/// over a power linear between host stops `h` apart, `P = (v1 - v2)^2 / R`
+/// from the published nets (readings, within W0 of classic, R172), not from
+/// the slow model's own drive. Richardson over `h` and `h/2` by the caller.
+fn long_ramp_reference(h: f64, checks: &[f64]) -> Vec<f64> {
+    let (r_theta, tau, r) = (100.0, 1e-2, 20.0);
+    let mut e = Engine::load(&long_ramp_board()).unwrap();
+    let ambient = e.device_state(2).unwrap()[0];
+    let power = |e: &Engine| (e.voltages()[1] - e.voltages()[2]).powi(2) / r;
+    let (mut temp, mut p0, mut k, mut out) = (ambient, power(&e), 0u64, Vec::new());
+    for &check in checks {
+        while (k as f64) * h < check - 0.5 * h {
+            k += 1;
+            e.advance(k as f64 * h).unwrap();
+            let p1 = power(&e);
+            // T' = (T_amb + R_theta P(t) - T) / tau, P linear over the stop.
+            // Exactly: T1 = a T0 + (1 - a - l) U0 + l U1, a = e^-x, x = h/tau,
+            // l = 1 - (1 - a)/x, U = T_amb + R_theta P.
+            let x = h / tau;
+            let one_minus_a = -(-x).exp_m1();
+            let a = 1.0 - one_minus_a;
+            let l = 1.0 - one_minus_a / x;
+            let (u0, u1) = (ambient + r_theta * p0, ambient + r_theta * p1);
+            temp = a * temp + (one_minus_a - l) * u0 + l * u1;
+            p0 = p1;
+        }
+        out.push(temp);
+    }
+    out
+}
+
+#[test]
+fn a_cc_rail_segment_under_a_long_load_ramp_re_drives_its_thermal_part_to_r130() {
+    // RAMP9: a long CC ramp segment holds a thermal device's drive no longer
+    // than its power stays within its share of R130's tolerance. On 82637bd
+    // the drive was held over the whole segment (the ramp's window): the
+    // power the segment opened with (0.2 W at 0.1 A) where, the rail falling
+    // with the ramp, the resistor carries 0.11 A (C du/dt = 1e-4 * 100 V/s =
+    // 10 mA more) once the rail's 2 ms lag has settled.
+    let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
+    let (coarse, fine) = (long_ramp_reference(4e-6, &checks), long_ramp_reference(2e-6, &checks));
+    let reference: Vec<f64> = coarse.iter().zip(&fine).map(|(c, f)| 2.0 * f - c).collect();
+    let ambient = Engine::load(&long_ramp_board()).unwrap().device_state(2).unwrap()[0];
+    for stop in [1e-3, 1.0 / 60.0, 0.11] {
+        let mut e = Engine::load(&long_ramp_board()).unwrap();
+        let mut t = 0.0f64;
+        for (c, &check) in checks.iter().enumerate() {
+            while t < check {
+                t = (t + stop).min(check);
+                e.advance(t).unwrap();
+            }
+            let got = e.device_state(2).unwrap()[0];
+            let rise = reference[c] - ambient;
+            close(got, reference[c], 1e-3 + 1e-3 * rise.abs(), &format!("T at {check} s, stops of {stop} s (Richardson {}, h {})", reference[c], fine[c]));
+        }
+    }
+}
+
 #[test]
 fn the_re_anchor_deadlines_are_the_bounds_own_roots() {
     // R21's deadline is the largest δ inside the bound; each case's root is
