@@ -67,6 +67,8 @@ mod diode_tests;
 #[cfg(test)]
 mod knee_tests;
 #[cfg(test)]
+mod fineref_tests;
+#[cfg(test)]
 mod kernel_tests;
 #[cfg(test)]
 mod regime_tests;

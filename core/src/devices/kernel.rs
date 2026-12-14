@@ -1600,6 +1600,37 @@ impl KernelSet {
         all.then_some(out)
     }
 
+    /// W3-D1d: the currents a nonlinear device's step is judged on (the
+    /// stepped partition's `junction_partition_currents`), coarse `xc`
+    /// against fine `xf`, as `f(coarse, fine, coarse - fine)`: a
+    /// junction-shaped kind's law current, read as a junction's is (no GMIN,
+    /// its change from the voltage's, `JunctionLaw::current_change`), so a
+    /// kernel junction takes the junction partition's steps; any other
+    /// nonlinear kind's memoryless terminal currents. Linear kinds are not
+    /// judged here (their partitions do not iterate; their charges are
+    /// judged as charges).
+    pub(crate) fn for_each_judged_current(&self, xc: &[f64], xf: &[f64], bnd: &Bnd, mut f: impl FnMut(f64, f64, f64)) {
+        for_each_kernel!(self, p => {
+            if !p.k.linear() {
+                let (vc, vf) = (p.voltages(xc, bnd), p.voltages(xf, bnd));
+                match p.k.junction_law() {
+                    Some(law) if p.t() == 2 => {
+                        let (a, b) = (vc[0] - vc[1], vf[0] - vf[1]);
+                        f(law.current(a), law.current(b), law.current_change(a, b));
+                    }
+                    _ => {
+                        let (mut ec, mut ef) = (Eval::ZERO, Eval::ZERO);
+                        p.k.eval(&vc[..p.t()], &p.state, p.regime, Want::CURRENT, &mut ec);
+                        p.k.eval(&vf[..p.t()], &p.state, p.regime, Want::CURRENT, &mut ef);
+                        for k in 0..p.t() {
+                            f(ec.i[k], ef.i[k], ec.i[k] - ef.i[k]);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// Whether every device's kind is linear ([`DeviceKernel::linear`]).
     pub(crate) fn linear(&self) -> bool {
         let mut all = true;
