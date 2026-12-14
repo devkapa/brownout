@@ -342,19 +342,21 @@ pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose su
 /// W3-G: regimes are held, located and committed by the stepped solver
 /// only; a regime kind elsewhere would keep the regime it loaded with.
 pub(crate) const KERNEL_DECLINE_REGIME: &str = "a regime kernel outside a stepped partition (static, on a hub rail, or every pin fixed) holds no regime yet";
-pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a plain capacitor to a node nothing moves, loads the rail's Newton, not yet built";
+pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a two-terminal charge-only pair to a node nothing moves, loads the rail's Newton, not yet built";
 
 /// N14 item 1, N16 item 2 (d): whether kernel `device` is a plain
 /// capacitor kernel (`capacitor_kernel`: two terminals, linear, no
 /// current) from a bench supply's hub rail, outside exact mode (whose rail
 /// is a partition's node), to a node nothing moves, no pin of it in a
-/// partition: one of the rail capacitors, as its catalog twin. The one
-/// decision the DIRECT guard (`build`) and the placement
-/// (`PartitionedSolver::build`, from [`PartitionBuild::rail_capacitor_kernels`])
-/// both read.
+/// partition: one of the rail capacitors, as its catalog twin. PSUNL (N21
+/// item 2.1): or a nonlinear charge-only pair there (`charge_pair`: no
+/// current, `q(v)` across its pins), one of the rail capacitors at its
+/// `dq/dv`, which the hub re-reads as the rail moves. The one decision the
+/// DIRECT guard (`build`) and the placement (`PartitionedSolver::build`,
+/// from [`PartitionBuild::rail_capacitor_kernels`]) both read.
 fn psu_rail_capacitor_kernel(program: &Program, device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool) -> bool {
     let Some(t) = rail.filter(|t| !t.exact && program.devices[t.device].kind != kinds::BATTERY_PACK) else { return false };
-    devices::kernel::capacitor_kernel(device).is_some()
+    (devices::kernel::capacitor_kernel(device).is_some() || devices::kernel::charge_pair(device))
         && device.pins.len() == 2
         && device.pins.iter().all(|pin| local_index[pin.node].is_none())
         && device.pins.iter().filter(|pin| pin.node == t.rail).count() == 1
@@ -961,9 +963,11 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // bench supply's rail a plain capacitor kernel to a node
                 // nothing moves is one of the rail capacitors, as its twin
                 // (`capacitor_kernel`; `solve` places it beside them, and
-                // `classify_hub` refuses the twin to a waveform's node); any
-                // other charge there is still to build (its charge loads
-                // the rail's Newton, a segment in CC).
+                // `classify_hub` refuses the twin to a waveform's node).
+                // PSUNL (N21 item 2.1): a nonlinear charge-only pair there
+                // too, at its `dq/dv` (`charge_pair`); any other charge
+                // there is still to build (a current with it, a third
+                // terminal, a far pin that moves).
                 None => {
                     // N17 item 4: no pin of a kernel here is in a partition,
                     // and in exact mode the rail always is (`classify_hub`

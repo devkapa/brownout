@@ -1462,12 +1462,12 @@ fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
     twin.advance(0.4e-3).expect("advances");
     assert!(twin.voltages()[1] > 1.0 && twin.voltages()[1] < 15.0, "the twin's CC rail ramps: {}", twin.voltages()[1]);
     // N14 item 1: a plain capacitor kernel there is one of the rail
-    // capacitors, as its twin (never the static walk); any other charge
-    // still declines DIRECT.
+    // capacitors, as its twin (never the static walk); PSUNL (N21 item
+    // 2.1): a nonlinear charge-only pair there too, at its `dq/dv`.
     assert!(Engine::load(&board(psu(), true)).is_ok(), "a capacitor kernel on a bench supply's rail loads (N14)");
     let nonlinear = program(2, vec![psu(), resistor(1, 1, 0, 1e3), Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(0)], params: vec![1e-6, 2e-7], blob: vec![] }]);
-    declines_with(&nonlinear, KERNEL_DECLINE_DIRECT);
-    println!("N9 item 2: CC rail: the capacitor kernel loads, a nonlinear charge declines DIRECT");
+    Engine::load(&nonlinear).expect("a nonlinear charge-only pair on a bench supply's rail loads (PSUNL)").advance(0.3e-3).expect("advances");
+    println!("N9 item 2: CC rail: the capacitor kernel and a nonlinear charge-only pair load");
     // N13 item 1: on a cell's rail it is a direct device whose charge
     // current is `C du/dt` of the rail (`kernel_rail_rate`), not the static
     // walk's held arm.
@@ -2290,12 +2290,122 @@ fn n14_a_capacitor_kernel_on_a_bench_supplys_rail_carries_across_a_reload_as_its
     }
 }
 
+/// PSUNL (N21 item 2.1): the R174 fine reference for a charge-only pair
+/// kernel `q = c v + c1 v^2` from a bench supply's rail (`v` setpoint, 20 mA
+/// limit, 1 kohm and the node shunt to ground) to `vf` (ground, or a 3 V
+/// source): RK4 at 1 ns of `C(vd) dvd/dt = I_lim - G (vd + vf)`, `C(vd) = c
+/// + 2 c1 vd`, from `vd0` at `t0` (the load's discharged 0 at 0), the rail held at the
+/// setpoint once it reaches it (CV, no charge current), the step that
+/// reaches it cut by bisection to the crossing's instant. Returns `(rail,
+/// kernel current)` at each of `stops` (ascending), and the crossing's
+/// instant (infinite when it is not reached by the last stop).
+fn psu_rail_charge_truth(v: f64, vf: f64, c: f64, c1: f64, (vd0, t0): (f64, f64), stops: &[f64]) -> (Vec<(f64, f64)>, f64) {
+    let (i_lim, g) = (0.02, 1.0 / 1e3 + NODE_RSHUNT_G);
+    let f = |vd: f64| (i_lim - g * (vd + vf)) / (c + 2.0 * c1 * vd);
+    let rk4 = |vd: f64, dt: f64| {
+        let k1 = f(vd);
+        let k2 = f(vd + 0.5 * dt * k1);
+        let k3 = f(vd + 0.5 * dt * k2);
+        let k4 = f(vd + dt * k3);
+        vd + dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    };
+    let (h, mut t, mut vd, mut t_cv) = (1e-9_f64, t0, vd0, f64::INFINITY);
+    let mut out = Vec::with_capacity(stops.len());
+    for &s in stops {
+        while t < s && t_cv.is_infinite() {
+            let dt = h.min(s - t);
+            let next = rk4(vd, dt);
+            if next + vf >= v {
+                let (mut lo, mut hi) = (0.0, dt);
+                for _ in 0..80 {
+                    let mid = 0.5 * (lo + hi);
+                    if rk4(vd, mid) + vf >= v {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                t_cv = t + hi;
+            } else {
+                (vd, t) = (next, t + dt);
+            }
+        }
+        out.push(if s >= t_cv { (v, 0.0) } else { (vd + vf, (c + 2.0 * c1 * vd) * f(vd)) });
+    }
+    (out, t_cv)
+}
+
 #[test]
-fn n14_a_nonlinear_charge_on_a_bench_supplys_rail_still_declines() {
-    // N14 item 1 (what is left): a charge that is not a plain capacitor
-    // (here `c1` 0.2 uF/V) on a bench supply's rail would load the rail's
-    // Newton and its CC segment, not yet built.
-    declines_with(&psu_rail_charge_board(true, 50.0, 0, 2e-7), KERNEL_DECLINE_DIRECT);
+fn psunl_a_nonlinear_charge_on_a_bench_supplys_rail_follows_its_fine_reference() {
+    // N21 item 2.1 (N14 item 1's rest): a charge that is not a plain
+    // capacitor (`c1` 0.2 uF/V: `C` from 1 uF to 9 uF over 20 V) on a bench
+    // supply's rail declined (`KERNEL_DECLINE_DIRECT`). It is one of the
+    // rail capacitors at `C(v)`: in CC the segment is aimed at its `dq/dv`
+    // and aimed again before `C` moves a W0 share, in CV the rail holds.
+    // Against the RK4 fine reference (R174) at six host cadences, the
+    // supply at 50 V (CC throughout) and at 5 V (CC, then CV), the charge to
+    // ground and to a 3 V source: the rail within W0 (1e-4 V + 1e-3) and
+    // the kernel's current within W0's (1e-9 A + 1e-3), and its heat
+    // `(v1 - vf) i` at each stop of the 50 V board.
+    let (c, c1) = (1e-6, 2e-7);
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    for (v, to) in [(50.0, 0), (5.0, 0), (50.0, 2), (5.0, 2)] {
+        let vf = if to == 2 { 3.0 } else { 0.0 };
+        let p = psu_rail_charge_board(true, v, to, c1);
+        for host in HOST_CADENCES {
+            let (trace, _) = run_trace(&p, host, 1e-3);
+            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+            let (truth, t_cv) = psu_rail_charge_truth(v, vf, c, c1, (0.0, 0.0), &stops);
+            // The CC -> CV switch steps the charge current to 0: a stop
+            // within the time the rail takes to move W0 there (its slope
+            // `i / C`) reads either side of it.
+            let i_cc = 0.02 - (1.0 / 1e3 + NODE_RSHUNT_G) * v;
+            let w0_t = (1e-4 + 1e-3 * v) * (c + 2.0 * c1 * (v - vf)) / i_cc;
+            for ((t, vs, is), (u, i)) in trace.iter().zip(&truth) {
+                let i_err = |i: f64| (is[2] - i).abs() / (1e-9 + 1e-3 * i.abs());
+                let ei = if (t - t_cv).abs() <= w0_t { i_err(*i).min(i_err(if *t < t_cv { 0.0 } else { i_cc })) } else { i_err(*i) };
+                let eu = (vs[1] - u).abs() / (1e-4 + 1e-3 * u.abs());
+                worst = (worst.0.max(eu), worst.1.max(ei));
+                assert!(eu <= 1.0, "{v} V to node {to}, host {host:e}, at {t:e}: rail {} against the reference's {u} ({eu} W0)", vs[1]);
+                assert!(ei <= 1.0, "{v} V to node {to}, host {host:e}, at {t:e}: kernel {:e} against the reference's {i:e} ({ei} W0)", is[2]);
+            }
+        }
+    }
+    println!("PSUNL 2.1 vs RK4: worst W0 shares (rail, current) {worst:?}");
+    let mut e = Engine::load(&psu_rail_charge_board(true, 50.0, 0, c1)).expect("the nonlinear charge on a bench supply's rail loads");
+    for t in [0.05e-3, 0.137e-3, 0.3e-3, 0.5e-3, 0.77e-3, 1e-3] {
+        e.advance(t).expect("advances");
+        let (u, i) = (e.voltages()[1], e.currents()[2]);
+        let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+        assert!((p - u * i).abs() <= 1e-9 * (u * i).abs() + 1e-15, "at {t:e}: heat {p:e} against v i {:e}", u * i);
+    }
+}
+
+#[test]
+fn psunl_a_nonlinear_charge_on_a_bench_supplys_rail_carries_across_a_reload() {
+    // N21 item 2.1, the carry: reloaded from its carry in CC at 0.3 ms (50
+    // V) and in CV at 0.6 ms (5 V), the kernel's family 11 record seeds its
+    // rail charge (`vc`, from which `q` and `C` follow): the reload goes on
+    // as the run that never reloaded, within W0.
+    for (v, t) in [(50.0, 0.3e-3), (5.0, 0.6e-3)] {
+        let p = psu_rail_charge_board(true, v, 0, 2e-7);
+        let mut run = Engine::load(&p).expect("loads");
+        run.advance(t).expect("advances");
+        let mut warm = p.clone();
+        warm.carry = run.carry_take().expect("a carry").to_vec();
+        warm.options.start_time = t;
+        let mut wk = Engine::load(&warm).expect("the carried program loads");
+        for s in [t + 0.01e-3, t + 0.1e-3, t + 0.4e-3, 1.5e-3] {
+            run.advance(s).expect("advances");
+            wk.advance(s).expect("advances");
+            for (node, (x, y)) in wk.voltages().iter().zip(run.voltages()).enumerate() {
+                assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "{v} V at {s:e}: node {node}: {x:e} against the run's {y:e}");
+            }
+            for (d, (x, y)) in wk.currents().iter().zip(run.currents()).enumerate() {
+                assert!((x - y).abs() <= 1e-9 + 1e-3 * y.abs(), "{v} V at {s:e}: device {d}: {x:e} against the run's {y:e}");
+            }
+        }
+    }
 }
 
 #[test]

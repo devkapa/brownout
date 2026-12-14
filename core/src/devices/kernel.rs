@@ -144,6 +144,14 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn constant_charge(&self) -> bool {
         false
     }
+    /// PSUNL (N21 item 2.1): a two-terminal kind with no current (`i` and
+    /// `g` 0 at every voltage) whose charge is a conserved pair, pin 0's
+    /// `q(v0 - v1)` and pin 1's `-q(v0 - v1)`, `q` any smooth function: on a
+    /// bench supply's hub rail it is one of the rail capacitors at its
+    /// `dq/dv` (`charge_pair`). `false` unless the kind says so.
+    fn charge_pair(&self) -> bool {
+        false
+    }
     /// Classic's `elementI` for the kind, from the terminal voltages and an
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
@@ -1158,6 +1166,50 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
     }
 }
 
+/// PSUNL (N21 item 2.1): whether `device` is a charge-only pair
+/// ([`DeviceKernel::charge_pair`]) of two terminals with charges, linear or
+/// not. On a bench supply's hub rail such a kernel joins the rail
+/// capacitors at its `dq/dv` (a plain capacitor's constant `c`,
+/// [`capacitor_kernel`]), re-read as its voltage moves
+/// ([`KernelSet::pair_capacitance`]).
+pub(crate) fn charge_pair(device: &Device) -> bool {
+    #[allow(dead_code)]
+    fn pair_of<K: DeviceKernel>(k: K) -> bool {
+        K::T == 2 && K::DYNAMIC && k.charge_pair()
+    }
+    #[allow(unused_variables)]
+    let params = &device.params;
+    match family_of(device.kind) {
+        #[cfg(test)]
+        Some(KernelFamily::TestCharge) => pair_of(TestCharge::from_params(params)),
+        #[allow(unreachable_patterns)]
+        _ => false,
+    }
+}
+
+/// PSUNL (N21 item 2.1): a charge-only pair's `dq/dv` at `vd = v0 - v1`
+/// from its record ([`charge_pair`]), before any placement: `None` for any
+/// other record.
+pub(crate) fn pair_capacitance_of(device: &Device, vd: f64) -> Option<f64> {
+    #[allow(dead_code)]
+    fn c_of<K: DeviceKernel>(k: K, vd: f64) -> Option<f64> {
+        if K::T != 2 || !K::DYNAMIC || !k.charge_pair() {
+            return None;
+        }
+        let mut e = Eval::ZERO;
+        k.eval(&[vd, 0.0], &K::State::default(), 0, Want { jacobian: true, charge: true }, &mut e);
+        Some(e.c[0][0])
+    }
+    #[allow(unused_variables)]
+    let params = &device.params;
+    match family_of(device.kind)? {
+        #[cfg(test)]
+        KernelFamily::TestCharge => c_of(TestCharge::from_params(params), vd),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
+
 /// Whether `kind`'s kernel has charges (its partition steps).
 #[allow(dead_code)] // no dynamic family yet; N2's classification reads it
 pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
@@ -1563,6 +1615,20 @@ impl KernelSet {
                 out.push((p.device as usize, crate::carry::FAMILY_KERNEL_CHARGE, values));
             }
         });
+    }
+
+    /// PSUNL (N21 item 2.1): a charge-only pair's capacitance `dq/dv` at
+    /// `vd = v0 - v1` ([`charge_pair`]): its charge matrix's `c[0][0]` there.
+    pub(crate) fn pair_capacitance(&self, device: usize, vd: f64) -> Option<f64> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() && p.device as usize == device && p.t() == 2 {
+                let mut e = Eval::ZERO;
+                p.eval_k(&[vd, 0.0], &p.state, p.regime, Want { jacobian: true, charge: true }, &mut e);
+                out = Some(e.c[0][0]);
+            }
+        });
+        out
     }
 
     /// Dynamic device `device`'s terminal charges at terminal voltages `v`,
@@ -2256,6 +2322,11 @@ impl DeviceKernel for TestCharge {
     }
     fn constant_charge(&self) -> bool {
         self.c1 == 0.0 && self.skew_w == 0.0
+    }
+    /// No junction law, no skew and no charge to the datum: `q = c v + c1
+    /// v^2` across its pins and nothing else.
+    fn charge_pair(&self) -> bool {
+        self.law.is_none() && self.skew == 0.0 && self.cg == 0.0
     }
     /// Pairs only, `skew` or not (N9 item 3: a kind whose topology claims
     /// what its matrix does not hold); pin 0 to the datum where `datum`
