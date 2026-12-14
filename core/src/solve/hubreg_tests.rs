@@ -247,3 +247,111 @@ fn hubreg_bjts_with_a_pin_on_a_bench_supply_rail_match_the_ideal_source_board() 
     }
 }
 
+
+/// HUBREG2 (ruling R184 (Q1)): a gate whose inputs sit on ground (every
+/// output HIGH), 1y on node 2, its other outputs on nodes 3-5 with nothing
+/// else on them: a 74LS00 (TTL, 4.75-5.25 V, io_max 8 mA) or a 74HC00
+/// (CMOS, 2-6 V, io_max 4 mA), its supply on node 1.
+fn gate(hc: bool) -> Device {
+    use crate::kinds::ic_param;
+    let mut pins = vec![pin(1), pin(0)];
+    pins.extend([0usize, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0, 5].iter().map(|&n| pin(n)));
+    let mut params = vec![0.0; ic_param::COUNT];
+    if hc {
+        params[ic_param::VCC_MIN] = 2.0;
+        params[ic_param::VCC_MAX] = 6.0;
+        params[ic_param::FAM_FLAGS] = kinds::FAM_CMOS_RATIO as f64;
+        params[ic_param::IO_MAX] = 0.004;
+    } else {
+        params[ic_param::VCC_MIN] = 4.75;
+        params[ic_param::VCC_MAX] = 5.25;
+        params[ic_param::FAM_FLAGS] = kinds::FAM_TTL as f64;
+        params[ic_param::VIL_FIXED] = 1.0;
+        params[ic_param::VIL] = 0.8;
+        params[ic_param::VIH_FIXED] = 1.0;
+        params[ic_param::VIH] = 2.0;
+        params[ic_param::IO_MAX] = 0.008;
+    }
+    params[ic_param::NOMINAL] = 5.0;
+    params[ic_param::DELAY] = 10e-9;
+    let mut blob = vec![0.0];
+    blob.extend((0..12).map(|i| if i % 3 == 2 { 0.0 } else { kinds::PIN_FLOATING_INPUT as f64 }));
+    Device { kind: if hc { kinds::IC_74HC00 } else { kinds::IC_74LS00 }, component_index: 1, pins, params, blob }
+}
+
+/// An lm393 powered from node 9 (a hub's rail), unit 1 sinking OUT1 (node 6)
+/// through 10 kohm from the rail, unit 2's output open.
+fn rail_lm393(ci: usize) -> [Device; 2] {
+    [
+        Device { kind: kinds::LM393, component_index: ci, pins: vec![pin(6), pin(9), pin(0), pin(0), pin(0), pin(9), open(7), pin(9)], params: LM393_PARAMS.to_vec(), blob: vec![] },
+        res(ci + 1, 9, 6, 1e4),
+    ]
+}
+
+/// `gate(hc)` fed from an ideal `e` through 5 ohm (node 8 to its supply,
+/// node 1: a series-fed supply in a partition of its own, R113 (3)), 1y
+/// into 1 kohm; a hub (`feed`) on node 9 with 100 nF, and with `lm393` an
+/// lm393 on that rail: the regime kind that puts the hub in exact mode
+/// (partition.rs, `regime_on_rail`).
+fn gate_board(hc: bool, e: f64, feed: Device, lm393: bool) -> Program {
+    let mut devices = vec![feed, gate(hc), res(2, 2, 0, 1e3), cap(3, 9, 100e-9), vsrc(4, 8, e), res(5, 8, 1, 5.0)];
+    if lm393 {
+        devices.extend(rail_lm393(6));
+    }
+    Program { carry: Vec::new(), node_count: 10, options: Options::default(), digital_slot_count: 4, channel_slot_count: 0, devices }
+}
+
+/// The gate's power floor and its powered 1y current at it: R_out =
+/// floor / (4 io_max) into 1 kohm (classic's output stage, ruling R92's hand
+/// values in `rail_tests`).
+fn gate_floor(hc: bool) -> (f64, f64) {
+    let (floor, io_max) = if hc { (0.9 * 2.0, 0.004) } else { (0.9 * 4.75, 0.008) };
+    (floor, floor / (floor / (4.0 * io_max) + 1e3))
+}
+
+/// Ruling R184 (Q1): an lm393 on a hub's rail puts the whole board in exact
+/// mode, which before HUBREG2 turned every chip's slide off (solve/mod.rs
+/// `slide_ok`, the `t.exact` term). A 74LS00 or a 74HC00 starving on a
+/// series-fed supply elsewhere on that board was then held off with no
+/// warning; it slides along its power floor (ruling R92, R113 (3)) and
+/// latches classic's `rail_ic_power_chatter` (R89), as the same board
+/// without the lm393 does. By hand: the feed delivers (E - floor) / 5 ohm,
+/// 0.8 mA, at the floor, all of it through 1y, so 1y's mean is 0.8 V.
+#[test]
+fn hubreg2_a_starving_gate_on_a_board_an_lm393_forces_exact_slides_along_its_floor_and_warns() {
+    for hc in [false, true] {
+        let (floor, i_on) = gate_floor(hc);
+        let e = floor + 0.004;
+        let i_feed = (e - floor) / 5.0;
+        assert!(i_feed < i_on, "the feed {i_feed} A starves the gate's {i_on} A at its floor");
+        let want_1y = 1e3 * i_feed;
+        for (bench, feed) in [(false, battery(0, 9, 9.0, 1.0)), (true, psu(0, 9, 9.0, 0.1))] {
+            let name = format!("{} beside an lm393 on a {} rail", if hc { "74HC00" } else { "74LS00" }, if bench { "bench supply's" } else { "battery's" });
+            let mut control = Engine::load(&gate_board(hc, e, feed.clone(), false)).expect("the control loads");
+            control.advance(1e-3).expect("the control advances");
+            let ctl = control.voltages().to_vec();
+            let ctl_recs = control.records(1).expect("channel 1").to_vec();
+            assert_eq!(ctl_recs.len(), 7, "{name}: the control's one record: {ctl_recs:?}");
+            for host in HOSTS {
+                let mut eng = Engine::load(&gate_board(hc, e, feed.clone(), true)).unwrap_or_else(|err| panic!("{name}, host {host}: loads: {err:?}"));
+                run(&mut eng, host, 1e-3, |_, _| {});
+                let v = eng.voltages().to_vec();
+                assert!((v[1] - floor).abs() <= w0(floor), "{name}, host {host}: the supply {} V, the floor {floor} V", v[1]);
+                assert!((v[2] - want_1y).abs() <= w0(want_1y), "{name}, host {host}: 1y {} V, by hand {want_1y} V", v[2]);
+                for n in [1, 2] {
+                    assert!((v[n] - ctl[n]).abs() <= w0(ctl[n]), "{name}, host {host}: node {n} {} V, without the lm393 {} V", v[n], ctl[n]);
+                }
+                // The lm393 sinks OUT1 through R_out = max(50, min(1000, u / (4 io_max))).
+                let r_out = (v[9] / (4.0 * 0.016)).clamp(50.0, 1000.0);
+                let out = v[9] * r_out / (1e4 + r_out);
+                assert!((v[6] - out).abs() <= w0(out), "{name}, host {host}: the lm393 sinks OUT1: {} V, by hand {out} V", v[6]);
+                let recs: Vec<f64> = eng.records(1).expect("channel 1").to_vec();
+                assert_eq!(recs.len(), 7, "{name}, host {host}: one record: {recs:?}");
+                assert_eq!(recs[..3], [1.0, 3.0, -1.0], "{name}, host {host}: the gate's rail_ic_power_chatter: {recs:?}");
+                assert_eq!((recs[4], recs[6]), (floor, 0.0), "{name}, host {host}: {recs:?}");
+                assert!(recs[5].is_nan(), "{name}, host {host}: a series feed names no limit: {recs:?}");
+                assert_eq!(recs[3], ctl_recs[3], "{name}, host {host}: since, as without the lm393");
+            }
+        }
+    }
+}

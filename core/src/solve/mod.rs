@@ -3961,12 +3961,16 @@ impl PartitionedSolver {
         let self_fed = hold::self_fed(program, &ics, &fixed.iter().map(|f| f.is_some()).collect::<Vec<_>>());
         // Ruling R92: the ICs that may slide in the partition solvers' own
         // hold procedures, device-indexed: not a self-fed one (R97 (b)), not
-        // one on the hub rail (the rail loop's slide, `hold_on_rail`, owns
-        // it), and none in exact mode, whose chips are held as before.
+        // one on the hub rail outside exact mode (the rail loop's slide,
+        // `hold_on_rail`, owns it), and none in the user's exact mode
+        // (`NO_RAIL_SHORTCUT`), whose chips are held as before. HUBREG2
+        // (ruling R184 (Q1)): a hub HUBREG forces exact (a regime kernel on
+        // its rail) keeps every chip's slide; its rail is a free node of the
+        // rail's partition, so a chip on it slides there.
         let slide_ok: crate::shared::Shared<[bool]> = {
             let mut ok = vec![false; device_count];
-            let on_rail = |ic: &digital::IcRecord| rail.is_some_and(|r| ic.vcc.node == r.rail || ic.gnd.node == r.rail);
-            if !(program.options.no_rail_shortcut || rail.is_some_and(|r| r.exact)) {
+            let on_rail = |ic: &digital::IcRecord| rail.is_some_and(|r| !r.exact && (ic.vcc.node == r.rail || ic.gnd.node == r.rail));
+            if !program.options.no_rail_shortcut {
                 for (pos, (d, ic)) in ics.iter().enumerate() {
                     ok[*d] = !self_fed[pos] && !on_rail(ic);
                 }
