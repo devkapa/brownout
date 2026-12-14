@@ -21194,7 +21194,8 @@ fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_nea
     assert!(at <= floor.max(st.cell_until), "the rail's next solve at {at:.17}, its crossings searched only to {:.17}", st.cell_until);
 }
 
-/// N1V-K8, OPEN (default mode's rail coupling): R53-P11's boards before the
+/// N1V-K8, fixed by BATRAIL (ruling R183; `Hub::cell_norton`, the cell's
+/// row in the stepped step, `sync_stepped_cc`): R53-P11's boards before the
 /// 74LS00 powers, the supply charging through the cell's 5 ohm and the
 /// feed. Every node within W0 of the fine reference (host 2e-8, R174; on
 /// (a) itself within 0.04 W0 of the exact `4.3 (1 - e^(-t / 231 us))`) at
@@ -21205,7 +21206,9 @@ fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_nea
 /// commit that planned it (EDGE2's "a step or two old"); EDGE4's line and
 /// replan cover only a watching partition. Steps of 41 us accumulate
 /// 2.9 W0 each (the rail moves 28 mV over one), unseen by the step-doubling
-/// estimate, whose two members read the same held rail.
+/// estimate, whose two members read the same held rail. Stepping against
+/// the cell's Norton row instead: (a) 0.264 W0, (c) 0.297 W0 worst at the
+/// six cadences (ship-logs/batrail/r53.log).
 #[test]
 fn r53_p11_boards_charge_their_supply_within_w0_of_the_fine_reference_before_power_at_six_cadences() {
     let tau = 105.0 * 2.2e-6;
