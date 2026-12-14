@@ -3189,6 +3189,33 @@ fn seed_noting(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f
     solve_step_noting(shape, live_params, SEED_H, vc, x_from, &i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, noting)
 }
 
+/// N1V-K5: a re-seed of a partition whose chip slides (held at a duty,
+/// ruling R113 (3); not a slide being entered, `entry_floor`), the seed
+/// at `SEED_H` first, and where its joint Newton does not converge, the
+/// slide's own solution: the two-state step over `POST_EVENT_H`, the step
+/// the seed is followed by (a seed restarts at it), from the same charges.
+/// A duty is Filippov's average over a step; at `SEED_H` every charge is a
+/// source of `C / SEED_H`, so a charge on a shared node the chip drives
+/// (`n4`'s 10 nF from the supply to 1y, forced to one value in both
+/// states, the chip drawing only through 1y) fixes that node, the duty is
+/// left to balance its companion alone, and a charge 2.3 mV off the
+/// slide's own value (the state the powered chip left at the entry) asked
+/// for a duty of -5e4: the Newton ran its 50 passes (-4). Over the step the
+/// companion is `C / POST_EVENT_H`, and the slide's own entry solved there
+/// at duty 0.0716 in 4 passes. The seed's charges are not moved (a seed
+/// moves none); its voltages are the blend the step after it solves to.
+/// Every other seed is `seed_noting`'s.
+fn seed_or_slide(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f64], x_from: &[f64], ic_ctx: &IcStampCtx, noting: Option<Noting>) -> Result<StepResult, StepError> {
+    match seed_noting(shape, live_params, vc, x_from, ic_ctx, noting) {
+        Err(StepError::NoConverge) if ic_ctx.entry_floor.is_none() && own_slide_of(ic_ctx).is_some() => {
+            let i_prev = vec![0.0; state_slots(shape)];
+            let mut newton_iters = 0u64;
+            solve_step_noting(shape, live_params, POST_EVENT_H, vc, x_from, &i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, None)
+        }
+        other => other,
+    }
+}
+
 /// Both modes (default mode's retry `PartitionedSolver::retry_stepped_holds`,
 /// exact mode's `exact_retry_stepped`): the seed of a partition
 /// holding a free IC supply with W1c
@@ -3207,9 +3234,9 @@ fn seed_noting(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f
 /// it slides along the edge and declines through ruling R54 (a)'s guard.
 fn seed_holding(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f64], x_from: &[f64], ic_ctx: &IcStampCtx) -> Result<(StepResult, Vec<(usize, digital::power::PowerHold)>), String> {
     if !holds_around(ic_ctx) {
-        return solve_initial_x(shape, live_params, vc, x_from, ic_ctx).map(|s| (s, Vec::new()));
+        return seed_or_slide(shape, live_params, vc, x_from, ic_ctx, None).map(|s| (s, Vec::new())).map_err(StepError::into_message);
     }
-    let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>| seed_noting(shape, live_params, vc, x_from, ctx, noting);
+    let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>| seed_or_slide(shape, live_params, vc, x_from, ctx, noting);
     let (seed, held) = hold_around(ic_ctx, &mut solve).map(|(seed, held)| (seed, held.map_or_else(Vec::new, |h| h.1))).map_err(StepError::into_message)?;
     // Held off at its edge by the procedure (a capacitor holding the supply
     // there through the seed reads unpowered either way), or not held: the
