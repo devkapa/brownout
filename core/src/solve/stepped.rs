@@ -154,6 +154,23 @@ impl Method {
 /// current's tolerance in the step-doubling comparison (R77: the capacitor
 /// series-current history in a trapezoidal run, classic's `capsI`).
 pub const ABS_CURRENT: f64 = 10e-9;
+/// P0MAG4: a winding current's step-doubling error held, besides
+/// `ABS_CURRENT + REL_TOL |i|`, under this share of the step's own move
+/// `|i - i_prev|` (plus [`WINDING_MOVE_ABS`]). Held to `REL_TOL |i|` alone, a
+/// decay's per-step losses all fall one way and sum: a transformer's secondary
+/// tail ended 7.37 W0 off its exact law 4 ms (8 tau) into the decay at 1 ms
+/// host horizons, in 76 steps (`magnetics_tests.rs`). An error made at `t`
+/// decays with the mode, so against the move the tail's relative error at `T`
+/// grows with the decay's e-folds `lambda T` times this share, not with the
+/// step count: at `REL_TOL / 8` that tail is 0.83 W0 off at worst (5 ms, where
+/// the absolute floor governs), in 371 steps to 8 ms; the series RLC ringdown
+/// is 0.15 W0 at its 7th extreme (was 2.40). Only partitions holding a winding
+/// read it: every other partition's comparison is unchanged.
+pub const WINDING_MOVE_TOL: f64 = REL_TOL / 8.0;
+/// P0MAG4: [`WINDING_MOVE_TOL`]'s absolute part, W0's 1 nA. `ABS_CURRENT`
+/// (10 nA, classic's) let a tail under a few uA take 10 nA a step (1.93 W0
+/// at 4 ms); 1e-10 cut a long tail into thousands of steps to no gain.
+pub const WINDING_MOVE_ABS: f64 = 1e-9;
 
 fn next_step_factor(ratio: f64, method: Method) -> f64 {
     if !ratio.is_finite() {
@@ -8192,6 +8209,12 @@ fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &
         let r = (coarse.vc[i] - fine.vc[i]).abs() / (ABS_CURRENT + REL_TOL * coarse.vc[i].abs().max(fine.vc[i].abs()));
         ratio = ratio.max(r);
         rest = rest.max(r);
+        // P0MAG4: and against WINDING_MOVE_TOL of the step's own move, so a
+        // decay's per-step losses (one sign, each up to REL_TOL of the
+        // current) cannot sum past W0 along it ([`WINDING_MOVE_TOL`]).
+        let moved = (coarse.vc[i] - fine.vc[i]).abs() / (WINDING_MOVE_ABS + WINDING_MOVE_TOL * (fine.vc[i] - vc0[i]).abs());
+        ratio = ratio.max(moved);
+        rest = rest.max(moved);
         if trap_run {
             let ri = rel_error(coarse.i[i], fine.i[i]);
             ratio = ratio.max(ri);

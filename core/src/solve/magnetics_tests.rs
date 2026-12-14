@@ -422,7 +422,6 @@ fn an_undriven_lc_tanks_energy_never_grows_over_1e5_periods() {
 }
 
 #[test]
-#[ignore = "P0-MAG finding, reported, not loosened: the step-doubling controller's per-step tolerance accumulates to 2.40 W0 by the 7th extreme (0.47, 0.93, 1.37, 1.77, 2.11, 2.34, 2.40, 2.30 W0 at extremes 1-8, ~25 steps a half period); needs a ruling (ship-logs/p0-mag/NOTES.md)"]
 fn a_series_rlc_ringdown_matches_its_closed_form_at_every_peak() {
     // 1 uF charged to 5 V (carried) discharging through 10 ohm and 1 mH:
     // alpha = R / 2L = 5000 /s, w0 = 1/sqrt(LC) = 31623 rad/s, wd =
@@ -1128,3 +1127,29 @@ fn a_self_shorted_thermistor_carries_nothing_and_relaxes_to_its_ambient() {
         }
     }
 }
+
+/// P0MAG4: a winding's decaying tail at the host's 1 ms horizons, held to W0
+/// of RK4 at every sample. The step controller held each step's winding
+/// current to `REL_TOL` of itself, so the trapezoid's per-step loss on a
+/// decay (`(h lambda)^3 / 12` of the current, all one sign) summed along it:
+/// the secondary's tail (tau about 0.5 ms behind the 100 ohm load) was 1.72,
+/// 3.90, 5.78, 7.37, 6.06 W0 off at 1 to 5 ms in 76 steps, 0.06 W0 at
+/// horizons of 10 us (the coupled_inductor skeleton's 2.5 to 6.3 W0 tails).
+#[test]
+fn a_secondarys_decaying_tail_stays_within_w0_at_host_horizons() {
+    let r2 = 1.0 / (1.0 / 1000.0 + 1.0 / 111.111);
+    for options in [Options::default(), trap()] {
+        let p = transformer(0.01, 0.04, 0.9, 100.0, r2, options);
+        let mut e = Engine::load(&p).unwrap();
+        for k in 1..=8 {
+            let t = k as f64 * 1e-3;
+            e.advance(t).unwrap();
+            let (i1, i2) = transformer_reference(0.01, 0.04, 0.9, 100.0, r2, t);
+            let s = e.device_state(2).unwrap().to_vec();
+            eprintln!("tail integration {} at {t:e}: i2 {:e} want {i2:e} ({:.3} W0), steps {}", options.integration, s[1], (s[1] - i2).abs() / (1e-9 + 1e-3 * i2.abs()), e.stat(10));
+            w0_i(&format!("i1 at {t:e} (integration {})", options.integration), s[0], i1);
+            w0_i(&format!("i2 at {t:e} (integration {})", options.integration), s[1], i2);
+        }
+    }
+}
+
