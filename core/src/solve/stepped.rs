@@ -4826,42 +4826,60 @@ impl SteppedSolver {
     /// (V_th - r ieq) / (1 + r g)` is [`Self::stateless_solve`]'s Newton
     /// reduced to its one unknown. `V_th` is affine in the boundary, so a
     /// unit step of each node in `moving` gives `dV_th/dV_w` exactly.
-    /// `(V_th, r, [dV_th/dV_w], law)`; `None` for any other partition.
-    pub(crate) fn junction_thevenin(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], moving: &[usize]) -> Option<(f64, f64, Vec<f64>, crate::devices::led::JunctionLaw)> {
+    /// `None` for any partition other than that.
+    /// RAMP16: every buffer is `scratch`'s, `[dV_th/dV_w]` written to `k`
+    /// (the same arithmetic). `(V_th, r, law)`.
+    pub(crate) fn junction_thevenin(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], moving: &[usize], scratch: &mut TheveninScratch, k: &mut Vec<f64>) -> Option<(f64, f64, crate::devices::led::JunctionLaw)> {
         let shape = &self.partitions.get(&p)?.shape;
         let [jn] = &shape.junctions[..] else { return None };
         let n = shape.n;
         let (la, lc) = (jn.anode.local, jn.cathode.local);
         let across = |x: &[f64]| la.map_or(0.0, |l| x[l]) - lc.map_or(0.0, |l| x[l]);
-        let (mut a, mut b) = (vec![0.0; n * n], vec![0.0; n]);
+        let TheveninScratch { a: sa, b: sb, z: sz, x: sx, a1: sa1, b1: sb1, shifted: ss, piv: sp } = scratch;
+        let (mut a, mut b, mut z, mut x, mut a1, mut b1, mut shifted) = (sa.take(), sb.take(), sz.take(), sx.take(), sa1.take(), sb1.take(), ss.take());
+        a.resize(n * n, 0.0);
+        b.resize(n, 0.0);
         crate::solve::stamp_linear_base(shape, n, &mut a, &mut b, live_params, &crate::solve::Bnd::new(values));
-        let lu = crate::lu::lu_factor(std::mem::take(&mut a), n).ok()?;
-        let mut z = vec![0.0; n];
-        for (l, sign) in [(la, 1.0), (lc, -1.0)] {
-            if let Some(l) = l {
-                z[l] += sign;
+        let Ok(lu) = crate::lu::lu_factor_with(a, n, sp.take()) else { return None };
+        let out = (|| {
+            z.resize(n, 0.0);
+            for (l, sign) in [(la, 1.0), (lc, -1.0)] {
+                if let Some(l) = l {
+                    z[l] += sign;
+                }
             }
-        }
-        lu.solve(&mut z).ok()?;
-        let r = across(&z);
-        let pins = |vals: &[f64]| (if la.is_none() { vals[jn.anode.node] } else { 0.0 }) - (if lc.is_none() { vals[jn.cathode.node] } else { 0.0 });
-        let mut x = b.clone();
-        lu.solve(&mut x).ok()?;
-        let v_th = across(&x) + pins(values);
-        let mut shifted = values.to_vec();
-        let mut k = Vec::with_capacity(moving.len());
-        for &w in moving {
-            shifted[w] = values[w] + 1.0;
-            let (mut a1, mut b1) = (vec![0.0; n * n], vec![0.0; n]);
-            crate::solve::stamp_linear_base(shape, n, &mut a1, &mut b1, live_params, &crate::solve::Bnd::new(&shifted));
-            for (d, b0) in b1.iter_mut().zip(&b) {
-                *d -= b0;
+            lu.solve(&mut z).ok()?;
+            let r = across(&z);
+            let pins = |vals: &[f64]| (if la.is_none() { vals[jn.anode.node] } else { 0.0 }) - (if lc.is_none() { vals[jn.cathode.node] } else { 0.0 });
+            x.extend_from_slice(&b);
+            lu.solve(&mut x).ok()?;
+            let v_th = across(&x) + pins(values);
+            shifted.extend_from_slice(values);
+            k.clear();
+            for &w in moving {
+                shifted[w] = values[w] + 1.0;
+                a1.clear();
+                a1.resize(n * n, 0.0);
+                b1.clear();
+                b1.resize(n, 0.0);
+                crate::solve::stamp_linear_base(shape, n, &mut a1, &mut b1, live_params, &crate::solve::Bnd::new(&shifted));
+                for (d, b0) in b1.iter_mut().zip(&b) {
+                    *d -= b0;
+                }
+                lu.solve(&mut b1).ok()?;
+                k.push(across(&b1) + pins(&shifted) - pins(values));
+                shifted[w] = values[w];
             }
-            lu.solve(&mut b1).ok()?;
-            k.push(across(&b1) + pins(&shifted) - pins(values));
-            shifted[w] = values[w];
+            (r.is_finite() && v_th.is_finite() && k.iter().all(|c| c.is_finite())).then_some((v_th, r, jn.law))
+        })();
+        if let Some((a, piv)) = lu.into_buffers() {
+            scratch.a.put(a);
+            scratch.piv.put(piv);
         }
-        (r.is_finite() && v_th.is_finite() && k.iter().all(|c| c.is_finite())).then_some((v_th, r, k, jn.law))
+        for (slot, buf) in [(&mut scratch.b, b), (&mut scratch.z, z), (&mut scratch.x, x), (&mut scratch.a1, a1), (&mut scratch.b1, b1), (&mut scratch.shifted, shifted)] {
+            slot.put(buf);
+        }
+        out
     }
 
     /// RAMP14 2: the nodes partition `p`'s stamps read off its boundary, in
@@ -10193,6 +10211,20 @@ pub(crate) struct StatelessScratch {
     piv: Vec<usize>,
 }
 
+/// RAMP16: [`SteppedSolver::junction_thevenin`]'s buffers, empty between
+/// calls, so an LED step's Thevenin view allocates nothing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TheveninScratch {
+    a: crate::shared::Scratch<f64>,
+    b: crate::shared::Scratch<f64>,
+    z: crate::shared::Scratch<f64>,
+    x: crate::shared::Scratch<f64>,
+    a1: crate::shared::Scratch<f64>,
+    b1: crate::shared::Scratch<f64>,
+    shifted: crate::shared::Scratch<f64>,
+    piv: crate::shared::Scratch<usize>,
+}
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for Method {
@@ -10732,6 +10764,22 @@ impl crate::snapshot::HeapBytes for Crossing {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watcher, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.index, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rising, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for TheveninScratch {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.a, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.z, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.x, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.a1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.b1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.shifted, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.piv, w); }
         n
     }
 }

@@ -326,6 +326,14 @@ pub(super) struct SlowScratch {
     /// boundary nodes (`step_terms`), with the bits of the matrix and columns
     /// it was solved from: solved once per plan, again only when they move.
     pub step_sens: Vec<(u32, Vec<u64>, Vec<(u32, Vec<f64>)>)>,
+    /// RAMP16: an LED step's buffers (`led_step_knots`), empty between
+    /// steps, so a step on the Thevenin view allocates nothing.
+    pub thevenin: crate::solve::stepped::TheveninScratch,
+    pub led_motion: crate::shared::Scratch<(usize, f64, Option<(f64, f64, f64, f64)>)>,
+    pub led_moving: crate::shared::Scratch<usize>,
+    pub led_k: crate::shared::Scratch<f64>,
+    pub led_knots: crate::shared::Scratch<(f64, f64)>,
+    pub led_stack: crate::shared::Scratch<(f64, f64, f64, f64, f64, f64, u32)>,
 }
 
 /// One device's drives at an instant.
@@ -2819,6 +2827,7 @@ impl PartitionedSolver {
             th.drive = PowerDrive::Line { p: w[0].1, slope: (w[1].1 - w[0].1) / (w[1].0 - w[0].0), t: w[0].0 };
             th.close(w[1].0);
         }
+        self.slow_scratch.led_knots.put(knots);
         true
     }
 
@@ -2848,7 +2857,7 @@ impl PartitionedSolver {
         if !(th.cfg.r_theta > 0.0) {
             return None;
         }
-        let mut motion: Vec<(usize, f64, Option<(f64, f64, f64, f64)>)> = Vec::new();
+        let mut motion = self.slow_scratch.led_motion.take();
         let mut start = t0;
         // RAMP16: one `sine_term` walk per node (`sine_motion` is `None`
         // without one), the common case of a visit nothing moves.
@@ -2864,6 +2873,7 @@ impl PartitionedSolver {
             }
         }
         if motion.is_empty() || !(start < now) || !self.stepped.stateless(p) {
+            self.slow_scratch.led_motion.put(motion);
             return None;
         }
         let rise = (th.temperature_at(now) - th.cfg.ambient_c).abs();
@@ -2880,9 +2890,11 @@ impl PartitionedSolver {
         // RAMP15: one junction in a linear rest is one unknown, its own
         // voltage against the partition's Thevenin view of it, which the
         // boundary moves along a line in `dV_th/dV_w`.
-        let moving: Vec<usize> = motion.iter().map(|m| m.0).collect();
-        let thevenin = self.stepped.junction_thevenin(p, &self.live_params, &self.voltages, &moving);
-        if let Some((v_th, r, k, law)) = thevenin.filter(|_| self.stepped.shape_of(p).is_some_and(|s| s.junctions[0].anode.node == j.anode && s.junctions[0].cathode.node == j.cathode)) {
+        let (mut moving, mut k) = (self.slow_scratch.led_moving.take(), self.slow_scratch.led_k.take());
+        moving.extend(motion.iter().map(|m| m.0));
+        let thevenin = self.stepped.junction_thevenin(p, &self.live_params, &self.voltages, &moving, &mut self.slow_scratch.thevenin, &mut k);
+        self.slow_scratch.led_moving.put(moving);
+        if let Some((v_th, r, law)) = thevenin.filter(|_| self.stepped.shape_of(p).is_some_and(|s| s.junctions[0].anode.node == j.anode && s.junctions[0].cathode.node == j.cathode)) {
             let power = |t: f64, v: &mut f64| -> Option<f64> {
                 let u = v_th + motion.iter().zip(&k).map(|(m, c)| c * moved(t, m)).sum::<f64>();
                 for _ in 0..60 {
@@ -2896,7 +2908,9 @@ impl PartitionedSolver {
                 }
                 None
             };
-            let knots = led_knots(start, now, v, pe, tol_p, |a, b| 0.5 * (a + b), power);
+            let (mut knots, mut stack) = (self.slow_scratch.led_knots.take(), self.slow_scratch.led_stack.take());
+            let knots = led_knots(start, now, v, pe, tol_p, |a, b| 0.5 * (a + b), power, &mut knots, &mut stack).map(|()| knots);
+            self.slow_scratch.led_stack.put(stack);
             // Tests hold the reduction to the whole partition's Newton.
             #[cfg(test)]
             if let Some(knots) = &knots {
@@ -2916,8 +2930,11 @@ impl PartitionedSolver {
                     assert!((full - pk).abs() <= 1e-9 * full.abs() + 1e-15, "LED knot at {t}: Thevenin {pk} vs Newton {full}");
                 }
             }
+            self.slow_scratch.led_k.put(k);
+            self.slow_scratch.led_motion.put(motion);
             return knots;
         }
+        self.slow_scratch.led_k.put(k);
         let nodes = self.stepped.shape_of(p)?.nodes.clone();
         let mut scratch = crate::solve::stepped::StatelessScratch::default();
         let mut values = self.voltages.clone();
@@ -2936,7 +2953,10 @@ impl PartitionedSolver {
             Some((v * j.law.current(v)).max(0.0))
         };
         let x_now: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
-        led_knots(start, now, x_now, pe, tol_p, |a: &Vec<f64>, b: &Vec<f64>| a.iter().zip(b).map(|(u, w)| 0.5 * (u + w)).collect(), power)
+        let (mut knots, mut stack) = (Vec::new(), Vec::new());
+        let knots = led_knots(start, now, x_now, pe, tol_p, |a: &Vec<f64>, b: &Vec<f64>| a.iter().zip(b).map(|(u, w)| 0.5 * (u + w)).collect(), power, &mut knots, &mut stack).map(|()| knots);
+        self.slow_scratch.led_motion.put(motion);
+        knots
     }
 
     /// RAMP13: a static or fixed-pair device with a pin a running sine
@@ -3960,12 +3980,17 @@ impl PartitionedSolver {
 /// for the junction's knee (4 `tol_p` measured 1.65e-3 C on the 0d led, 2
 /// 6.3e-4). `power(t, x)` solves at `t` from the seed `x` (in place); the
 /// start is seeded from the end's solution `x_now`, each middle from its
-/// ends' `mid` (a line's error, second order in the piece).
-fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, mid: impl Fn(&S, &S) -> S, mut power: impl FnMut(f64, &mut S) -> Option<f64>) -> Option<Vec<(f64, f64)>> {
+/// ends' `mid` (a line's error, second order in the piece). RAMP16: the
+/// knots are written to `knots`, the pieces kept on `stack` (the caller's
+/// buffers; `None` leaves them to be cleared).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, mid: impl Fn(&S, &S) -> S, mut power: impl FnMut(f64, &mut S) -> Option<f64>, knots: &mut Vec<(f64, f64)>, stack: &mut Vec<(f64, f64, S, f64, f64, S, u32)>) -> Option<()> {
     let mut x_start = x_now.clone();
     let ps = power(start, &mut x_start)?;
-    let mut knots = vec![(start, ps)];
-    let mut stack = vec![(start, ps, x_start, now, pe, x_now, 0u32)];
+    knots.clear();
+    knots.push((start, ps));
+    stack.clear();
+    stack.push((start, ps, x_start, now, pe, x_now, 0u32));
     while let Some((a, pa, xa, b, pb, xb, depth)) = stack.pop() {
         let m = 0.5 * (a + b);
         let mut xm = mid(&xa, &xb);
@@ -3978,7 +4003,7 @@ fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, mid:
             stack.push((a, pa, xa, m, pm, xm, depth + 1));
         }
     }
-    Some(knots)
+    Some(())
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
@@ -4140,6 +4165,12 @@ impl crate::snapshot::HeapBytes for SlowScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ptc_log, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_seg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_sens, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.thevenin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_motion, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_moving, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_k, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_knots, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_stack, w); }
         n
     }
 }
