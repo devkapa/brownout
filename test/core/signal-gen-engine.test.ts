@@ -129,8 +129,11 @@ const SHAPES: Record<string, Params> = {
   // Runs from 0.2 ms, holding its t' = 0 value (phase 30) before.
   sine: { waveform: "sine", amplitude: 2.5, offset: 2.5, frequency: 1000, phaseDeg: 30, delay: 2e-4 },
 };
-/** The shapes that move between their events (step 2): the resolved-ramp path and the sine. */
-const MOVING_SHAPES: ReadonlySet<string> = new Set(["triangle", "ramp", "pwl", "pulse-ramped", "sine"]);
+/**
+ * The shapes that move between their events (step 2) are the resolved-ramp path (triangle, ramp, pwl, pulse-ramped,
+ * and since R175 pulse) and the sine; a capacitor straight across the ideal source still declines the sine alone (RAMP6).
+ */
+const DECLINED_ACROSS: ReadonlySet<string> = new Set(["sine"]);
 const FORMS: Record<string, Params> = { ideal: { rSource: 0 }, norton: { rSource: 50 }, disabled: { enabled: 0 } };
 
 /** Sample instants, none on an event of the shapes above. */
@@ -200,14 +203,14 @@ describe("signal_gen on the core against classic", () => {
       for (const load of ["r", "rc", "ladder"] as const) {
         it(`${shapeName}, ${formName}, into ${load}`, () => {
           let c = circuit(shape, form, load);
-          // A capacitor straight across an ideal source whose value moves between events has no port (W1f's rule
-          // for a resolved ramp, and the sine's): the circuit stays on classic. The same shape is then run behind
-          // its own 50 ohm resistor.
-          const behindResistor = formName === "ideal" && load !== "r" && MOVING_SHAPES.has(shapeName);
+          // A capacitor straight across an ideal sine has no port (W1f's rule): the circuit stays on classic. The
+          // same shape is then run behind its own 50 ohm resistor. Across a resolved ramp it is ported (RAMP6,
+          // R178): those shapes run straight across the ideal source.
+          const behindResistor = formName === "ideal" && load !== "r" && DECLINED_ACROSS.has(shapeName);
           if (behindResistor) {
             const declined = new CoreEngine();
             engines.push(declined);
-            expect(() => declined.load(c, WITH_SIGNAL_GEN)).toThrow(/across a resolved ramp: its ramp response is not ported/);
+            expect(() => declined.load(c, WITH_SIGNAL_GEN)).toThrow(/across a signal_gen sine: its response is not ported/);
             c = circuit(shape, FORMS.norton!, load, true);
           }
           const { classic, fine, core } = pair(c, load !== "r");

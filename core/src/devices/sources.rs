@@ -466,7 +466,10 @@ impl Pulse {
     /// Reads a validated record.
     pub fn from_params(params: &[f64]) -> Self {
         let (v1, v2, td, tr, tf, pw, per) = (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
-        Pulse { v1, v2, td, tr, tf, pw, per, rise: ramp_mode(tr), fall: ramp_mode(tf) }
+        // RAMP6: a ramp between equal levels moves nothing, so it is a step
+        // (the slot's, at the midpoint) and reads as no ramp at all.
+        let (rise, fall) = if v1.to_bits() == v2.to_bits() { (RampMode::Step, RampMode::Step) } else { (ramp_mode(tr), ramp_mode(tf)) };
+        Pulse { v1, v2, td, tr, tf, pw, per, rise, fall }
     }
 
     pub fn rise_mode(&self) -> RampMode {
@@ -1415,6 +1418,17 @@ mod tests {
         let p = pulse(0.0, 5.0, 0.0, 0.0, 0.0, 1e-3, 1e-2);
         assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step));
         assert_eq!(p.events_per_cycle(), 2);
+    }
+
+    #[test]
+    fn a_ramp_between_equal_levels_moves_nothing_and_is_a_step() {
+        // RAMP6: a pulse whose v1 equals v2 (a host's constant pulse supply,
+        // w6tp-edge-counterparts' pulseSupply) has no line to follow: its
+        // edges are steps at the midpoint that move only the slot, as before
+        // R175, and nothing reading its node is a ramp reader.
+        let p = pulse(5.0, 5.0, 0.0, 1e-6, 1e-6, 1e-3, 2e-3);
+        assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step));
+        assert!(!p.has_resolved_ramp());
     }
 
     // ---- pulse edges ---------------------------------------------------------------------

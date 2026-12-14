@@ -740,25 +740,27 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             live[t.rail] = true;
         }
     }
-    // A capacitor or LED junction across a ramping node and another non-free
-    // node would follow the ramp in a closed form nobody ported (Sources
-    // point 3).
+    // A capacitor or LED junction across a sine's node and another non-free
+    // node would follow the sine in a closed form nobody ported (Sources
+    // point 3). Across a resolved ramp both are ported (RAMP6, R178): the
+    // capacitor follows the ramp's line in closed form (the solver's
+    // `FixedPairCapacitor`), the junction is read at the ramp's value.
     for device in &program.devices {
         if device.kind != kinds::CAPACITOR {
             continue;
         }
         let (u, w) = (device.pins[0].node, device.pins[1].node);
-        if u != w && fixed[u].is_some() && fixed[w].is_some() && (ramp_node[u] || ramp_node[w]) {
+        if u != w && fixed[u].is_some() && fixed[w].is_some() && (sine_node[u] || sine_node[w]) {
             return Err(BoError::unsupported_topology(format!(
-                "capacitor (component {}) across a resolved ramp: its ramp response is not ported",
+                "capacitor (component {}) across a signal_gen sine: its response is not ported",
                 device.component_index
             )));
         }
     }
     for j in junctions.iter().filter(|j| j.stamped()) {
-        if fixed[j.anode].is_some() && fixed[j.cathode].is_some() && (ramp_node[j.anode] || ramp_node[j.cathode]) {
+        if fixed[j.anode].is_some() && fixed[j.cathode].is_some() && (sine_node[j.anode] || sine_node[j.cathode]) {
             return Err(BoError::unsupported_topology(format!(
-                "LED junction (component {}) across a resolved ramp: its ramp response is not ported",
+                "LED junction (component {}) across a signal_gen sine: its response is not ported",
                 program.devices[j.device].component_index
             )));
         }

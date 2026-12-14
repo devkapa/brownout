@@ -2941,11 +2941,14 @@ struct FixedPairCapacitor {
     /// reads its rate over where nothing models the rail between its solves
     /// ([`PartitionedSolver::cell_cap_rate`]).
     prev: (f64, f64),
+    /// RAMP6 (R178): the rate `dV` moves at from `t0`, in V/s, while a
+    /// resolved ramp moves a pin (`dV(t) = d_v + slope (t - t0)`); 0 otherwise.
+    slope: f64,
 }
 
 /// What a rollback or a snapshot carries of a [`FixedPairCapacitor`]: its
-/// target, its anchor and the move before it.
-type CapAnchor = (f64, f64, f64, (f64, f64));
+/// target, its anchor, the move before it and its slope.
+type CapAnchor = (f64, f64, f64, (f64, f64), f64);
 
 impl FixedPairCapacitor {
     /// Rule 2a's exact trajectory: from `vc = 0` at `START_TIME`, `vc(t) =
@@ -2962,14 +2965,47 @@ impl FixedPairCapacitor {
     /// `DynCapacitor`'s published current and `PartitionedSolver::cap_devices`'s
     /// KCL folding already use.
     fn current_at(&self, now: f64) -> f64 {
+        if self.slope != 0.0 {
+            return self.ramp_current_at(now);
+        }
         // With the load's anchor (`vc0 = 0`, `t0 = START_TIME`) this is the
         // pre-W1f expression bit for bit: `d_v - 0.0` is `d_v`.
         let series = if self.esr > 0.0 { ((self.d_v - self.vc0) / self.esr) * (-(now - self.t0) / (self.esr * self.c)).exp() } else { 0.0 };
         series + self.leak_g * self.d_v
     }
 
+    /// RAMP6 (R178): [`Self::current_at`] while a resolved ramp moves `dV`
+    /// at `slope` from `t0`. With `tau = esr C`, `vc(t) = dV(t) - s tau +
+    /// (vc0 - dV0 + s tau) e^(-(t-t0)/tau)`, so the series current
+    /// `(dV - vc)/esr` is `C s + ((dV0 - vc0)/esr - C s) e^(-(t-t0)/tau)`;
+    /// at `esr = 0` it is `C s` exactly.
+    #[cold]
+    fn ramp_current_at(&self, now: f64) -> f64 {
+        let cs = self.c * self.slope;
+        let series = if self.esr > 0.0 { cs + ((self.d_v - self.vc0) / self.esr - cs) * (-(now - self.t0) / (self.esr * self.c)).exp() } else { cs };
+        series + self.leak_g * self.dv_at(now)
+    }
+
+    /// `dV` at `now` along the slope from `t0`.
+    #[inline]
+    fn dv_at(&self, now: f64) -> f64 {
+        if self.slope != 0.0 {
+            self.d_v + self.slope * (now - self.t0)
+        } else {
+            self.d_v
+        }
+    }
+
     /// `vc` at `now` (`dV` at once when `esr = 0`).
     fn vc_at(&self, now: f64) -> f64 {
+        if self.slope != 0.0 {
+            let dv = self.dv_at(now);
+            if self.esr > 0.0 {
+                let st = self.slope * self.esr * self.c;
+                return dv - st + (self.vc0 - self.d_v + st) * (-(now - self.t0) / (self.esr * self.c)).exp();
+            }
+            return dv;
+        }
         if self.esr > 0.0 {
             self.d_v + (self.vc0 - self.d_v) * (-(now - self.t0) / (self.esr * self.c)).exp()
         } else {
@@ -2985,6 +3021,9 @@ impl FixedPairCapacitor {
     fn charge(&self, now: f64) -> f64 {
         if self.esr > 0.0 {
             self.vc_at(now)
+        } else if self.slope != 0.0 {
+            // A ramp re-aimed it, so it follows `dV` (RAMP6).
+            self.dv_at(now)
         } else {
             self.vc0
         }
@@ -2994,8 +3033,18 @@ impl FixedPairCapacitor {
     /// is its target. At `esr = 0` the anchor records the jump to it, which
     /// nothing else reads (the series current and `vc` there are `0` and
     /// `dV` whatever the anchor), so that [`Self::charge`] holds it.
-    fn reaim(&mut self, now: f64, d_v: f64) {
-        if d_v.to_bits() == self.d_v.to_bits() {
+    ///
+    /// RAMP6 (R178): `slope` is the rate `dV` moves at from `now` on (0 off
+    /// a ramp); a corner that changes only the slope re-aims too.
+    fn reaim(&mut self, now: f64, d_v: f64, slope: f64) {
+        if d_v.to_bits() == self.dv_at(now).to_bits() && slope.to_bits() == self.slope.to_bits() {
+            if slope != 0.0 && now > self.t0 {
+                // Re-anchored on the line it already follows: the same
+                // trajectory, read from `now` (keeps `t - t0` short).
+                self.vc0 = self.vc_at(now);
+                self.d_v = d_v;
+                self.t0 = now;
+            }
             return;
         }
         // Several re-aims inside one instant (the rail loop's passes) are one
@@ -3006,6 +3055,7 @@ impl FixedPairCapacitor {
         self.vc0 = if self.esr > 0.0 { self.vc_at(now) } else { d_v };
         self.t0 = now;
         self.d_v = d_v;
+        self.slope = slope;
     }
 
     /// Takes `vc` as its charge at `now`, heading for `dV`: where a PSU
@@ -3014,14 +3064,15 @@ impl FixedPairCapacitor {
         self.vc0 = vc;
         self.t0 = now;
         self.d_v = d_v;
+        self.slope = 0.0;
     }
 
     fn anchor(&self) -> CapAnchor {
-        (self.d_v, self.vc0, self.t0, self.prev)
+        (self.d_v, self.vc0, self.t0, self.prev, self.slope)
     }
 
     fn set_anchor(&mut self, a: CapAnchor) {
-        (self.d_v, self.vc0, self.t0, self.prev) = a;
+        (self.d_v, self.vc0, self.t0, self.prev, self.slope) = a;
     }
 }
 
@@ -3869,6 +3920,7 @@ impl PartitionedSolver {
                             vc0: 0.0,
                             t0: program.options.start_time,
                             prev: (program.options.start_time, 0.0),
+                            slope: 0.0,
                         });
                     }
                 }
@@ -3992,6 +4044,7 @@ impl PartitionedSolver {
                 vc0: 0.0,
                 t0: program.options.start_time,
                 prev: (program.options.start_time, 0.0),
+                slope: 0.0,
             });
         }
         let fixed_pair_device: BTreeSet<usize> = fixed_pair_capacitors.iter().map(|c| c.device_index).chain(fixed_pair_inductors.iter().map(|l| l.device_index)).collect();
@@ -8351,6 +8404,7 @@ impl crate::snapshot::HeapBytes for FixedPairCapacitor {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vc0, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.t0, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.prev, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.slope, w); }
         n
     }
 }

@@ -21171,3 +21171,86 @@ fn a_stateless_ramp_reader_is_solved_statically_inside_its_windows() {
         assert_eq!(trials, 0, "window ({a:e}, {b:e}]: no step-doubling trial");
     }
 }
+
+// ---- RAMP6 (R178): a capacitor and an LED junction across a resolved ramp ----
+
+/// A 0 -> 5 V pulse (td 1 ms, tr 1 us, tf 2 us, pw 2 ms, per 10 ms) on node 1,
+/// with across it: c0 1 uF esr 0, c1 1 uF esr 10 ohm (tau 10 us), an LED,
+/// and 1 k to ground.
+fn caps_across_a_pulse() -> Program {
+    program(2, vec![
+        pulse(0, 1, 0, [0.0, 5.0, 1e-3, 1e-6, 2e-6, 2e-3, 1e-2], 0),
+        capacitor(1, 1, 0, 1e-6, 0.0),
+        capacitor(2, 1, 0, 1e-6, 10.0),
+        led(3, 1, 0),
+        resistor(4, 1, 0, 1000.0),
+    ])
+}
+
+#[test]
+fn a_capacitor_across_a_resolved_ramp_follows_the_ramp_in_closed_form() {
+    // RAMP6 (R178, the port RAMP3 item 2 named): across the ideal pulse the
+    // esr-0 capacitor carries C s over each ramp and nothing outside; the
+    // esr one follows vc = dV(t) - s tau + (vc0 - dV0 + s tau) e^(-(t-t0)/tau),
+    // so i = C s (1 - e^(-(t-t0)/tau)) from rest, decaying at tau after the
+    // corner. The reference is that closed form, evaluated here.
+    let (c, tau) = (1e-6, 1e-5);
+    let rise = 5.0 / 1e-6;
+    let fall = -5.0 / 2e-6;
+    let (t_r, t_f) = (1e-3, 1e-3 + 1e-6 + 2e-3);
+    let i_esr = |t: f64| -> f64 {
+        let ramp = |t0: f64, len: f64, s: f64, i0: f64| -> (f64, f64) {
+            // i at the ramp's end, and i at t if t lies in it.
+            let at = |x: f64| c * s + (i0 - c * s) * (-(x - t0) / tau).exp();
+            (at(t0 + len), at(t.min(t0 + len)))
+        };
+        if t < t_r {
+            return 0.0;
+        }
+        let (i_end, i_in) = ramp(t_r, 1e-6, rise, 0.0);
+        if t <= t_r + 1e-6 {
+            return i_in;
+        }
+        let i_hold = |i_end: f64, t1: f64| i_end * (-(t - t1) / tau).exp();
+        if t < t_f {
+            return i_hold(i_end, t_r + 1e-6);
+        }
+        let i0 = i_end * (-(t_f - (t_r + 1e-6)) / tau).exp();
+        let (i_end2, i_in2) = ramp(t_f, 2e-6, fall, i0);
+        if t <= t_f + 2e-6 {
+            return i_in2;
+        }
+        i_hold(i_end2, t_f + 2e-6)
+    };
+    let mut rig = Rig::load(&caps_across_a_pulse()).expect("loads: the ramp response is ported");
+    let reads = [0.5e-3, 1e-3 + 2.5e-7, 1e-3 + 7.5e-7, 1e-3 + 1e-6 + 3e-6, 1e-3 + 1e-6 + 2.5e-5, 2e-3, t_f + 1e-6, t_f + 1.9e-6, t_f + 2e-6 + 1e-5, 4e-3];
+    for t in reads {
+        rig.advance(t).unwrap();
+        let in_rise = t > t_r && t < t_r + 1e-6;
+        let in_fall = t > t_f && t < t_f + 2e-6;
+        let s = if in_rise { rise } else if in_fall { fall } else { 0.0 };
+        let w0 = |i: f64| 1e-9 + 1e-3 * i.abs();
+        let (i0, i1) = (rig.i(1), rig.i(2));
+        assert!((i0 - c * s).abs() <= w0(c * s), "esr 0 at {t}: {i0} vs C s {}", c * s);
+        let want = i_esr(t);
+        assert!((i1 - want).abs() <= w0(want), "esr 10 at {t}: {i1} vs closed form {want}");
+    }
+}
+
+#[test]
+fn an_led_junction_across_a_resolved_ramp_reads_its_current_at_the_ramps_value() {
+    // RAMP6: an LED straight across the ideal pulse has no state; its current
+    // at a read inside a ramp is the junction's at the ramp's value then. The
+    // reference: the same LED across a fixed source of that value.
+    // A 0 -> 2 V pulse keeps it near its rating (at 5 V it burns out).
+    let p = program(2, vec![pulse(0, 1, 0, [0.0, 2.0, 1e-3, 1e-6, 2e-6, 2e-3, 1e-2], 0), led(3, 1, 0), resistor(4, 1, 0, 1000.0)]);
+    let mut rig = Rig::load(&p).expect("loads: the ramp response is ported");
+    for (t, v) in [(1e-3 + 2e-7, 0.4), (1e-3 + 5e-7, 1.0), (1e-3 + 9e-7, 1.8), (1e-3 + 1e-6 + 2e-3 + 1e-6, 1.0), (1e-3 + 1e-6 + 2e-3 + 1.9e-6, 0.1)] {
+        rig.advance(t).unwrap();
+        let fixed = program(2, vec![source(0, 1, 0, v), led(3, 1, 0)]);
+        let want = Rig::load(&fixed).unwrap().i(1);
+        let got = rig.i(1);
+        assert!((rig.v(1) - v).abs() <= 1e-9, "the node reads the ramp at {t}: {}", rig.v(1));
+        assert!((got - want).abs() <= 1e-9 + 1e-3 * want.abs(), "LED at {t}: {got} vs {want} at a fixed {v} V");
+    }
+}
