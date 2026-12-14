@@ -54,3 +54,27 @@ Base: `57d3cbe` (wip/int2). Stopped on the coordinator's token-cap order. No new
 - stepped.rs (off limits for this package) holds every remaining accuracy fix: the inductor's edge offset, the
   coupled step control and seed, the crystal's ring, and the stepped thermistor's lag at its own step.
 - Check the two core-suites delay failures at `57d3cbe`.
+
+## P0MAG2 (stopped near the token cap; logs in devolt ship-logs/p0mag/p2-*)
+
+Commits: d4c566e (coupled: flux of a source-fixed winding; floor step of a winding partition commits its two BE
+halves), 40ca5a9 (thermistor stamped at its predicted body; self-short loads), df3d375 (body power through the
+stamped R), 74bb97c (thermistor promoted, open-secondary row portable, README/classification).
+
+- coupled_inductor: sine-driven i1 within W0 of (1 - cos wt)/(w L1) at every 0.1 ms and 50 us sample, both options
+  (was 1.2e5 W0). Open secondary: the 1.15e-6 V came from the post-seed floor BE step landing the shunt's 8 pA
+  (L' di/h), kept by the trapezoid; fixed. Still open: v2 at load 1.15e-2 V (1.4 W0), the seed's own 1 ps balance.
+  NOT promoted: its skeleton (primary behind 100 ohm, pulse) still fails; the NOT_YET numbers there are P0-MAG's,
+  not re-measured.
+- thermistor: skeleton 0.022/0.030/0.029 W0 (n1/th1/rf; was 3.105 on rf). PROMOTED. Self-short decline lifted
+  (fixed node: FixedPairThermistor at V = 0; free node: stepped). Moving-pair decline kept (FixedPairThermistor
+  integrates a constant V only).
+- crystal AC rows: loadedComponents is not the only gap (ac-analysis.ts reads dcOperatingPoint, matrixDimensions,
+  netRow, acDeviceContext, isolatedSectionAnchorRows); left on W6-B, adapter unchanged.
+- inductor, crystal: unpromoted, untouched beyond the floor-step change.
+
+Checks run: cargo default lib 2124/0 at the state before 40ca5a9's self-short and df3d375 (p2-cargo-default.log);
+magnetics_tests 37/0 and every `thermistor` test 21/0 after; heap clean; tsc clean; vitest equivalence + promoted
+kinds + magv + classification-totals + compile-magnetics 586/0; core-suites on coupled-inductor-transient,
+magnetics-crystal, environment 14/0. NOT run: full pnpm test, full core-suites, cargo avr,rp2040,fpga, a final full
+default cargo run, identity --full, the A/B (load 45-66 all session): all in ship-logs/p0mag/gate.sh (not run).
