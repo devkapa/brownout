@@ -2135,10 +2135,28 @@ export const seg7Model: DeviceModel = {
   },
 };
 
-// W8.2 — HD44780: 10 high-impedance logic inputs + supply load. Driven
-// inputs are not burdened by invented pull-downs; genuinely open pins
-// use the engine's disclosed floating-input decision model.
-// Behavioural supply load: ~25 mA at 5 V represents logic + backlight draw.
+// W8.2 — HD44780: logic inputs + supply load. Driven inputs are not burdened
+// by invented pull-downs. Behavioural supply load: ~25 mA at 5 V represents
+// logic + backlight draw.
+// EDGEIC6c: DB0-DB7, RS and R/W each carry a pull-up MOS to VCC (HD44780U,
+// ADE-207-272(Z) Rev 0.0: -Ip 10/50/120 uA min/typ/max at VCC = 3 V, DC
+// characteristics p.48; 50/125/250 uA at VCC = 5 V, p.51; E has none, note
+// 5's pin circuits, p.54), so an open one reads HIGH (no floating model).
+export const HD44780_PULLUP_PINS = ["rs", "rw", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"] as const;
+
+/**
+ * EDGEIC6c: one pull-up's conductance to VCC at supply `vs`: the resistor that passes the typical -Ip with its line
+ * at 0 V, the typical interpolated linearly in VCC between the datasheet's 3 V (50 uA) and 5 V (125 uA) and held at
+ * those ends outside them. A resistor, not a constant current source: the MOS's current falls to 0 as its line
+ * nears VCC (a source would push an open or high-Z line past VCC), and it stays linear in the line's volts.
+ * Its form, `alpha + beta / vs` on three pieces, is the core's `drivers::hd44780_pullup_curve`.
+ */
+export function hd44780PullupConductance(vs: number): number {
+  if (vs <= 3) return 50e-6 / vs;
+  if (vs <= 5) return 37.5e-6 - 62.5e-6 / vs;
+  return 125e-6 / vs;
+}
+
 export const hd44780Model: DeviceModel = {
   kinds: ["hd44780"],
   stamp: (ctx, comp, xGuess, _h) => {
@@ -2151,6 +2169,11 @@ export const hd44780Model: DeviceModel = {
       const vssNode = ctx.pinNode(comp.id, "vss");
       if (vddNode >= 0 && !ctx.isOpenPin(comp.id, "vdd") && !ctx.isOpenPin(comp.id, "vss")) {
         stampResistor(ctx.mna, vddNode, vssNode, 200);
+        // EDGEIC6c: the pull-ups, each from VDD to its connected line.
+        const r = 1 / hd44780PullupConductance(powerLcd.vSupply);
+        for (const pin of HD44780_PULLUP_PINS) {
+          if (!ctx.isOpenPin(comp.id, pin)) stampResistor(ctx.mna, vddNode, ctx.pinNode(comp.id, pin), r);
+        }
       }
     }
   },
@@ -2263,6 +2286,11 @@ export const hd44780Model: DeviceModel = {
       }
     }
 
+    // EDGEIC6c: an open pulled-up line reads HIGH on either path (its pull-up; no board edge ever moves it).
+    const openHigh = (pin: string): boolean => ctx.isOpenPin(comp.id, pin);
+    if (openHigh("rs")) lcdRs = 1;
+    for (let i = 0; i < 8; i++) if (openHigh(`d${i}`)) lcdD[i] = 1;
+
     if (mergedLcd.events.length > 0) {
       // Event path: replay every MCU sub-step edge in order.
       // This handles full command sequences that span a single sim timestep.
@@ -2284,9 +2312,9 @@ export const hd44780Model: DeviceModel = {
       // Full multi-byte message sequences are only reliable with event-driven (MCU) drive;
       // this path captures at most one E-falling edge per sim step.
       const cE: 0 | 1 = ctx.logicHigh(comp, "e", x, power) ? 1 : 0;
-      lcdRs = ctx.logicHigh(comp, "rs", x, power) ? 1 : 0;
+      lcdRs = openHigh("rs") || ctx.logicHigh(comp, "rs", x, power) ? 1 : 0;
       for (let i = 0; i < 8; i++) {
-        lcdD[i] = ctx.logicHigh(comp, `d${i}`, x, power) ? 1 : 0;
+        lcdD[i] = openHigh(`d${i}`) || ctx.logicHigh(comp, `d${i}`, x, power) ? 1 : 0;
       }
       // Detect E falling edge relative to committed previous E level.
       if (st.lastE === 1 && cE === 0) latchOnEFalling();
@@ -2327,19 +2355,30 @@ export const hd44780Model: DeviceModel = {
     if (powerLcdI.powered && !ctx.isOpenPin(comp.id, "vdd") && !ctx.isOpenPin(comp.id, "vss")) {
       const vddNodeI = ctx.pinNode(comp.id, "vdd");
       const vssNodeI = ctx.pinNode(comp.id, "vss");
-      ctx.setElementCurrent(comp.id, (ctx.vAt(x, vddNodeI) - ctx.vAt(x, vssNodeI)) / 200);
+      // EDGEIC6c: and each connected line's pull-up, from VDD to that line.
+      const vVdd = ctx.vAt(x, vddNodeI);
+      const g = hd44780PullupConductance(powerLcdI.vSupply);
+      let pulls = 0;
+      for (const pin of HD44780_PULLUP_PINS) {
+        if (!ctx.isOpenPin(comp.id, pin)) pulls += g * (vVdd - ctx.vAt(x, ctx.pinNode(comp.id, pin)));
+      }
+      ctx.setElementCurrent(comp.id, (vVdd - ctx.vAt(x, vssNodeI)) / 200 + pulls);
     } else {
       ctx.setElementCurrent(comp.id, 0);
     }
   },
   acStamp: (ctx, comp, ac, _omega) => {
-    // The behavioural 200 ohm supply load is the module's only analog
-    // contribution; the bus pins are genuinely high-Z inputs.
+    // The behavioural 200 ohm supply load and (EDGEIC6c) the line pull-ups
+    // are the module's analog contribution.
     const power = ctx.icPowerInfoAtOp(comp);
     if (!power.powered) return;
     const vddNode = ctx.pinNode(comp.id, "vdd");
     if (vddNode >= 0 && !ctx.isOpenPin(comp.id, "vdd") && !ctx.isOpenPin(comp.id, "vss")) {
       stampAcAdmittance(ac, vddNode, ctx.pinNode(comp.id, "vss"), 1 / 200, 0);
+      const g = hd44780PullupConductance(power.vSupply);
+      for (const pin of HD44780_PULLUP_PINS) {
+        if (!ctx.isOpenPin(comp.id, pin)) stampAcAdmittance(ac, vddNode, ctx.pinNode(comp.id, pin), g, 0);
+      }
     }
   },
 };
