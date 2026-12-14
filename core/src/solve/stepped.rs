@@ -6568,6 +6568,12 @@ impl SteppedSolver {
         }
     }
 
+    /// W3-C3: one regime device's committed regime (its hold's `regime`
+    /// while held), `None` for a device no stepped partition holds.
+    pub(crate) fn regime_of_device(&self, device: u32) -> Option<u8> {
+        self.partitions.values().filter(|p| p.regimes).find_map(|part| part.shape.kernels.as_ref().expect("a regime partition has kernels").regime_devices().into_iter().find(|d| d.0 == device).map(|d| d.1.regime))
+    }
+
     /// W3-G2 (D-K 1.5), on a regime partition's accepted trial, its end
     /// `t1` being where its proposals (`pend_regimes`) take effect:
     /// - the holds take their ends (`ends`: W3-G3 fits each hold's duty

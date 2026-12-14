@@ -372,3 +372,38 @@ fn w3c2_kind_codes_lm393_44_in_the_ic_block_and_tl431_114_outside_it() {
     assert_eq!((t.name, t.pins, t.params), ("tl431", 3, 1));
     assert!(kinds::shape(45).is_none(), "code 45 is unassigned after the move");
 }
+
+/// W3-C3 item 2: ls47-released-segment-sag's "does the same for an LM393
+/// output": OUT1 sinking into a 20 ohm pull-up from 5 V sits at
+/// `5 R_out / (20 + R_out)`, above the 1.5 V `vil` of its supply (classic's
+/// `thresholdsFor` without a family or `v_input`: `max(0.8, 0.3 vS)`), and
+/// latches `output_sag` LOW on pin `1` (record pin 0), as classic's
+/// `_drivenOutputTargets` does for a sinking unit (SE `case "lm393"`). A
+/// released unit is no target (open collector): nothing.
+#[test]
+fn w3c3_lm393_sinking_output_latches_output_sag_and_a_released_one_none() {
+    let board = |vp: f64| program(5, vec![vsrc(0, 1, 5.0), vsrc(1, 2, vp), vsrc(2, 3, 2.0), res(3, 1, 4, 20.0), lm393(4, 4, 3, 2, 1)]);
+    let r_out = (5.0f64 / (0.016 * 4.0)).clamp(50.0, 1000.0);
+    let v_out = 5.0 * r_out / (20.0 + r_out);
+    for host in HOST_CADENCES {
+        for (vp, sinks) in [(1.0, true), (3.0, false)] {
+            let mut e = Engine::load(&board(vp)).expect("the board loads");
+            let mut t = 0.0;
+            for _ in 0..5 {
+                t = if host > 0.0 { t + host } else { e.next_event_time().min(5e-4).max(t + 1e-6) };
+                e.advance(t).expect("the board advances");
+            }
+            let recs: Vec<f64> = e.records(0).expect("channel 0").to_vec();
+            let sags: Vec<&[f64]> = recs.chunks_exact(7).filter(|r| r[1] == 4.0).collect();
+            if !sinks {
+                assert!(sags.is_empty(), "host {host}: a released output reports no sag: {sags:?}");
+                continue;
+            }
+            assert_eq!(sags.len(), 1, "host {host}: one output_sag, on OUT1: {recs:?}");
+            let r = sags[0];
+            assert_eq!((r[0], r[2], r[6]), (4.0, 0.0, 0.0), "host {host}: device 4, pin 0 (\"1\"), LOW: {r:?}");
+            assert!((r[4] - v_out).abs() <= w0(v_out), "host {host}: value {} V, want {v_out} V", r[4]);
+            assert!((r[5] - 1.5).abs() <= 1e-12, "host {host}: limit {} V, want vil 1.5 V", r[5]);
+        }
+    }
+}
