@@ -12813,10 +12813,11 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds crystal, not on the core yet.",
-          "package": "P0-MAG",
+          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. Waits for the core's AC analysis (W6-B).",
+          "package": "W6-B",
           "blockedBy": [
-            "P0-MAG"
+            "P0-MAG",
+            "W6-B"
           ]
         },
         {
@@ -12828,10 +12829,11 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds crystal, not on the core yet.",
-          "package": "P0-MAG",
+          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. Waits for the core's AC analysis (W6-B).",
+          "package": "W6-B",
           "blockedBy": [
-            "P0-MAG"
+            "P0-MAG",
+            "W6-B"
           ]
         },
         {
