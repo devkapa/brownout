@@ -354,6 +354,12 @@ const DEVICE_TOL_REL: f64 = 1e-4;
 /// so a device's own re-anchors never make a run of instants by themselves.
 const REDRIVE_MIN_DT: f64 = 2.0 * crate::kernel::NO_PROGRESS_DT;
 
+/// RAMP12: a pin ramp's line, as `ExpVoltage`'s ramp form, has a time constant
+/// this many times the time left on the ramp, so over that time it bends from
+/// the line by at most `1/(2 x 1e12)` of the motion (`expm1`'s series), and its
+/// asymptote lies far past anything the ramp reaches before its end.
+const RAMP_PIN_TAU_SPANS: f64 = 1e12;
+
 /// A node voltage as a closed form: a fixed value, or a segment's
 /// exponential.
 enum NodeV {
@@ -2612,22 +2618,32 @@ impl PartitionedSolver {
     /// moves, off any CC rail segment (a CV rail, or none): nothing publishes
     /// between host stops and the ramp's corners, so its drive was held at
     /// the last publish. Its voltage is read where the ramp has it now (a
-    /// re-drive is no publish) and held, re-driven by [`Self::moving_drive_by`]
-    /// with the ramp's own slope as the motion (`b`, exact: `a = 0`). Only for
-    /// kinds whose drive reads this voltage (a resistor, fuse, pot or PTC);
-    /// `None` when no pin is on a running ramp.
+    /// re-drive is no publish). Only for kinds whose drive reads this voltage
+    /// (a resistor, fuse, pot or PTC); `None` when no pin is on a running ramp.
+    ///
+    /// RAMP12: the motion is exactly linear until the first moving pin's ramp
+    /// ends, so the drive is that line, as `ExpVoltage`'s ramp form with a
+    /// time constant [`RAMP_PIN_TAU_SPANS`] times the span (its curvature is
+    /// `s/(2 tau)` of the motion, under 1e-12), which the stress and thermal
+    /// integrators take exactly (rating crossings solved in closed form), and
+    /// it is re-anchored once, one floor step past the ramp's end. a1baf5b
+    /// held it constant and re-anchored it at R29's width above a rating:
+    /// ~25,000 re-anchors on each 1.1 ms edge of 2575 tpl 2 (resistor 19,
+    /// rated 1.2 V, on the pulse), so the budget-split run tripped R86 (c)'s
+    /// progress floor (RAMP12 0b).
     fn ramp_pin_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpVoltage, f64)> {
         let sd = &self.slow_model.devs[i];
         if !matches!(sd.kind, kinds::RESISTOR | kinds::FUSE | kinds::POTENTIOMETER | kinds::TRIMMER | kinds::PTC_FUSE) {
             return None;
         }
-        let (mut v, mut rate, mut moving) = (0.0, 0.0, false);
+        let (mut v, mut rate, mut moving, mut end) = (0.0, 0.0, false, f64::INFINITY);
         for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
             match self.wave.node_ramp_span(node) {
                 Some((slope, from, until)) if from <= now && now < until => {
                     moving = true;
                     v += sign * self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
                     rate += sign * slope;
+                    end = end.min(until);
                 }
                 _ => v += sign * self.voltages[node],
             }
@@ -2635,7 +2651,14 @@ impl PartitionedSolver {
         if !moving {
             return None;
         }
-        Some((ExpVoltage::new(v, 0.0, 1.0, now), self.moving_drive_by(i, n0, n1, v, rate.abs(), 0.0, now)))
+        if rate == 0.0 || !end.is_finite() {
+            return Some((ExpVoltage::new(v, 0.0, 1.0, now), self.moving_drive_by(i, n0, n1, v, rate.abs(), 0.0, now)));
+        }
+        // Past the end the line runs on for the floor step only: a re-anchor
+        // at the corner's own instant would split a budgeted run from an
+        // unsplit one (R86 (a), as `note_ramp_corner`).
+        let tau = RAMP_PIN_TAU_SPANS * (end - now).max(REDRIVE_MIN_DT);
+        Some((ExpVoltage::ramp(v, -rate * tau, tau, now), end + REDRIVE_MIN_DT))
     }
 
     /// The voltage width device `i`'s drive may move by from `v` inside a

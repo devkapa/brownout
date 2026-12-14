@@ -962,6 +962,118 @@ fn a_static_thermal_device_on_a_ramping_node_under_a_cv_rail_is_re_driven_to_r13
 }
 
 #[test]
+fn a_fuse_on_a_pin_ramp_over_its_rating_blows_at_the_closed_form_time_with_a_handful_of_re_anchors() {
+    // RAMP12 (0b's root): a fuse (20 ohm, 35 mA: rating at 0.7 V) straight
+    // across a pulse that rises 0 -> 5 V over 50 ms from 1 ms. Its voltage is
+    // the ramp itself, V = 100 (t - 1 ms) V/s, so with x = V / 0.7 the stress
+    // S = (x^3/3 - x + 2/3) / alpha past the crossing, alpha = dx/dt =
+    // 142.857/s, and it blows where S reaches 0.3, mid-ramp. a1baf5b re-drove
+    // the held drive at R29's width above the rating, one re-anchor per
+    // 1e-4 of |V| (about 19,000 over this ramp, ~25,000 on each edge of 2575
+    // tpl 2, where the budget-split run then tripped R86 (c)'s progress
+    // floor). The ramp's line, integrated exactly, needs none of them.
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 5e-2, 5e-2, 1.0, 2.0], blob: vec![0.0] };
+    let board = program(2, vec![pulse, fuse(1, 1, 0, 20.0, 0.035)]);
+    let alpha = 5.0 / (0.7 * 5e-2);
+    let mut x = 5.0f64;
+    for _ in 0..200 {
+        x -= (x * x * x / 3.0 - x + 2.0 / 3.0 - 0.3 * alpha) / (x * x - 1.0);
+    }
+    let t_ref = 1e-3 + 0.7 * x / 100.0;
+    assert!(t_ref > 0.02 && t_ref < 0.05, "it blows mid-ramp: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let mut t = 0.0f64;
+        while t < 0.1 {
+            t = (t + stop).min(0.1);
+            e.advance(t).unwrap();
+        }
+        // Records are `[component, ...]`: the fuse is component 1.
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 1.0).map(|c| c[3]).expect("the fuse blows");
+        let slow = e.stat(22);
+        eprintln!("stops of {stop} s: blow {got:.12e} s ({:+.3e} s vs the closed form {t_ref:.12e}), {slow} slow events", got - t_ref);
+        close(got, t_ref, 1e-9 * t_ref, &format!("blow time, stops of {stop} s"));
+        assert!(slow <= 12.0, "stops of {stop} s: {slow} slow events");
+    }
+}
+
+/// RAMP12 0d: [`cv_ramp_board`] with its resistor's far end moved by
+/// something B (1f33125) does not re-drive: a sine (`sine`), the pulse
+/// through a second 20 ohm (`divider`, net 3), or the pulse on the cathode
+/// of an LED fed from the rail through 100 ohm (`led`: device 2 is the LED,
+/// its anode net 3). Device 2 keeps the 100 C/W, 10 ms record.
+fn uncovered_ramp_board(case: &str) -> Program {
+    let pulse = |node: usize| Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(node), pin(0)], params: vec![5.0, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    let (rail, cap) = (psu(0, 1, 0, 5.0, 1.0), capacitor(1, 1, 0, 1e-4));
+    match case {
+        "sine" => {
+            use crate::kinds::signal_gen_param as sg;
+            let mut params = vec![0.0; sg::COUNT];
+            params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+            params[sg::AMPLITUDE] = 2.5;
+            params[sg::OFFSET] = 2.5;
+            params[sg::FREQUENCY] = 10.0;
+            params[sg::DUTY] = 0.5;
+            params[sg::ENABLED] = 1.0;
+            let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 3, pins: vec![pin(2), pin(0)], params, blob: vec![0.0] };
+            program(3, vec![rail, cap, resistor(2, 1, 2, 20.0), sine, thermal(2, 100.0, 1e-2)])
+        }
+        "divider" => program(4, vec![rail, cap, resistor(2, 1, 2, 20.0), pulse(3), thermal(2, 100.0, 1e-2), resistor(5, 2, 3, 20.0)]),
+        "led" => {
+            let led = Device { kind: kinds::LED, component_index: 2, pins: vec![pin(3), pin(2)], params: vec![2.0, 2.0, 0.02, 0.0, 0.0, 0.0], blob: vec![] };
+            program(4, vec![rail, cap, led, pulse(2), thermal(2, 100.0, 1e-2), resistor(5, 1, 3, 100.0)])
+        }
+        _ => cv_ramp_board(),
+    }
+}
+
+#[test]
+fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_hold_their_drive_between_host_stops() {
+    // RAMP12 0d, by test: B re-drives a resistor, fuse, pot or PTC whose own
+    // pin a pulse ramp moves (`ramp_pin_volts`). A sine-driven pin (no ramp
+    // span), a node the ramp moves through a divider (not a wave node) and
+    // an LED (not a kind B reads) are not re-driven between host stops: the
+    // device's temperature then depends on the stop size. Reference: the
+    // engine itself at 10 and 5 us stops, Richardson (a held drive's error is
+    // first order in the stop). The control (B's own board) agrees with it at
+    // one advance per check; the three uncovered cases do not, by more than
+    // R130's 1e-3 C + 1e-3 of the rise. When one of them is re-driven, its
+    // assert here flips: move it to the control's side.
+    let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
+    let temps = |board: &Program, stop: f64| -> Vec<f64> {
+        let mut e = Engine::load(board).unwrap();
+        let (mut t, mut out) = (0.0f64, Vec::new());
+        for &check in &checks {
+            while t < check - 1e-12 {
+                t = (t + stop).min(check);
+                e.advance(t).unwrap_or_else(|er| panic!("{} at {t}", er.message));
+            }
+            out.push(e.device_state(2).unwrap()[0]);
+        }
+        out
+    };
+    for case in ["control", "sine", "divider", "led"] {
+        let board = uncovered_ramp_board(case);
+        let ambient = Engine::load(&board).unwrap().device_state(2).unwrap()[0];
+        let (coarse, fine) = (temps(&board, 1e-5), temps(&board, 5e-6));
+        let reference: Vec<f64> = coarse.iter().zip(&fine).map(|(c, f)| 2.0 * f - c).collect();
+        let one = temps(&board, 1.0);
+        let (mut worst, mut past) = (0.0f64, 0usize);
+        for c in 0..checks.len() {
+            let d = (one[c] - reference[c]).abs();
+            worst = worst.max(d);
+            past += usize::from(d > 1e-3 + 1e-3 * (reference[c] - ambient).abs());
+        }
+        eprintln!("{case}: one advance per check, worst |T - ref| {worst:.3e} C, {past} of {} checks past R130 (ref {reference:.4?}, one {one:.4?})", checks.len());
+        if case == "control" {
+            assert_eq!(past, 0, "{case}: re-driven between host stops");
+        } else {
+            assert!(past > 0, "{case}: held between host stops (worst {worst:.3e} C)");
+        }
+    }
+}
+
+#[test]
 fn the_re_anchor_deadlines_are_the_bounds_own_roots() {
     // R21's deadline is the largest δ inside the bound; each case's root is
     // solved here by hand. A linear segment: `|a| S δ + |dx| W min(δ²/2,
