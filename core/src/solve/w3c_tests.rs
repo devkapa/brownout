@@ -236,7 +236,7 @@ fn schmitt_a(t: f64, edges: &[(f64, f64, bool)]) -> (f64, bool) {
 }
 
 #[test]
-fn w3c_lm393_schmitt_oscillator_against_its_closed_form_at_six_cadences_within_w0_only_at_10_us() {
+fn w3c3_lm393_schmitt_oscillator_against_its_closed_form_within_w0_at_six_cadences() {
     let edges = schmitt_truth(5);
     let t_end = edges[3].0 + 0.5 * (edges[4].0 - edges[3].0);
     let mut worst_edge: f64 = 0.0;
@@ -264,8 +264,13 @@ fn w3c_lm393_schmitt_oscillator_against_its_closed_form_at_six_cadences_within_w
             worst_edge = worst_edge.max(off.abs());
             assert_eq!(r & 1 != 0, s, "host {host}: edge {k} commits the closed form's state");
             edge_fail.get_or_insert_with(Vec::new);
-            if off.abs() > 1e-3 {
-                edge_fail.as_mut().unwrap().push(format!("host {host}: edge {k} at {tf:e}, the closed form's {te:e} ({off:+e} of its phase)"));
+            // W3-C3: an edge's lateness read as `a`'s distance from its
+            // crossing (the slope there, in the regime before the edge): at
+            // most W0 of the crossing.
+            let ((a_inf, tau), a_star) = phase(!s);
+            let miss = (tf - te).abs() * (a_inf - a_star).abs() / tau;
+            if miss > w0(a_star) {
+                edge_fail.as_mut().unwrap().push(format!("host {host}: edge {k} at {tf:e}, the closed form's {te:e} ({off:+e} of its phase, {:.3} W0 of a)", miss / w0(a_star)));
             }
         }
         let mut skipped = 0;
@@ -289,18 +294,17 @@ fn w3c_lm393_schmitt_oscillator_against_its_closed_form_at_six_cadences_within_w
         println!("host {host}: worst level {host_level:.3} W0, edges {:?}", flips.iter().take(4).zip(edges.iter()).map(|(f, e)| (f.0 - e.0) / e.0).collect::<Vec<_>>());
         println!("host {host}: {} samples, {skipped} between an edge pair, {} regime cuts", samples.len(), crate::solve::stepped::REGIME_CUT_LOG.with(|l| l.borrow().len()));
     }
-    // Measured (W3-C, 3817591 + this package): the 10 us cadence is within
-    // W0 everywhere (edges <= 2.2e-5 of their phase, levels 0.027 W0); every
-    // coarser cadence drifts: levels up to 2.46 W0 and edges up to 2.7e-2 of
-    // their phase by the fourth edge (each edge is an algebraic jump of `o`,
-    // so the step after it is BE; the error compounds over the edges). The
-    // lm393 is NOT promoted (R174: every sample within W0). The bounds below
-    // pin that measurement so a regression shows; the W0 assertion is the
-    // promotion criterion, kept for the 10 us cadence only.
+    // W3-C measured every cadence coarser than 10 us drifting (levels up to
+    // 2.46 W0, edges up to 2.7e-2 of their phase by the fourth edge): the
+    // step after each flip was backward Euler, its local error up to the
+    // tolerance itself, compounding over the edges. W3-C3: the flip instant
+    // carries the capacitor currents of the flipped regime, so the step after
+    // it is the trapezoid's (TR-BDF2's) like any other (`regime_instant`).
+    // R174: every sample within W0 at every cadence, every edge within W0
+    // of `a` at its crossing.
     let fails = edge_fail.unwrap_or_default();
-    assert!(!fails.iter().any(|f| f.starts_with("host 0.00001:")), "the 10 us cadence's edges: {fails:#?}");
-    assert!(fine_level <= 1.0, "the 10 us cadence's levels: {fine_level:.3} W0");
-    assert!(worst_level <= 3.0 && worst_edge <= 3.5e-2, "regression: levels {worst_level:.3} W0, edges {worst_edge:e} of their phase");
+    assert!(fails.is_empty(), "edges: {fails:#?}");
+    assert!(fine_level <= 1.0 && worst_level <= 1.0, "levels: worst {worst_level:.3} W0 (10 us: {fine_level:.3} W0)");
     println!("W3-C schmitt: worst edge {worst_edge:e} of its phase, worst level {worst_level:.3} W0, six cadences");
 }
 

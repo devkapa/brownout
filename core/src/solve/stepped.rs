@@ -6633,6 +6633,9 @@ impl SteppedSolver {
             part.shape.kernels.as_mut().expect("kernels").set_held(dev, hd);
         }
         let mut flips = 0;
+        // W3-C3: the flipped instant's capacitor currents (its re-solve's),
+        // which the trapezoid after a pure flip starts from.
+        let mut i_flip: Option<Vec<f64>> = None;
         while !props.is_empty() {
             if flips >= FLIP_MAX {
                 let set = part.shape.kernels.as_mut().expect("kernels");
@@ -6647,7 +6650,9 @@ impl SteppedSolver {
                 part.shape.kernels.as_mut().expect("kernels").set_regime(dev, r);
             }
             flips += 1;
-            x = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?.x;
+            let r = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?;
+            x = r.x;
+            i_flip = Some(r.i);
             part.shape.kernels.as_ref().expect("kernels").proposals_at(&x, &bnd1, &mut props);
         }
         if !chatter.is_empty() {
@@ -6674,9 +6679,21 @@ impl SteppedSolver {
         // the bound, where the held law IS the pure one it releases into, so
         // the capacitor currents the trapezoid starts from still hold (a BE
         // step there read the ping-pong's `a` 1.1 W0 off its law).
+        //
+        // W3-C3: nor is a pure flip (no hold before or after, none refitted):
+        // its instant was re-solved under the flipped regime with the charges
+        // held, so the currents of that re-solve are the flipped regime's own
+        // and the trapezoid (TR-BDF2) starts from them, as from any committed
+        // state. Backward Euler there took the step after every edge of an
+        // lm393 relaxation oscillator with a local error up to the tolerance
+        // itself, which compounded over the edges: 2.46 W0 by the fourth at
+        // every cadence over 10 us (W3-C).
         let located = |dev: u32, n: &Held| ends.iter().any(|e| e.0 == dev && e.1 == *n && e.1.duty == 0.0);
-        if after.iter().zip(&before).any(|(n, o)| (n.1.regime != o.1.regime || (n.1.duty > 0.0) != (o.1.duty > 0.0)) && !(o.1.duty > 0.0 && located(n.0, &n.1))) {
+        let pure_flip = |n: &Held, o: &Held| n.duty == 0.0 && o.duty == 0.0 && i_flip.is_some() && !new_holds && ends.is_empty();
+        if after.iter().zip(&before).any(|(n, o)| (n.1.regime != o.1.regime || (n.1.duty > 0.0) != (o.1.duty > 0.0)) && !(o.1.duty > 0.0 && located(n.0, &n.1)) && !pure_flip(&n.1, &o.1)) {
             part.pend_be_next = true;
+        } else if let Some(i) = i_flip {
+            accepted.i = i;
         }
         set.restore_regimes(&order);
         part.newton_iterations += iters;
