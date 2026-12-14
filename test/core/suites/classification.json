@@ -5586,16 +5586,12 @@
         {
           "describe": "thermistor voltage divider — environment.temperatureC",
           "name": "models first-order electrical self-heating and snapshot rollback",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "thermistor",
             "voltage_source"
           ],
-          "reason": "Ran through the adapter: the core declines it (topology: the thermistor straight across the voltage source has no free pin to hold its body temperature, R56 5's port of W1h H4c; P = V^2 / R(T) has no closed form). The four thermistor cases beside it, behind a series resistor, are portable.",
-          "package": "P0-MAG",
-          "blockedBy": [
-            "P0-MAG"
-          ]
+          "reason": "P0-MAG: a thermistor across two fixed nodes integrates its body for the pair's constant voltage on its own (solve::FixedPairThermistor, RK4 on a grid of tau/64, re-anchored at an edit), carried across a reload and saved in snapshots. Ran through the adapter and passed."
         },
         {
           "describe": "thermistor voltage divider — environment.temperatureC",

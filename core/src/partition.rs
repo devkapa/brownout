@@ -793,10 +793,13 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         }
     }
     // W1h H4c: a thermistor's body temperature is stepped state with no
-    // closed form (`P = V^2 / R(T)`), so one with no partition (both pins
-    // fixed, or one node) is not ported; nor one in a partition on the hub
-    // rail, in either rail mode, whose band bounds (`solve::curvature`) read
-    // no partition state. Both fall back to classic.
+    // closed form (`P = V^2 / R(T)`). One with no partition across two
+    // fixed, distinct nodes integrates it on its own for a constant `V`
+    // (P0-MAG, `solve::FixedPairThermistor`), so it declines only where that
+    // pair moves after load (a ramp, a waveform, the rail); a self-shorted one
+    // (one node) is not ported, nor one in a partition on the hub rail, in
+    // either rail mode, whose band bounds (`solve::curvature`) read no
+    // partition state. All fall back to classic.
     for device in program.devices.iter().filter(|d| d.kind == kinds::THERMISTOR) {
         let (u, w) = (device.pins[0].node, device.pins[1].node);
         let part = local_index[u].or(local_index[w]).map(|(p, _)| p).filter(|_| u != w);
@@ -806,7 +809,11 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             None => false,
         };
         match part {
-            None => return Err(BoError::unsupported_topology(format!("thermistor (component {}) with no free pin: its body temperature has no closed form (R56 5)", device.component_index))),
+            None if u == w => return Err(BoError::unsupported_topology(format!("thermistor (component {}) with no free pin: its body temperature has no closed form (R56 5)", device.component_index))),
+            None if live[u] || live[w] || ramp_node[u] || ramp_node[w] => {
+                return Err(BoError::unsupported_topology(format!("thermistor (component {}) across a fixed pair that moves: its body temperature is integrated for a constant voltage only (R56 5)", device.component_index)))
+            }
+            None => {}
             Some(p) if on_rail(p) => return Err(BoError::unsupported_topology(format!("thermistor (component {}) on the hub rail's partition: not ported", device.component_index))),
             Some(_) => {}
         }

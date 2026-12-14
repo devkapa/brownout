@@ -637,14 +637,151 @@ fn a_thermistor_follows_a_live_ambient() {
 }
 
 #[test]
-fn a_thermistor_partition_is_stepped_and_one_across_a_fixed_pair_declines() {
+fn a_thermistor_partition_is_stepped_and_one_self_shorted_or_across_a_moving_pair_declines() {
     let mut e = Engine::load(&thermistor_divider(3950.0, 25.0)).unwrap();
     e.advance(1.0).unwrap();
     assert!(e.stat(10) > 0.0, "stepped steps");
-    let across = program(2, vec![source(0, 1, 0, 5.0), thermistor(1, 1, 0, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
-    assert_eq!(Engine::load(&across).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
     let shorted = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), resistor(2, 2, 0, 1000.0), thermistor(3, 2, 2, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
     assert_eq!(Engine::load(&shorted).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY), "a self-shorted thermistor has no free pin of its own");
+    // P0-MAG: across a fixed pair a clock moves, its body is integrated for a
+    // constant voltage only.
+    let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
+    let moving = Program { node_count: 2, options: Options::default(), digital_slot_count: 1, channel_slot_count: 0, devices: vec![clock, thermistor(1, 1, 0, 1000.0, 3950.0, 0.007, 15.0, 25.0)], carry: Vec::new() };
+    assert_eq!(Engine::load(&moving).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
+}
+
+// ---- P0-MAG: a thermistor across two fixed nodes (`solve::FixedPairThermistor`)
+
+/// A thermistor (1 kohm, 7 mW/K, 15 s) straight across a 5 V source.
+fn thermistor_across(beta: f64, options: Options) -> Program {
+    program(2, vec![source(0, 1, 0, 5.0), thermistor(1, 1, 0, 1000.0, beta, 0.007, 15.0, 25.0)], options)
+}
+
+/// R130's thermal tolerance: 1e-3 C plus 1e-3 of the rise.
+#[track_caller]
+fn thermal(what: &str, got: f64, want: f64, rise: f64) {
+    assert!((got - want).abs() <= 1e-3 + 1e-3 * rise.abs(), "{what}: T {got}, want {want}");
+}
+
+#[test]
+fn a_thermistor_across_a_source_self_heats_as_its_closed_form_at_three_host_cadences() {
+    // beta 0 holds R at 1 kohm, so the body sees a constant 25 mW and
+    // T(t) = 25 + (P/d)(1 - exp(-t/tau)), the rise 3.57 K: no partition holds
+    // the thermistor, and its body runs on its own (it declined before P0-MAG).
+    let rise = 25e-3 / 0.007;
+    for host in [0.01, 0.25, 7.0] {
+        let mut e = Engine::load(&thermistor_across(0.0, Options::default())).unwrap();
+        exact("at load", e.device_state(1).unwrap()[0], 25.0);
+        exact("elementI at load", e.currents()[1], 5e-3);
+        for t in [1.5, 15.0, 63.0] {
+            advance_fine(&mut e, t, host);
+            let want = 25.0 + rise * -(-t / 15.0f64).exp_m1();
+            let got = e.device_state(1).unwrap()[0];
+            assert!((got - want).abs() <= 1e-9 * want, "T at {t} s (host step {host}): got {got}, want {want}");
+            exact(&format!("elementI at {t}"), e.currents()[1], 5e-3);
+            exact(&format!("the source carries it at {t}"), e.currents()[0], -5e-3);
+        }
+    }
+}
+
+#[test]
+fn a_self_heating_ntc_across_a_source_follows_an_independent_rk4_to_its_fixed_point() {
+    // beta 3950: the warming body lowers R, so the power grows as it warms.
+    // Truth: the ODE dT/dt = (25 + V^2 / (R(T) d) - T) / tau by RK4 at tau/4000
+    // (h and h/2 agree to 1e-12 here), and its fixed point by bisection.
+    let f = |t: f64| (25.0 + 25.0 / r_of(1000.0, 3950.0, t) / 0.007 - t) / 15.0;
+    let truth = |t_end: f64| {
+        let h: f64 = 15.0 / 4000.0;
+        let (mut t, mut temp) = (0.0, 25.0);
+        while t < t_end - 1e-12 {
+            let hh = h.min(t_end - t);
+            let k1 = f(temp);
+            let k2 = f(temp + 0.5 * hh * k1);
+            let k3 = f(temp + 0.5 * hh * k2);
+            let k4 = f(temp + hh * k3);
+            temp += hh / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            t += hh;
+        }
+        temp
+    };
+    let (mut lo, mut hi) = (25.0, 40.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) > 0.0 {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let rise = lo - 25.0;
+    let mut e = Engine::load(&thermistor_across(3950.0, Options::default())).unwrap();
+    for t in [0.5, 5.0, 20.0, 60.0, 300.0] {
+        advance_fine(&mut e, t, 0.1);
+        let want = truth(t);
+        let got = e.device_state(1).unwrap()[0];
+        thermal(&format!("T at {t} s"), got, want, rise);
+        w0_i(&format!("elementI at {t} s"), e.currents()[1], 5.0 / r_of(1000.0, 3950.0, want));
+        exact(&format!("elementI is V / R(T) at {t} s"), e.currents()[1], 5.0 / r_of(1000.0, 3950.0, got));
+    }
+    thermal("settled at the fixed point", e.device_state(1).unwrap()[0], lo, rise);
+}
+
+#[test]
+fn a_thermistor_across_a_source_follows_a_live_ambient_and_a_live_supply() {
+    // beta 0: the body relaxes from where it was toward the new target, after
+    // an ambient write (setEnvironment's route, live param 4) at 30 s and a
+    // supply edit (5 V -> 2 V) at 45 s. The edit re-anchors the trajectory at
+    // its own instant, whatever the host steps around it.
+    let mut e = Engine::load(&thermistor_across(0.0, Options::default())).unwrap();
+    advance_fine(&mut e, 30.0, 0.5);
+    let rise5 = 25e-3 / 0.007;
+    let t30 = 25.0 + rise5 * -(-30.0 / 15.0f64).exp_m1();
+    let before = e.device_state(1).unwrap()[0];
+    assert!((before - t30).abs() <= 1e-9 * t30, "before the ambient move: {before} against {t30}");
+    e.set_params(&[(1, 4, 40.0)]).unwrap();
+    advance_fine(&mut e, 45.0, 0.7);
+    let target = 40.0 + rise5;
+    let t45 = target + (before - target) * (-15.0 / 15.0f64).exp();
+    let got = e.device_state(1).unwrap()[0];
+    assert!((got - t45).abs() <= 1e-9 * t45, "after the ambient move: got {got}, want {t45}");
+    e.set_params(&[(0, 0, 2.0)]).unwrap();
+    exact("elementI right after the supply edit", e.currents()[1], 2e-3);
+    advance_fine(&mut e, 60.0, 0.3);
+    let target = 40.0 + 4e-3 / 0.007;
+    let want = target + (t45 - target) * (-15.0 / 15.0f64).exp();
+    let got = e.device_state(1).unwrap()[0];
+    assert!((got - want).abs() <= 1e-9 * want, "after the supply edit: got {got}, want {want}");
+    exact("elementI after the supply edit", e.currents()[1], 2e-3);
+}
+
+#[test]
+fn a_thermistor_across_a_source_restores_from_a_snapshot_and_carries_its_body_onto_a_reload() {
+    let p = thermistor_across(3950.0, Options::default());
+    let mut e = Engine::load(&p).unwrap();
+    advance_fine(&mut e, 2.0, 0.05);
+    let snap = e.snapshot();
+    let (t2, i2) = (e.device_state(1).unwrap()[0], e.currents()[1]);
+    assert!(t2 > 25.4, "the body has warmed: {t2}");
+    advance_fine(&mut e, 9.0, 0.05);
+    let (t9, i9) = (e.device_state(1).unwrap()[0], e.currents()[1]);
+    // The snapshot puts the body back, and the run from it replays bit for bit.
+    e.restore(&snap);
+    assert_eq!(e.device_state(1).unwrap()[0].to_bits(), t2.to_bits(), "the body at the snapshot");
+    assert_eq!(e.currents()[1].to_bits(), i2.to_bits());
+    advance_fine(&mut e, 9.0, 0.05);
+    assert_eq!(e.device_state(1).unwrap()[0].to_bits(), t9.to_bits(), "the replay");
+    assert_eq!(e.currents()[1].to_bits(), i9.to_bits());
+    // A reload that keeps it carries the body (classic's `thermalTemps` by id),
+    // and goes on along the same curve: the ODE is autonomous.
+    let (mut on, mut back) = reloaded(&p, 2.0);
+    exact("the carried body", back.device_state(1).unwrap()[0], on.device_state(1).unwrap()[0]);
+    for t in [3.0, 9.0, 40.0] {
+        advance_fine(&mut on, t, 0.05);
+        advance_fine(&mut back, t, 0.05);
+        let rise = on.device_state(1).unwrap()[0] - 25.0;
+        thermal(&format!("reloaded body at {t} s"), back.device_state(1).unwrap()[0], on.device_state(1).unwrap()[0], rise);
+        w0_i(&format!("reloaded elementI at {t} s"), back.currents()[1], on.currents()[1]);
+    }
 }
 
 #[test]

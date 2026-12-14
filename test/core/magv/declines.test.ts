@@ -59,7 +59,10 @@ const rows: [string, (n: Net) => void, "load" | "decline", string][] = [
   ["L behind R on a bench_psu rail", (n) => { n.add("b", "bench_psu", { voltage: 5, iLimit: 0.2 }, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("l1", "inductor", L, "a", "0"); }, "load", ""],
   ["coupled with every pin fixed", (n) => { src(n); n.add("tx", "coupled_inductor", K, "in", "0", "in", "0"); }, "decline", "every pin on a fixed node"],
   ["coupled across two sources", (n) => { src(n); n.add("v2", "voltage_source", { voltage: 3 }, "q", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "q", "0"); }, "decline", "every pin on a fixed node"],
-  ["thermistor across a source", (n) => { src(n); n.add("th", "thermistor", T, "in", "0"); }, "decline", "no free pin"],
+  // P0-MAG: across a constant fixed pair the body is integrated on its own (solve::FixedPairThermistor).
+  ["thermistor across a source", (n) => { src(n); n.add("th", "thermistor", T, "in", "0"); }, "load", ""],
+  ["thermistor across a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("th", "thermistor", T, "in", "0"); }, "decline", MOVES],
+  ["thermistor on a battery rail", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("th", "thermistor", T, "in", "0"); }, "decline", MOVES],
   ["thermistor on a battery rail's partition", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("th", "thermistor", T, "a", "0"); }, "decline", "hub rail's partition"],
   ["thermistor self-shorted (declines: no free pin; not one of the brief's three rules)", (n) => { src(n); n.add("r", "resistor", { resistance: 100 }, "in", "a"); n.add("th", "thermistor", T, "a", "a"); }, "decline", "no free pin"],
   ["L self-shorted", (n) => { src(n); n.add("r", "resistor", { resistance: 100 }, "in", "a"); n.add("l1", "inductor", { inductance: 1e-3 }, "a", "a"); n.add("r2", "resistor", { resistance: 100 }, "a", "0"); }, "load", ""],
