@@ -479,7 +479,8 @@ pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(),
             FAMILY_SAG => {
                 let n = v[0];
                 let whole = n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n * 3.0 + 1.0 <= v.len() as f64;
-                crate::digital::is_ic(d.kind)
+                // W3-C3: an lm393's two open-collector outputs have windows too.
+                (crate::digital::is_ic(d.kind) || d.kind == crate::kinds::LM393)
                     && whole
                     && v[1..1 + 3 * n as usize].chunks_exact(3).all(|c| match c[0] {
                         0.0 => c[1].is_nan() && c[2].is_nan(),

@@ -52,6 +52,18 @@ impl Lm393 {
         Lm393 { lo: p[param::VCC_MIN] * 0.9, hi: p[param::VCC_MAX] * 1.1, io4: p[param::IO_MAX] * 4.0 }
     }
 
+    /// W3-C3: classic's `suppliesConnected` (`_icPowerInfo`, SE:7010): an
+    /// unwired VCC or GND pin (`PIN_FLAG_OPEN` on its record) leaves the chip
+    /// unpowered whatever its supply nodes read, so its window starts at
+    /// `+inf`: it stamps nothing and releases both units.
+    pub(crate) fn from_device(d: &crate::program::Device) -> Self {
+        let mut k = Self::from_params(&d.params);
+        if supply_open(d) {
+            k.lo = f64::INFINITY;
+        }
+        k
+    }
+
     fn powered(&self, vs: f64) -> bool {
         vs >= self.lo && vs <= self.hi
     }
@@ -144,6 +156,12 @@ impl DeviceKernel for Lm393 {
 }
 
 /// The reader's check: finite, ordered window, positive `io_max`.
+/// W3-C3: whether the record's VCC or GND pin is unwired (classic's
+/// `suppliesConnected` false).
+pub(crate) fn supply_open(d: &crate::program::Device) -> bool {
+    [VCC, GND].iter().any(|&p| d.pins.get(p).is_some_and(|r| r.flags & crate::program::PIN_FLAG_OPEN != 0))
+}
+
 pub fn check(_: usize, p: &[f64], _: &[f64]) -> Result<(), String> {
     if !(p[param::VCC_MIN].is_finite() && p[param::VCC_MAX].is_finite() && p[param::VCC_MIN] > 0.0 && p[param::VCC_MAX] >= p[param::VCC_MIN]) {
         return Err(format!("params[{}..{}]: vcc range {:?} is not a finite positive window", param::VCC_MIN, param::VCC_MAX + 1, &p[..2]));

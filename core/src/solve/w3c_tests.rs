@@ -407,3 +407,32 @@ fn w3c3_lm393_sinking_output_latches_output_sag_and_a_released_one_none() {
         }
     }
 }
+
+/// W3-C3 item 3: classic's `suppliesConnected` (SE `_icPowerInfo`): an lm393
+/// whose VCC (pin 8) or GND (pin 4) is unwired is unpowered whatever its
+/// supply nodes read: both outputs released (the 10k pull-up reads 5 V), no
+/// `output_sag`, though its inputs ask it to sink. The open pin is on a node
+/// of its own, as compile gives one.
+#[test]
+fn w3c3_lm393_with_an_open_supply_pin_is_unpowered() {
+    for open in [VCC_PIN, GND_PIN] {
+        let mut chip = lm393(4, 4, 3, 2, 1);
+        chip.pins[open] = PinRecord { node: 5, flags: crate::program::PIN_FLAG_OPEN, open_hash: 0, dead_hash: 0 };
+        let p = program(6, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 1.0), vsrc(2, 3, 3.0), res(3, 1, 4, 1e4), chip]);
+        for host in HOST_CADENCES {
+            let mut e = Engine::load(&p).expect("the board loads");
+            let mut t = 0.0;
+            for _ in 0..10 {
+                t = if host > 0.0 { t + host } else { e.next_event_time().min(0.01).max(t + 1e-6) };
+                e.advance(t).expect("the board advances");
+                let o = e.voltages()[4];
+                assert!((o - 5.0).abs() <= w0(5.0), "open pin {open}, host {host}: OUT1 {o} V at {t:e}, want 5 V (released)");
+            }
+            let sags = e.records(0).expect("channel 0").chunks_exact(7).filter(|r| r[1] == 4.0).count();
+            assert_eq!(sags, 0, "open pin {open}, host {host}: no output_sag");
+        }
+    }
+}
+
+const VCC_PIN: usize = crate::devices::comparator::VCC;
+const GND_PIN: usize = crate::devices::comparator::GND;

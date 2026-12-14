@@ -1871,7 +1871,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestClamp) => v.test_clamps.push(Placed::new(d, device, TestClamp::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestComparator) => v.test_comparators.push(Placed::new(d, device, TestComparator::from_params(&device.params), &resolve)),
-                Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_params(&device.params), &resolve)),
+                Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_device(device), &resolve)),
                 Some(KernelFamily::Tl431) => v.tl431.push(Placed::new(d, device, Tl431::from_params(&device.params), &resolve)),
                 None => {}
             }

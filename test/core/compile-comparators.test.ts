@@ -92,8 +92,14 @@ describe("compileLm393", () => {
     expect(r.pins[0]).not.toBe(r.pins[7]);
   });
 
-  it("declines an open supply pin (classic reads it as unpowered)", () => {
-    expect(reasons(lm393Circuit({ openVcc: true }))).toContain("unsupported-feature:lm393-open-supply:u1");
+  it("compiles an open supply pin with its open flag (W3-C3: the kernel reads it as classic's unpowered chip)", () => {
+    expect(reasons(lm393Circuit({ openVcc: true }))).toEqual([]);
+    const result = compileCircuit(lm393Circuit({ openVcc: true }));
+    if (!result.ok) throw new Error("declined");
+    const index = lm393Circuit({ openVcc: true }).components.findIndex((c) => c.id === "u1");
+    const device = decodeProgram(result.compiled.program).devices.find((d) => d.componentIndex === index)!;
+    expect(device.pins[7]!.open).toBe(true);
+    expect(device.pins[3]!.open).toBe(false);
   });
 });
 

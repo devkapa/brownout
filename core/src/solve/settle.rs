@@ -106,7 +106,8 @@ pub(super) struct SagIc {
     pub const_power: Option<IcPower>,
     /// W3-C3: a kernel device's cells (an lm393's two open-collector
     /// outputs; `pos` is `usize::MAX`, `outputs` its pin records, no
-    /// drivers): its `(vcc, gnd)` nodes and `[vcc_min, vcc_max]`, from which
+    /// drivers): its `(vcc, gnd)` nodes and `[vcc_min, vcc_max]` (`vcc_min`
+    /// `+inf` for an unwired supply pin, `comparator::supply_open`), from which
     /// [`PartitionedSolver::sag_power`] judges it as classic's
     /// `_icPowerInfo` does.
     pub kernel: Option<(usize, usize, f64, f64)>,
@@ -1071,7 +1072,7 @@ impl PartitionedSolver {
                 }
             }
             model.sag_of_device[d] = k;
-            model.sag_ics.push(SagIc { device: d, pos: usize::MAX, first, outputs, const_power: None, kernel: Some((vcc, gnd, dev.params[0], dev.params[1])) });
+            model.sag_ics.push(SagIc { device: d, pos: usize::MAX, first, outputs, const_power: None, kernel: Some((vcc, gnd, if crate::devices::comparator::supply_open(dev) { f64::INFINITY } else { dev.params[0] }, dev.params[1])) });
         }
         self.slow.init_sag(cells);
 

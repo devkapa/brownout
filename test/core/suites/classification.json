@@ -9492,17 +9492,13 @@
         {
           "describe": "74LS47 released segment",
           "name": "does the same for an LM393 output, the other open-collector part the scan covers",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm393",
             "voltage_source",
             "resistor"
           ],
-          "reason": "W3-C2: ran on the core and failed (output_sag [] where classic latches ['u1.1']): the lm393 runs on the core since W3-C, but its output-sag diagnostic (classic's _drivenOutputTargets lm393 case, SE:8814) is not ported. Was: W3. Verified by running against the core (W1g): load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm393).",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
+          "reason": "W3-C3: runs on the core and passes. A sinking unit into 20 ohm latches output_sag LOW on pin 1 (core settle: the lm393's own sag cells, classic's _drivenOutputTargets lm393 case); the released reload reports nothing. Was not-yet (W3-C2: output_sag [] where classic latches ['u1.1'])."
         }
       ]
     },
@@ -15029,17 +15025,13 @@
         {
           "describe": "LM393 — unpowered: output released (hi-Z), no sink",
           "name": "unpowered LM393 has released output — pull-up holds OUT1 at ~5 V",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm393",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-C2: ran against the core and fell back (unsupported-feature:lm393-open-supply:cmp). The case leaves VCC (pin 8) and GND (pin 4) unwired; classic reads an open supply pin as suppliesConnected false (unpowered, both outputs released), which the kernel, reading only the two supply node voltages, does not reproduce, so compile/comparators.ts declines it. Waits for the open-supply port (classic's _isOpenPin / _noSupplyReturnIds gating).",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
+          "reason": "W3-C3: runs on the core and passes. The case leaves VCC (pin 8) and GND (pin 4) unwired; classic reads an open supply pin as suppliesConnected false (unpowered, both outputs released), and so does the kernel from the pin record's open flag (comparator.rs supply_open). Was not-yet (W3-C2: compile declined it, unsupported-feature:lm393-open-supply:cmp)."
         },
         {
           "describe": "TL431 — adjustable shunt regulator Vout = Vref*(1+R1/R2)",
