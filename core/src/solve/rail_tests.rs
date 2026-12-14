@@ -21286,3 +21286,39 @@ fn w3r4_samples_inside_a_step_re_solved_whole_read_the_accepted_solve() {
     let off: Vec<_> = got.iter().filter(|&&(t, v)| t > 0.0 && (t <= 0.4e-3 || t >= 0.6e-3) && (v - truth(t)).abs() > w0(truth(t))).take(8).collect();
     assert!(off.is_empty(), "off min(t / C, 5 V) away from the corner (first 8): {off:?}");
 }
+
+/// W3R5 item 1: the t = 0 instant of a 7805 (1 A limit) cold start into a
+/// bare 100 uF, from a 12 V, 0.2 ohm cell and from an ideal 12 V source, and
+/// a plain RC (5 V, 1 k, bare 1 uF) as the control. Physics and classic
+/// (probe-t0.mts in ship-logs/w3r: `vc = 0` on all three at t = 0, the ideal
+/// source's 7805 in CC at `x = -1`) read the capacitor's own 0 V. The read and
+/// the capacitor's initial condition are not the fault (the RC reads 0 on the
+/// base): the settle's seed (a BE solve over `SEED_H`, classic's
+/// `_solve(1e-12)`) held the 7805's load regime REG, which pinned the output
+/// at 5 V through the capacitor's `C / SEED_H` (x = -5e8 A); classic's seed
+/// runs its per-solve active sets, whose entry clamp takes CC. Fails on the
+/// base: 5 V, REG, x = -5e8 A at t = 0.
+#[test]
+fn w3r5_the_t0_instant_of_a_regulator_cold_start_reads_the_capacitors_own_charge() {
+    let reg = |input: usize| Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(input), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let cell = exact(program(5, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg(2), capacitor(3, 3, 0, 1e-4, 0.0)]));
+    let ideal = exact(program(5, vec![source(0, 1, 0, 12.0), resistor(1, 1, 2, 1e-3), reg(2), capacitor(3, 3, 0, 1e-4, 0.0)]));
+    for (name, p, vin) in [("cell", cell, 11.8), ("ideal", ideal, 11.999)] {
+        let rig = Rig::load(&p).unwrap();
+        let mut e = Engine::load(&p).unwrap();
+        e.acquire(&[3], 0.0, 1e-6, 0).unwrap();
+        e.advance(2e-6).unwrap();
+        let b = e.acquire_take().to_vec();
+        let h = crate::observe::TAKE_HEADER + 1;
+        let (t0, v0) = (b[h], b[h + b[0] as usize]);
+        let got = (rig.state(2), rig.v(1), rig.v(3), rig.i(2), t0, v0);
+        assert!(rig.state(2) == vec![2.0] && rig.v(3).abs() <= 1e-4 && (rig.i(2) + 1.0).abs() <= 1e-3 && t0 == 0.0 && v0.abs() <= 1e-4, "{name}: t = 0 [regime, v1, out, x, take t, take v] {got:?}");
+        assert!((rig.v(2) - vin).abs() <= 1e-3, "{name}: input {} (want {vin})", rig.v(2));
+    }
+    // Control: a bare capacitor's initial condition holds at t = 0.
+    let rc = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), capacitor(2, 2, 0, 1e-6, 0.0)]);
+    for p in [rc.clone(), exact(rc)] {
+        let rig = Rig::load(&p).unwrap();
+        assert!(rig.v(2).abs() <= 1e-9 && (rig.i(1) - 5e-3).abs() <= 1e-9, "RC at t = 0: v {} i {}", rig.v(2), rig.i(1));
+    }
+}

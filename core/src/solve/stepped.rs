@@ -3215,6 +3215,55 @@ fn seed_holding(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
     Ok((seed, held))
 }
 
+/// W3R5 item 1: a seed is an instant's solve, and classic's seed
+/// (`_solve(1e-12)`) runs the per-solve active sets of the kinds that have
+/// them (`DeviceKernel::ACTIVE_SETS`, the regulators): their regimes are
+/// selected from the seed's own iterate (the first selection, then each
+/// re-seed's under `within_solve`), at most `FLIP_MAX` times, and the
+/// seed's regimes are committed with it. Held through the seed instead, a
+/// 7805 loaded in REG over a bare 100 uF pinned its output at 5 V through
+/// the capacitor's `C / SEED_H` (x = -5e8 A) where the capacitor is at 0 V:
+/// classic's seed takes CC there, x = -1 A, the output at the charge.
+fn seed_active_sets(
+    shape: &mut DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    vc: &[f64],
+    x_from: &[f64],
+    ic_ctx: &IcStampCtx,
+    seed: (StepResult, Vec<(usize, digital::power::PowerHold)>),
+) -> Result<(StepResult, Vec<(usize, digital::power::PowerHold)>), String> {
+    let Some(set) = shape.kernels.as_ref() else { return Ok(seed) };
+    let mut seen: Vec<(u32, u32)> = set.regime_devices().into_iter().map(|d| (d.0, 1u32 << d.1.regime)).collect();
+    let mut out = seed;
+    let mut props = Vec::new();
+    for round in 0..crate::solve::regime::FLIP_MAX {
+        let set = shape.kernels.as_ref().expect("kernels");
+        set.proposals_at(&out.0.x, &ic_ctx.bnd, &mut props);
+        let held = set.regime_devices();
+        props.retain_mut(|(dev, r)| {
+            let Some(now) = held.iter().find(|d| d.0 == *dev).map(|d| d.1).filter(|h| h.duty == 0.0) else { return false };
+            if !set.active_sets(*dev) {
+                return false;
+            }
+            let s = seen.iter().find(|d| d.0 == *dev).map_or(0, |d| d.1);
+            *r = set.admit(*dev, round == 0, s, *r);
+            *r != now.regime
+        });
+        if props.is_empty() {
+            break;
+        }
+        let set = shape.kernels.as_mut().expect("kernels");
+        for &(dev, r) in &props {
+            set.set_regime(dev, r);
+            if let Some(s) = seen.iter_mut().find(|d| d.0 == dev) {
+                s.1 |= 1u32 << r;
+            }
+        }
+        out = seed_holding(shape, live_params, vc, x_from, ic_ctx)?;
+    }
+    Ok(out)
+}
+
 /// Ruling R113 (3), F2 (R53V3): a seed that leaves a free chip's supply on
 /// its edge, within `CROSS_TOLERANCE_V` (a reload mid-slide, W2c judging its
 /// power afresh with the capacitor carried at the edge; the commit a cut at
@@ -5961,7 +6010,11 @@ impl SteppedSolver {
                     tie_hook::called();
                     tie_rail_loops(&part.shape, &part.x, &mut part.vc, rail, voltages[rail], over);
                 }
-                let (seed, holds) = seed_holding(&part.shape, live_params, &part.vc, &part.x, &ic_ctx)?;
+                let mut seeded = seed_holding(&part.shape, live_params, &part.vc, &part.x, &ic_ctx)?;
+                if part.regimes {
+                    seeded = seed_active_sets(&mut part.shape, live_params, &part.vc, &part.x, &ic_ctx, seeded)?;
+                }
+                let (seed, holds) = seeded;
                 taken = holds;
                 // `i_src` stays as it is: the step after a seed is backward
                 // Euler, whose bill reads only its end current (`plan_step`).
