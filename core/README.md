@@ -283,9 +283,16 @@ judged against the reference; the numbers are W0, `100 uV + 1e-3 |v|` and `1 nA 
   current at rest while the network it solved draws the node shunt's 8 pA through the open winding; the floor step
   after it (10 ns) landed that current in one backward Euler solve, `L2 (1 - k^2) di / h` = 1.15e-6 V on the winding,
   which the trapezoid, undamped on that mode, then kept at every step. A floor step of a partition holding a winding
-  now commits its two backward Euler halves, whose second starts from the landed current. Still open, not judged
-  by the case: the reading at load itself, `v2` 1.15e-2 V (1.4 W0) under `(M/L1) v1`, the seed's own 1 ps backward
-  Euler balance of the shunt against the leakage (`L2 (1 - k^2) G / SEED_H` = 1.44e-3).
+  now commits its two backward Euler halves, whose second starts from the landed current. The reading at load
+  itself is P0-MAG-3, below.
+- **P0-MAG-3, the open secondary at load (classic 1.15e-2 V low; R174, P0MAG4).** On the same board at load, before
+  any step, classic reads v1 4.999999 V and v2 7.988495 V, 1.150e-2 V (1.4 W0) under `(M / L1) v1` = 8.0: its load
+  seed's 1 ps backward Euler balance of the node shunt's 8 pA against the leakage (`L2 (1 - k^2) G / SEED_H` =
+  1.44e-3 of the 8 V). The core's seed of a partition holding a coupled inductor solves again from the winding
+  currents the network draws (P0MAG3, `stepped::seed_windings_unstepped`) and reads v2 6.9e-8 V under the closed
+  form (`magnetics_tests.rs`, `an_open_secondary_follows_m_over_l1_of_the_primary_from_load`, and
+  `test/core/magnetics-engine.test.ts`). The shared case reads only after its steps, so it judges neither; classic
+  is not changed.
 
 **P0-MAG semantics.** A thermistor across two fixed, distinct nodes is no partition's: `solve::FixedPairThermistor`
 integrates `dT/dt = (ambient + V^2 / (R(T) d) - T) / tau` for the pair's constant `V` by RK4 on a grid of `tau/64`
