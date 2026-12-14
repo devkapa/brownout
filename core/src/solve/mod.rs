@@ -3992,14 +3992,20 @@ impl PartitionedSolver {
         // its `dq/dv` at the load's discharged `vc = 0` (a carry's seed and
         // every rail solve read it again, `refresh_rail_charge_pairs`).
         let mut rail_charge_pairs: Vec<(u32, u32, f64)> = Vec::new();
+        // PSUNL2 (item 2.3): one of three or more terminals is placed from
+        // its first two terminals when the rail is one of them, else from
+        // the rail to its first (every other terminal is still, so the pair
+        // stands for its rail row; the carry reads the same two).
         for &d in &rail_capacitor_kernels {
             let device = &program.devices[d];
-            let (u, w) = (device.pins[0].node, device.pins[1].node);
+            let rail_node = rail.map(|t| t.rail);
+            let r = device.pins.iter().position(|pin| Some(pin.node) == rail_node).expect("a rail charge kernel has a pin on the rail");
+            let (u, w) = if r < 2 { (device.pins[0].node, device.pins[1].node) } else { (device.pins[r].node, device.pins[0].node) };
             let c = match devices::kernel::capacitor_kernel(device) {
                 Some(c) => c,
                 None => {
                     rail_charge_pairs.push((fixed_pair_capacitors.len() as u32, d as u32, 0.0));
-                    devices::kernel::pair_capacitance_of(device, 0.0).expect("a rail charge kernel is a charge-only pair")
+                    devices::kernel::pair_capacitance_of(device, r).expect("a rail charge kernel is a charge pair")
                 }
             };
             fixed_pair_capacitors.push(FixedPairCapacitor {

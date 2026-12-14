@@ -3088,10 +3088,13 @@ impl PartitionedSolver {
             for (k, c) in self.fixed_pair_capacitors.iter().enumerate().filter(|(_, c)| devices::kernel::is_kernel_kind(self.device_kinds[c.device_index])) {
                 let vc = in_cc.iter().find(|&&(j, _)| j == k).map_or_else(|| c.vc_at(now), |&(_, vc)| vc);
                 if let Some((_, _, v)) = windings.iter_mut().find(|w| w.0 == c.device_index && w.1 == crate::carry::FAMILY_KERNEL_CHARGE) {
+                    // PSUNL2 (item 2.3): the pair's two terminals, which
+                    // are not the first two where the rail is a later one.
+                    let (ta, tb) = self.rail_pair_terminals(c);
                     if Some(c.nodes.0) == rail {
-                        v[2] = v[3] + vc;
+                        v[2 + ta] = v[2 + tb] + vc;
                     } else {
-                        v[3] = v[2] - vc;
+                        v[2 + tb] = v[2 + ta] - vc;
                     }
                 }
             }
@@ -3209,8 +3212,9 @@ impl PartitionedSolver {
                         // rail is a rail capacitor; its record's terminal
                         // voltages are its charge, as its twin's `vc` (the
                         // settle decides the regime from them).
-                        if let Some(c) = self.fixed_pair_capacitors.iter_mut().find(|c| c.device_index == d) {
-                            c.vc0 = v[0] - v[1];
+                        if let Some(k) = self.fixed_pair_capacitors.iter().position(|c| c.device_index == d) {
+                            let (ta, tb) = self.rail_pair_terminals(&self.fixed_pair_capacitors[k]);
+                            self.fixed_pair_capacitors[k].vc0 = v[ta] - v[tb];
                         } else {
                             self.stepped.seed_kernel_charge(d, v);
                         }

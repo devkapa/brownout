@@ -2484,6 +2484,48 @@ fn psunl2_a_junction_law_with_its_charge_on_a_bench_supplys_rail_follows_its_fin
     }
 }
 
+#[test]
+fn psunl2_a_three_terminal_charge_on_a_bench_supplys_rail_follows_its_fine_reference() {
+    // N21 item 2.3: a charged kernel of three terminals with one on a bench
+    // supply's rail and the others on still fixed nodes declined DIRECT.
+    // Its rail row `c_rr` (`dq_r/dv_r`, the others held) is the rail
+    // capacitor; the pair between the two still nodes moves no charge.
+    // TestTriangle from the rail (pin 0) to ground (pin 1) and the 3 V
+    // source (pin 2), `c01` 1 uF, `c12` 0.5 uF, `c20` 2 uF: 3 uF on the
+    // rail. Against the RK4 reference at six host cadences, 50 V (CC
+    // throughout) and 5 V (CC, then CV): the rail and pin 0's current (its
+    // element current) within W0.
+    let (c01, c12, c20) = (1e-6, 5e-7, 2e-6);
+    let c = c01 + c20;
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    // PSUNL3: and with the rail on its third terminal (pins ground, 3 V,
+    // rail; the same three capacitors on the same node pairs), placed from
+    // the rail to its first terminal: pin 0 is then ground's, `-c20 du/dt`,
+    // -2/3 of the rail's charge current.
+    let placements = [(vec![pin(1), pin(0), pin(2)], vec![c01, c12, c20], 1.0), (vec![pin(0), pin(2), pin(1)], vec![c12, c01, c20], -c20 / c)];
+    for (v, (pins, params, f)) in [50.0, 5.0].into_iter().flat_map(|v| placements.iter().map(move |pl| (v, pl))) {
+        let mut p = psu_rail_charge_board(true, v, 0, 0.0);
+        p.devices[2] = Device { kind: TEST_TRIANGLE_KIND, component_index: 2, pins: pins.clone(), params: params.clone(), blob: vec![] };
+        for host in HOST_CADENCES {
+            let (trace, _) = run_trace(&p, host, PSU_RAIL_T_END);
+            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+            let (truth, t_cv) = psu_rail_charge_truth(v, 0.0, c, 0.0, (0.0, 0.0), &stops);
+            let i_cc = 0.02 - (1.0 / 1e3 + NODE_RSHUNT_G) * v;
+            let w0_t = (1e-4 + 1e-3 * v) * c / i_cc;
+            for ((t, vs, is), (u, i)) in trace.iter().zip(&truth) {
+                let i_err = |i: f64| (is[2] - f * i).abs() / (1e-9 + 1e-3 * (f * i).abs());
+                let ei = if (t - t_cv).abs() <= w0_t { i_err(*i).min(i_err(if *t < t_cv { 0.0 } else { i_cc })) } else { i_err(*i) };
+                let eu = (vs[1] - u).abs() / (1e-4 + 1e-3 * u.abs());
+                worst = (worst.0.max(eu), worst.1.max(ei));
+                // PSUNL3: a constant `C` moves exactly; measured rail
+                // 1.3e-9 W0, current 2.7e-5 W0 worst.
+                assert!(eu <= 1e-4 && ei <= 1e-4, "{v} V, host {host:e}, at {t:e}: rail {} against {u} ({eu} W0), pin 0 {:e} against {:e} ({ei} W0)", vs[1], is[2], f * i);
+            }
+        }
+    }
+    println!("PSUNL2 2.3 vs RK4: worst W0 shares (rail, current) {worst:?}");
+}
+
 /// PSUNL3: the PSUNL2 runs go to 0.2 s, so the 1/60 s and 0.1 s host
 /// cadences stop past the 1 ms the 2.1 runs end at (12 and 2 stops).
 const PSU_RAIL_T_END: f64 = 0.2;

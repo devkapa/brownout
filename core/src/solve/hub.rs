@@ -1428,6 +1428,21 @@ impl PartitionedSolver {
         Ok(())
     }
 
+    /// PSUNL2 (N21 item 2.3): a kernel rail capacitor's two nodes as its
+    /// own terminals `(ta, tb)` (its carry record's order): `(0, 1)` but for
+    /// a kernel of three or more terminals placed from a later rail one.
+    pub(super) fn rail_pair_terminals(&self, cap: &FixedPairCapacitor) -> (usize, usize) {
+        if !self.rail_charge_pairs.iter().any(|&(_, d, _)| d as usize == cap.device_index) {
+            return (0, 1);
+        }
+        let terminals = self.kernels.device_terminals();
+        let Some((_, nodes)) = terminals.iter().find(|(d, _)| *d as usize == cap.device_index) else { return (0, 1) };
+        match (nodes.iter().position(|&n| n == cap.nodes.0), nodes.iter().position(|&n| n == cap.nodes.1)) {
+            (Some(a), Some(b)) if a != b => (a, b),
+            _ => (0, 1),
+        }
+    }
+
     /// PSUNL (N21 item 2.1): the rails `u ± dv` past which a nonlinear
     /// charge-only pair's `dq/dv` has moved `RAIL_CHARGE_C_SHARE` of its
     /// value where its CC segment was aimed (`refresh_rail_charge_pairs`
