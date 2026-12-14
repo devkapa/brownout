@@ -21194,3 +21194,41 @@ fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_nea
     assert!(at <= floor.max(st.cell_until), "the rail's next solve at {at:.17}, its crossings searched only to {:.17}", st.cell_until);
 }
 
+/// N1V-K8, OPEN (default mode's rail coupling): R53-P11's boards before the
+/// 74LS00 powers, the supply charging through the cell's 5 ohm and the
+/// feed. Every node within W0 of the fine reference (host 2e-8, R174; on
+/// (a) itself within 0.04 W0 of the exact `4.3 (1 - e^(-t / 231 us))`) at
+/// the six cadences. Measured on 6125baa (ship-logs/n1vk/k8-probe4.log):
+/// (a) 5.48 W0 at 0.3 ms from host 1e-4 on (0.83 at 1e-5), (c) 3.43 W0;
+/// exact mode (`no_rail_shortcut`) 0.26 W0. The stepped hub partition's
+/// trial integrates against the rail held where it was solved before the
+/// commit that planned it (EDGE2's "a step or two old"); EDGE4's line and
+/// replan cover only a watching partition. Steps of 41 us accumulate
+/// 2.9 W0 each (the rail moves 28 mV over one), unseen by the step-doubling
+/// estimate, whose two members read the same held rail.
+#[test]
+fn r53_p11_boards_charge_their_supply_within_w0_of_the_fine_reference_before_power_at_six_cadences() {
+    let tau = 105.0 * 2.2e-6;
+    for (variant, samples, nodes) in [('a', vec![1e-4, 2e-4, 3e-4, 4e-4, 5e-4, 5.85e-4], vec![1, 4]), ('c', vec![5e-5, 1e-4, 2e-4, 3e-4], vec![1, 7, 4])] {
+        let p = sp_board(variant);
+        let (fine, _, _) = sampled(&p, &samples, 2e-8);
+        if variant == 'a' {
+            for (k, &s) in samples.iter().enumerate() {
+                let exact = 4.3 * (1.0 - (-s / tau).exp());
+                close(fine[k][4], exact, 0.05 * (1e-4 + 1e-3 * exact), &format!("(a) fine at {s}: the exact charge"));
+            }
+        }
+        let mut worst = 0.0f64;
+        for host in HOST_CADENCES {
+            let (got, _, _) = sampled(&p, &samples, host);
+            for (k, &s) in samples.iter().enumerate() {
+                for &n in &nodes {
+                    let share = (got[k][n] - fine[k][n]).abs() / (1e-4 + 1e-3 * fine[k][n].abs());
+                    worst = worst.max(share);
+                    assert!(share <= 1.0, "({variant}) host {host:e} at {s}: node {n} {:.7} against {:.7} ({share:.2} W0)", got[k][n], fine[k][n]);
+                }
+            }
+        }
+        eprintln!("({variant}) before power: worst share of W0 {worst:.3}");
+    }
+}
