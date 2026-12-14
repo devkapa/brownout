@@ -4412,10 +4412,16 @@ fn a_resolved_ramp_is_a_linear_boundary_with_stepped_readers_and_an_exact_crossi
     eprintln!("ramp RC: {checked} single steps, worst against the recursion {worst_be:.3e}, against the exact continuous response {worst_exact:.3e}; steps {}", e.stat(10));
     e.advance(5.6e-3).unwrap();
     assert_eq!(e.digital_slots()[0], 0.0, "the slot back at 0 past the fall's midpoint");
-    // A capacitor straight across the ramp node is declined (rule 2a).
+    // A capacitor straight across the ramp node loads (RAMP6's port, R178):
+    // it carries C s over the 5000 V/s rise and nothing on the flat top.
     let mut d = devices();
     d.push(capacitor(5, 1, 0, 1e-6, 0.0));
-    assert_eq!(PartitionedSolver::build(&program(8, d)).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
+    let mut rig = Rig::load(&program(8, d)).expect("loads: the ramp response is ported");
+    for (t, want) in [(0.5e-3, 1e-6 * 5000.0), (2e-3, 0.0)] {
+        rig.advance(t).unwrap();
+        let i = rig.i(5);
+        assert!((i - want).abs() <= 1e-9 + 1e-3 * want.abs(), "the capacitor at {t}: {i} vs C s {want}");
+    }
 }
 
 // ---- Sources point 3, R3 (b): a linear closed-form reader of a resolved ramp ----
