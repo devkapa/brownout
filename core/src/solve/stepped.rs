@@ -1368,6 +1368,13 @@ struct OwnStep {
     x_off: Vec<f64>,
     sens: Option<(StepSens, StepSens, StepSens)>,
     exit: Option<Vec<digital::power::PowerHold>>,
+    /// RAMP5: how far past Filippov's exit the step's end lies, signed:
+    /// the larger of the powered state's flow into the window and the
+    /// unpowered state's out of it (each the edge row's residual, inward
+    /// positive). `exit` is set exactly when it is positive; it is
+    /// continuous in the step's length, so [`static_window`] locates the
+    /// exit on it by regula falsi.
+    past_exit: f64,
 }
 
 /// The ICs with a supply node in partition `ic_ctx.p_idx` that slide there
@@ -1605,6 +1612,7 @@ fn solve_own_two_state(
     let (r_on, r_off) = (at_edge(&a_on, &f_on, &z_on), at_edge(&a_off, &f_off, &z_off));
     let inward = if floor { -1.0 } else { 1.0 };
     let (on_in, off_out) = (r_on * inward > 0.0, r_off * inward < 0.0);
+    let past_exit = (r_on * inward).max(-(r_off * inward));
     let w = if r_on == 0.0 && r_off == 0.0 { w0 } else { w.clamp(0.0, 1.0) };
     if on_in || off_out {
         let holds: Vec<PowerHold> = if on_in {
@@ -1628,7 +1636,7 @@ fn solve_own_two_state(
         }
         let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), ..*ic_ctx };
         let mut solved = solve_step_noting(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, &ctx, at, false, None)?;
-        solved.own = Some(Rc::new(OwnStep { devices, w, x_on: Vec::new(), x_off: Vec::new(), sens: None, exit: Some(holds) }));
+        solved.own = Some(Rc::new(OwnStep { devices, w, x_on: Vec::new(), x_off: Vec::new(), sens: None, exit: Some(holds), past_exit }));
         return Ok(solved);
     }
     let mix = |a: f64, b: f64| w * a + (1.0 - w) * b;
@@ -1689,7 +1697,7 @@ fn solve_own_two_state(
         rail_q,
         stage: None,
         two: None,
-        own: Some(Rc::new(OwnStep { devices, w, x_on, x_off, sens, exit: None })),
+        own: Some(Rc::new(OwnStep { devices, w, x_on, x_off, sens, exit: None, past_exit })),
         rail_gain: None,
         fine_end: None,
     })
@@ -3390,20 +3398,40 @@ fn static_window(
     let mut end = solve(h, x0, &probe_ctx, newton_iters)?;
     // A slide's exit inside the step: bisection on its instant.
     if exits(&end) {
+        // RAMP5: the exit's own residual (`OwnStep::past_exit`) is
+        // continuous in the step's length, so once a sliding point brackets
+        // it with the exiting end, regula falsi (Illinois) closes the same
+        // H_MIN * 1e-3 bracket the bisection did in a few solves instead of
+        // ~17 two-state ones (the rise of a ramped feed out of a slide).
+        let g = |r: &StepResult| r.own.as_ref().map_or(f64::NAN, |o| o.past_exit);
         let (mut lo, mut hi) = (0.0, h);
+        let (mut g_lo, mut g_hi) = (f64::NAN, g(&end));
+        let mut side = 0i8;
         let mut from = x0.to_vec();
         for _ in 0..CROSS_REFINE_MAX_ITERS {
             if hi - lo <= H_MIN * 1e-3 {
                 break;
             }
-            let mid = 0.5 * (lo + hi);
-            let step = solve(mid, &from, &probe_ctx, newton_iters)?;
+            let falsi = g_lo < 0.0 && g_hi > 0.0;
+            let tau = if falsi { lo + (-g_lo / (g_hi - g_lo)).clamp(1e-3, 1.0 - 1e-3) * (hi - lo) } else { 0.5 * (lo + hi) };
+            let step = solve(tau, &from, &probe_ctx, newton_iters)?;
+            let g_t = g(&step);
             if exits(&step) {
-                hi = mid;
+                hi = tau;
+                g_hi = g_t;
                 end = step;
+                if side == 1 {
+                    g_lo *= 0.5;
+                }
+                side = 1;
             } else {
-                lo = mid;
+                lo = tau;
+                g_lo = g_t;
                 from.clone_from(&step.x);
+                if side == -1 {
+                    g_hi *= 0.5;
+                }
+                side = -1;
             }
         }
         h = hi;
@@ -10296,6 +10324,7 @@ impl crate::snapshot::HeapBytes for OwnStep {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.x_off, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sens, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.past_exit, w); }
         n
     }
 }
