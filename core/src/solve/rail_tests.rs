@@ -21249,3 +21249,40 @@ fn w3r4_a_7805_cold_starting_into_a_bare_100_uf_from_a_cell_charges_at_its_limit
         }
     }
 }
+
+/// W3R4 item 2: the samples inside a step a regulator's CC entry re-solved
+/// whole (`regime_instant`) read the accepted solve, not the trial it
+/// replaced. item 1's cold start, observed on the 7805's output at 1 us:
+/// the first step is the trial under REG (its end 5 V, C 5 V / h through
+/// the cell), replaced by the CC solve, so every sample is on the 1 A ramp
+/// t / C (constant current: exact under every method, between any two
+/// points). Fails on the base: the replaced step's knots were the trial's.
+#[test]
+fn w3r4_samples_inside_a_step_re_solved_whole_read_the_accepted_solve() {
+    let reg = Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(2), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let p = exact(program(5, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg, capacitor(3, 3, 0, 1e-4, 0.0)]));
+    let mut e = Engine::load(&p).unwrap();
+    e.acquire(&[3], 0.0, 1e-6, 0).unwrap();
+    e.debug_solver_concrete_mut().stepped.keep_dense = true;
+    let mut got = Vec::new();
+    for s in [0.1e-3, 0.2e-3, 0.4e-3, 0.7e-3] {
+        e.advance(s).unwrap();
+        let b = e.acquire_take().to_vec();
+        let count = b[0] as usize;
+        let h = crate::observe::TAKE_HEADER + 1;
+        assert_eq!(b[crate::observe::TAKE_HEADER], 0.0, "no fallback");
+        got.extend(b[h..h + count].iter().copied().zip(b[h + count..h + 2 * count].iter().copied()));
+    }
+    assert!(got.len() >= 700, "every 1 us to 0.7 ms: {}", got.len());
+    let w0 = |v: f64| 1e-4 + 1e-3 * v.abs();
+    let truth = |t: f64| (t / 1e-4).min(5.0);
+    // The step that reaches 5 V ends under REG at exactly 5 V; whatever its
+    // own error at the corner, no sample inside it is over 5 V (the trial's
+    // CC ramp ran past it) and the curve only rises.
+    let over: Vec<_> = got.iter().filter(|&&(_, v)| v > 5.0 + w0(5.0)).take(8).collect();
+    assert!(over.is_empty(), "over the 5 V setpoint (first 8): {over:?}");
+    let falls: Vec<_> = got.windows(2).skip(1).filter(|w| w[1].1 < w[0].1 - 1e-9).take(8).collect();
+    assert!(falls.is_empty(), "the output falls (first 8): {falls:?}");
+    let off: Vec<_> = got.iter().filter(|&&(t, v)| t > 0.0 && (t <= 0.4e-3 || t >= 0.6e-3) && (v - truth(t)).abs() > w0(truth(t))).take(8).collect();
+    assert!(off.is_empty(), "off min(t / C, 5 V) away from the corner (first 8): {off:?}");
+}

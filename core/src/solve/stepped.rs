@@ -7859,6 +7859,22 @@ impl SteppedSolver {
                 EXTRAPOLATED.with(|c| c.set(c.get() + 1));
             }
         }
+        // W3-G2 (D-K 1.5): the trial's end re-solved under the regimes it
+        // proposed, and each hold's duty refitted (`regime_instant`).
+        let whole = part.regimes && !held_here && held_table.get().is_none() && Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
+        // W3R3: a step re-solved whole is the backward Euler step from the
+        // committed state that `accepted` now holds: it is billed, and
+        // committed, as that one solve (no pair, no stage), not as the trial.
+        // W3R4: its mid-step knots are that solve's too (below), not the
+        // trial's pair, stage or extrapolation.
+        let method = if whole { Method::Be } else { method };
+        if let Some(e) = billed.filter(|_| whole) {
+            let bnd = ic_ctx.bnd.at_time(ramps, part.t + h);
+            let i_1 = source_current(&e, &part.shape, live_params, h, &vc0, &i_prev, Method::Be, &ic_ctx, &bnd, &accepted.x);
+            (part.pend_charge, part.pend_i_src) = (i_1 * h, i_1);
+        }
+        let trial_half = half.as_ref().filter(|_| !whole);
+        let trial_fine = accepted.fine_end.as_ref().filter(|_| !whole);
         let dense_on = self.dense_on.get(p_idx).copied().unwrap_or(false);
         if dense_on || self.charge_on.get(p_idx).copied().unwrap_or(false) {
             let t0 = part.t;
@@ -7878,7 +7894,7 @@ impl SteppedSolver {
                 }
             };
             let mut knots = Vec::new();
-            match &half {
+            match trial_half {
                 Some(mid) => {
                     push_sub(&mut knots, t0, &vc0, t0 + h / 2.0, mid);
                     push_sub(&mut knots, t0 + h / 2.0, &mid.vc, t0 + h, &accepted);
@@ -7892,6 +7908,17 @@ impl SteppedSolver {
             let mut solved = Vec::new();
             let dense_solve = dense_on && self.dense_solve.get(p_idx).copied().unwrap_or(false);
             if let (true, Some((origin, interval))) = (dense_solve && part.iterated() && !part.hub && ramps.is_none(), self.dense_grid) {
+                // W3R4: a step re-solved whole ran under the regimes it
+                // commits (`pend_regimes`), not the committed ones the shape
+                // holds until then: its grid times are solved under those.
+                let mut committed = Vec::new();
+                if whole {
+                    let set = part.shape.kernels.as_mut().expect("a regime partition has kernels");
+                    set.regimes_into(&mut committed);
+                    for &(dev, hd) in &part.pend_regimes {
+                        set.set_held(dev, hd);
+                    }
+                }
                 let seg = DenseSeg { p: p_idx, t0, x0: x0.clone(), vc0: vc0.clone(), i0: i_prev.clone(), knots: knots.clone(), solved: Vec::new(), steady: true, affine: false, sens: None, pre_arm: false };
                 let mut k = ((t0 - origin) / interval).floor().max(0.0) as u64;
                 loop {
@@ -7911,6 +7938,9 @@ impl SteppedSolver {
                     let x = x.filter(|_| !FAIL_DENSE_SOLVE.with(|f| f.get()));
                     solved.push((ts, x));
                 }
+                if whole {
+                    part.shape.kernels.as_mut().expect("kernels").restore_regimes(&committed);
+                }
             }
             // The rail at the step's start, which a TR-BDF2 step's charge
             // weighs (its trapezoidal stage reads the start's currents): the
@@ -7922,11 +7952,11 @@ impl SteppedSolver {
             // weighs its end alone.
             let u0 = ic_ctx.cc.map(|c| c.cap.map_or(if trb { part.end_u } else { c.u0 }, |cap| cap.q));
             let rail_i0 = ic_ctx.cc.and_then(|c| c.cap).filter(|_| ic_ctx.cc.is_some_and(|c| !c.seed)).map(|cap| cap.i);
-            let bill_fine = match (&half, &accepted.fine_end) {
+            let bill_fine = match (trial_half, trial_fine) {
                 (Some(_), Some(f)) => Some(Knot { t: t0 + h, x: f.x.clone(), vc: f.vc.clone(), i: f.i.clone(), hermite: true, stage: false, u: None, rail_i: None }),
                 _ => None,
             };
-            let bill_coarse = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref()).map(|c| Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None });
+            let bill_coarse = trial_fine.and_then(|f| f.coarse_g.as_ref()).map(|c| Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None });
             part.pend_dense = PendDense { knots, solved, u0, rail_i0, bill_fine, bill_coarse };
         }
         #[cfg(test)]
@@ -7939,7 +7969,9 @@ impl SteppedSolver {
             part.pend_mid = (half.map(|mid| (part.t + h / 2.0, mid.x, mid.i)), stages);
         }
         #[cfg(test)]
-        if branch_audit::ON.with(|c| c.get()) && ic_ctx.cc.is_none() && !part.shape.capacitors.is_empty() && !holds_state_devices(&part.shape) {
+        // W3R4: a step re-solved whole is not audited against the shape's
+        // committed regimes it was not solved under.
+        if !whole && branch_audit::ON.with(|c| c.get()) && ic_ctx.cc.is_none() && !part.shape.capacitors.is_empty() && !holds_state_devices(&part.shape) {
             let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, part.t + h);
             let exact_here = ic_ctx.exact.filter(|e| e.partition == p_idx);
             let n = part.shape.n;
@@ -7974,23 +8006,9 @@ impl SteppedSolver {
                 .collect();
             self.audit_pend.insert(p_idx, records);
         }
-        // W3-G2 (D-K 1.5): the trial's end re-solved under the regimes it
-        // proposed, and each hold's duty refitted (`regime_instant`).
-        let whole = part.regimes && !held_here && held_table.get().is_none() && Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
-        // W3R3: a step re-solved whole is the backward Euler step from the
-        // committed state that `accepted` now holds: it is billed, and
-        // committed, as that one solve (no pair, no stage), not as the trial.
-        let method = if whole { Method::Be } else { method };
+        #[cfg(test)]
         if whole {
-            if let Some(e) = billed {
-                let bnd = ic_ctx.bnd.at_time(ramps, part.t + h);
-                let i_1 = source_current(&e, &part.shape, live_params, h, &vc0, &i_prev, Method::Be, &ic_ctx, &bnd, &accepted.x);
-                (part.pend_charge, part.pend_i_src) = (i_1 * h, i_1);
-            }
-            #[cfg(test)]
-            {
-                part.pend_mid = (None, vec![None]);
-            }
+            part.pend_mid = (None, vec![None]);
         }
         let stage_sens = accepted.stage.as_deref().map(|st| (st.h_2, st.vh.clone()));
         part.pend_x = accepted.x;
