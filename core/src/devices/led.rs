@@ -278,6 +278,25 @@ impl JunctionLaw {
         }
     }
 
+    /// [`Self::slope_range`] and [`Self::current_floor`] together (PERF3):
+    /// one form test, so the Shockley arm's floor reuses its slopes' `exp`.
+    #[inline(always)]
+    pub fn slope_range_floor(&self, lo: f64, hi: f64) -> (f64, f64, f64) {
+        if !matches!(self.form, LawForm::Shockley) {
+            let (g_lo, g_hi) = self.breakdown_slope_range(lo, hi);
+            return (g_lo, g_hi, self.breakdown_current_floor(lo, hi));
+        }
+        let (g_lo, g_hi) = (self.slope(lo), self.slope(hi));
+        let i_min = if lo >= 0.0 {
+            self.current(lo)
+        } else if hi <= 0.0 {
+            -self.current(hi)
+        } else {
+            0.0
+        };
+        (g_lo, g_hi, i_min)
+    }
+
     /// The voltage scale of the law's curvature: `|I''| <= |I'| / curve_vtn`
     /// everywhere (each exponential's own `I'' = I' / VtN`, and 0 on its
     /// tangent). `vtn` for the Shockley law.
