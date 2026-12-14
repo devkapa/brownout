@@ -2107,7 +2107,9 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             if !in_run {
                 self.stalled = 0;
                 self.run_moves.clear();
-                self.run_regimes.clear();
+                if !self.run_regimes.is_empty() {
+                    self.run_regimes.clear();
+                }
             } else if self.instant_source {
                 // A source edge turns its node and, after it, whatever it
                 // drives: each node's direction starts afresh from here. The
