@@ -7174,7 +7174,9 @@ impl SteppedSolver {
         // most in a step, a horizon on the step, never the error controller.
         let start_state = (part.h, part.changing, part.cc_exited);
         self.plan_start.insert(p_idx, start_state);
-        let mut h = part.h.min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        // FLOORFLIP: a regime cut (`regime::classify`) may be shorter than
+        // `H_MIN` (down to `regime::H_SUB`), every other cut is not.
+        let mut h = part.h.min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN.min(cut))).min(hold_reach.max(H_MIN));
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
         #[cfg(test)]
@@ -7805,6 +7807,9 @@ impl SteppedSolver {
                     d1.extend([root - 1.0, root]);
                 }
             }
+            // FLOORFLIP (R174): a crossing inside the floor step (`2 H_MIN`)
+            // is located there, below `H_MIN` (`regime::H_SUB`): it flipped
+            // at that floor step's end, up to 20 ns late.
             match crate::solve::regime::classify(&d0, &d1, h, 2.0 * H_MIN, cuts) {
                 crate::solve::regime::Crossing::Cut(f) => {
                     #[cfg(test)]

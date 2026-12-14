@@ -21,7 +21,7 @@ use crate::devices::shunt_ref::Tl431;
 use crate::engine::Engine;
 use crate::kinds::{self, battery_param};
 use crate::program::{Device, Options, PinRecord, Program, PIN_FLAG_OPEN};
-use crate::solve::stepped::{H_MIN, REGIME_LOG};
+use crate::solve::stepped::{H_MIN, REGIME_HOLD_LOG, REGIME_LOG};
 
 const LM393_PARAMS: [f64; 4] = [2.0, 36.0, 0.016, 0.0];
 const HOSTS: [f64; 4] = [2e-5, 1e-6, 1e-7, 0.0];
@@ -101,6 +101,7 @@ fn hubreg_lm393_sinking_its_own_bench_supply_rail_loads_and_chatters_at_its_powe
     let on = 1.8 / 2e6;
     for host in HOSTS {
         REGIME_LOG.with(|l| l.borrow_mut().clear());
+        REGIME_HOLD_LOG.with(|l| l.borrow_mut().clear());
         let mut e = Engine::load(&p).unwrap_or_else(|err| panic!("host {host}: a regime kernel on a bench supply's rail loads: {err:?}"));
         run(&mut e, host, 20e-6, |t, e| {
             let v = e.voltages()[1];
@@ -109,19 +110,23 @@ fn hubreg_lm393_sinking_its_own_bench_supply_rail_loads_and_chatters_at_its_powe
             if t <= 0.95 * on {
                 assert!((v - 2e6 * t).abs() <= w0(2e6 * t), "host {host}: the rail {v} V at {t:e} s, classic {} V", 2e6 * t);
             }
-            // The stepped solver's own regime rule bounds the overshoot: a
-            // crossing nearer a step's start than the floor step (2 H_MIN)
-            // flips at the floor step's end, 2e6 V/s x 20 ns = 40 mV on. The
-            // chip then alternates across the level (sinks ~25 ns, releases
-            // ~20 ns) rather than sliding on it: the stepped CHATTER hold
-            // takes only single-step reversals, as on W3-C5's 1 kohm board.
+            // The stepped solver's own regime rule bounds the overshoot (a
+            // crossing nearer a step's start than the floor step flipped at
+            // the floor step's end, 2e6 V/s x 20 ns = 40 mV on). FLOORFLIP2:
+            // flips are located inside the floor step, and the chip's
+            // alternation at the level is the CHATTER run, held: it slides
+            // on the level (floorflip_tests hold it within W0 of it).
             assert!(v <= 1.8 + 2e6 * 2.0 * H_MIN * 1.1, "host {host}: the rail {v} V at {t:e} s passes the power-on level");
             if t >= 2e-6 {
                 assert!(v >= 1.7, "host {host}: the rail {v} V at {t:e} s falls from the power-on level");
             }
         });
         let flips = REGIME_LOG.with(|l| l.borrow().clone());
-        assert!(flips.len() > 10, "host {host}: it sinks and releases at the power-on level: {flips:?}");
+        // It sinks and releases at the power-on level, then (FLOORFLIP2) the
+        // alternation is held there: a duty between sinking and unpowered.
+        assert!(flips.len() >= 2, "host {host}: it sinks and releases at the power-on level: {flips:?}");
+        let holds = REGIME_HOLD_LOG.with(|l| l.borrow().clone());
+        assert!(holds.iter().any(|h| h.1 == 2 && h.2.duty > 0.0 && h.2.duty < 1.0 && h.2.regime & h.2.to == 0), "host {host}: the alternation is held: {holds:?}");
         assert_eq!((flips[0].1, flips[0].2), (2, 1), "host {host}: unit 1 sinks first: {flips:?}");
         // Located, or (a crossing on a host instant: 0.9 us at 1e-7) at the
         // floor step after it.

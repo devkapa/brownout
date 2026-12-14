@@ -81,6 +81,8 @@ mod w3c_tests;
 #[cfg(test)]
 mod hubreg_tests;
 #[cfg(test)]
+mod floorflip_tests;
+#[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
 mod overload_tests;

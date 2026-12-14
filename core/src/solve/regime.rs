@@ -34,6 +34,19 @@ pub(crate) const LAND: f64 = 1e-3;
 /// needs a second, tiny step to cross).
 pub(crate) const OVERSHOOT: f64 = 5e-4;
 
+/// FLOORFLIP (R174): a crossing nearer a step's start than the floor step
+/// (`h_floor`, the stepped solver's `2 H_MIN`) is located inside it: the
+/// step is cut this far past the secant estimate (a sliver under `H_MIN`,
+/// as a watch's crossing refinement lands one), and that trial lands
+/// wherever the crossing falls in it. Cutting to the floor step instead
+/// flipped the regime at that step's end, up to 20 ns late (40 mV at 2e6
+/// V/s), and a floor step planned after a flip (`H_MIN`) landed its
+/// crossing at its end. The margin covers the secant's error over the
+/// sliver (a cut short of the crossing commits a step without the flip,
+/// which breaks a chatter's run of flips at consecutive commits); a flip is
+/// at most about this late.
+pub(crate) const H_SUB: f64 = 1e-11;
+
 /// W3-G2: at most this many flips at one instant (the landing trial's end
 /// re-solved under each), D-K 1.5's "at most 8 flips"; past it the devices
 /// still proposing ping-pong and are held ([`Held::duty`]).
@@ -268,8 +281,10 @@ pub(crate) fn crossing_fraction(d0: f64, d1: f64) -> Option<f64> {
 
 /// Reads the distances at a step's start `d0` and end `d1` (one entry per
 /// boundary, the same layout) for a trial of length `h`: [`Crossing::Cut`]
-/// at the earliest crossing (not under `h_floor`) unless it is in the last
-/// `LAND` share, the step is at `h_floor` or `cuts` reached [`REGIME_CUTS`].
+/// at the earliest crossing (one under `h_floor` from the start, or in a
+/// trial no longer than `h_floor`, [`H_SUB`] past it) unless it is in the
+/// last `LAND` share or within `H_SUB` of the end, or `cuts` reached
+/// [`REGIME_CUTS`].
 pub(crate) fn classify(d0: &[f64], d1: &[f64], h: f64, h_floor: f64, cuts: u32) -> Crossing {
     debug_assert_eq!(d0.len(), d1.len(), "one distance per boundary at each end");
     let earliest = d0.iter().zip(d1).filter_map(|(&a, &b)| crossing_fraction(a, b)).fold(f64::INFINITY, f64::min);
@@ -277,14 +292,20 @@ pub(crate) fn classify(d0: &[f64], d1: &[f64], h: f64, h_floor: f64, cuts: u32) 
         return Crossing::None;
     }
     let f = (earliest * (1.0 + OVERSHOOT)).min(1.0);
-    // W3-G3: a crossing nearer the start than the floor step cuts to the
+    // W3-G3: a crossing nearer the start than the floor step cut to the
     // floor (W3-G landed the whole step there: a flip back right after a
-    // flip, the chatter's, went a whole host step unlocated).
-    if earliest >= 1.0 - LAND || cuts >= REGIME_CUTS || h <= h_floor * (1.0 + 1e-9) {
-        Crossing::Landed
-    } else {
-        Crossing::Cut(f.max(h_floor / h))
+    // flip, the chatter's, went a whole host step unlocated). FLOORFLIP: it
+    // cuts to the crossing itself, `H_SUB` past it, as does a trial no
+    // longer than the floor step (a floor step planned after a flip landed
+    // its crossing at its end); a crossing within `H_SUB` of the end lands.
+    if earliest >= 1.0 - LAND || (1.0 - earliest) * h <= H_SUB || cuts >= REGIME_CUTS {
+        return Crossing::Landed;
     }
+    if earliest * h < h_floor || h <= h_floor * (1.0 + 1e-9) {
+        let cut = earliest * (1.0 + OVERSHOOT) + H_SUB / h;
+        return if cut < 1.0 { Crossing::Cut(cut) } else { Crossing::Landed };
+    }
+    Crossing::Cut(f)
 }
 
 /// The partition's committed and pending regimes, as a journal entry and a
@@ -334,7 +355,15 @@ mod tests {
         assert_eq!(classify(&[-1.0], &[1.0], 1e-3, 1e-12, REGIME_CUTS), Crossing::Landed, "out of cuts");
         assert_eq!(classify(&[-1.0], &[1.0], 1e-11, 1e-11, 0), Crossing::Landed, "at the floor");
         assert_eq!(classify(&[1.0], &[2.0], 1e-3, 1e-12, 0), Crossing::None);
-        assert_eq!(classify(&[-1e-6], &[1.0], 1e-6, 1e-8, 0), Crossing::Cut(1e-2), "a crossing under the floor cuts to the floor");
+        // FLOORFLIP: a crossing under the floor step cuts to it, H_SUB past;
+        // a cut trial no longer than the floor step lands.
+        match classify(&[-1e-6], &[1.0], 1e-6, 1e-8, 0) {
+            Crossing::Cut(f) => assert!((f * 1e-6 - (1e-12 * (1.0 + OVERSHOOT) + H_SUB)).abs() < 1e-6 * H_SUB, "{f}"),
+            c => panic!("a crossing under the floor cuts to it: {c:?}"),
+        }
+        assert!(matches!(classify(&[-1.0], &[1.0], 1e-8, 2e-8, 0), Crossing::Cut(_)), "a planned floor step cuts to its crossing");
+        assert!(matches!(classify(&[-1.0], &[1.0], 1e-8, 2e-8, 1), Crossing::Cut(_)), "a cut trial at the floor step cuts to its crossing");
+        assert_eq!(classify(&[-1.0], &[1e-3], 1e-8, 2e-8, 1), Crossing::Landed, "a crossing within H_SUB of the end lands");
     }
 
     #[test]
