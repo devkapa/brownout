@@ -137,6 +137,11 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // compile/comparators.ts, core/src/devices/comparator.rs and shunt_ref.rs.
   "lm393",
   "tl431",
+  // W3-O: the op-amps (codes 41-43, one regime kernel with a pole node per unit), compile/opamps.ts,
+  // core/src/devices/opamp.rs.
+  "lm358",
+  "mcp6002",
+  "lm386",
 ]);
 
 /**
@@ -302,6 +307,10 @@ export const CORE_KIND_CODES = {
   diode: 35,
   schottky_diode: 36,
   ne555: 40,
+  // W3-O: the op-amps, in the IC block (each has a VCC pin and a catalog `vcc_range`).
+  lm358: 41,
+  mcp6002: 42,
+  lm386: 43,
   // W3-C: the comparator stays in the IC block (it has a VCC pin; 41-43 are W3-O's op-amps).
   lm393: 44,
   "74ls00": 50,
@@ -686,6 +695,10 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max]`; tl431 pins `[ref, anode, cathode]`,
   // params `[ambient_c]`. No blob, no slots.
   [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
+  // W3-O: op-amp pins `1..8` positional, params `[vcc_min, vcc_max, gain, r_out, i_src, i_snk, i_q, gbw, slew]`.
+  [CORE_KIND_CODES.lm358, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.mcp6002, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.lm386, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],

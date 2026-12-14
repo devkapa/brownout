@@ -37,7 +37,7 @@ use crate::devices::opamp::OpAmp;
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
 /// [`Eval`] type.
-pub(crate) const MAX_T: usize = 8;
+pub(crate) const MAX_T: usize = 10;
 
 /// One evaluation of a kernel at its terminal voltages. `i[k]` is the current
 /// INTO the device at terminal `k` (leaving node `k` through the device),
@@ -76,8 +76,9 @@ impl Want {
 pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// Record pins, in catalog order.
     const PINS: usize;
-    /// Extra unknowns after the pins (an op-amp's pole node). N1 places
-    /// only `INTERNAL = 0` (`Placed::new` asserts it); N2 grows `n` by it.
+    /// Extra unknowns after the pins (an op-amp's pole node): nodes of the
+    /// solver's own past the program's (`partition::expand_kernel_internals`),
+    /// never published as nets.
     const INTERNAL: usize;
     /// Has charges: its partition steps (never `ClosedForm`).
     const DYNAMIC: bool;
@@ -158,6 +159,16 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn charge_couples(&self, _t: usize, _u: Option<usize>) -> bool {
         Self::DYNAMIC
     }
+    /// W3-O2: terminal `t`'s charge starts at rest, not uncharged: at the
+    /// load's seed solve, while its slot holds no charge (nothing carried),
+    /// its charge current is left out of its KCL row (the seed solves it at
+    /// its operating point) and the slot commits the law's charge there.
+    /// Only for a terminal whose charge couples to itself and the datum
+    /// alone (an op-amp's pole node: classic's state `u` starts at the
+    /// operating point, AR:785-790, where a capacitor starts uncharged).
+    fn rests_at_seed(&self, _t: usize) -> bool {
+        false
+    }
 }
 
 /// One placed device: its terminals resolved against the partition that
@@ -202,8 +213,11 @@ impl<K: DeviceKernel> crate::snapshot::HeapBytes for Placed<K> {
 
 impl<K: DeviceKernel> Placed<K> {
     fn new(device: usize, device_rec: &Device, k: K, resolve: &impl Fn(usize) -> DynPin) -> Self {
-        assert_eq!(K::INTERNAL, 0, "internal unknowns are N2's: a partition does not yet grow by them");
-        assert_eq!(device_rec.pins.len(), K::PINS, "a kernel record has its kind's pin count");
+        // W3-O2: a kind's internal unknowns are nodes of their own, appended
+        // to the record's pins by `partition::expand_kernel_internals` before
+        // anything places it, so they resolve, stamp, solve and integrate as
+        // any node does.
+        assert_eq!(device_rec.pins.len(), K::T, "a kernel record has its kind's pin count, its internal nodes appended");
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         for (slot, pin) in pins.iter_mut().zip(&device_rec.pins) {
             *slot = resolve(pin.node);
@@ -690,7 +704,7 @@ impl<K: DeviceKernel> Placed<K> {
     /// 1 uV) read it as 9e-4 S of draw, and a battery's seed rail sat 1.2 uV
     /// above the capacitor twin's, whose companion's right-hand side is its
     /// history alone.
-    pub(crate) fn stamp_charge(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+    pub(crate) fn stamp_charge(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], seed: bool) {
         let v = self.voltages(x, bnd);
         let want = Want { jacobian: false, charge: true };
         let mut e = Eval::ZERO;
@@ -710,6 +724,9 @@ impl<K: DeviceKernel> Placed<K> {
         }
         for k in 0..K::T {
             let Some(lk) = bnd.local(&self.pins[k]) else { continue };
+            if seed && hist[k] == 0.0 && self.k.rests_at_seed(k) {
+                continue;
+            }
             let mut rhs = alpha * if constant { q_fixed[k] } else { e.q[k] } + hist[k];
             for l in 0..K::T {
                 if let Some(ll) = bnd.local(&self.pins[l]) {
@@ -726,13 +743,14 @@ impl<K: DeviceKernel> Placed<K> {
 
     /// Each terminal's charge at the solved `x` into `q`, and its charge
     /// current `alpha q + hist` into `i`.
-    pub(crate) fn charge_end(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+    pub(crate) fn charge_end(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64], seed: bool) {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
         self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         for k in 0..K::T {
             q[k] = e.q[k];
-            i[k] = alpha * e.q[k] + hist[k];
+            let rest = seed && hist[k] == 0.0 && self.k.rests_at_seed(k);
+            i[k] = if rest { 0.0 } else { alpha * e.q[k] + hist[k] };
         }
     }
 
@@ -1212,6 +1230,40 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
     }
 }
 
+/// W3-O2: a kind's internal unknown count (`DeviceKernel::INTERNAL`), 0
+/// for every kind that is not a kernel.
+pub(crate) fn internal_count(kind: u32) -> usize {
+    match terminal_count(kind) {
+        Some(t) => t - pin_count(kind),
+        None => 0,
+    }
+}
+
+fn pin_count(kind: u32) -> usize {
+    match family_of(kind) {
+        #[cfg(test)]
+        Some(KernelFamily::TestDiode) => TestDiode::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestVccs) => TestVccs::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestExp) => TestExpDiode::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestCharge) => TestCharge::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestPole) => TestPole::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestTriangle) => TestTriangle::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestClamp) => TestClamp::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestComparator) => TestComparator::PINS,
+        Some(KernelFamily::Lm393) => Lm393::PINS,
+        Some(KernelFamily::Tl431) => Tl431::PINS,
+        Some(KernelFamily::OpAmp) => OpAmp::PINS,
+        None => 0,
+    }
+}
+
 #[allow(unused_variables, unused_mut)]
 impl KernelSet {
     pub(crate) fn is_empty(&self) -> bool {
@@ -1454,11 +1506,12 @@ impl KernelSet {
 
     /// Stamps every dynamic device's charge companion about `x`: slot `s`'s
     /// history `hist[s]`, every slot's `alpha`.
-    pub(crate) fn stamp_charges(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stamp_charges(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], seed: bool) {
         let mut s = 0;
         for_each_kernel!(self, p => {
             if p.dynamic() {
-                p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()], seed);
                 s += p.t();
             }
         });
@@ -1467,12 +1520,12 @@ impl KernelSet {
     /// [`Self::stamp_charges`] of the devices `keep` takes (by device
     /// index), the others' slots skipped.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn stamp_charges_where(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], keep: &dyn Fn(usize) -> bool) {
+    pub(crate) fn stamp_charges_where(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], keep: &dyn Fn(usize) -> bool, seed: bool) {
         let mut s = 0;
         for_each_kernel!(self, p => {
             if p.dynamic() {
                 if keep(p.device as usize) {
-                    p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                    p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()], seed);
                 }
                 s += p.t();
             }
@@ -1579,13 +1632,33 @@ impl KernelSet {
         out
     }
 
+    /// W3-O2: the charge slots whose terminal rests at the seed
+    /// (`DeviceKernel::rests_at_seed`).
+    pub(crate) fn rest_slots(&self) -> Vec<usize> {
+        #[allow(unused_mut)]
+        let mut out = Vec::new();
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                for t in 0..p.t() {
+                    if p.k.rests_at_seed(t) {
+                        out.push(s + t);
+                    }
+                }
+                s += p.t();
+            }
+        });
+        out
+    }
+
     /// Every charge slot's charge and charge current at the solved `x`.
-    pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64], seed: bool) {
         let mut s = 0;
         for_each_kernel!(self, p => {
             if p.dynamic() {
                 let t = p.t();
-                p.charge_end(x, bnd, alpha, &hist[s..s + t], &mut q[s..s + t], &mut i[s..s + t]);
+                p.charge_end(x, bnd, alpha, &hist[s..s + t], &mut q[s..s + t], &mut i[s..s + t], seed);
                 s += t;
             }
         });
@@ -1774,6 +1847,25 @@ impl KernelSet {
                 let mut d = [0.0; SWITCHING_MAX];
                 p.switching_at(x, bnd, &mut d);
                 out.extend_from_slice(&d);
+            }
+        });
+    }
+
+    /// W3-O2: `(device, regime)` for every free regime device that is
+    /// outside its held regime at `x` (a boundary distance negative) and
+    /// whose law there takes another.
+    pub(crate) fn outside_at(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(u32, u8)>) {
+        out.clear();
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.duty == 0.0 {
+                let mut d = [0.0; SWITCHING_MAX];
+                p.switching_at(x, bnd, &mut d);
+                if d.iter().any(|&v| v < 0.0) {
+                    let r = p.regime_at(x, bnd);
+                    if r != p.regime {
+                        out.push((p.device, r));
+                    }
+                }
             }
         });
     }

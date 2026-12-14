@@ -2979,7 +2979,19 @@ fn kernel_charge_ends(shape: &DynShape, set: &crate::devices::kernel::KernelSet,
     let nq = set.charge_slots();
     if nq > 0 {
         let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
-        set.charge_ends(x, bnd, alpha, &hist, &mut vc[k0..k0 + nq], &mut i[k0..k0 + nq]);
+        set.charge_ends(x, bnd, alpha, &hist, &mut vc[k0..k0 + nq], &mut i[k0..k0 + nq], h == SEED_H);
+    }
+}
+
+/// W3-O2: each kernel charge slot that rests at the seed
+/// (`DeviceKernel::rests_at_seed`) and holds no charge takes the seed's.
+fn adopt_rest_charges(shape: &DynShape, seed_vc: &[f64], vc: &mut [f64]) {
+    let Some(set) = &shape.kernels else { return };
+    let k0 = kernel_charge_slot(shape);
+    for s in set.rest_slots() {
+        if vc[k0 + s] == 0.0 {
+            vc[k0 + s] = seed_vc[k0 + s];
+        }
     }
 }
 
@@ -3073,7 +3085,7 @@ fn stamp_kernel_charges_where(shape: &DynShape, h: f64, vc_from: &[f64], i_prev:
         return;
     }
     let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
-    set.stamp_charges_where(size, a, b, x, bnd, alpha, &hist, keep);
+    set.stamp_charges_where(size, a, b, x, bnd, alpha, &hist, keep, h == SEED_H);
 }
 
 #[inline(never)]
@@ -3085,7 +3097,7 @@ fn stamp_kernel_charges_of(shape: &DynShape, set: &crate::devices::kernel::Kerne
         return;
     }
     let (alpha, hist) = kernel_charge_hist(h, method, &vc_from[k0..k0 + nq], &i_prev[k0..k0 + nq]);
-    set.stamp_charges(size, a, b, x, bnd, alpha, &hist);
+    set.stamp_charges(size, a, b, x, bnd, alpha, &hist, h == SEED_H);
 }
 
 /// Whether a partition holds state past its capacitors (a winding, W1h H4b,
@@ -5952,6 +5964,10 @@ impl SteppedSolver {
                 // Euler, whose bill reads only its end current (`plan_step`).
                 part.x = seed.x;
                 part.i_prev = seed.i;
+                // W3-O2: a charge that rests at the seed (an op-amp's pole
+                // node, uncharged: nothing carried) starts at the seed's
+                // operating point, the law's charge there.
+                adopt_rest_charges(&part.shape, &seed.vc, &mut part.vc);
                 if self.dense_on.get(p_idx).copied().unwrap_or(false) {
                     // A seed is the partition's state from its instant on
                     // (a discontinuity: right-continuous, D2).
@@ -7039,6 +7055,21 @@ impl SteppedSolver {
         // EDGE4: the rail as a line through the step, for the replan that set it.
         let lin = self.rail_lin.filter(|l| l.0 == p_idx && l.1 .1 == part.t && voltages[l.1 .0].to_bits() == l.1 .2.to_bits() && cc.is_none()).map(|l| l.1);
         let mut ic_ctx = IcStampCtx { now: part.t, drivers, ics, node_owner, bnd: Bnd::new(voltages).with_holds(holds).with_lin(lin), ramps, keep_lu, exact, cc, p_idx, iterated: part.iterated_on(cc.is_some()), free_supply: part.holds_free_ic_supply, slides: slide_ok, rail, entry_floor: None };
+        // W3-O2: a regime device whose held regime does not hold at the
+        // step's start (its input moved discontinuously since the commit: a
+        // source edge) takes the regime its law takes there before the
+        // trial. The crossing search locates a boundary crossed inside a
+        // step only, and an integrating law (an op-amp's pole node) solved
+        // over a step in the stale regime keeps that step's error.
+        if part.regimes {
+            let bnd0 = ic_ctx.bnd.at_time(ramps, part.t);
+            let set = part.shape.kernels.as_mut().expect("a regime partition has kernels");
+            let mut flips = Vec::new();
+            set.outside_at(&x0, &bnd0, &mut flips);
+            for (d, r) in flips {
+                set.set_held(d, crate::solve::regime::Held::pure(r));
+            }
+        }
 
         let supply_reach = traces.iter().filter(|tr| tr.t1 > part.t + 1e-15).map(|tr| tr.t1 - part.t).fold(f64::INFINITY, f64::min);
         // Ruling R90 (a): a stressed device's ratio may change by e^0.5 at
