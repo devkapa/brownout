@@ -35,7 +35,7 @@ function ic(id: string, kind: string): Component {
  * The chip `u` with VCC on the 5 V rail and GND on `rg`'s leg a (far leg b on ground when `ret`, else loose), `high`
  * pins on the rail, `low` pins on ground, and `out` on a 10 kohm pull-down.
  */
-function board(kind: string, pins: { vcc: string; gnd: string; high: string[]; low: string[]; out: string; up?: boolean }, ret: boolean): SimCircuit {
+function board(kind: string, pins: { vcc: string; gnd: string; high: string[]; low: string[]; out: string; up?: boolean }, ret: boolean, side: "gnd" | "vcc" = "gnd"): SimCircuit {
   const components: Component[] = [
     { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} },
     { id: "vext", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } },
@@ -45,9 +45,11 @@ function board(kind: string, pins: { vcc: string; gnd: string; high: string[]; l
   ];
   const wires: Wire[] = [
     wire("vext", "neg", "G", "gnd"),
-    wire("vext", "pos", "u", pins.vcc),
-    wire("u", pins.gnd, "rg", "a"),
-    ...(ret ? [wire("rg", "b", "G", "gnd")] : []),
+    // `side`: which supply lead carries the 100 ohm resistor `rg`, its far leg loose unless `ret` (GND leg: on ground;
+    // VCC leg: on the rail). The other lead is wired straight.
+    ...(side === "gnd"
+      ? [wire("vext", "pos", "u", pins.vcc), wire("u", pins.gnd, "rg", "a"), ...(ret ? [wire("rg", "b", "G", "gnd")] : [])]
+      : [wire("G", "gnd", "u", pins.gnd), wire("u", pins.vcc, "rg", "a"), ...(ret ? [wire("rg", "b", "vext", "pos")] : [])]),
     ...pins.high.map((p) => wire("vext", "pos", "u", p)),
     ...pins.low.map((p) => wire("G", "gnd", "u", p)),
     // `up`: the output is a low when powered, so the 10 kohm goes to the rail and an unpowered chip reads high.
@@ -131,30 +133,36 @@ beforeAll(async () => {
 });
 afterAll(() => resetPartLibrary());
 
-describe("a supply-gated chip whose GND has no return reads unpowered on both engines (GATE37)", () => {
-  for (const { name, kind, pins } of FAMILIES) {
-    it(`${name} (${kind}): GND on a loose resistor leg: unpowered, OUT on its pull-down, nets within W0`, () => {
-      const c = board(kind, pins, false);
-      expect(compileCircuit(c, CORE_IMPLEMENTED_KINDS).ok).toBe(true);
-      const { classic, core } = runBoth(c, pins.out);
-      if (pins.up) {
-        expect(classic, "classic").toBeGreaterThan(4.9);
-        expect(core, "core").toBeGreaterThan(4.9);
-      } else {
-        expect(classic, "classic").toBeLessThan(0.1);
-        expect(core, "core").toBeLessThan(0.1);
-      }
-    });
+// The VCC-side cases are NOT fail-first: with VCC on a loose leg the chip's supply node sits near 0 V, so the base core
+// already reads it unpowered (ship-logs/gate37/failfirst-archive-base.log: the 24 GND-side waiting cases fail on base,
+// the 24 VCC-side ones pass). They guard the other direction, that a VCC-side leg is never read as a supply that powers
+// the chip; the record-level check (compile-comparators) is what shows both VCC and GND flagged open.
+for (const side of ["gnd", "vcc"] as const) {
+  describe(`a supply-gated chip whose ${side.toUpperCase()} has no return reads unpowered on both engines (GATE37)`, () => {
+    for (const { name, kind, pins } of FAMILIES) {
+      it(`${name} (${kind}): ${side.toUpperCase()} on a loose resistor leg: unpowered, OUT on its pull, nets within W0`, () => {
+        const c = board(kind, pins, false, side);
+        expect(compileCircuit(c, CORE_IMPLEMENTED_KINDS).ok).toBe(true);
+        const { classic, core } = runBoth(c, pins.out);
+        if (pins.up) {
+          expect(classic, "classic").toBeGreaterThan(4.9);
+          expect(core, "core").toBeGreaterThan(4.9);
+        } else {
+          expect(classic, "classic").toBeLessThan(0.1);
+          expect(core, "core").toBeLessThan(0.1);
+        }
+      });
 
-    it(`${name} (${kind}): control, the resistor's far leg on ground: powered, OUT driven high, nets within W0`, () => {
-      const { classic, core } = runBoth(board(kind, pins, true), pins.out);
-      if (pins.up) {
-        expect(classic, "classic").toBeLessThan(1);
-        expect(core, "core").toBeLessThan(1);
-      } else {
-        expect(classic, "classic").toBeGreaterThan(3.5);
-        expect(core, "core").toBeGreaterThan(3.5);
-      }
-    });
-  }
-});
+      it(`${name} (${kind}): control, the resistor's far leg returned: powered, OUT driven, nets within W0`, () => {
+        const { classic, core } = runBoth(board(kind, pins, true, side), pins.out);
+        if (pins.up) {
+          expect(classic, "classic").toBeLessThan(1);
+          expect(core, "core").toBeLessThan(1);
+        } else {
+          expect(classic, "classic").toBeGreaterThan(3.5);
+          expect(core, "core").toBeGreaterThan(3.5);
+        }
+      });
+    }
+  });
+}
