@@ -61,6 +61,12 @@ export interface SkeletonSpec {
   readonly phases: readonly StimulusPhase[];
   /** Ruling R174: judge the core against this fine reference, not classic (fine-reference.ts). */
   readonly fineReference?: FineReferenceSpec;
+  /**
+   * The kind is implemented but the core declines THIS circuit for a reason that is not a missing kind (a blocked case the
+   * package pinned): the harness then expects core-stimuli-pending and the decline reason below, not a pass. The skeleton
+   * test fails when the core starts to accept the circuit, so the entry cannot outlive the block.
+   */
+  readonly expectedDecline?: { readonly reason: string; readonly blocked: string };
 }
 
 const V = (id: string, voltage: number): Part => [id, "voltage_source", { voltage }];
@@ -536,6 +542,8 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     parts: [["u", "raspberry_pi_pico", { vcc: 3.3, usb_power: 0 }], V("p", 3.3)],
     nets: [["p.pos", "u.3v3"], ["p.neg", "u.gnd", "gnd"]],
     phases: [settle(0.01), set("p", { voltage: 3 }, 0.01), set("p", { voltage: 3.3 }, 0.01)],
+    // The 3V3 back-fed case W7-R7g pinned as blocked: the core declines a supply on the 3V3 pin (unpromoted-kinds.ts).
+    expectedDecline: { reason: "topology:ic-pins:u", blocked: "3V3 back-fed regulator not ported (W7-R7g); blocked on N1V-K" },
   },
   {
     kind: "microbit", pkg: "W4-S", cite: `${LS}microbit-3v-path.test.ts: microbitWithPsu, a bench supply on the 3V pad with USB power off`,
