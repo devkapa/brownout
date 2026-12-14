@@ -28,16 +28,21 @@ function boardPins(kind: Board): string[] {
   return ["5v", "gnd", ...Array.from({ length: 14 }, (_, i) => `d${i}`), ...Array.from({ length: analog }, (_, i) => `a${i}`)];
 }
 
-function dhtCircuit(kind: Board, { variant = 22, data = "d2", vcc = "5v" as string | null, params = {} as Record<string, number> } = {}): SimCircuit {
+function dhtCircuit(
+  kind: Board,
+  { variant = 22, data = "d2", vcc = "5v" as string | null, params = {} as Record<string, number>, gndReturn = true } = {},
+): SimCircuit {
+  // GATE37: `gndReturn` false puts the module's GND on a 100 ohm resistor whose far leg is loose (no supply return).
   return {
     components: [
       { id: "U1", kind, pins: boardPins(kind).map((id) => ({ id })), params: { vcc: 5, hex: hexOf(`adafruit_dht${variant}`), usb_power: 1 } } as Part,
       { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
       { id: "D1", kind: "dht", pins: [{ id: "vcc" }, { id: "data" }, { id: "gnd" }], params: { variant, ...params } } as Part,
+      ...(gndReturn ? [] : [{ id: "RG", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100 } } as Part]),
     ],
     wires: [
       wire("U1", "gnd", "G", "gnd"),
-      wire("U1", "gnd", "D1", "gnd"),
+      gndReturn ? wire("U1", "gnd", "D1", "gnd") : wire("D1", "gnd", "RG", "a"),
       ...(vcc ? [wire("U1", vcc, "D1", "vcc")] : []),
       wire("U1", data, "D1", "data"),
     ],
@@ -138,8 +143,10 @@ describe("DHT on a board pin, core vs classic (W4AVR-30)", () => {
       expect(w.i, w.where).toBeLessThanOrEqual(1);
     });
 
-    it(`${kind}: on another pin, or with VCC unwired, the read fails as on classic, levels and currents within W0`, () => {
-      for (const c of [dhtCircuit(kind, { data: "d3" }), dhtCircuit(kind, { vcc: null })]) {
+    it(`${kind}: on another pin, with VCC unwired, or (GATE37) with GND on a loose resistor leg, the read fails as on classic, levels and currents within W0`, () => {
+      // GATE37: GND with no supply return is classic's _noSupplyReturnIds: the module waits, reads unpowered, and
+      // neither answers the board nor stamps its supply load.
+      for (const c of [dhtCircuit(kind, { data: "d3" }), dhtCircuit(kind, { vcc: null }), dhtCircuit(kind, { gndReturn: false })]) {
         const run = runBoth(c, 2.3);
         expect(run.classicSerial).toContain("read failed");
         expect(readings(run.classicSerial)).toEqual([]);

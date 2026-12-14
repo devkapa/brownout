@@ -39,7 +39,7 @@ import { specsForComponent } from "../../sim/engine/sim-engine.js";
 import { CORE_IC_PARAM, CORE_KIND_CODES, CORE_LED_PARAM, CORE_LED_PARAM_COUNT } from "../kinds.js";
 import type { ProgramPinInput } from "../format.js";
 import type { KindCompileContext, SimComponent } from "./seam.js";
-import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix, unoF1NodeKey } from "./topology.js";
+import { buildPinRecord, deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix, unoF1NodeKey } from "./topology.js";
 
 export const BOARD_KINDS: ReadonlySet<string> = new Set(["arduino_uno", "arduino_nano"]);
 /**
@@ -304,8 +304,12 @@ export function compileDhtKind(ctx: KindCompileContext, component: SimComponent,
       if (at >= 0) links.push(index + 1, at);
     });
   }
-  if (!vcc.open && !data.open) {
-    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [data, vcc], params: [DHT_PULL_UP_OHMS] });
+  // The module's pull-up joins DATA to VCC whether or not the sensor is supplied (classic dht.ts `stampModule`, gated
+  // on `_isOpenPin` alone): GATE37, a DHT waiting for a supply return keeps it, so its VCC is read here without the
+  // no-return open flag the sensor's own record carries.
+  const vccNet = buildPinRecord(ctx.built, ctx.netOpenKeys, component.kind, component.id, "vcc");
+  if (!vccNet.open && !data.open) {
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [data, vccNet], params: [DHT_PULL_UP_OHMS] });
   }
   ctx.addComponentDevice(component, {
     kindCode: CORE_KIND_CODES.dht,

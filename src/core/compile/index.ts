@@ -68,6 +68,7 @@ import {
   duplicateComponentIds,
   findSectionAnchors,
   noSupplyReturnIds,
+  withNoReturnSupplies,
   unknownComponentIds,
   type CompiledBatteryInfo,
 } from "./sources.js";
@@ -371,9 +372,11 @@ export function compileCircuit(
   }
 
   const built = buildCoreNodes(circuit);
-  const openKeys = computeOpenPinKeys(circuit, built.nets);
-  // W3-C4: classic's supply-gated parts with no supply return (`_noSupplyReturnIds`), read unpowered.
+  const netOpenKeys = computeOpenPinKeys(circuit, built.nets);
+  // W3-C4: classic's supply-gated parts with no supply return (`_noSupplyReturnIds`), read unpowered. GATE37: every
+  // gated kind's, through its VCC and GND records flagged open (the lm393's through its no_return param).
   const noReturn = noSupplyReturnIds(circuit, built);
+  const openKeys = withNoReturnSupplies(circuit, netOpenKeys, noReturn);
 
   // A net no existing component owns cannot take a section anchor's
   // `componentIndex`: decline it here, where the nets are first read, so the
@@ -444,6 +447,7 @@ export function compileCircuit(
     circuit,
     built,
     openKeys,
+    netOpenKeys,
     ambientC,
     stepS: typeof options.stepS === "number" && Number.isFinite(options.stepS) && options.stepS > 0 ? options.stepS : DEFAULT_STEP_S,
     reasons,
@@ -1024,7 +1028,7 @@ export function compileCircuit(
     writer.addDevice({
       kindCode: CORE_KIND_CODES.section_anchor,
       componentIndex: anchor.componentIndex,
-      pins: [buildPinRecord(built, openKeys, anchor.kind, anchor.componentId, anchor.pinId)],
+      pins: [buildPinRecord(built, netOpenKeys, anchor.kind, anchor.componentId, anchor.pinId)],
       params: [],
     });
     devices.push({ componentId: `section_anchor:${anchor.node}`, kind: "section_anchor" });

@@ -45,9 +45,18 @@ const mx = (): Part => ({ id: "MX1", kind: "max7219", catalogUid: "max7219-matri
  * board pin on it (null: no wire), VCC on the board's 5V or, given `supplyV`, on a source of its own; `extra` adds a
  * resistor across 5V (a reload that changes nothing of the chip's).
  */
-function mxCircuit(kind: Board, { bus = {} as Record<string, string | null>, supplyV = null as number | null, extra = false } = {}): SimCircuit {
+function mxCircuit(
+  kind: Board,
+  { bus = {} as Record<string, string | null>, supplyV = null as number | null, extra = false, gndReturn = true } = {},
+): SimCircuit {
   const components: Part[] = [board("U1", kind), { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part, mx()];
-  const wires: Wire[] = [wire("U1", "gnd", "G", "gnd"), wire("U1", "gnd", "MX1", "gnd")];
+  const wires: Wire[] = [wire("U1", "gnd", "G", "gnd")];
+  // GATE37: `gndReturn` false puts GND on a 100 ohm resistor whose far leg is loose (no supply return).
+  if (gndReturn) wires.push(wire("U1", "gnd", "MX1", "gnd"));
+  else {
+    components.push({ id: "RG", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100 } } as Part);
+    wires.push(wire("MX1", "gnd", "RG", "a"));
+  }
   const lines: Record<string, string | null> = { din: "d11", clk: "d13", cs: "d10", ...bus };
   for (const [line, pin] of Object.entries(lines)) if (pin) wires.push(wire("U1", pin, "MX1", line));
   if (supplyV === null) wires.push(wire("U1", "5v", "MX1", "vcc"));
@@ -182,6 +191,16 @@ describe("a MAX7219 on a board's pins, core vs classic (W4AVR-39)", () => {
     expect(shown(outage.core[150]!)).toEqual(dark);
     expect(shown(outage.classic.at(-1)!)).toEqual(FRAME);
     expectAligned(outage);
+  });
+
+  it("GATE37: GND with no supply return (a loose resistor leg): the chip reads unpowered, decodes nothing and draws nothing on both, W0 elsewhere", () => {
+    // Classic's _noSupplyReturnIds: the chip waits for a return, joins no section, and reads unpowered.
+    const run = runBoth(mxCircuit("arduino_uno", { gndReturn: false }), 0.03);
+    expect(shown(run.classic.at(-1)!)).toEqual(RESET);
+    expect(shown(run.core.at(-1)!)).toEqual(RESET);
+    expect(run.classic.at(-1)!.elementI.MX1 ?? 0).toBe(0);
+    expect(run.core.at(-1)!.elementI.MX1 ?? 0).toBe(0);
+    expectAligned(run);
   });
 
   it("the registers are carried across a reload (a resistor added after the frame), as classic", () => {
