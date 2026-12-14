@@ -9,7 +9,7 @@
 // written `!(x > 0.0)` on purpose; `x <= 0.0` would let a NaN through.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use super::ExpVoltage;
+use super::{ExpVoltage, SineVoltage};
 
 /// The held junction temperature's band (W1g Q4, point 4). `T_hold` moves only
 /// when `T(t)` has drifted this far from it, which bounds the stale law's
@@ -141,6 +141,30 @@ pub fn forced_temperature(cfg: &ThermalConfig, temp0: f64, gain: f64, v: &ExpVol
     let cross = rg * (2.0 * v.a * v.b) * mode_term(1.0, cfg.tau_s, v.tau, u);
     let square = rg * (v.b * v.b) * mode_term(2.0, cfg.tau_s, v.tau, u);
     cfg.ambient_c + steady + (temp0 - cfg.ambient_c) * decay + cross + square
+}
+
+/// RAMP13: the one-pole's response to `P(t) = gain * V(t)^2` with `V` a
+/// running sine ([`SineVoltage`]), from `temp0` at `t0`. With `q = omega
+/// tauS` and `theta` the sine's phase, `V^2 = k^2 + b^2/2 + 2 k b sin(theta)
+/// - (b^2/2) cos(2 theta)`, whose steady response is `S(t) = Ta + Rtheta gain
+/// (k^2 + b^2/2) + Rtheta gain 2 k b (sin - q cos)(theta) / (1 + q^2) -
+/// Rtheta gain (b^2/2) (cos + 2q sin)(2 theta) / (1 + 4 q^2)`, so `T(t) =
+/// S(t) + (temp0 - S(t0)) e^(-(t - t0)/tauS)`. Exact for the whole run, and
+/// independent of where it is closed.
+pub fn sine_temperature(cfg: &ThermalConfig, temp0: f64, t0: f64, gain: f64, v: &SineVoltage, t: f64) -> f64 {
+    let u = t - t0;
+    if !(u > 0.0) {
+        return temp0;
+    }
+    let rg = cfg.r_theta * gain;
+    let q = v.omega * cfg.tau_s;
+    let steady = |t: f64| {
+        let th = v.theta(t);
+        let (s1, c1) = th.sin_cos();
+        let (s2, c2) = (2.0 * th).sin_cos();
+        cfg.ambient_c + rg * (v.k * v.k + 0.5 * v.b * v.b) + rg * 2.0 * v.k * v.b * (s1 - q * c1) / (1.0 + q * q) - rg * 0.5 * v.b * v.b * (c2 + 2.0 * q * s2) / (1.0 + 4.0 * q * q)
+    };
+    steady(t) + (temp0 - steady(t0)) * (-u / cfg.tau_s).exp()
 }
 
 /// A ramp's forced response ([`forced_temperature`]) is summed as a series in
@@ -275,6 +299,9 @@ pub enum PowerDrive {
     /// A closed-form segment (resistors only): `P(t) = gain * V(t)^2`, `gain =
     /// 1/R`.
     Squared { gain: f64, v: ExpVoltage },
+    /// RAMP13: a resistor whose voltage a running sine moves: `P(t) = gain *
+    /// V(t)^2`, `V` the sine's own closed form ([`sine_temperature`]).
+    Sine { gain: f64, v: SineVoltage },
 }
 
 /// A device's lazy thermal integrator: `T` at `t0` and what drives it from
@@ -309,6 +336,7 @@ impl ThermalEntry {
         match self.drive {
             PowerDrive::Constant(p) => one_pole(self.temp0, self.cfg.target_c(p), t - self.t0, self.cfg.tau_s),
             PowerDrive::Squared { gain, v } => forced_temperature(&self.cfg, self.temp0, gain, &v.rebased(self.t0), t),
+            PowerDrive::Sine { gain, v } => sine_temperature(&self.cfg, self.temp0, self.t0, gain, &v, t),
         }
     }
 
@@ -317,6 +345,10 @@ impl ThermalEntry {
         match self.drive {
             PowerDrive::Constant(p) => p,
             PowerDrive::Squared { gain, v } => {
+                let volts = v.at(t);
+                gain * volts * volts
+            }
+            PowerDrive::Sine { gain, v } => {
                 let volts = v.at(t);
                 gain * volts * volts
             }
@@ -356,6 +388,7 @@ impl ThermalEntry {
         match self.drive {
             PowerDrive::Constant(p) => Some(p),
             PowerDrive::Squared { gain, v } => v.constant_value().map(|volts| gain * volts * volts),
+            PowerDrive::Sine { gain, v } => (v.b == 0.0 || v.omega == 0.0).then(|| gain * v.at(self.t0) * v.at(self.t0)),
         }
     }
 
@@ -768,6 +801,34 @@ mod tests {
     }
 
     #[test]
+    fn a_sine_drive_matches_rk4_and_does_not_depend_on_where_it_is_closed() {
+        // RAMP13: `sine_temperature` against RK4 on the same ODE, a sine
+        // with a delay and a phase, off and well inside the package's pole.
+        for (f, tau) in [(10.0, 1e-2), (1e3, 1e-2), (0.5, 3.0)] {
+            let cfg = ThermalConfig { ambient_c: 25.0, r_theta: 100.0, tau_s: tau, shutdown: None, holds_junction: false };
+            let v = SineVoltage { k: 1.7, b: -2.5, omega: 2.0 * std::f64::consts::PI * f, d: 1e-3, phi: 0.3 };
+            let (gain, t0, temp0, t1) = (1.0 / 20.0, 2e-3, 31.0, 2e-3 + 3.0 * tau);
+            let n = 400_000u64;
+            let h = (t1 - t0) / n as f64;
+            let rate = |t: f64, y: f64| (cfg.target_c(gain * v.at(t) * v.at(t)) - y) / tau;
+            let mut y = temp0;
+            for k in 0..n {
+                let t = t0 + k as f64 * h;
+                let k1 = rate(t, y);
+                let k2 = rate(t + h / 2.0, y + h / 2.0 * k1);
+                let k3 = rate(t + h / 2.0, y + h / 2.0 * k2);
+                let k4 = rate(t + h, y + h * k3);
+                y += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            }
+            let got = sine_temperature(&cfg, temp0, t0, gain, &v, t1);
+            assert!((got - y).abs() < 1e-9 * (1.0 + y.abs()), "f {f}: closed form {got}, rk4 {y}");
+            let mid = t0 + 0.37 * (t1 - t0);
+            let split = sine_temperature(&cfg, sine_temperature(&cfg, temp0, t0, gain, &v, mid), mid, gain, &v, t1);
+            assert!((split - got).abs() < 1e-12 * got.abs(), "f {f}: split {split} vs {got}");
+        }
+    }
+
+    #[test]
     fn a_voltage_that_does_not_relax_is_a_constant_power() {
         // `b == 0` with `tau = INF` is INF/INF in the modes, and `tau = 0`
         // divides by zero: both returned NaN. `tau = INF` holds `a + b`, and
@@ -839,6 +900,7 @@ impl crate::snapshot::HeapBytes for PowerDrive {
         match self {
             PowerDrive::Constant(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             PowerDrive::Squared { gain, v } => crate::snapshot::HeapBytes::heap_bytes(gain, w) + crate::snapshot::HeapBytes::heap_bytes(v, w),
+            PowerDrive::Sine { gain, v } => crate::snapshot::HeapBytes::heap_bytes(gain, w) + crate::snapshot::HeapBytes::heap_bytes(v, w),
         }
     }
 }

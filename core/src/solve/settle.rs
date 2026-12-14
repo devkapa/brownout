@@ -27,7 +27,7 @@ use crate::program::Program;
 use crate::slow::failures::{self, FailureKind};
 use crate::slow::stress::{PtcDrive, PtcParams, SegmentRate, StepMean, StressDrive};
 use crate::slow::thermal::{PowerDrive, Shutdown, ThermalConfig};
-use crate::slow::{is_due, warnings, ExpVoltage, LatchKey, LatchRecord, SlowEventKind};
+use crate::slow::{is_due, warnings, ExpVoltage, LatchKey, LatchRecord, SineVoltage, SlowEventKind};
 
 /// Where a slow device's drive comes from between two publishes (point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1850,7 +1850,7 @@ impl PartitionedSolver {
             if self.thermal_gate {
                 let (v, g) = match new {
                     PowerDrive::Constant(p) => self.thermal_gate_width(i, p, now),
-                    PowerDrive::Squared { .. } => (0.0, 0.0),
+                    PowerDrive::Squared { .. } | PowerDrive::Sine { .. } => (0.0, 0.0),
                 };
                 let th = self.slow.thermal(dev).expect("checked above");
                 if th.gate_v.to_bits() != v.to_bits() || th.gate_g.to_bits() != g.to_bits() {
@@ -2661,6 +2661,37 @@ impl PartitionedSolver {
         Some((ExpVoltage::ramp(v, -rate * tau, tau, now), end + REDRIVE_MIN_DT))
     }
 
+    /// RAMP13: a static or fixed-pair device with a pin a running sine
+    /// moves (past its delay) and no other pin moving: nothing publishes
+    /// between host stops, so its drive was held at the last publish (65.6 C
+    /// off a fine reference at one advance per 0.1 s, RAMP12 0d). The
+    /// voltage across `(n0, n1)` is the sine's own closed form from where it
+    /// has the pins now; the next edge of the sine's source (a disable, a
+    /// record change) re-drives. `None` for two pins on different sines, or
+    /// a pin a ramp moves.
+    fn sine_pin_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<SineVoltage> {
+        if !matches!(self.slow_model.devs[i].class, Class::Static | Class::FixedPair) {
+            return None;
+        }
+        let (mut v, mut b, mut form) = (0.0, 0.0, None::<(f64, f64, f64)>);
+        for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
+            if let Some((amp, omega, d, phi)) = self.wave.sine_motion(node, now) {
+                if form.is_some_and(|f| f != (omega, d, phi)) {
+                    return None;
+                }
+                form = Some((omega, d, phi));
+                b += sign * amp;
+            } else if self.wave.node_ramp_span(node).is_some_and(|(_, from, until)| from <= now && now < until) {
+                return None;
+            }
+            v += sign * self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
+        }
+        let (omega, d, phi) = form?;
+        let mut sv = SineVoltage { k: 0.0, b, omega, d, phi };
+        sv.k = v - b * sv.theta(now).sin();
+        Some(sv)
+    }
+
     /// The voltage width device `i`'s drive may move by from `v` inside a
     /// ramp segment ([`Self::ramp_redrive_by`]). A thermal resistor's power
     /// `v^2/R` within half of R130's tolerance (`1e-3 P + 1e-9 W`, and the
@@ -2755,7 +2786,10 @@ impl PartitionedSolver {
                     out.power = Some(match (failed, seg) {
                         (true, _) => PowerDrive::Constant(0.0),
                         (false, Some(v)) => PowerDrive::Squared { gain: 1.0 / r, v },
-                        (false, None) => PowerDrive::Constant(dv * dv / r),
+                        (false, None) => match self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now) {
+                            Some(v) => PowerDrive::Sine { gain: 1.0 / r, v },
+                            None => PowerDrive::Constant(dv * dv / r),
+                        },
                     });
                 }
             }

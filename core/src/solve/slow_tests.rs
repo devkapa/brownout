@@ -1028,17 +1028,18 @@ fn uncovered_ramp_board(case: &str) -> Program {
 }
 
 #[test]
-fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_hold_their_drive_between_host_stops() {
-    // RAMP12 0d, by test: B re-drives a resistor, fuse, pot or PTC whose own
-    // pin a pulse ramp moves (`ramp_pin_volts`). A sine-driven pin (no ramp
-    // span), a node the ramp moves through a divider (not a wave node) and
-    // an LED (not a kind B reads) are not re-driven between host stops: the
-    // device's temperature then depends on the stop size. Reference: the
-    // engine itself at 10 and 5 us stops, Richardson (a held drive's error is
-    // first order in the stop). The control (B's own board) agrees with it at
-    // one advance per check; the three uncovered cases do not, by more than
-    // R130's 1e-3 C + 1e-3 of the rise. When one of them is re-driven, its
-    // assert here flips: move it to the control's side.
+fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_track_the_fine_reference_between_host_stops() {
+    // RAMP12 0d, by test; RAMP13 item 1. B re-drives a resistor, fuse, pot
+    // or PTC whose own pin a pulse ramp moves (`ramp_pin_volts`); RAMP13
+    // gives a resistor on a running sine the sine's closed form
+    // (`PowerDrive::Sine`). Reference: the engine itself at 10 and 5 us
+    // stops, Richardson (a held drive's error is first order in the stop).
+    // At 1 ms, 1/60 s and 0.1 s stops a covered case agrees with it within
+    // R130's 1e-3 C + 1e-3 of the rise at every check. `HELD` lists the
+    // cases still held between host stops (a node the ramp moves through a
+    // divider, an LED's junction): their asserts are the other way round,
+    // and flip when one is covered.
+    const HELD: [&str; 2] = ["divider", "led"];
     let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
     let temps = |board: &Program, stop: f64| -> Vec<f64> {
         let mut e = Engine::load(board).unwrap();
@@ -1057,18 +1058,20 @@ fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_hold_their_drive_between_host_
         let ambient = Engine::load(&board).unwrap().device_state(2).unwrap()[0];
         let (coarse, fine) = (temps(&board, 1e-5), temps(&board, 5e-6));
         let reference: Vec<f64> = coarse.iter().zip(&fine).map(|(c, f)| 2.0 * f - c).collect();
-        let one = temps(&board, 1.0);
         let (mut worst, mut past) = (0.0f64, 0usize);
-        for c in 0..checks.len() {
-            let d = (one[c] - reference[c]).abs();
-            worst = worst.max(d);
-            past += usize::from(d > 1e-3 + 1e-3 * (reference[c] - ambient).abs());
+        for stop in [1e-3, 1.0 / 60.0, 0.1] {
+            let got = temps(&board, stop);
+            for c in 0..checks.len() {
+                let d = (got[c] - reference[c]).abs();
+                worst = worst.max(d);
+                past += usize::from(d > 1e-3 + 1e-3 * (reference[c] - ambient).abs());
+            }
         }
-        eprintln!("{case}: one advance per check, worst |T - ref| {worst:.3e} C, {past} of {} checks past R130 (ref {reference:.4?}, one {one:.4?})", checks.len());
-        if case == "control" {
-            assert_eq!(past, 0, "{case}: re-driven between host stops");
-        } else {
+        eprintln!("{case}: 1 ms, 1/60 s and 0.1 s stops, worst |T - ref| {worst:.3e} C, {past} of {} checks past R130 (ref {reference:.4?})", 3 * checks.len());
+        if HELD.contains(&case) {
             assert!(past > 0, "{case}: held between host stops (worst {worst:.3e} C)");
+        } else {
+            assert_eq!(past, 0, "{case}: off the fine reference by {worst:.3e} C");
         }
     }
 }

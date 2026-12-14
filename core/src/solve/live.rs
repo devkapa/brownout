@@ -355,6 +355,23 @@ impl RampEval {
         }
     }
 
+    /// RAMP13: how a running sine moves `node` from `t` on, as `(b, omega,
+    /// d, phi)`: past its delay `d` the node is a constant plus `b sin(omega
+    /// (s - d) + phi)` ([`Self::sine_term`]'s sign in `b`), classic's own
+    /// phase form. `None` when no sine moves it, or before its delay (it
+    /// holds its `t' = 0` value there, and the delay's edge re-drives).
+    pub(crate) fn sine_motion(&self, node: usize, t: f64) -> Option<(f64, f64, f64, f64)> {
+        use crate::kinds::signal_gen_param as sg;
+        let (w, sign) = self.sine_term(node)?;
+        let Schedule::SignalGen(g) = &self.sources[w].schedule else { return None };
+        let p = &g.params;
+        if p[sg::WAVEFORM] as u32 != sg::SHAPE_SINE || t < p[sg::DELAY] {
+            return None;
+        }
+        let pi = std::f64::consts::PI;
+        Some((sign * p[sg::AMPLITUDE], 2.0 * pi * p[sg::FREQUENCY], p[sg::DELAY], (p[sg::PHASE_DEG] * pi) / 180.0))
+    }
+
     /// A forest source's value at `t`.
     pub(crate) fn source_value(&self, device: usize, t: f64) -> f64 {
         match self.wave_of[device] {

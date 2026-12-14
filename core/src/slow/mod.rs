@@ -129,6 +129,30 @@ impl ExpVoltage {
     }
 }
 
+/// RAMP13: a voltage a running sine moves, `V(t) = k + b sin(omega (t - d)
+/// + phi)` in classic's own phase form (`waveform::signal_gen_voltage`'s
+/// sine past its delay `d`), with `k` the held pins' share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SineVoltage {
+    pub k: f64,
+    pub b: f64,
+    pub omega: f64,
+    pub d: f64,
+    pub phi: f64,
+}
+
+impl SineVoltage {
+    /// The sine's phase at `t`.
+    pub fn theta(&self, t: f64) -> f64 {
+        self.omega * (t - self.d) + self.phi
+    }
+
+    /// `V(t)`.
+    pub fn at(&self, t: f64) -> f64 {
+        self.k + self.b * self.theta(t).sin()
+    }
+}
+
 /// A table whose writes are journaled per instant (point 15): between
 /// [`Self::begin`] and [`Self::end`] or [`Self::rollback`], the first write to
 /// an entry saves its pre-image, once, so a completed instant pays for the
@@ -832,6 +856,7 @@ mod tests {
                     match t.drive {
                         PowerDrive::Constant(p) => out.extend([1, p.to_bits()]),
                         PowerDrive::Squared { gain, v } => out.extend([2, gain.to_bits(), v.a.to_bits(), v.b.to_bits(), v.tau.to_bits(), v.t_seg.to_bits()]),
+                        PowerDrive::Sine { gain, v } => out.extend([3, gain.to_bits(), v.k.to_bits(), v.b.to_bits(), v.omega.to_bits(), v.d.to_bits(), v.phi.to_bits()]),
                     }
                 }
             }
@@ -1511,6 +1536,19 @@ impl crate::snapshot::HeapBytes for ExpVoltage {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.t_seg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v0, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for SineVoltage {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.k, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.omega, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.d, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.phi, w); }
         n
     }
 }
