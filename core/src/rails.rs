@@ -2947,6 +2947,119 @@ impl Watch {
     }
 }
 
+/// W3-H stage 1 (D-K 2.2 (b)): one rail's source in the joint rail solve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RailSource {
+    /// A cell of EMF `e` and internal resistance `r`: `u = e - r i`.
+    Battery { e: f64, r: f64 },
+    /// A bench supply of setpoint `v` and limit `i_limit`: `u = v` in CV,
+    /// `i = dir i_limit` in CC.
+    Psu { v: f64, i_limit: f64 },
+}
+
+/// The draws of `k` rails at `u`, `i = a + G u + direct_j(u_j)`, and their
+/// Jacobian `G + diag(g_d)`. `g` is `k x k`, row-major: row `j` is rail
+/// `j`'s draw, the static partitions' bordered slopes summed with the
+/// linear direct devices spanning two rails.
+fn joint_draws(a: &[f64], g: &[f64], direct: &[&dyn Direct], u: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let k = u.len();
+    let mut jac = g.to_vec();
+    let draws = (0..k)
+        .map(|j| {
+            let (i_d, g_d) = direct[j].at(u[j]);
+            jac[j * k + j] += g_d;
+            a[j] + (0..k).map(|m| g[j * k + m] * u[m]).sum::<f64>() + i_d
+        })
+        .collect();
+    (draws, jac)
+}
+
+/// The joint rail Newton (D-K 2.2 (b)): `k` rails of one component, each
+/// with its source in its regime, solved together. Residual per rail: a
+/// battery `u - e + r i`, a CV supply `u - v`, a CC supply `i - dir
+/// i_limit`. `k = 1` is the scalar path, called unchanged
+/// ([`solve_battery`], [`solve_cc`], a CV rail at its setpoint), so a
+/// one-rail component's results are bit-identical to before.
+pub fn solve_rails(src: &[RailSource], reg: &[Regime], a: &[f64], g: &[f64], direct: &[&dyn Direct], u0: &[f64]) -> Result<Vec<f64>, String> {
+    let k = src.len();
+    if k == 1 {
+        return match (src[0], reg[0]) {
+            (RailSource::Battery { e, r }, _) => solve_battery(e, r, a[0], g[0], direct[0], u0[0]),
+            (RailSource::Psu { v, .. }, Regime::Cv) => Ok(v),
+            (RailSource::Psu { v, i_limit }, Regime::Cc) => solve_cc(v, direction(v) * i_limit, a[0], g[0], direct[0], u0[0]),
+        }
+        .map(|u| vec![u]);
+    }
+    let mut u = u0.to_vec();
+    for _ in 0..RAIL_NEWTON_MAX {
+        let (draws, dj) = joint_draws(a, g, direct, &u);
+        let mut jac = vec![0.0; k * k];
+        let mut f = vec![0.0; k];
+        for j in 0..k {
+            let row = &mut jac[j * k..(j + 1) * k];
+            match (src[j], reg[j]) {
+                (RailSource::Battery { e, r }, _) => {
+                    f[j] = u[j] - e + r * draws[j];
+                    for m in 0..k {
+                        row[m] = r * dj[j * k + m];
+                    }
+                    row[j] += 1.0;
+                }
+                (RailSource::Psu { v, .. }, Regime::Cv) => {
+                    f[j] = u[j] - v;
+                    row[j] = 1.0;
+                }
+                (RailSource::Psu { v, i_limit }, Regime::Cc) => {
+                    f[j] = draws[j] - direction(v) * i_limit;
+                    row.copy_from_slice(&dj[j * k..(j + 1) * k]);
+                }
+            }
+        }
+        let du = crate::lu::solve(jac, k, f).map_err(|()| format!("rail: the joint rail Jacobian is singular at u = {u:?}"))?;
+        let mut step = 0.0f64;
+        for (uj, d) in u.iter_mut().zip(&du) {
+            *uj -= d;
+            step = step.max(d.abs());
+        }
+        if u.iter().any(|v| !v.is_finite()) {
+            return Err(format!("rail: the joint rail equations gave a non-finite voltage ({u:?})"));
+        }
+        if step <= RAIL_NEWTON_TOL {
+            return Ok(u);
+        }
+    }
+    Err(format!("rail: the joint rail Newton did not converge within {RAIL_NEWTON_MAX} iterations"))
+}
+
+/// The joint rails with each supply's regime settled (D-K 2.2 (b), the
+/// regime rules per rail). From `reg`, solves; then, in dependency order
+/// (`order`, the rail graph's), the first supply whose regime does not hold
+/// flips and the rails solve again: a CV supply drawing past its limit
+/// enters CC, a CC supply whose rail passes its setpoint exits to CV.
+/// `RAIL_LOOP_MAX` flips at most.
+pub fn settle_rails(src: &[RailSource], reg: &mut [Regime], order: &[usize], a: &[f64], g: &[f64], direct: &[&dyn Direct], u0: &[f64]) -> Result<Vec<f64>, String> {
+    let mut u = u0.to_vec();
+    for _ in 0..RAIL_LOOP_MAX {
+        u = solve_rails(src, reg, a, g, direct, &u)?;
+        let (draws, _) = joint_draws(a, g, direct, &u);
+        let flip = order.iter().copied().find(|&j| match (src[j], reg[j]) {
+            (RailSource::Psu { v, i_limit }, Regime::Cv) => direction(v) * draws[j] > i_limit,
+            (RailSource::Psu { v, .. }, Regime::Cc) => direction(v) * u[j] > v.abs(),
+            _ => false,
+        });
+        match flip {
+            None => return Ok(u),
+            Some(j) => {
+                reg[j] = if reg[j] == Regime::Cv { Regime::Cc } else { Regime::Cv };
+                if let RailSource::Psu { v, .. } = src[j] {
+                    u[j] = v;
+                }
+            }
+        }
+    }
+    Err(loop_unsettled())
+}
+
 /// The earliest of every watch's next time, as an absolute instant, or
 /// `None` when nothing moves toward a threshold. The event is due at the
 /// earliest `t > t0 + 1e-15` (Rails point 4): a threshold some term would
@@ -4165,5 +4278,15 @@ impl crate::snapshot::HeapBytes for Nearest {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.above, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.below, w); }
         n
+    }
+}
+
+impl crate::snapshot::HeapBytes for RailSource {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            RailSource::Battery { e, r } => crate::snapshot::HeapBytes::heap_bytes(e, w) + crate::snapshot::HeapBytes::heap_bytes(r, w),
+            RailSource::Psu { v, i_limit } => crate::snapshot::HeapBytes::heap_bytes(v, w) + crate::snapshot::HeapBytes::heap_bytes(i_limit, w),
+        }
     }
 }
