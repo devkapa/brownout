@@ -2864,11 +2864,9 @@ impl PartitionedSolver {
         }
         let nodes = self.stepped.shape_of(p)?.nodes.clone();
         let mut scratch = crate::solve::stepped::StatelessScratch::default();
-        // Each solve starts from the last one's solution (the bisection runs
-        // left to right, so that is the nearest instant solved).
-        let mut seed: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
         let mut values = self.voltages.clone();
-        let mut power = |t: f64| -> Option<f64> {
+        // Solves at `t` from `x` (the seed, in place).
+        let mut power = |t: f64, x: &mut [f64]| -> Option<f64> {
             for &(w, slope, sine) in &motion {
                 values[w] = self.voltages[w]
                     + match sine {
@@ -2876,29 +2874,38 @@ impl PartitionedSolver {
                         None => slope * (t - now),
                     };
             }
-            if !self.stepped.stateless_solve(p, &self.live_params, &values, &mut seed, &mut scratch) {
+            if !self.stepped.stateless_solve(p, &self.live_params, &values, x, &mut scratch) {
                 return None;
             }
             for (l, &n) in nodes.iter().enumerate() {
-                values[n] = seed[l];
+                values[n] = x[l];
             }
             let v = values[j.anode] - values[j.cathode];
             Some((v * j.law.current(v)).max(0.0))
         };
         let rise = (th.temperature_at(now) - th.cfg.ambient_c).abs();
         let tol_p = 0.5 * (1e-3 + 1e-3 * rise) / th.cfg.r_theta;
-        let (ps, pe) = (power(start)?, power(now)?);
+        // RAMP15: the end is the committed solution itself (the power the
+        // integrator holds from `now`, `led_power`'s), not a re-solve; the
+        // start is seeded from it, and each middle from its ends' mean (a
+        // line's error, second order in the piece), so Newton starts close.
+        let x_now: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
+        let v = self.voltages[j.anode] - self.voltages[j.cathode];
+        let pe = (v * j.law.current(v)).max(0.0);
+        let mut x_start = x_now.clone();
+        let ps = power(start, &mut x_start)?;
         let mut knots = vec![(start, ps)];
-        let mut stack = vec![(start, ps, now, pe, 0u32)];
-        while let Some((a, pa, b, pb, depth)) = stack.pop() {
+        let mut stack = vec![(start, ps, x_start, now, pe, x_now, 0u32)];
+        while let Some((a, pa, xa, b, pb, xb, depth)) = stack.pop() {
             let m = 0.5 * (a + b);
-            let pm = power(m)?;
+            let mut xm: Vec<f64> = xa.iter().zip(&xb).map(|(u, w)| 0.5 * (u + w)).collect();
+            let pm = power(m, &mut xm)?;
             if (pm - 0.5 * (pa + pb)).abs() <= tol_p || depth >= 12 {
                 knots.push((m, pm));
                 knots.push((b, pb));
             } else {
-                stack.push((m, pm, b, pb, depth + 1));
-                stack.push((a, pa, m, pm, depth + 1));
+                stack.push((m, pm, xm.clone(), b, pb, xb, depth + 1));
+                stack.push((a, pa, xa, m, pm, xm, depth + 1));
             }
         }
         Some(knots)
