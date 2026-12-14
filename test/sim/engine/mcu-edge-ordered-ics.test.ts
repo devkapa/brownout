@@ -23,6 +23,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { AVR_START_UP_S } from "../../../src/sim/engine/arduino.js";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 
@@ -48,10 +49,11 @@ function outputs(engine: SimEngine, id: string): number {
   return OUTPUTS.reduce((byte, pin, bit) => byte | ((engine.digitalState[`${id}/${pin}`] ?? 0) << bit), 0);
 }
 
+/** `durationS` of the sketch's own time: the board's cycle 0 runs AVR_START_UP_S after the load (EDGEIC5). */
 function runFixed(circuit: SimCircuit, h: number, durationS: number): SimEngine {
   const engine = new SimEngine();
   engine.load(circuit);
-  const steps = Math.round(durationS / h);
+  const steps = Math.round((AVR_START_UP_S + durationS) / h);
   for (let i = 0; i < steps; i++) engine.step(h);
   return engine;
 }
@@ -130,7 +132,7 @@ describe("28C16 and 28C256 written by an Arduino's digitalWrite() /WE pulses", (
   it("28c16: every byte lands under the host's adaptive stepping", () => {
     const runner = new HeadlessRunner();
     runner.load(wePulseBoard("28c16"));
-    runner.run({ durationS: 0.11 });
+    runner.run({ durationS: AVR_START_UP_S + 0.11 });
     expect([...eepromBytes(runner.engine, "rom").subarray(0, 8)]).toEqual(WE_PULSE_DATA);
   });
 });
@@ -161,7 +163,7 @@ describe("74HC595 chains clocked by shiftOut()", () => {
   it("three chips under the host's adaptive stepping", () => {
     const runner = new HeadlessRunner();
     runner.load(cascadeBoard(3));
-    runner.run({ durationS: 5e-3 });
+    runner.run({ durationS: AVR_START_UP_S + 5e-3 });
     expect([outputs(runner.engine, "u1"), outputs(runner.engine, "u2"), outputs(runner.engine, "u3")].map((b) => b.toString(16))).toEqual(["e1", "5c", "b2"]);
   });
 });

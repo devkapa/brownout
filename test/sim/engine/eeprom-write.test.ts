@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { EEPROM_POWER_ON_DELAY_S } from "../../../src/sim/engine/devices/digital-ics.js";
 
 type EepromKind = "28c16" | "28c256";
 
@@ -173,6 +174,7 @@ describe("EEPROM write-cycle time", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     pulseWeWrite(engine, circuit, 0x100, 0x5a);
     stepFor(engine, 1e-3);
@@ -184,6 +186,7 @@ describe("EEPROM write-cycle time", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     driveAddr(circuit, 0x100);
     driveData(circuit, 0x5a);
@@ -201,6 +204,7 @@ describe("EEPROM write-cycle time", () => {
     const circuit = makeEepromCircuit("28c256", { sdpBypass: 1 });
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     pulseWeWrite(engine, circuit, 0x100, 0x5a);
     stepFor(engine, 5e-3);
@@ -215,6 +219,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     pulseWeWrite(engine, circuit, 0x100, 0x5a);
     stepUntil(engine, engine.simTime + 15e-3);
@@ -228,6 +233,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     driveAddr(circuit, 0x100);
     driveData(circuit, 0x5a);
@@ -246,6 +252,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     writeAndWait(engine, circuit, 0x000, 0xaa);
     writeAndWait(engine, circuit, 0x001, 0xbb);
@@ -258,6 +265,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     driveAddr(circuit, 0x042);
     driveData(circuit, 0x3c);
@@ -276,6 +284,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     pulseWeWrite(engine, circuit, 0x000, 0x80);
     driveData(circuit, 0);
@@ -295,6 +304,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c256", { sdpBypass: 1 });
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     pulseWeWrite(engine, circuit, 0x000, 0x00);
     driveData(circuit, 0);
@@ -317,6 +327,7 @@ describe("EEPROM runtime writes", () => {
       const circuit = makeEepromCircuit(kind, { sdpBypass: 1 });
       const engine = new SimEngine();
       engine.load(circuit);
+      stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
       pulseWeWrite(engine, circuit, 0x000, 0x00);
       driveData(circuit, 0);
@@ -342,6 +353,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16", { contents: btoa(String.fromCharCode(...bytes)) });
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     pulseWeWrite(engine, circuit, 0x000, 0x80);
     driveData(circuit, 0);
@@ -357,6 +369,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c256");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     writeAndWait(engine, circuit, 0x100, 0x5a);
 
@@ -368,6 +381,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c256");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     writeAndWait(engine, circuit, 0x5555, 0xaa);
     writeAndWait(engine, circuit, 0x2aaa, 0x55);
@@ -382,6 +396,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c256");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     writeAndWait(engine, circuit, 0x5555, 0xaa);
     writeAndWait(engine, circuit, 0x2aaa, 0x55);
@@ -395,6 +410,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c256", { sdpBypass: 1 });
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     writeAndWait(engine, circuit, 0x100, 0x5a);
 
@@ -405,6 +421,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     pulseWeWrite(engine, circuit, 0x100, 0x5a);
     const snap = engine.saveState();
@@ -420,9 +437,11 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
     writeAndWait(engine, circuit, 0x100, 0x5a);
 
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     expect(readData(engine, circuit, 0x100)).toBe(0x5a);
   });
@@ -431,12 +450,14 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
     writeAndWait(engine, circuit, 0x100, 0x5a);
 
     const next = new Uint8Array(2048).fill(0xff);
     next[0x100] = 0x22;
     circuit.components.find((c) => c.id === EEPROM_ID)!.params.contents = btoa(String.fromCharCode(...next));
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     expect(readData(engine, circuit, 0x100)).toBe(0x22);
   });
@@ -445,6 +466,7 @@ describe("EEPROM runtime writes", () => {
     const circuit = makeEepromCircuit("28c16");
     const engine = new SimEngine();
     engine.load(circuit);
+    stepFor(engine, EEPROM_POWER_ON_DELAY_S); // the part's VCC power-on delay (EDGEIC5)
 
     writeAndWait(engine, circuit, 0x100, 0x5a);
     const first = engine.takeEepromUpdates();
@@ -454,4 +476,74 @@ describe("EEPROM runtime writes", () => {
     expect(second).toEqual({});
   });
 
+});
+
+describe("EEPROM VCC sense (EDGEIC5)", () => {
+  // AT28C16 Atmel doc 0540B p.2 "Write Protection" / AT28C256 Atmel doc 0006M p.4 sec 4.6.1: below 3.8 V (typ) the
+  // write function is inhibited. /WE falls with the supply up, the supply drops to 0 V, /WE rises, the supply comes
+  // back with /WE HIGH: a frozen edge history saw a rising /WE at the power-up and wrote.
+  for (const kind of ["28c16", "28c256"] as const) {
+    it(`${kind}: a /WE that rose while VCC was below 3.8 V writes nothing`, () => {
+      const circuit = makeEepromCircuit(kind, { sdpBypass: 1 });
+      const engine = new SimEngine();
+      engine.load(circuit);
+      stepFor(engine, 6e-3);
+      driveAddr(circuit, 0x2a5);
+      driveData(circuit, 0x5a);
+      driveCe(circuit, true);
+      driveOe(circuit, false);
+      driveWe(circuit, true);
+      stepFor(engine, 100e-6);
+      source(circuit, "vcc").params.voltage = 0;
+      stepFor(engine, 100e-6);
+      driveWe(circuit, false);
+      stepFor(engine, 100e-6);
+      source(circuit, "vcc").params.voltage = 5;
+      stepFor(engine, 12e-3);
+      expect(engine.takeEepromUpdates()[EEPROM_ID]).toBeUndefined();
+    });
+
+    it(`${kind}: the same pulse with the supply up writes (control)`, () => {
+      const circuit = makeEepromCircuit(kind, { sdpBypass: 1 });
+      const engine = new SimEngine();
+      engine.load(circuit);
+      stepFor(engine, 6e-3);
+      pulseWeWrite(engine, circuit, 0x2a5, 0x5a);
+      stepFor(engine, 12e-3);
+      expect(engine.takeEepromUpdates()[EEPROM_ID]?.[0x2a5]).toBe(0x5a);
+    });
+  }
+});
+
+describe("EEPROM VCC power-on delay (EDGEIC5)", () => {
+  // AT28C16 doc 0540B p.2 (b) / AT28C256 doc 0006M sec 4.6.1 (b): once VCC has reached 3.8 V the device times out
+  // 5 ms (typical) before allowing a write.
+  for (const kind of ["28c16", "28c256"] as const) {
+    it(`${kind}: a write 4.8 ms after power-on is ignored`, () => {
+      const circuit = makeEepromCircuit(kind, { sdpBypass: 1 });
+      const engine = new SimEngine();
+      engine.load(circuit);
+      stepFor(engine, 4.6e-3);
+      pulseWeWrite(engine, circuit, 0x2a5, 0x5a);
+      stepFor(engine, 12e-3);
+      expect(engine.takeEepromUpdates()[EEPROM_ID]).toBeUndefined();
+    });
+
+    it(`${kind}: the delay runs again when the supply comes back`, () => {
+      const circuit = makeEepromCircuit(kind, { sdpBypass: 1 });
+      const engine = new SimEngine();
+      engine.load(circuit);
+      stepFor(engine, 6e-3);
+      source(circuit, "vcc").params.voltage = 0;
+      stepFor(engine, 100e-6);
+      source(circuit, "vcc").params.voltage = 5;
+      stepFor(engine, 1e-3);
+      pulseWeWrite(engine, circuit, 0x2a5, 0x5a);
+      stepFor(engine, 12e-3);
+      expect(engine.takeEepromUpdates()[EEPROM_ID], "a write 1 ms after the supply came back").toBeUndefined();
+      pulseWeWrite(engine, circuit, 0x2a5, 0x5a);
+      stepFor(engine, 12e-3);
+      expect(engine.takeEepromUpdates()[EEPROM_ID]?.[0x2a5]).toBe(0x5a);
+    });
+  }
 });

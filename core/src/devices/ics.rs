@@ -697,6 +697,9 @@ impl IcEvaluator {
                 if acting_on_edges {
                     if let Family::Memory(state) = &mut entry.family {
                         digital::memory::power_lost(state);
+                        // An EEPROM's VCC sense (EDGEIC5): below 3.8 V its
+                        // write edges do not survive the outage.
+                        digital::memory::eeprom_vcc_sense(state, v_vcc - v_gnd);
                     }
                 }
                 for s in entry.family_slots.iter_mut() {
@@ -1007,7 +1010,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     let mut heard = std::mem::take(&mut state.host.heard);
     let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, now, voltages, live, out) };
     if !state.lcds.is_empty() {
-        update_lcds(state, &heard, power.powered, voltages);
+        update_lcds(state, &heard, power.powered, now, voltages);
     }
     if !state.mxs.is_empty() {
         update_mxs(state, &heard, power.powered, voltages);
@@ -1325,11 +1328,15 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
 /// pins, in order (classic's event path); an evaluation that brought it no
 /// edge takes the levels instead (classic's sampled fallback): the shown
 /// HIGH/LOW of a powered board's pin, else the line's volts against the
-/// LCD's VIH. An open line keeps its level.
+/// LCD's VIH. An open line floats as classic's `logicHigh` floats it
+/// (`_floatingLogicHigh`, its 10 ms bucket at `now`; EDGEIC5e: it had kept
+/// its last level, which matched classic only while the open D0-D3 of a
+/// 4-bit wiring happened to float LOW in the buckets a sketch's first
+/// writes fell in).
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
-fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
+fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, now: f64, voltages: &[f64]) {
     use crate::mcu::avr::{gpio::PinState, hd44780::{NO_PIN, RAIL_PIN, ROLES}};
     for (k, link) in state.lcds.iter_mut().enumerate() {
         let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
@@ -1363,6 +1370,8 @@ fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::P
                 })
             } else if pin == RAIL_PIN {
                 Some(volts)
+            } else if link.ic.logic[role].open {
+                Some(digital::floating::floating_high(link.ic.logic[role].open_hash, now, link.ic.ttl))
             } else {
                 None
             };
@@ -1625,7 +1634,8 @@ fn attach_parts(state: &mut AvrState) {
 }
 
 /// A board's family state from its record: the flash words after the pin
-/// flags, the board powered (and its clock started) from `start`.
+/// flags, the board powered from `start`, its clock started the ATmega328P's
+/// start-up from reset later (`AVR_START_UP_CYCLES`, EDGEIC5).
 #[cfg(feature = "avr")]
 fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64) -> Family {
     #[cfg(feature = "rp2040")]
@@ -1633,7 +1643,7 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
         return pico_family(device, logic_len, start);
     }
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::new(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
+    let mut state = AvrState { host: crate::mcu::avr::host::BoardHost::booting(words, start), armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -3382,6 +3392,97 @@ mod tests {
         // /we stayed HIGH through the outage, so nothing was written again:
         // the word is the preloaded 6, and the 9 is gone.
         assert_eq!(ram_word(&engine), Some(ram_preload()[RAM_ADDR]));
+    }
+
+    const ROM_ADDR: usize = 0x2A5;
+    const ROM_DATA: usize = 0x5A;
+
+    /// EDGEIC5: a 28C16 (device 3, tWC 0.5 ms) on node 2, whose supply an
+    /// spdt switches (device 1: sel 0 to the 5 V rail, 1 to ground), its /WE
+    /// on node 3 from another (device 2: sel 0 HIGH, 1 LOW), /CE LOW, /OE
+    /// HIGH, the address and data tied to the rail or ground.
+    fn rom_bench() -> Program {
+        let level = |word: usize, k: usize| if (word >> k) & 1 == 1 { 1 } else { 0 };
+        let mut logic: Vec<usize> = (0..11).map(|k| level(ROM_ADDR, k)).collect();
+        logic.extend([1, 0, 3]); // /oe /ce /we
+        logic.extend((0..8).map(|k| level(ROM_DATA, k)));
+        let mut rom = w1d_ic(kinds::IC_28C16, 3, 2, 0, 22, w1d_params(5, &[0.5e-3, 0.0]), 2048 / 4);
+        for (i, &node) in logic.iter().enumerate() {
+            rom.pins[2 + i] = pin(node);
+        }
+        program(4, 8, vec![source(0, 1, 0, 5.0), spdt(1, 2, 1, 0, 0.0), spdt(2, 3, 1, 0, 0.0), rom])
+    }
+
+    /// The byte at `ROM_ADDR` of the first published image, if a write completed.
+    fn rom_written(engine: &mut Engine) -> Option<u8> {
+        let out = engine.take_eeprom_updates();
+        if out.is_empty() {
+            return None;
+        }
+        let word = out[2 + ROM_ADDR / 4] as u32;
+        Some((word >> (8 * (ROM_ADDR % 4))) as u8)
+    }
+
+    #[test]
+    fn an_eeprom_write_pulse_ends_a_write_with_the_supply_up() {
+        // The control for the next test: the same pulse with no outage writes.
+        let mut engine = Engine::load(&rom_bench()).unwrap();
+        engine.advance(6e-3).unwrap();
+        flip(&mut engine, 2, 1.0);
+        flip(&mut engine, 2, 0.0);
+        engine.advance(engine.time() + 1e-3).unwrap();
+        assert_eq!(rom_written(&mut engine), Some(ROM_DATA as u8));
+    }
+
+    #[test]
+    fn an_eeprom_ignores_a_we_that_rose_while_its_supply_was_below_3v8() {
+        // AT28C16 doc 0540B p.2 / AT28C256 doc 0006M sec 4.6.1: below 3.8 V
+        // (typ) the write function is inhibited. /WE falls with the supply
+        // up, the supply drops to 0 V, /WE rises, the supply comes back with
+        // /WE HIGH: no write, where a frozen edge history saw one at the
+        // power-up.
+        let mut engine = Engine::load(&rom_bench()).unwrap();
+        engine.advance(6e-3).unwrap();
+        flip(&mut engine, 2, 1.0);
+        flip(&mut engine, 1, 1.0);
+        assert!(engine.voltages()[2].abs() < 0.1, "vcc collapsed to {}", engine.voltages()[2]);
+        flip(&mut engine, 2, 0.0);
+        flip(&mut engine, 1, 0.0);
+        engine.advance(engine.time() + 1e-3).unwrap();
+        assert_eq!(rom_written(&mut engine), None, "the /WE edge came with VCC below 3.8 V");
+    }
+
+    #[test]
+    fn an_eeprom_accepts_no_write_in_the_5_ms_after_power_on() {
+        // AT28C16 doc 0540B p.2 (b) / AT28C256 doc 0006M sec 4.6.1 (b): once
+        // VCC has reached 3.8 V the device times out 5 ms (typ) before
+        // allowing a write (EDGEIC5). A pulse at 4.9 ms is ignored.
+        let mut engine = Engine::load(&rom_bench()).unwrap();
+        engine.advance(4.9e-3).unwrap();
+        flip(&mut engine, 2, 1.0);
+        flip(&mut engine, 2, 0.0);
+        engine.advance(engine.time() + 1e-3).unwrap();
+        assert_eq!(rom_written(&mut engine), None, "a write 4.9 ms after power-on");
+    }
+
+    #[test]
+    fn an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back() {
+        // Down to 0 V at 6 ms, back up: a pulse 1 ms later is ignored, one
+        // 6 ms later writes.
+        let mut engine = Engine::load(&rom_bench()).unwrap();
+        engine.advance(6e-3).unwrap();
+        flip(&mut engine, 1, 1.0);
+        flip(&mut engine, 1, 0.0);
+        engine.advance(engine.time() + 1e-3).unwrap();
+        flip(&mut engine, 2, 1.0);
+        flip(&mut engine, 2, 0.0);
+        engine.advance(engine.time() + 1e-3).unwrap();
+        assert_eq!(rom_written(&mut engine), None, "a write 1 ms after the supply came back");
+        engine.advance(engine.time() + 5e-3).unwrap();
+        flip(&mut engine, 2, 1.0);
+        flip(&mut engine, 2, 0.0);
+        engine.advance(engine.time() + 1e-3).unwrap();
+        assert_eq!(rom_written(&mut engine), Some(ROM_DATA as u8));
     }
 
     #[test]

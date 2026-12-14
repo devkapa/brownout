@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
@@ -74,6 +75,13 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
   const add = (into: Record<string, string>, from: Record<string, string>) => {
     for (const [id, text] of Object.entries(from)) into[id] = (into[id] ?? "") + text;
   };
+  // EDGEIC5: both engines run a board's first cycle AVR_START_UP_S after the load. The steps and the edits are the
+  // sketch's own time, after an unrecorded lead of whole steps that covers the start-up.
+  const lead = Math.ceil(AVR_START_UP_S / H);
+  for (let i = 1; i <= lead; i++) {
+    classic.step(H);
+    core.advance(i * H);
+  }
   for (let i = 1; i <= steps; i++) {
     for (const e of edits) {
       if (e.at === i) {
@@ -82,7 +90,7 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
       }
     }
     classic.step(H);
-    core.advance(i * H);
+    core.advance((lead + i) * H);
     add(out.classicSerial, classic.drainSerialOutput());
     add(out.coreSerial, core.drainSerialOutput());
     for (const [id, events] of Object.entries(classic.drainMcuBusEvents())) out.classicBus.push(...(events as BusEvent[]).filter((e) => e.bus === "i2c").map((e) => ({ ...e, board: id })));

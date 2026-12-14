@@ -26,6 +26,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 
 type Component = SimCircuit["components"][number];
 
@@ -186,7 +187,7 @@ describe("MAX7219 driven by an Arduino", () => {
   it("counts each clock edge once when an NE555 splits the step", () => {
     // The 16 clocks are replayed inside a step the 555 splits into three
     // solves; a decoder that re-merged the events on every pass counted 32.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(max7219Circuit(1, { timer: true }));
     let solvesAtFirstBits = 0;
     let bits = 0;
@@ -203,7 +204,7 @@ describe("MAX7219 driven by an Arduino", () => {
   });
 
   it("counts each clock edge once without a 555", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(max7219Circuit(1));
     for (let i = 0; i < 6; i++) engine.step(100e-6);
     expect(maxBits(engine)).toBe(16);
@@ -267,7 +268,7 @@ function maxAndCounterCircuit(): SimCircuit {
 
 describe("a display and a clocked IC on one microcontroller", () => {
   it("each consumes the step's events exactly once under the 555 split", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(maxAndCounterCircuit());
     let solvesAtFirstBits = 0;
     let bits = 0;
@@ -291,7 +292,7 @@ describe("HD44780 driven by an Arduino", () => {
     // steps; a second replay latched every E pulse twice and garbled the
     // message. 1 ms steps carry many 555 crossings (the astable runs at
     // ~750 Hz), so most steps split.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(hd44780Circuit({ timer: true }));
     for (let i = 0; i < 150; i++) engine.step(1e-3);
     const lcd = engine.getDisplayState()["lcd"];
@@ -303,7 +304,7 @@ describe("HD44780 driven by an Arduino", () => {
   });
 
   it("shows the sketch's message without a 555", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(hd44780Circuit());
     for (let i = 0; i < 150; i++) engine.step(1e-3);
     const lcd = engine.getDisplayState()["lcd"];
@@ -323,7 +324,7 @@ describe("display events after the Arduino loses power", () => {
     // it, and it never steps again). The waiting clocks are counted exactly
     // once; at the base they re-replayed on every step after the unplug
     // (32 -> 48 -> 64 -> 80).
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(max7219Circuit(1));
     for (let i = 0; i < 3; i++) engine.step(100e-6);
     expect(maxBits(engine)).toBe(0); // the clocks ran, but nobody replayed them yet
@@ -340,7 +341,7 @@ describe("display events after the Arduino loses power", () => {
     // The idle Uno stays powered and keeps advancing, which re-arms the
     // edges-pending flag every step; unless the unpowered core's event list
     // is cleared, its stale clocks re-merge on every one of those steps.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(max7219Circuit(1, { bystander: true }));
     for (let i = 0; i < 3; i++) engine.step(100e-6);
     expect(maxBits(engine)).toBe(0);

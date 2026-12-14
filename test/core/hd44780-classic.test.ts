@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../src/core/errors.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../src/core/kinds.js";
@@ -98,6 +99,13 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
   core.load(circuit, KINDS);
   const out: Run = { classic: [], core: [], edits: edits.map((e) => e.at) };
   const steps = Math.round(seconds / H);
+  // EDGEIC5: both engines run a board's first cycle AVR_START_UP_S after the load. The steps and the edits are the
+  // sketch's own time, after an unrecorded lead of whole steps that covers the start-up.
+  const lead = Math.ceil(AVR_START_UP_S / H);
+  for (let i = 1; i <= lead; i++) {
+    classic.step(H);
+    core.advance(i * H);
+  }
   for (let i = 1; i <= steps; i++) {
     for (const e of edits) {
       if (e.at === i) {
@@ -106,7 +114,7 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
       }
     }
     classic.step(H);
-    core.advance(i * H);
+    core.advance((lead + i) * H);
     out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() }, display: JSON.stringify(classic.getDisplayState().LCD1), also: readAlso(classic, also) });
     out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, display: JSON.stringify(core.getDisplayState().LCD1), also: readAlso(core, also) });
   }

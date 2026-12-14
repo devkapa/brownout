@@ -16,6 +16,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../src/core/errors.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../src/core/kinds.js";
@@ -92,6 +93,13 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
   core.load(circuit, KINDS, { stepS: h });
   const out: Run = { classic: [], core: [], edits: edits.map((e) => e.at), h };
   const steps = Math.round(seconds / h);
+  // EDGEIC5: both engines run a board's first cycle AVR_START_UP_S after the load. The steps and the edits are the
+  // sketch's own time, after an unrecorded lead of whole steps that covers the start-up.
+  const lead = Math.ceil(AVR_START_UP_S / h);
+  for (let i = 1; i <= lead; i++) {
+    classic.step(h);
+    core.advance(i * h);
+  }
   for (let i = 1; i <= steps; i++) {
     for (const e of edits) {
       if (e.at === i) {
@@ -100,7 +108,7 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
       }
     }
     classic.step(h);
-    core.advance(i * h);
+    core.advance((lead + i) * h);
     const cs = classic.getServoState("SV1");
     out.classic.push({ netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() }, servo: cs ? { ...cs } : undefined });
     out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, servo: core.getServoState("SV1") });
@@ -192,13 +200,18 @@ function expectAligned(run: Run, maxSpeed = MAX_SPEED): Worst {
 /**
  * The same load switches on both engines, the core's never after classic's and at most two steps before (measured on
  * servo_precision: two, at the start of the move and at its arrival; a switch made by a reload lands on the same step).
+ * EDGEIC5d: three at an arrival where classic's aligned frame (k + 1) still has the shaft moving. Its shaft trails the
+ * core's by up to maxSpeed * h (expectAligned), so it reaches the target a step later, and switches the step after.
  */
 function expectSameSwitches(run: Run): void {
   const core = switches(run.core);
   const classic = switches(run.classic);
   expect(core.length).toBe(classic.length);
   core.forEach((k, n) => expect(classic[n]! - k, `switch ${n}`).toBeGreaterThanOrEqual(0));
-  core.forEach((k, n) => expect(classic[n]! - k, `switch ${n}`).toBeLessThanOrEqual(2));
+  core.forEach((k, n) => {
+    const trailing = run.core[k]!.servo?.moving === false && run.classic[k + 1]?.servo?.moving === true;
+    expect(classic[n]! - k, `switch ${n}${trailing ? " (classic's shaft still moving at the aligned frame)" : ""}`).toBeLessThanOrEqual(trailing ? 3 : 2);
+  });
 }
 
 beforeAll(async () => {
