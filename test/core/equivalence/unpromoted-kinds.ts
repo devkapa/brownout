@@ -69,27 +69,7 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-C as a regime kernel (code 44). Its skeleton, its wave4 cases on the core (5 of 6; the unpowered one declines) and its static goldens pass, but on a Schmitt relaxation oscillator against its piecewise closed form it is within W0 only at a 10 us cadence: coarser cadences reach 2.46 W0 on the levels and 2.7e-2 of a phase on the 4th edge, because the step after each algebraic jump of OUT is backward Euler and the error compounds. It stays unpromoted until step control after output jumps is fixed (W3-D1d's area). Also not ported: the open-supply gating (compile declines), supply-gating chatter and the output_sag diagnostic.",
   },
-  // W3-O, W3-O2, W3-O3: the op-amps (codes 41-43, core/src/devices/opamp.rs). R174 needs every sample within W0 of its
-  // references; none of the three has its ngspice reference yet (W3-O3: the lm386 rail .op does not converge in the
-  // deck, the .tran half was not run), and the lm358 fails a wave4 suite case outright.
-  {
-    kind: "lm358",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-O/W3-O2 (pole node, slew, regime kernel). 12 of its suite cases pass within W0 of classic at every step (W3-O3's classic shadow), but after a source-limiting 1 ohm load is removed by a hot reload the core holds OUT1 at 1.95 V and draws 5.14 mA from VCC (classic 2.00 V, 0.70 mA; 6340 W0). No ngspice reference yet. Not ported: open-supply gating (compile declines).",
-  },
-  {
-    kind: "mcp6002",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-O/W3-O2. Its three suite cases pass within W0 of classic at every step, but its ngspice reference is not complete: the deck's .op values exist and are not yet compared with the core, and the .tran (slew, pole) was not run (W3-O3). Not ported: open-supply gating.",
-  },
-  {
-    kind: "lm386",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-O/W3-O2. Its two suite cases pass within W0 of classic (worst 1e-6 W0), but its ngspice reference is incomplete: the x20 .op ran (not yet compared with the core), the rail .op does not converge in the B-source deck and the .tran was not run (W3-O3).",
-  },
+  // W3-O4: the op-amps (codes 41-43) are promoted (src/core/kinds.ts CORE_SUPPORTED_KINDS has the evidence).
 ];
 
 /** The kinds the unpromoted rows name, as a set. */

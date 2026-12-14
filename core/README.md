@@ -228,7 +228,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 32 | `bicolor_led` | `a1`, `a2`, `k` (by id, SC:551-552) | the 5 `bicolor_led` params | `[channelBase]`, 2 channel slots | W1e |
 | 33, 34 | `seg7_cc`, `seg7_ca` | `a b c d e f g dp com com2` (by id; segments in channel order, DI:1206) | the 2 `seg7` params | `[channelBase]`, 8 channel slots | W1e |
 | 40 | `ne555` | `8` (vcc), `1` (gnd), then `2 3 4 5 6 7` (by id; NE555 record below) | the 13 IC params, with 7-9, 11 and 12 set to 0 | `[slotBase, 0 x 6]` | W1e |
-| 41 | `lm358` | `1..8` positional in catalog order: `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC` (AR:759-1017) | `[vcc_min, vcc_max, gain, r_out, i_src, i_snk, i_q]` (catalog `vcc_range`, `quiescent_current_a`; classic's defaults and `params` overrides, AR:75-137) | empty | W3-O (regime kernel, `devices::opamp`, operating-point law only: no pole or slew; not promoted) |
+| 41 | `lm358` | `1..8` positional in catalog order: `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC` (AR:759-1017) | `[vcc_min, vcc_max, gain, r_out, i_src, i_snk, i_q, gbw, slew]` (catalog `vcc_range`, `quiescent_current_a`; classic's defaults and `params` overrides, AR:75-137) | empty | W3-O..O4 (regime kernel, `devices::opamp`, a pole node per unit with the slew clamp, two internal unknowns; promoted W3-O4) |
 | 42 | `mcp6002` | as `lm358` | as `lm358` | empty | W3-O (as `lm358`) |
 | 43 | `lm386` | `1..8` positional: `GAIN, IN-, IN+, GND, OUT, VS, BYPASS, GAIN` (AR:1019-1174; 1, 7, 8 stamp nothing) | as `lm358`, `gain` = `params.gain ?? 20` | empty | W3-O (as `lm358`) |
 | 44 | `lm393` | `1..8` positional in catalog order: `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC` (by id, AR:1200-1235) | `[vcc_min, vcc_max, io_max]` (catalog `vcc_range`, `io_max`; compile/comparators.ts) | empty | W3-C (regime kernel, `devices::comparator`; not promoted) |
@@ -255,6 +255,33 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   whatever its size. The core commits at the located crossing (zero delay). Datasheet (TI SLCS005AH, rev. April 2025,
   p10): section 5.11 Switching Characteristics (LM393, VCC 5 V, RL 5.1 kohm to 5 V, CL 15 pF), response time 1.3 us typ
   for a 100 mV step with 5 mV overdrive, 0.3 us typ for a TTL-level step; neither engine models it.
+
+**Registered divergences, W3-O** (plan decision 7; classic unchanged, no figure is a bug outside its datasheet's range):
+
+- **Q-W3-O1, unpowered return.** Unpowered, classic returns an output's branch current to the datum; the kernel
+  returns it through the GND pin (identical when GND is on ground).
+- **Q-W3-O2, limit return sign.** Classic returns the voltage branch through the rail of the committed current's sign
+  (one accepted step of lag, AR:267-280); the kernel uses the iterate's sign (zero lag), as Q-W3-52.
+- **Q-W3-O3, the pole under coarse steps (R174).** Classic integrates the open-loop pole (`w_p = 2 pi GBW / A`, 10 Hz
+  on the lm358) by backward Euler at its step: `1 / (1 + lambda (1 + A beta))` of an edit's step, `lambda = w_p h`,
+  is left after the next step (0.40082 V against 0.39999 V at 1 ms in the lm358 skeleton). The core integrates the
+  continuous pole; it is judged against the unit's fine reference (`opAmpUnitReference`).
+- **Q-W3-O4, classic and the datasheet differ** (figures read from the PDFs):
+  - LM358 GBW: classic 1 MHz agrees with TI SNOSBT3J (p1, Features: 1 MHz unity gain); TI SLOS068AB gives 0.7 MHz
+    for the LM358 (p10, section 5.7) and 1.2 MHz for the LM358B (p6, section 5.5).
+  - LM358 VOL: classic GND + 20 mV is the maximum; the typical is 5 mV (SNOSBT3J p7, section 6.6, V+ 5 V, RL 10 kohm).
+  - LM358 quiescent current: classic 0.7 mA (SLOS068AB p10: 0.35 mA per amplifier, two); SNOSBT3J gives 0.5 mA typ,
+    1.2 mA max for all amplifiers (p7, section 6.6, V+ 5 V).
+  - MCP6002 swing: classic's 20 mV from each rail is inside the datasheet's 25 mV bound (Microchip DS20001733L p3,
+    DC table, VDD 5.5 V, 0.5 V overdrive).
+  - MCP6002 open-loop gain: classic 1e5 (100 dB) is below the 112 dB typical and above the 88 dB minimum
+    (DS20001733L p3).
+  - LM386 slew, swing and current limit: classic's 0.3 V/us, VS -/+ 0.5 V and 250 mA are not given in TI SNAS545D
+    (unverifiable).
+  - LM386 input resistance: 50 kohm (SNAS545D p5, section 6.5); classic's inputs draw nothing (a model omission).
+  - Agree: LM358 slew 0.3 V/us, VOH V+ - 1.5 V max, A_OL 100 V/mV, 40/20 mA source/sink (SLOS068AB p10, SNOSBT3J
+    p7); MCP6002 1 MHz, 0.6 V/us, 100 uA per amplifier, 23 mA, 1.8-6 V (DS20001733L p3-4); LM386 gain 20 (26 dB),
+    300 kHz at 6 V, 4 mA, 4-12 V, output biased to half the supply (SNAS545D p1, p5).
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's

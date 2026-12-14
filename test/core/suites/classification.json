@@ -15254,17 +15254,13 @@
         {
           "describe": "source/sink current limiting",
           "name": "recovers to bounded voltage operation in the solve where a limiting load is removed",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "lm358",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-O3: ran on the core and failed: after the 1 ohm load is removed (state kept by id) the core holds OUT1 at 1.95 V and draws 5.14 mA from VCC for the whole 100 us step (classic: 2.00 V, 0.70 mA; 6340 W0 on I(vcc)). Open: the hot-reload regime/pole state after a source limit. Was: Builds lm358, not on the core yet.",
-          "package": "W3-O",
-          "blockedBy": [
-            "W3-O"
-          ]
+          "reason": "W3-O4: the op-amp kernel (codes 41-43, core/src/devices/opamp.rs, compile/opamps.ts). Ran through the adapter on the core and passed; every element current after every step within W0 of classic (the classic shadow, ship-logs/w3o/shadow); OUT1 at the reload's 100 us step reads 1.99998 V against classic's 2.00236 V (1.13 W0): classic's backward Euler on the 10 Hz pole leaves (3.5 + lambda A 2)/(1 + lambda (1 + A)) = 2.00236 V, lambda = 6.3e-3, where the pole (tau 0.16 us) has settled (R174). Was (W3-O3): 1.95 V and 5.14 mA after the reload, a SOURCE <-> SINK limit ping-pong held as a duty; a limit is now left for the voltage branch (AR:203-256)."
         },
         {
           "describe": "output energy is returned to the package rails",

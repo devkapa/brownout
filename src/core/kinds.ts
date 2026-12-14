@@ -258,6 +258,15 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
   // (test/core/equivalence/unpromoted-kinds.ts).
   "tl431",
+  // W3-O4 (R174): every sample within W0 of its references: the closed forms at six cadences and the pole, slew and
+  // rail laws (core/src/solve/w3o_tests.rs), ngspice B-source decks of classic's law (test/core/opamp-ngspice.test.ts:
+  // five .op within 2.2e-7 W0, four .tran within 1.1e-4 of the swing RMS), their skeletons (the lm358 and mcp6002
+  // against the unit's fine reference, classic's 1 ms backward Euler on the pole being off it) and the wave4-opamps and
+  // opamp-dynamics suite cases on the core (16 portable; worst 0.78 W0 of classic, and 1.13 W0 where classic's backward
+  // Euler is 2.4 mV off the settled pole after a reload). No board fixture holds an op-amp.
+  "lm358",
+  "mcp6002",
+  "lm386",
 ]);
 
 /**
