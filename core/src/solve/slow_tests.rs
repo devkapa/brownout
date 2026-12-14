@@ -701,7 +701,11 @@ fn a_cc_rail_segment_under_a_load_ramp_re_drives_only_at_its_ends() {
     e.advance(1e-2 + 1e-6).unwrap();
     let n = e.stat(22) - before;
     assert!(e.voltages()[1] < 4.9999, "the rail went CC in the window: {}", e.voltages()[1]);
-    assert!(n <= 4.0, "{n} re-anchors in the 1 us window");
+    // RAMP10: its stress drive is re-driven where its bound reaches its
+    // rating (sqrt(20 * 0.1) = 1.41 V, crossed on the fall) and where it
+    // could cross back (a distance from it that grows as it moves away): 8
+    // in the window, still not one per 2 ns.
+    assert!(n <= 12.0, "{n} re-anchors in the 1 us window");
 }
 
 /// RAMP9: the long-ramp board: 5 V, 0.1 A into 100 uF, a 20 ohm with a
@@ -720,8 +724,14 @@ fn long_ramp_board() -> Program {
 /// from the published nets (readings, within W0 of classic, R172), not from
 /// the slow model's own drive. Richardson over `h` and `h/2` by the caller.
 fn long_ramp_reference(h: f64, checks: &[f64]) -> Vec<f64> {
+    one_pole_reference(&long_ramp_board(), h, checks)
+}
+
+/// [`long_ramp_reference`] for any board whose device 2 is a 20 ohm from
+/// net 1 to net 2 with a 100 C/W, 10 ms thermal record.
+fn one_pole_reference(board: &Program, h: f64, checks: &[f64]) -> Vec<f64> {
     let (r_theta, tau, r) = (100.0, 1e-2, 20.0);
-    let mut e = Engine::load(&long_ramp_board()).unwrap();
+    let mut e = Engine::load(board).unwrap();
     let ambient = e.device_state(2).unwrap()[0];
     let power = |e: &Engine| (e.voltages()[1] - e.voltages()[2]).powi(2) / r;
     let (mut temp, mut p0, mut k, mut out) = (ambient, power(&e), 0u64, Vec::new());
@@ -771,6 +781,67 @@ fn a_cc_rail_segment_under_a_long_load_ramp_re_drives_its_thermal_part_to_r130()
             close(got, reference[c], 1e-3 + 1e-3 * rise.abs(), &format!("T at {check} s, stops of {stop} s (Richardson {}, h {})", reference[c], fine[c]));
         }
     }
+}
+
+/// RAMP10: [`long_ramp_board`] with no thermal record, its resistor rated
+/// `p_max` (`rPower` = R, so its limit is `|V| = sqrt(R pMax)`): a
+/// stress-only drive on the CC ramp segment.
+fn long_ramp_rated_board(p_max: f64) -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, rating(2, p_max, 20.0)])
+}
+
+#[test]
+fn a_stress_only_drive_on_a_long_cc_ramp_raises_its_stress_where_it_crosses_its_rating() {
+    // RAMP10 A: CC throughout, the resistor carries 0.1 A (2 V) before the
+    // ramp and `0.1 A + C |p'|` = 0.105 A (2.1 V) once the rail's 2 ms lag
+    // has settled on the 50 V/s fall: `V = 2.1 - 0.1 e^(-(t - 10 ms)/2 ms)`.
+    // Rated for 2.05 V (0.2101 W), it crosses at 11.92 ms (the fine
+    // reference), inside the segment (10..60 ms), and its stress must start
+    // rising there (within one 2 ns floor step). On a9d197c the stress-only
+    // drive was held at the segment's start (2 V, under the rating) to the
+    // segment's end.
+    let level: f64 = 2.05;
+    let p_max = level * level / 20.0;
+    // Fine reference: the published device voltage at 1 us stops, the
+    // crossing interpolated linearly between the two around it.
+    let mut e = Engine::load(&long_ramp_rated_board(p_max)).unwrap();
+    e.advance(1.1e-2).unwrap();
+    let dv = |e: &Engine| e.voltages()[1] - e.voltages()[2];
+    let (mut t, mut v0, mut t_ref) = (1.1e-2, dv(&e), f64::NAN);
+    while t < 1.25e-2 {
+        let t1 = t + 1e-6;
+        e.advance(t1).unwrap();
+        let v1 = dv(&e);
+        if v0 < level && v1 >= level {
+            t_ref = t + (level - v0) / (v1 - v0) * 1e-6;
+            break;
+        }
+        (t, v0) = (t1, v1);
+    }
+    eprintln!("crossing: fine reference {t_ref:.9e} s");
+    assert!(t_ref > 1.1e-2 && t_ref < 1.25e-2, "the device crosses its rating mid-segment: {t_ref}");
+    // The engine's: the first end time `T` of one advance at which the
+    // stress is over 0 (bisected, a fresh engine each time).
+    let raised = |t_end: f64| {
+        let mut e = Engine::load(&long_ramp_rated_board(p_max)).unwrap();
+        e.advance(t_end).unwrap();
+        e.debug_solver().slow.stress(2).map_or(0.0, |s| s.value_at(t_end)) > 0.0
+    };
+    assert!(!raised(t_ref - 1e-6), "no stress before the crossing");
+    let (mut lo, mut hi) = (t_ref - 1e-6, 1.25e-2);
+    if raised(hi) {
+        while hi - lo > 1e-10 {
+            let mid = 0.5 * (lo + hi);
+            if raised(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+    }
+    eprintln!("stress raised from {hi:.9e} s ({:.3e} s after the reference)", hi - t_ref);
+    assert!(hi >= t_ref - 1e-9 && hi <= t_ref + 2.0 * crate::kernel::NO_PROGRESS_DT + 1e-9, "the stress rises at {hi} s, the device crosses its rating at {t_ref} s");
 }
 
 #[test]

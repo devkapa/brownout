@@ -1906,7 +1906,12 @@ impl PartitionedSolver {
                 self.pending_schedule.push((t, EventKind::Slow { device: DeviceId(dev as u32), token: token & !crate::events::SLOW_ANCHOR }));
             }
         }
-        if !backward && (wrote || force) {
+        // RAMP10: a drive held over a pin's known motion (a ramp segment, a
+        // running ramp's pin) is re-driven by its deadline even when this
+        // visit wrote nothing: under its stress limit, or at zero power, it
+        // is quiet now and not at the deadline (`moving_drive_by`).
+        let anchor = wrote || (!backward && drives.redrive_by.is_finite() && self.on_known_motion(i, now));
+        if !backward && (wrote || force || anchor) {
             let next = self.sw().reschedule(dev);
             if let Some((t, _, token)) = next {
                 // The token's top bit marks a re-anchor, so a device's own
@@ -1918,7 +1923,7 @@ impl PartitionedSolver {
             // event, which re-drives it anyway, and only for a drive this
             // visit wrote: a quiet device is not re-anchored.
             let by = drives.redrive_by.max(now + REDRIVE_MIN_DT);
-            if wrote && drives.redrive_by.is_finite() && next.is_none_or(|(t, _, _)| by < t) {
+            if anchor && drives.redrive_by.is_finite() && next.is_none_or(|(t, _, _)| by < t) {
                 let token = self.slow.token(dev) | crate::events::SLOW_ANCHOR;
                 self.pending_schedule.push((by, EventKind::Slow { device: DeviceId(dev as u32), token }));
             }
@@ -2477,7 +2482,7 @@ impl PartitionedSolver {
         }
         let v_at = c + sigma * seg.at(now);
         if seg.ramp != 0.0 {
-            return Some((ExpVoltage::new(v_at, 0.0, 1.0, now), self.ramp_redrive_by(i, v_at, sigma, c_rate, seg, now)));
+            return Some((ExpVoltage::new(v_at, 0.0, 1.0, now), self.ramp_redrive_by(i, n0, n1, v_at, sigma, c_rate, seg, now)));
         }
         let slope: f64 = seg.modes_at(now).iter().map(|&(_, s)| s.abs()).sum();
         let tol = DEVICE_TOL_V + DEVICE_TOL_REL * v_at.abs();
@@ -2485,34 +2490,92 @@ impl PartitionedSolver {
         Some((ExpVoltage::new(v_at, 0.0, 1.0, now), by))
     }
 
-    /// RAMP9 (R179): when thermal device `i`'s drive, held at `v` on a CC
-    /// rail segment a running ramp moves (`seg.ramp != 0`, no exact form),
-    /// must be re-driven: before the drive can move by more than its share
-    /// of the slow model's tolerance ([`Self::ramp_drive_width`], as a
-    /// voltage width `w`). A device with no thermal record keeps RAMP8's
-    /// hold to the segment's ends (its stress drive only; open for the
-    /// coordinator). The segment's motion from `now` is known: `u(now + τ) =
-    /// u(now) + u' τ - a (τ - φ_k(τ))`, `a = u' - ramp`, and the held pins
-    /// move at `c_rate` (a running ramp's node), so the device's voltage
-    /// moves by at most `B τ + A τ^2 / 2`, `B = |σ u' + c_rate|`, `A = |σ a|
-    /// k` (`0 <= τ - φ_k(τ) <= k τ^2 / 2`), and the deadline is that bound's
-    /// root at `w`. Not the slope bound `Σ|s_k|` of a segment without a ramp:
+    /// RAMP9 (R179): when device `i`'s drive between pins `(n0, n1)`, held
+    /// at `v` on a CC rail segment a running ramp moves (`seg.ramp != 0`, no
+    /// exact form), must be re-driven ([`Self::moving_drive_by`]). The
+    /// segment's motion from `now` is known: `u(now + τ) = u(now) + u' τ - a
+    /// (τ - φ_k(τ))`, `a = u' - ramp`, and the held pins move at `c_rate` (a
+    /// running ramp's node), so the device's voltage moves by at most `B τ +
+    /// A τ^2 / 2`, `B = |σ u' + c_rate|`, `A = |σ a| k` (`0 <= τ - φ_k(τ) <= k
+    /// τ^2 / 2`). Not the slope bound `Σ|s_k|` of a segment without a ramp:
     /// the exponential and the ramp's line oppose at a segment's start (the
     /// rail is still at the load), and summed they re-anchored every 2 ns
-    /// (250-500 per 1 us window on 50-psu). Bounded below by
-    /// [`REDRIVE_MIN_DT`] where it is scheduled; the segment itself ends at
-    /// the ramp's window end and a regime change, where
-    /// `note_rail_segment` re-drives.
-    fn ramp_redrive_by(&self, i: usize, v: f64, sigma: f64, c_rate: f64, seg: &crate::rails::CapSeg, now: f64) -> f64 {
-        if !self.slow_model.devs[i].thermal {
-            return f64::INFINITY;
-        }
-        let w = self.ramp_drive_width(i, v, now);
+    /// (250-500 per 1 us window on 50-psu). The segment itself ends at the
+    /// ramp's window end and a regime change, where `note_rail_segment`
+    /// re-drives.
+    #[allow(clippy::too_many_arguments)]
+    fn ramp_redrive_by(&self, i: usize, n0: usize, n1: usize, v: f64, sigma: f64, c_rate: f64, seg: &crate::rails::CapSeg, now: f64) -> f64 {
         let du = seg.slope_at(now);
         let b = (sigma * du + c_rate).abs();
         let a = (sigma * (du - seg.ramp)).abs() * seg.k;
+        self.moving_drive_by(i, n0, n1, v, b, a, now)
+    }
+
+    /// RAMP9/RAMP10: the instant device `i`'s drive between pins `(n0, n1)`,
+    /// held at `v` while its voltage moves by at most `b τ + a τ^2 / 2` in
+    /// `τ` from `now`, must be re-driven: that bound's root at the width `w`
+    /// the drive may move by. A thermal device's `w` is its share of the
+    /// slow model's tolerance ([`Self::ramp_drive_width`]). A stress drive
+    /// is a threshold, not an integral, under its limit (the integrator only
+    /// bleeds there): its `w` is the distance from `|v|` to the limit
+    /// ([`Self::stress_level`]), so the deadline is where the bound first
+    /// reaches the limit, from either side. A drive with neither is held
+    /// (infinity), as is one the bound never moves. Bounded below by
+    /// [`REDRIVE_MIN_DT`] where it is scheduled.
+    #[allow(clippy::too_many_arguments)]
+    fn moving_drive_by(&self, i: usize, n0: usize, n1: usize, v: f64, b: f64, a: f64, now: f64) -> f64 {
+        let mut w = if self.slow_model.devs[i].thermal { self.ramp_drive_width(i, v, now) } else { f64::INFINITY };
+        if let Some(level) = self.stress_level(i, n0, n1) {
+            w = w.min((v.abs() - level).abs());
+        }
+        if !(w < f64::INFINITY) {
+            return f64::INFINITY;
+        }
         let den = b + (b * b + 2.0 * a * w).sqrt();
         if den > 0.0 { now + 2.0 * w / den } else { f64::INFINITY }
+    }
+
+    /// RAMP10: whether static or fixed-pair device `i`'s drive is held over
+    /// a known motion with a deadline of [`Self::moving_drive_by`]: a CC rail
+    /// segment a running ramp moves.
+    fn on_known_motion(&self, i: usize, _now: f64) -> bool {
+        let sd = &self.slow_model.devs[i];
+        matches!(sd.class, Class::Static | Class::FixedPair) && self.hub.as_ref().and_then(|h| h.state.cap_seg.as_ref()).is_some_and(|s| s.ramp != 0.0)
+    }
+
+    /// RAMP10: the voltage across pins `(n0, n1)` of device `i` at which its
+    /// stress rate turns positive (`k V^2 = c`, as [`Self::drives`] builds
+    /// it): a resistor's `1/sqrt(k)`, a fuse's `rNormal iRating`, a pot
+    /// segment's `sqrt(r limit)`, a PTC's hold voltage (`iHold rNormal`)
+    /// untripped or its cool level tripped. Infinity for a rate that can
+    /// never turn positive; `None` for a kind with no such level.
+    fn stress_level(&self, i: usize, n0: usize, n1: usize) -> Option<f64> {
+        let sd = &self.slow_model.devs[i];
+        let positive = |x: f64| if x > 0.0 { x } else { f64::INFINITY };
+        match sd.kind {
+            kinds::RESISTOR if sd.p_max > 0.0 => {
+                let r = sd.record[0];
+                let k = if sd.r_power > 0.0 { sd.r_power / (r * r * sd.p_max) } else { 0.0 };
+                Some(if k > 0.0 { (1.0 / k).sqrt() } else { f64::INFINITY })
+            }
+            kinds::FUSE => {
+                use kinds::fuse_param::*;
+                Some(positive((sd.record[R_NORMAL] * sd.record[I_RATING]).abs()))
+            }
+            kinds::POTENTIOMETER | kinds::TRIMMER => {
+                use kinds::pot_param::*;
+                let params = self.live_params.get(&sd.program_device).map_or(sd.record.as_slice(), |p| p.as_slice());
+                let (r_cw, r_ccw, p_max) = (params[R_CW], params[R_CCW], sd.record[P_MAX]);
+                let r = if n0 == sd.nodes[0] && n1 == sd.nodes[1] { r_cw } else { r_ccw };
+                Some(positive((r * failures::pot_segment_limit(r, r_cw, r_ccw, p_max)).sqrt()))
+            }
+            kinds::PTC_FUSE => {
+                let e = self.slow.ptc(sd.device)?;
+                let p = e.params;
+                Some(positive(if e.tripped { p.cool_current_limit() * p.resistance(true) } else { p.i_hold * p.r_normal }))
+            }
+            _ => None,
+        }
     }
 
     /// The voltage width device `i`'s drive may move by from `v` inside a
