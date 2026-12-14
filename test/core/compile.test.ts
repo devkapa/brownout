@@ -495,16 +495,16 @@ describe("compileCircuit — unsupported-kind reasons", () => {
   it("dedupes repeated instances of the same unsupported kind on a synthetic circuit", () => {
     const c = circuit([
       part("r1", "resistor", ["a", "b"], { resistance: 100 }),
-      // zener_diode, not diode: the diode is on the core since W3-D1.
-      part("d1", "zener_diode", ["a", "k"]),
-      part("d2", "zener_diode", ["a", "k"]),
+      // speaker, not a diode: the diode (W3-D1) and the zener (W3-D2) are on the core.
+      part("d1", "speaker", ["a", "k"]),
+      part("d2", "speaker", ["a", "k"]),
       part("ic1", "totally_fake_ic_kind", ["a", "b"]),
     ]);
 
     const result = compileCircuit(c);
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.reasons).toEqual(["unsupported-kind:totally_fake_ic_kind", "unsupported-kind:zener_diode"].sort());
+      expect(result.reasons).toEqual(["unsupported-kind:totally_fake_ic_kind", "unsupported-kind:speaker"].sort());
     }
   });
 

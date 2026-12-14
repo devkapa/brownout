@@ -71,6 +71,49 @@ pub struct JunctionLaw {
     pub vtn: f64,
     pub is: f64,
     pub vsat: f64,
+    /// Which of classic's two junction laws (w3-classic-semantics.md 1.8).
+    /// `vtn`, `is` and `vsat` are the forward exponential of either form.
+    pub form: LawForm,
+}
+
+/// The junction law's form (W3-D2). Every LED-family junction and the W3-D1
+/// diodes are [`LawForm::Shockley`]; the zener and the TVS take one of the
+/// two breakdown forms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LawForm {
+    /// The guarded Shockley law (`shockleyDiodeCurrent`, EL:772-786).
+    Shockley,
+    /// Classic's breakdown law (`breakdownDiodeCurrent` / `stampBreakdownDiode`,
+    /// EL:815-852, 886-945): the guarded forward exponential in `vtn`, `is`,
+    /// `vsat` (`vSatF`) less the reverse knee: `iz_knee` at `v = -vz`, one
+    /// `vtnz` per e-fold, held at `vsatz` (`5 nZ Vt`) past the knee and
+    /// extended by its tangent.
+    Breakdown(Knee),
+    /// The bidirectional TVS (SC:235-270): two knees, at `+vz` and `-vz`, with
+    /// no forward Shockley term (`is` is 0 and unused).
+    Symmetric(Knee),
+}
+
+/// A breakdown knee: `iz_knee * exp(min(arg, vsatz) / vtnz)` plus the
+/// tangent past `vsatz`, `arg` the overdrive past `vz`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knee {
+    pub iz_knee: f64,
+    pub vtnz: f64,
+    pub vsatz: f64,
+    pub vz: f64,
+}
+
+impl Knee {
+    /// `(i, g)` of the knee at overdrive `arg`: classic's `iRev` / `gRev`
+    /// (EL:838-847), in classic's order of operations.
+    #[inline]
+    fn eval(&self, arg: f64) -> (f64, f64) {
+        let c = if arg > self.vsatz { self.vsatz } else { arg };
+        let e = (c / self.vtnz).exp();
+        let g = (self.iz_knee * e) / self.vtnz;
+        (self.iz_knee * e + g * (arg - self.vsatz).max(0.0), g)
+    }
 }
 
 impl JunctionLaw {
@@ -86,13 +129,146 @@ impl JunctionLaw {
             None => i_rated * (-vf / vtn).exp(),
         };
         let vsat = (40.0 * vtn).max(vf + 5.0 * vtn).min(80.0 * vtn);
-        JunctionLaw { vtn, is, vsat }
+        JunctionLaw { vtn, is, vsat, form: LawForm::Shockley }
+    }
+
+    /// A Shockley law from its three constants (test kernels and probes).
+    pub const fn shockley(vtn: f64, is: f64, vsat: f64) -> JunctionLaw {
+        JunctionLaw { vtn, is, vsat, form: LawForm::Shockley }
+    }
+
+    /// W3-D2: classic's breakdown law at ambient `t_c` (`zenerDiodeModel`,
+    /// SC:148-160; the unidirectional `tvsDiodeModel`, SC:221-234):
+    /// `Is_f = shockleyIsFromVf(junctionVf(vf25), iRated, nF, Vt)`, `vSatF =
+    /// 40 nF Vt` (no override, so a forward anchor above it is not honoured:
+    /// Q-W3-7, Q-W3-8), `nZ = 1`, `vSatZ = 5 Vt`.
+    pub fn breakdown(vf25: f64, i_rated: f64, n: f64, vz: f64, iz_knee: f64, t_c: f64) -> JunctionLaw {
+        let vt = thermal_voltage(t_c);
+        let vf = junction_forward_voltage(vf25, t_c);
+        let vtn = n * vt;
+        let is = i_rated * (-vf / vtn).exp();
+        let vtnz = 1.0 * vt;
+        JunctionLaw { vtn, is, vsat: 40.0 * vtn, form: LawForm::Breakdown(Knee { iz_knee, vtnz, vsatz: 5.0 * vtnz, vz }) }
+    }
+
+    /// W3-D2: the bidirectional TVS at ambient `t_c` (SC:235-270): knees at
+    /// `+-vbr`, `nZ = 1`, `vSatOver = 5 Vt`, no Shockley term.
+    pub fn symmetric(vbr: f64, iz_knee: f64, t_c: f64) -> JunctionLaw {
+        let vtnz = 1.0 * thermal_voltage(t_c);
+        JunctionLaw { vtn: vtnz, is: 0.0, vsat: 0.0, form: LawForm::Symmetric(Knee { iz_knee, vtnz, vsatz: 5.0 * vtnz, vz: vbr }) }
+    }
+
+    /// The forward exponential's `(i, g)` (classic's `iFwd`, `gFwd`).
+    #[inline]
+    fn forward(&self, v: f64) -> (f64, f64) {
+        let c = if v > self.vsat { self.vsat } else { v };
+        let e = (c / self.vtn).exp();
+        let g = (self.is * e) / self.vtn;
+        (self.is * (e - 1.0) + g * (v - self.vsat).max(0.0), g)
+    }
+
+    /// `(i, g)` of a breakdown form, GMIN excluded (classic's `id` and
+    /// `gFwd + gRev`, or `iPos - iNeg` and `gPos + gNeg`).
+    #[inline]
+    fn breakdown_eval(&self, v: f64) -> (f64, f64) {
+        match self.form {
+            LawForm::Breakdown(k) => {
+                let (i_f, g_f) = self.forward(v);
+                let (i_r, g_r) = k.eval(-(v + k.vz));
+                (i_f - i_r, g_f + g_r)
+            }
+            LawForm::Symmetric(k) => {
+                let (i_p, g_p) = k.eval(v - k.vz);
+                let (i_n, g_n) = k.eval(-(v + k.vz));
+                (i_p - i_n, g_p + g_n)
+            }
+            LawForm::Shockley => unreachable!(),
+        }
+    }
+
+    /// `dI/dv` (GMIN excluded) at `v`: the exponentials' slopes, held at
+    /// their guards (the tangents beyond).
+    pub fn slope(&self, v: f64) -> f64 {
+        match self.form {
+            LawForm::Shockley => self.is * (v.min(self.vsat) / self.vtn).exp() / self.vtn,
+            _ => self.breakdown_eval(v).1,
+        }
+    }
+
+    /// Whether the slope rises with `v` everywhere (the Shockley law); a
+    /// breakdown law's slope falls through its reverse knee.
+    pub fn monotone_slope(&self) -> bool {
+        matches!(self.form, LawForm::Shockley)
+    }
+
+    /// Bounds on the slope over `[lo, hi]` (`lo <= hi`). The forward and the
+    /// `+vz` knee slopes rise with `v` and the `-vz` knee's falls, so each
+    /// part's bound is at an end (W3-D2 Q-W3-10).
+    pub fn slope_range(&self, lo: f64, hi: f64) -> (f64, f64) {
+        match self.form {
+            LawForm::Shockley => (self.slope(lo), self.slope(hi)),
+            LawForm::Breakdown(k) => {
+                let (gf_lo, gf_hi) = (self.forward(lo).1, self.forward(hi).1);
+                let (gr_lo, gr_hi) = (k.eval(-(hi + k.vz)).1, k.eval(-(lo + k.vz)).1);
+                (gf_lo + gr_lo, gf_hi + gr_hi)
+            }
+            LawForm::Symmetric(k) => {
+                let (gp_lo, gp_hi) = (k.eval(lo - k.vz).1, k.eval(hi - k.vz).1);
+                let (gn_lo, gn_hi) = (k.eval(-(hi + k.vz)).1, k.eval(-(lo + k.vz)).1);
+                (gp_lo + gn_lo, gp_hi + gn_hi)
+            }
+        }
+    }
+
+    /// The least `|I|` over `[lo, hi]` (`lo <= hi`): the law rises with `v`,
+    /// so it is at an end, or 0 when the interval spans the zero crossing.
+    pub fn current_floor(&self, lo: f64, hi: f64) -> f64 {
+        if matches!(self.form, LawForm::Shockley) {
+            return if lo >= 0.0 {
+                self.current(lo)
+            } else if hi <= 0.0 {
+                -self.current(hi)
+            } else {
+                0.0
+            };
+        }
+        let (i_lo, i_hi) = (self.current(lo), self.current(hi));
+        if i_lo >= 0.0 {
+            i_lo
+        } else if i_hi <= 0.0 {
+            -i_hi
+        } else {
+            0.0
+        }
+    }
+
+    /// The voltage scale of the law's curvature: `|I''| <= |I'| / curve_vtn`
+    /// everywhere (each exponential's own `I'' = I' / VtN`, and 0 on its
+    /// tangent). `vtn` for the Shockley law.
+    pub fn curve_vtn(&self) -> f64 {
+        match self.form {
+            LawForm::Shockley => self.vtn,
+            LawForm::Breakdown(k) => self.vtn.min(k.vtnz),
+            LawForm::Symmetric(k) => k.vtnz,
+        }
+    }
+
+    /// The voltage scale of the law's rounding (`ulps * g * (scale + |v|)`):
+    /// `vtn` for the Shockley law; a knee's argument `v -+ vz` adds `vz`.
+    pub fn eval_scale(&self) -> f64 {
+        match self.form {
+            LawForm::Shockley => self.vtn,
+            LawForm::Breakdown(k) | LawForm::Symmetric(k) => self.vtn.max(k.vtnz) + k.vz.abs(),
+        }
     }
 
     /// `I(v)`, anode to cathode, GMIN excluded: the exponential below
     /// `vsat`, its tangent above (classic's `shockleyDiodeCurrent`,
     /// EL:772-786).
     pub fn current(&self, v: f64) -> f64 {
+        if !matches!(self.form, LawForm::Shockley) {
+            return self.breakdown_eval(v).0;
+        }
         let c = v.min(self.vsat);
         let e = (c / self.vtn).exp();
         self.is * (e - 1.0) + ((self.is * e) / self.vtn) * (v - self.vsat).max(0.0)
@@ -119,6 +295,11 @@ impl JunctionLaw {
     /// (classic's `stampDiodeShockley`, EL:693-742). The branch current
     /// anode to cathode is `g * (vA - vK) + ieq`.
     pub fn companion(&self, v_prev: f64) -> (f64, f64) {
+        if !matches!(self.form, LawForm::Shockley) {
+            // Classic's `g = gFwd + gRev + GMIN_D`, `ieq = id - (gFwd + gRev) v`.
+            let (id, gd) = self.breakdown_eval(v_prev);
+            return (gd + GMIN_D, id - gd * v_prev);
+        }
         let v = if v_prev > self.vsat { self.vsat } else { v_prev };
         let e = (v / self.vtn).exp();
         let gd = (self.is * e) / self.vtn;
@@ -221,6 +402,7 @@ pub fn junctions(device_index: usize, device: &Device, ambient_c: f64) -> Vec<Ju
         kinds::SEG7_CC | kinds::SEG7_CA => super::seg7::junctions(device_index, device, ambient_c),
         // W3-D1: a diode is the `led` case body without the light (devices/diode.rs).
         kinds::DIODE | kinds::SCHOTTKY_DIODE => super::diode::junctions(device_index, device, ambient_c),
+        kinds::ZENER_DIODE | kinds::TVS_DIODE => super::breakdown::junctions(device_index, device, ambient_c),
         _ => Vec::new(),
     }
 }
@@ -287,6 +469,7 @@ pub fn readout(device: &Device, junctions: &[Junction], voltages: &[f64], failed
         }
         kinds::SEG7_CC | kinds::SEG7_CA => super::seg7::readout(device, junctions, voltages, element_i, channels),
         kinds::DIODE | kinds::SCHOTTKY_DIODE => super::diode::readout(device, junctions, voltages, element_i),
+        kinds::ZENER_DIODE | kinds::TVS_DIODE => super::breakdown::readout(device, junctions, voltages, element_i),
         _ => {}
     }
 }
@@ -933,6 +1116,30 @@ impl crate::snapshot::HeapBytes for JunctionLaw {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vtn, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.is, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vsat, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.form, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for LawForm {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            LawForm::Shockley => 0,
+            LawForm::Breakdown(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            LawForm::Symmetric(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+        }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Knee {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.iz_knee, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vtnz, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vsatz, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vz, w); }
         n
     }
 }

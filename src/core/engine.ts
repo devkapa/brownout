@@ -233,7 +233,7 @@ const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdo
  * (compile/sources.ts). The `tl431` record carries the ambient as its own param (its `Vt`, compile/comparators.ts).
  * A part with a thermal record reads it too (`compiled.thermalDevices`).
  */
-const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "tl431", "battery_pack"]);
+const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "zener_diode", "tvs_diode", "tl431", "battery_pack"]);
 
 /**
  * Whether this is a development build, for diagnostics a production host must

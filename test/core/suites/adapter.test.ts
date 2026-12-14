@@ -42,7 +42,7 @@ const DIVIDER: SimCircuit = {
 // program, so this is exactly the "force a fallback" case the worker brief's
 // verify step asks for.
 const WITH_UNSUPPORTED_KIND: SimCircuit = {
-  components: [...DIVIDER.components, part("d1", "zener_diode", ["a", "k"], {})],
+  components: [...DIVIDER.components, part("d1", "speaker", ["a", "k"], {})],
   wires: [...DIVIDER.wires, wire("bottom", "b", "d1", "a"), wire("bottom", "b", "d1", "k")],
 };
 
@@ -202,7 +202,7 @@ describe("adapter.ts SimEngine — the no-silent-fallback detector", () => {
       thrown = err;
     }
     expect(thrown).toBeInstanceOf(CoreSuiteFellBackError);
-    expect((thrown as CoreSuiteFellBackError).reasons).toContain("unsupported-kind:zener_diode");
+    expect((thrown as CoreSuiteFellBackError).reasons).toContain("unsupported-kind:speaker");
   });
 
   it("also fires when coreSupportedKinds is narrowed below what a portable case needs", () => {

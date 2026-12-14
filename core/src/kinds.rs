@@ -53,6 +53,12 @@ pub const SEG7_CA: u32 = 34;
 /// (`led_param`, positional pins, no blob).
 pub const DIODE: u32 = 35;
 pub const SCHOTTKY_DIODE: u32 = 36;
+/// W3-D2: the zener and the TVS. Classic's `zenerDiodeModel` and
+/// `tvsDiodeModel` run the breakdown law (`stampBreakdownDiode`, EL:886-945;
+/// the bidirectional TVS its own symmetric body, SC:235-270), so both carry
+/// the `zener` record (`zener_param`, positional pins, no blob).
+pub const ZENER_DIODE: u32 = 37;
+pub const TVS_DIODE: u32 = 38;
 
 pub const NE555: u32 = 40;
 /// W3-C: the lm393 comparator, a device kernel (`devices::comparator`; D-K).
@@ -834,6 +840,20 @@ pub mod rgb_param {
 }
 
 /// `bicolor_led` params.
+/// `zener_diode` and `tvs_diode` params (W3-D2). The TVS carries its literal
+/// forward drop (`junctionVf(1.1)`, SC:232) in `VF` and `n` 1 in `N`, and
+/// `vbr` in `VZ`; the zener has `BIDIRECTIONAL` 0.
+pub mod zener_param {
+    pub const VF: usize = 0;
+    pub const N: usize = 1;
+    pub const I_RATED: usize = 2;
+    pub const VZ: usize = 3;
+    pub const IZ_KNEE: usize = 4;
+    pub const BIDIRECTIONAL: usize = 5;
+    pub const BURNT: usize = 6;
+    pub const COUNT: usize = 7;
+}
+
 pub mod bicolor_param {
     pub const VF1: usize = 0;
     pub const VF2: usize = 1;
@@ -850,6 +870,17 @@ pub mod seg7_param {
     pub const VF: usize = 0;
     pub const I_RATED: usize = 1;
     pub const COUNT: usize = 2;
+}
+
+fn zener_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    use zener_param::*;
+    if !(params[N] > 0.0) {
+        return Err(format!("zener n must be > 0, got {}", params[N]));
+    }
+    if !is_switch_value(params[BIDIRECTIONAL]) {
+        return Err(format!("zener bidirectional must be 0 or 1, got {}", params[BIDIRECTIONAL]));
+    }
+    burnt_check(params[BURNT])
 }
 
 fn burnt_check(burnt: f64) -> Result<(), String> {
@@ -1366,6 +1397,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: SCHOTTKY_DIODE, name: "schottky_diode", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: LM393, name: "lm393", pins: 8, pins_max: 8, params: crate::devices::comparator::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::comparator::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: TL431, name: "tl431", pins: 3, pins_max: 3, params: crate::devices::shunt_ref::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::shunt_ref::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ZENER_DIODE, name: "zener_diode", pins: 2, pins_max: 2, params: zener_param::COUNT, blob: BlobShape::Exact(0), check: zener_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: TVS_DIODE, name: "tvs_diode", pins: 2, pins_max: 2, params: zener_param::COUNT, blob: BlobShape::Exact(0), check: zener_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },

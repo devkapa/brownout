@@ -45,7 +45,7 @@ import {
 import { compileCombinationalIc } from "./ics.js";
 import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
-import { compileDiode } from "./diodes.js";
+import { compileBreakdownDiode, compileDiode } from "./diodes.js";
 import { compileLm393, compileTl431 } from "./comparators.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
@@ -695,6 +695,23 @@ export function compileCircuit(
       case "diode":
       case "schottky_diode": {
         const result = compileDiode(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+      // `zener_diode`, `tvs_diode` (codes 37, 38, W3-D2): the `zener` record, the
+      // breakdown law's reads (compile/diodes.ts).
+      case "zener_diode":
+      case "tvs_diode": {
+        const result = compileBreakdownDiode(built, openKeys, component);
         if (!result.ok) {
           reasons.add(result.reason);
           return;

@@ -92,7 +92,7 @@ const REACH_TRIES: u32 = 6;
 /// The junction law's `f'(v)`, GMIN excluded: the exponential's slope, held
 /// at `vsat` on the tangent.
 pub(crate) fn slope(law: &JunctionLaw, v: f64) -> f64 {
-    law.is * (v.min(law.vsat) / law.vtn).exp() / law.vtn
+    law.slope(v)
 }
 
 /// `sup y / (1 + y)^3` over `[lo, hi]`, `0 <= lo <= hi` (either may be
@@ -284,23 +284,21 @@ impl Port {
         // One junction: `v' = a / (1 + R g)`. Below the solve `|v'| <= a`;
         // above it `g` is past its value at the solve, so `v` rises no faster
         // than `a / (1 + R g(v))` there. Several: `|v'| <= alpha`.
-        let (lo, hi) = if self.single {
+        // A breakdown law's slope falls through its reverse knee, so its
+        // single port takes the plain `|v'| <= a` window (W3-D2).
+        let (lo, hi) = if self.single && self.law.monotone_slope() {
             (self.v - self.alpha * b, self.v + self.alpha * b / (1.0 + self.r_max * slope(&self.law, self.v)))
+        } else if self.single {
+            (self.v - self.alpha * b, self.v + self.alpha * b)
         } else {
             let w = self.dv.abs().max(self.alpha) * b;
             (self.v - w, self.v + w)
         };
-        let (g_lo, g_hi) = (slope(&self.law, lo), slope(&self.law, hi));
+        let (g_lo, g_hi) = self.law.slope_range(lo, hi);
         let a2 = self.alpha * self.alpha;
-        let k_v = self.node_scale * a2 * phi_sup(self.r_min * g_lo, self.r_max * g_hi) / self.law.vtn;
-        let k_a = a2 * psi_sup(g_lo, g_hi, self.r_psi) / self.law.vtn;
-        let i_min = if lo >= 0.0 {
-            self.law.current(lo)
-        } else if hi <= 0.0 {
-            -self.law.current(hi)
-        } else {
-            0.0
-        };
+        let k_v = self.node_scale * a2 * phi_sup(self.r_min * g_lo, self.r_max * g_hi) / self.law.curve_vtn();
+        let k_a = a2 * psi_sup(g_lo, g_hi, self.r_psi) / self.law.curve_vtn();
+        let i_min = self.law.current_floor(lo, hi);
         PortBound { k_v, k_a, g_hi, i_min }
     }
 }
@@ -611,7 +609,7 @@ impl Bound {
         let (pb, p) = (&ev.ports[j], &self.ports[j]);
         let e = 0.5 * b * b;
         let by_voltage = pb.g_hi * ev.k_v * e;
-        let by_current = (pb.g_hi * p.dv * p.dv / p.law.vtn + ev.k_a) * e;
+        let by_current = (pb.g_hi * p.dv * p.dv / p.law.curve_vtn() + ev.k_a) * e;
         let (fv, fi) = self.floor.junction(j, b);
         by_voltage.min(by_current) + pb.g_hi * fv + fi
     }
@@ -636,7 +634,7 @@ impl Bound {
             let mut k_s = crate::solve::static_part::NODE_RSHUNT_G * ev.k_v;
             for &j in &self.series[k] {
                 let (pb, p) = (&ev.ports[j], &self.ports[j]);
-                k_s += pb.g_hi * p.dv * p.dv / p.law.vtn + (pb.g_hi + crate::devices::led::GMIN_D) * ev.k_v;
+                k_s += pb.g_hi * p.dv * p.dv / p.law.curve_vtn() + (pb.g_hi + crate::devices::led::GMIN_D) * ev.k_v;
             }
             err = err.min(k_s * e);
         }
@@ -814,7 +812,7 @@ pub(crate) fn floors(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, b
         let v = pin_v(&j.anode, x, u, bnd) - pin_v(&j.cathode, x, u, bnd);
         let (g, _) = j.law.companion(v);
         for l in [bnd.local(&j.anode), bnd.local(&j.cathode)].into_iter().flatten() {
-            junction_rows[l] += ulps * g * (j.law.vtn + v.abs());
+            junction_rows[l] += ulps * g * (j.law.eval_scale() + v.abs());
         }
     }
     // A device kernel's rows likewise, by its gross terms (N2V item 6).
@@ -929,7 +927,7 @@ pub(crate) fn floors(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, b
         let fv = (f0 + eps * (va.abs() + vk.abs()), f1 + eps * (sa.abs() + sk.abs()));
         // The law's evaluation: its exponential less one cancels near 0 V,
         // so it rounds by ulps of `is e^(v/vtn) = gd vtn` as well as of `I`.
-        let fi = ulps * (i.abs() + g * (j.law.vtn + v.abs())) + FLOOR_ABS * A_ABS;
+        let fi = ulps * (i.abs() + g * (j.law.eval_scale() + v.abs())) + FLOOR_ABS * A_ABS;
         worst = worst.max((g * fv.0 + fi) / (A_ABS + REL * i.abs()));
         junction.push((fv, fi));
     }
@@ -1252,7 +1250,16 @@ fn hub_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd
         };
         b_max = reach;
         let mut hi = ext;
-        let g_hi: Vec<f64> = shape.junctions.iter().zip(&ends).map(|(j, &(_, _, v, dv))| slope(&j.law, v + dv.abs().max(m_v) * reach)).collect();
+        let g_hi: Vec<f64> = shape
+            .junctions
+            .iter()
+            .zip(&ends)
+            .map(|(j, &(_, _, v, dv))| {
+                let w = dv.abs().max(m_v) * reach;
+                // A breakdown law's slope is largest at either end (W3-D2).
+                if j.law.monotone_slope() { slope(&j.law, v + w) } else { j.law.slope_range(v - w, v + w).1 }
+            })
+            .collect();
         for (&(la, lk, _, _), &g) in ends.iter().zip(&g_hi) {
             add(&mut hi, la, lk, g);
         }
@@ -1770,15 +1777,9 @@ impl SupplyBound {
                     let f = el.forms[0];
                     let (v0, span) = (self.forms[f].c0, span0[f]);
                     let (lo, hi) = (v0 - span, v0 + span);
-                    let g_hi = slope(law, hi);
-                    eta.push(g_hi / law.vtn * y1[f] * y1[f]);
-                    let i_min = if lo >= 0.0 {
-                        law.current(lo)
-                    } else if hi <= 0.0 {
-                        -law.current(hi)
-                    } else {
-                        0.0
-                    };
+                    let g_hi = law.slope_range(lo, hi).1;
+                    eta.push(g_hi / law.curve_vtn() * y1[f] * y1[f]);
+                    let i_min = law.current_floor(lo, hi);
                     junction_at.push((g_hi, i_min));
                 }
                 ElemKind::Driver(curve) => {
