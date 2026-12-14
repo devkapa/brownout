@@ -128,6 +128,15 @@ pub fn is_board_part(kind: u32) -> bool {
     cfg!(feature = "avr") && kind.wrapping_sub(kinds::MAX7219) <= kinds::HD44780 - kinds::MAX7219
 }
 
+/// EDGEIC6c: the logic pins an IC stamps a pull-up branch on besides its
+/// output-capable ones (their nodes join its supply's partition as theirs
+/// do): an HD44780's connected lines but E (`[rs, e, d0..d7, rw]`; HD44780U
+/// ADE-207-272(Z) note 5, p.54), in pin order. None for any other kind.
+pub fn pullup_pins(ic: &IcRecord) -> impl Iterator<Item = usize> + '_ {
+    let count = if ic.kind == kinds::HD44780 { ic.logic.len() } else { 0 };
+    (0..count).filter(move |&i| i != 1 && !ic.logic[i].open)
+}
+
 /// Whether `kind` is an MCU board (codes 100-101, W4-AVR P2): an IC-family
 /// device whose supply is `5v`/`gnd` and whose logic pins are both read and
 /// driven by the running program (`devices::ics`, `Family::Avr`). Always

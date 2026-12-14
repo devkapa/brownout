@@ -139,12 +139,13 @@ pub const SSD1306: u32 = 97;
 pub const SERVO: u32 = 98;
 
 /// W4AVR-38: the HD44780 16x2 character LCD, the fifth board part: an
-/// IC-family record `[vdd, vss, rs, e, d0..d7]` (params the 13 IC params:
-/// its catalog power window gates the 200 ohm supply load, classic's
-/// `icPowerInfo`), blob `[slotBase, pinFlags x10, board + 1, pin x10]`: the
-/// board whose pins carry the bus and, per line in the record's order, its
-/// pin there (20: an open line). That board decodes the bus from the edges
-/// its host shows (`mcu::avr::hd44780`). Only with the `avr` feature.
+/// IC-family record `[vdd, vss, rs, e, d0..d7, rw]` (params the 13 IC params:
+/// its catalog power window gates the 200 ohm supply load and, EDGEIC6c, the
+/// line pull-ups, classic's `icPowerInfo`), blob `[slotBase, pinFlags x11,
+/// board + 1, pin x10]`: the board whose pins carry the bus and, per bus line
+/// in the record's order (R/W is no bus line: only its pull-up), its pin
+/// there (20: an open line). That board decodes the bus from the edges its
+/// host shows (`mcu::avr::hd44780`). Only with the `avr` feature.
 pub const HD44780: u32 = 99;
 
 /// W4AVR-39: the MAX7219 LED driver, the sixth board part: an IC-family
@@ -1221,7 +1222,7 @@ const SHAPES: &[KindShape] = &[
     #[cfg(feature = "avr")]
     KindShape { code: BMP280, name: "bmp280", pins: 2, pins_max: 2, params: bmp280_param::COUNT, blob: BlobShape::AtLeast(2), check: bmp280_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
-    KindShape { code: HD44780, name: "hd44780", pins: 12, pins_max: 12, params: ic_param::COUNT, blob: BlobShape::Exact(22), check: hd44780_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: HD44780, name: "hd44780", pins: 13, pins_max: 13, params: ic_param::COUNT, blob: BlobShape::Exact(23), check: hd44780_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: MAX7219, name: "max7219", pins: 5, pins_max: 5, params: ic_param::COUNT, blob: BlobShape::Exact(8), check: max7219_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]

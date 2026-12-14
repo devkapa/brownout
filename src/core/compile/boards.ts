@@ -366,9 +366,10 @@ function onRail(ctx: KindCompileContext, node: number): boolean {
 
 /**
  * The HD44780 16x2 character LCD (W4AVR-38), as classic's digital-ics.ts `hd44780Model` has it: an `hd44780` record
- * `[vdd, vss, rs, e, d0..d7]` whose one driver is its 200 ohm VDD-VSS supply load while its IC power window holds
- * (`Family::Part`), and the board link in its blob after the ten pin flags: `[board component + 1, pin x10]`, each bus
- * line's I/O pin on that board (20 for an open data line, which keeps its level on classic's event path; W4AVR-42, 21
+ * `[vdd, vss, rs, e, d0..d7, rw]` whose drivers are its 200 ohm VDD-VSS supply load and (EDGEIC6c) a pull-up from VDD
+ * on each connected line but E, while its IC power window holds (`Family::Part`; R/W is in the record for its pull-up
+ * alone), and the board link in its blob after the eleven pin flags: `[board component + 1, pin x10]`, each bus
+ * line's I/O pin on that board (20 for an open data line, HIGH by its pull-up on both paths, EDGEIC6c; W4AVR-42, 21
  * for a data line on a rail: ground or a board's 5V, 3V3 or GND, read at its volts as classic samples it). That board
  * decodes the bus from its own cycle-ordered edges (classic's `mergedDisplayEvents` replay). Declined
  * (`topology:hd44780-bus`): RS or E open, or any other connected line not on exactly one I/O pin of the one board the others
@@ -376,7 +377,7 @@ function onRail(ctx: KindCompileContext, node: number): boolean {
  */
 export function compileHd44780Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
   const declared = new Set(component.pins.map((p) => p.id));
-  if (!["vdd", "vss", ...HD44780_BUS].every((id) => declared.has(id))) {
+  if (!["vdd", "vss", ...HD44780_BUS, "rw"].every((id) => declared.has(id))) {
     ctx.reasons.add(`topology:ic-pins:${component.id}`);
     return;
   }
@@ -422,9 +423,9 @@ export function compileHd44780Kind(ctx: KindCompileContext, component: SimCompon
   ctx.addComponentDevice(component, {
     kindCode: CORE_KIND_CODES.hd44780,
     componentIndex,
-    pins: [vdd, vss, ...bus],
+    pins: [vdd, vss, ...bus, ctx.pin(component.kind, component.id, "rw")],
     params: icBaseParams(component),
-    blob: [ctx.digitalSlots.count, ...HD44780_BUS.map(() => 0), board + 1, ...pins],
+    blob: [ctx.digitalSlots.count, ...HD44780_BUS.map(() => 0), 0, board + 1, ...pins],
   });
 }
 

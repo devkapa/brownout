@@ -85,6 +85,11 @@ pub enum DriverStage {
 /// Classic `AVR_PULLUP_R` (sim-engine.ts), ohms.
 pub const PULLUP_R: f64 = 35_000.0;
 
+/// EDGEIC6c: a `Pullup` driver's `conductance` marking an HD44780 line's
+/// pull-up, whose conductance follows the LCD's supply
+/// (`digital::power::hd44780_pullup_curve`) rather than a fixed value.
+pub const HD44780_PULLUP: f64 = -1.0;
+
 /// The pure inertial-cancellation FSM (spec section 2.4) and the token
 /// bookkeeping that lets a superseded `Commit` event be recognised and
 /// dropped, lazily, when it is eventually popped (events.rs's contract).

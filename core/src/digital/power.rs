@@ -387,6 +387,19 @@ impl SupplyCurve {
     }
 }
 
+/// EDGEIC6c: an HD44780 line's pull-up MOS (HD44780U, ADE-207-272(Z) Rev
+/// 0.0, DC characteristics: -Ip typical 50 uA at VCC = 3 V, p.48, and 125 uA
+/// at VCC = 5 V, p.51; on DB0-DB7, RS and R/W, none on E, note 5 p.54) as the
+/// conductance to VCC that passes the typical current with its line at 0 V,
+/// `I(vs) / vs`: `I` linear in VCC between the two figures (`alpha + beta /
+/// vs` on the middle piece) and held at each end outside them. A resistor
+/// rather than a current source: the MOS's current falls to 0 as its line
+/// nears VCC, where a source would push a high-Z line past it. Classic
+/// digital-ics.ts `hd44780PullupConductance`.
+pub fn hd44780_pullup_curve() -> SupplyCurve {
+    SupplyCurve { kinks: [3.0, 5.0], pieces: [(0.0, 50e-6), (37.5e-6, -62.5e-6), (0.0, 125e-6)] }
+}
+
 /// `1 / ic_power(..).r_out` as a [`SupplyCurve`]: `vs / (4 io_max)` clamped
 /// to `[GATE_R_OUT, 1000]`, or `GATE_R_OUT` with no `io_max`.
 pub fn r_out_curve(ic: &IcRecord) -> SupplyCurve {

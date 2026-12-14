@@ -2319,7 +2319,36 @@ fn board_part_current(power: &digital::power::IcPower, ic: &digital::IcRecord, i
     // rest) counts while it is switched in. W4AVR-42: a servo's idle load
     // too is switched (off while its moving one is on).
     let first_always = ic.kind != crate::kinds::SERVO;
-    ids.iter().enumerate().filter(|&(k, &id)| (k == 0 && first_always) || drivers[id as usize].committed() == Some(crate::events::Mode::Low)).map(|(_, &id)| power.weight * drivers[id as usize].conductance * v).sum()
+    ids.iter()
+        .enumerate()
+        .map(|(k, &id)| {
+            let d = &drivers[id as usize];
+            // EDGEIC6c: an HD44780 line's pull-up draws from `vcc` into its
+            // line (HIGH), or across the supply from a datum line (LOW).
+            if d.conductance == crate::drivers::HD44780_PULLUP {
+                let g = power.weight * hd44780_pullup_g(power.vs);
+                return match d.committed() {
+                    Some(crate::events::Mode::High) => g * (voltages[ic.vcc.node] - voltages[d.node]),
+                    Some(crate::events::Mode::Low) => g * v,
+                    _ => 0.0,
+                };
+            }
+            if (k == 0 && first_always) || d.committed() == Some(crate::events::Mode::Low) {
+                power.weight * d.conductance * v
+            } else {
+                0.0
+            }
+        })
+        .sum()
+}
+
+/// EDGEIC6c: an HD44780 pull-up's conductance at the LCD's supply `vs`
+/// (`digital::power::hd44780_pullup_curve`). Cold: no logic IC has one.
+#[cold]
+#[inline(never)]
+fn hd44780_pullup_g(vs: f64) -> f64 {
+    let (a, b) = digital::power::hd44780_pullup_curve().piece(vs);
+    a + b / vs
 }
 
 /// [`ic_driver_branches`] for every stage but `Logic`: a 555's two, and an
@@ -2331,7 +2360,14 @@ fn stage_branches(power: &digital::power::IcPower, driver: &Driver, ic: &digital
     if driver.stage == DriverStage::Pullup {
         // A board part's supply load (W4AVR-30, the DHT's 10 kohm) carries
         // its own conductance; a board pin's pull-up leaves it 0.
-        let g = if driver.conductance > 0.0 { power.weight * driver.conductance } else { power.weight / crate::drivers::PULLUP_R };
+        // EDGEIC6c: an HD44780 line's pull-up follows the LCD's supply.
+        let g = if driver.conductance > 0.0 {
+            power.weight * driver.conductance
+        } else if driver.conductance == crate::drivers::HD44780_PULLUP {
+            power.weight * hd44780_pullup_g(power.vs)
+        } else {
+            power.weight / crate::drivers::PULLUP_R
+        };
         let branch = match driver.committed() {
             Some(Mode::High) if !driver.open_collector => Some((ic.vcc.node, g)),
             Some(Mode::Low) => Some((ic.gnd.node, g)),
@@ -2368,6 +2404,8 @@ fn unweighted_driver_curves(driver: &Driver, ic: &digital::IcRecord) -> [Option<
         // LOW is a datum pull-up seen from its `5v` end (devices::ics
         // `datum_pullup`, W4AVR-23).
         DriverStage::Pullup => match driver.committed() {
+            // EDGEIC6c: an HD44780 line's pull-up is a curve in its supply.
+            Some(Mode::High | Mode::Low) if driver.conductance == crate::drivers::HD44780_PULLUP => [Some(digital::power::hd44780_pullup_curve()), None],
             Some(Mode::High | Mode::Low) => [Some(digital::power::SupplyCurve::constant(if driver.conductance > 0.0 { driver.conductance } else { 1.0 / crate::drivers::PULLUP_R })), None],
             _ => [None, None],
         },

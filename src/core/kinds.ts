@@ -634,7 +634,7 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.bmp280, { pins: 2, pinsMax: 2, params: CORE_IC_PARAM_COUNT + 3, blob: { atLeast: 2 }, liveParams: [] }],
   // W4AVR-34: `[vcc, gnd]`, the 13 IC params then `[address, height, externalVcc]`, blob as the BMP280's.
   [CORE_KIND_CODES.ssd1306, { pins: 2, pinsMax: 2, params: CORE_IC_PARAM_COUNT + 3, blob: { atLeast: 2 }, liveParams: [] }],
-  [CORE_KIND_CODES.hd44780, { pins: 12, pinsMax: 12, params: CORE_IC_PARAM_COUNT, blob: { exact: 22 }, liveParams: [] }],
+  [CORE_KIND_CODES.hd44780, { pins: 13, pinsMax: 13, params: CORE_IC_PARAM_COUNT, blob: { exact: 23 }, liveParams: [] }],
   [CORE_KIND_CODES.max7219, { pins: 5, pinsMax: 5, params: CORE_IC_PARAM_COUNT, blob: { exact: 8 }, liveParams: [] }],
   [CORE_KIND_CODES.servo, { pins: 3, pinsMax: 3, params: CORE_IC_PARAM_COUNT + CORE_SERVO_PARAM_COUNT, blob: { exact: 4 }, liveParams: [] }],
   [CORE_KIND_CODES.voltage_source, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],

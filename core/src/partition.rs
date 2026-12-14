@@ -467,6 +467,8 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             // one: partition membership is fixed at load regardless of
             // whether the IC happens to be powered at that instant).
             .chain(ic.logic.iter().filter(|p| p.open && p.floating_input && !p.open_high).map(|p| p.node))
+            // EDGEIC6c: an HD44780's line pull-ups stamp from its `vdd`.
+            .chain(digital::pullup_pins(&ic).map(|i| ic.logic[i].node))
             .filter(|&node| fixed[node].is_none());
         for node in free_driver_pull_nodes {
             for &supply in &free_supply {
@@ -1026,7 +1028,7 @@ fn ramp_nonlinear_readers(program: &Program, local_index: &[Option<(usize, usize
         let ramp_supply = supplies.iter().any(|&s| ramp_node[s]);
         let moving_supply = ramp_supply || supplies.iter().any(|&s| Some(s) == rail || part(s).is_some_and(|p| hub[p]));
         if ramp_supply {
-            let stamped = digital::output_capable(ic.kind).iter().map(|&i| ic.logic[i].node).chain(ic.logic.iter().filter(|pin| pin.open && pin.floating_input && !pin.open_high).map(|pin| pin.node)).chain(supplies);
+            let stamped = digital::output_capable(ic.kind).iter().map(|&i| ic.logic[i].node).chain(ic.logic.iter().filter(|pin| pin.open && pin.floating_input && !pin.open_high).map(|pin| pin.node)).chain(digital::pullup_pins(&ic).map(|i| ic.logic[i].node)).chain(supplies);
             for p in stamped.filter_map(part) {
                 out[p] = true;
             }
@@ -1077,13 +1079,15 @@ fn partition_reads(program: &Program, partitions: &[Vec<usize>], local_index: &[
                 let mut touched: Vec<usize> = Vec::new();
                 touched.extend(output_capable.iter().filter_map(|&i| part(ic.logic[i].node)));
                 touched.extend(ic.logic.iter().filter(|pin| pin.open && pin.floating_input && !pin.open_high).filter_map(|pin| part(pin.node)));
+                // EDGEIC6c: an HD44780's pulled-up lines read its `vdd`.
+                touched.extend(digital::pullup_pins(&ic).filter_map(|i| part(ic.logic[i].node)));
                 let supply_parts: Vec<usize> = [ic.vcc.node, ic.gnd.node].into_iter().filter_map(part).collect();
                 touched.extend(&supply_parts);
                 for &p in &touched {
                     reads[p].extend(&supplies);
                 }
                 for &p in &supply_parts {
-                    reads[p].extend(output_capable.iter().map(|&i| ic.logic[i].node).filter(|&node| node != 0 && non_free(node)));
+                    reads[p].extend(output_capable.iter().map(|&i| ic.logic[i].node).chain(digital::pullup_pins(&ic).map(|i| ic.logic[i].node)).filter(|&node| node != 0 && non_free(node)));
                 }
             }
             _ => {}
