@@ -66,9 +66,16 @@ pub struct HubBlock {
 /// factorization, or `Err(())` if a pivot is exactly zero or non-finite
 /// (singular or numerically unusable) — the caller turns that into
 /// `ERR_SOLVE_FAILED` (-4).
-pub fn lu_factor(mut a: Vec<f64>, n: usize) -> Result<LuFactorization, ()> {
+pub fn lu_factor(a: Vec<f64>, n: usize) -> Result<LuFactorization, ()> {
+    lu_factor_with(a, n, vec![0usize; n])
+}
+
+/// [`lu_factor`] writing its pivots into `piv` (any length; resized to `n`),
+/// so a caller that recycles buffers allocates nothing (RAMP6).
+pub fn lu_factor_with(mut a: Vec<f64>, n: usize, mut piv: Vec<usize>) -> Result<LuFactorization, ()> {
     debug_assert_eq!(a.len(), n * n);
-    let mut piv = vec![0usize; n];
+    piv.clear();
+    piv.resize(n, 0);
 
     for k in 0..n {
         let mut best_row = k;
@@ -209,6 +216,17 @@ pub const HUB_MIN_N: usize = 32;
 /// [`lu_factor_hub`] splits only when its blocks' summed cubes are at most
 /// this fraction of the whole's.
 const HUB_WORK_FRACTION: f64 = 0.25;
+
+impl LuFactorization {
+    /// The matrix and pivot buffers, for reuse (RAMP6); `None` for a hub
+    /// block factorization, whose buffers are its blocks'.
+    pub fn into_buffers(self) -> Option<(Vec<f64>, Vec<usize>)> {
+        if self.hub.is_some() {
+            return None;
+        }
+        Some((self.a, self.piv))
+    }
+}
 
 impl LuFactorization {
     /// Solves `A x = b` for the `A` this factorization came from, in place
