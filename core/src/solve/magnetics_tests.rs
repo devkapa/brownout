@@ -15,7 +15,6 @@ use crate::engine::Engine;
 use crate::error::ERR_UNSUPPORTED_TOPOLOGY;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
-use crate::solve::stepped;
 
 fn pin(node: usize) -> PinRecord {
     PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 }
@@ -315,12 +314,53 @@ fn a_coupled_inductor_whose_primary_a_sine_fixes_steps_its_free_secondary() {
         exact(&format!("elementI is winding 1's current at {t:e}"), e.currents()[1], state[0]);
         // The sine carries winding 1's current (KCL at node 1).
         exact(&format!("the sine's current at {t:e}"), e.currents()[0], -state[0]);
-        // Winding 1's current is the step controller's integral of v1 / L1:
-        // within 1e-3 of the swing (the controller's relative tolerance,
-        // `stepped::REL_TOL`), not W0 of the truth where it crosses zero
-        // (core/README.md, divergence row P0-MAG-1).
+        // P0MAG2: winding 1's current is its fixed winding's flux, the sine's
+        // integral over L1 (less M/L1 of winding 2's move), so it is held to
+        // W0 of the closed form, where the truth is 0 at each period's end
+        // (W0 1 nA) as everywhere else. The step controller's integral was
+        // 6.3e-4 of the swing off (1.2e5 W0 at 3 ms).
         let i1 = (1.0 - (w * t).cos()) / (w * 1e-3);
-        assert!((state[0] - i1).abs() <= stepped::REL_TOL * 2.0 / (w * 1e-3), "i1 at {t:e}: got {:e}, want {i1:e}", state[0]);
+        w0_i(&format!("i1 at {t:e}"), state[0], i1);
+    }
+}
+
+/// P0MAG2: the same primary fed through the headless runner's host steps
+/// (every 50 us for 3 ms, magnetics-crystal's sampling), so the stepped
+/// partition's own step control sets the steps: winding 1's current is W0 of
+/// `(1 - cos wt) / (w L1)` at every sample, its zero crossings included.
+#[test]
+fn a_sine_driven_primarys_current_is_within_w0_at_every_host_sample() {
+    let w = 2.0 * std::f64::consts::PI * 1000.0;
+    for options in [Options::default(), trap()] {
+        let p = program(3, vec![sine_source(0, 1), dev(kinds::COUPLED_INDUCTOR, 1, &[1, 0, 2, 0], vec![1e-3, 4e-3, 0.8, 0.0, 0.0])], options);
+        let mut e = Engine::load(&p).unwrap();
+        for k in 1..=60 {
+            let t = k as f64 * 50e-6;
+            e.advance(t).unwrap();
+            let state = e.device_state(1).unwrap().to_vec();
+            let i1 = (1.0 - (w * t).cos()) / (w * 1e-3);
+            w0_i(&format!("i1 at {t:e} (integration {})", options.integration), state[0], i1);
+            w0_v(&format!("v2 at {t:e} (integration {})", options.integration), e.voltages()[2], 1.6 * (w * t).sin());
+        }
+    }
+}
+
+/// coupled-inductor-transient's open secondary on the core (P0MAG2): 5 V
+/// through 200 ohm into winding 1 (1 mH), winding 2 (4 mH, k 0.8) open, so
+/// only the node shunt loads it and `v2 = (M / L1) v1` at every step, held
+/// to the TS case's own `1e-6 + 1e-6 |v1|`. The floor step after the load
+/// seed landed the shunt's 8 pA in one backward Euler solve, `L' di / h` =
+/// 1.15e-6 V on the winding, which the trapezoid kept at every step.
+#[test]
+fn an_open_secondary_follows_m_over_l1_of_the_primary_from_load() {
+    for options in [Options::default(), trap()] {
+        let p = program(4, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 200.0), dev(kinds::COUPLED_INDUCTOR, 2, &[2, 0, 3, 0], vec![1e-3, 4e-3, 0.8, 0.0, 0.0])], options);
+        let mut e = Engine::load(&p).unwrap();
+        for k in 1..=40 {
+            e.advance(k as f64 * 5e-7).unwrap();
+            let (v1, v2) = (e.voltages()[2], e.voltages()[3]);
+            assert!((v2 - 1.6 * v1).abs() <= 1e-6 + 1e-6 * v1.abs(), "step {k} (integration {}): v1 = {v1:e}, v2 = {v2:e}, off {:e}", options.integration, v2 - 1.6 * v1);
+        }
     }
 }
 
@@ -984,4 +1024,3 @@ fn a_cc_rail_seed_counts_the_winding_on_its_capacitor_cluster() {
         w0_i(&format!("winding at {t:e}"), i, i_x);
     }
 }
-

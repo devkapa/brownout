@@ -1025,6 +1025,18 @@ fn take_trbdf2(
         let params = live_params.get(&th.device_index).unwrap_or(&th.params);
         b.vc[slot] = thermistor_next(params, a.vc[slot], b.i[slot], (1.0 - g) * h);
     }
+    // P0MAG2: a winding a moving source fixes ends at its flux over the
+    // second stage's real interval `(1 - g) h` from the first stage's end
+    // currents, as the first stage's did over `g h`; the BDF2 history `vh`
+    // is no current at an instant to start a flux from.
+    let nl = shape.capacitors.len() + shape.inductors.len();
+    if !shape.coupled.is_empty() {
+        let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at);
+        for (j, m) in shape.coupled.iter().enumerate() {
+            let slot = nl + 2 * j;
+            fixed_winding_by_flux(m, (1.0 - g) * h, &a.vc[slot..slot + 2], &bnd, &mut b.vc[slot..slot + 2]);
+        }
+    }
     b.stage = Some(Box::new(TrBdf2Stage { h_g: g * h, x_g: a.x, i_g: a.i, h_2, vh, u_g: a.u }));
     Ok(b)
 }
@@ -2907,6 +2919,35 @@ fn stamp_coupled(size: usize, a: &mut [f64], b: &mut [f64], pins: &[DynPin; 4], 
     }
 }
 
+/// P0MAG2: a coupled inductor's winding whose two pins a moving source fixes
+/// (a sine or pulse straight across it) ends the step at its flux, not at
+/// the companion's quadrature of its voltage: `v_w = L_w di_w/dt + M di_o/dt`
+/// with no winding resistance integrates exactly to `i_w = i_w0 + (flux /
+/// L_w) - (M / L_w) (i_o - i_o0)`, the flux the sources' own integral over
+/// the step ([`Bnd::moving_fixed_flux`]), `i_o` the other winding's end
+/// current the step solved. The companion's trapezoid of `v_w` was 6.3e-4 of
+/// the swing off under a 1 kHz sine (1.2e5 W0 at a zero crossing, P0-MAG-1);
+/// the flux carries no error of its own, and none accumulates. A winding
+/// with resistance (its current is no flux alone), one the solve sets, and
+/// one across a constant pair (each companion integrates that exactly) keep
+/// the companion's current. `from` and `end` are the pair's winding-current
+/// slots at the step's start and end.
+pub(crate) fn fixed_winding_by_flux(m: &DynCoupled, h: f64, from: &[f64], bnd: &Bnd, end: &mut [f64]) {
+    use crate::kinds::coupled_param as cp;
+    let mutual = passives::coupled_mutual(&m.params);
+    for (w, l, dcr) in [(0, m.params[cp::L1], m.params[cp::DCR1]), (1, m.params[cp::L2], m.params[cp::DCR2])] {
+        // As the companions read them: a winding under 1e-12 H is 1e-12 H, a
+        // non-finite or negative resistance none.
+        let l = l.max(1e-12);
+        if dcr.is_finite() && dcr > 0.0 {
+            continue;
+        }
+        let Some(flux) = bnd.moving_fixed_flux(&m.pins[2 * w], &m.pins[2 * w + 1], h) else { continue };
+        let o = 1 - w;
+        end[w] = from[w] + flux / l - (mutual / l) * (end[o] - from[o]);
+    }
+}
+
 /// Every state device past the capacitors (W1h H4b, H4c) over a step of `h`
 /// from `(vc_from, i_prev)`: each inductor's companion (its core-loss shunt is
 /// in the linear base, `solve::shunts`), each coupled inductor's 2x2, and each
@@ -2965,6 +3006,9 @@ fn state_device_ends(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h
         let (i1, i2) = cc.winding_currents(v1, v2);
         vc[slot] = i1;
         vc[slot + 1] = i2;
+        if h != SEED_H {
+            fixed_winding_by_flux(m, h, &vc_from[slot..slot + 2], bnd, &mut vc[slot..slot + 2]);
+        }
         i[slot] = v1;
         i[slot + 1] = v2;
     }
@@ -8284,8 +8328,22 @@ fn attempt_step(
     if let Some(c) = coarse_x {
         c.extend_from_slice(&coarse.x);
     }
-    if at_floor {
+    // P0MAG2: a floor step of a partition holding a winding commits its two
+    // backward Euler halves, not the one plain step. A seed leaves each
+    // winding's current at rest while the network it solved draws a node
+    // shunt's current through it (an open secondary's 1e-12 S: 8 pA under
+    // 8 V); the floor step after the seed lands that current, and one
+    // backward Euler solve puts the landing on the winding as its end
+    // voltage, `L' di / h` (1.15e-6 V on coupled-inductor-transient's open
+    // secondary, L' = L2 (1 - k^2), 8 pA over 10 ns), which the trapezoid,
+    // undamped on that mode, then kept at every step. The second half starts
+    // from the landed current, so its end voltage is the network's: the
+    // landing is gone in one L-stable solve.
+    if at_floor && !(method == Method::Be && (!shape.inductors.is_empty() || !shape.coupled.is_empty())) {
         return Ok((coarse, ratio, None, ringing, rest));
+    }
+    if at_floor {
+        return Ok((fine, ratio, Some(mid), ringing, rest));
     }
     // CAPERR2 (R136): a linear trapezoid step commits the Richardson
     // extrapolation of the two solves it already made, where the stability

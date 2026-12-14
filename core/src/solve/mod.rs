@@ -1381,6 +1381,35 @@ impl<'a> Bnd<'a> {
         self.values[node]
     }
 
+    /// P0MAG2: the flux `integral of (v_a - v_b) dt` over the `h` that ends
+    /// at the instant [`Self::at_time`] named, when both pins are fixed
+    /// (neither is a local unknown nor the hub rail's line) and a running
+    /// ramp or waveform moves at least one: by 5-point Gauss-Legendre on the
+    /// sources' own values, exact to degree 9 (a sine's step error is
+    /// `(w h)^10`). `None` otherwise, where a fixed pair is constant over the
+    /// step and every companion already integrates it exactly.
+    pub(crate) fn moving_fixed_flux(&self, a: &DynPin, b: &DynPin, h: f64) -> Option<f64> {
+        if self.local(a).is_some() || self.local(b).is_some() {
+            return None;
+        }
+        if self.lin.is_some_and(|(n, ..)| n == a.node || n == b.node) {
+            return None;
+        }
+        let (ramps, t) = self.ramps?;
+        if ramps.value(a.node, t, self.values).is_none() && ramps.value(b.node, t, self.values).is_none() {
+            return None;
+        }
+        const X: [f64; 5] = [0.0, -0.538_469_310_105_683_1, 0.538_469_310_105_683_1, -0.906_179_845_938_664, 0.906_179_845_938_664];
+        const W: [f64; 5] = [0.568_888_888_888_888_9, 0.478_628_670_499_366_5, 0.478_628_670_499_366_5, 0.236_926_885_056_189_1, 0.236_926_885_056_189_1];
+        let at = |node: usize, s: f64| ramps.value(node, s, self.values).unwrap_or(self.values[node]);
+        let mid = t - 0.5 * h;
+        let flux = X.iter().zip(&W).map(|(&x, &w)| {
+            let s = mid + 0.5 * h * x;
+            w * (at(a.node, s) - at(b.node, s))
+        });
+        Some(0.5 * h * flux.sum::<f64>())
+    }
+
     /// `pin`'s local index, the rail's included when it is stamped as an
     /// unknown.
     #[inline]
