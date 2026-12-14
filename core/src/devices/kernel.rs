@@ -144,11 +144,13 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn constant_charge(&self) -> bool {
         false
     }
-    /// PSUNL (N21 item 2.1): a two-terminal kind with no current (`i` and
-    /// `g` 0 at every voltage) whose charge is a conserved pair, pin 0's
-    /// `q(v0 - v1)` and pin 1's `-q(v0 - v1)`, `q` any smooth function: on a
-    /// bench supply's hub rail it is one of the rail capacitors at its
-    /// `dq/dv` (`charge_pair`). `false` unless the kind says so.
+    /// PSUNL (N21 item 2.1): a two-terminal kind whose charge is a
+    /// conserved pair, pin 0's `q(v0 - v1)` and pin 1's `-q(v0 - v1)`, `q`
+    /// any smooth function: on a bench supply's hub rail it is one of the
+    /// rail capacitors at its `dq/dv` (`charge_pair`). PSUNL2 (item 2.2): a
+    /// current `i(v0 - v1)` beside it (a junction law) is the rail Newton's
+    /// direct draw, as a memoryless kernel's is. `false` unless the kind
+    /// says so.
     fn charge_pair(&self) -> bool {
         false
     }
@@ -2328,10 +2330,10 @@ impl DeviceKernel for TestCharge {
     fn constant_charge(&self) -> bool {
         self.c1 == 0.0 && self.skew_w == 0.0
     }
-    /// No junction law, no skew and no charge to the datum: `q = c v + c1
-    /// v^2` across its pins and nothing else.
+    /// No skew and no charge to the datum: `q = c v + c1 v^2` across its
+    /// pins (PSUNL2: its junction law's current, if any, beside it).
     fn charge_pair(&self) -> bool {
-        self.law.is_none() && self.skew == 0.0 && self.cg == 0.0
+        self.skew == 0.0 && self.cg == 0.0
     }
     /// Pairs only, `skew` or not (N9 item 3: a kind whose topology claims
     /// what its matrix does not hold); pin 0 to the datum where `datum`

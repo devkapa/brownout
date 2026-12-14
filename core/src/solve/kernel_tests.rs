@@ -385,10 +385,11 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
     // 3. Every pin fixed, one on the cell's rail: a direct rail device,
     // built for a memoryless kernel since N11 (`n11_a_memoryless_direct_
     // kernel_on_a_battery_rail...`), and for a charged one since N13 (its
-    // charge follows the cell's algebraic rail); on a bench supply's rail a
-    // charged one still declines.
+    // charge follows the cell's algebraic rail); on a bench supply's rail
+    // one since PSUNL2 (item 2.2: its current the rail Newton's direct
+    // draw, its charge a rail capacitor).
     let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![5.0, 0.5], blob: vec![] };
-    declines_with(&program(3, vec![psu, source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)]), KERNEL_DECLINE_DIRECT);
+    assert!(Engine::load(&program(3, vec![psu, source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)])).is_ok());
     assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)])).is_ok());
     assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)])).is_ok());
     // The same placements without the decline's cause load: a memoryless
@@ -2458,6 +2459,29 @@ fn psunl2_a_quadratic_rail_charge_moves_by_its_secant() {
     let worst = shares.iter().fold((0.0_f64, 0.0_f64), |w, s| (w.0.max(s.1), w.1.max(s.2)));
     println!("PSUNL2 secant vs RK4: worst W0 shares (rail, current) {worst:?}");
     assert!(worst.0 <= RAIL_SECANT_SHARES.0 && worst.1 <= RAIL_SECANT_SHARES.1, "worst W0 shares (rail, current) {worst:?} against {RAIL_SECANT_SHARES:?}");
+}
+
+#[test]
+fn psunl2_a_junction_law_with_its_charge_on_a_bench_supplys_rail_follows_its_fine_reference() {
+    // N21 item 2.2: a kernel with a junction law and a charge (`i(v)` and
+    // `q(v)`, here Shockley at `vtn` 1 V, `is` 1 uA, `vsat` 8 V beside `q =
+    // c v + c1 v^2`) on a bench supply's rail declined DIRECT. Its current
+    // is the rail Newton's direct draw (`Hub::direct_kernels`) and its
+    // charge one of the rail capacitors (2.1's). Against the RK4 reference
+    // with the law's current in it, at six host cadences: at 50 V the rail
+    // stays in CC and settles where the 20 mA meets the 1 kohm and the law;
+    // at 5 V it reaches CV (the law draws 148 uA there). To ground and to
+    // the 3 V source.
+    let shares = psu_rail_charge_shares_with(1e-6, 2e-7, Some((1.0, 1e-6, 8.0)), &[(50.0, 0), (5.0, 0), (50.0, 2), (5.0, 2)]);
+    let worst = shares.iter().fold((0.0_f64, 0.0_f64), |w, s| (w.0.max(s.1), w.1.max(s.2)));
+    for s in &shares {
+        println!("PSUNL2 2.2 vs RK4 {:?}: rail {:.4} W0, current {:.4} W0", s.0, s.1, s.2);
+    }
+    println!("PSUNL2 2.2 vs RK4: worst W0 shares (rail, current) {worst:?}");
+    for s in &shares {
+        // PSUNL3: measured rail 1.5e-4 W0, current 0.050 W0 worst.
+        assert!(s.1 <= RAIL_SECANT_SHARES.0 && s.2 <= RAIL_SECANT_SHARES.1, "{:?}: rail {} W0, current {} W0", s.0, s.1, s.2);
+    }
 }
 
 /// PSUNL3: the PSUNL2 runs go to 0.2 s, so the 1/60 s and 0.1 s host
