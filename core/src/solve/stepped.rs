@@ -4749,6 +4749,65 @@ impl SteppedSolver {
         self.partitions.get(&p).map(|part| &part.shape)
     }
 
+    /// RAMP14: partition `p`'s solve as one linear system when it holds no
+    /// state and nothing nonlinear (no capacitor, inductor, thermistor,
+    /// junction, kernel or IC pin): `A x = b + sum_w c_w V_w`, the rail a
+    /// boundary node like any other,
+    /// as `(A, [(w, c_w)])`, `A` row-major `n x n` with the node shunts and
+    /// `c_w` the conductances from its rows to each boundary node `w`. Then
+    /// `dx/dV_w = A^-1 c_w`, exact for any value of `w`: what a stateless
+    /// partition stepped for the ramps or sines it reads (a divider) follows
+    /// its sources by. `None` otherwise.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn linear_system(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>) -> Option<(Vec<f64>, Vec<(usize, Vec<f64>)>)> {
+        let part = self.partitions.get(&p)?;
+        let shape = &part.shape;
+        let stateless = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
+        if !stateless || shape.nonlinear() || part.holds_free_ic_supply {
+            return None;
+        }
+        let free = |node: usize| shape.nodes.contains(&node);
+        if self.ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node))) {
+            return None;
+        }
+        let n = shape.n;
+        let mut a = vec![0.0; n * n];
+        for l in 0..n {
+            a[l * n + l] += crate::solve::static_part::NODE_RSHUNT_G;
+        }
+        let mut cols: Vec<(usize, Vec<f64>)> = Vec::new();
+        crate::solve::linear_elements(shape, live_params, |pa, pb, g, _inj| {
+            if g == 0.0 {
+                return;
+            }
+            let mut boundary = |w: usize, l: usize| {
+                let k = cols.iter().position(|(n_, _)| *n_ == w).unwrap_or_else(|| {
+                    cols.push((w, vec![0.0; n]));
+                    cols.len() - 1
+                });
+                cols[k].1[l] += g;
+            };
+            match (pa.local, pb.local) {
+                (Some(i), Some(j)) => {
+                    a[i * n + i] += g;
+                    a[j * n + j] += g;
+                    a[i * n + j] -= g;
+                    a[j * n + i] -= g;
+                }
+                (Some(i), None) => {
+                    a[i * n + i] += g;
+                    boundary(pb.node, i);
+                }
+                (None, Some(j)) => {
+                    a[j * n + j] += g;
+                    boundary(pa.node, j);
+                }
+                (None, None) => {}
+            }
+        });
+        Some((a, cols))
+    }
+
     /// Partition `p`'s pending step as it commits, from its committed state,
     /// its knots taken from the trial.
     fn dense_seg_taken(&mut self, p: usize) -> DenseSeg {

@@ -1048,24 +1048,29 @@ fn a_fuse_on_a_running_sine_blows_at_the_reference_time_whatever_the_host_stop()
 /// something B (1f33125) does not re-drive: a sine (`sine`), the pulse
 /// through a second 20 ohm (`divider`, net 3), or the pulse on the cathode
 /// of an LED fed from the rail through 100 ohm (`led`: device 2 is the LED,
-/// its anode net 3). Device 2 keeps the 100 C/W, 10 ms record.
+/// its anode net 3). Device 2 keeps the 100 C/W, 10 ms record. RAMP14:
+/// `divider_sine` is `divider` with the sine in the pulse's place, from
+/// the pulse's 10 ms delay: at load the CC rail charges the capacitor, and
+/// a sine and that segment together have no one closed form (held there).
 fn uncovered_ramp_board(case: &str) -> Program {
     let pulse = |node: usize| Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(node), pin(0)], params: vec![5.0, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
     let (rail, cap) = (psu(0, 1, 0, 5.0, 1.0), capacitor(1, 1, 0, 1e-4));
+    let sine = |node: usize, delay: f64| {
+        use crate::kinds::signal_gen_param as sg;
+        let mut params = vec![0.0; sg::COUNT];
+        params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+        params[sg::AMPLITUDE] = 2.5;
+        params[sg::OFFSET] = 2.5;
+        params[sg::FREQUENCY] = 10.0;
+        params[sg::DUTY] = 0.5;
+        params[sg::ENABLED] = 1.0;
+        params[sg::DELAY] = delay;
+        Device { kind: kinds::SIGNAL_GEN, component_index: 3, pins: vec![pin(node), pin(0)], params, blob: vec![0.0] }
+    };
     match case {
-        "sine" => {
-            use crate::kinds::signal_gen_param as sg;
-            let mut params = vec![0.0; sg::COUNT];
-            params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
-            params[sg::AMPLITUDE] = 2.5;
-            params[sg::OFFSET] = 2.5;
-            params[sg::FREQUENCY] = 10.0;
-            params[sg::DUTY] = 0.5;
-            params[sg::ENABLED] = 1.0;
-            let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 3, pins: vec![pin(2), pin(0)], params, blob: vec![0.0] };
-            program(3, vec![rail, cap, resistor(2, 1, 2, 20.0), sine, thermal(2, 100.0, 1e-2)])
-        }
+        "sine" => program(3, vec![rail, cap, resistor(2, 1, 2, 20.0), sine(2, 0.0), thermal(2, 100.0, 1e-2)]),
         "divider" => program(4, vec![rail, cap, resistor(2, 1, 2, 20.0), pulse(3), thermal(2, 100.0, 1e-2), resistor(5, 2, 3, 20.0)]),
+        "divider_sine" => program(4, vec![rail, cap, resistor(2, 1, 2, 20.0), sine(3, 1e-2), thermal(2, 100.0, 1e-2), resistor(5, 2, 3, 20.0)]),
         "led" => {
             let led = Device { kind: kinds::LED, component_index: 2, pins: vec![pin(3), pin(2)], params: vec![2.0, 2.0, 0.02, 0.0, 0.0, 0.0], blob: vec![] };
             program(4, vec![rail, cap, led, pulse(2), thermal(2, 100.0, 1e-2), resistor(5, 1, 3, 100.0)])
@@ -1085,8 +1090,9 @@ fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_track_the_fine_reference_betwe
     // R130's 1e-3 C + 1e-3 of the rise at every check. `HELD` lists the
     // cases still held between host stops (a node the ramp moves through a
     // divider, an LED's junction): their asserts are the other way round,
-    // and flip when one is covered.
-    const HELD: [&str; 2] = ["divider", "led"];
+    // and flip when one is covered. RAMP14 1 covers a divider node (the
+    // partition's sensitivity to the source's node), by ramp and by sine.
+    const HELD: [&str; 1] = ["led"];
     let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
     let temps = |board: &Program, stop: f64| -> Vec<f64> {
         let mut e = Engine::load(board).unwrap();
@@ -1100,7 +1106,7 @@ fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_track_the_fine_reference_betwe
         }
         out
     };
-    for case in ["control", "sine", "divider", "led"] {
+    for case in ["control", "sine", "divider", "divider_sine", "led"] {
         let board = uncovered_ramp_board(case);
         let ambient = Engine::load(&board).unwrap().device_state(2).unwrap()[0];
         let (coarse, fine) = (temps(&board, 1e-5), temps(&board, 5e-6));

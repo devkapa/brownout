@@ -339,6 +339,29 @@ impl RampEval {
         slope
     }
 
+    /// RAMP14: [`Self::node_rate_ending`] with where that slope began: the
+    /// latest start of the ramps it sums, `-inf` when none does. A ramp
+    /// stack whose slope changed between (one of its ramps ended) is not
+    /// told apart; a corner re-solves the partitions reading the node.
+    pub(crate) fn node_rate_since(&self, node: usize, t: f64) -> (f64, f64) {
+        let Some(&k) = self.fixer.get(node).filter(|&&k| k != u32::MAX) else { return (0.0, f64::NEG_INFINITY) };
+        if self.sine_term(node).is_some() {
+            return (self.node_rate(node, t), f64::NEG_INFINITY);
+        }
+        let r = &self.resolved[k as usize];
+        let (mut slope, mut start) = self.node_rate_since(r.parent_node, t);
+        if let Some(src) = self.wave_of.get(r.device_index).filter(|&&w| w != u32::MAX).map(|&w| &self.sources[w as usize]) {
+            let running = src.ramp.filter(|ramp| t > ramp.t0 && t <= ramp.t0 + ramp.len);
+            let ended = src.ended.filter(|ramp| t > ramp.t0 && t <= src.ended_at.min(ramp.t0 + ramp.len));
+            if let Some(ramp) = running.or(ended) {
+                let s = (ramp.v_to - ramp.v_from) / ramp.len;
+                slope += if r.parent_is_pos { -s } else { s };
+                start = start.max(ramp.t0);
+            }
+        }
+        (slope, start)
+    }
+
     /// The running sine that moves `node`, as `(source, sign)`: the node is a
     /// constant plus `sign` times that source's value (W1h H3b). The solver
     /// declines a sine with any other waveform source above or below it on
