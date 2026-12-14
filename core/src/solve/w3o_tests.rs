@@ -458,3 +458,44 @@ fn w3o_follower_of_ground_rests_on_the_low_rail() {
         settles(&p, 4, 0.02, "unit 2 follower of ground");
     }
 }
+
+#[test]
+fn w3o_limit_released_after_a_reload_without_the_limiting_load() {
+    // W3-O4 item 1 (suite "recovers ... where a limiting load is removed"):
+    // a 2 V lm358 follower on 5 V (source limit 10 mA, sink 8 mA, R_out 50)
+    // into 1 ohm sits in its source limit; reloaded without the load, the
+    // carried regime (family 13) must not keep the output in the limit: the
+    // linear law, 2 V within W0, and VCC carries the quiescent 0.7 mA only.
+    let mut params = LM358.to_vec();
+    params[4] = 0.01;
+    params[5] = 0.008;
+    let amp = |ci: usize| Device { kind: kinds::LM358, component_index: ci, pins: vec![pin(3), pin(3), pin(2), pin(0), pin(0), pin(4), pin(4), pin(1)], params: params.clone(), blob: vec![] };
+    let loaded = program(5, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 2.0), amp(2), res(3, 3, 0, 1.0)]);
+    let mut e = Engine::load(&loaded).expect("the loaded follower loads");
+    let mut t = 0.0;
+    for _ in 0..8 {
+        t += 1e-4;
+        e.advance(t).expect("advances");
+    }
+    let o = e.voltages()[3];
+    assert!((o - 0.01).abs() <= w0(0.01), "source limit before the reload: {o} V, want 0.01 V");
+    let carry = e.carry_take().expect("a carry").to_vec();
+    let mut warm = program(5, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 2.0), amp(2)]);
+    for r in crate::carry::records(&carry).expect("a whole block") {
+        if r.device < 3 {
+            crate::carry::push(&mut warm.carry, r.device, r.family, r.values);
+        }
+    }
+    let mut w = Engine::load(&warm).expect("the reloaded follower loads");
+    let t0 = w.time();
+    for k in 1..=10 {
+        let t = t0 + k as f64 * 1e-5;
+        w.advance(t).expect("advances");
+        let o = w.voltages()[3];
+        let i = w.currents()[0].abs();
+        if k >= 3 {
+            assert!((o - 2.0).abs() <= w0(2.0), "after the reload at +{k}0 us: {o} V, want 2 V (linear, the limit released)");
+            assert!((i - 7e-4).abs() <= 1e-9 + 1e-3 * 7e-4, "after the reload at +{k}0 us: VCC {i:e} A, want the 0.7 mA quiescent");
+        }
+    }
+}

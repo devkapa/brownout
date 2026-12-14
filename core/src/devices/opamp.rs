@@ -250,7 +250,21 @@ impl OpAmp {
         let x = (v[o] - tb) * self.g;
         let src = if self.i_src > 0.0 { x + self.i_src } else { f64::INFINITY };
         let snk = if self.i_snk > 0.0 { self.i_snk - x } else { f64::INFINITY };
-        let outer = if src <= 0.0 { SOURCE } else if snk <= 0.0 { SINK } else { FREE };
+        // W3-O4: a limit is left for the voltage branch, never straight for
+        // the other limit (classic's `opAmpCurrentConstraint`, AR:203-256:
+        // an inadmissible limit returns null, the voltage branch, whose own
+        // current then decides). Without the load that held it, a source
+        // limit drives the open output past the sink's compliance and back:
+        // straight SOURCE <-> SINK flips ping-pong and were held as a duty
+        // that drew both limits from VCC (the reload of a limited follower).
+        let outer = match outer_now {
+            SOURCE if src > 0.0 => FREE,
+            SINK if snk > 0.0 => FREE,
+            SOURCE | SINK => outer_now,
+            _ if src <= 0.0 => SOURCE,
+            _ if snk <= 0.0 => SINK,
+            _ => FREE,
+        };
         let d_outer = match outer_now {
             SOURCE => -src,
             SINK => -snk,
