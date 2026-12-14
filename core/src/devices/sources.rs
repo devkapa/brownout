@@ -467,8 +467,9 @@ impl Pulse {
     pub fn from_params(params: &[f64]) -> Self {
         let (v1, v2, td, tr, tf, pw, per) = (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
         // RAMP6: a ramp between equal levels moves nothing, so it is a step
-        // (the slot's, at the midpoint) and reads as no ramp at all.
-        let (rise, fall) = if v1.to_bits() == v2.to_bits() { (RampMode::Step, RampMode::Step) } else { (ramp_mode(tr), ramp_mode(tf)) };
+        // (the slot's, at the midpoint) and reads as no ramp at all. RAMP11:
+        // equal as values, so +0 and -0 are equal levels too.
+        let (rise, fall) = if v1 == v2 { (RampMode::Step, RampMode::Step) } else { (ramp_mode(tr), ramp_mode(tf)) };
         Pulse { v1, v2, td, tr, tf, pw, per, rise, fall }
     }
 
@@ -1429,6 +1430,12 @@ mod tests {
         let p = pulse(5.0, 5.0, 0.0, 1e-6, 1e-6, 1e-3, 2e-3);
         assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step));
         assert!(!p.has_resolved_ramp());
+        // RAMP11: +0 and -0 are one level (equal values, unequal bits).
+        for (v1, v2) in [(0.0, -0.0), (-0.0, 0.0)] {
+            let p = pulse(v1, v2, 0.0, 1e-6, 1e-6, 1e-3, 2e-3);
+            assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step), "{v1} -> {v2}");
+            assert!(!p.has_resolved_ramp(), "{v1} -> {v2}");
+        }
     }
 
     // ---- pulse edges ---------------------------------------------------------------------
