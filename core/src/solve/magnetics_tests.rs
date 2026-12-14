@@ -1153,3 +1153,61 @@ fn a_secondarys_decaying_tail_stays_within_w0_at_host_horizons() {
     }
 }
 
+
+/// LINEXP: the series RLC ringdown above read at 160 instants over its first
+/// eight half periods, the capacitor's voltage and the winding's current, each
+/// within W0 of the closed form (a phase error now costs at the zero
+/// crossings too), in about one exact step per host stop.
+#[test]
+fn a_series_rlc_ringdown_is_within_w0_at_every_host_stop_in_one_step_each() {
+    for options in [Options::default(), trap()] {
+        let mut p = program(3, vec![capacitor(0, 1, 0, 1e-6), resistor(1, 1, 2, 10.0), inductor(2, 2, 0, 1e-3, 0.0, 0.0)], options);
+        p.carry = carried_charge(0, 5.0);
+        let mut e = Engine::load(&p).unwrap();
+        let (alpha, w0) = (10.0 / (2.0 * 1e-3), 1.0 / (1e-3f64 * 1e-6).sqrt());
+        let wd = (w0 * w0 - alpha * alpha).sqrt();
+        let v = |t: f64| 5.0 * (-alpha * t).exp() * ((wd * t).cos() + alpha / wd * (wd * t).sin());
+        let i = |t: f64| 1e-6 * 5.0 * (w0 * w0 / wd) * (-alpha * t).exp() * (wd * t).sin();
+        let span = 8.0 * std::f64::consts::PI / wd;
+        let steps0 = e.stat(10);
+        let (mut wv, mut wi) = (0.0f64, 0.0f64);
+        for k in 1..=160 {
+            let t = k as f64 * span / 160.0;
+            e.advance(t).unwrap();
+            wv = wv.max((e.voltages()[1] - v(t)).abs() / (100e-6 + 1e-3 * v(t).abs()));
+            wi = wi.max((e.currents()[2] - i(t)).abs() / (1e-9 + 1e-3 * i(t).abs()));
+        }
+        let steps = e.stat(10) - steps0;
+        eprintln!("RLC every stop, integration {}: worst V {wv:.4} W0, I {wi:.4} W0, {steps} steps", options.integration);
+        assert!(wv <= 1.0 && wi <= 1.0, "integration {}: V {wv:.3} W0, I {wi:.3} W0", options.integration);
+        assert!(steps <= 170.0, "integration {}: {steps} steps for 160 stops", options.integration);
+    }
+}
+
+/// LINEXP: a 1 kHz, 1 V sine into 100 ohm and 10 mH from rest: the winding's
+/// current is `A / |Z| (sin(wt - phi) + sin(phi) e^(-t / tau))`, held to W0 at
+/// 200 host stops over 5 ms, in about one exact step per stop.
+#[test]
+fn a_sine_driven_rl_is_within_w0_of_its_closed_form_at_every_host_stop() {
+    for options in [Options::default(), trap()] {
+        let p = program(3, vec![sine_source(0, 1), resistor(1, 1, 2, 100.0), inductor(2, 2, 0, 10e-3, 0.0, 0.0)], options);
+        let mut e = Engine::load(&p).unwrap();
+        let (r, l, w) = (100.0, 10e-3, 2.0 * std::f64::consts::PI * 1000.0);
+        let (z, phi, tau) = ((r * r + w * w * l * l).sqrt(), (w * l / r).atan(), l / r);
+        let i = |t: f64| ((w * t - phi).sin() + phi.sin() * (-t / tau).exp()) / z;
+        let steps0 = e.stat(10);
+        let mut wi = (0.0f64, 0.0f64);
+        for k in 1..=200 {
+            let t = k as f64 * 25e-6;
+            e.advance(t).unwrap();
+            let rr = (e.currents()[2] - i(t)).abs() / (1e-9 + 1e-3 * i(t).abs());
+            if rr > wi.0 {
+                wi = (rr, t);
+            }
+        }
+        let steps = e.stat(10) - steps0;
+        eprintln!("sine RL, integration {}: worst I {:.4} W0 at {:e}, {steps} steps", options.integration, wi.0, wi.1);
+        assert!(wi.0 <= 1.0, "integration {}: I {:.3} W0 at {:e}", options.integration, wi.0, wi.1);
+        assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
+    }
+}
