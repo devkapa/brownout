@@ -2221,14 +2221,16 @@ impl PartitionedSolver {
         // not under a power hold, and is named the same way, from the
         // power-up the alternation began at. HUBREG: one on a hub rail sits
         // in exact mode's rail partition; a bench supply in CC there names
-        // its limit, as `slide_warnings_into` does for a rail IC. Elsewhere
-        // its feed is a series path: no limit.
+        // its limit, as `slide_warnings_into` does for a rail IC, when the
+        // chip's VCC is the rail node (FLOORFLIP3, classic reads the vcc
+        // net: one fed through a series part inside that partition names
+        // none). Elsewhere its feed is a series path: no limit.
         let cc_limit = self.exact.as_ref().and_then(|x| match (&x.kind, x.reg) {
-            (crate::rails::HubKind::Psu { i_limit, .. }, crate::devices::sources::Regime::Cc) => Some((x.partition, *i_limit)),
+            (crate::rails::HubKind::Psu { i_limit, .. }, crate::devices::sources::Regime::Cc) => Some((&x.vcc_fed, *i_limit)),
             _ => None,
         });
-        for (d, since, floor, part) in self.stepped.power_chatter() {
-            let limit = cc_limit.filter(|&(p, _)| p == part).map_or(f64::NAN, |(_, i)| i);
+        for (d, since, floor, _) in self.stepped.power_chatter() {
+            let limit = cc_limit.filter(|(fed, _)| fed.binary_search(&d).is_ok()).map_or(f64::NAN, |(_, i)| i);
             let rec = crate::slow::LatchRecord { device: d, code: crate::slow::warnings::WarningKind::RailIcPowerChatter as u32, pin: -1, since, value: floor, limit, aux: 0.0 };
             if !self.slow.warnings().iter().any(|w| w.key() == rec.key()) && !fresh.iter().any(|f: &crate::slow::LatchRecord| f.key() == rec.key()) {
                 fresh.push(rec);

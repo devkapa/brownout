@@ -515,3 +515,37 @@ fn hubreg2_a_regime_kernel_on_a_second_sections_rail_steps_or_declines() {
         }
     }
 }
+
+/// FLOORFLIP3 item 3: classic's `rail_ic_power_chatter` names a bench
+/// supply's limit only when the supply sits on the chip's vcc net
+/// (sim-engine.ts `_latchPowerChatter`: a part starved on such a rail has
+/// the supply at its limit). The lm393 of the board above with OUT1 and
+/// IN1- still on the {9 V, 20 mA} rail, so the rail's partition holds it
+/// (forced exact), but VCC fed from the rail through 10 ohm (node 5): it
+/// alternates at its power-on level as before, and its one record names no
+/// limit (`NaN`), as a rail IC fed through a series path. Before FLOORFLIP3
+/// the record read the partition (`p == part`) and named 20 mA.
+#[test]
+fn floorflip3_lm393_fed_through_a_series_part_from_a_bench_supply_rail_names_no_limit() {
+    let chip = Device {
+        kind: kinds::LM393,
+        component_index: 2,
+        pins: vec![pin(1), pin(1), pin(0), pin(0), open(2), open(3), open(4), pin(5)],
+        params: LM393_PARAMS.to_vec(),
+        blob: vec![],
+    };
+    let p = program(6, vec![psu(0, 1, 9.0, 0.02), cap(1, 1, 10e-9), chip, res(3, 1, 5, 10.0)]);
+    for host in HOSTS {
+        let mut e = Engine::load(&p).unwrap_or_else(|err| panic!("host {host}: the series-fed lm393 on a bench supply's rail loads: {err:?}"));
+        run(&mut e, host, 20e-6, |_, _| {});
+        let recs: Vec<f64> = e.records(1).expect("channel 1").to_vec();
+        assert_eq!(recs.len(), 7, "host {host}: one record: {recs:?}");
+        assert_eq!((recs[0], recs[1], recs[2], recs[6]), (2.0, 3.0, -1.0, 0.0), "host {host}: {recs:?}");
+        assert_eq!(recs[4], 0.9 * 2.0, "host {host}: the floor");
+        assert!(recs[5].is_nan(), "host {host}: the supply is not on the chip's vcc net, so no limit: {recs:?}");
+    }
+    // The control: VCC on the rail itself names the limit (the first test).
+    let mut e = Engine::load(&lm393_board(psu(0, 1, 9.0, 0.02))).expect("loads");
+    run(&mut e, 1e-7, 20e-6, |_, _| {});
+    assert_eq!(e.records(1).expect("channel 1")[5], 0.02, "the supply on the vcc net: its limit");
+}

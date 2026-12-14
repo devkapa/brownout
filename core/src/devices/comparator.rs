@@ -195,6 +195,12 @@ impl DeviceKernel for Lm393 {
     }
 }
 
+/// FLOORFLIP3: the node an lm393 record's VCC pin sits on; `None` for any
+/// other kind (the lm393 is the only supply-gated regime kind).
+pub(crate) fn supply_node(d: &crate::program::Device) -> Option<usize> {
+    (d.kind == crate::kinds::LM393).then(|| d.pins.get(VCC).map(|r| r.node)).flatten()
+}
+
 /// The reader's check: finite, ordered window, positive `io_max`.
 /// W3-C3: whether the record's VCC or GND pin is unwired, or (W3-C4) its
 /// supply has no return outside the chip: classic's `suppliesConnected` false.
