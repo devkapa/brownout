@@ -360,3 +360,59 @@ describe("W4AVR-42: the HD44780's lines and reload carry, and the cases the port
     expectAligned(run);
   });
 });
+
+// ── EDGEIC6c: the pull-up MOS on DB0-DB7, RS and R/W (HD44780U ADE-207-272(Z) Rev 0.0: -Ip 50/125/250 uA min/typ/max
+// at VCC = 5 V, DC characteristics p.51; 10/50/120 uA at VCC = 3 V, p.48; E has none, note 5's pin circuits, p.54) ──
+
+/** The 4-bit bus FOUR_BIT wires: LCD D4-D5 on D6-D7 (PD6-PD7), D6-D7 on D8-D9 (PB0-PB1), RS on D10 (PB2), E on D11 (PB3); D0-D3 open. */
+const FOUR_BIT = { rs: "d10", e: "d11", d4: "d6", d5: "d7", d6: "d8", d7: "d9" };
+
+/**
+ * After a 1 ms wait, two 8-bit-mode strobes of the upper nibble alone (the LCD powers up in 8-bit mode, D0-D3 open):
+ * RS=1 nibble 4, then RS=0 nibble 2 (function set); then, in 4-bit mode, display on (0x0C) and 'K' (0x4B); then every
+ * line LOW and a halt. The real part latches D0-D3 HIGH on the 8-bit strobes (its pull-ups): 0x4F 'O', then 0x2F.
+ */
+function fourBitOpenLowHex(): string {
+  const words = [avr.ldi(16, 0xc0), avr.out(DDRD, 16), avr.ldi(16, 0x0f), avr.out(DDRB, 16), ...delay(4000)];
+  const nibbles: Array<[number, number]> = [[4, 1], [2, 0], [0x0, 0], [0xc, 0], [0x4, 1], [0xb, 1]];
+  for (const [n, rs] of nibbles) {
+    words.push(avr.ldi(16, (n & 3) << 6), avr.out(PORTD, 16), avr.ldi(17, ((n >> 2) & 3) | (rs << 2)), avr.out(PORTB, 17));
+    words.push(avr.sbi(PORTB, 3), avr.cbi(PORTB, 3), ...delay(200));
+  }
+  words.push(avr.ldi(16, 0), avr.out(PORTD, 16), avr.out(PORTB, 16), avr.halt);
+  return intelHex(words);
+}
+
+/** The typical pull-up current at `vcc` (3 V: 50 uA, 5 V: 125 uA, linear between, held outside). */
+const typPullupA = (vcc: number): number => (vcc <= 3 ? 50e-6 : vcc >= 5 ? 125e-6 : 50e-6 + ((vcc - 3) * 75e-6) / 2);
+
+function netOf(circuit: SimCircuit, pin: string): string {
+  const probe = new SimEngine();
+  probe.load(circuit);
+  return probe.nets.find((n) => n.pins.some(([id, p]) => id === "LCD1" && p === pin))!.id;
+}
+
+describe("EDGEIC6c: the HD44780's input pull-ups, core vs classic", () => {
+  it("a 4-bit wiring's open D0-D3 read HIGH: its 8-bit strobes latch 0x4F, then function set 0x2F, as the real part", () => {
+    const c = lcdCircuit("arduino_uno", { bus: FOUR_BIT, hex: fourBitOpenLowHex() });
+    const run = runBoth(c, 0.01);
+    expect(shown(run.classic.at(-1)!)).toEqual({ ...HELLO, lines: ["OK" + " ".repeat(14), " ".repeat(16)] });
+    expectAligned(run);
+  });
+
+  it("a line the board drives LOW sinks the pull-up current through its pin; R/W on GND draws it too", () => {
+    const c = lcdCircuit("arduino_uno", { bus: FOUR_BIT, hex: fourBitOpenLowHex() });
+    const [d4, vdd] = [netOf(c, "d4"), netOf(c, "vdd")];
+    const run = runBoth(c, 0.01);
+    for (const f of [run.classic.at(-1)!, run.core.at(-1)!]) {
+      const vcc = f.netV[vdd]!;
+      const r = vcc / typPullupA(vcc);
+      // The board's LOW is 50 ohm to its GND: the pull-up (r from VDD) divides VDD across the two.
+      expect(f.netV[d4]! / (vcc * (50 / (50 + r))), "V(d4) / its divider").toBeCloseTo(1, 3);
+      // The LCD's supply current: its 200 ohm load, the five lines driven LOW (RS, D4-D7) and R/W on GND.
+      const pulls = (5 * (vcc - f.netV[d4]!) + vcc) / r;
+      expect((f.elementI.LCD1! - vcc / 200) / pulls, "I(LCD1) past its 200 ohm / the six pull-ups").toBeCloseTo(1, 3);
+    }
+    expectAligned(run);
+  });
+});
