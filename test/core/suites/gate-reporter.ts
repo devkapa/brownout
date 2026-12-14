@@ -58,6 +58,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
+import { BLOCKED_NO_SUITE_CASE_KINDS } from "../equivalence/unpromoted-kinds.js";
 
 interface ClassificationCase {
   describe?: string;
@@ -169,7 +170,7 @@ export class CoreGateReporter {
     // counted once, correctly, rather than needing its own second pass.
     const globalPerKind = new Map<string, { ran: number; passed: number }>();
     for (const kind of this.implementedKinds) {
-      if (kind === GROUND_KIND_EXEMPT) continue;
+      if (kind === GROUND_KIND_EXEMPT || BLOCKED_NO_SUITE_CASE_KINDS.has(kind)) continue;
       globalPerKind.set(kind, { ran: 0, passed: 0 });
     }
 

@@ -95,6 +95,13 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
   },
 ];
 
+/**
+ * Unpromoted kinds that are BLOCKED and have no portable suite case: the classic suites that build them also need the blocked
+ * part (the Pico's are the 3V3 back-fed regulator, W7-R7g), and a corpus board is not a suite case, so the coverage floor
+ * (classification-totals.test.ts and gate-reporter.ts) does not ask them for one. Delete the kind from here when it lands.
+ */
+export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico"]);
+
 /** The kinds the unpromoted rows name, as a set. */
 export const UNPROMOTED_KIND_NAMES: ReadonlySet<string> = new Set(UNPROMOTED_KINDS.map((k) => k.kind));
 

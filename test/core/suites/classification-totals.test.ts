@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
+import { BLOCKED_NO_SUITE_CASE_KINDS } from "../equivalence/unpromoted-kinds.js";
 import {
   KIND_PACKAGE,
   PACKAGE_ORDER,
@@ -144,7 +145,7 @@ describe("classification rows", () => {
     const portable = allRows.filter(({ row }) => row.status === "portable");
     expect(portable.length).toBeGreaterThanOrEqual(PORTABLE_AT_START);
     const covered = new Set(portable.flatMap(({ row }) => row.kinds));
-    const uncovered = [...CORE_IMPLEMENTED_KINDS].filter((kind) => kind !== "ground" && !covered.has(kind));
+    const uncovered = [...CORE_IMPLEMENTED_KINDS].filter((kind) => kind !== "ground" && !BLOCKED_NO_SUITE_CASE_KINDS.has(kind) && !covered.has(kind));
     expect(uncovered).toEqual([]);
   });
 });
