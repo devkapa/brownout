@@ -2847,10 +2847,11 @@ impl PartitionedSolver {
                 }
             }
         }
-        if motion.is_empty() || !(start < now) {
+        if motion.is_empty() || !(start < now) || !self.stepped.stateless(p) {
             return None;
         }
         let nodes = self.stepped.shape_of(p)?.nodes.clone();
+        let mut scratch = crate::solve::stepped::StatelessScratch::default();
         // Each solve starts from the last one's solution (the bisection runs
         // left to right, so that is the nearest instant solved).
         let mut seed: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
@@ -2863,11 +2864,12 @@ impl PartitionedSolver {
                         None => slope * (t - now),
                     };
             }
-            let x = self.stepped.stateless_solve(p, &self.live_params, &values, &seed)?;
-            for (l, &n) in nodes.iter().enumerate() {
-                values[n] = x[l];
+            if !self.stepped.stateless_solve(p, &self.live_params, &values, &mut seed, &mut scratch) {
+                return None;
             }
-            seed = x;
+            for (l, &n) in nodes.iter().enumerate() {
+                values[n] = seed[l];
+            }
             let v = values[j.anode] - values[j.cathode];
             Some((v * j.law.current(v)).max(0.0))
         };

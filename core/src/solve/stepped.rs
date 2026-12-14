@@ -4749,37 +4749,60 @@ impl SteppedSolver {
         self.partitions.get(&p).map(|part| &part.shape)
     }
 
-    /// RAMP14 2: partition `p`'s solution with its boundary at `values`
-    /// (global, the boundary nodes read from it), when it holds no state, no
-    /// kernel and no IC pin, junctions allowed: Newton through the junctions'
-    /// companions from `x0` to a step under 1e-12 of each node. What a
-    /// stateless partition a ramp or sine moves sits at between its steps.
-    /// `None` otherwise, or when it does not converge in 60 iterations.
-    pub(crate) fn stateless_solve(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], x0: &[f64]) -> Option<Vec<f64>> {
-        let part = self.partitions.get(&p)?;
+    /// RAMP14 2: whether partition `p` holds no state, no kernel and no IC
+    /// pin (junctions allowed), so [`Self::stateless_solve`] applies.
+    pub(crate) fn stateless(&self, p: usize) -> bool {
+        let Some(part) = self.partitions.get(&p) else { return false };
         let shape = &part.shape;
         let stateless = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
-        if !stateless || shape.kernels.is_some() || part.holds_free_ic_supply || x0.len() != shape.n {
-            return None;
+        if !stateless || shape.kernels.is_some() || part.holds_free_ic_supply {
+            return false;
         }
         let free = |node: usize| shape.nodes.contains(&node);
-        if self.ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node))) {
-            return None;
-        }
+        !self.ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node)))
+    }
+
+    /// RAMP14 2: a [`Self::stateless`] partition `p`'s solution with its
+    /// boundary at `values` (global, the boundary nodes read from it):
+    /// Newton through the junctions' companions from `x` (in place) to a
+    /// step under 1e-12 of each node. What a stateless partition a ramp or
+    /// sine moves sits at between its steps. `false` when it does not
+    /// converge in 60 iterations. RAMP15: the linear part is stamped once
+    /// per solve and every buffer is `scratch`'s (the same arithmetic).
+    pub(crate) fn stateless_solve(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], x: &mut [f64], scratch: &mut StatelessScratch) -> bool {
+        let Some(part) = self.partitions.get(&p) else { return false };
+        let shape = &part.shape;
         let (n, bnd) = (shape.n, crate::solve::Bnd::new(values));
-        let mut x = x0.to_vec();
+        if x.len() != n {
+            return false;
+        }
+        let StatelessScratch { a0, b0, a, b, piv } = scratch;
+        a0.clear();
+        a0.resize(n * n, 0.0);
+        b0.clear();
+        b0.resize(n, 0.0);
+        crate::solve::stamp_linear_base(shape, n, a0, b0, live_params, &bnd);
         for _ in 0..60 {
-            let (mut a, mut b) = (vec![0.0; n * n], vec![0.0; n]);
-            crate::solve::stamp_linear_base(shape, n, &mut a, &mut b, live_params, &bnd);
-            crate::solve::stamp_junctions(&shape.junctions, n, &mut a, &mut b, &x, &bnd);
-            let next = crate::lu::solve(a, n, b).ok()?;
-            let done = next.iter().zip(&x).all(|(v, w)| (v - w).abs() <= 1e-12 * (1.0 + v.abs()));
-            x = next;
+            a.clear();
+            a.extend_from_slice(a0);
+            b.clear();
+            b.extend_from_slice(b0);
+            crate::solve::stamp_junctions(&shape.junctions, n, a, b, x, &bnd);
+            let Ok(lu) = crate::lu::lu_factor_with(std::mem::take(a), n, std::mem::take(piv)) else { return false };
+            let solved = lu.solve(b).is_ok();
+            if let Some((ab, pb)) = lu.into_buffers() {
+                (*a, *piv) = (ab, pb);
+            }
+            if !solved {
+                return false;
+            }
+            let done = b.iter().zip(x.iter()).all(|(v, w)| (v - w).abs() <= 1e-12 * (1.0 + v.abs()));
+            x.copy_from_slice(b);
             if done {
-                return Some(x);
+                return true;
             }
         }
-        None
+        false
     }
 
     /// RAMP14 2: the nodes partition `p`'s stamps read off its boundary.
@@ -10647,4 +10670,15 @@ impl crate::snapshot::HeapBytes for Crossing {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rising, w); }
         n
     }
+}
+
+/// RAMP15: [`SteppedSolver::stateless_solve`]'s buffers, kept across the
+/// solves of one LED step's knots.
+#[derive(Default)]
+pub(crate) struct StatelessScratch {
+    a0: Vec<f64>,
+    b0: Vec<f64>,
+    a: Vec<f64>,
+    b: Vec<f64>,
+    piv: Vec<usize>,
 }
