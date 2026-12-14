@@ -114,6 +114,8 @@ impl DeviceKernel for Regulator {
     const DYNAMIC: bool = false;
     const REGIMES: u8 = 4;
     const ACTIVE_SETS: bool = true;
+    /// W3R5 item 3: classic's `regLR = thermalShutdown ? 3 : ...` (amps-regulators.ts).
+    const SHUTDOWN: Option<u8> = Some(OFF);
     type State = ();
     fn eval(&self, v: &[f64], _st: &(), regime: u8, want: Want, out: &mut Eval) {
         // `-x` passes from `in` to `out` in every regime; X's row is the
@@ -209,6 +211,16 @@ impl DeviceKernel for Regulator {
     /// (regulator-cc-exit's 100 uF cases), and the 0.6.1 cold-start
     /// trajectory read 4.7e-6 A off classic at the CC exit (2.1e-7 A without).
     fn switching(&self, _v: &[f64], _st: &(), _regime: u8, _out: &mut [f64]) {}
+    /// W3R5 item 3: classic's dissipation (SE:8213-8223): the pass loss
+    /// `max(0, V_in - V_out) |x|` plus the quiescent loss
+    /// `max(0, V_in - V_R) Iq`, the latter in every regime, OFF included
+    /// (classic drops it from the stamp when OFF, not from the heat); a part
+    /// in thermal shutdown heats by 0, which its forced regime gives
+    /// ([`crate::devices::kernel::KernelSet::device_power`]). Not `sum v i`:
+    /// that would add the LM317's adjust pull-down and `X`'s row.
+    fn power(&self, v: &[f64], _st: &(), _regime: u8) -> Option<f64> {
+        Some((v[IN] - v[OUT]).max(0.0) * v[X].abs() + (v[IN] - v[REF]).max(0.0) * self.iq)
+    }
     /// Classic's `elementI` is the branch unknown `x[k]`.
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
         v[X]

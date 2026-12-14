@@ -89,6 +89,9 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// over the whole step that proposed them, never located
     /// ([`within_solve`](Self::within_solve) filters them).
     const ACTIVE_SETS: bool = false;
+    /// W3R5 item 3: the regime a thermal shutdown forces (classic's
+    /// `thermalShutdown ? 3`); `None`: the kind has no shutdown regime.
+    const SHUTDOWN: Option<u8> = None;
     /// Committed state: regime latch, held temperature (W1g's `T_hold`).
     type State: Copy + Default + std::fmt::Debug + PartialEq;
     /// Terminal count, pins then internal unknowns.
@@ -132,6 +135,12 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// `now` refuses the flip. Default: every flip is taken.
     fn within_solve(&self, _first: bool, _seen: u32, _now: u8, to: u8) -> u8 {
         to
+    }
+    /// W3R5 item 3: the device's thermal drive at its terminal voltages `v`
+    /// under `regime`, where classic's formula is not `sum v_k i_k` (the
+    /// regulators: SE:8213); `None` takes that sum (N11 item 2, D-K 1.3).
+    fn power(&self, _v: &[f64], _st: &Self::State, _regime: u8) -> Option<f64> {
+        None
     }
     /// `k` with `|f''| <= k |f'|` (the hub's curvature band); `None` keeps
     /// `NARROWEST_BAND` (R120 question 9 (a)).
@@ -188,6 +197,10 @@ pub(crate) struct Placed<K: DeviceKernel> {
     pub k: K,
     pub state: K::State,
     pub regime: u8,
+    /// W3R5 item 3: in thermal shutdown (the slow layer's flag, set by
+    /// `apply_stamp`): the regime is [`DeviceKernel::SHUTDOWN`]'s, no law
+    /// proposes another, and the device heats by 0.
+    pub forced: bool,
     /// W3-G2: a regime ping-pong's hold (D-K 1.5, as the F5/R113 duty
     /// holds a chip at its power edge): every evaluation is Filippov's
     /// average `(1 - duty) eval(regime) + duty eval(duty_to)`; 0 when free.
@@ -226,7 +239,7 @@ impl<K: DeviceKernel> Placed<K> {
         for (slot, pin) in pins.iter_mut().zip(&device_rec.pins) {
             *slot = resolve(pin.node);
         }
-        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0, duty: 0.0, duty_to: 0 }
+        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0, forced: false, duty: 0.0, duty_to: 0 }
     }
 
     /// The law's evaluation in `regime`, under the hold's duty when one holds
@@ -598,7 +611,7 @@ impl<K: DeviceKernel> Placed<K> {
     /// W3-G: the regime the law takes at the iterate `x` from the held one
     /// ([`DeviceKernel::regime_of`]).
     pub(crate) fn regime_at(&self, x: &[f64], bnd: &Bnd) -> u8 {
-        if self.duty > 0.0 {
+        if self.duty > 0.0 || self.forced {
             return self.regime;
         }
         let v = self.voltages(x, bnd);
@@ -608,6 +621,9 @@ impl<K: DeviceKernel> Placed<K> {
     /// W3-R2: the regime taken for a proposed flip to `to` inside one
     /// instant ([`DeviceKernel::within_solve`]); a held device takes it.
     pub(crate) fn admit(&self, first: bool, seen: u32, to: u8) -> u8 {
+        if self.forced {
+            return self.regime;
+        }
         if self.duty > 0.0 {
             return to;
         }
@@ -1065,6 +1081,10 @@ fn regime_family_mut<K: DeviceKernel>(set: &mut crate::shared::Shared<[Placed<K>
 
 /// Whether `p`'s kind has per-solve active sets (W3-R2).
 #[inline]
+fn shutdown_regime<K: DeviceKernel>(_: &Placed<K>) -> Option<u8> {
+    K::SHUTDOWN
+}
+
 fn active_sets_of<K: DeviceKernel>(_: &Placed<K>) -> bool {
     K::ACTIVE_SETS
 }
@@ -1398,7 +1418,7 @@ impl KernelSet {
             if p.device as usize == device {
                 let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
                 let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
-                out = Some((0..p.t()).map(|t| v[t] * e.i[t]).sum());
+                out = Some(if p.forced { 0.0 } else { p.k.power(&v[..p.t()], &p.state, p.regime).unwrap_or_else(|| (0..p.t()).map(|t| v[t] * e.i[t]).sum()) });
             }
         });
         out
@@ -1841,6 +1861,29 @@ impl KernelSet {
                 (p.regime, p.duty, p.duty_to) = (regime, 0.0, 0);
             }
         });
+    }
+
+    /// W3R5 item 3: device `device`'s thermal shutdown flag `on` (a pure
+    /// function of the slow state: `apply_stamp`). On, it is held in its
+    /// kind's [`DeviceKernel::SHUTDOWN`] regime; off, it keeps that regime
+    /// until its law takes it out (classic's restart: `reg` was committed 3,
+    /// and `regulatorRegime` leaves OFF by the headroom). Whether the flag
+    /// changed here.
+    pub(crate) fn set_shutdown(&mut self, device: u32, on: bool) -> bool {
+        #[allow(unused_mut)]
+        let mut changed = false;
+        for_each_regime_mut!(self, p => {
+            if p.device == device && p.forced != on {
+                if let Some(r) = shutdown_regime(p) {
+                    if on {
+                        (p.regime, p.duty, p.duty_to) = (r, 0.0, 0);
+                    }
+                    p.forced = on;
+                    changed = true;
+                }
+            }
+        });
+        changed
     }
 
     /// W3-G: every regime device's signed boundary distances at the iterate
@@ -2616,7 +2659,7 @@ mod tests {
             pins[1] = DynPin { local: Some(0), node: 2 };
             pins
         };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 50.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let (mut new, old) = ([0.0], [49.4]);
@@ -2641,7 +2684,7 @@ mod tests {
         let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let cases = [
@@ -2681,7 +2724,7 @@ mod tests {
         let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 0.0];
         let bnd = Bnd::new(&voltages);
         for x in [5.0, 0.3, -2.0, 0.0] {
@@ -2711,7 +2754,7 @@ mod tests {
         let voltages = [0.0; 4];
         let bnd = Bnd::new(&voltages);
         for (k, want) in [(1e-14, true), (1e-6, false), (0.0, true)] {
-            let p = Placed { device: 0, pins, k: TestTriangle { c: [1e-9, k * 1e-9, 1e-9], declared: 1 | 4 }, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+            let p = Placed { device: 0, pins, k: TestTriangle { c: [1e-9, k * 1e-9, 1e-9], declared: 1 | 4 }, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
             assert_eq!(p.charge_conserved(&[1.0, 2.0, 3.0], &bnd), want, "b-c coupled by {k:e} of a-b");
         }
     }
@@ -2731,7 +2774,7 @@ mod tests {
         // With 1 F of c's own to a (declared), the same 1 fF is roundoff of
         // both rows.
         for (c, declared, want) in [([1.0, 1e-15, 0.0], 1, false), ([1.0, 1e-15, 1.0], 1 | 4, true), ([1.0, 0.0, 0.0], 1, true)] {
-            let p = Placed { device: 0, pins, k: TestTriangle { c, declared }, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+            let p = Placed { device: 0, pins, k: TestTriangle { c, declared }, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
             assert_eq!(p.charge_conserved(&[1.0, 2.0, 3.0], &bnd), want, "triangle {c:?}, pairs {declared} declared");
         }
     }

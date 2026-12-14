@@ -257,3 +257,121 @@ fn w3r_7805_a_millionth_over_its_limit_enters_cc_exactly() {
         }
     }
 }
+
+/// W3R5 item 3: a code 91 record on device `device` (`[device, rThetaJA,
+/// tauS, hasShutdown, tripC, restartC]`).
+fn thermal(device: usize, r_theta: f64, tau_s: f64, trip_c: f64, restart_c: f64) -> Device {
+    Device { kind: kinds::THERMAL, component_index: device, pins: vec![], params: vec![device as f64, r_theta, tau_s, 1.0, trip_c, restart_c], blob: vec![] }
+}
+
+/// W3R5 item 3: a 7805 from 12 V into 10 ohm with a thermal identity (50
+/// C/W, tau 0.1 s, trip 150 C, restart 135 C, ambient 25 C). Fine reference
+/// (the one-pole network's closed form, classic's TP:526-538 hysteresis):
+/// classic's drive (SE:8213) `(12 - 5) 0.5 + 12 Iq` W, 0 in shutdown; `T`
+/// rises toward `25 + 50 P`, trips at 150 C, and the part is forced OFF
+/// (amps-regulators.ts `thermalShutdown ? 3`: the output at 0 V, x = 0, no
+/// Iq), cools to 135 C, restarts in REG and heats again. Fails on the base
+/// (no regulator takes a thermal record); with the record and drive but no
+/// forced regime, the output holds 5 V through the trip.
+#[test]
+fn w3r5_a_7805_heats_by_classics_drive_trips_off_at_its_shutdown_and_restarts() {
+    let (rt, tau, trip, restart) = (50.0, 0.1, 150.0, 135.0);
+    let mut p = board_7805(12.0, 10.0);
+    p.devices.push(thermal(1, rt, tau, trip, restart));
+    let mut e = Engine::load(&p).expect("loads");
+    let pw = 7.0 * 0.5 + 12.0 * R7805[3];
+    let t_inf = 25.0 + rt * pw;
+    let t_trip = -tau * ((t_inf - trip) / (t_inf - 25.0)).ln();
+    let t_restart = t_trip + tau * ((trip - 25.0) / (restart - 25.0)).ln();
+    let t_trip2 = t_restart + tau * ((t_inf - restart) / (t_inf - trip)).ln();
+    let th = |e: &mut Engine, t: f64| e.debug_solver_concrete_mut().slow.thermal(1).map(|th| (th.power_at(t), th.temperature_at(t), th.shutdown)).expect("a thermal entry");
+    for (t, on) in [(0.05, true), (t_trip - 1e-3, true), (t_trip + 1e-3, false), (t_restart - 1e-3, false), (t_restart + 1e-3, true), (t_trip2 - 1e-3, true), (t_trip2 + 1e-3, false)] {
+        e.advance(t).expect("advances");
+        let (power, temp, down) = th(&mut e, t);
+        let (v, i) = (e.voltages()[2], e.currents()[1]);
+        let want_t = if t < t_trip {
+            t_inf + (25.0 - t_inf) * (-t / tau).exp()
+        } else if t < t_restart {
+            25.0 + (trip - 25.0) * (-(t - t_trip) / tau).exp()
+        } else if t < t_trip2 {
+            t_inf + (restart - t_inf) * (-(t - t_restart) / tau).exp()
+        } else {
+            25.0 + (trip - 25.0) * (-(t - t_trip2) / tau).exp()
+        };
+        let got = (power, temp, down, v, i);
+        assert!((temp - want_t).abs() <= 1e-6 * want_t, "T at {t}: {got:?}, want {want_t} (trip {t_trip}, restart {t_restart}, trip2 {t_trip2})");
+        if on {
+            assert!(!down && (power - pw).abs() <= 1e-6 * pw && (v - 5.0).abs() <= w0(5.0) && (i + 0.5).abs() <= w0_i(0.5), "running at {t}: {got:?}, want {pw} W, 5 V, -0.5 A");
+        } else {
+            assert!(down && power == 0.0 && v.abs() <= w0(0.0) && i.abs() <= w0_i(0.0), "shut down at {t}: {got:?}, want 0 W, 0 V, 0 A");
+        }
+    }
+}
+
+/// W3R5 item 3: the LM317's drive is classic's `max(0, Vin - Vout) |x| +
+/// max(0, Vin - Vadj) Iq` (SE:8213), not `sum v i` over its terminals, which
+/// adds its 100 kohm adjust pull-down's `Vadj^2 / 100 k` and moves the Iq
+/// term to `(Vin - Vadj) Iq` only by the reference pin's voltage. 12 V in,
+/// 240 / 720 divider (5 V), 50 ohm load: no shutdown is reached (P ~ 0.7 W).
+#[test]
+fn w3r5_an_lm317_heats_by_classics_drive_not_its_terminal_v_i() {
+    let mut p = program(5, vec![vsrc(0, 1, 12.0), reg(kinds::LM317, 1, 1, 3, 2, 4, RLM317), res(2, 2, 3, 240.0), res(3, 3, 0, 720.0), res(4, 2, 0, 50.0)]);
+    p.devices.push(thermal(1, 50.0, 0.1, 150.0, 135.0));
+    let mut e = Engine::load(&p).expect("loads");
+    e.advance(1e-3).expect("advances");
+    let v: Vec<f64> = e.voltages().to_vec();
+    let x = e.currents()[1];
+    let want = (v[1] - v[2]).max(0.0) * x.abs() + (v[1] - v[3]).max(0.0) * RLM317[3];
+    let got = e.debug_solver_concrete_mut().slow.thermal(1).expect("a thermal entry").power_at(1e-3);
+    assert!((got - want).abs() <= 1e-9 * want, "drive {got:e} W, classic's {want:e} W (out {}, adj {}, x {x})", v[2], v[3]);
+}
+
+/// W3R6 item 2: the 7805 of `w3r5_a_7805_heats_...` in thermal shutdown is
+/// carried across a reload (its W2c `FAMILY_SLOW` record's shutdown flag,
+/// `apply_stamp` forcing OFF before the seed) and a snapshot restore (the
+/// engine's clone), so it stays OFF at 0 V and restarts at the closed form's
+/// restart instant. Fails without `apply_stamp`'s forced regime (the reload
+/// seeds REG at 5 V).
+#[test]
+fn w3r6_a_7805_in_thermal_shutdown_stays_off_across_a_reload_and_a_restore() {
+    let (rt, tau, trip, restart) = (50.0, 0.1, 150.0, 135.0);
+    let mut p = board_7805(12.0, 10.0);
+    p.devices.push(thermal(1, rt, tau, trip, restart));
+    let pw = 7.0 * 0.5 + 12.0 * R7805[3];
+    let t_inf = 25.0 + rt * pw;
+    let t_trip = -tau * ((t_inf - trip) / (t_inf - 25.0)).ln();
+    let t_restart = t_trip + tau * ((trip - 25.0) / (restart - 25.0)).ln();
+    let (t_a, t_b) = (t_trip + 2e-3, t_restart + 1e-3);
+    let state = |e: &mut Engine, t: f64| {
+        let down = e.debug_solver_concrete_mut().slow.thermal(1).expect("a thermal entry").shutdown;
+        (down, e.voltages()[2], e.currents()[1], t)
+    };
+    let check = |what: &str, (down, v, i, t): (bool, f64, f64, f64), want_down: bool| {
+        if want_down {
+            assert!(down && v.abs() <= w0(0.0) && i.abs() <= w0_i(0.0), "{what}: shut down at {t}: {:?}", (down, v, i));
+        } else {
+            assert!(!down && (v - 5.0).abs() <= w0(5.0) && (i + 0.5).abs() <= w0_i(0.5), "{what}: running at {t}: {:?}", (down, v, i));
+        }
+    };
+    let mut a = Engine::load(&p).expect("loads");
+    a.advance(t_a).expect("advances");
+    check("live", state(&mut a, t_a), true);
+    let snap = a.snapshot();
+    let mut q = p.clone();
+    q.options.start_time = a.time();
+    q.carry = a.carry_take().expect("carries").to_vec();
+    let mut r = Engine::load(&q).expect("reloads");
+    check("reloaded", state(&mut r, t_a), true);
+    r.advance(t_restart - 1e-3).expect("advances");
+    check("reloaded", state(&mut r, t_restart - 1e-3), true);
+    r.advance(t_b).expect("advances");
+    check("reloaded", state(&mut r, t_b), false);
+    a.advance(t_b).expect("advances");
+    check("live", state(&mut a, t_b), false);
+    a.restore(&snap);
+    check("restored", state(&mut a, t_a), true);
+    a.advance(t_restart - 1e-3).expect("advances");
+    check("restored", state(&mut a, t_restart - 1e-3), true);
+    a.advance(t_b).expect("advances");
+    check("restored", state(&mut a, t_b), false);
+}

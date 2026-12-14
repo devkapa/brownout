@@ -4516,6 +4516,17 @@ impl SteppedSolver {
         found
     }
 
+    /// W3R5 item 3: regime device `device`'s thermal shutdown flag in every
+    /// stepped shape holding it (`KernelSet::set_shutdown`); whether it
+    /// changed.
+    pub(crate) fn set_shutdown(&mut self, device: u32, on: bool) -> bool {
+        let mut changed = false;
+        for part in self.partitions.values_mut().filter(|p| p.regimes) {
+            changed |= part.shape.kernels.as_mut().expect("a regime partition has kernels").set_shutdown(device, on);
+        }
+        changed
+    }
+
     /// W3-G2: the carry's seed of regime device `device`, before the first
     /// solve: its stepped partition holds `held` from the load (W3-G3: a
     /// hold's duty with it).
