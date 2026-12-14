@@ -2846,7 +2846,7 @@ impl PartitionedSolver {
         }
         let mut motion: Vec<(usize, f64, Option<(f64, f64, f64, f64)>)> = Vec::new();
         let mut start = t0;
-        for w in self.stepped.boundary_nodes(p) {
+        for &w in self.stepped.boundary_nodes(p) {
             if let Some(m) = self.wave.sine_motion(w, t0) {
                 motion.push((w, 0.0, Some(m)));
             } else if self.wave.sine_term(w).is_some() {

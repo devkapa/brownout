@@ -3699,6 +3699,9 @@ struct Partition {
     /// `partition::build`'s own union rule decides it before this solver
     /// even exists.
     holds_free_ic_supply: bool,
+    /// RAMP16: the nodes its stamps read off its boundary
+    /// ([`SteppedSolver::boundary_nodes`]), a build-time fact of `shape`.
+    boundary: Vec<usize>,
     /// Whether this partition's pre-image is already in the open window's
     /// journal ([`SteppedSolver::journal`]).
     journaled: bool,
@@ -3855,7 +3858,15 @@ impl Partition {
             vc0[thermistor_slot(&shape, k)] = th.params[crate::kinds::thermistor_param::AMBIENT_C];
         }
         let regimes = shape.kernels.as_ref().is_some_and(|k| k.has_regimes());
+        let mut boundary = Vec::new();
+        let pins = shape.stamped.iter().flat_map(|s| s.pins.iter()).chain(shape.junctions.iter().flat_map(|j| [&j.anode, &j.cathode]));
+        for pin in pins.filter(|pin| pin.local.is_none()) {
+            if !boundary.contains(&pin.node) {
+                boundary.push(pin.node);
+            }
+        }
         Partition {
+            boundary,
             regimes,
             pend_regimes: Vec::new(),
             chatter: Vec::new(),
@@ -4853,18 +4864,11 @@ impl SteppedSolver {
         (r.is_finite() && v_th.is_finite() && k.iter().all(|c| c.is_finite())).then_some((v_th, r, k, jn.law))
     }
 
-    /// RAMP14 2: the nodes partition `p`'s stamps read off its boundary.
-    pub(crate) fn boundary_nodes(&self, p: usize) -> Vec<usize> {
-        let mut out = Vec::new();
-        if let Some(part) = self.partitions.get(&p) {
-            let pins = part.shape.stamped.iter().flat_map(|s| s.pins.iter()).chain(part.shape.junctions.iter().flat_map(|j| [&j.anode, &j.cathode]));
-            for pin in pins.filter(|pin| pin.local.is_none()) {
-                if !out.contains(&pin.node) {
-                    out.push(pin.node);
-                }
-            }
-        }
-        out
+    /// RAMP14 2: the nodes partition `p`'s stamps read off its boundary, in
+    /// pin order. RAMP16: built with the partition (`Partition::new`), not
+    /// per call.
+    pub(crate) fn boundary_nodes(&self, p: usize) -> &[usize] {
+        self.partitions.get(&p).map_or(&[], |part| &part.boundary)
     }
 
     /// RAMP14: partition `p`'s solve as one linear system when it holds no
@@ -10497,6 +10501,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.holds_free_ic_supply, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.boundary, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.on_rail, w); }
