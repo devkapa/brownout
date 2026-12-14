@@ -838,7 +838,10 @@ pub struct Kernel<S: PartitionSolver, E: DeviceEvaluator> {
     /// (`PartitionSolver::regime_key`), and every key the present run has
     /// been in.
     last_regime: Option<u64>,
-    run_regimes: std::collections::HashSet<u64>,
+    /// PERF3: a BTreeSet, not a HashSet. A `u64` SipHash key beside the
+    /// solver's `usize` maps pushed `DefaultHasher::write` and `hash_one` out
+    /// of line on the SAP-1's hot lookups (+1.3 % battery ops).
+    run_regimes: std::collections::BTreeSet<u64>,
     /// Whether the instant in progress handled a live `Rail` event, and any
     /// other event: a `Rail`-only instant progresses only if it moved the
     /// rail ([`NO_PROGRESS_MAX`]).
@@ -998,7 +1001,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             run_before: Vec::new(),
             run_moves: Vec::new(),
             last_regime: None,
-            run_regimes: std::collections::HashSet::new(),
+            run_regimes: std::collections::BTreeSet::new(),
             instant_rail: false,
             instant_other: false,
             instant_redrive: false,
