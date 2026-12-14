@@ -6603,6 +6603,32 @@ impl SteppedSolver {
         out
     }
 
+    /// FLOORFLIP2: a key of every regime partition's committed regimes and
+    /// holds (`PartitionSolver::regime_key`), `None` without one. FNV-1a
+    /// over the partitions in index order, so the same state keys the same.
+    pub(crate) fn regime_key(&self) -> Option<u64> {
+        if !self.partitions.values().any(|p| p.regimes) {
+            return None;
+        }
+        let mut parts: Vec<(&usize, &Partition)> = self.partitions.iter().filter(|p| p.1.regimes).collect();
+        parts.sort_by_key(|p| *p.0);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |x: u64| {
+            for b in x.to_le_bytes() {
+                h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for (&p, part) in parts {
+            eat(p as u64);
+            for (dev, hd) in part.shape.kernels.as_ref().expect("a regime partition has kernels").regime_devices() {
+                eat(dev as u64);
+                eat(((hd.regime as u64) << 8) | hd.to as u64);
+                eat((hd.duty > 0.0) as u64);
+            }
+        }
+        Some(h)
+    }
+
     pub(crate) fn regime_of_device(&self, device: u32) -> Option<u8> {
         self.partitions.values().filter(|p| p.regimes).find_map(|part| part.shape.kernels.as_ref().expect("a regime partition has kernels").regime_devices().into_iter().find(|d| d.0 == device).map(|d| d.1.regime))
     }

@@ -718,6 +718,14 @@ pub trait PartitionSolver {
         None
     }
 
+    /// FLOORFLIP2: a key of every regime device's committed regime and hold
+    /// (`None` without one), which a located flip or a hold changes. The
+    /// kernel's no-progress guard judges an instant that changed it by it,
+    /// not by its nodes ([`crate::kernel::NO_PROGRESS_MAX`]).
+    fn regime_key(&self) -> Option<u64> {
+        None
+    }
+
     // ---- W1g: thermal, failures and warnings --------------------------------
     //
     // Default-provided like every hook above (README W1g point 17): a solver
@@ -1110,6 +1118,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn rail_node(&self) -> Option<usize> {
         (**self).rail_node()
+    }
+
+    fn regime_key(&self) -> Option<u64> {
+        (**self).regime_key()
     }
 
     fn slow_settle(&mut self, now: f64, drivers: &[Driver]) -> Result<Option<Vec<PartitionId>>, String> {
@@ -7108,6 +7120,10 @@ impl PartitionSolver for PartitionedSolver {
 
     fn rail_node(&self) -> Option<usize> {
         self.hub.as_ref().map(|h| h.node)
+    }
+
+    fn regime_key(&self) -> Option<u64> {
+        self.stepped.regime_key()
     }
 
     fn slow_settle(&mut self, now: f64, drivers: &[Driver]) -> Result<Option<Vec<PartitionId>>, String> {
