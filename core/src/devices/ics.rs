@@ -834,6 +834,16 @@ impl IcEvaluator {
                         }
                     }
                 }
+                // W7-R7c: a Pico carried onto the same boot ROM and flash
+                // image comes back whole; onto another image, cold.
+                #[cfg(feature = "rp2040")]
+                if let Some(Family::Pico(state)) = self.ics.iter_mut().find(|e| e.device_index == r.device).map(|e| &mut e.family) {
+                    if let Some(host) = crate::mcu::avr::host::claim_carried_pico(r.values[0] as u32) {
+                        if state.host.board.same_image(&host.board) {
+                            state.host = host;
+                        }
+                    }
+                }
                 continue;
             }
             if !carry::known(&r) || r.family != carry::FAMILY_IC {
@@ -871,7 +881,7 @@ impl IcEvaluator {
                 // a board part carries nothing (its sensor rides the board).
                 #[cfg(feature = "avr")]
                 Family::Avr(_) | Family::Part => continue,
-                // P2: a Pico carries nothing yet; a reload starts it cold.
+                // A Pico's record is `FAMILY_BOARD` (above), never an IC's.
                 #[cfg(all(feature = "avr", feature = "rp2040"))]
                 Family::Pico(_) => continue,
             }
@@ -1649,14 +1659,17 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
 }
 
 /// W7-R7 P2: a Pico from its record's blob
-/// `[slotBase, pinFlags x L, n, bootrom x n, flash words...]`.
+/// `[slotBase, pinFlags x L, n, bootrom x n, m, flash x m, script...]`
+/// (W7-R7d: the script classic's `runScript` feeds, at the record's step).
 #[cfg(all(feature = "avr", feature = "rp2040"))]
 fn pico_family(device: &Device, logic_len: usize, start: f64) -> Family {
-    let n = device.blob[1 + logic_len] as usize;
     let words = |b: &[f64]| b.iter().map(|&w| w as u32).collect::<Vec<u32>>();
-    let bootrom = words(&device.blob[2 + logic_len..2 + logic_len + n]);
-    let flash = words(&device.blob[2 + logic_len + n..]);
-    let board = crate::mcu::rp2040::board::PicoBoard::from_images(&bootrom, &flash);
+    let (bootrom, flash, script) = kinds::pico_blob_parts(&device.blob, logic_len);
+    let mut board = crate::mcu::rp2040::board::PicoBoard::from_images(&words(bootrom), &words(flash));
+    if !script.is_empty() {
+        let source: Vec<u8> = script.iter().map(|&b| b as u8).collect();
+        board.set_script(&source, device.params[kinds::pico_param::STEP_S] * 1e9);
+    }
     let host = crate::mcu::rp2040::host::PicoHost::new(board, start);
     Family::Pico(Box::new(PicoState { host, armed: None, tag: 0, watched: 0, over: false }))
 }
@@ -2087,6 +2100,29 @@ impl DeviceEvaluator for IcEvaluator {
     #[cfg(feature = "avr")]
     fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
         let Some(at) = self.position(device) else { return Err(format!("board call: no IC registered for device {device}")) };
+        // W7-R7e: a Pico answers the serial drain (op 1): its USB CDC text
+        // (classic's `cdc.onSerialData`). W7-R7f: and op 16, a read of the
+        // pads the circuit sees (`PicoHost::shown`, one GPIOPinState code a
+        // header pin in record order), which the Pico corpus uses to split
+        // the board's current per pin; it changes nothing.
+        #[cfg(feature = "rp2040")]
+        if matches!(self.ics[at].family, Family::Pico(_)) {
+            if op == 16 {
+                let Family::Pico(state) = &self.ics[at].family else { unreachable!("checked just above") };
+                let n = kinds::PICO_LOGIC_PINS.min(self.ics[at].record.logic.len());
+                out.extend((0..n).map(|pin| f64::from(state.host.shown(kinds::pico_gpio(pin)))));
+                return Ok(false);
+            }
+            if op != 1 {
+                return Err(format!("board call: op {op} is not a Pico's"));
+            }
+            if self.journaling {
+                self.save(at);
+            }
+            let Family::Pico(state) = &mut self.ics[at].family else { unreachable!("checked just above") };
+            out.extend(state.host.serial_take(now).into_iter().map(f64::from));
+            return Ok(false);
+        }
         if !matches!(self.ics[at].family, Family::Avr(_)) {
             return Err("board call: not a board".to_string());
         }
@@ -2266,9 +2302,11 @@ impl DeviceEvaluator for IcEvaluator {
                 crate::carry::push(out, entry.device_index, crate::carry::FAMILY_BOARD, &[f64::from(token)]);
                 continue;
             }
-            // P2: a Pico carries nothing yet (NOTES.md, open).
+            // W7-R7c: a Pico is a board record too (its host, by token).
             #[cfg(all(feature = "avr", feature = "rp2040"))]
-            if matches!(entry.family, Family::Pico(_)) {
+            if let Family::Pico(state) = &entry.family {
+                let token = crate::mcu::avr::host::stash_carried_pico(state.host.clone());
+                crate::carry::push(out, entry.device_index, crate::carry::FAMILY_BOARD, &[f64::from(token)]);
                 continue;
             }
             #[cfg(feature = "avr")]

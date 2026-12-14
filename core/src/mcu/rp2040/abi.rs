@@ -162,7 +162,7 @@ pub unsafe extern "C" fn rp_sram_write(m: *mut Rp2040, offset: u32, ptr: *const 
     if off + bytes.len() > mach.sram.len() {
         return -1;
     }
-    mach.sram[off..off + bytes.len()].copy_from_slice(bytes);
+    mach.sram.write(off, bytes);
     mach.mark_sram_dirty(off, bytes.len());
     0
 }
@@ -543,8 +543,8 @@ fn interp_digest(m: &Rp2040) -> u32 {
 /// FNV-1a over SRAM as little-endian words.
 pub fn ram_hash(m: &Rp2040) -> u32 {
     let mut h = 0x811c_9dc5u32;
-    for w in m.sram.chunks_exact(4) {
-        h = (h ^ u32::from_le_bytes([w[0], w[1], w[2], w[3]])).wrapping_mul(0x0100_0193);
+    for off in (0..m.sram.len()).step_by(4) {
+        h = (h ^ m.sram.le32(off)).wrapping_mul(0x0100_0193);
     }
     h
 }

@@ -30,6 +30,8 @@
  */
 
 import { ARDUINO_IO_PINS, parseIntelHex } from "../../sim/engine/arduino.js";
+import { getMcuFirmware } from "../../sim/engine/mcu.js";
+import { bootromB1 } from "../../sim/engine/rp2040-bootrom.js";
 import { dhtAmbient } from "../../sim/engine/devices/dht.js";
 import { bmp280Ambient } from "../../sim/engine/devices/bmp280.js";
 import { icBaseParams } from "./ics.js";
@@ -40,9 +42,16 @@ import type { KindCompileContext, SimComponent } from "./seam.js";
 import { deadBandHashPrefix, nanoVusbNodeKey, openPinHashPrefix, unoF1NodeKey } from "./topology.js";
 
 export const BOARD_KINDS: ReadonlySet<string> = new Set(["arduino_uno", "arduino_nano"]);
+/**
+ * W7-R7d: every MCU board record, the Pico with the AVR boards: a board's records (its supply's current is the
+ * board's `elementI`, its resistors take the unreachable rating, carry finds the board by place). `BOARD_KINDS` stays
+ * the AVR boards, whose host surface (`bo_engine_board_call`) and board-pin links (DHT, I2C, SPI parts) the Pico does
+ * not have yet (P4).
+ */
+export const MCU_BOARD_KINDS: ReadonlySet<string> = new Set([...BOARD_KINDS, "raspberry_pi_pico"]);
 
 /** Classic MCU_BOARD_IDLE_CURRENT_A. */
-const IDLE_CURRENT_A: Readonly<Record<string, number>> = { arduino_uno: 0.045, arduino_nano: 0.02 };
+const IDLE_CURRENT_A: Readonly<Record<string, number>> = { arduino_uno: 0.045, arduino_nano: 0.02, raspberry_pi_pico: 0.025 };
 /** Classic unoUsbPathResistance less F1: host 0.2 + FET 0.07 ohm. */
 const UNO_USB_HOST_FET_R = 0.2 + 0.07;
 /** Classic UNO_USB_PTC_R and UNO_USB_PTC_I_HOLD (the MF-MSMF050-2), as `ptc_fuse` params `[rNormal, iHold]`. */
@@ -164,6 +173,97 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   }
   if (idle > 0) {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / idle)] });
+  }
+}
+
+/** The Pico's logic pins in record order (classic rp2040.ts `PIN_MAP`, core/src/kinds.rs `PICO_LOGIC_PINS`). */
+export const PICO_LOGIC_PINS: readonly string[] = [...Array.from({ length: 23 }, (_, i) => `gp${i}`), "gp25", "gp26", "gp27", "gp28"];
+/** Classic PICO_REG_R_OUT: the 3V3 regulator's closed-loop output resistance (sim-engine.ts, not a datasheet figure). */
+const PICO_REG_R_OUT = 0.01;
+/** The Pico record's flash cap in u32 words (2 MiB, the Pico's W25Q16JV; core/src/kinds.rs `PICO_FLASH_WORDS`). */
+const PICO_FLASH_WORDS = 1 << 19;
+const UF2_MAGIC_START0 = 0x0a324655;
+const UF2_MAGIC_START1 = 0x9e5d5157;
+const PICO_FLASH_BASE = 0x10000000;
+
+/**
+ * Classic rp2040.ts `loadUF2IntoFlash`, into the record's 2 MiB: every block with both start magics, its payload at
+ * its target less the XIP base; a block reaching past the flash is skipped (classic's flash is 16 MiB, so a block
+ * between 2 and 16 MiB returns null: the record cannot carry it). Words up to the last byte written.
+ */
+export function picoFlashWords(uf2: Uint8Array): number[] | null {
+  const view = new DataView(uf2.buffer, uf2.byteOffset, uf2.byteLength);
+  const flash = new Uint8Array(PICO_FLASH_WORDS * 4);
+  let top = 0;
+  for (let off = 0; off + 512 <= uf2.byteLength; off += 512) {
+    if (view.getUint32(off, true) !== UF2_MAGIC_START0 || view.getUint32(off + 4, true) !== UF2_MAGIC_START1) continue;
+    const dest = view.getUint32(off + 12, true) - PICO_FLASH_BASE;
+    const size = view.getUint32(off + 16, true);
+    if (dest < 0 || dest + size > 16 << 20) continue;
+    if (dest + size > flash.length) return null;
+    flash.set(uf2.subarray(off + 32, off + 32 + size), dest);
+    top = Math.max(top, dest + size);
+  }
+  const words: number[] = [];
+  const fv = new DataView(flash.buffer);
+  for (let i = 0; i < top; i += 4) words.push(fv.getUint32(i, true));
+  return words;
+}
+
+/**
+ * W7-R7d (P6): the Raspberry Pi Pico, code 102 (core/src/kinds.rs `pico_check`). Classic's board is the firmware
+ * the host registered for the kind (`getMcuFirmware`, the MicroPython UF2) plus `params.script`, which
+ * `RP2040Mcu.runScript` feeds to the REPL once per `step(h)`; with no firmware registered classic's board is inert
+ * (no core: only its regulator and idle load), and the core declines it. The record: pins `[3v3, gnd, gp0..gp22,
+ * gp25, gp26..gp28]`, params `[vcc, usb_power, idle, stepS]`, blob `[slotBase, flags x 27, n, boot ROM x n, m,
+ * flash x m, script bytes]` (classic's `charCodeAt(i) & 0xff`). The supply as classic stamps it, regulating: with
+ * USB on, 3V3(OUT) is a `voltage_source` of `vcc` into the internal node, then `PICO_REG_R_OUT` into `3v3`; the
+ * back-fed regime (classic `_commitPicoRegulatorRegime`: off once it would sink over 1 mA) is not compiled yet, so a
+ * circuit that back-feeds 3V3 differs (NOTES). The idle load as the Uno's.
+ */
+export function compilePicoKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const declared = new Set(component.pins.map((p) => p.id));
+  if (!["3v3", "gnd", ...PICO_LOGIC_PINS].every((id) => declared.has(id))) {
+    ctx.reasons.add(`topology:ic-pins:${component.id}`);
+    return;
+  }
+  const usb = Number(component.params.usb_power ?? 1) !== 0;
+  const vcc = Number(component.params.vcc ?? 3.3);
+  const idle = Math.max(0, Number(component.params.idleCurrent ?? IDLE_CURRENT_A.raspberry_pi_pico));
+  if (!Number.isFinite(vcc) || !(vcc > 0) || !Number.isFinite(idle)) {
+    ctx.reasons.add(`malformed:${component.id}:non-finite-board-params`);
+    return;
+  }
+  const firmware = getMcuFirmware("raspberry_pi_pico");
+  if (!firmware) {
+    ctx.reasons.add(`malformed:${component.id}:no-firmware-registered`);
+    return;
+  }
+  const flash = picoFlashWords(firmware);
+  if (!flash) {
+    ctx.reasons.add(`malformed:${component.id}:uf2-past-flash`);
+    return;
+  }
+  const script = String(component.params.script ?? "");
+  const scriptBytes = Array.from({ length: script.length }, (_, i) => script.charCodeAt(i) & 0xff);
+  const v3 = boardPin(ctx, component, "3v3");
+  const gnd = boardPin(ctx, component, "gnd");
+  ctx.addComponentDevice(component, {
+    kindCode: CORE_KIND_CODES.raspberry_pi_pico,
+    componentIndex,
+    pins: [v3, gnd, ...PICO_LOGIC_PINS.map((id) => boardPin(ctx, component, id))],
+    params: [vcc, usb ? 1 : 0, idle, ctx.stepS],
+    blob: [ctx.digitalSlots.count, ...PICO_LOGIC_PINS.map(() => 0), bootromB1.length, ...bootromB1, flash.length, ...flash, ...scriptBytes],
+  });
+  if (usb) {
+    const m = ctx.built.internalNodes.get(component.id);
+    if (m === undefined) throw new Error(`compilePicoKind: ${component.id} has no regulator node`);
+    const mPin = internalPin(m, component.id, "\u0000usb");
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.voltage_source, componentIndex, pins: [mPin, gnd], params: [vcc] });
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, v3], params: [PICO_REG_R_OUT] });
+  }
+  if (idle > 0) {
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v3, gnd], params: [Math.max(0.01, vcc / idle)] });
   }
 }
 

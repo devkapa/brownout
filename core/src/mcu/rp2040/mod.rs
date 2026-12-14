@@ -63,8 +63,16 @@ mod r5_tests;
 mod r6_tests;
 #[cfg(test)]
 mod r7_tests;
+#[cfg(test)]
+mod r7c_tests;
 #[cfg(all(test, feature = "avr"))]
 mod r7_kernel_tests;
+#[cfg(all(test, feature = "avr"))]
+mod r7d_tests;
+#[cfg(all(test, feature = "avr"))]
+mod r7e_tests;
+#[cfg(all(test, feature = "avr"))]
+mod r7g_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -172,8 +180,10 @@ pub struct PinEvent {
 #[derive(Clone)]
 pub struct Rp2040 {
     pub cpu: Cpu,
-    pub bootrom: Vec<u32>,
-    pub sram: Vec<u8>,
+    /// W7-R7c: shared by every clone (written only by `load_bootrom`).
+    pub bootrom: std::rc::Rc<Vec<u32>>,
+    /// W7-R7c: copy-on-write pages (`snap::Sram`).
+    pub sram: snap::Sram,
     /// R7: SRAM pages (`snap::PAGE` bytes) stored to since the last
     /// snapshot or restore, one bit each; the delta snapshot copies only
     /// these. Every bus store marks its page; code that writes `sram`
@@ -213,6 +223,13 @@ pub struct Rp2040 {
     /// completed steps: the stand-in for the host event loop the harness
     /// uses on both sides (0: the host calls it itself).
     pub host_turn_steps: u64,
+    /// W7-R7c: the PIO runs in simulated time from its clock dividers and
+    /// enable bits (`pio.rs`, "Simulated time"); off, it is rp2040js's
+    /// host-turn reference mode, which the lock-step uses.
+    pub pio_sim_time: bool,
+    /// W7-R7c: the sys clock of the next PIO clock-enable pulse of any
+    /// enabled machine (`u64::MAX`: none, or reference mode).
+    pub pio_next_cycle: u64,
 }
 
 impl Default for Rp2040 {
@@ -227,8 +244,8 @@ impl Rp2040 {
     pub fn new() -> Self {
         let mut m = Rp2040 {
             cpu: Cpu::new(),
-            bootrom: vec![0; BOOTROM_WORDS],
-            sram: vec![0; SRAM_BYTES],
+            bootrom: std::rc::Rc::new(vec![0; BOOTROM_WORDS]),
+            sram: snap::Sram::new(),
             sram_dirty: [!0; 2],
             flash: std::rc::Rc::new(vec![0; FLASH_BYTES]),
             flash_written: Default::default(),
@@ -250,6 +267,8 @@ impl Rp2040 {
             host_inputs: Vec::new(),
             pin_events: Vec::new(),
             host_turn_steps: 0,
+            pio_sim_time: false,
+            pio_next_cycle: u64::MAX,
         };
         m.dma_reset_channels();
         m.ppb_construct();
@@ -298,7 +317,7 @@ impl Rp2040 {
     /// `RP2040.loadBootrom()`.
     pub fn load_bootrom(&mut self, words: &[u32]) {
         let n = words.len().min(BOOTROM_WORDS);
-        self.bootrom[..n].copy_from_slice(&words[..n]);
+        std::rc::Rc::make_mut(&mut self.bootrom)[..n].copy_from_slice(&words[..n]);
         self.reset();
     }
 
@@ -426,7 +445,21 @@ impl Rp2040 {
     }
 
     fn clock_tick_to(&mut self, target: f64) {
-        while let Some(&(id, at)) = self.clock.alarms.first() {
+        loop {
+            let alarm = self.clock.alarms.first().copied();
+            // W7-R7c: simulated-time PIO pulses, in time order with the
+            // alarms (a pulse first on a tie). A pulse that wakes the
+            // sleeping core ends the tick at its instant.
+            if self.pio_next_cycle != u64::MAX {
+                let pulse = self.pio_next_cycle as f64 * CYCLE_NANOS;
+                if pulse <= target && alarm.is_none_or(|(_, at)| pulse <= at) {
+                    if self.pio_pulse() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+            let Some((id, at)) = alarm else { break };
             if at > target {
                 break;
             }
@@ -586,6 +619,8 @@ impl crate::snapshot::HeapBytes for Rp2040 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.host_inputs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pin_events, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.host_turn_steps, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pio_sim_time, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pio_next_cycle, w); }
         n
     }
 }

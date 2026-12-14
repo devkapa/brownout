@@ -1051,32 +1051,63 @@ impl BoardHost {
 /// its running `ArduinoMcu` across a reload, not as flat values: the whole
 /// board (SRAM, every peripheral, its place in time) comes back as it was.
 /// A `BTreeMap`, as the snapshot table's (no hashing on the module's paths).
+/// W7-R7c: the Pico's host rides the same store and tokens (one token space,
+/// so a release never needs the board's kind).
 mod carried {
     use super::BoardHost;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
+    enum Carried {
+        Avr(BoardHost),
+        #[cfg(feature = "rp2040")]
+        Pico(crate::mcu::rp2040::host::PicoHost),
+    }
+
     thread_local! {
-        static STORE: RefCell<BTreeMap<u32, BoardHost>> = const { RefCell::new(BTreeMap::new()) };
+        static STORE: RefCell<BTreeMap<u32, Carried>> = const { RefCell::new(BTreeMap::new()) };
         static NEXT: Cell<u32> = const { Cell::new(1) };
     }
 
-    /// Holds `host` and returns its token (never `0`, never reused).
-    pub fn stash(host: BoardHost) -> u32 {
+    fn put(board: Carried) -> u32 {
         let token = NEXT.with(|n| {
             let t = n.get();
             n.set(t.checked_add(1).expect("board carry tokens exhausted"));
             t
         });
-        STORE.with(|s| s.borrow_mut().insert(token, host));
+        STORE.with(|s| s.borrow_mut().insert(token, board));
         token
+    }
+
+    /// Holds `host` and returns its token (never `0`, never reused).
+    pub fn stash(host: BoardHost) -> u32 {
+        put(Carried::Avr(host))
     }
 
     /// A copy of the board under `token`; the store keeps it until the load
     /// commits (`carry::release_loaded_boards`) or its owner releases it, so
     /// a load that fails after seeding leaves it for a retry.
     pub fn claim(token: u32) -> Option<BoardHost> {
-        STORE.with(|s| s.borrow().get(&token).cloned())
+        STORE.with(|s| match s.borrow().get(&token) {
+            Some(Carried::Avr(h)) => Some(h.clone()),
+            _ => None,
+        })
+    }
+
+    /// W7-R7c: holds a Pico's host (as [`stash`]).
+    #[cfg(feature = "rp2040")]
+    pub fn stash_pico(host: crate::mcu::rp2040::host::PicoHost) -> u32 {
+        put(Carried::Pico(host))
+    }
+
+    /// W7-R7c: a copy of the Pico under `token` (as [`claim`]); its SRAM
+    /// and boot ROM pages are shared copy-on-write with the stored one.
+    #[cfg(feature = "rp2040")]
+    pub fn claim_pico(token: u32) -> Option<crate::mcu::rp2040::host::PicoHost> {
+        STORE.with(|s| match s.borrow().get(&token) {
+            Some(Carried::Pico(h)) => Some(h.clone()),
+            _ => None,
+        })
     }
 
     /// Drops the boards under `tokens` (those not claimed).
@@ -1096,6 +1127,8 @@ mod carried {
 }
 
 pub use carried::{claim as claim_carried, release as release_carried, stash as stash_carried};
+#[cfg(feature = "rp2040")]
+pub use carried::{claim_pico as claim_carried_pico, stash_pico as stash_carried_pico};
 #[cfg(test)]
 pub use carried::held as carried_held;
 
