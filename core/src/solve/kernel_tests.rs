@@ -2448,10 +2448,11 @@ fn psunl2_a_quadratic_rail_charge_moves_by_its_secant() {
     // at 50 V by the end. Aimed at the secant `(q(vc + dv) - q(vc)) / dv`
     // across the band the segment travels, the charge a band moves is
     // exactly `q`'s for a quadratic `q`, and the rail's error is the
-    // segment's shape inside the band only. PSUNL3, to 0.2 s: no worse
-    // than the tangent at any host cadence, the finest included (rail 2.9e-4
-    // W0 against 0.033, current 0.090 against 0.171): a band ends at an
-    // event, so a host stop rarely cuts one short of its secant's end.
+    // segment's shape inside the band only. PSUNL3, to 0.2 s, worst over
+    // the cadences: rail 2.9e-4 W0 (the tangent's 0.033), current 0.090
+    // (0.171). The rail is the better at every cadence, the finest included
+    // (a band ends at an event, so a host stop rarely cuts one short of its
+    // secant's end); the current too but at 1e-5 s (0.090 against 0.088).
     let shares = psu_rail_charge_shares(1e-6, 2e-7);
     for s in &shares {
         println!("PSUNL2 secant vs RK4 {:?}: rail {:.4} W0, current {:.4} W0", s.0, s.1, s.2);
