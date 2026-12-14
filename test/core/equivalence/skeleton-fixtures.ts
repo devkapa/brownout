@@ -24,7 +24,7 @@ import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import rawCatalog from "../../helpers/catalog.js";
 import { kindsOf } from "./kinds-of.js";
 import { detectOpenInput } from "./open-input.js";
-import { diodeRectifierReference, type FineReferenceSpec } from "./fine-reference.js";
+import { diodeRectifierReference, thermistorDividerReference, type FineReferenceSpec } from "./fine-reference.js";
 import type { StimulusPhase } from "./stimuli.js";
 import type { CorpusEntry } from "./types.js";
 
@@ -264,6 +264,14 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     parts: [V("vcc", 5), R("rf", 10000), ["th1", "thermistor", { rNominal: 10000, beta: 3950, tempC: 25, dissipationFactor: 0.001, thermalTau: 0.003 }]],
     nets: [["vcc.pos", "rf.a"], ["rf.b", "th1.a"], ["th1.b", "vcc.neg", "gnd"]],
     phases: [settle(0.01), set("th1", { tempC: 60 }, 0.01), set("th1", { tempC: -10 }, 0.01), set("th1", { tempC: 25 }, 0.01)],
+    // R174 (P0-MAG): classic stamps the body committed a step earlier, so its divider lags each ambient move by a whole
+    // 1 ms step (n1 255 W0 at 11 ms); the core is judged against the RK4 reference of the body's lag ODE.
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic stamps the thermistor at the body temperature committed before the step, so its divider lags each ambient move by a whole 1 ms host step (n1 255 W0, th1's current 268 W0, at 11 ms); the reference is the body's lag ODE, dT/dt = (ambient + P(T)/d - T)/tau, by RK4 at tau/400 and tau/800 (fine-reference.ts).",
+      evaluate: thermistorDividerReference({ source: "vcc", fixed: "rf", thermistor: "th1", ambientByPhase: [25, 60, -10, 25], edgesS: [0.01, 0.02, 0.03] }),
+    },
   },
 
   // ---- W3: diodes -----------------------------------------------------------------------------

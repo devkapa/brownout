@@ -45,7 +45,7 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     kind: "thermistor",
     ruling: "R147",
     reason:
-      "Implemented by P0-MAG, not promoted. The core is within 0.7 W0 of the RK4 truth; classic, which stamps the temperature committed a step earlier, is off by up to 415 W0 at its 1 ms step, so the plain comparison against classic fails by design. Promotion waits for a closed-form (truth) counterpart in the table, R134 (3) (a).",
+      "Implemented by P0-MAG, not promoted. Its skeleton carries the R174 fine reference (P0-MAG), which explains classic's lag (n1 255 W0 at 11 ms), but the core's stepped body is 3.1 W0 off the reference on the divider's current after an ambient step (NOT_YET_ROWS); a thermistor across two fixed nodes is held to its closed form within 1e-9 relative and to an independent RK4 within R130 and W0 (magnetics_tests.rs). Promotion waits for the stepped partition's step control (stepped.rs).",
   },
   // W3-C, W3-C2. R174: a kind is promoted when every sample is within W0 of its reference. The tl431 was (W3-C2: closed
   // forms at six cadences, ngspice, fixture 127 and its skeleton) and is promoted; the lm393 is not.
@@ -143,6 +143,6 @@ export const NOT_YET_ROWS: readonly NotYetRow[] = [
     entry: "skeleton/thermistor",
     kind: "thermistor",
     numbers:
-      "11 ms (1 ms after tempC goes 25 to 60): truth n1 = 1.9453 V, core 1.9453 V (0.7 W0 worst over the run); classic 2.4666 V (it stamps the temperature committed before the step, so its divider lags a whole 1 ms step; 415 W0 worst). Classic and core both lag the ambient change with tau = 3 ms; neither jumps.",
+      "Judged against the R174 fine reference (fine-reference.ts thermistorDividerReference: the body's lag ODE by RK4 at tau/400 and tau/800), sampled every 0.1 ms: core n1 0.68 W0 worst (12.6 ms) and th1's current 0.73 W0, but rf's and vcc's current 3.10 W0 at 30.1 ms (0.1 ms after tempC goes -10 to 25; the current's W0 is the tighter: 0.7 W0 on a 4 V node is 2.8 mV, which is 2.8 W0 on 0.1 mA through 10 k). The stepped partition steps the body by classic's explicit lag at its own step, whose control is stepped.rs's. Classic: n1 255 W0 and th1 268 W0 at 11 ms (it stamps the body committed before its 1 ms step).",
   },
 ];

@@ -199,6 +199,96 @@ export function diodeRectifierReference(parts: DiodeRectifierParts): FineReferen
   };
 }
 
+/** The thermistor skeleton's parts, by component id. */
+export interface ThermistorDividerParts {
+  readonly source: string;
+  readonly fixed: string;
+  readonly thermistor: string;
+  /** The thermistor's ambient in each phase (a phase's `set` of `tempC` lands at its start). */
+  readonly ambientByPhase: readonly number[];
+  /** The instants the phases begin, after the first. */
+  readonly edgesS: readonly number[];
+}
+
+/**
+ * P0-MAG: the thermistor skeleton's reference, a source `V` through `R` into an NTC whose body follows the limit of
+ * classic's lag as its step goes to 0 (spec 9.4: `T` relaxes toward `ambient + P/d` with `tau`, `P = v^2 / R(T)`,
+ * `R(T) = max(1, rNominal exp(beta (1/T - 1/T0)))`):
+ *
+ *   dT/dt = (ambient + v(T)^2 / (R(T) d) - T) / tau,  v(T) = V R(T) / (R + R(T)),
+ *
+ * with the ambient stepping at the phase edges, integrated by RK4 (edges landed on). Classic stamps the body committed
+ * a step earlier, so its divider lags a whole host step behind each ambient move (n1 255 W0 at 11 ms on the
+ * skeleton); the reference is neither engine's.
+ */
+export function thermistorDividerReference(parts: ThermistorDividerParts): FineReferenceSpec["evaluate"] {
+  return (circuit, samples) => {
+    const params = (id: string) => {
+      const c = circuit.components.find((x) => x.id === id);
+      if (!c) throw new Error(`fine reference: no component "${id}"`);
+      return (c.params ?? {}) as Record<string, unknown>;
+    };
+    const v = num(params(parts.source).voltage, NaN);
+    const rf = num(params(parts.fixed).resistance, NaN);
+    const tp = params(parts.thermistor);
+    const rNominal = num(tp.rNominal, 10_000);
+    const beta = num(tp.beta, 3950);
+    const d = Math.max(1e-6, num(tp.dissipationFactor, 0.007));
+    const tau = Math.max(1e-6, num(tp.thermalTau, 15));
+    const rOf = (t: number) => Math.max(1, rNominal * Math.exp(beta * (1 / (t + 273.15) - 1 / 298.15)));
+    const node = (t: number) => (v * rOf(t)) / (rf + rOf(t));
+    const edges = [...parts.edgesS].sort((a, b) => a - b);
+    const phaseAt = (t: number) => edges.filter((e) => t > e + 1e-15).length;
+    const slope = (amb: number, t: number) => {
+      const vn = node(t);
+      return (amb + (vn * vn) / rOf(t) / d - t) / tau;
+    };
+    const run = (h: number) => {
+      const order = samples.map((_, k) => k).sort((a, b) => samples[a]!.simTime - samples[b]!.simTime);
+      const out = samples.map(() => 0);
+      let time = 0;
+      let temp = parts.ambientByPhase[0]!;
+      for (const k of order) {
+        const s = samples[k]!;
+        while (time < s.simTime - 1e-15) {
+          const nextEdge = edges.find((e) => e > time + 1e-15) ?? Infinity;
+          const tn = Math.min(time + h, s.simTime, nextEdge);
+          const hh = tn - time;
+          const amb = parts.ambientByPhase[phaseAt(tn)]!;
+          const k1 = slope(amb, temp);
+          const k2 = slope(amb, temp + 0.5 * hh * k1);
+          const k3 = slope(amb, temp + 0.5 * hh * k2);
+          const k4 = slope(amb, temp + hh * k3);
+          temp += (hh / 6) * (k1 + 2 * k2 + 2 * k3 + k4);
+          time = tn;
+        }
+        out[k] = temp;
+      }
+      return out;
+    };
+    const fine = run(tau / 400);
+    const half = run(tau / 800);
+    fine.forEach((f, k) => {
+      const w0 = VOLT_ABS_TOL + VOLT_REL_TOL * Math.abs(node(half[k]!));
+      if (!(Math.abs(node(f) - node(half[k]!)) <= 0.1 * w0)) {
+        throw new Error(`fine reference: h and h/2 disagree by ${(Math.abs(node(f) - node(half[k]!)) / w0).toFixed(3)} W0 at t=${samples[k]!.simTime}`);
+      }
+    });
+    const built = buildCoreNodes(circuit);
+    const net = built.netIdOfNode[built.pinNode.get(corePinKey(parts.thermistor, "a"))!];
+    if (!net) throw new Error(`fine reference: ${parts.thermistor}.a does not resolve to a net`);
+    const current = half.map((t) => node(t) / rOf(t));
+    return {
+      netV: new Map([[net, half.map(node)]]),
+      elementI: new Map<string, number[]>([
+        [parts.thermistor, current],
+        [parts.fixed, current],
+        [parts.source, current.map((i) => -i)],
+      ]),
+    };
+  };
+}
+
 function tolerances(category: "netV" | "elementI"): [number, number] {
   return category === "netV" ? [VOLT_ABS_TOL, VOLT_REL_TOL] : [AMP_ABS_TOL, AMP_REL_TOL];
 }
