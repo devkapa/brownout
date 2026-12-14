@@ -206,7 +206,6 @@ fn hubreg_tl431_across_a_battery_rail_regulates_at_its_closed_form() {
     let rshunt = crate::solve::static_part::NODE_RSHUNT_G;
     let law = |v: f64| k.law(v).0 + 1e-12 * v + rshunt * v;
     let p = program(2, vec![battery(0, 1, 5.0, 100.0), Device { kind: kinds::TL431, component_index: 1, pins: vec![pin(1), pin(0), pin(1)], params: vec![25.0], blob: vec![] }]);
-    let mut e = Engine::load(&p).expect("a tl431 across a battery's rail loads");
     // The battery's E is its OCV at its state of charge, read from the
     // unloaded board's rail.
     let mut idle = Engine::load(&program(2, vec![battery(0, 1, 5.0, 100.0)])).expect("loads");
@@ -215,13 +214,12 @@ fn hubreg_tl431_across_a_battery_rail_regulates_at_its_closed_form() {
     let want = bisect(|v| law(v) - (big_e - v) / 100.0, 0.0, big_e);
     assert!((2.45..2.6).contains(&want), "the closed form {want} V");
     for host in HOSTS {
-        let mut e2 = Engine::load(&p).expect("loads");
+        let mut e2 = Engine::load(&p).expect("a tl431 across a battery's rail loads");
         run(&mut e2, host, 1e-4, |t, e| {
             let v = e.voltages()[1];
             assert!((v - want).abs() <= w0(want), "host {host}: the rail {v} V at {t:e} s, the closed form {want} V");
         });
     }
-    e.advance(1e-6).expect("advances");
 }
 
 /// An NPN (collector on the rail, base through 100k from it, emitter
@@ -352,6 +350,168 @@ fn hubreg2_a_starving_gate_on_a_board_an_lm393_forces_exact_slides_along_its_flo
                 assert!(recs[5].is_nan(), "{name}, host {host}: a series feed names no limit: {recs:?}");
                 assert_eq!(recs[3], ctl_recs[3], "{name}, host {host}: since, as without the lm393");
             }
+        }
+    }
+}
+
+/// HUBREG2 (open, N1V item 1): a chip whose supply is the rail an lm393
+/// also sits on shares the rail's partition with the lm393, and a kernel
+/// beside a chip whose supply moves has no two-state view yet, so the board
+/// declines at load (`KERNEL_DECLINE_SLIDING`; the app runs it on classic),
+/// even where no slide is needed (a 74HC00 on a {5 V, 100 mA} bench supply).
+/// Pins the decline until the kernel two-state view is built.
+#[test]
+fn hubreg2_a_gate_and_an_lm393_on_one_hub_rail_decline_until_a_kernel_has_a_two_state_view() {
+    for feed in [psu(0, 1, 5.0, 0.1), battery(0, 1, 5.0, 1.0)] {
+        let mut g = gate(true);
+        g.component_index = 1;
+        let lm = Device { kind: kinds::LM393, component_index: 4, pins: vec![open(6), pin(1), pin(0), pin(0), pin(0), pin(1), open(7), pin(1)], params: LM393_PARAMS.to_vec(), blob: vec![] };
+        let p = Program { carry: Vec::new(), node_count: 8, options: Options::default(), digital_slot_count: 4, channel_slot_count: 0, devices: vec![feed, g, res(2, 2, 0, 1e3), cap(3, 1, 100e-9), lm] };
+        match Engine::load(&p) {
+            Err(err) => assert!(err.message.contains(crate::partition::KERNEL_DECLINE_SLIDING), "{err:?}"),
+            Ok(_) => panic!("loads: the kernel two-state view is built, so this test should now compare against classic"),
+        }
+    }
+}
+
+/// HUBREG2 item 6: an lm393 on a {5 V, 100 mA} bench supply's rail in CV,
+/// IN1+ a 0-5 V 100 kHz clock, IN1- at 2.5 V (10k:10k from the rail), OUT1
+/// pulled up 10 kohm to the rail: every node at every host instant as on an
+/// ideal 5 V source once the limit has charged the rail's 100 nF (the
+/// stepped solver's own regime, checked against classic by the W3-C suites).
+#[test]
+fn hubreg2_an_lm393_switched_by_a_clock_on_a_bench_supply_in_cv_matches_the_ideal_source_board() {
+    let board = |feed: Device| Program {
+        carry: Vec::new(),
+        node_count: 8,
+        options: Options::default(),
+        digital_slot_count: 1,
+        channel_slot_count: 0,
+        devices: vec![
+            feed,
+            Device { kind: kinds::CLOCK, component_index: 1, pins: vec![pin(2), pin(0)], params: vec![1e5, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] },
+            res(2, 1, 3, 1e4),
+            res(3, 3, 0, 1e4),
+            res(4, 1, 4, 1e4),
+            Device { kind: kinds::LM393, component_index: 5, pins: vec![pin(4), pin(3), pin(2), pin(0), open(5), open(6), open(7), pin(1)], params: LM393_PARAMS.to_vec(), blob: vec![] },
+            cap(6, 1, 100e-9),
+        ],
+    };
+    let mut ideal = Engine::load(&board(vsrc(0, 1, 5.0))).expect("the ideal-source board loads");
+    for host in [1e-6, 1e-7] {
+        let mut e = Engine::load(&board(psu(0, 1, 5.0, 0.1))).unwrap_or_else(|err| panic!("host {host}: loads: {err:?}"));
+        let mut i = Engine::load(&board(vsrc(0, 1, 5.0))).expect("loads");
+        let (mut hi, mut lo) = (0, 0);
+        run(&mut e, host, 50e-6, |t, e| {
+            i.advance(t).expect("the ideal board advances");
+            // The limit charges the rail's 100 nF at about 1e6 V/s to 5 V
+            // by 5 us (the ideal source's is charged at load).
+            if t < 10e-6 {
+                return;
+            }
+            for n in 1..5 {
+                let (v, want) = (e.voltages()[n], i.voltages()[n]);
+                assert!((v - want).abs() <= w0(want), "host {host}: node {n} {v} V at {t:e} s, the ideal board {want} V");
+            }
+            if e.voltages()[4] > 4.0 { hi += 1 } else { lo += 1 }
+        });
+        assert!(hi > 10 && lo > 10, "host {host}: OUT1 follows the clock: {hi} high, {lo} low");
+    }
+    ideal.advance(1e-6).expect("advances");
+}
+
+/// HUBREG2 item 4: a fresh engine loaded from the program and restored
+/// from a snapshot taken mid-chatter replays the run: every node voltage
+/// and device current bit for bit, the warning record, and the regime log
+/// and hold logs after the snapshot.
+#[test]
+fn hubreg2_lm393_on_a_bench_supply_rail_restored_into_a_fresh_engine_replays_every_record() {
+    let p = lm393_board(psu(0, 1, 9.0, 0.02));
+    let mut e = Engine::load(&p).expect("loads");
+    run(&mut e, 1e-7, 3.05e-6, |_, _| {});
+    let mid = e.snapshot();
+    let log = |from: (usize, usize)| (REGIME_LOG.with(|l| format!("{:?}", &l.borrow()[from.0..])), REGIME_HOLD_LOG.with(|l| format!("{:?}", &l.borrow()[from.1..])));
+    let len = || (REGIME_LOG.with(|l| l.borrow().len()), REGIME_HOLD_LOG.with(|l| l.borrow().len()));
+    let at = len();
+    run(&mut e, 1e-7, 6e-6, |_, _| {});
+    let want = (e.voltages().to_vec(), e.currents().to_vec(), e.records(1).expect("channel 1").to_vec(), log(at));
+    assert_eq!(want.2.len(), 7, "the warning latched before the snapshot: {:?}", want.2);
+    let mut fresh = Engine::load(&p).expect("loads");
+    fresh.restore(&mid);
+    let at = len();
+    run(&mut fresh, 1e-7, 6e-6, |_, _| {});
+    let got = (fresh.voltages().to_vec(), fresh.currents().to_vec(), fresh.records(1).expect("channel 1").to_vec(), log(at));
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&got.0), bits(&want.0), "voltages");
+    assert_eq!(bits(&got.1), bits(&want.1), "currents");
+    assert_eq!(bits(&got.2), bits(&want.2), "the warning record");
+    assert_eq!(got.3, want.3, "the regime and hold logs");
+}
+
+/// HUBREG2 item 4: a load() edit mid-chatter (a 1 Mohm across the rail
+/// added) carries the rail's charge and the lm393's held regime (family 13,
+/// carry.rs `kernel_record_regime`): the reloaded board starts at the
+/// power-on level and stays there, never recharging from 0 V.
+#[test]
+fn hubreg2_lm393_on_a_bench_supply_rail_carries_its_held_regime_across_an_edit() {
+    let p = lm393_board(psu(0, 1, 9.0, 0.02));
+    let mut e = Engine::load(&p).expect("loads");
+    run(&mut e, 1e-7, 3.05e-6, |_, _| {});
+    let u = e.voltages()[1];
+    let carry = e.carry_take().expect("a carry").to_vec();
+    let recs = crate::carry::records(&carry).expect("a whole block");
+    let r = recs.iter().find(|r| r.family == crate::carry::FAMILY_KERNEL_REGIME && r.device == 2).expect("the lm393's regime record (family 13)");
+    let held = crate::carry::kernel_record_regime(kinds::LM393, &r.values).expect("the lm393's own record");
+    let mut q = p.clone();
+    q.node_count = 5;
+    q.devices.push(res(3, 1, 0, 1e6));
+    q.carry = carry;
+    for host in HOSTS {
+        let mut w = Engine::load(&q).unwrap_or_else(|err| panic!("host {host}: the edited board loads: {err:?}"));
+        let u0 = w.voltages()[1];
+        assert!((u0 - u).abs() <= w0(u), "host {host}: the carried rail {u0} V, before the edit {u} V (held {held:?})");
+        let end = w.time() + 5e-6;
+        run(&mut w, host, end, |t, w| {
+            let v = w.voltages()[1];
+            assert!((1.7..=1.8 + 2e6 * 2.0 * H_MIN * 1.1).contains(&v), "host {host}: the rail {v} V at {t:e} s leaves the power-on level");
+        });
+    }
+}
+
+/// HUBREG2 item 5 (review point 6): `regime_on_rail` reads the primary hub's
+/// rail only, and partition.rs's debug_assert checks that rail only. A
+/// regime kernel on a second section's supply (W3-H) must either step in a
+/// partition or decline (`KERNEL_DECLINE_REGIME`), never be read as fixed.
+/// Two sections: a 9 V cell on node 1 (to ground), a 5 V cell on node 5
+/// returning to an anchor on node 4; the lm393 on either rail, IN1- on it,
+/// IN1+ on its return, OUT1 (node 6) pulled up 10 kohm from it: it loads
+/// and sinks OUT1 through R_out = max(50, min(1000, u / (4 io_max))) at
+/// every host, on either section's rail.
+#[test]
+fn hubreg2_a_regime_kernel_on_a_second_sections_rail_steps_or_declines() {
+    let anchor = Device { kind: kinds::SECTION_ANCHOR, component_index: 3, pins: vec![pin(4)], params: vec![], blob: vec![] };
+    let mut b = battery(4, 5, 5.0, 0.2);
+    b.pins[1] = pin(4);
+    let board = |rail: usize, ret: usize| {
+        let lm = Device { kind: kinds::LM393, component_index: 6, pins: vec![pin(6), pin(rail), pin(ret), pin(ret), pin(ret), pin(rail), open(7), pin(rail)], params: LM393_PARAMS.to_vec(), blob: vec![] };
+        program(8, vec![battery(0, 1, 9.0, 0.5), res(1, 1, 2, 1e3), cap(2, 2, 1e-6), anchor.clone(), b.clone(), res(5, 5, 4, 100.0), lm, res(7, rail, 6, 1e4)])
+    };
+    for (rail, ret) in [(1, 0), (5, 4)] {
+        for host in HOSTS {
+            let mut e = match Engine::load(&board(rail, ret)) {
+                Ok(e) => e,
+                Err(err) => {
+                    assert!(err.message.contains(crate::partition::KERNEL_DECLINE_REGIME), "rail {rail}: {err:?}");
+                    continue;
+                }
+            };
+            run(&mut e, host, 1e-4, |_, _| {});
+            let v = e.voltages();
+            let u = v[rail] - v[ret];
+            let r_out = (u / (4.0 * 0.016)).clamp(50.0, 1000.0);
+            let want = u * r_out / (1e4 + r_out);
+            let out = v[6] - v[ret];
+            assert!((out - want).abs() <= w0(want), "rail {rail}, host {host}: OUT1 {out} V, by hand {want} V (supply {u} V)");
         }
     }
 }

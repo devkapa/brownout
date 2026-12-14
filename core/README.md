@@ -2483,8 +2483,9 @@ their own, and the source KCL does with W1a point 2's branch fold.
    (`hold::reenter_slides`). A slide is no hold: stats 25 and 26 do not
    count it. It is dropped with
    every hold at a `set_params`, `seed_memory` or `resetFailures`, and rolls
-   back with a failed instant. Exact mode does not slide yet: its chips
-   are held as before.
+   back with a failed instant. Exact mode (`NO_RAIL_SHORTCUT`) does not
+   slide yet: its chips are held as before. A hub forced exact by a regime
+   kernel on its rail (HUBREG) keeps the slide (HUBREG2, R184 (Q1)).
 
    **Two states beside a slide** (ruling R103 (b); `static_part.rs`,
    `two_state_view`). The averaged stamp is Filippov's average for what
@@ -5901,8 +5902,17 @@ Constants, all from P3:35-38 unless marked new:
      flipped, held and journaled by the stepped solver's own (`regime.rs`,
      `regime_instant`), its carry and snapshot with it. Before HUBREG such a
      kernel declined at load. A regime kernel reading the rail only through
-     other parts steps against the rail's line as before. Its
-     `rail_ic_power_chatter` on a bench supply in CC names the limit.
+     other parts steps against the rail's line as before. The power-edge
+     chatter warning (`power_edges`, `rail_ic_power_chatter`) is the
+     lm393's only (`stepped.rs` reads `kinds::LM393`, the one supply-gated
+     regime kind); on a bench supply in CC it names the limit. HUBREG2
+     (ruling R184 (Q1)): the forced exact mode keeps every chip's slide
+     (R92, R113 (3); only `NO_RAIL_SHORTCUT` turns it off), so a chip on a
+     series-fed supply elsewhere on the board slides and warns as without
+     the lm393. A chip whose supply is the lm393's rail (or sits in the
+     rail's partition) still declines at load (`KERNEL_DECLINE_SLIDING`: a
+     kernel beside a chip whose supply moves has no two-state view yet,
+     N1V item 1), slide or not; the app runs such a board on classic.
    - The rail node is a free node. Every partition that reads it, and every
      direct device, joins one partition with it, classified by the usual
      rules (on the SAP-1 it holds nearly the whole board and is stepped),
