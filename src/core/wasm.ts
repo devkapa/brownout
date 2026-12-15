@@ -282,6 +282,11 @@ export interface CoreExports {
   /** The last {@link CoreExports.bo_engine_dc_operating_point} result. */
   bo_engine_dc_op_ptr?(): number;
   /**
+   * W6A2c: snapshot `id`, held by handle `src`, put onto handle `h` (a twin
+   * loaded from the same program); `0`, or a negative code. Optional.
+   */
+  bo_engine_restore_from?(h: number, src: number, id: number): number;
+  /**
    * Ruling R86: advance toward `tEnd` for about `budgetMs` of the host's wall
    * time (the `env.bo_host_now_ms` import, {@link coreImports}): `0` reached,
    * `1` yielded short of it at an instant (call again with the same `tEnd`),

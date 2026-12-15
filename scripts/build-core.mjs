@@ -132,6 +132,8 @@ const EXPECTED_FUNCTION_EXPORTS = [
   // W6-A2: the DC operating point (core/README.md, "DC operating point").
   "bo_engine_dc_operating_point",
   "bo_engine_dc_op_ptr",
+  // W6A2c: a snapshot restored onto a twin engine (classic's restoreState).
+  "bo_engine_restore_from",
   // W2b: the observer (core/README.md, "Acquisition").
   "bo_engine_acquire",
   "bo_engine_acquire_take",

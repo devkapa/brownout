@@ -175,6 +175,8 @@ export interface CoreSuiteSnapshot {
    */
   readonly caps: Map<string, number>;
   readonly capsI: Map<string, number>;
+  /** Classic's `capCurrents` (each capacitor's terminal current, pin 0 to pin 1): the published element current, as `capsI`. */
+  readonly capCurrents: Map<string, number>;
   readonly inds: Map<string, number>;
   readonly indsV: Map<string, number>;
 }
@@ -497,7 +499,7 @@ export class SimEngine implements EngineReadout {
     };
   }
 
-  private _integratorMaps(core: CoreEngine): Pick<CoreSuiteSnapshot, "caps" | "capsI" | "inds" | "indsV"> {
+  private _integratorMaps(core: CoreEngine): Pick<CoreSuiteSnapshot, "caps" | "capsI" | "capCurrents" | "inds" | "indsV"> {
     const netOf = new Map<string, string>();
     for (const net of core.nets) for (const [component, pin] of net.pins) netOf.set(`${component}\u0000${pin}`, net.id);
     const netV = core.getNetV();
@@ -506,11 +508,12 @@ export class SimEngine implements EngineReadout {
       const v = (pin: { id: string } | undefined): number => (pin ? (netV[netOf.get(`${id}\u0000${pin.id}`) ?? ""] ?? 0) : 0);
       return v(pins[0]) - v(pins[1]);
     };
-    const maps = { caps: new Map<string, number>(), capsI: new Map<string, number>(), inds: new Map<string, number>(), indsV: new Map<string, number>() };
+    const maps = { caps: new Map<string, number>(), capsI: new Map<string, number>(), capCurrents: new Map<string, number>(), inds: new Map<string, number>(), indsV: new Map<string, number>() };
     for (const component of this._delivered?.components ?? []) {
       if (component.kind === "capacitor") {
         maps.caps.set(component.id, across(component.id, component.pins));
         maps.capsI.set(component.id, elementI[component.id] ?? 0);
+        maps.capCurrents.set(component.id, elementI[component.id] ?? 0);
       } else if (component.kind === "inductor") {
         maps.inds.set(component.id, elementI[component.id] ?? 0);
         maps.indsV.set(component.id, across(component.id, component.pins));

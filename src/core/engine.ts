@@ -2172,12 +2172,18 @@ export class CoreEngine implements EngineReadout {
    * Puts `snapshot` back: every readout, the clock, the convergence flag and
    * the warnings are the snapshot's again, and the run from here is bit for
    * bit the one that followed {@link saveState}. Throws for a snapshot of
-   * another engine, a disposed one, or one taken before the last `load()`.
+   * another engine (but a twin's, W6A2c: one loaded from the same program,
+   * as classic allows), a disposed one, or one taken before the last
+   * `load()`.
    */
   restoreState(snapshot: CoreSnapshot): void {
     this._requireLoaded();
     const state = snapshotState.get(snapshot);
-    if (!state || state.engine !== this) {
+    if (state && state.engine !== this) {
+      this._restoreTwinState(state);
+      return;
+    }
+    if (!state) {
       throw new Error("CoreEngine.restoreState: this snapshot was taken on another engine.");
     }
     if (state.disposed) {
@@ -2199,6 +2205,48 @@ export class CoreEngine implements EngineReadout {
     this._warnings = state.warnings.copy();
     // The observer and the charge are engine state: the core's came back
     // with the snapshot, so their arming does too.
+    this._acquired = state.acquired;
+    this._charged = state.charged;
+    this._publishReadouts();
+  }
+
+  /**
+   * W6A2c: classic's `restoreState` with a twin's snapshot: `state` was
+   * taken on another live engine of this core instance whose loaded
+   * program is this one's, value for value (a twin loaded from the same
+   * circuit). The core copies the snapshot across handles
+   * (`bo_engine_restore_from`); everything else is as {@link restoreState}.
+   * Any other engine's snapshot throws as before.
+   */
+  private _restoreTwinState(state: NonNullable<ReturnType<typeof snapshotState.get>>): void {
+    const other = state.engine;
+    const mine = this._compiled?.program;
+    const theirs = other._compiled?.program;
+    const same =
+      mine !== undefined &&
+      theirs !== undefined &&
+      mine.length === theirs.length &&
+      mine.every((v, i) => Object.is(v, theirs[i])) &&
+      !state.disposed &&
+      state.loadSerial === other._loadSerial &&
+      state.generation === this._generation &&
+      other.isCurrent();
+    if (!same) {
+      throw new Error("CoreEngine.restoreState: this snapshot was taken on another engine.");
+    }
+    coreCall((exports) => {
+      if (typeof exports.bo_engine_restore_from !== "function") {
+        throw new Error("CoreEngine.restoreState: this snapshot was taken on another engine (this core build restores no twin's).");
+      }
+      const code = exports.bo_engine_restore_from(this._handle, other._handle, state.id);
+      if (code !== 0) {
+        throw new CoreLoadError(`bo_engine_restore_from failed (code ${code}): ${readCoreErrorMessage(exports)}`);
+      }
+    });
+    this._simTime = state.simTime;
+    this._lastConverged = state.lastConverged;
+    this._lastAdvanceFailure = null;
+    this._warnings = state.warnings.copy();
     this._acquired = state.acquired;
     this._charged = state.charged;
     this._publishReadouts();

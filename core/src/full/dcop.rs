@@ -389,7 +389,7 @@ impl Rung {
         match state {
             None => match Rung::load(program, g, scale) {
                 Some(r) => {
-                    c.iterations += r.newton();
+                    c.iterations += r.newton().max(1);
                     *state = Some(r);
                     true
                 }
@@ -405,7 +405,10 @@ impl Rung {
         let mut triples: Vec<(u32, u32, f64)> = (1..nodes).map(|k| ((self.overlay + k - 1) as u32, 0, overlay_ohms(g))).collect();
         triples.extend(self.sources.iter().map(|&(d, p, v)| (d, p, v * scale)));
         let ok = self.engine.set_params(&triples).is_ok();
-        c.iterations += self.newton().saturating_sub(before);
+        // Every solve is at least one iteration (classic counts a linear
+        // system's one LU application as one); the core's static solve of a
+        // linear partition counts none.
+        c.iterations += self.newton().saturating_sub(before).max(1);
         if ok {
             self.g = g;
             self.scale = scale;
@@ -1218,6 +1221,28 @@ mod tests {
         let want = std::f64::consts::FRAC_1_SQRT_2;
         w0_v("source node", op.voltages[1], want);
         w0_v("cap", op.capacitors[0].1, want);
+    }
+
+    /// dc-operating-point "solves an easy linear circuit directly with
+    /// sensible counters": every solve of the ladder counts at least one
+    /// Newton iteration (classic's solve is one iteration for a linear
+    /// system), and a linear circuit settles in one or two regime solves.
+    #[test]
+    fn a_linear_direct_solve_counts_its_solves() {
+        let p = program(
+            3,
+            vec![
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]),
+                dev(kinds::RESISTOR, &[1, 2], vec![1e3]),
+                dev(kinds::RESISTOR, &[2, 0], vec![3e3]),
+                dev(kinds::CAPACITOR, &[2, 0], vec![1e-6, 0.0, 0.0]),
+            ],
+        );
+        let op = operating_point(&p);
+        assert!(op.converged);
+        assert_eq!(op.method, Method::Direct);
+        assert!((1..=2).contains(&op.regime_iterations), "regime solves {}", op.regime_iterations);
+        assert!(op.iterations >= 1, "iterations {}", op.iterations);
     }
 
     #[test]

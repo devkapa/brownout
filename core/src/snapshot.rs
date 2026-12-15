@@ -64,6 +64,12 @@ impl SnapshotTable {
         }
     }
 
+    /// Snapshot `id`'s engine, if this table holds it (W6A2c: a restore onto
+    /// another handle, [`crate::abi::bo_engine_restore_from`]).
+    pub fn get(&self, id: u32) -> Option<&Engine> {
+        self.entries.get(&id).map(|entry| &*entry.engine)
+    }
+
     /// Drops snapshot `id`; `false` for an id this table does not hold.
     pub fn drop_snapshot(&mut self, id: u32) -> bool {
         self.entries.remove(&id).is_some()

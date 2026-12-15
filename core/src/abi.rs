@@ -908,6 +908,34 @@ pub extern "C" fn bo_engine_restore(h: u32, id: u32) -> i32 {
     }
 }
 
+/// W6A2c: puts snapshot `id`, held by handle `src`, onto handle `h`, as
+/// classic's `restoreState` takes a snapshot of a twin engine loaded from
+/// the same circuit (the host checks the programs are the same; the core
+/// checks the node and device counts). `h` keeps its own table and its
+/// identity as [`bo_engine_restore`]'s. `0`, `-5` for an unusable handle,
+/// `-8` for an id `src` does not hold or engines of another shape.
+#[no_mangle]
+pub extern "C" fn bo_engine_restore_from(h: u32, src: u32, id: u32) -> i32 {
+    let handles = HANDLES.get();
+    let snapshot = match slot_mut(handles, src) {
+        Some(HandleState::Loaded(_, table)) => match table.get(id) {
+            Some(engine) => engine.clone(),
+            None => return fail(&BoError::invalid_argument(format!("snapshot {id} is not held by engine handle {src}"))),
+        },
+        _ => return fail(&BoError::bad_handle(format!("engine handle {src}: unknown or no program loaded"))),
+    };
+    match slot_mut(handles, h) {
+        Some(HandleState::Loaded(engine, _)) => {
+            if engine.node_count() != snapshot.node_count() || engine.device_count() != snapshot.device_count() {
+                return fail(&BoError::invalid_argument(format!("snapshot {id} is of another circuit than engine handle {h}'s")));
+            }
+            engine.restore(&snapshot);
+            0
+        }
+        _ => fail(&BoError::bad_handle(format!("engine handle {h}: unknown or no program loaded"))),
+    }
+}
+
 /// Drops snapshot `id`: `0`, `-5` for an unusable handle, `-8` for an id the
 /// table does not hold, a second drop among them.
 #[no_mangle]
