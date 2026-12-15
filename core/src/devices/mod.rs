@@ -47,6 +47,7 @@ pub mod ics;
 pub(crate) mod jfet;
 pub(crate) mod kernel;
 pub mod led;
+pub(crate) mod opto;
 pub mod passives;
 pub mod seg7;
 pub mod shunt_ref;

@@ -11,6 +11,7 @@
 
 use crate::devices::jfet::Jfet;
 use crate::devices::kernel::{DeviceKernel, Eval, Want};
+use crate::devices::opto::Opto;
 use crate::engine::Engine;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
@@ -140,5 +141,54 @@ fn w3f_self_biased_jfet_matches_ngspice_op_within_w0() {
     for (node, ng, what) in [(2, 12.79998, "v(d)"), (3, 1.381496e-5, "v(g)"), (4, 1.000009, "v(s)")] {
         let v = e.voltages()[node];
         assert!((v - ng).abs() <= w0(ng), "{what}: core {v} V, ngspice {ng} V");
+    }
+}
+
+// ---- opto_npn ----
+
+const OPTO: [f64; 5] = [1.0, 100.0, 1.2, 0.02, 1e-16];
+
+#[test]
+fn w3f_opto_law_couples_the_led_current_into_the_base_and_its_companion() {
+    let o = Opto::from_params(&OPTO, 25.0);
+    // LED at 1.15 V, transistor forward active with the base at 0.6 V.
+    let v = [1.15, 0.0, 5.0, 0.0, 0.6];
+    let e = eval(&o, &v, 0);
+    let iled = o.led_current(&v);
+    assert!(iled > 1e-3, "the LED conducts: {iled:e}");
+    let ([ib, ic, _], _) = crate::devices::bjt::linearization(0.6, 5.0, 0.0, 1.0, o.is, 100.0, 1.0, 1.0, 1.0, o.vt, 0.0);
+    let ip = 0.01 * iled;
+    assert!((e.i[2] - (ic + ip)).abs() <= 1e-15 + 1e-12 * ic.abs(), "collector {:e}", e.i[2]);
+    assert!((e.i[4] - (ib - ip)).abs() <= 1e-15 + 1e-12 * ib.abs(), "base {:e}", e.i[4]);
+    assert_eq!(o.element_current(&v, &e), iled);
+    // KCL on each side: the LED's pair, the transistor's three.
+    assert!((e.i[0] + e.i[1]).abs() <= 1e-18);
+    assert!((e.i[2] + e.i[3] + e.i[4]).abs() <= 1e-15);
+    companion_matches(&o, &v, 0, "opto lit");
+    companion_matches(&o, &[0.5, 0.0, 5.0, 0.0, 0.3], 0, "opto dark");
+}
+
+/// 5 V through 1k into the LED (2); 5 V through RC 1k to the collector (3),
+/// emitter on ground, base the internal node 4. Forward active: the base
+/// takes the photocurrent `ctr / betaF I_led`, so the collector terminal
+/// carries `ctr I_led (1 + 1 / betaF)`.
+#[test]
+fn w3f_opto_transfers_ctr_times_the_led_current_and_is_dark_unlit() {
+    for vin in [5.0, 0.0] {
+        let board = program(5, vec![vsrc(0, 1, 5.0), vsrc(1, 5, vin), res(2, 5, 2, 1000.0), dev(kinds::OPTO_NPN, 3, &[2, 0, 3, 0, 4], &OPTO), res(4, 1, 3, 1000.0)]);
+        let board = Program { node_count: 6, ..board };
+        let mut e = Engine::load(&board).expect("the board loads");
+        let mut t = 0.0;
+        run(&mut e, &mut t, 1e-4, 3);
+        let iled = (vin - e.voltages()[2]) / 1000.0;
+        let icol = (5.0 - e.voltages()[3]) / 1000.0;
+        let want = iled * 1.01;
+        assert!((icol - want).abs() <= i_w0(want), "vin {vin}: collector {icol:e}, want {want:e}");
+        assert!((e.currents()[3] - iled).abs() <= i_w0(iled), "vin {vin}: element current {:e}, LED {iled:e}", e.currents()[3]);
+        if vin == 0.0 {
+            assert!((e.voltages()[3] - 5.0).abs() <= w0(5.0), "dark: collector {} V", e.voltages()[3]);
+        } else {
+            assert!(iled > 3e-3, "lit: LED {iled:e}");
+        }
     }
 }

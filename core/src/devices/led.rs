@@ -46,7 +46,7 @@ pub(crate) fn thermal_voltage(t_c: f64) -> f64 {
 
 /// Classic's `junctionForwardVoltage` (SE:162-168): the catalog `Vf` at 25 °C,
 /// linearly de-rated by the fixed tempco, floored at 50 mV.
-fn junction_forward_voltage(vf_at_25c: f64, t_c: f64) -> f64 {
+pub(crate) fn junction_forward_voltage(vf_at_25c: f64, t_c: f64) -> f64 {
     (vf_at_25c + DEFAULT_VF_TEMPCO * (t_c - NOMINAL_TEMP_C)).max(0.05)
 }
 

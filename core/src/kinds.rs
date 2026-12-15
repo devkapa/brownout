@@ -140,6 +140,7 @@ pub const NJFET: u32 = 120;
 /// `pjfet`: as `njfet`, the mirrored law.
 pub const PJFET: u32 = 121;
 /// `opto_npn` (`devices::opto`): pins `[led_a, led_k, c, e, b]` by id, `b` the compiler's internal node.
+pub const OPTO_NPN: u32 = 122;
 
 /// A board part's electrical side (W4AVR-30, block 94-99 under the boards'
 /// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
@@ -1447,6 +1448,7 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: BJT_PNP, name: "bjt_pnp", pins: 3, pins_max: 3, params: bjt_param::COUNT, blob: BlobShape::Exact(0), check: bjt_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: NJFET, name: "njfet", pins: 3, pins_max: 3, params: crate::devices::jfet::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::jfet::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: PJFET, name: "pjfet", pins: 3, pins_max: 3, params: crate::devices::jfet::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::jfet::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: OPTO_NPN, name: "opto_npn", pins: 5, pins_max: 5, params: crate::devices::opto::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::opto::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
