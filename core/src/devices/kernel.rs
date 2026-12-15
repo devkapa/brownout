@@ -34,6 +34,7 @@ use crate::solve::{pin_voltage, Bnd, DynPin};
 use crate::devices::comparator::Lm393;
 use crate::devices::shunt_ref::Tl431;
 use crate::devices::regulator::Regulator;
+use crate::devices::dcdc::Dcdc;
 
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
@@ -92,6 +93,9 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// W3R5 item 3: the regime a thermal shutdown forces (classic's
     /// `thermalShutdown ? 3`); `None`: the kind has no shutdown regime.
     const SHUTDOWN: Option<u8> = None;
+    /// W3-X: the regime a placed device holds from the load, before its
+    /// first solve proposes another (classic's `dcdc_converter` starts OFF).
+    const START: u8 = 0;
     /// Committed state: regime latch, held temperature (W1g's `T_hold`).
     type State: Copy + Default + std::fmt::Debug + PartialEq;
     /// Terminal count, pins then internal unknowns.
@@ -239,7 +243,7 @@ impl<K: DeviceKernel> Placed<K> {
         for (slot, pin) in pins.iter_mut().zip(&device_rec.pins) {
             *slot = resolve(pin.node);
         }
-        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0, forced: false, duty: 0.0, duty_to: 0 }
+        Placed { device: device as u32, pins, k, state: K::State::default(), regime: K::START, forced: false, duty: 0.0, duty_to: 0 }
     }
 
     /// The law's evaluation in `regime`, under the hold's duty when one holds
@@ -956,6 +960,8 @@ pub(crate) enum KernelFamily {
     Tl431,
     /// W3-R: `linear_reg` and `lm317`, one regime kernel (`devices::regulator`).
     Regulator,
+    /// W3-X: `dcdc_converter` (`devices::dcdc`).
+    Dcdc,
 }
 
 impl Clone for KernelFamily {
@@ -1016,6 +1022,7 @@ pub(crate) struct KernelSet {
     pub lm393: Shared<[Placed<Lm393>]>,
     pub tl431: Shared<[Placed<Tl431>]>,
     pub regulators: Shared<[Placed<Regulator>]>,
+    pub dcdc: Shared<[Placed<Dcdc>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -1039,6 +1046,7 @@ macro_rules! for_each_kernel {
         for $p in _set.lm393.iter() $body
         for $p in _set.tl431.iter() $body
         for $p in _set.regulators.iter() $body
+        for $p in _set.dcdc.iter() $body
     }};
 }
 
@@ -1064,6 +1072,7 @@ macro_rules! for_each_regime_mut {
         regime_family_mut(&mut _set.lm393, |$p| $body);
         regime_family_mut(&mut _set.tl431, |$p| $body);
         regime_family_mut(&mut _set.regulators, |$p| $body);
+        regime_family_mut(&mut _set.dcdc, |$p| $body);
     }};
 }
 
@@ -1126,6 +1135,7 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         crate::kinds::LM393 => Some(KernelFamily::Lm393),
         crate::kinds::TL431 => Some(KernelFamily::Tl431),
         crate::kinds::LINEAR_REG | crate::kinds::LM317 => Some(KernelFamily::Regulator),
+        crate::kinds::DCDC_CONVERTER => Some(KernelFamily::Dcdc),
         _ => None,
     }
 }
@@ -1186,6 +1196,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::Lm393) => Lm393::REGIMES > 1,
         Some(KernelFamily::Tl431) => Tl431::REGIMES > 1,
         Some(KernelFamily::Regulator) => Regulator::REGIMES > 1,
+        Some(KernelFamily::Dcdc) => Dcdc::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         None => false,
     }
@@ -1214,6 +1225,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::Lm393) => Lm393::REGIMES,
         Some(KernelFamily::Tl431) => Tl431::REGIMES,
         Some(KernelFamily::Regulator) => Regulator::REGIMES,
+        Some(KernelFamily::Dcdc) => Dcdc::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
         None => 1,
     }
@@ -1242,6 +1254,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::Lm393) => Lm393::DYNAMIC,
         Some(KernelFamily::Tl431) => Tl431::DYNAMIC,
         Some(KernelFamily::Regulator) => Regulator::DYNAMIC,
+        Some(KernelFamily::Dcdc) => Dcdc::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         None => false,
     }
@@ -1271,6 +1284,7 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::Lm393 => Some(Lm393::T),
         KernelFamily::Tl431 => Some(Tl431::T),
         KernelFamily::Regulator => Some(Regulator::T),
+        KernelFamily::Dcdc => Some(Dcdc::T),
         KernelFamily::Bjt => Some(Bjt::T),
     }
 }
@@ -1328,6 +1342,9 @@ impl KernelSet {
         for (i, p) in self.regulators.iter().enumerate() {
             out.push((KernelFamily::Regulator, i as u32, p.pins[..Regulator::T].iter().map(|q| q.node).collect()));
         }
+        for (i, p) in self.dcdc.iter().enumerate() {
+            out.push((KernelFamily::Dcdc, i as u32, p.pins[..Dcdc::T].iter().map(|q| q.node).collect()));
+        }
         out
     }
 
@@ -1355,6 +1372,7 @@ impl KernelSet {
             KernelFamily::Lm393 => self.lm393[index as usize].terminal_current(t, voltages),
             KernelFamily::Tl431 => self.tl431[index as usize].terminal_current(t, voltages),
             KernelFamily::Regulator => self.regulators[index as usize].terminal_current(t, voltages),
+            KernelFamily::Dcdc => self.dcdc[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
         }
     }
@@ -1965,6 +1983,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         lm393: Vec<Placed<Lm393>>,
         tl431: Vec<Placed<Tl431>>,
         regulators: Vec<Placed<Regulator>>,
+        dcdc: Vec<Placed<Dcdc>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1991,14 +2010,15 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_params(&device.params), &resolve)),
                 Some(KernelFamily::Tl431) => v.tl431.push(Placed::new(d, device, Tl431::from_params(&device.params), &resolve)),
                 Some(KernelFamily::Regulator) => v.regulators.push(Placed::new(d, device, Regulator::from_params(&device.params), &resolve)),
+                Some(KernelFamily::Dcdc) => v.dcdc.push(Placed::new(d, device, Dcdc::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), regulators: v.regulators.into() };
+    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), regulators: v.regulators.into(), dcdc: v.dcdc.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), regulators: v.regulators.into() };
+    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), regulators: v.regulators.into(), dcdc: v.dcdc.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2782,7 +2802,7 @@ mod tests {
     #[test]
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
         // W3-C landed the lm393 and the tl431, W3-T1 the BJTs; every other kind waits for its package.
-        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LINEAR_REG, crate::kinds::LM317];
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LINEAR_REG, crate::kinds::LM317, crate::kinds::DCDC_CONVERTER];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -2843,6 +2863,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lm393, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tl431, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.regulators, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dcdc, w); }
         n
     }
 }

@@ -80,6 +80,7 @@ mod regime_tests;
 mod w3c_tests;
 #[cfg(test)]
 mod w3r_tests;
+mod w3x_tests;
 #[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
@@ -5237,6 +5238,21 @@ impl PartitionedSolver {
         Some(out.len())
     }
 
+    /// W3-X: a dc-dc converter's committed regime `[reg]` (classic's
+    /// `icState.reg`: 0 REG, 1 DROPOUT, 2 CC, 3 OFF), from the stepped
+    /// partition that holds its kernel; a held ping-pong reads its own regime.
+    fn dcdc_device_state(&self, device: usize, out: &mut Vec<f64>) -> Option<usize> {
+        if self.device_kinds.get(device) != Some(&kinds::DCDC_CONVERTER) {
+            return None;
+        }
+        let mut held = Vec::new();
+        self.stepped.regimes_into(&mut held);
+        let h = held.into_iter().find(|d| d.0 as usize == device)?;
+        out.clear();
+        out.push(f64::from(h.1.regime));
+        Some(out.len())
+    }
+
     fn inductive_device_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
         out.clear();
         if let Some(l) = self.fixed_pair_inductors.iter().find(|l| l.device_index == device) {
@@ -7082,7 +7098,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn device_state(&self, device: usize, now: f64, out: &mut Vec<f64>) -> Option<usize> {
-        self.slow_device_state(device, now, out).or_else(|| self.hub_device_state(device, now, out)).or_else(|| self.inductive_device_state(device, now, out)).or_else(|| self.regulator_device_state(device, now, out))
+        self.slow_device_state(device, now, out).or_else(|| self.hub_device_state(device, now, out)).or_else(|| self.inductive_device_state(device, now, out)).or_else(|| self.regulator_device_state(device, now, out)).or_else(|| self.dcdc_device_state(device, out))
     }
 
     fn take_settle_change(&mut self) -> bool {

@@ -131,6 +131,11 @@ pub const RASPBERRY_PI_PICO: u32 = 102;
 /// compile/thermal.ts would decline it for want of `vcc_range` (as it did the
 /// BJT). 112 and 113 are W3-T2's MOSFETs.
 pub const TL431: u32 = 114;
+/// W3-X: the dc-dc converter module, a regime kernel (`devices::dcdc`; D-K).
+/// Records `[in+, in-, out+, out-, X]` (`X` the branch unknown's internal
+/// node), params `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]`.
+/// 115 and 116 are W3-R's regulators. CONFIRM (the orchestrator owns the codes).
+pub const DCDC_CONVERTER: u32 = 117;
 
 /// W3-R: the three-terminal linear regulators, one regime kernel
 /// (`devices::regulator`; D-K): `linear_reg` (7805, AMS1117) and `lm317`.
@@ -1443,6 +1448,7 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: TL431, name: "tl431", pins: 3, pins_max: 3, params: crate::devices::shunt_ref::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::shunt_ref::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: LINEAR_REG, name: "linear_reg", pins: 5, pins_max: 5, params: crate::devices::regulator::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::regulator::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: LM317, name: "lm317", pins: 5, pins_max: 5, params: crate::devices::regulator::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::regulator::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: DCDC_CONVERTER, name: "dcdc_converter", pins: 5, pins_max: 5, params: crate::devices::dcdc::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::dcdc::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: ZENER_DIODE, name: "zener_diode", pins: 2, pins_max: 2, params: zener_param::COUNT, blob: BlobShape::Exact(0), check: zener_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: TVS_DIODE, name: "tvs_diode", pins: 2, pins_max: 2, params: zener_param::COUNT, blob: BlobShape::Exact(0), check: zener_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: BJT_NPN, name: "bjt_npn", pins: 3, pins_max: 3, params: bjt_param::COUNT, blob: BlobShape::Exact(0), check: bjt_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
