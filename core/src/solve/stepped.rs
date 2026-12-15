@@ -4453,6 +4453,12 @@ impl SteppedSolver {
         self.cell_hub
     }
 
+    /// BATRAIL9: a stepped partition on the hub's rail exists, so the rail
+    /// solve has held parts to scan for; none on boards that never step one.
+    pub(crate) fn has_hub_partition(&self) -> bool {
+        self.cell_hub && self.partitions.values().any(|p| p.hub)
+    }
+
     /// BATRAIL7: the stepped hub partitions' steps committed since the last
     /// rail solve, oldest first ([`Self::hub_bills`]).
     pub(crate) fn take_hub_bills(&mut self) -> Vec<(usize, f64, f64)> {

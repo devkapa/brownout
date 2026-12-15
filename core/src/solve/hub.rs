@@ -1828,7 +1828,7 @@ impl PartitionedSolver {
         let (i_d, g_d) = direct.at(u);
         let held_i = hub.state.a_run + hub.state.g_run * u + i_d;
         // BATRAIL7: each stepped hub partition's part of it, on a cell.
-        let held_parts: Vec<(usize, f64, f64)> = if self.stepped.cell_hub() {
+        let held_parts: Vec<(usize, f64, f64)> = if self.stepped.has_hub_partition() {
             hub.contrib.iter().enumerate().filter(|&(p, c)| c.active && c.b.is_none() && self.partition_kinds[p] == PartitionKind::Stepped).map(|(p, c)| (p, c.i + c.g * (u - c.u_p), c.g)).collect()
         } else {
             Vec::new()
