@@ -99,11 +99,6 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
       "Implemented by W3-F: its three extended-semis cases pass on CoreEngine (w3f-suites.test.ts) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
   },
   {
-    kind: "scr",
-    ruling: "R174",
-    reason: "Implemented by W3-F; held here only until its promotion commit records its cases (extended-semis).",
-  },
-  {
     kind: "analog_switch",
     ruling: "R174",
     reason: "Implemented by W3-F; held here only until its promotion commit records its cases (extended-semis).",

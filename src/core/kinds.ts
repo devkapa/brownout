@@ -281,6 +281,10 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // skeleton, the wave4 cases (the unpowered one included) and ls47's output_sag case. W3-C4: classic's no-supply-return
   // gating (_noSupplyReturnIds: compile/sources.ts, the record's no_return param; wave4's no-return cases).
   "lm393",
+  // W3-F (R174): its six extended-semis lifecycle cases and the scr -> triac kind swap pass on the core through the
+  // adapter, its dcOperatingPoint case on CoreEngine (test/core/w3f-suites.test.ts), its skeleton against classic (0 W0),
+  // and the latch against its closed forms through every phase (core/src/solve/w3f_tests.rs).
+  "scr",
 ]);
 
 /**
