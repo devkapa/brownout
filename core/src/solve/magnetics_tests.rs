@@ -1285,3 +1285,50 @@ fn a_sine_plus_a_triangle_into_one_winding_is_the_sum_of_each_alone_in_one_step_
         assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
     }
 }
+
+/// LINEXP4: a winding freewheeling through a junction. 6 V -> 2 mH (5 ohm,
+/// 100 kohm core loss) -> node 2 -> 10 ohm -> ground behind a switch, a diode
+/// from node 2 back to the supply. The switch opens at 1 ms (7.5 tau of the
+/// 15 ohm loop, 0.4 A in the winding), and the winding's current then
+/// circulates through the diode: the supply's current is the KCL sum at its
+/// node of what the winding, its core loss and the diode publish, about the
+/// diode's leakage. Read every 25 us to 3 ms, every published current and
+/// voltage is within W0 of the same circuit read every 0.25 us (whose short
+/// steps start each Newton solve at the answer).
+#[test]
+fn a_winding_freewheeling_through_a_diode_publishes_currents_that_sum_at_every_stop() {
+    let diode = dev(kinds::DIODE, 2, &[2, 1], vec![0.7, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    // The default integration: a trapezoid partition is solved as classic
+    // solves it, with no polish (its supply reads up to 8.8e-5 A here).
+    let options = Options::default();
+    let p = program(4, vec![source(0, 1, 0, 6.0), inductor(1, 1, 2, 2e-3, 5.0, 1e5), diode, resistor(3, 2, 3, 10.0), dev(kinds::SWITCH, 4, &[3, 0], vec![1.0])], options);
+    let (mut e, mut r) = (Engine::load(&p).unwrap(), Engine::load(&p).unwrap());
+    let (mut worst, mut at) = (0.0f64, (0.0, ""));
+    let mut opened = false;
+    for k in 1..=120 {
+        let t = k as f64 * 25e-6;
+        if !opened && t > 1e-3 {
+            e.set_params(&[(4, 0, 0.0)]).unwrap();
+            r.set_params(&[(4, 0, 0.0)]).unwrap();
+            opened = true;
+        }
+        e.advance(t).unwrap();
+        advance_fine(&mut r, t, 0.25e-6);
+        for (d, name) in ["V1", "L1", "D1", "R1", "S1"].iter().enumerate() {
+            let (got, want) = (e.currents()[d], r.currents()[d]);
+            let w = (got - want).abs() / (1e-9 + 1e-3 * want.abs());
+            if w > worst {
+                (worst, at) = (w, (t, *name));
+            }
+        }
+        for n in 1..4 {
+            let (got, want) = (e.voltages()[n], r.voltages()[n]);
+            let w = (got - want).abs() / (100e-6 + 1e-3 * want.abs());
+            if w > worst {
+                (worst, at) = (w, (t, "node"));
+            }
+        }
+    }
+    eprintln!("freewheel, integration {}: worst {worst:.3} W0 on {} at {:e}", options.integration, at.1, at.0);
+    assert!(worst <= 1.0, "integration {}: {worst:.3} W0 on {} at {:e}", options.integration, at.1, at.0);
+}
