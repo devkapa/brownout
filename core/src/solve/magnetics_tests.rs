@@ -1307,8 +1307,10 @@ fn a_winding_freewheeling_through_a_diode_publishes_currents_that_sum_at_every_s
             e.set_params(&[(4, 0, 0.0)]).unwrap();
         }
     };
-    // The reference: the default integration read every 0.25 us.
+    // The reference: the default integration's step pair read every 0.25 us
+    // (LINEXP5: not the Rosenbrock step under test).
     let mut r = Engine::load(&board(Options::default())).unwrap();
+    crate::solve::stepped::rosenbrock_seam(true);
     let reference: Vec<(Vec<f64>, Vec<f64>)> = (1..=120)
         .map(|k| {
             open(&mut r, k);
@@ -1316,6 +1318,7 @@ fn a_winding_freewheeling_through_a_diode_publishes_currents_that_sum_at_every_s
             (r.currents()[..5].to_vec(), r.voltages()[..4].to_vec())
         })
         .collect();
+    crate::solve::stepped::rosenbrock_seam(false);
     let worst_of = |e: &mut Engine, dt: Option<f64>| {
         let (mut worst, mut at) = (0.0f64, (0.0, ""));
         for k in 1..=120 {
@@ -1349,6 +1352,8 @@ fn a_winding_freewheeling_through_a_diode_publishes_currents_that_sum_at_every_s
     }
     let (worst, at) = worst_of(&mut Engine::load(&board(trap())).unwrap(), Some(0.25e-6));
     runs.push(("integration 1 at 0.25 us".to_string(), worst, at));
+    let rosenbrock = crate::solve::stepped::rosenbrock_seam(false);
+    eprintln!("freewheel: {rosenbrock} Rosenbrock steps");
     for (what, worst, at) in &runs {
         eprintln!("freewheel, {what}: worst {worst:.3} W0 on {} at {:e}", at.1, at.0);
     }
