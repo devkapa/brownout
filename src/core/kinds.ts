@@ -143,6 +143,8 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // core/src/devices/regulator.rs.
   "linear_reg",
   "lm317",
+  // W3-X: the dc-dc converter (code 117, a regime kernel), compile/dcdc.ts, core/src/devices/dcdc.rs.
+  "dcdc_converter",
   // W3-D2, landed and not promoted: the zener and the TVS (codes 37, 38), the breakdown law as a second junction-law
   // form on the same path (compile/diodes.ts, core/src/devices/breakdown.rs).
   "zener_diode",
@@ -384,6 +386,8 @@ export const CORE_KIND_CODES = {
   // W3-R: the linear regulators, one regime kernel; no supply range, so outside the IC block.
   linear_reg: 115,
   lm317: 116,
+  // W3-X: the dc-dc converter, one regime kernel; outside the IC block as the regulators.
+  dcdc_converter: 117,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -739,6 +743,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   // W3-R: pins `[in, gnd|adj, out, datum]`, params `[vreg, vdropout, iLimit, iq, r_pull]`.
   [CORE_KIND_CODES.linear_reg, { pins: 5, pinsMax: 5, params: 5, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.lm317, { pins: 5, pinsMax: 5, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  // W3-X: pins `[in+, in-, out+, out-, X]`, params `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]`.
+  [CORE_KIND_CODES.dcdc_converter, { pins: 5, pinsMax: 5, params: 7, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],

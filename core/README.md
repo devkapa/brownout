@@ -240,6 +240,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 91 | `thermal` (synthetic) | none | `[device, rThetaJA, tauS, hasShutdown, tripC, restartC]` (Thermal record below) | empty | W1g |
 | 100, 101 | `arduino_uno`, `arduino_nano` | `5v`, `gnd`, then `d0..d13 a0..a5` (Uno, `L` 20), plus `a6 a7` (Nano, `L` 22; analog-only, no driver) | `[vcc, usbPower, idleCurrent]`; `usbPower` (1) is live | `[slotBase, pinFlags x L, word x W]`, `W <= 16384` program words, each in `[0, 65535]` (MCU boards below) | W4-AVR P2 |
 | 114 | `tl431` | `ref`, `anode`, `cathode` (by id, SC:1073-1075); cathode on the ground net declined (Q-W3-62) | `[ambient_c]` (the load-time ambient, classic `junctionVt`) | empty | W3-C2 (smooth kernel, `devices::shunt_ref`; outside 40-89, no `vcc_range`) |
+| 117 | `dcdc_converter` | `in_pos`, `in_neg`, `out_pos`, `out_neg` (by id), then `X`, the branch unknown on an internal node (W3R3 pattern); IN-/OUT- are one net (graph.ts union) | `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]` (classic amps-regulators.ts reads; `vdropout` -1 = legacy, `hysteresis` = `vout`, decision 8 (a)) | empty | W3-X (regime kernel, `devices::dcdc`; not promoted) |
 
 
 **Registered divergences, W3-C** (plan decision 7: where classic and the datasheet differ):
@@ -1103,6 +1104,7 @@ kind:
 | `ptc_fuse` | 3 | `0 tripped` (0 or 1), `1 tripStress`, `2 recoveryTime` (W1g point 10) |
 | `linear_reg`, `lm317` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-R) |
 | `linear_reg`, `lm317` with a code 91 record | 4 | `0 reg`, then the thermal row: `1 temperatureC`, `2 dissipatedPowerW`, `3 thermalShutdown` (W3R6) |
+| `dcdc_converter` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-X) |
 | `74hc595` | 2 | `0 shift`, `1 latch` (W4AVR-47: classic `getIcState`'s registers, bit 0 `qa`) |
 | `74hc165` | 1 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7) |
 | `cd4017`, `74ls161` | 1 | `0 count` |

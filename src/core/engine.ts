@@ -220,6 +220,9 @@ const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
   // its regime kernel (core/src/solve/mod.rs `regulator_device_state`).
   linear_reg: ["reg"],
   lm317: ["reg"],
+  // W3-X: a dc-dc converter's committed regime, classic's `icState.reg` (0 REG, 1 DROPOUT, 2 CC, 3 OFF)
+  // (core/src/solve/mod.rs `dcdc_device_state`).
+  dcdc_converter: ["reg"],
   "74hc595": ["shift", "latch"],
   "74hc165": ["shift"],
   cd4017: ["count"],

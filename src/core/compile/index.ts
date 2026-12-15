@@ -48,6 +48,7 @@ import { compileMemoryIc } from "./memories.js";
 import { compileBreakdownDiode, compileDiode } from "./diodes.js";
 import { compileLm393, compileTl431 } from "./comparators.js";
 import { compileRegulator } from "./regulators.js";
+import { compileDcdc } from "./dcdc.js";
 import { compileBjt } from "./transistors.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
@@ -773,6 +774,22 @@ export function compileCircuit(
       case "linear_reg":
       case "lm317": {
         const result = compileRegulator(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // `dcdc_converter` (code 117), W3-X: one regime kernel record (compile/dcdc.ts).
+      case "dcdc_converter": {
+        const result = compileDcdc(built, openKeys, component);
         if (!result.ok) {
           reasons.add(result.reason);
           return;
