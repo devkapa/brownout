@@ -9,6 +9,7 @@
 //! 3. Boards: the self-biased n-JFET against its quadratic (the ngspice `.op`
 //!    deck in ship-logs/w3f/NOTES.md), the p-JFET mirror, the opto's CTR.
 
+use crate::devices::analog_switch::AnalogSwitch;
 use crate::devices::jfet::Jfet;
 use crate::devices::kernel::{DeviceKernel, Eval, Want};
 use crate::devices::opto::Opto;
@@ -274,4 +275,41 @@ fn w3f_triac_latches_in_both_quadrants() {
     phase(&mut e, -24.0, -10.0, on(-24.0), "fires negative");
     phase(&mut e, -24.0, 0.0, on(-24.0), "holds negative");
     phase(&mut e, 24.0, 10.0, on(24.0), "with a held gate it conducts the other polarity");
+}
+
+// ---- analog_switch ----
+
+#[test]
+fn w3f_analog_switch_follows_vih_vil_with_a_kept_band() {
+    let s = AnalogSwitch::from_params(&[10.0, 1e9]);
+    companion_matches(&s, &[1.0, 0.2, 3.0], 1, "switch on");
+    assert_eq!(s.regime_of(&[0.0, 0.0, 2.0], &(), 0), 1);
+    assert_eq!(s.regime_of(&[0.0, 0.0, 1.5], &(), 1), 1);
+    assert_eq!(s.regime_of(&[0.0, 0.0, 1.5], &(), 0), 0);
+    assert_eq!(s.regime_of(&[0.0, 0.0, 0.8], &(), 1), 0);
+    // 5 V, R1 1k to a (2), the switch to b (3), R2 1k to ground; ctrl (4).
+    let board = program(5, vec![vsrc(0, 1, 5.0), res(1, 1, 2, 1000.0), dev(kinds::ANALOG_SWITCH, 2, &[2, 3, 4], &[10.0, 1e9]), res(3, 3, 0, 1000.0), vsrc(4, 4, 0.0)]);
+    let mut e = Engine::load(&board).expect("the board loads");
+    let mut t = 0.0;
+    let mut phase = |e: &mut Engine, vc: f64, r: f64, what: &str| {
+        e.set_params(&[(4, 0, vc)]).expect("live ctrl");
+        run(e, &mut t, 1e-4, 5);
+        let want = 5.0 * 1000.0 / (2000.0 + r);
+        assert!((e.voltages()[3] - want).abs() <= w0(want), "{what}: b {} V, want {want} V", e.voltages()[3]);
+        let i = e.currents()[2];
+        assert!((i - 5.0 / (2000.0 + r)).abs() <= i_w0(i), "{what}: channel current {i:e}");
+    };
+    phase(&mut e, 0.0, 1e9, "ctrl low isolates");
+    phase(&mut e, 1.5, 1e9, "inside the band keeps off");
+    phase(&mut e, 5.0, 10.0, "ctrl high passes through ron");
+    phase(&mut e, 1.5, 10.0, "inside the band keeps on");
+    phase(&mut e, 0.0, 1e9, "ctrl low isolates again");
+}
+
+#[test]
+fn w3f_kind_codes_sit_outside_the_ic_block_in_the_transistor_neighbourhood() {
+    for (code, name) in [(kinds::NJFET, "njfet"), (kinds::PJFET, "pjfet"), (kinds::OPTO_NPN, "opto_npn"), (kinds::SCR, "scr"), (kinds::TRIAC, "triac"), (kinds::ANALOG_SWITCH, "analog_switch")] {
+        assert!((120..=125).contains(&code), "{name}: {code}");
+        assert!(crate::devices::kernel::is_kernel_kind(code), "{name} is a kernel kind");
+    }
 }

@@ -36,6 +36,7 @@ use crate::devices::shunt_ref::Tl431;
 use crate::devices::jfet::Jfet;
 use crate::devices::opto::Opto;
 use crate::devices::thyristor::{Scr, Triac};
+use crate::devices::analog_switch::AnalogSwitch;
 
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
@@ -933,6 +934,7 @@ pub(crate) enum KernelFamily {
     Opto,
     Scr,
     Triac,
+    AnalogSwitch,
 }
 
 impl Clone for KernelFamily {
@@ -996,6 +998,7 @@ pub(crate) struct KernelSet {
     pub optos: Shared<[Placed<Opto>]>,
     pub scrs: Shared<[Placed<Scr>]>,
     pub triacs: Shared<[Placed<Triac>]>,
+    pub analog_switches: Shared<[Placed<AnalogSwitch>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -1022,6 +1025,7 @@ macro_rules! for_each_kernel {
         for $p in _set.optos.iter() $body
         for $p in _set.scrs.iter() $body
         for $p in _set.triacs.iter() $body
+        for $p in _set.analog_switches.iter() $body
     }};
 }
 
@@ -1050,6 +1054,7 @@ macro_rules! for_each_regime_mut {
         regime_family_mut(&mut _set.optos, |$p| $body);
         regime_family_mut(&mut _set.scrs, |$p| $body);
         regime_family_mut(&mut _set.triacs, |$p| $body);
+        regime_family_mut(&mut _set.analog_switches, |$p| $body);
     }};
 }
 
@@ -1105,6 +1110,7 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         crate::kinds::OPTO_NPN => Some(KernelFamily::Opto),
         crate::kinds::SCR => Some(KernelFamily::Scr),
         crate::kinds::TRIAC => Some(KernelFamily::Triac),
+        crate::kinds::ANALOG_SWITCH => Some(KernelFamily::AnalogSwitch),
         _ => None,
     }
 }
@@ -1168,6 +1174,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::Opto) => Opto::REGIMES > 1,
         Some(KernelFamily::Scr) => Scr::REGIMES > 1,
         Some(KernelFamily::Triac) => Triac::REGIMES > 1,
+        Some(KernelFamily::AnalogSwitch) => AnalogSwitch::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         None => false,
     }
@@ -1199,6 +1206,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::Opto) => Opto::REGIMES,
         Some(KernelFamily::Scr) => Scr::REGIMES,
         Some(KernelFamily::Triac) => Triac::REGIMES,
+        Some(KernelFamily::AnalogSwitch) => AnalogSwitch::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
         None => 1,
     }
@@ -1230,6 +1238,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::Opto) => Opto::DYNAMIC,
         Some(KernelFamily::Scr) => Scr::DYNAMIC,
         Some(KernelFamily::Triac) => Triac::DYNAMIC,
+        Some(KernelFamily::AnalogSwitch) => AnalogSwitch::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         None => false,
     }
@@ -1262,6 +1271,7 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::Opto => Some(Opto::T),
         KernelFamily::Scr => Some(Scr::T),
         KernelFamily::Triac => Some(Triac::T),
+        KernelFamily::AnalogSwitch => Some(AnalogSwitch::T),
         KernelFamily::Bjt => Some(Bjt::T),
     }
 }
@@ -1328,6 +1338,9 @@ impl KernelSet {
         for (i, p) in self.triacs.iter().enumerate() {
             out.push((KernelFamily::Triac, i as u32, p.pins[..Triac::T].iter().map(|q| q.node).collect()));
         }
+        for (i, p) in self.analog_switches.iter().enumerate() {
+            out.push((KernelFamily::AnalogSwitch, i as u32, p.pins[..AnalogSwitch::T].iter().map(|q| q.node).collect()));
+        }
         out
     }
 
@@ -1358,6 +1371,7 @@ impl KernelSet {
             KernelFamily::Opto => self.optos[index as usize].terminal_current(t, voltages),
             KernelFamily::Scr => self.scrs[index as usize].terminal_current(t, voltages),
             KernelFamily::Triac => self.triacs[index as usize].terminal_current(t, voltages),
+            KernelFamily::AnalogSwitch => self.analog_switches[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
         }
     }
@@ -1935,6 +1949,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         optos: Vec<Placed<Opto>>,
         scrs: Vec<Placed<Scr>>,
         triacs: Vec<Placed<Triac>>,
+        analog_switches: Vec<Placed<AnalogSwitch>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1964,14 +1979,15 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::Opto) => v.optos.push(Placed::new(d, device, Opto::from_device(device, program.options.ambient_c), &resolve)),
                 Some(KernelFamily::Scr) => v.scrs.push(Placed::new(d, device, Scr::from_params(&device.params, program.options.ambient_c), &resolve)),
                 Some(KernelFamily::Triac) => v.triacs.push(Placed::new(d, device, Triac::from_params(&device.params, program.options.ambient_c), &resolve)),
+                Some(KernelFamily::AnalogSwitch) => v.analog_switches.push(Placed::new(d, device, AnalogSwitch::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into() };
+    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into(), analog_switches: v.analog_switches.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into() };
+    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into(), analog_switches: v.analog_switches.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2756,7 +2772,7 @@ mod tests {
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
         // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-F the JFETs, the opto, the thyristors and the
         // analog switch; every other kind waits for its package.
-        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::NJFET, crate::kinds::PJFET, crate::kinds::OPTO_NPN, crate::kinds::SCR, crate::kinds::TRIAC];
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::NJFET, crate::kinds::PJFET, crate::kinds::OPTO_NPN, crate::kinds::SCR, crate::kinds::TRIAC, crate::kinds::ANALOG_SWITCH];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -2820,6 +2836,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.optos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scrs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.triacs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.analog_switches, w); }
         n
     }
 }

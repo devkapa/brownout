@@ -38,6 +38,7 @@
 //!   junctions can land in several partitions, so the solver places and
 //!   stamps them by node.
 
+pub(crate) mod analog_switch;
 pub mod battery;
 pub mod comparator;
 pub mod breakdown;

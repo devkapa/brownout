@@ -145,6 +145,8 @@ pub const OPTO_NPN: u32 = 122;
 pub const SCR: u32 = 123;
 /// `triac` (`devices::thyristor`): pins `[mt1, mt2, g]` by id, `thyristor::param`.
 pub const TRIAC: u32 = 124;
+/// `analog_switch` (`devices::analog_switch`): pins `[a, b, ctrl]` by id, `analog_switch::param`.
+pub const ANALOG_SWITCH: u32 = 125;
 
 /// A board part's electrical side (W4AVR-30, block 94-99 under the boards'
 /// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
@@ -1455,6 +1457,7 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: OPTO_NPN, name: "opto_npn", pins: 5, pins_max: 5, params: crate::devices::opto::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::opto::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: SCR, name: "scr", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: TRIAC, name: "triac", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ANALOG_SWITCH, name: "analog_switch", pins: 3, pins_max: 3, params: crate::devices::analog_switch::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::analog_switch::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
