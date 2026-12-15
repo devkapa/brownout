@@ -6263,7 +6263,13 @@ Constants, all from P3:35-38 unless marked new:
        at `t > now + 1e-15`). The digital slot flips at the ramp midpoint,
        as on the step path;
      - a capacitor or LED junction across the node and another fixed node
-       (W1b rule 2a) is `-3`: its ramp response is not ported.
+       (W1b rule 2a) follows the ramp (RAMP6, R178; it was `-3` before):
+       a capacitor is re-aimed at each corner and follows the closed form
+       (esr 0: `C s` over the ramp; esr `R`: `vc = dV(t) - s tau + (vc0 -
+       dV0 + s tau) e^(-(t - t0)/tau)`); a junction with no state reads its
+       current at the ramp's value
+       (`a_capacitor_across_a_resolved_ramp_follows_the_ramp_in_closed_form`,
+       `an_led_junction_across_a_resolved_ramp_reads_its_current_at_the_ramps_value`).
    - **Truncated cycles** (`per > 0` and `per < tr + pw + tf`) are declined
      by the compiler (Waveform source records).
    - **Fixtures** (F4, each against classic with a sidecar): `pulse-161`, a
