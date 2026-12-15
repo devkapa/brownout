@@ -1211,3 +1211,77 @@ fn a_sine_driven_rl_is_within_w0_of_its_closed_form_at_every_host_stop() {
         assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
     }
 }
+
+/// A `signal_gen` of `shape` (amplitude, frequency) on `node`, as [`sine_source`].
+fn wave_source(ci: usize, node: usize, shape: u32, amp: f64, f: f64) -> Device {
+    use crate::kinds::signal_gen_param as sg;
+    let mut d = sine_source(ci, node);
+    d.params[sg::WAVEFORM] = shape as f64;
+    d.params[sg::AMPLITUDE] = amp;
+    d.params[sg::FREQUENCY] = f;
+    d
+}
+
+/// The worst W0 of winding `l`'s current against `want` at 200 host stops
+/// over 5 ms, with the stepped steps taken.
+fn winding_current_w0(p: &Program, l: usize, want: &dyn Fn(f64) -> f64) -> (f64, f64, f64) {
+    let mut e = Engine::load(p).unwrap();
+    let steps0 = e.stat(10);
+    let mut wi = (0.0f64, 0.0f64);
+    for k in 1..=200 {
+        let t = k as f64 * 25e-6;
+        e.advance(t).unwrap();
+        let rr = (e.currents()[l] - want(t)).abs() / (1e-9 + 1e-3 * want(t).abs());
+        if rr > wi.0 {
+            wi = (rr, t);
+        }
+    }
+    (wi.0, wi.1, e.stat(10) - steps0)
+}
+
+/// LINEXP2: two sines (1 V at 1 kHz, 0.5 V at 3 kHz) into one 10 mH winding
+/// through 200 ohm each: the current is the sum of each source's closed form
+/// through the 100 ohm Thevenin resistance, held to W0 at 200 host stops in
+/// about one exact step per stop.
+#[test]
+fn two_sines_driving_one_winding_are_within_w0_of_the_closed_form_in_one_step_per_stop() {
+    use crate::kinds::signal_gen_param::SHAPE_SINE;
+    for options in [Options::default(), trap()] {
+        let devs = vec![sine_source(0, 1), wave_source(1, 3, SHAPE_SINE, 0.5, 3000.0), resistor(2, 1, 2, 200.0), resistor(3, 3, 2, 200.0), inductor(4, 2, 0, 10e-3, 0.0, 0.0)];
+        let (r, l) = (100.0, 10e-3);
+        let part = |a: f64, w: f64, t: f64| {
+            let (z, phi) = ((r * r + w * w * l * l).sqrt(), (w * l / r).atan());
+            0.5 * a / z * ((w * t - phi).sin() + phi.sin() * (-t * r / l).exp())
+        };
+        let tau = 2.0 * std::f64::consts::PI;
+        let want = |t: f64| part(1.0, tau * 1000.0, t) + part(0.5, tau * 3000.0, t);
+        let (wi, at, steps) = winding_current_w0(&program(4, devs, options), 4, &want);
+        eprintln!("two sines, integration {}: worst I {wi:.4} W0 at {at:e}, {steps} steps", options.integration);
+        assert!(wi <= 1.0, "integration {}: I {wi:.3} W0 at {at:e}", options.integration);
+        assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
+    }
+}
+
+/// LINEXP2: a 1 kHz sine and a 300 Hz triangle into one winding, as above:
+/// the circuit is linear, so the current is the sum of the two one-source
+/// runs (each a path the tests above hold to its closed form); within W0 of
+/// that sum at every stop, in about one exact step per stop and corner.
+#[test]
+fn a_sine_plus_a_triangle_into_one_winding_is_the_sum_of_each_alone_in_one_step_per_stop() {
+    use crate::kinds::signal_gen_param::SHAPE_TRIANGLE;
+    for options in [Options::default(), trap()] {
+        let rest = || vec![resistor(2, 1, 2, 200.0), resistor(3, 3, 2, 200.0), inductor(4, 2, 0, 10e-3, 0.0, 0.0)];
+        let with = |a: Device, b: Device| program(4, [vec![a, b], rest()].concat(), options);
+        let tri = || wave_source(1, 3, SHAPE_TRIANGLE, 0.5, 300.0);
+        let alone = |p: Program| {
+            let mut e = Engine::load(&p).unwrap();
+            (1..=200).map(|k| { e.advance(k as f64 * 25e-6).unwrap(); e.currents()[4] }).collect::<Vec<f64>>()
+        };
+        let (a, b) = (alone(with(sine_source(0, 1), source(1, 3, 0, 0.0))), alone(with(source(0, 1, 0, 0.0), tri())));
+        let want = |t: f64| { let k = (t / 25e-6).round() as usize - 1; a[k] + b[k] };
+        let (wi, at, steps) = winding_current_w0(&with(sine_source(0, 1), tri()), 4, &want);
+        eprintln!("sine + triangle, integration {}: worst I {wi:.4} W0 at {at:e}, {steps} steps", options.integration);
+        assert!(wi <= 1.0, "integration {}: I {wi:.3} W0 at {at:e}", options.integration);
+        assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
+    }
+}
