@@ -3034,6 +3034,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn settle_re_reads_after_a_resolve_that_reports_readers_once_not_to_the_cap() {
+        // BATRAIL6: `run_settle_pass` counts the readers a resolve reports as
+        // a change (BATRAIL5). A solver reports a partition's readers on
+        // every resolve, moved or not, so the worry was a settle that never
+        // reaches its fixed point. It cannot: only a pass that resolves can
+        // report readers, and a pass resolves only after a commit, a reset,
+        // an event or the first pass. Worst case here: every resolve reports
+        // the reader and the reader never commits. Exactly two frozen
+        // passes: the first resolves (all partitions) and re-reads, the
+        // second makes no commit, so no resolve, so no reader moved.
+        struct AlwaysReports {
+            resolves: u32,
+        }
+        impl PartitionSolver for AlwaysReports {
+            fn resolve_dirty(&mut self, _dirty: &[PartitionId], _now: f64, _drivers: &[Driver]) -> Result<Vec<DeviceId>, String> {
+                self.resolves += 1;
+                Ok(vec![DeviceId(0)])
+            }
+            fn voltages(&self) -> &[f64] {
+                &[]
+            }
+            fn currents(&self) -> &[f64] {
+                &[]
+            }
+            fn restore(&mut self, _snapshot: (Vec<f64>, Vec<f64>)) {}
+        }
+        struct Quiet {
+            frozen_calls: u32,
+        }
+        impl DeviceEvaluator for Quiet {
+            fn evaluate(&mut self, _reader: DeviceId, _now: f64, acting_on_edges: bool, _voltages: &[f64]) -> Vec<DriverRequest> {
+                if !acting_on_edges {
+                    self.frozen_calls += 1;
+                }
+                Vec::new()
+            }
+        }
+        let mut k = Kernel::new(AlwaysReports { resolves: 0 }, Quiet { frozen_calls: 0 });
+        k.add_driver(driver(1), Some(PartitionId(0)));
+        k.settle(0.0, &[PartitionId(0)], &[DeviceId(0)]).unwrap();
+        assert_eq!(k.evaluator.frozen_calls, 2, "one re-read after the load's resolve, then the fixed point");
+        assert_eq!(k.solver.resolves, 1, "the quiet second pass resolves nothing");
+    }
+
     /// Records each resolve's instant and dirty set.
     struct ResolveLog {
         seen: Vec<(f64, Vec<PartitionId>)>,
