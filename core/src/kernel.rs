@@ -2518,13 +2518,18 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         // take it; without the resolve a load whose last settle pass flips
         // such a driver published its old level until some later event
         // resolved (cold 64 tpl 5, hub 2). A reset of one is the same case.
+        let mut readers_moved = false;
         if is_first_pass || !to_resolve.is_empty() || commits_changed > 0 || fixed_reset {
-            // The returned reader list is intentionally unused here: this
-            // pass already re-evaluates every reader unconditionally, the
-            // same way pec3's `init()` calls `ic.eval()` over every IC each
-            // settle pass. The affected-reader optimisation only pays off
-            // once `advance`'s delta cycle has a converged baseline to
-            // compare against. This first pass is also where every dynamic
+            // BATRAIL5: a pass evaluates every reader (as pec3's `init()`
+            // calls `ic.eval()` over every IC each settle pass) BEFORE this
+            // resolve, so the readers the resolve reports read voltages that
+            // moved under them (on the first pass, before any solve at all:
+            // every partition node, an exact-mode cell rail among them, still
+            // at zero). That is a change: the next pass evaluates them again.
+            // Without it a gate chain on an exact-mode rail settled one gate
+            // deep at load and finished at the first advance (a clock edge
+            // after load on the SAP-1 battery board). A hub rail's settle
+            // move (`take_settle_change`) already forced that pass. This first pass is also where every dynamic
             // partition (a `ClosedForm`/`Stepped` id, folded into
             // `all_partitions` exactly like a `Static` one) builds its FIRST
             // segment/plan (the `segReady` guard; `Partition::new`'s pending
@@ -2532,9 +2537,11 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             // `Self::drain_scheduled` below is what gets that onto the heap
             // at all; without it a dynamic partition would sit forever with
             // a pending trial nothing ever pops.
-            self.solver
+            readers_moved = !self
+                .solver
                 .resolve_dirty(&to_resolve, self.time, &self.drivers)
-                .map_err(KernelError::SolveFailed)?;
+                .map_err(KernelError::SolveFailed)?
+                .is_empty();
         }
         self.drain_scheduled();
         // W1c contract point 9, mirroring `run_deltas`'s own call: a hold
@@ -2543,7 +2550,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         // W1f (Sources point 4): a rail move over 1e-9 V or a regime change
         // in this pass's resolve changes the fixed point too.
         let rail_changed = self.solver.take_settle_change();
-        Ok(changed || rail_changed)
+        Ok(changed || rail_changed || readers_moved)
     }
 
     /// Runs [`Self::run_settle_pass`] to a fixed point (no pass changes

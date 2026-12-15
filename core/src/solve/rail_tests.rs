@@ -21291,3 +21291,38 @@ fn a_draining_cells_stepped_rail_follows_its_e_within_the_step() {
         assert!(worst < 0.1, "{cap_ah:e} Ah: the stepped rail or RC node {worst:.4} W0 off the exact ODE at {at} s");
     }
 }
+
+// ---- BATRAIL5: the load settle runs a gate chain on a cell rail to its fixed point in exact mode --------------------
+
+/// A cell (5 V, 0.9 ohm) feeds a 74LS00 whose gates chain: gate 1 NANDs the rail with itself (low), gate 2 NANDs gate
+/// 1's output (high), gate 3 NANDs gate 2's (low), gate 4 NANDs gate 3's (high), each output with a 10k pull-down.
+/// Returns the four outputs after the load's settle.
+fn cell_gate_chain_at_load(exact_mode: bool) -> [f64; 4] {
+    let devices = vec![
+        battery(0, 1, 0, 5.0, 0.9),
+        ls00(1, 1, 0, [1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5], 10e-9, 0),
+        resistor(2, 2, 0, 10e3),
+        resistor(3, 3, 0, 10e3),
+        resistor(4, 4, 0, 10e3),
+        resistor(5, 5, 0, 10e3),
+    ];
+    let p = program(6, devices);
+    let p = if exact_mode { exact(p) } else { p };
+    let rig = Rig::load(&p).expect("loads");
+    [rig.v(2), rig.v(3), rig.v(4), rig.v(5)]
+}
+
+/// BATRAIL5 (the SAP-1 battery board's node 234, 17 W0 off its exact reference): the load is the circuit's consistent
+/// initial state (kernel `settle`, step 1, "iterates until nothing changes"), so a chain of gates on the cell's rail is
+/// settled at load in both modes, as with the rail shortcut. Expected levels: the NAND truth table on a ~5 V rail.
+#[test]
+fn a_gate_chain_on_a_cell_rail_is_settled_at_load_in_exact_mode_too() {
+    for exact_mode in [false, true] {
+        let v = cell_gate_chain_at_load(exact_mode);
+        let want = [false, true, false, true];
+        for (g, (&got, &high)) in v.iter().zip(want.iter()).enumerate() {
+            let ok = if high { got > 4.0 } else { got < 0.5 };
+            assert!(ok, "exact {exact_mode}: gate {} output {got:.3} V at load, want {}", g + 1, if high { "high" } else { "low" });
+        }
+    }
+}
