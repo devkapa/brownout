@@ -375,6 +375,23 @@ impl Engine {
         Ok((x, iterations))
     }
 
+    /// W6-A2: the static partitions' Newton Jacobian about the present
+    /// voltages, `(nodes, dense row-major matrix)`, for the operating
+    /// point's stability screen. Changes nothing.
+    #[cfg(any(test, feature = "full-test"))]
+    pub fn dc_jacobian(&self) -> Result<(Vec<usize>, Vec<f64>), String> {
+        self.kernel.solver().dc_jacobian(self.kernel.time(), self.kernel.drivers())
+    }
+
+    /// W6-A2: `v` (one value per node) as the static partitions' next warm
+    /// start; the caller re-solves (a parameter event) after it.
+    #[cfg(any(test, feature = "full-test"))]
+    pub fn dc_seed(&mut self, v: &[f64]) -> Result<(), String> {
+        let mut full = self.kernel.solver().voltages().to_vec();
+        full[..v.len().min(self.node_count)].copy_from_slice(&v[..v.len().min(self.node_count)]);
+        self.kernel.solver_mut().dc_seed(&full)
+    }
+
     /// One current per device of the program as read, the record's own
     /// `elementI` included; the parts a Thevenin equivalent appends (an ideal
     /// generator and its series resistor) are left out, as [`Self::voltages`]

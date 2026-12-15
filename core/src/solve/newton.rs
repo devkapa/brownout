@@ -29,6 +29,32 @@ pub const NEWTON_ABS: f64 = 1e-6;
 pub const NEWTON_REL: f64 = 1e-3;
 pub const NEWTON_MAX: u32 = 50;
 
+std::thread_local! {
+    /// The iteration cap in force: [`NEWTON_MAX`] except inside
+    /// [`with_newton_cap`] (W6-A2: classic's DC operating point runs its
+    /// ladder at `DC_OP_NEWTON_MAX_ITER`, SPICE's ITL1, through
+    /// `_newtonMaxIterOverride`; every other solve keeps the default).
+    static NEWTON_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(NEWTON_MAX) };
+}
+
+/// The Newton iteration cap in force (see [`with_newton_cap`]).
+pub fn newton_cap() -> u32 {
+    NEWTON_CAP.with(|c| c.get())
+}
+
+/// Runs `f` with the Newton cap at `cap`, the prior cap restored after it
+/// (on unwind too), as classic's `finally` resets its override.
+pub fn with_newton_cap<R>(cap: u32, f: impl FnOnce() -> R) -> R {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NEWTON_CAP.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(NEWTON_CAP.with(|c| c.replace(cap)));
+    f()
+}
+
 /// The result of a Newton solve.
 #[derive(Debug, Clone)]
 pub struct NewtonResult {
@@ -127,7 +153,7 @@ where
     if !linear {
         hooks::record_initial_guess(x_init);
     }
-    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { NEWTON_MAX };
+    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { newton_cap() };
     let mut x = x_init.to_vec();
     let mut iterations = 0u32;
 
@@ -185,7 +211,7 @@ where
     if !linear {
         hooks::record_initial_guess(x_init);
     }
-    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { NEWTON_MAX };
+    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { newton_cap() };
     let mut x = x_init.to_vec();
     if !linear {
         limit(&mut x, None);

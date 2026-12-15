@@ -229,6 +229,24 @@ pub trait PartitionSolver {
         Err("full: this solver has no full path".to_string())
     }
 
+    /// W6-A2: the Jacobian of every static partition's Newton system about
+    /// the present voltages (each block's `stamp_iterate` matrix, pins
+    /// applied), as one dense row-major matrix over the returned nodes, for
+    /// the operating point's stability screen. Reads the solver's state and
+    /// changes none of it.
+    #[cfg(any(test, feature = "full-test"))]
+    fn dc_jacobian(&self, _now: f64, _drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
+        Err("full: this solver has no full path".to_string())
+    }
+
+    /// W6-A2: writes `v[node]` over every static partition's node as the
+    /// next solve's warm start (the escape kick of the operating point's
+    /// stability screen). Nothing is re-solved here.
+    #[cfg(any(test, feature = "full-test"))]
+    fn dc_seed(&mut self, _v: &[f64]) -> Result<(), String> {
+        Err("full: this solver has no full path".to_string())
+    }
+
     /// Every device's currently published current, in record order
     /// (`bo_engine_device_currents`'s contract). Current as of the last
     /// [`Self::prepare_readout`]; a solver that defers part of it may assert
@@ -924,6 +942,16 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
         cold: bool,
     ) -> Result<(Vec<f64>, u32), String> {
         (**self).full_solve(now, drivers, cold)
+    }
+
+    #[cfg(any(test, feature = "full-test"))]
+    fn dc_jacobian(&self, now: f64, drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
+        (**self).dc_jacobian(now, drivers)
+    }
+
+    #[cfg(any(test, feature = "full-test"))]
+    fn dc_seed(&mut self, v: &[f64]) -> Result<(), String> {
+        (**self).dc_seed(v)
     }
 
     fn currents(&self) -> &[f64] {
@@ -6360,6 +6388,25 @@ impl PartitionSolver for PartitionedSolver {
         let (mut x, iterations) = self.static_solver.full_solve(&parts, now, drivers, cold)?;
         x.resize(self.voltages.len(), f64::NAN);
         Ok((x, iterations))
+    }
+
+    #[cfg(any(test, feature = "full-test"))]
+    fn dc_jacobian(&self, now: f64, drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
+        let parts: Vec<usize> = (0..self.partition_kinds.len())
+            .filter(|&p| self.partition_kinds[p] == PartitionKind::Static)
+            .collect();
+        self.static_solver.dc_jacobian(&parts, now, drivers)
+    }
+
+    #[cfg(any(test, feature = "full-test"))]
+    fn dc_seed(&mut self, v: &[f64]) -> Result<(), String> {
+        let parts: Vec<usize> = (0..self.partition_kinds.len())
+            .filter(|&p| self.partition_kinds[p] == PartitionKind::Static)
+            .collect();
+        for &node in &self.static_solver.dc_seed(&parts, v) {
+            self.voltages[node] = v[node];
+        }
+        Ok(())
     }
 
     fn currents(&self) -> &[f64] {

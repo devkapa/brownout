@@ -2540,6 +2540,56 @@ impl StaticPartitionSolver {
     }
 
     /// The pinned row of a `size`-wide Jacobian term (`extra`) cleared.
+    /// W6-A2's stability screen: each block of `parts` (as [`Self::full_solve`]
+    /// takes them) stamped about the present voltages, as one dense
+    /// block-diagonal row-major matrix over the returned nodes.
+    #[cfg(any(test, feature = "full-test"))]
+    pub(crate) fn dc_jacobian(&self, parts: &[usize], now: f64, drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
+        let blocks: Vec<usize> = parts.iter().copied().filter(|&p| !self.partitions[p].is_empty() && self.hubs[p].is_none()).collect();
+        let nodes: Vec<usize> = blocks.iter().flat_map(|&p| self.partitions[p].iter().copied()).collect();
+        let n = nodes.len();
+        let mut out = vec![0.0; n * n];
+        let mut at = 0;
+        for &p in &blocks {
+            let size = self.partitions[p].len();
+            let x: Vec<f64> = self.partitions[p].iter().map(|&node| self.voltages[node]).collect();
+            let (mut a, mut b) = (vec![0.0; size * size], vec![0.0; size]);
+            if self.kernels_in(p).is_some() {
+                self.stamp_iterate::<WithKernels>(p, size, &mut a, &mut b, now, drivers, &x, false)?;
+            } else {
+                self.stamp_iterate::<NoKernels>(p, size, &mut a, &mut b, now, drivers, &x, false)?;
+            }
+            self.apply_pin(p, size, &mut a, &mut b);
+            for r in 0..size {
+                out[(at + r) * n + at..(at + r) * n + at + size].copy_from_slice(&a[r * size..(r + 1) * size]);
+            }
+            at += size;
+        }
+        Ok((nodes, out))
+    }
+
+    /// W6-A2's escape kick: `v[node]` written over every node of `parts`'
+    /// partitions as their next warm start; returns the nodes written.
+    #[cfg(any(test, feature = "full-test"))]
+    pub(crate) fn dc_seed(&mut self, parts: &[usize], v: &[f64]) -> Vec<usize> {
+        let mut written = Vec::new();
+        for &p in parts {
+            if self.hubs[p].is_some() {
+                continue;
+            }
+            for i in 0..self.partitions[p].len() {
+                let node = self.partitions[p][i];
+                self.voltages[node] = v[node];
+                written.push(node);
+            }
+            self.cold_start[p] = false;
+        }
+        // The published voltages just jumped: the next readout checks every
+        // value, as after a restore.
+        self.full = true;
+        written
+    }
+
     fn clear_pin_row(&self, p: usize, size: usize, extra: &mut [f64]) {
         if let Some(pin) = self.pin.filter(|pin| pin.p == p) {
             extra[pin.row * size..(pin.row + 1) * size].fill(0.0);

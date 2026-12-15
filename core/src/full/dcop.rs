@@ -64,6 +64,8 @@ pub struct OperatingPoint {
     pub converged: bool,
     /// The stage that produced the point (the last stage tried on failure).
     pub method: Method,
+    /// Newton iterations over every solve of the ladder.
+    pub iterations: u32,
     /// Regime re-solves performed.
     pub regime_iterations: u32,
     /// One voltage per node of the program (node 0 = 0).
@@ -76,6 +78,9 @@ pub struct OperatingPoint {
     pub capacitors: Vec<(usize, f64)>,
     /// `(device, i)` for every inductor: its DC winding current.
     pub inductors: Vec<(usize, f64)>,
+    /// A pseudo-transient point's own carry (its scratch engine's), else
+    /// `None`.
+    pub carry: Option<Vec<f64>>,
 }
 
 /// The sanitised outer-iteration budget (classic: a non-finite request
@@ -148,60 +153,692 @@ fn as_resistor(device: &Device, ohms: f64) -> Device {
     }
 }
 
-/// The operating point of `program` (rung a: the direct solve of the DC
-/// program, which the core's load settles as one static solve), with the
-/// values classic's commit writes.
+/// Classic's `DC_OP_NEWTON_MAX_ITER` (SPICE's ITL1): every ladder solve's
+/// Newton budget in place of the transient's 50.
+pub const NEWTON_MAX_ITER: u32 = 1000;
+/// Classic's pseudo-transient constants (stage d).
+pub const PTA_H_MIN_S: f64 = 1e-9;
+pub const PTA_H_MAX_S: f64 = 1e-3;
+pub const PTA_STEPS_PER_H: u32 = 5;
+pub const PTA_STEP_BUDGET: u32 = 500;
+pub const PTA_SETTLE_V: f64 = 1e-6;
+/// Classic's `DC_OP_STABILITY_MAX_SIZE` and `DC_OP_ESCAPE_KICK_SCALES`.
+pub const STABILITY_MAX_SIZE: usize = 320;
+pub const ESCAPE_KICK_SCALES: [f64; 2] = [0.25, 1.0];
+
+/// The operating point of `program` with classic's default outer budget.
 pub fn operating_point(program: &Program) -> OperatingPoint {
-    let failed = || OperatingPoint {
+    operating_point_with(program, DEFAULT_OUTER_REGIME_ITERS)
+}
+
+/// Classic's ladder over `program` (its carry and start time as given):
+/// a direct, b gmin stepping, c source stepping (each a static solve of the
+/// DC program, a gmin overlay of one `ldr` per node to ground moved by
+/// parameter events so every rung starts warm from the last), then d
+/// pseudo-transient on the program itself. Every acceptance runs the regime
+/// settle and the stability screen (escape kicks on a saddle).
+pub fn operating_point_with(program: &Program, max_outer: usize) -> OperatingPoint {
+    crate::solve::newton::with_newton_cap(NEWTON_MAX_ITER, || ladder(program, max_outer, Method::Direct))
+}
+
+/// The ladder from stage `from` on (earlier stages skipped: tests run each
+/// stage alone).
+fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
+    let mut c = Counters::default();
+    let rank = |m: Method| m as u8;
+    // a. direct
+    let mut state = None;
+    if rank(from) <= rank(Method::Direct) && Rung::attempt(&mut state, program, 0.0, 1.0, &mut c) {
+        let r = state.as_mut().expect("a rung that converged");
+        if r.settle(max_outer, &mut c) && r.accept_stable_or_escape(max_outer, &mut c) {
+            return r.finish(program, Method::Direct, &c);
+        }
+    }
+    // b. gmin stepping (classic `_homotopyGminLadder`)
+    let mut state = None;
+    let mut ok = rank(from) <= rank(Method::Gmin);
+    let mut last_success = 1e-1;
+    for &g in GMIN_LADDER.iter().take(if ok { GMIN_LADDER.len() } else { 0 }) {
+        if !Rung::attempt(&mut state, program, g, 1.0, &mut c) {
+            let bisect = (last_success * if g > 0.0 { g } else { last_success * 0.1 }).sqrt();
+            if !Rung::attempt(&mut state, program, bisect, 1.0, &mut c) || !Rung::attempt(&mut state, program, g, 1.0, &mut c) {
+                ok = false;
+                break;
+            }
+        }
+        if g > 0.0 {
+            last_success = g;
+        }
+    }
+    if ok && rank(from) <= rank(Method::Gmin) {
+        let r = state.as_mut().expect("a ladder that converged");
+        if r.settle(max_outer, &mut c) && r.accept_stable_or_escape(max_outer, &mut c) {
+            return r.finish(program, Method::Gmin, &c);
+        }
+    }
+    // c. source stepping (classic `_homotopySourceLadder`)
+    let mut state = None;
+    let mut ok = rank(from) <= rank(Method::Source) && Rung::attempt(&mut state, program, SOURCE_STEP_GMIN, 0.0, &mut c);
+    if ok {
+        let (mut scale, mut increment) = (0.0f64, 0.1f64);
+        while scale < 1.0 {
+            let candidate = (scale + increment).min(1.0);
+            if Rung::attempt(&mut state, program, SOURCE_STEP_GMIN, candidate, &mut c) {
+                scale = candidate;
+                increment *= 2.0;
+            } else {
+                increment /= 2.0;
+                if increment < 1.0 / 1024.0 {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        ok = ok && Rung::attempt(&mut state, program, 0.0, 1.0, &mut c);
+    }
+    if ok {
+        let r = state.as_mut().expect("a ladder that converged");
+        if r.settle(max_outer, &mut c) && r.accept_stable_or_escape(max_outer, &mut c) {
+            return r.finish(program, Method::Source, &c);
+        }
+    }
+    // d. pseudo-transient on the program's own companions
+    if let Some(mut r) = Rung::load_with(program, false, 0.0, 1.0) {
+        if pseudo_transient(&mut r.engine, &mut c) && r.accept_stable_or_escape(max_outer, &mut c) {
+            return finish_pta(&mut r.engine, program, &c);
+        }
+    }
+    OperatingPoint {
         converged: false,
-        method: Method::Direct,
-        regime_iterations: 0,
+        method: Method::PseudoTransient,
+        iterations: c.iterations,
+        regime_iterations: c.regime_iterations,
         voltages: Vec::new(),
         currents: Vec::new(),
         capacitors: Vec::new(),
         inductors: Vec::new(),
-    };
-    let Ok(dc) = dc_program(program, 1.0) else {
-        return failed();
-    };
-    let Ok(engine) = Engine::load(&dc) else {
-        return failed();
-    };
+        carry: None,
+    }
+}
+
+#[derive(Default)]
+struct Counters {
+    iterations: u32,
+    regime_iterations: u32,
+}
+
+/// The carry a scratch load may take: a board record is dropped (a load
+/// claims the live board it names, `carry::release_loaded_boards`).
+fn scratch_carry(carry: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(carry.len());
+    if let Ok(records) = crate::carry::records(carry) {
+        for r in records {
+            if r.family != crate::carry::FAMILY_BOARD {
+                out.extend([r.device as f64, r.family as f64, r.version as f64, r.values.len() as f64]);
+                out.extend_from_slice(r.values);
+            }
+        }
+    }
+    out
+}
+
+fn overlay_ohms(g: f64) -> f64 {
+    if g > 0.0 {
+        1.0 / g
+    } else {
+        OPEN_OHMS
+    }
+}
+
+/// One DC engine of the ladder: the DC program plus the gmin overlay, at a
+/// gmin and source scale that parameter events move.
+struct Rung {
+    engine: Engine,
+    /// The first overlay device (one per node `1..node_count`).
+    overlay: usize,
+    /// `(device, param, full value)` of every independent source.
+    sources: Vec<(u32, u32, f64)>,
+    g: f64,
+    scale: f64,
+    /// Stage d's scratch: the program itself (its own companions), which
+    /// re-settles a kick by stepping on rather than by a regime settle.
+    pta: bool,
+}
+
+impl Rung {
+    fn load(program: &Program, g: f64, scale: f64) -> Option<Rung> {
+        Rung::load_with(program, true, g, scale)
+    }
+
+    /// `dc`: the DC program at `scale`; else the program itself (stage d),
+    /// with the overlay at its open value so a kick can be re-solved by a
+    /// parameter event.
+    fn load_with(program: &Program, dc: bool, g: f64, scale: f64) -> Option<Rung> {
+        let pta = !dc;
+        let mut dc = if dc { dc_program(program, scale).ok()? } else { program.clone() };
+        dc.options.no_solution_cache = true;
+        dc.carry = scratch_carry(&dc.carry);
+        let overlay = dc.devices.len();
+        for node in 1..dc.node_count {
+            dc.devices.push(Device {
+                kind: kinds::LDR,
+                component_index: 0,
+                pins: vec![
+                    crate::program::PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 },
+                    crate::program::PinRecord { node: 0, flags: 0, open_hash: 0, dead_hash: 0 },
+                ],
+                params: vec![overlay_ohms(g)],
+                blob: Vec::new(),
+            });
+        }
+        let sources = program
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.kind == kinds::VOLTAGE_SOURCE || d.kind == kinds::CURRENT_SOURCE)
+            .map(|(i, d)| (i as u32, 0u32, d.params[0]))
+            .collect();
+        let engine = Engine::load(&dc).ok()?;
+        Some(Rung { engine, overlay, sources, g, scale, pta })
+    }
+
+    fn newton(&self) -> u32 {
+        self.engine.stat(11) as u32
+    }
+
+    /// One converged solve at `(g, scale)`: a load when there is no engine
+    /// yet, else a parameter event from the present iterate. A failed event
+    /// leaves the engine as it was (`set_params`' all or nothing).
+    fn attempt(state: &mut Option<Rung>, program: &Program, g: f64, scale: f64, c: &mut Counters) -> bool {
+        match state {
+            None => match Rung::load(program, g, scale) {
+                Some(r) => {
+                    c.iterations += r.newton();
+                    *state = Some(r);
+                    true
+                }
+                None => false,
+            },
+            Some(r) => r.set(g, scale, c),
+        }
+    }
+
+    fn set(&mut self, g: f64, scale: f64, c: &mut Counters) -> bool {
+        let before = self.newton();
+        let nodes = self.engine.node_count() as usize;
+        let mut triples: Vec<(u32, u32, f64)> = (1..nodes).map(|k| ((self.overlay + k - 1) as u32, 0, overlay_ohms(g))).collect();
+        triples.extend(self.sources.iter().map(|&(d, p, v)| (d, p, v * scale)));
+        let ok = self.engine.set_params(&triples).is_ok();
+        c.iterations += self.newton().saturating_sub(before);
+        if ok {
+            self.g = g;
+            self.scale = scale;
+        }
+        ok
+    }
+
+    /// The committed regime picture (classic `_dcCommittedRegimeSignature`):
+    /// digital slots and every carried record but node-voltage ones,
+    /// quantised to 1e-9; and the bench supplies' regimes alone.
+    fn signatures(&mut self) -> (Vec<i128>, Vec<i128>) {
+        let q = |v: f64| if v.is_finite() { (v * 1e9).round() as i128 } else { i128::MIN + v.is_nan() as i128 };
+        let mut all: Vec<i128> = self.engine.digital_slots().iter().map(|&v| q(v)).collect();
+        let mut psu = Vec::new();
+        if let Ok(buf) = self.engine.carry_take() {
+            if let Ok(records) = crate::carry::records(buf) {
+                for r in records {
+                    if r.family == crate::carry::FAMILY_KERNEL_CHARGE {
+                        continue;
+                    }
+                    all.push(r.device as i128);
+                    all.push(r.family as i128);
+                    all.extend(r.values.iter().map(|&v| q(v)));
+                    if r.family == crate::carry::FAMILY_PSU {
+                        psu.extend(r.values.iter().map(|&v| q(v)));
+                    }
+                }
+            }
+        }
+        (all, psu)
+    }
+
+    /// Classic `_dcRegimeSettle`: at gmin 0 and scale 1, re-solve until the
+    /// committed regime picture stops moving, at most `max_outer` solves; at
+    /// the cap a bench supply still switching declines.
+    fn settle(&mut self, max_outer: usize, c: &mut Counters) -> bool {
+        let mut psu_settled = true;
+        for _ in 0..max_outer {
+            let (before, psu_before) = self.signatures();
+            c.regime_iterations += 1;
+            if !self.set(0.0, 1.0, c) {
+                return false;
+            }
+            let (after, psu_after) = self.signatures();
+            if after == before {
+                return true;
+            }
+            psu_settled = psu_after == psu_before;
+        }
+        psu_settled
+    }
+
+    /// Classic `_dcAcceptStableOrEscape`.
+    fn accept_stable_or_escape(&mut self, max_outer: usize, c: &mut Counters) -> bool {
+        let (verdict, jac) = screen(&self.engine);
+        if verdict != Verdict::Unstable {
+            return true;
+        }
+        let Some((nodes, matrix, g_big)) = jac else { return false };
+        let Some(direction) = unstable_direction(&matrix, nodes.len(), g_big) else { return false };
+        let saddle = self.engine.voltages().to_vec();
+        let span = saddle.iter().filter(|v| v.is_finite()).fold(1.0f64, |m, v| m.max(v.abs()));
+        for scale in ESCAPE_KICK_SCALES {
+            for orientation in [1.0, -1.0] {
+                let attempt = self.engine.snapshot();
+                let mut kicked = saddle.clone();
+                for (k, &node) in nodes.iter().enumerate() {
+                    if node < kicked.len() {
+                        kicked[node] = saddle[node] + orientation * scale * span * direction[k];
+                    }
+                }
+                let resettled = if self.pta {
+                    self.engine.dc_seed(&kicked).is_ok() && self.set(0.0, 1.0, c) && pseudo_transient(&mut self.engine, c)
+                } else {
+                    self.engine.dc_seed(&kicked).is_ok() && self.settle(max_outer, c)
+                };
+                if resettled && screen(&self.engine).0 != Verdict::Unstable {
+                    return true;
+                }
+                self.engine.restore(&attempt);
+            }
+        }
+        false
+    }
+
+    fn finish(&mut self, program: &Program, method: Method, c: &Counters) -> OperatingPoint {
+        let voltages = self.engine.voltages().to_vec();
+        let all = self.engine.currents().to_vec();
+        let mut currents = all[..program.devices.len()].to_vec();
+        let mut capacitors = Vec::new();
+        let mut inductors = Vec::new();
+        let mut appended = program.devices.len();
+        for (index, device) in program.devices.iter().enumerate() {
+            let terminal = || voltages[device.pins[0].node] - voltages[device.pins[1].node];
+            match device.kind {
+                kinds::CAPACITOR => {
+                    let leakage = device.params[2];
+                    let vc = terminal();
+                    currents[index] = if leakage > 0.0 { vc / leakage } else { 0.0 };
+                    capacitors.push((index, vc));
+                }
+                kinds::INDUCTOR => {
+                    let winding = terminal() / device.params[inductor_param::DCR].max(MIN_WINDING_OHMS);
+                    currents[index] = winding;
+                    if device.params[inductor_param::CORE_LOSS] > 0.0 {
+                        currents[index] += all[appended];
+                        appended += 1;
+                    }
+                    inductors.push((index, winding));
+                }
+                _ => {}
+            }
+        }
+        OperatingPoint {
+            converged: true,
+            method,
+            iterations: c.iterations,
+            regime_iterations: c.regime_iterations,
+            voltages,
+            currents,
+            capacitors,
+            inductors,
+            carry: None,
+        }
+    }
+}
+
+/// Classic `_dcPseudoTransient` on a scratch engine of the program itself
+/// (its own companions; the live engine never steps). Pseudo-time runs on
+/// the scratch clock, so a source that moves with time moves there too
+/// (classic pins sources at the present instant: a known difference).
+fn pseudo_transient(engine: &mut Engine, c: &mut Counters) -> bool {
+    let mut h = PTA_H_MIN_S;
+    let mut steps_at_h = 0;
+    let mut previous = engine.voltages().to_vec();
+    for _ in 0..PTA_STEP_BUDGET {
+        let before = engine.stat(11) as u32;
+        let attempt = engine.snapshot();
+        if engine.advance(engine.time() + h).is_err() {
+            engine.restore(&attempt);
+            h = (h / 10.0).max(1e-12);
+            steps_at_h = 0;
+            continue;
+        }
+        c.iterations += (engine.stat(11) as u32).saturating_sub(before);
+        let movement = engine.voltages().iter().zip(&previous).fold(0.0f64, |m, (v, p)| m.max((v - p).abs()));
+        previous = engine.voltages().to_vec();
+        if h >= PTA_H_MAX_S && movement < PTA_SETTLE_V {
+            return true;
+        }
+        steps_at_h += 1;
+        if h < PTA_H_MAX_S && steps_at_h >= PTA_STEPS_PER_H {
+            h = (h * 10.0).min(PTA_H_MAX_S);
+            steps_at_h = 0;
+        }
+    }
+    false
+}
+
+/// The pseudo-transient's point: the settled engine's own state (classic
+/// keeps its settled inductor currents), taken as its carry.
+fn finish_pta(engine: &mut Engine, program: &Program, c: &Counters) -> OperatingPoint {
     let voltages = engine.voltages().to_vec();
-    let mut currents = engine.currents()[..program.devices.len()].to_vec();
+    let currents = engine.currents()[..program.devices.len()].to_vec();
+    let carry = engine.carry_take().map(|b| b.to_vec()).unwrap_or_default();
     let mut capacitors = Vec::new();
     let mut inductors = Vec::new();
-    let mut appended = program.devices.len();
-    for (index, device) in program.devices.iter().enumerate() {
-        let terminal = || voltages[device.pins[0].node] - voltages[device.pins[1].node];
-        match device.kind {
-            kinds::CAPACITOR => {
-                let leakage = device.params[2];
-                let vc = terminal();
-                currents[index] = if leakage > 0.0 { vc / leakage } else { 0.0 };
-                capacitors.push((index, vc));
+    if let Ok(records) = crate::carry::records(&carry) {
+        for r in records {
+            match r.family {
+                crate::carry::FAMILY_CAPACITOR if !r.values.is_empty() => capacitors.push((r.device, r.values[0])),
+                crate::carry::FAMILY_INDUCTOR if !r.values.is_empty() => inductors.push((r.device, r.values[0])),
+                _ => {}
             }
-            kinds::INDUCTOR => {
-                let winding = terminal() / device.params[inductor_param::DCR].max(MIN_WINDING_OHMS);
-                currents[index] = winding;
-                if device.params[inductor_param::CORE_LOSS] > 0.0 {
-                    currents[index] += engine.currents()[appended];
-                    appended += 1;
-                }
-                inductors.push((index, winding));
-            }
-            _ => {}
         }
     }
     OperatingPoint {
         converged: true,
-        method: Method::Direct,
-        regime_iterations: 1,
+        method: Method::PseudoTransient,
+        iterations: c.iterations,
+        regime_iterations: c.regime_iterations,
         voltages,
         currents,
         capacitors,
         inductors,
+        carry: Some(carry),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Stable,
+    Unstable,
+    Unknown,
+}
+
+/// Classic `_dcCandidateStability` on the static partitions' Jacobian at
+/// the engine's point: the sign of det(J + gP) at g = 0 and past the largest
+/// real root (P the identity: every unknown is a node).
+fn screen(engine: &Engine) -> (Verdict, Option<(Vec<usize>, Vec<f64>, f64)>) {
+    let Ok((nodes, matrix)) = engine.dc_jacobian() else { return (Verdict::Unknown, None) };
+    let n = nodes.len();
+    if n == 0 || n > STABILITY_MAX_SIZE {
+        return (Verdict::Unknown, None);
+    }
+    let max_abs = matrix.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    if !(max_abs > 0.0) || !max_abs.is_finite() {
+        return (Verdict::Unknown, None);
+    }
+    let g_big = 1e6 * n as f64 * max_abs;
+    let (s0, sinf) = (shifted_det_sign(&matrix, n, 0.0), shifted_det_sign(&matrix, n, g_big));
+    if s0 == 0 || sinf == 0 {
+        return (Verdict::Unknown, Some((nodes, matrix, g_big)));
+    }
+    let verdict = if s0 == sinf { Verdict::Stable } else { Verdict::Unstable };
+    (verdict, Some((nodes, matrix, g_big)))
+}
+
+/// Classic `_dcShiftedDetSign`: row-equilibrated partial-pivot LU sign.
+pub(crate) fn shifted_det_sign(matrix: &[f64], n: usize, shift: f64) -> i32 {
+    let mut lu = matrix.to_vec();
+    if shift != 0.0 {
+        for r in 0..n {
+            lu[r * n + r] += shift;
+        }
+    }
+    for r in 0..n {
+        let max = lu[r * n..(r + 1) * n].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if !(max > 0.0) || !max.is_finite() {
+            return 0;
+        }
+        for v in &mut lu[r * n..(r + 1) * n] {
+            *v *= 1.0 / max;
+        }
+    }
+    let mut sign = 1;
+    for col in 0..n {
+        let mut pivot_row = col;
+        let mut max_val = lu[col * n + col].abs();
+        for r in col + 1..n {
+            if lu[r * n + col].abs() > max_val {
+                max_val = lu[r * n + col].abs();
+                pivot_row = r;
+            }
+        }
+        if !(max_val > 1e-12) || !max_val.is_finite() {
+            return 0;
+        }
+        if pivot_row != col {
+            sign = -sign;
+            for k in col..n {
+                lu.swap(col * n + k, pivot_row * n + k);
+            }
+        }
+        let pivot = lu[col * n + col];
+        if pivot < 0.0 {
+            sign = -sign;
+        }
+        for r in col + 1..n {
+            let m = lu[r * n + col] / pivot;
+            if m == 0.0 {
+                continue;
+            }
+            for k in col + 1..n {
+                lu[r * n + k] -= m * lu[col * n + k];
+            }
+        }
+    }
+    sign
+}
+
+/// Classic `_dcDenseSolveFactory` and `_dcUnstableDirection`: bisect the
+/// shift to the largest real root, then eight steps of inverse iteration
+/// there; the direction is normalised (max 1) with its largest entry
+/// positive.
+fn unstable_direction(matrix: &[f64], n: usize, g_big: f64) -> Option<Vec<f64>> {
+    let s0 = shifted_det_sign(matrix, n, 0.0);
+    if s0 == 0 {
+        return None;
+    }
+    let (mut low, mut high) = (0.0f64, g_big);
+    for _ in 0..60 {
+        let mid = 0.5 * (low + high);
+        if !(mid > low) || !(mid < high) {
+            break;
+        }
+        let s = shifted_det_sign(matrix, n, mid);
+        if s == 0 || s != s0 {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    let shift = 0.5 * (low + high);
+    let mut lu = matrix.to_vec();
+    for r in 0..n {
+        lu[r * n + r] += shift;
+    }
+    let mut row_scale = vec![0.0; n];
+    for r in 0..n {
+        let max = lu[r * n..(r + 1) * n].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if !(max > 0.0) || !max.is_finite() {
+            return None;
+        }
+        row_scale[r] = 1.0 / max;
+        for v in &mut lu[r * n..(r + 1) * n] {
+            *v *= 1.0 / max;
+        }
+    }
+    let mut pivots = vec![0usize; n];
+    for col in 0..n {
+        let mut pivot_row = col;
+        let mut max_val = lu[col * n + col].abs();
+        for r in col + 1..n {
+            if lu[r * n + col].abs() > max_val {
+                max_val = lu[r * n + col].abs();
+                pivot_row = r;
+            }
+        }
+        if max_val == 0.0 || !max_val.is_finite() {
+            return None;
+        }
+        pivots[col] = pivot_row;
+        if pivot_row != col {
+            for k in 0..n {
+                lu.swap(col * n + k, pivot_row * n + k);
+            }
+        }
+        let pivot = lu[col * n + col];
+        for r in col + 1..n {
+            let m = lu[r * n + col] / pivot;
+            lu[r * n + col] = m;
+            if m == 0.0 {
+                continue;
+            }
+            for k in col + 1..n {
+                lu[r * n + k] -= m * lu[col * n + k];
+            }
+        }
+    }
+    let solve = |rhs: &[f64]| -> Option<Vec<f64>> {
+        let mut w: Vec<f64> = (0..n).map(|r| rhs[r] * row_scale[r]).collect();
+        for col in 0..n {
+            if pivots[col] != col {
+                w.swap(col, pivots[col]);
+            }
+        }
+        for r in 0..n {
+            let s: f64 = (0..r).map(|k| lu[r * n + k] * w[k]).sum();
+            w[r] -= s;
+        }
+        for r in (0..n).rev() {
+            let s: f64 = (r + 1..n).map(|k| lu[r * n + k] * w[k]).sum();
+            w[r] = (w[r] - s) / lu[r * n + r];
+            if !w[r].is_finite() {
+                return None;
+            }
+        }
+        Some(w)
+    };
+    let mut direction = vec![1.0; n];
+    for _ in 0..8 {
+        let next = solve(&direction)?;
+        let max = next.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if !(max > 0.0) || !max.is_finite() {
+            return None;
+        }
+        direction = next.iter().map(|v| v / max).collect();
+    }
+    let anchor = (0..n).max_by(|&a, &b| direction[a].abs().total_cmp(&direction[b].abs()))?;
+    if direction[anchor] < 0.0 {
+        for v in &mut direction {
+            *v = -*v;
+        }
+    }
+    Some(direction)
+}
+
+/// Classic `_commitDcOperatingPointState` as a carry block: `live` (the
+/// live engine's own carry) with every capacitor's `[vc]`, every inductor's
+/// `[i]` and every charge kernel's terminal voltages replaced by the point's
+/// values (a record the live carry lacks is added); everything else (IC
+/// registers, latches, SoC, boards) stays the live engine's. A
+/// pseudo-transient point commits its scratch engine's own records for the
+/// capacitor and inductor families.
+pub fn commit_carry(program: &Program, live: &[f64], op: &OperatingPoint) -> Result<Vec<f64>, String> {
+    use crate::carry::{FAMILY_CAPACITOR, FAMILY_INDUCTOR, FAMILY_KERNEL_CHARGE};
+    let records = crate::carry::records(live)?;
+    let mut out = Vec::with_capacity(live.len());
+    let mut caps: Vec<(usize, f64)> = op.capacitors.clone();
+    let mut inds: Vec<(usize, f64)> = op.inductors.clone();
+    for r in records {
+        let mut values = r.values.to_vec();
+        match r.family {
+            FAMILY_CAPACITOR => {
+                if let Some(at) = caps.iter().position(|&(d, _)| d == r.device) {
+                    values[0] = caps.remove(at).1;
+                }
+            }
+            FAMILY_INDUCTOR => {
+                if let Some(at) = inds.iter().position(|&(d, _)| d == r.device) {
+                    values[0] = inds.remove(at).1;
+                }
+            }
+            FAMILY_KERNEL_CHARGE => {
+                if let Some(device) = program.devices.get(r.device) {
+                    let t = values.get(1).copied().unwrap_or(0.0) as usize;
+                    if t == device.pins.len() && values.len() >= 2 + t {
+                        for (k, pin) in device.pins.iter().enumerate() {
+                            if let Some(&v) = op.voltages.get(pin.node) {
+                                values[2 + k] = v;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.extend([r.device as f64, r.family as f64, r.version as f64, values.len() as f64]);
+        out.extend_from_slice(&values);
+    }
+    for (d, vc) in caps {
+        crate::carry::push(&mut out, d, FAMILY_CAPACITOR, &[vc]);
+    }
+    for (d, i) in inds {
+        crate::carry::push(&mut out, d, FAMILY_INDUCTOR, &[i]);
+    }
+    Ok(out)
+}
+
+/// The facade's `dcOperatingPoint` on a live engine loaded from `program`:
+/// the ladder runs on scratch engines built from `program` with the live
+/// engine's carry at its time; on success the live engine is reloaded with
+/// the committed carry, its clock kept. On failure (or a reload that fails)
+/// the live engine is untouched and `voltages` are its own.
+pub fn dc_operating_point(live: &mut Engine, program: &Program, max_outer: Option<f64>) -> OperatingPoint {
+    let outer = outer_regime_iters(max_outer);
+    let carry = match live.carry_take() {
+        Ok(b) => b.to_vec(),
+        Err(_) => Vec::new(),
+    };
+    let mut p = program.clone();
+    p.carry = carry.clone();
+    p.options.start_time = live.time();
+    let mut op = operating_point_with(&p, outer);
+    let unchanged = |op: &mut OperatingPoint, live: &Engine| {
+        op.converged = false;
+        op.voltages = live.voltages().to_vec();
+    };
+    if !op.converged {
+        unchanged(&mut op, live);
+        return op;
+    }
+    let committed = match commit_carry(program, &carry, &op) {
+        Ok(c) => c,
+        Err(_) => {
+            unchanged(&mut op, live);
+            return op;
+        }
+    };
+    p.carry = committed;
+    match Engine::load(&p) {
+        Ok(engine) => {
+            *live = engine;
+            op.voltages = live.voltages().to_vec();
+        }
+        Err(_) => unchanged(&mut op, live),
+    }
+    op
 }
 
 #[cfg(test)]
@@ -329,6 +966,126 @@ mod tests {
         w0_i("leakage", op.currents[2], 2.5e-6);
     }
 
+    fn bjt(c: usize, b: usize, e: usize) -> Device {
+        dev(kinds::BJT_NPN, &[c, b, e], vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0])
+    }
+
+    /// dc-homotopy-pathological "bistable BJT latch": 5 V, rc 1k / 1.01k,
+    /// rb 10k cross-coupled. Nodes: 1 vcc, 2 c1, 3 c2, 4 b1, 5 b2.
+    fn bjt_latch() -> Program {
+        program(
+            6,
+            vec![
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]),
+                dev(kinds::RESISTOR, &[1, 2], vec![1e3]),
+                dev(kinds::RESISTOR, &[1, 3], vec![1010.0]),
+                dev(kinds::RESISTOR, &[3, 4], vec![1e4]),
+                dev(kinds::RESISTOR, &[2, 5], vec![1e4]),
+                bjt(2, 4, 0),
+                bjt(3, 5, 0),
+            ],
+        )
+    }
+
+    #[track_caller]
+    fn assert_latched(op: &OperatingPoint) {
+        assert!(op.converged, "latch OP failed at {:?}", op.method);
+        let (v1, v2) = (op.voltages[2], op.voltages[3]);
+        assert!(v1.min(v2) < 0.4 && v1.max(v2) > 4.0, "{:?}: Vc1 {v1}, Vc2 {v2}: not a stable state", op.method);
+    }
+
+    /// "the accepted point is one of the two stable states, not the saddle":
+    /// the direct solve walks to the saddle; the screen escapes it.
+    #[test]
+    fn the_latch_lands_on_a_stable_state_not_the_saddle() {
+        let op = operating_point(&bjt_latch());
+        assert_latched(&op);
+        assert_eq!(op.method, Method::Direct);
+        let again = operating_point(&bjt_latch());
+        assert_eq!(op.voltages, again.voltages, "repeated cold runs land on the identical point");
+    }
+
+    /// Each homotopy stage alone (b gmin, c source, d pseudo-transient)
+    /// reaches a stable state of the latch: every rung warm from the last,
+    /// each acceptance screened.
+    #[test]
+    fn every_stage_alone_lands_the_latch() {
+        for from in [Method::Gmin, Method::Source, Method::PseudoTransient] {
+            let op = crate::solve::newton::with_newton_cap(NEWTON_MAX_ITER, || ladder(&bjt_latch(), 8, from));
+            assert_eq!(op.method, from);
+            assert_latched(&op);
+        }
+    }
+
+    /// The screen's determinant pencil (classic `_dcShiftedDetSign`): a
+    /// saddle (one growing mode) flips sign between g = 0 and g large; a
+    /// stable point does not.
+    #[test]
+    fn the_pencil_sign_separates_a_saddle_from_a_stable_point() {
+        let stable = [2.0, -1.0, -1.0, 2.0];
+        let saddle = [1.0, -2.0, -2.0, 1.0];
+        assert_eq!(shifted_det_sign(&stable, 2, 0.0), shifted_det_sign(&stable, 2, 1e9));
+        assert_ne!(shifted_det_sign(&saddle, 2, 0.0), shifted_det_sign(&saddle, 2, 1e9));
+        let d = unstable_direction(&saddle, 2, 1e9).expect("a growing mode");
+        assert!((d[0] - 1.0).abs() < 1e-9 && (d[1] - 1.0).abs() < 1e-9, "{d:?}");
+    }
+
+    /// "impossible parallel sources fail cleanly through the whole ladder".
+    #[test]
+    fn impossible_parallel_sources_fail_cleanly() {
+        let p = program(
+            2,
+            vec![
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]),
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![3.0]),
+                dev(kinds::RESISTOR, &[1, 0], vec![1e3]),
+            ],
+        );
+        let op = operating_point(&p);
+        assert!(!op.converged);
+        assert_eq!(op.method, Method::PseudoTransient);
+    }
+
+    /// The commit into a live engine (classic `_commitDcOperatingPointState`):
+    /// a series RC run part way, then the OP: the cap holds the full rail,
+    /// the clock is unchanged, and the next step starts from the point.
+    #[test]
+    fn the_commit_reloads_the_live_engine_at_the_point_with_its_clock() {
+        let p = program(
+            3,
+            vec![
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]),
+                dev(kinds::RESISTOR, &[1, 2], vec![1e3]),
+                dev(kinds::CAPACITOR, &[2, 0], vec![1e-6, 0.0, 0.0]),
+            ],
+        );
+        let mut live = Engine::load(&p).expect("load");
+        live.advance(2e-4).expect("advance");
+        let t = live.time();
+        assert!(live.voltages()[2] < 4.0, "mid-charge before the OP");
+        let op = dc_operating_point(&mut live, &p, None);
+        assert!(op.converged);
+        assert_eq!(live.time().to_bits(), t.to_bits(), "the clock is kept");
+        w0_v("cap node after commit", live.voltages()[2], 5.0);
+        live.advance(t + 1e-3).expect("advance after the OP");
+        w0_v("cap node a step later", live.voltages()[2], 5.0);
+    }
+
+    /// "reports failure and leaves the engine exactly as it was".
+    #[test]
+    fn a_failed_op_leaves_the_live_engine_untouched() {
+        let good = program(2, vec![dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]), dev(kinds::RESISTOR, &[1, 0], vec![1e3])]);
+        let mut live = Engine::load(&good).expect("load");
+        live.advance(1e-3).expect("advance");
+        let before = (live.time().to_bits(), live.voltages().to_vec());
+        let mut bad = good.clone();
+        bad.devices.push(dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![3.0]));
+        let op = dc_operating_point(&mut live, &bad, None);
+        assert!(!op.converged);
+        assert_eq!((live.time().to_bits(), live.voltages().to_vec()), before);
+        assert_eq!(op.voltages, before.1);
+    }
+
     #[test]
     fn outer_budget_is_sanitised_as_classic() {
         assert_eq!(outer_regime_iters(None), 8);
@@ -359,11 +1116,24 @@ impl crate::snapshot::HeapBytes for OperatingPoint {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.converged, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.method, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.iterations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.regime_iterations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.voltages, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.currents, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.capacitors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.inductors, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.carry, w); }
         n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Verdict {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            Verdict::Stable => 0,
+            Verdict::Unstable => 0,
+            Verdict::Unknown => 0,
+        }
     }
 }
