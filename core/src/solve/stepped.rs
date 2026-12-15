@@ -8456,7 +8456,15 @@ fn attempt_step(
     }
     let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
     let _polish_guard = PolishGuard;
-    POLISH.with(|f| f.set(junction_partition && junction_check_mode().0 & 20 == 4));
+    // LINEXP5: a trapezoid partition (the trapezoid integration option)
+    // holding a winding and a junction is polished as a junction partition
+    // is (`solve_step_noting`'s LINEXP4 loop). Unpolished, Newton's last
+    // iterate left the junction's law current off the linearised current the
+    // winding balanced, and the supply's current, the KCL sum at its node,
+    // carried it: a freewheel's supply read 8.8e-5 A at 25 us stops and
+    // 1.1e-7 A at 0.25 us stops against the diode's 1.9e-11 A leakage.
+    let winding_junction_trap = trap_run && ic_ctx.cc.is_none() && shape.iterates() && (!shape.inductors.is_empty() || !shape.coupled.is_empty());
+    POLISH.with(|f| f.set((junction_partition || winding_junction_trap) && junction_check_mode().0 & 20 == 4));
     let coarse = take_step(shape, live_params, h, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0 + h)?;
     // W3-D1f: a junction partition's TR-BDF2 pair is TR-BDF2 in both halves.
     // `take_step` keeps a step of h <= 2.01 H_MIN plain, so a pair of h up to
