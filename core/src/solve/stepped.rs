@@ -4768,6 +4768,12 @@ impl SteppedSolver {
         self.facts.get(p)?.junction
     }
 
+    /// RAMP17: whether [`Self::linear_system`] applies to partition `p`
+    /// (read off [`StepFacts`], the checks it starts with).
+    pub(crate) fn linear(&self, p: usize) -> bool {
+        self.facts.get(p).is_some_and(|f| f.linear)
+    }
+
     /// RAMP14 2: a [`Self::stateless`] partition `p`'s solution with its
     /// boundary at `values` (global, the boundary nodes read from it):
     /// Newton through the junctions' companions from `x` (in place) to a

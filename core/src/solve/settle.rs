@@ -326,6 +326,10 @@ pub(super) struct SlowScratch {
     /// boundary nodes (`step_terms`), with the bits of the matrix and columns
     /// it was solved from: solved once per plan, again only when they move.
     pub step_sens: Vec<(u32, Vec<u64>, Vec<(u32, Vec<f64>)>)>,
+    /// RAMP17: `step_terms`' key and the terms it writes, empty between
+    /// steps.
+    pub step_key: crate::shared::Scratch<u64>,
+    pub step_terms: crate::shared::Scratch<(usize, f64)>,
     /// RAMP16: an LED step's buffers (`led_step_knots`), empty between
     /// steps, so a step on the Thevenin view allocates nothing.
     pub thevenin: crate::solve::stepped::TheveninScratch,
@@ -2689,13 +2693,26 @@ impl PartitionedSolver {
     /// 1. The columns are solved once per plan: kept with the bits of the
     /// system they came from, and solved again only when those move (a knob,
     /// a switch, a failure). `None` for a partition with state or anything
-    /// nonlinear.
-    fn step_terms(&mut self, p: usize, n0: usize, n1: usize) -> Option<Vec<(usize, f64)>> {
-        let (a, cols) = self.stepped.linear_system(p, &self.live_params)?;
-        let key: Vec<u64> = a.iter().chain(cols.iter().flat_map(|(_, c)| c.iter())).map(|x| x.to_bits()).chain(cols.iter().map(|(w, _)| *w as u64)).collect();
-        let k = match self.slow_scratch.step_sens.iter().position(|e| e.0 as usize == p) {
-            Some(k) if self.slow_scratch.step_sens[k].1 == key => k,
+    /// nonlinear. RAMP17: kept under the key of the branches that stamp the
+    /// system ([`crate::solve::branch_key`]), so a step whose key holds
+    /// builds no matrix; the terms are written to `terms`.
+    fn step_terms(&mut self, p: usize, n0: usize, n1: usize, terms: &mut Vec<(usize, f64)>) -> Option<()> {
+        if !self.stepped.linear(p) {
+            return None;
+        }
+        let mut key = self.slow_scratch.step_key.take();
+        crate::solve::linear_elements(self.stepped.shape_of(p)?, &self.live_params, |pa, pb, g, _| crate::solve::branch_key(&mut key, pa, pb, g));
+        let found = self.slow_scratch.step_sens.iter().position(|e| e.0 as usize == p);
+        let k = match found {
+            Some(k) if crate::solve::same_key(&self.slow_scratch.step_sens[k].1, &key) => {
+                self.slow_scratch.step_key.put(key);
+                k
+            }
             found => {
+                let Some((a, cols)) = self.stepped.linear_system(p, &self.live_params) else {
+                    self.slow_scratch.step_key.put(key);
+                    return None;
+                };
                 let n = (a.len() as f64).sqrt() as usize;
                 let lu = crate::lu::lu_factor(a, n).ok()?;
                 let mut solved = Vec::with_capacity(cols.len());
@@ -2719,7 +2736,6 @@ impl PartitionedSolver {
                 }
             }
         };
-        let mut terms: Vec<(usize, f64)> = Vec::new();
         for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
             let mut add = |w: usize, c: f64| match terms.iter_mut().find(|t| t.0 == w) {
                 Some(t) => t.1 += c,
@@ -2736,7 +2752,7 @@ impl PartitionedSolver {
             }
         }
         terms.retain(|t| t.1 != 0.0);
-        Some(terms)
+        Some(())
     }
 
     /// RAMP14: thermal resistor `i`'s power from `t0` (where its integrator
@@ -2757,9 +2773,17 @@ impl PartitionedSolver {
         }
         let (r, n0, n1) = (sd.record[0], sd.nodes[0], sd.nodes[1]);
         let p = sd.parts.iter().copied().find(|&p| self.partition_kinds[p] == PartitionKind::Stepped)?;
-        let terms = self.step_terms(p, n0, n1)?;
+        let mut terms = self.slow_scratch.step_terms.take();
+        let out = self.step_terms(p, n0, n1, &mut terms).and_then(|()| self.step_power_terms(&terms, t0, step, now, r, n0, n1));
+        self.slow_scratch.step_terms.put(terms);
+        out
+    }
+
+    /// RAMP17: [`Self::step_power`] past its partition's terms.
+    #[allow(clippy::too_many_arguments)]
+    fn step_power_terms(&self, terms: &[(usize, f64)], t0: f64, step: f64, now: f64, r: f64, n0: usize, n1: usize) -> Option<(PowerDrive, f64)> {
         let (mut rate, mut b, mut form, mut ok, mut start) = (0.0, 0.0, None::<(f64, f64, f64)>, true, t0);
-        for &(w, c) in &terms {
+        for &(w, c) in terms {
             if self.wave.sine_term(w).is_some() {
                 // RAMP16: one `sine_term` walk (`sine_motion` is `None`
                 // without one).
@@ -4178,6 +4202,8 @@ impl crate::snapshot::HeapBytes for SlowScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ptc_log, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_seg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_sens, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_terms, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.thevenin, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_motion, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_moving, w); }
