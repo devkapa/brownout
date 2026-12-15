@@ -1399,8 +1399,9 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
     // rises, so the rail loop's linearised draw has its CC root above the
     // setpoint, and the loop held CV past the limit (w3x_tests); exact mode's
     // entry searches the draw curve itself (`Dcdc::input_edges`). Boards
-    // without the kind keep the shortcut.
-    let feeds_dcdc = device.kind == kinds::BENCH_PSU && program.devices.iter().any(|d| d.kind == kinds::DCDC_CONVERTER);
+    // without the kind keep the shortcut. W3X4: per hub, never per board: only
+    // a converter whose input this rail carries (`carries_dcdc_input`) counts.
+    let feeds_dcdc = device.kind == kinds::BENCH_PSU && carries_dcdc_input(program, fixed, rail, ret);
     Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || feeds_dcdc, u0 }))
 }
 
@@ -1414,6 +1415,33 @@ pub(crate) const MULTI_HUB_DECLINE: &str = "more than one hub rail on one rail n
 /// stacked return): the message names the reason.
 pub(crate) fn joint_decline(reason: &str) -> BoError {
     BoError::unsupported_topology(format!("a joint rail component with {reason} (W3-H stage 2): not built"))
+}
+
+/// W3X4: whether a `dcdc_converter`'s input (`in+`, pin 0) is on hub rail
+/// `rail` or reached from it through devices, never crossing the datum, the
+/// rail's return or a node an ideal source fixes (those feed what lies
+/// behind them, not the rail). A converter on another hub's section is an
+/// inert placeholder in this one's sub-program (`solve::multi_hub`); one on
+/// an island an ideal source feeds is cut off here.
+fn carries_dcdc_input(program: &Program, fixed: &[Option<f64>], rail: usize, ret: usize) -> bool {
+    if !program.devices.iter().any(|d| d.kind == kinds::DCDC_CONVERTER) {
+        return false;
+    }
+    let cut = |node: usize| node == 0 || node == ret || fixed[node].is_some();
+    let mut uf = UnionFind::new(program.node_count);
+    for device in &program.devices {
+        let mut pins = device.pins.iter().map(|p| p.node).filter(|&node| !cut(node));
+        if let Some(first) = pins.next() {
+            for node in pins {
+                uf.union(first, node);
+            }
+        }
+    }
+    let root = uf.find(rail);
+    program.devices.iter().filter(|d| d.kind == kinds::DCDC_CONVERTER).any(|d| {
+        let input = d.pins[0].node;
+        !cut(input) && uf.find(input) == root
+    })
 }
 
 /// W3-H H1 (D-K 2.2 (b)): a program whose hub rails sit in separate

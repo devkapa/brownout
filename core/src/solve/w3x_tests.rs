@@ -236,3 +236,102 @@ fn legacy_cycle(cin: Option<f64>) {
     }
 }
 
+
+// W3X4 (orchestrator ruling on f579f98e): the exact mode a dc-dc converter
+// asks of a bench PSU is per hub, never per board. A converter whose input a
+// hub does not carry (on another hub, or on an island an ideal source feeds)
+// must leave that hub's mode, and so every reading of it, bit for bit.
+
+/// Hub B: 9 V / 0.5 A bench supply on node `n` through 100 ohm to node
+/// `n + 1`, 10 uF to ground there; devices `c`, `c + 1`, `c + 2`.
+fn hub_b(c: usize, n: usize) -> Vec<Device> {
+    vec![psu(c, n, 9.0, 0.5), res(c + 1, n, n + 1, 100.0), cap(c + 2, n + 1, 10e-6)]
+}
+
+/// Devices 0..4 of `limited(BUCK, None)` on nodes 1..4, the converter
+/// (device 1) replaced by a 20 ohm resistor when `with_dcdc` is false.
+fn hub_a(with_dcdc: bool) -> Vec<Device> {
+    let conv = if with_dcdc { dcdc(1, 1, 2, 3, BUCK) } else { res(1, 1, 0, 20.0) };
+    vec![psu(0, 4, 12.0, 0.2), conv, res(2, 2, 0, 10.0), res(3, 4, 1, 0.1)]
+}
+
+/// An island an ideal 12 V source feeds (node `n`), the converter (or a
+/// 20 ohm resistor) to node `n + 1` (X on `n + 2`), 10 ohm there; devices
+/// `c..c + 3`.
+fn island(c: usize, n: usize, with_dcdc: bool) -> Vec<Device> {
+    let conv = if with_dcdc { dcdc(c + 1, n, n + 1, n + 2, BUCK) } else { res(c + 1, n, 0, 20.0) };
+    vec![vsrc(c, n, 12.0), conv, res(c + 2, n + 1, 0, 10.0)]
+}
+
+/// Every reading of nodes `nodes` and devices `devs` at every cadence, as
+/// bits. The event-driven cadence (host 0) records its times in `ts` when
+/// that is empty and replays them otherwise, so a board without the
+/// converter is read at the times the converter's events set.
+fn readings(board: &Program, nodes: &[usize], devs: &[usize], ts: &mut Vec<f64>) -> Vec<u64> {
+    let replay = !ts.is_empty();
+    let mut out = Vec::new();
+    for host in HOST_CADENCES {
+        let mut e = Engine::load(board).unwrap_or_else(|err| panic!("loads: {err:?}"));
+        let mut t = 0.0;
+        for n in 0..40 {
+            t = if host > 0.0 {
+                t + host
+            } else if replay {
+                ts[n]
+            } else {
+                let t = e.next_event_time().min(0.01).max(t + 1e-6);
+                ts.push(t);
+                t
+            };
+            e.advance(t).unwrap_or_else(|err| panic!("host {host}: advances at {t:e}: {err:?}"));
+            out.push(t.to_bits());
+            out.extend(nodes.iter().map(|&k| e.voltages()[k].to_bits()));
+            out.extend(devs.iter().map(|&k| e.currents()[k].to_bits()));
+        }
+    }
+    out
+}
+
+/// Bit equality of two `readings`, naming the first sample (cadence, step,
+/// slot: 0 the time, then the nodes, then the devices) that differs.
+fn same_bits(a: &[u64], b: &[u64], stride: usize, what: &str) {
+    if let Some(k) = (0..a.len().max(b.len())).find(|&k| a.get(k) != b.get(k)) {
+        let (sample, slot) = (k / stride, k % stride);
+        let (a, b) = (a.get(k).map(|&x| f64::from_bits(x)), b.get(k).map(|&x| f64::from_bits(x)));
+        panic!("{what}: host {} step {} slot {slot}: {a:?} with the converter, {b:?} without", HOST_CADENCES[sample / 40], sample % 40);
+    }
+}
+
+#[test]
+fn w3x_exact_mode_is_per_hub_two_hubs() {
+    // Hub A carries the converter's input; hub B (nodes 5, 6) reads the same
+    // bits with the converter there or a resistor in its place, with B's
+    // section second and first.
+    for b_first in [false, true] {
+        let board = |with: bool| {
+            let (a, b) = (hub_a(with), hub_b(4, 5));
+            let d = if b_first { b.into_iter().chain(a).collect() } else { a.into_iter().chain(b).collect() };
+            program(7, d)
+        };
+        let devs: Vec<usize> = if b_first { vec![0, 1, 2] } else { vec![4, 5, 6] };
+        let ts = &mut Vec::new();
+        same_bits(&readings(&board(true), &[5, 6], &devs, ts), &readings(&board(false), &[5, 6], &devs, ts), 6, &format!("B first: {b_first}"));
+    }
+}
+
+#[test]
+fn w3x_exact_mode_is_per_hub_island() {
+    // A converter on an island an ideal source feeds is on no hub: hub B
+    // (nodes 5, 6) reads the same bits with it or a resistor in its place,
+    // alone (one hub) and beside hub A (the island rides with section 0).
+    for with_a in [false, true] {
+        let board = |with: bool| {
+            let mut d = if with_a { hub_a(false) } else { (0..4).map(|c| res(c, 0, 0, 1.0)).collect() };
+            d.extend(hub_b(4, 5));
+            d.extend(island(7, 7, with));
+            program(10, d)
+        };
+        let ts = &mut Vec::new();
+        same_bits(&readings(&board(true), &[5, 6], &[4, 5, 6], ts), &readings(&board(false), &[5, 6], &[4, 5, 6], ts), 6, &format!("hub A present: {with_a}"));
+    }
+}
