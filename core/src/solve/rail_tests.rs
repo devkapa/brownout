@@ -21379,7 +21379,8 @@ fn a_stepped_hub_partitions_charge_reaches_the_cells_soc() {
     // as at its step's start, while the charge observer folds the published current (0.46 uA on average at 2.5 ms
     // stops; the RC's bill equals its C dvc to 6e-13 C).
     let q = 3600.0 * 1e-5;
-    for (name, dt, n) in [("0.1 ms", 1e-4, 300), ("2.5 ms", 2.5e-3, 12)] {
+    // Bounds per leg at about 2x the measured value (BATRAIL9), so a regression shows.
+    for (name, dt, n, bal_max, w0_max) in [("0.1 ms", 1e-4, 300, 3e-8, 0.02), ("2.5 ms", 2.5e-3, 12, 1e-6, 0.1)] {
         let stops: Vec<f64> = (1..=n).map(|k| k as f64 * dt).collect();
         let (mut worst_bal, mut worst_w0) = (0.0f64, 0.0f64);
         for [t, soc_e, soc_r, bal] in stepped_rc_cell_balance(&stops) {
@@ -21389,7 +21390,7 @@ fn a_stepped_hub_partitions_charge_reaches_the_cells_soc() {
             worst_w0 = worst_w0.max((soc_e - soc_r).abs() / w0_soc);
         }
         eprintln!("{name} stops: worst balance {worst_bal:.3e} SoC, worst {worst_w0:.4} W0");
-        assert!(worst_bal <= 1e-6, "{name} stops: the cell drains what it delivers: {worst_bal:e} SoC");
-        assert!(worst_w0 <= 0.1, "{name} stops: SoC within 0.1 W0 of the ODE: {worst_w0} W0");
+        assert!(worst_bal <= bal_max, "{name} stops: the cell drains what it delivers: {worst_bal:e} SoC");
+        assert!(worst_w0 <= w0_max, "{name} stops: SoC within {w0_max} W0 of the ODE: {worst_w0} W0");
     }
 }
