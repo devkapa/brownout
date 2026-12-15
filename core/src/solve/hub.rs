@@ -4529,6 +4529,9 @@ impl PartitionedSolver {
     /// none (a stepped partition's, the state the CV one): every rail at or
     /// below the setpoint is searched, and a search that places nothing
     /// fails with it.
+    /// W3X3: an `exact_cc_entry` search point that is no chip's power edge.
+    const NO_CHIP: usize = usize::MAX;
+
     #[allow(clippy::too_many_arguments)]
     fn exact_cc_entry(&mut self, p: usize, now: f64, drivers: &[Driver], readers: &mut Vec<DeviceId>, v: f64, i_limit: f64, newton: Option<String>) -> Result<(), String> {
         let stepped = self.partition_kinds[p] != PartitionKind::Static;
@@ -4555,6 +4558,25 @@ impl PartitionedSolver {
             };
             // A board's ceiling is infinite (P3-a): no rail there.
             edges.extend(rails.iter().filter(|u| u.is_finite()).map(|&u| (dir * u, *d)).filter(|&(w, _)| w <= top && w > floor));
+        }
+        // W3X3: a dc-dc converter's input edges (`Dcdc::input_edges`) as
+        // rails, its return read where it stands and any series drop to it
+        // left out: points for the search to bracket the CC root across, not
+        // landings (`NO_CHIP`). Its constant-power draw falls as the rail
+        // rises, so the Newton from the setpoint reaches the unstable root
+        // above it, and the operating point sits under one of these.
+        if stepped {
+            if let Some(set) = self.stepped.shape_of(p).and_then(|s| s.kernels.as_deref()) {
+                for (ip, ret, w) in set.dcdc_input_edges() {
+                    if ip == ret || ret == node {
+                        continue;
+                    }
+                    let u = dir * (self.voltages[ret] + w);
+                    if u.is_finite() && u <= top && u > floor {
+                        edges.push((u, Self::NO_CHIP));
+                    }
+                }
+            }
         }
         if edges.is_empty() && floor > f64::NEG_INFINITY {
             return Ok(());
@@ -4616,6 +4638,11 @@ impl PartitionedSolver {
                 break;
             }
             match excess(self, dn, &mut moved) {
+                // A converter's edge holds no chip: the root is between.
+                Some(x) if x <= 0.0 && devices.iter().all(|&d| d == Self::NO_CHIP) => {
+                    found = Some(Found::Root(dn, hi));
+                    break;
+                }
                 Some(x) if x <= 0.0 => {
                     found = Some(Found::Edge(devices, dn));
                     break;

@@ -1394,7 +1394,14 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
         }
         _ => device.params[0],
     };
-    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut, u0 }))
+    // W3X3: a bench PSU feeding a dc-dc converter runs in exact mode (Rails
+    // point 9). The converter's constant-power input draws less as its rail
+    // rises, so the rail loop's linearised draw has its CC root above the
+    // setpoint, and the loop held CV past the limit (w3x_tests); exact mode's
+    // entry searches the draw curve itself (`Dcdc::input_edges`). Boards
+    // without the kind keep the shortcut.
+    let feeds_dcdc = device.kind == kinds::BENCH_PSU && program.devices.iter().any(|d| d.kind == kinds::DCDC_CONVERTER);
+    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || feeds_dcdc, u0 }))
 }
 
 /// W3-H: two hub candidates on one rail node (`hub_sections`): two supplies

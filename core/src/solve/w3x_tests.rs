@@ -176,7 +176,6 @@ fn supply_current(e: &Engine) -> f64 {
 }
 
 #[test]
-#[ignore = "blocked: a current-limited bench_psu does not enter CC with a regime kernel on its rail on this base (W3-H/W3-R int3 hub wiring); NOTES"]
 fn w3x_limited_psu_buck_reaches_its_dropout_operating_point() {
     // (V - 1.5)^2 = 0.2 * 10 * 0.85 * V: V^2 - 4.7 V + 2.25 = 0.
     let vin = (4.7 + (4.7f64 * 4.7 - 9.0).sqrt()) / 2.0;
@@ -185,12 +184,14 @@ fn w3x_limited_psu_buck_reaches_its_dropout_operating_point() {
         for host in HOST_CADENCES {
             let mut e = Engine::load(&limited(BUCK, cin)).unwrap_or_else(|err| panic!("loads: {err:?}"));
             let mut t = 0.0;
-            for n in 0..400 {
+            // 50 ms: the 100 uF input capacitor's discharge to the point
+            // (about 4 ms at 0.25 A net) and its settling inside W0.
+            for n in 0..10_000 {
                 t = if host > 0.0 { t + host } else { e.next_event_time().min(0.01).max(t + 1e-6) };
                 e.advance(t).unwrap_or_else(|err| panic!("cin {cin:?}, host {host}: advances at {t:e}: {err:?}"));
                 let is = supply_current(&e);
                 assert!(is <= 0.2 + w0_i(0.2), "cin {cin:?}, host {host}: the supply delivers {is} A past its 0.2 A limit at {t:e}");
-                if t >= 0.5 || (n >= 20 && host >= 0.1) {
+                if t >= 0.05 || (n >= 20 && host >= 0.1) {
                     break;
                 }
             }
@@ -204,12 +205,22 @@ fn w3x_limited_psu_buck_reaches_its_dropout_operating_point() {
 }
 
 #[test]
-#[ignore = "blocked: a current-limited bench_psu does not enter CC with a regime kernel on its rail on this base (W3-H/W3-R int3 hub wiring); NOTES"]
 fn w3x_limited_psu_legacy_locks_out_cleanly() {
     // No DROPOUT: constant power all the way down, so no point with the part
     // on; it must lock out under 2 V, recover at 7 V, never pull the supply
-    // past its limit and never stall.
-    for cin in [None, Some(100e-6)] {
+    // past its limit and never stall. With the input capacitor that is a
+    // relaxation cycle (the capacitor falls to 2 V, charges back to 7 V).
+    legacy_cycle(Some(100e-6));
+}
+
+#[test]
+#[ignore = "open (W3X3): with no input capacitance the cycle has no time scale; the lock-out at 2 V puts the rail back at 12 V and the part on in the same instant, and the core settles CV at the 0.2456 A draw. Needs a two-state slide (R113 / W3-C5's rail_ic_power_chatter); NOTES"]
+fn w3x_limited_psu_legacy_no_cin_never_passes_the_limit() {
+    legacy_cycle(None);
+}
+
+fn legacy_cycle(cin: Option<f64>) {
+    {
         let mut e = Engine::load(&limited(LEGACY, cin)).expect("loads");
         let mut t = 0.0;
         for _ in 0..200 {
@@ -224,3 +235,4 @@ fn w3x_limited_psu_legacy_locks_out_cleanly() {
         }
     }
 }
+

@@ -100,6 +100,17 @@ impl Dcdc {
         }
     }
 
+    /// W3X3: the input voltages where this part's draw changes form (the
+    /// dropout corner `vout + vdropout`, the UVLO turn-off and turn-on, the
+    /// input ceiling), for a current-limited supply's CC entry to search
+    /// across (`solve::hub` `exact_cc_entry`): the constant-power draw falls
+    /// as the input rises, so the CC root a rail Newton from the setpoint
+    /// reaches is the unstable one above it, and the stable one sits under
+    /// one of these.
+    pub(crate) fn input_edges(&self) -> impl Iterator<Item = f64> {
+        [self.vdrop.map(|d| self.vout + d), Some(self.voff), Some(self.von), Some(self.vmax)].into_iter().flatten()
+    }
+
     fn vin(v: &[f64]) -> f64 {
         v[IP] - v[IN]
     }

@@ -1291,6 +1291,12 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
 
 #[allow(unused_variables, unused_mut)]
 impl KernelSet {
+    /// W3X3: every dc-dc converter's input edges (`Dcdc::input_edges`),
+    /// with its `in+` and `in-` nodes.
+    pub(crate) fn dcdc_input_edges(&self) -> Vec<(usize, usize, f64)> {
+        self.dcdc.iter().flat_map(|p| p.k.input_edges().map(move |w| (p.pins[crate::devices::dcdc::IP].node, p.pins[crate::devices::dcdc::IN].node, w))).collect()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         let mut empty = true;
         for_each_kernel!(self, _p => { empty = false; });
