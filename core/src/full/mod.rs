@@ -18,6 +18,8 @@
 pub mod amd;
 #[cfg(any(test, feature = "full-test"))]
 pub mod assemble;
+#[cfg(any(test, feature = "full-test"))]
+pub mod dcop;
 pub mod dense;
 pub mod sparse;
 #[cfg(feature = "full-test")]
