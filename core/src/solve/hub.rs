@@ -4588,9 +4588,21 @@ impl PartitionedSolver {
         // trial publishes, so the devices reading what any trial moved are
         // collected: a search that keeps a trial's solution as its seed
         // hands them all on, the final solve moving them only from there.
+        // W3X5: each trial reads the draw from the entry's regimes. A trial
+        // is a seed at the instant, which selects the regimes of the kinds
+        // with per-solve active sets (`seed_active_sets`) and commits them,
+        // so a regime one trial took would hold for the next: the converter
+        // a trial under its series drop turned OFF (UVLO, whose turn-on
+        // `vinMin` the core's hysteresis puts over the rail's whole
+        // dropout band) read no draw at every later trial, the search's
+        // root was the CV state's, and the PSU held CV past its limit.
+        let regimes = if stepped { self.stepped.kernel_regimes(p) } else { None };
         let mut moved = Vec::new();
         let excess = |this: &mut Self, w: f64, moved: &mut Vec<DeviceId>| -> Option<f64> {
             let stamp = Some(ExactStamp { partition: p, local, kind: ExactKind::Row { value: dir * w, psu: false } });
+            if let Some(r) = &regimes {
+                this.stepped.restore_kernel_regimes(p, r);
+            }
             if stepped {
                 this.stepped.set_exact(stamp);
             } else {

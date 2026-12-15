@@ -284,6 +284,17 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   `current_source` sink: 6.5 W, shutdown at ~24.3 s, restart ~1.9 s later) and passes on both engines; no resistor
   load can stand in, since every resistor resolves the catalog's 0.25 W rating.
 
+**Registered divergences, W3-X** (R174: where classic is off the fine reference, the core follows the reference):
+
+- **W3X5, `dcdc_converter` cold start into 10 ohm + 100 uF at a 0.1 A limit, fixed 10 us steps.** Classic's
+  trajectory is its fixed-step backward Euler truncation; the core, with the converter's CC and headroom regimes per
+  solve (`ACTIVE_SETS`, classic's active sets), integrates the continuous one. Output current at step 405 (4.05 ms):
+  core 0.0951300 A, classic 0.0951466 A, continuous `0.1 exp(-0.05)` = 0.0951229 A: the core 7.1e-6 A (0.07 W0) off
+  it, classic 2.37e-5 A (0.25 W0). The same numbers as `linear_reg`'s case (W3R3, ship-logs/w3r probe-trunc.log:
+  classic at h/100 reads 0.0951232). regulator-cc-exit's pin (5e-8 A) is classic-internal.
+- **W3X5, `dcdc_converter` 100 uF output discharging through the old exit window (reg 2 hold).** Output at 1 us:
+  core 4.998002399 V, classic 4.998004789 V, continuous 4.998002398 V (W3-R probe-trunc.log): classic 2.4 uV off (the
+  pin is 5e-10 V; W0 5.1 mV), the core 1 nV. Classic-internal as `linear_reg`'s.
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
 `usb_power`), `idleCurrent` (classic `MCU_BOARD_IDLE_CURRENT_A`: 0.045 Uno, 0.020

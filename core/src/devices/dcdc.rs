@@ -189,6 +189,13 @@ impl DeviceKernel for Dcdc {
     const INTERNAL: usize = 0;
     const DYNAMIC: bool = false;
     const REGIMES: u8 = 4;
+    /// W3X4: classic selects this kind's regime inside each Newton solve
+    /// with the regulators' active sets (amps-regulators.ts `dcdcConverterModel`:
+    /// `regulatorHeadroomRegime`, `useCurrentLimitEntryClamp`,
+    /// `useCurrentLimitComplianceClamp`), so its CC entry, CC exit and
+    /// headroom flips are taken over the step that proposes them
+    /// ([`within_solve`](DeviceKernel::within_solve)), never located.
+    const ACTIVE_SETS: bool = true;
     /// Classic's initial `{reg: 3}` (SE:3321-3326): OFF until a solve proves the input in its window.
     const START: u8 = OFF;
     type State = DcdcState;
@@ -242,25 +249,41 @@ impl DeviceKernel for Dcdc {
             _ => self.by_headroom(vin),
         }
     }
-    /// The boundaries a held regime can cross inside a step, located as the
-    /// core locates every regime crossing: the UVLO thresholds (the running
-    /// part's turn-off, OFF's turn-on), the window's top, and the CC entry
-    /// and exit. Positive inside the held regime.
+    /// W3X4: classic's per-solve active sets (the regulator's,
+    /// `Regulator::within_solve`): after the first selection the headroom
+    /// regimes only lose capability, REG -> DROPOUT -> OFF; CC is entered at
+    /// any point (the entry clamp) and left by its compliance, after which
+    /// it is not entered again in that solve. OFF is left whenever the
+    /// iterate's input is in the window (classic's `inputPowered` maps a
+    /// committed OFF to REG on every iterate).
+    fn within_solve(&self, first: bool, seen: u32, now: u8, to: u8) -> u8 {
+        let capability = |r: u8| match r {
+            REG => 2,
+            DROPOUT => 1,
+            _ => 0,
+        };
+        if to == CC {
+            return if seen & (1 << CC) != 0 && now != CC { now } else { CC };
+        }
+        if now == CC || now == OFF || first || capability(to) < capability(now) {
+            to
+        } else {
+            now
+        }
+    }
+    /// The boundaries a held regime can cross inside a step, located: the
+    /// UVLO thresholds (the running part's turn-off, OFF's turn-on; the
+    /// core's hysteresis, decision 8) and the window's top. Positive inside
+    /// the held regime. W3X4: the CC entry and exit and the buck's headroom
+    /// are classic's per-solve active sets (`ACTIVE_SETS`), not located:
+    /// locating the CC exit cut the 0.6.1 cold-start trajectory 4e-6 A off
+    /// classic (regulator-cc-exit), as it did the regulators' (W3-R2).
     fn switching(&self, v: &[f64], _st: &DcdcState, regime: u8, out: &mut [f64]) {
         let vin = Self::vin(v);
         out[0] = if regime == OFF { self.von - vin } else { vin - self.voff };
         out[1] = self.vmax - vin;
-        out[2] = match regime {
-            CC => self.compliance(vin) - Self::vo(v),
-            OFF => 1.0,
-            _ if self.ilimit > 0.0 => self.ilimit + 1e-12 + 1e-6 * self.ilimit - v[X].abs(),
-            _ => 1.0,
-        };
-        if let (Some(d), REG | DROPOUT) = (self.vdrop, regime) {
-            out[3] = if regime == REG { vin - (self.vout + d) } else { self.vout + d - vin };
-        } else {
-            out[3] = 1.0;
-        }
+        out[2] = 1.0;
+        out[3] = 1.0;
     }
     /// Classic's committed `iin = vOut iOut / (eta vin)` when powered.
     fn commit(&self, v: &[f64], st: &mut DcdcState, regime: u8) {

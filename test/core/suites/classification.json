@@ -15148,18 +15148,19 @@
         {
           "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
           "name": "'dcdc_converter' keeps the 0.6.1 trajectory with one regime change (fixed 10 us steps)",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter (W3-X, code 117), which runs on the core and fails this case's classic-precision trajectory (ship-logs/w3x/w3x4-ccexit-trial1.log, NOTES W3X4): the core locates the CC entry and exit where classic takes them per solve (its regulators' active sets); per-solve sets (w3x4-active-sets-attempt.diff) pass the 0.2% case but break the limited-PSU exact mode, and the 10 us cases then read classic's BE trajectory off by its own step error (an R174 candidate).",
+          "reason": "W3X5: runs on the core within W0 but not the case's pin, which is classic's fixed-step backward Euler truncation (5e-8 A / 5e-10 V, tighter than W0), as linear_reg's and lm317's (W3R3). With the converter's CC and headroom regimes per solve (ACTIVE_SETS) the core integrates the continuous trajectory (ship-logs/w3x/w3x5-ccexit-trial.log): cold start i(4.05 ms) core 0.0951300, classic 0.0951466, continuous 0.1 exp(-0.05) = 0.0951229 (core 0.07 W0 off it, classic 0.25 W0); old-exit v(1 us) core 4.998002399, classic 4.998004789, continuous 4.998002398 (W3-R probe-trunc.log). README, registered divergences W3-X.",
           "package": "W3-X",
           "blockedBy": [
             "W3-X"
-          ]
+          ],
+          "disposition": "classic-internal"
         },
         {
           "describe": "cold start into 10 ohm + 100 uF at a 0.1 A limit: CC until the rail reaches the setpoint, then regulation",
@@ -15214,18 +15215,19 @@
         {
           "describe": "'dcdc_converter': 100 uF output capacitor discharging through the old exit window",
           "name": "holds reg 2 on every fixed step from the load step on, on the 0.6.1 trajectory",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter (W3-X, code 117), which runs on the core and fails this case's classic-precision trajectory (ship-logs/w3x/w3x4-ccexit-trial1.log, NOTES W3X4): the core locates the CC entry and exit where classic takes them per solve (its regulators' active sets); per-solve sets (w3x4-active-sets-attempt.diff) pass the 0.2% case but break the limited-PSU exact mode, and the 10 us cases then read classic's BE trajectory off by its own step error (an R174 candidate).",
+          "reason": "W3X5: runs on the core within W0 but not the case's pin, which is classic's fixed-step backward Euler truncation (5e-8 A / 5e-10 V, tighter than W0), as linear_reg's and lm317's (W3R3). With the converter's CC and headroom regimes per solve (ACTIVE_SETS) the core integrates the continuous trajectory (ship-logs/w3x/w3x5-ccexit-trial.log): cold start i(4.05 ms) core 0.0951300, classic 0.0951466, continuous 0.1 exp(-0.05) = 0.0951229 (core 0.07 W0 off it, classic 0.25 W0); old-exit v(1 us) core 4.998002399, classic 4.998004789, continuous 4.998002398 (W3-R probe-trunc.log). README, registered divergences W3-X.",
           "package": "W3-X",
           "blockedBy": [
             "W3-X"
-          ]
+          ],
+          "disposition": "classic-internal"
         },
         {
           "describe": "'dcdc_converter': 100 uF output capacitor discharging through the old exit window",
@@ -15263,18 +15265,14 @@
         {
           "describe": "'dcdc_converter 0.2% over' with 100 uF on the output",
           "name": "enters CC on the first 10 ns step and holds it, delivering exactly the limit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter (W3-X, code 117), which runs on the core and fails this case's classic-precision trajectory (ship-logs/w3x/w3x4-ccexit-trial1.log, NOTES W3X4): the core locates the CC entry and exit where classic takes them per solve (its regulators' active sets); per-solve sets (w3x4-active-sets-attempt.diff) pass the 0.2% case but break the limited-PSU exact mode, and the 10 us cases then read classic's BE trajectory off by its own step error (an R174 candidate).",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes with the converter's CC and headroom regimes taken per solve (ACTIVE_SETS, W3X5; ship-logs/w3x/w3x5-ccexit-trial.log)."
         },
         {
           "describe": "'dcdc_converter 0.2% over' with 100 uF on the output",
