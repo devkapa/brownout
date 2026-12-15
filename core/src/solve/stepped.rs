@@ -7475,6 +7475,12 @@ impl SteppedSolver {
         // LINEXP5: the Rosenbrock step is order 1 in its defect.
         if rosenbrock_taken {
             part.h = (h * next_step_factor(ratio, Method::Be)).clamp(H_MIN, if part.changing { ACTIVE_H_MAX } else { H_MAX });
+            // LINEXP6: no growth straight after a rejection (Hairer's
+            // `facmax = 1`): the motor's freewheel alternated a grown step,
+            // its rejection and the shortened step.
+            if rosenbrock_tries > 0 {
+                part.h = part.h.min(h);
+            }
         }
         // EDGE: the next step is held to the allowance of every crossing its
         // watched nodes approach (`crossing_time_ratio`): `h` scaled by the
