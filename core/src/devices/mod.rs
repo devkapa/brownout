@@ -53,6 +53,7 @@ pub mod seg7;
 pub mod shunt_ref;
 pub mod sources;
 pub mod switches;
+pub(crate) mod thyristor;
 pub mod variable;
 /// W3-C goldens from classic (`scripts/gen-w3c-golden.ts`).
 #[cfg(test)]

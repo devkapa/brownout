@@ -12,6 +12,7 @@
 use crate::devices::jfet::Jfet;
 use crate::devices::kernel::{DeviceKernel, Eval, Want};
 use crate::devices::opto::Opto;
+use crate::devices::thyristor::{Scr, Triac};
 use crate::engine::Engine;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
@@ -191,4 +192,86 @@ fn w3f_opto_transfers_ctr_times_the_led_current_and_is_dark_unlit() {
             assert!(iled > 3e-3, "lit: LED {iled:e}");
         }
     }
+}
+
+// ---- scr and triac ----
+
+const THY: [f64; 5] = [0.7, 5e-3, 5e-3, 1.2, 0.1];
+
+#[test]
+fn w3f_thyristor_branches_are_classics_and_the_gate_is_anchored_on_the_trigger_pair() {
+    let s = Scr::from_params(&THY, 25.0);
+    assert!((s.t.gate.current(0.7) - 5e-3).abs() <= 1e-12, "the gate passes igt at vgt");
+    let v = [12.0, 0.0, 0.0];
+    let off = eval(&s, &v, 0);
+    assert!((off.i[0] - 12.0e-9).abs() <= 1e-15, "blocking leak {:e}", off.i[0]);
+    let on = eval(&s, &v, 1);
+    assert!((on.i[0] - (12.0 - 1.2) / 0.1).abs() <= 1e-12, "conducting {:e}", on.i[0]);
+    companion_matches(&s, &[2.0, 0.0, 0.72], 1, "scr on");
+    companion_matches(&s, &[2.0, 0.0, 0.72], 0, "scr off");
+    let tr = Triac::from_params(&THY, 25.0);
+    let v = [0.0, 12.0, 0.0];
+    assert!((eval(&tr, &v, 2).i[0] - (-12.0 + 1.2) / 0.1).abs() <= 1e-12, "triac reverse quadrant");
+    assert!((eval(&tr, &[12.0, 0.0, 12.0], 1).i[0] - (12.0 - 1.2) / 0.1).abs() <= 1e-12, "triac forward quadrant");
+    companion_matches(&tr, &[1.5, 0.0, -0.72], 2, "triac on");
+    // The latch, read at a solved point: fire, hold, drop out, keep blocking.
+    assert_eq!(s.regime_of(&[12.0, 0.0, 0.72], &(), 0), 1, "fires");
+    assert_eq!(s.regime_of(&[1.3, 0.0, 0.0], &(), 1), 1, "holds at 10 mA with the gate removed");
+    assert_eq!(s.regime_of(&[1.2004, 0.0, 0.0], &(), 1), 0, "drops out at 4 mA");
+    assert_eq!(s.regime_of(&[12.0, 0.0, 0.6], &(), 0), 0, "a gate under vgt does not fire");
+    assert_eq!(s.regime_of(&[1.0, 0.0, 0.72], &(), 0), 0, "no fire under vtm");
+    assert_eq!(tr.regime_of(&[-12.0, 0.0, -0.72], &(), 0), 2, "triac fires negative");
+    assert_eq!(tr.regime_of(&[12.0, 0.0, 0.72], &(), 0), 1, "triac fires positive");
+    assert_eq!(tr.regime_of(&[0.0, 0.0, 0.72], &(), 0), 0, "an unbiased pair does not fire");
+}
+
+/// 12 V (node 1) through RL 100 to the anode (2), cathode on ground, gate
+/// (3) through 1k from the gate source (4).
+fn scr_board(kind: u32) -> Program {
+    program(5, vec![vsrc(0, 1, 12.0), res(1, 1, 2, 100.0), dev(kind, 2, &[2, 0, 3], &THY), res(3, 4, 3, 1000.0), vsrc(4, 4, 0.0)])
+}
+
+#[test]
+fn w3f_scr_blocks_fires_latches_drops_out_and_reblocks() {
+    let on = |vs: f64| (vs - 1.2) / 100.1;
+    let mut e = Engine::load(&scr_board(kinds::SCR)).expect("the board loads");
+    let mut t = 0.0;
+    let mut phase = |e: &mut Engine, vs: f64, vg: f64, want: f64, what: &str| {
+        e.set_params(&[(0, 0, vs), (4, 0, vg)]).expect("live sources");
+        run(e, &mut t, 1e-4, 5);
+        let i = e.currents()[2];
+        assert!((i - want).abs() <= i_w0(want), "{what}: principal {i:e}, want {want:e}");
+        assert!(((vs - e.voltages()[2]) / 100.0 - i).abs() <= i_w0(i), "{what}: series KCL");
+    };
+    phase(&mut e, 12.0, 0.0, 12.0 * 1e-9 * 1.0, "blocks");
+    phase(&mut e, 12.0, 3.18, 12.0e-9, "half the rated gate current does not fire");
+    phase(&mut e, 12.0, 10.0, on(12.0), "fires");
+    phase(&mut e, 12.0, 0.0, on(12.0), "latched with the gate removed");
+    phase(&mut e, 1.6, 0.0, 1.6e-9, "drops out under ih");
+    phase(&mut e, 12.0, 0.0, 12.0e-9, "re-blocks");
+}
+
+#[test]
+fn w3f_triac_latches_in_both_quadrants() {
+    // mt1 on ground, mt2 at the load (2): i(mt1 -> mt2) is minus the load's.
+    let board = program(5, vec![vsrc(0, 1, 24.0), res(1, 1, 2, 100.0), dev(kinds::TRIAC, 2, &[0, 2, 3], &THY), res(3, 4, 3, 1000.0), vsrc(4, 4, 0.0)]);
+    let mut e = Engine::load(&board).expect("the board loads");
+    let mut t = 0.0;
+    let mut phase = |e: &mut Engine, vs: f64, vg: f64, want_load: f64, what: &str| {
+        e.set_params(&[(0, 0, vs), (4, 0, vg)]).expect("live sources");
+        run(e, &mut t, 1e-4, 5);
+        let load = (vs - e.voltages()[2]) / 100.0;
+        assert!((load - want_load).abs() <= i_w0(want_load), "{what}: load {load:e}, want {want_load:e}");
+        assert!((e.currents()[2] + load).abs() <= i_w0(load), "{what}: element current {:e}", e.currents()[2]);
+    };
+    let on = |vs: f64| (vs - vs.signum() * 1.2) / 100.1;
+    phase(&mut e, 0.0, 10.0, 0.0, "a driven gate cannot latch an unbiased pair");
+    phase(&mut e, 24.0, 0.0, 24.0e-9, "blocks");
+    phase(&mut e, 24.0, 10.0, on(24.0), "fires positive");
+    phase(&mut e, 24.0, 0.0, on(24.0), "holds with the gate removed");
+    phase(&mut e, 0.5, 0.0, 0.5e-9, "drops out");
+    phase(&mut e, -24.0, 0.0, -24.0e-9, "blocks negative");
+    phase(&mut e, -24.0, -10.0, on(-24.0), "fires negative");
+    phase(&mut e, -24.0, 0.0, on(-24.0), "holds negative");
+    phase(&mut e, 24.0, 10.0, on(24.0), "with a held gate it conducts the other polarity");
 }
