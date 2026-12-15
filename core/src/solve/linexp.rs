@@ -49,16 +49,23 @@ pub(super) struct ExactSys {
     a: Vec<f64>,
     modal: Option<Modal>,
     ws: Option<Workspace>,
-    /// The sine's particular solution `(w, beta, Re P, Im P)`, `(jwI - A) P = beta`.
-    sine: Option<(f64, Vec<f64>, Vec<f64>, Vec<f64>)>,
+    /// The sines' particular solutions `(w, beta, Re P, Im P)`, `(jwI - A) P = beta`
+    /// (at most [`SINE_CACHE`]).
+    sines: Vec<(f64, Vec<f64>, Vec<f64>, Vec<f64>)>,
+    /// Per moving boundary node, `db / du` (the system is affine in the boundary).
+    betas: Vec<(usize, Vec<f64>)>,
 }
+
+/// The most particular solutions kept per system.
+const SINE_CACHE: usize = 4;
 
 /// How the boundary moves over a step.
 enum Drive {
     /// Constant or a straight line (every ramp's span covers the step).
     Line,
-    /// One running sine source (its index in `RampEval::sources`).
-    Sine(usize),
+    /// One or more running sines, with or without straight ramps: the sine
+    /// nodes as `(node, source, sign)` and the ramping nodes.
+    Waves { sines: Vec<(usize, usize, f64)>, lines: Vec<usize> },
 }
 
 /// The shape and context half of qualification (the plan adds watches, IC
@@ -190,7 +197,7 @@ fn derive(shape: &DynShape, bnd: &Bnd, size: usize, ideal: &[Option<usize>], y: 
 
 impl ExactSys {
     fn build(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd) -> ExactSys {
-        let mut sys = ExactSys { key, size, big, n, lu: None, xs: vec![0.0; big * n], a: vec![0.0; n * n], modal: None, ws: None, sine: None };
+        let mut sys = ExactSys { key, size, big, n, lu: None, xs: vec![0.0; big * n], a: vec![0.0; n * n], modal: None, ws: None, sines: Vec::new(), betas: Vec::new() };
         let Ok(lu) = lu_factor(sys.key.clone(), big) else { return sys };
         let (mut mat, mut rhs) = (vec![0.0; big * big], vec![0.0; big]);
         let (mut e, mut ds, mut io) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
@@ -248,7 +255,7 @@ impl ExactSys {
 
     /// `(jwI - A) P = beta` as a real `2n` system, cached per `w` and `beta`.
     fn particular(&mut self, w: f64, beta: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
-        if let Some((cw, cb, pr, pi)) = &self.sine {
+        for (cw, cb, pr, pi) in &self.sines {
             if cw.to_bits() == w.to_bits() && cb.iter().zip(beta).all(|(a, b)| a.to_bits() == b.to_bits()) {
                 return Some((pr.clone(), pi.clone()));
             }
@@ -271,8 +278,26 @@ impl ExactSys {
             return None;
         }
         let (pr, pi) = (sol[..n].to_vec(), sol[n..].to_vec());
-        self.sine = Some((w, beta.to_vec(), pr.clone(), pi.clone()));
+        if self.sines.len() >= SINE_CACHE {
+            self.sines.clear();
+        }
+        self.sines.push((w, beta.to_vec(), pr.clone(), pi.clone()));
         Some((pr, pi))
+    }
+
+    /// `db / du` for boundary node `node`: the zero-state derivative at that
+    /// node 1 V and every other boundary node 0, less all at 0. Cached.
+    fn node_beta(&mut self, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ideal: &[Option<usize>], n_values: usize, node: usize) -> Option<Vec<f64>> {
+        if let Some((_, b)) = self.betas.iter().find(|(k, _)| *k == node) {
+            return Some(b.clone());
+        }
+        let mut u = vec![0.0; n_values];
+        let (_, b0) = self.instant(shape, live_params, &Bnd::new(&u), ideal)?;
+        *u.get_mut(node)? = 1.0;
+        let (_, b1) = self.instant(shape, live_params, &Bnd::new(&u), ideal)?;
+        let beta: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| e - s).collect();
+        self.betas.push((node, beta.clone()));
+        Some(beta)
     }
 }
 
@@ -293,28 +318,37 @@ fn boundary_nodes(shape: &DynShape, bnd: &Bnd) -> Vec<usize> {
 
 fn drive_over(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, t0: f64, t1: f64) -> Option<Drive> {
     let Some(ramps) = ramps.filter(|r| r.any_ramping()) else { return Some(Drive::Line) };
-    let (mut line, mut sine) = (false, None::<usize>);
+    let (mut lines, mut sines) = (Vec::new(), Vec::new());
     for node in boundary_nodes(shape, bnd) {
         if !ramps.ramping.get(node).copied().unwrap_or(false) {
             continue;
         }
-        if let Some((w, _)) = ramps.sine_term(node) {
-            if sine.is_some_and(|s| s != w) {
-                return None;
-            }
-            sine = Some(w);
+        if let Some((w, sign)) = ramps.sine_term(node) {
+            sines.push((node, w, sign));
             continue;
         }
         match ramps.node_ramp_span(node) {
-            Some((_, start, end)) if start <= t0 && t1 <= end => line = true,
+            Some((_, start, end)) if start <= t0 && t1 <= end + 4.0 * f64::EPSILON * end.abs() => lines.push(node),
             _ => return None,
         }
     }
-    match (line, sine) {
-        (true, Some(_)) => None,
-        (_, Some(w)) => Some(Drive::Sine(w)),
-        _ => Some(Drive::Line),
+    if sines.is_empty() {
+        Some(Drive::Line)
+    } else {
+        Some(Drive::Waves { sines, lines })
     }
+}
+
+/// How far from `t0` the boundary's running ramps stay straight: the
+/// earliest span end among the ramping boundary nodes (infinite when none
+/// ramps), so the exact step ends at a ramp's corner rather than spanning it.
+pub(super) fn ramp_reach(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, t0: f64) -> f64 {
+    let Some(ramps) = ramps.filter(|r| r.any_ramping()) else { return f64::INFINITY };
+    boundary_nodes(shape, bnd)
+        .into_iter()
+        .filter_map(|node| ramps.node_ramp_span(node))
+        .filter(|&(_, start, end)| start <= t0 && end > t0)
+        .fold(f64::INFINITY, |r, (_, _, end)| r.min(end - t0))
 }
 
 /// The exact step over `[t0, t0 + h]` from the states `s0`, with its mid
@@ -362,35 +396,70 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
                 }
             }
         }
-        Drive::Sine(w) => {
+        Drive::Waves { sines, lines } => {
             use crate::kinds::signal_gen_param::*;
             let ramps = ic_ctx.ramps?;
-            let src = &ramps.sources[w];
-            let crate::solve::live::Schedule::SignalGen(g) = &src.schedule else { return None };
-            let p = &g.params;
-            let (amp, off, f, phase) = (p[AMPLITUDE], p[OFFSET], p[FREQUENCY], p[PHASE_DEG] * std::f64::consts::PI / 180.0);
-            if !(f > 0.0) || p[WAVEFORM] as u32 != SHAPE_SINE || t0 < p[DELAY] {
-                return None;
+            // b(t) = b0 + du (t - t0) + sum_w beta_w (s_w(t) - s_w(t0)): the
+            // ramps' slopes and each sine source's gain through `db / du`.
+            let mut du = vec![0.0; n];
+            for &node in &lines {
+                let (slope, _) = ramps.node_ramp(node)?;
+                let beta = sys.node_beta(shape, live_params, &ideal, n_values, node)?;
+                du.iter_mut().zip(&beta).for_each(|(d, b)| *d += b * slope);
             }
-            let om = 2.0 * std::f64::consts::PI * f;
-            let theta = |t: f64| om * (t - p[DELAY]) + phase;
-            // beta from the two instants a quarter period apart where the
-            // source moves most (the system is affine in the boundary).
-            let period = 1.0 / f;
-            let tb = [t0 + 0.25 * period, t0 + 0.5 * period, t0 + 0.75 * period]
-                .into_iter()
-                .max_by(|a, b| (src.value_at(*a) - src.value_at(t0)).abs().total_cmp(&(src.value_at(*b) - src.value_at(t0)).abs()))?;
-            let ds = src.value_at(tb) - src.value_at(t0);
-            if ds.abs() < 1e-3 * amp.abs() || amp == 0.0 {
-                return None;
+            let mut waves: Vec<(usize, Vec<f64>)> = Vec::new();
+            for &(node, w, sign) in &sines {
+                let beta = sys.node_beta(shape, live_params, &ideal, n_values, node)?;
+                let at_w = match waves.iter().position(|(v, _)| *v == w) {
+                    Some(i) => i,
+                    None => {
+                        waves.push((w, vec![0.0; n]));
+                        waves.len() - 1
+                    }
+                };
+                waves[at_w].1.iter_mut().zip(&beta).for_each(|(g, b)| *g += sign * b);
             }
-            let (_, bb) = sys.instant(shape, live_params, &at(tb), &ideal)?;
-            let beta: Vec<f64> = bb.iter().zip(&b0).map(|(e, s)| (e - s) / ds).collect();
-            let base: Vec<f64> = (0..n).map(|k| b0[k] - beta[k] * src.value_at(t0) + beta[k] * off).collect();
-            let (pr, pi) = sys.particular(om, &beta)?;
-            let yp = |t: f64| -> Vec<f64> { (0..n).map(|k| amp * (pr[k] * theta(t).sin() + pi[k] * theta(t).cos())).collect() };
+            let mut base = b0.clone();
+            // Each sine: s(t) = off + amp sin(theta(t)), particular solution
+            // y_p = amp (Re P sin theta + Im P cos theta), (jwI - A) P = beta.
+            let mut parts: Vec<(f64, f64, f64, Vec<f64>, Vec<f64>)> = Vec::new();
+            for (w, beta) in &waves {
+                let src = &ramps.sources[*w];
+                let crate::solve::live::Schedule::SignalGen(g) = &src.schedule else { return None };
+                let p = &g.params;
+                let (amp, off, f, phase) = (p[AMPLITUDE], p[OFFSET], p[FREQUENCY], p[PHASE_DEG] * std::f64::consts::PI / 180.0);
+                if !(f > 0.0) || p[WAVEFORM] as u32 != SHAPE_SINE || t0 < p[DELAY] {
+                    return None;
+                }
+                let om = 2.0 * std::f64::consts::PI * f;
+                let v0 = src.value_at(t0);
+                base.iter_mut().zip(beta).for_each(|(c, b)| *c += b * (off - v0));
+                let (pr, pi) = sys.particular(om, beta)?;
+                parts.push((amp, om, phase - om * p[DELAY], pr, pi));
+            }
+            // The decomposition must give the boundary's own b at both ends
+            // and the mid point.
+            for (t, bt) in [(tm, &bm), (t1, &b1)] {
+                for k in 0..n {
+                    let mut rec = b0[k] + du[k] * (t - t0);
+                    for (w, beta) in &waves {
+                        let src = &ramps.sources[*w];
+                        rec += beta[k] * (src.value_at(t) - src.value_at(t0));
+                    }
+                    if (bt[k] - rec).abs() > 1e-9 * (bt[k].abs() + b0[k].abs() + rec.abs()) + 1e-300 {
+                        return None;
+                    }
+                }
+            }
+            let yp = |t: f64| -> Vec<f64> {
+                let mut y = vec![0.0; n];
+                for (amp, om, ph, pr, pi) in &parts {
+                    let th = om * t + ph;
+                    y.iter_mut().enumerate().for_each(|(k, v)| *v += amp * (pr[k] * th.sin() + pi[k] * th.cos()));
+                }
+                y
+            };
             let z0: Vec<f64> = s0.iter().zip(yp(t0)).map(|(s, p)| s - p).collect();
-            let du = vec![0.0; n];
             let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
             md.at(&z0, &base, &du, h, ws, &mut s1).ok()?;
             md.at(&z0, &base, &du, 0.5 * h, ws, &mut sm).ok()?;
@@ -423,7 +492,8 @@ impl crate::snapshot::HeapBytes for ExactSys {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.a, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.modal, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ws, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sine, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sines, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.betas, w); }
         n
     }
 }

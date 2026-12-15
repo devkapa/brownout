@@ -7248,6 +7248,12 @@ impl SteppedSolver {
             && !part.regimes
             && !held_here
             && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        let linexp_h = if linexp_ok {
+            let reach = linexp::ramp_reach(&part.shape, &ic_ctx.bnd, ic_ctx.ramps, part.t);
+            if reach > H_MIN { linexp_h.min(reach) } else { linexp_h }
+        } else {
+            linexp_h
+        };
         let mut linexp_step = if linexp_ok { linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, linexp_h, &part.vc) } else { None };
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
