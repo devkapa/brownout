@@ -378,6 +378,37 @@ impl Engine {
     /// W6-A2: the static partitions' Newton Jacobian about the present
     /// voltages, `(nodes, dense row-major matrix)`, for the operating
     /// point's stability screen. Changes nothing.
+    /// W6A2c: `program` (the one this engine was loaded from) with every
+    /// live param at the value this engine holds now: `set_params` moves
+    /// them after the load, and the host keeps only the load-time program.
+    /// A device or param the solver does not report keeps its value.
+    pub fn with_live_params(&self, program: &Program) -> Program {
+        let mut out = program.clone();
+        let solver = self.kernel.solver();
+        for (index, device) in out.devices.iter_mut().enumerate().take(self.device_count) {
+            let Some(shape) = crate::kinds::shape(device.kind) else { continue };
+            for &param in shape.live_params {
+                if let (Some(v), Some(slot)) = (solver.param_value(index, param), device.params.get_mut(param)) {
+                    *slot = v;
+                }
+            }
+        }
+        out
+    }
+
+    /// W6A2c: publishes `currents` (one per device, from device 0) as the
+    /// present readout's element currents; the state is unchanged, and the
+    /// next solve publishes its own. The DC operating point's commit
+    /// publishes the point's (classic's `elementI` after the commit).
+    pub fn publish_currents(&mut self, currents: &[f64]) {
+        let solver = self.kernel.solver_mut();
+        solver.prepare_readout();
+        let (v, mut c) = solver.snapshot();
+        let n = currents.len().min(self.device_count).min(c.len());
+        c[..n].copy_from_slice(&currents[..n]);
+        solver.restore((v, c));
+    }
+
     pub fn dc_jacobian(&self) -> Result<(Vec<usize>, Vec<f64>), String> {
         self.kernel.solver().dc_jacobian(self.kernel.time(), self.kernel.drivers())
     }
@@ -1084,11 +1115,19 @@ impl Engine {
     /// busy clock ([`Kernel::rebase_after_restore`]).
     pub fn restore(&mut self, snapshot: &Engine) {
         debug_assert!(self.kernel.is_quiescent(), "a restore runs between calls");
+        self.adopt(snapshot.clone());
+    }
+
+    /// Takes `state`'s state as [`Self::restore`] takes a snapshot's: this
+    /// engine keeps its identity (stats reading on, R86's busy clock, the
+    /// host's RAM baselines). W6A2c: the DC operating point's commit adopts
+    /// the engine it reloaded at the point.
+    pub fn adopt(&mut self, state: Engine) {
         let published: Vec<f64> = (0..STAT_COUNT as u32).map(|i| self.stat(i)).collect();
         let busy_ms = self.kernel.busy_ms();
         // RAMUPD: the reported baselines are the host's, not the simulation's.
         let baselines = self.kernel.evaluator().ram_baselines();
-        *self = snapshot.clone();
+        *self = state;
         self.kernel.evaluator_mut().set_ram_baselines(&baselines);
         clear_search_runaway();
         for (i, before) in published.into_iter().enumerate() {

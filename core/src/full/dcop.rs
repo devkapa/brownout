@@ -287,6 +287,37 @@ fn scratch_carry(program: &Program, carry: &[f64], dc: bool) -> Vec<f64> {
     out
 }
 
+/// `program` with every waveform source held at its level at the
+/// program's start time (stage d: an operating point is at one instant, so
+/// pseudo-time, which runs on the scratch clock, must not move a source;
+/// classic pins its sources at `simTime` for `_dcPseudoTransient`). An
+/// ideal clock or pulse becomes a `voltage_source` of that level on the
+/// same pins; a `signal_gen` keeps its form (enabled, `rSource`) with its
+/// shape set to `dc` at that level. Device `i` still stands for device `i`.
+fn pinned_program(program: &Program) -> Program {
+    use kinds::signal_gen_param as sg;
+    let t = program.options.start_time;
+    let mut out = program.clone();
+    for device in &mut out.devices {
+        match device.kind {
+            kinds::CLOCK | kinds::CLOCK_GEN | kinds::PULSE_SOURCE | kinds::PULSE_GEN => {
+                let level = crate::partition::source_value_at_load(device, t);
+                device.kind = kinds::VOLTAGE_SOURCE;
+                device.params = vec![level];
+                device.blob = Vec::new();
+            }
+            kinds::SIGNAL_GEN => {
+                let level = crate::waveform::signal_gen_voltage(&device.params, &device.blob, t);
+                device.params[sg::WAVEFORM] = sg::SHAPE_DC as f64;
+                device.params[sg::OFFSET] = level;
+                device.blob = vec![0.0];
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn overlay_ohms(g: f64) -> f64 {
     if g > 0.0 {
         1.0 / g
@@ -320,7 +351,7 @@ impl Rung {
     /// parameter event.
     fn load_with(program: &Program, dc: bool, g: f64, scale: f64) -> Option<Rung> {
         let pta = !dc;
-        let mut dc = if dc { dc_program(program, scale).ok()? } else { program.clone() };
+        let mut dc = if dc { dc_program(program, scale).ok()? } else { pinned_program(program) };
         dc.options.no_solution_cache = true;
         dc.carry = scratch_carry(program, &program.carry, !pta);
         let overlay = dc.devices.len();
@@ -504,8 +535,8 @@ impl Rung {
 
 /// Classic `_dcPseudoTransient` on a scratch engine of the program itself
 /// (its own companions; the live engine never steps). Pseudo-time runs on
-/// the scratch clock, so a source that moves with time moves there too
-/// (classic pins sources at the present instant: a known difference).
+/// the scratch clock, whose program has every waveform source pinned at the
+/// present instant ([`pinned_program`]), as classic's.
 fn pseudo_transient(engine: &mut Engine, c: &mut Counters) -> bool {
     let mut h = PTA_H_MIN_S;
     let mut steps_at_h = 0;
@@ -809,14 +840,17 @@ pub fn commit_carry(program: &Program, live: &[f64], op: &OperatingPoint) -> Res
 /// the ladder runs on scratch engines built from `program` with the live
 /// engine's carry at its time; on success the live engine is reloaded with
 /// the committed carry, its clock kept. On failure (or a reload that fails)
-/// the live engine is untouched and `voltages` are its own.
+/// the live engine is untouched and `voltages` are its own. The ladder and
+/// the reload read the engine's live params (`set_params` since the load),
+/// not `program`'s; the live engine adopts the reload (its identity, stats
+/// and snapshots kept) and publishes the point's currents.
 pub fn dc_operating_point(live: &mut Engine, program: &Program, max_outer: Option<f64>) -> OperatingPoint {
     let outer = outer_regime_iters(max_outer);
     let carry = match live.carry_take() {
         Ok(b) => b.to_vec(),
         Err(_) => Vec::new(),
     };
-    let mut p = program.clone();
+    let mut p = live.with_live_params(program);
     p.carry = carry.clone();
     p.options.start_time = live.time();
     let mut op = operating_point_with(&p, outer);
@@ -828,7 +862,7 @@ pub fn dc_operating_point(live: &mut Engine, program: &Program, max_outer: Optio
         unchanged(&mut op, live);
         return op;
     }
-    let committed = match commit_carry(program, &carry, &op) {
+    let committed = match commit_carry(&p, &carry, &op) {
         Ok(c) => c,
         Err(_) => {
             unchanged(&mut op, live);
@@ -838,7 +872,8 @@ pub fn dc_operating_point(live: &mut Engine, program: &Program, max_outer: Optio
     p.carry = committed;
     match Engine::load(&p) {
         Ok(engine) => {
-            *live = engine;
+            live.adopt(engine);
+            live.publish_currents(&op.currents);
             op.voltages = live.voltages().to_vec();
         }
         Err(_) => unchanged(&mut op, live),
@@ -1077,6 +1112,63 @@ mod tests {
         w0_v("cap node a step later", live.voltages()[2], 5.0);
     }
 
+    /// W6A2c ruling 2: the point is of the circuit as it stands, with every
+    /// live param `set_params` moved since the load (the host passes the
+    /// load-time program). 5 V set to 3 V before the OP: the cap takes 3 V,
+    /// and the reload keeps 3 V for the steps after it.
+    #[test]
+    fn the_op_reads_the_engines_current_params() {
+        let p = program(
+            3,
+            vec![
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]),
+                dev(kinds::RESISTOR, &[1, 2], vec![1e3]),
+                dev(kinds::CAPACITOR, &[2, 0], vec![1e-6, 0.0, 0.0]),
+            ],
+        );
+        let mut live = Engine::load(&p).expect("load");
+        live.set_params(&[(0, 0, 3.0)]).expect("set_params");
+        let op = dc_operating_point(&mut live, &p, None);
+        assert!(op.converged);
+        w0_v("cap at the point", op.capacitors[0].1, 3.0);
+        w0_v("source node after commit", live.voltages()[1], 3.0);
+        live.advance(1e-3).expect("advance after the OP");
+        w0_v("cap node a step later", live.voltages()[2], 3.0);
+    }
+
+    /// W6A2c ruling 3: after the commit the published currents are the
+    /// point's (classic's elementI: an open cap carries its leakage, 0 here,
+    /// not the reload's own picoamps), the engine keeps its identity (its
+    /// counters run on, as across a restore) and a snapshot taken before
+    /// the OP still restores on it.
+    #[test]
+    fn the_commit_publishes_the_points_currents_on_the_same_engine() {
+        let p = program(
+            3,
+            vec![
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]),
+                dev(kinds::RESISTOR, &[1, 2], vec![1e3]),
+                dev(kinds::CAPACITOR, &[2, 0], vec![1e-6, 0.0, 0.0]),
+                dev(kinds::DIODE, &[2, 0], vec![0.7, 1.0, 0.1, 0.0, 0.0, 0.0]),
+            ],
+        );
+        let mut live = Engine::load(&p).expect("load");
+        for k in 1..=5 {
+            live.advance(k as f64 * 2e-5).expect("advance");
+        }
+        let before = live.snapshot();
+        let (t, v_before) = (live.time().to_bits(), live.voltages().to_vec());
+        let steps = (live.stat(10) + live.stat(11));
+        assert!(steps > 0.0, "the advances stepped and iterated");
+        let op = dc_operating_point(&mut live, &p, None);
+        assert!(op.converged);
+        assert_eq!(live.currents()[2], 0.0, "an open cap carries no current at the point");
+        assert_eq!(live.currents()[1].to_bits(), op.currents[1].to_bits());
+        assert!((live.stat(10) + live.stat(11)) >= steps, "counters run on across the commit: {} < {steps}", (live.stat(10) + live.stat(11)));
+        live.restore(&before);
+        assert_eq!((live.time().to_bits(), live.voltages().to_vec()), (t, v_before));
+    }
+
     /// "reports failure and leaves the engine exactly as it was".
     #[test]
     fn a_failed_op_leaves_the_live_engine_untouched() {
@@ -1090,6 +1182,42 @@ mod tests {
         assert!(!op.converged);
         assert_eq!((live.time().to_bits(), live.voltages().to_vec()), before);
         assert_eq!(op.voltages, before.1);
+    }
+
+    /// W6A2c ruling 1: an operating point is at time t, so stage d holds
+    /// every source at the present instant (classic `_dcPseudoTransient`
+    /// steps pseudo-time with the sources pinned). A 50 Hz sine through
+    /// 1 kohm into 1 uF, at 2.5 ms (a quarter of its phase on from the
+    /// 90-degree start): the cap takes cos(pi/4) V and stays there.
+    #[test]
+    fn stage_d_holds_a_moving_source_at_the_present_instant() {
+        use kinds::signal_gen_param as sg;
+        let mut params = vec![0.0; sg::COUNT];
+        params[sg::WAVEFORM] = kinds::signal_gen_param::SHAPE_SINE as f64;
+        params[sg::AMPLITUDE] = 1.0;
+        params[sg::FREQUENCY] = 50.0;
+        params[sg::PHASE_DEG] = 90.0;
+        params[sg::DUTY] = 0.5;
+        params[sg::TR] = 1e-9;
+        params[sg::TF] = 1e-9;
+        params[sg::PW] = 1e-3;
+        params[sg::ENABLED] = 1.0;
+        let mut p = program(
+            3,
+            vec![
+                dev(kinds::SIGNAL_GEN, &[1, 0], params),
+                dev(kinds::RESISTOR, &[1, 2], vec![1e3]),
+                dev(kinds::CAPACITOR, &[2, 0], vec![1e-6, 0.0, 0.0]),
+            ],
+        );
+        p.devices[0].blob = vec![0.0];
+        p.options.start_time = 2.5e-3;
+        let op = crate::solve::newton::with_newton_cap(NEWTON_MAX_ITER, || ladder(&p, 8, Method::PseudoTransient));
+        assert!(op.converged, "a pinned source settles");
+        assert_eq!(op.method, Method::PseudoTransient);
+        let want = std::f64::consts::FRAC_1_SQRT_2;
+        w0_v("source node", op.voltages[1], want);
+        w0_v("cap", op.capacitors[0].1, want);
     }
 
     #[test]
