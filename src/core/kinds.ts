@@ -147,6 +147,15 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // kernel (compile/transistors.ts, core/src/devices/bjt.rs).
   "bjt_npn",
   "bjt_pnp",
+  // W3-F: the JFETs (codes 120, 121, a smooth kernel), the optocoupler (122, a smooth kernel on an internal base node),
+  // the thyristors (123, 124) and the analog switch (125), regime kernels (compile/w3f.ts, core/src/devices/{jfet,
+  // opto,thyristor,analog_switch}.rs).
+  "njfet",
+  "pjfet",
+  "opto_npn",
+  "scr",
+  "triac",
+  "analog_switch",
 ]);
 
 /**
@@ -374,6 +383,13 @@ export const CORE_KIND_CODES = {
   // W3-C2: the tl431 has no supply range, so it is outside the 40-89 IC block compile/thermal.ts scans for
   // `vcc_range` (112 and 113 are W3-T2's MOSFETs).
   tl431: 114,
+  // W3-F: outside the IC block (no supply range); 115 and 116 are W3-R's regulators, 117-119 stay free.
+  njfet: 120,
+  pjfet: 121,
+  opto_npn: 122,
+  scr: 123,
+  triac: 124,
+  analog_switch: 125,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -726,6 +742,15 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   // params `[ambient_c]`. No blob, no slots.
   [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 4, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
+  // W3-F: njfet/pjfet pins `[d, g, s]`, params `[vto, idss, lambda, Is]`; opto_npn pins `[led_a, led_k, c, e, b]` (b
+  // the internal node), params `[ctr, betaF, vf, iRated, Is]`; scr `[a, k, g]` and triac `[mt1, mt2, g]`, params
+  // `[vgt, igt, ih, vtm, ron]`; analog_switch `[a, b, ctrl]`, params `[ron, roff]`. All by id; no blob, no slots.
+  [CORE_KIND_CODES.njfet, { pins: 3, pinsMax: 3, params: 4, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.pjfet, { pins: 3, pinsMax: 3, params: 4, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.opto_npn, { pins: 5, pinsMax: 5, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.scr, { pins: 3, pinsMax: 3, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.triac, { pins: 3, pinsMax: 3, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.analog_switch, { pins: 3, pinsMax: 3, params: 2, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],

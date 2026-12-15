@@ -79,6 +79,43 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0). It waits for transistor_overcurrent with bjt_npn.",
   },
+  // W3-F: implemented; the JFETs and the opto wait for a portable suite case (W6-A2), scr and analog_switch for their promotion commits.
+  {
+    kind: "njfet",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-F: its four extended-semis cases and the ngspice self-biased .op (within W0) pass on CoreEngine (w3f-suites.test.ts, w3f_tests.rs) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
+  },
+  {
+    kind: "pjfet",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-F: the mirrored law; its skeleton passes against classic (0.006 ppm). Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
+  },
+  {
+    kind: "opto_npn",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-F: its three extended-semis cases pass on CoreEngine (w3f-suites.test.ts) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
+  },
+  {
+    kind: "scr",
+    ruling: "R174",
+    reason: "Implemented by W3-F; held here only until its promotion commit records its cases (extended-semis).",
+  },
+  {
+    kind: "analog_switch",
+    ruling: "R174",
+    reason: "Implemented by W3-F; held here only until its promotion commit records its cases (extended-semis).",
+  },
+  // W3-F: the triac's classic suite cases pass on the core (extended-semis.test.ts through the adapter), but on its
+  // skeleton classic commutes one accepted step late (Q-W3-28) and its sample there is in the old quadrant.
+  {
+    kind: "triac",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-F (regime kernel, classic's latch as regime_of). Its three extended-semis cases pass on the core, and the core holds the truth at every commutation of its skeleton, but classic flips one accepted step late (Q-W3-28): the sample just after each source edge has classic in the old quadrant, 2.4 V off. Promotion waits for a known-divergence row scoped to classic's accepted step after each commutation.",
+  },
   // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
   // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
   {
@@ -94,7 +131,7 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
  * part (the Pico's are the 3V3 back-fed regulator, W7-R7g), and a corpus board is not a suite case, so the coverage floor
  * (classification-totals.test.ts and gate-reporter.ts) does not ask them for one. Delete the kind from here when it lands.
  */
-export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico"]);
+export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico", "njfet", "pjfet", "opto_npn"]);
 
 /** The kinds the unpromoted rows name, as a set. */
 export const UNPROMOTED_KIND_NAMES: ReadonlySet<string> = new Set(UNPROMOTED_KINDS.map((k) => k.kind));
@@ -109,6 +146,12 @@ export interface NotYetRow {
 
 /** Both-engine comparisons that fail by design, one row per entry. */
 export const NOT_YET_ROWS: readonly NotYetRow[] = [
+  {
+    entry: "skeleton/triac",
+    kind: "triac",
+    numbers:
+      "0.0201 s (the end of the source's 0.1 ms rise from -10 V to +10 V, the gate driven at 5 V through 220 ohm since 0.02 s): truth n1 = +1.20879 V (fired forward after the zero-crossing drop-out: 1.2 V + 0.1 ohm x 87.9 mA), core +1.20879 V (0 W0), classic -1.18881 V (still in the reverse quadrant, 1832 W0; rl 0.11187 A where the truth is 0.08789 A).",
+  },
   {
     entry: "skeleton/inductor",
     kind: "inductor",

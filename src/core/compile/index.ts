@@ -48,6 +48,7 @@ import { compileMemoryIc } from "./memories.js";
 import { compileBreakdownDiode, compileDiode } from "./diodes.js";
 import { compileLm393, compileTl431 } from "./comparators.js";
 import { compileBjt } from "./transistors.js";
+import { compileAnalogSwitch, compileJfet, compileOpto, compileThyristor } from "./w3f.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
 import { BOARD_KINDS, MCU_BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compilePicoKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
@@ -757,6 +758,35 @@ export function compileCircuit(
             ? compileLm393(built, openKeys, component, noReturn.has(component.id))
             : // A non-finite ambient is already a reason above; the placeholder keeps the record finite.
               compileTl431(built, openKeys, component, Number.isFinite(ambientC) ? ambientC : AMBIENT_DEFAULT_C);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // W3-F: `njfet`, `pjfet` (120, 121), `opto_npn` (122, with its internal base node), `scr`, `triac` (123, 124)
+      // and `analog_switch` (125), by-id pins, no slots (compile/w3f.ts).
+      case "njfet":
+      case "pjfet":
+      case "opto_npn":
+      case "scr":
+      case "triac":
+      case "analog_switch": {
+        const result =
+          component.kind === "opto_npn"
+            ? compileOpto(built, openKeys, component)
+            : component.kind === "analog_switch"
+              ? compileAnalogSwitch(built, openKeys, component)
+              : component.kind === "scr" || component.kind === "triac"
+                ? compileThyristor(built, openKeys, component)
+                : compileJfet(built, openKeys, component);
         if (!result.ok) {
           reasons.add(result.reason);
           return;
