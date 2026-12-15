@@ -21440,3 +21440,27 @@ fn a_windowed_reader_takes_no_stepped_trial_at_its_window_end() {
 }
 
 
+
+/// [`pulse_fed_gate_ramped`] run for 1 s at `step` host steps with the
+/// gate unable to slide (`hold::NoSlide`): its holds and releases.
+fn ramped_gate_no_slide_run(step: f64) -> (f64, f64) {
+    let _no_slide = hold::NoSlide::arm();
+    let mut e = Engine::load(&pulse_fed_gate_ramped()).unwrap_or_else(|er| panic!("load: {}", er.message));
+    for k in 1..=(1.0 / step).round() as usize {
+        let t = k as f64 * step;
+        e.advance(t).unwrap_or_else(|er| panic!("step {step}: {} at {} after {} holds", er.message, e.time(), e.stat(25)));
+    }
+    (e.stat(25), e.stat(26))
+}
+
+#[test]
+fn a_gate_held_at_each_low_phase_of_a_resolved_pulse_ramp_runs_at_host_steps_longer_than_a_period() {
+    // RAMP19 (a): unable to slide, the gate is held from the fall's p* to
+    // the rise's, 6 ms, which at 20 ms host steps is shorter than a host
+    // step. Its release on the rise answers the pulse's ramp lifting its
+    // supply, a waveform edge resolved (ruling R54 (a)), not its own draw,
+    // so each high phase starts a fresh episode, as on the midpoint
+    // waveform (where the edge's Source event marks it). The run declined
+    // at 0.34 s, 51 holds counted as one episode.
+    ramped_gate_no_slide_run(2e-2);
+}

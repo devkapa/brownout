@@ -2514,7 +2514,13 @@ impl PartitionedSolver {
     /// change in the instant caused it; `Err` past the guard.
     pub(super) fn release_episode(&mut self, d: usize, now: f64) -> Result<(), String> {
         let was = self.episode(d);
-        let mut episode = was.released(now, self.host_step, self.changes.foreign_to(d));
+        // Ruling R54 (a): a release that answers a waveform's edge is not
+        // the chip's own, whether the edge is a corner (its `Source` event)
+        // or a resolved ramp the chip's supply partition reads while it runs.
+        let ic = &self.ics[self.ic_position[d] as usize].1;
+        let ramp_fed = |n: usize| self.partition_of_node(n).is_some_and(|q| self.partition_kinds[q.0 as usize] == PartitionKind::Stepped && self.stepped.reads_running_ramp(q.0 as usize, now));
+        let foreign = self.changes.foreign_to(d) || ramp_fed(ic.vcc.node) || ramp_fed(ic.gnd.node);
+        let mut episode = was.released(now, self.host_step, foreign);
         if episode != was {
             episode.s_released = supply(&self.ics[self.ic_position[d] as usize].1, &self.voltages);
             // A slide's end is no held phase: the chatter is measured again

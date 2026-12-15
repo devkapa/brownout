@@ -5572,6 +5572,15 @@ impl SteppedSolver {
         self.ramp_static(p) && !self.ramps.as_deref().is_some_and(|r| part.ramp_window.iter().any(|&n| r.ramping[n] && r.node_ramp(n).is_none_or(|(_, end)| end > part.t)))
     }
 
+    /// RAMP19 (ruling R54 (a)): whether partition `p`, stepped only for the
+    /// ramps it reads, reads one that runs at `now` (its last instant
+    /// included): a hold released there answers the waveform's edge,
+    /// resolved, as one released at a corner's `Source` event does.
+    pub(crate) fn reads_running_ramp(&self, p: usize, now: f64) -> bool {
+        let Some(part) = self.partitions.get(&p) else { return false };
+        self.ramps.as_deref().is_some_and(|r| part.ramp_window.iter().any(|&n| r.ramping[n] && r.node_ramp(n).is_none_or(|(_, end)| end >= now)))
+    }
+
     /// R178: whether partition `p` is stepped only for the ramps it reads
     /// and may stand on its static solution now: [`Self::flat_between_ramps`]
     /// between its windows, [`static_window`]'s solves inside them.
