@@ -21326,3 +21326,67 @@ fn a_gate_chain_on_a_cell_rail_is_settled_at_load_in_exact_mode_too() {
         }
     }
 }
+
+/// BATRAIL7: a cell (OCV `5 soc`, 0.9 ohm, 1e-5 Ah) into 200 ohm with a 1k into 10 uF RC on its rail, the RC stepped as
+/// a hub partition (`force_stepped`), run to `stops`. Per stop `(t, soc, the ODE's soc (RK4 at 0.5 us), drained minus
+/// delivered as SoC)`: drained is `(1 - soc) Q`, delivered the 200 ohm's charge (the engine's charge observer) plus
+/// the RC's `C vc`.
+fn stepped_rc_cell_balance(stops: &[f64]) -> Vec<[f64; 4]> {
+    let (cap_ah, r_load, r_rc, c_rc) = (1e-5, 200.0, 1000.0, 1e-5);
+    let mut p = program(3, vec![battery_with(0, 1, 0, 0.9, 0.0, cap_ah, 1.0, vec![2.0, 0.0, 0.0, 1.0, 5.0]), resistor(1, 1, 0, r_load), resistor(2, 1, 2, r_rc), capacitor(3, 2, 0, c_rc, 0.0)]);
+    p.options.force_stepped = true;
+    let mut e = Engine::load(&p).unwrap();
+    e.charge_arm(&[1]).unwrap();
+    let q = 3600.0 * cap_ah;
+    let rail = |soc: f64, vc: f64| (5.0 * soc / 0.9 + vc / r_rc) / (1.0 / 0.9 + 1.0 / r_load + 1.0 / r_rc);
+    let f = |soc: f64, vc: f64| {
+        let u = rail(soc, vc);
+        (-(5.0 * soc - u) / (0.9 * q), (u - vc) / (r_rc * c_rc))
+    };
+    let (mut soc, mut vc, mut t_ref, h) = (1.0f64, 0.0f64, 0.0f64, 5e-7);
+    let mut load_q = 0.0;
+    let mut out = Vec::new();
+    for &t in stops {
+        while t_ref < t - 1e-12 {
+            let (k1, l1) = f(soc, vc);
+            let (k2, l2) = f(soc + 0.5 * h * k1, vc + 0.5 * h * l1);
+            let (k3, l3) = f(soc + 0.5 * h * k2, vc + 0.5 * h * l2);
+            let (k4, l4) = f(soc + h * k3, vc + h * l3);
+            soc += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            vc += h / 6.0 * (l1 + 2.0 * l2 + 2.0 * l3 + l4);
+            t_ref += h;
+        }
+        e.advance(t).unwrap();
+        let b = e.take_charge().to_vec();
+        assert_eq!(b.len(), 5, "one slot for the 200 ohm: {b:?}");
+        load_q += b[2];
+        let soc_e = e.device_state(0).unwrap()[0];
+        let delivered = load_q + c_rc * e.voltages()[2];
+        out.push([t, soc_e, soc, ((1.0 - soc_e) * q - delivered) / q]);
+    }
+    out
+}
+
+#[test]
+fn a_stepped_hub_partitions_charge_reaches_the_cells_soc() {
+    // BATRAIL7 (ruling on BATRAIL6 item 3): the stepped partition hands the hub the charge its own integrator moved
+    // through the rail terminal over each step, and the cell's SoC integrates that charge, not the draw held at the
+    // last solve. Charge balance (drained minus delivered) within rounding, and the SoC within W0 of the cell's
+    // current integrated to each stop (1 nA + 1e-3 of the mean draw, times t) of the ODE's. Held at the last solve:
+    // the cell drained 6.5e-6 SoC more than it delivered by 30 ms at 0.1 ms stops, and sat -8.4e-5 SoC (about 4 W0)
+    // off the ODE at 2.5 ms stops.
+    let q = 3600.0 * 1e-5;
+    for (name, dt, n) in [("0.1 ms", 1e-4, 300), ("2.5 ms", 2.5e-3, 12)] {
+        let stops: Vec<f64> = (1..=n).map(|k| k as f64 * dt).collect();
+        let (mut worst_bal, mut worst_w0) = (0.0f64, 0.0f64);
+        for [t, soc_e, soc_r, bal] in stepped_rc_cell_balance(&stops) {
+            let drained = (1.0 - soc_r) * q;
+            let w0_soc = (1e-9 * t + 1e-3 * drained) / q;
+            worst_bal = worst_bal.max(bal.abs());
+            worst_w0 = worst_w0.max((soc_e - soc_r).abs() / w0_soc);
+        }
+        eprintln!("{name} stops: worst balance {worst_bal:.3e} SoC, worst {worst_w0:.4} W0");
+        assert!(worst_bal <= 1e-10, "{name} stops: the cell drains what it delivers: {worst_bal:e} SoC");
+        assert!(worst_w0 <= 1.0, "{name} stops: SoC within W0 of the ODE: {worst_w0} W0");
+    }
+}
