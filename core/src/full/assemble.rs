@@ -38,7 +38,8 @@ pub struct BlockSolve {
 
 /// A block's stamp about its local iterate: `(block, x_local, a, b, slopes)`
 /// fills the zeroed row-major `a` (`size * size`) and `b`.
-pub type StampFn<'a> = dyn FnMut(usize, &[f64], &mut [f64], &mut [f64], bool) -> Result<(), String> + 'a;
+pub type StampFn<'a> =
+    dyn FnMut(usize, &[f64], &mut [f64], &mut [f64], bool) -> Result<(), String> + 'a;
 /// A block's iterate limit: `(block, new, old)`, `true` when it limited.
 pub type LimitFn<'a> = dyn FnMut(usize, &mut [f64], Option<&[f64]>) -> bool + 'a;
 
@@ -47,7 +48,14 @@ pub type LimitFn<'a> = dyn FnMut(usize, &mut [f64], Option<&[f64]>) -> bool + 'a
 /// `polish`: one untested iteration once the iterate passes. `retry_slopes`:
 /// when the first attempt does not converge, run once more from `x0` with
 /// `slopes` set (`newton_in_m`'s second try for a free IC supply).
-pub fn solve_blocks(sizes: &[usize], x0: &[f64], polish: bool, retry_slopes: bool, stamp: &mut StampFn<'_>, limit: &mut LimitFn<'_>) -> Result<BlockSolve, String> {
+pub fn solve_blocks(
+    sizes: &[usize],
+    x0: &[f64],
+    polish: bool,
+    retry_slopes: bool,
+    stamp: &mut StampFn<'_>,
+    limit: &mut LimitFn<'_>,
+) -> Result<BlockSolve, String> {
     let mut offsets = Vec::with_capacity(sizes.len());
     let mut total = 0;
     for &s in sizes {
@@ -78,7 +86,10 @@ pub fn solve_blocks(sizes: &[usize], x0: &[f64], polish: bool, retry_slopes: boo
                 let r = offsets[k]..offsets[k] + s;
                 limited |= limit(k, &mut solved[r.clone()], Some(&x[r]));
             }
-            let pass = !limited && solved.iter().zip(&x).all(|(&new, &old)| (new - old).abs() <= NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()));
+            let pass = !limited
+                && solved.iter().zip(&x).all(|(&new, &old)| {
+                    (new - old).abs() <= NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs())
+                });
             x = solved;
             if pass {
                 converged = true;
@@ -98,15 +109,32 @@ pub fn solve_blocks(sizes: &[usize], x0: &[f64], polish: bool, retry_slopes: boo
                 }
                 x = polished;
             }
-            return Ok(BlockSolve { x, offsets, iterations, slopes, sparse });
+            return Ok(BlockSolve {
+                x,
+                offsets,
+                iterations,
+                slopes,
+                sparse,
+            });
         }
-        first_err.get_or_insert_with(|| format!("full: {total} unknown(s): Newton did not converge within {NEWTON_MAX} iterations"));
+        first_err.get_or_insert_with(|| {
+            format!(
+                "full: {total} unknown(s): Newton did not converge within {NEWTON_MAX} iterations"
+            )
+        });
     }
     Err(first_err.expect("the first attempt failed"))
 }
 
 /// One restamp of every block about `x` into `sys` and one solve.
-fn iterate(sys: &mut LinearSystem, sizes: &[usize], offsets: &[usize], x: &[f64], slopes: bool, stamp: &mut StampFn<'_>) -> Result<Vec<f64>, String> {
+fn iterate(
+    sys: &mut LinearSystem,
+    sizes: &[usize],
+    offsets: &[usize],
+    x: &[f64],
+    slopes: bool,
+    stamp: &mut StampFn<'_>,
+) -> Result<Vec<f64>, String> {
     sys.clear();
     for (k, &s) in sizes.iter().enumerate() {
         let off = offsets[k];
@@ -127,8 +155,16 @@ fn iterate(sys: &mut LinearSystem, sizes: &[usize], offsets: &[usize], x: &[f64]
     }
     let solved = sys.solve();
     let info = sys.last_solve_info();
-    if info.singular || info.non_finite || solved.len() != x.len() || solved.iter().any(|v| !v.is_finite()) {
-        return Err(format!("full: singular or non-finite system in a Newton iteration (rank {} of {})", info.rank, x.len()));
+    if info.singular
+        || info.non_finite
+        || solved.len() != x.len()
+        || solved.iter().any(|v| !v.is_finite())
+    {
+        return Err(format!(
+            "full: singular or non-finite system in a Newton iteration (rank {} of {})",
+            info.rank,
+            x.len()
+        ));
     }
     Ok(solved)
 }
@@ -142,7 +178,12 @@ mod tests {
     /// solve together to each block's own answer.
     #[test]
     fn two_blocks_solve_as_one_system() {
-        let mut stamp = |k: usize, x: &[f64], a: &mut [f64], b: &mut [f64], _slopes: bool| -> Result<(), String> {
+        let mut stamp = |k: usize,
+                         x: &[f64],
+                         a: &mut [f64],
+                         b: &mut [f64],
+                         _slopes: bool|
+         -> Result<(), String> {
             if k == 0 {
                 a[0] = 2e-3;
                 b[0] = 10.0 / 1e3;
@@ -163,7 +204,12 @@ mod tests {
     /// A singular union fails rather than publishing a carried-on rank.
     #[test]
     fn a_singular_block_fails_the_solve() {
-        let mut stamp = |_k: usize, _x: &[f64], _a: &mut [f64], b: &mut [f64], _slopes: bool| -> Result<(), String> {
+        let mut stamp = |_k: usize,
+                         _x: &[f64],
+                         _a: &mut [f64],
+                         b: &mut [f64],
+                         _slopes: bool|
+         -> Result<(), String> {
             b[0] = 1.0;
             Ok(())
         };

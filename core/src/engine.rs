@@ -360,6 +360,21 @@ impl Engine {
         &self.kernel.solver().voltages()[..self.node_count]
     }
 
+    /// The full path's solve of the present state (`full::assemble`), one
+    /// value per node as [`Self::voltages`] (`NaN` where a node is not an
+    /// unknown of the full system: fixed, or in a stepped, closed-form or
+    /// hub partition), and the iterations run. Reads the engine's state and
+    /// changes none of it.
+    #[cfg(any(test, feature = "full-test"))]
+    pub fn full_solve(&self, cold: bool) -> Result<(Vec<f64>, u32), String> {
+        let (mut x, iterations) =
+            self.kernel
+                .solver()
+                .full_solve(self.kernel.time(), self.kernel.drivers(), cold)?;
+        x.truncate(self.node_count);
+        Ok((x, iterations))
+    }
+
     /// One current per device of the program as read, the record's own
     /// `elementI` included; the parts a Thevenin equivalent appends (an ideal
     /// generator and its series resistor) are left out, as [`Self::voltages`]
@@ -2116,25 +2131,6 @@ mod tests {
         unedited.advance(2e-3).unwrap();
         assert_eq!(published_bits(&copy), published_bits(&unedited), "the original's switch edit must not reach the clone");
         assert_ne!(published_bits(&e).1, published_bits(&copy).1, "the edit does move the original");
-    }
-}
-
-
-// ---- W6-A1 item 1: the full path's entry (test-only) ----
-// Kept here, past the tests, so no shipped line moves (the shipped module
-// stays byte-identical: its panic locations carry line numbers).
-
-#[cfg(any(test, feature = "full-test"))]
-impl Engine {
-    /// The full path's solve of the present state (`full::assemble`), one
-    /// value per node as [`Self::voltages`] (`NaN` where a node is not an
-    /// unknown of the full system: fixed, or in a stepped, closed-form or
-    /// hub partition), and the iterations run. Reads the engine's state and
-    /// changes none of it.
-    pub fn full_solve(&self, cold: bool) -> Result<(Vec<f64>, u32), String> {
-        let (mut x, iterations) = self.kernel.solver().full_solve(self.kernel.time(), self.kernel.drivers(), cold)?;
-        x.truncate(self.node_count);
-        Ok((x, iterations))
     }
 }
 

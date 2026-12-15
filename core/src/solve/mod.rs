@@ -212,7 +212,22 @@ pub trait PartitionSolver {
     /// on a concrete implementation — `engine.rs` reads it through
     /// `Kernel::solver` without needing to know which implementation is
     /// behind it.
-    fn voltages(&self) -> &[f64]; #[cfg(any(test, feature = "full-test"))] fn full_solve(&self, _now: f64, _drivers: &[Driver], _cold: bool) -> Result<(Vec<f64>, u32), String> { Err("full: this solver has no full path".to_string()) } // W6-A1, see `PartitionedSolver::full_solve_static`
+    fn voltages(&self) -> &[f64];
+
+    /// The full path's solve of the present state (W6-A1,
+    /// `full::assemble`): one value per node, `NaN` where the node is not
+    /// an unknown of the full system, and the Newton iterations run. Reads
+    /// the solver's state and changes none of it. Only
+    /// [`PartitionedSolver`] has a full path; every other solver says so.
+    #[cfg(any(test, feature = "full-test"))]
+    fn full_solve(
+        &self,
+        _now: f64,
+        _drivers: &[Driver],
+        _cold: bool,
+    ) -> Result<(Vec<f64>, u32), String> {
+        Err("full: this solver has no full path".to_string())
+    }
 
     /// Every device's currently published current, in record order
     /// (`bo_engine_device_currents`'s contract). Current as of the last
@@ -899,7 +914,17 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn voltages(&self) -> &[f64] {
         (**self).voltages()
-    } #[cfg(any(test, feature = "full-test"))] fn full_solve(&self, now: f64, drivers: &[Driver], cold: bool) -> Result<(Vec<f64>, u32), String> { (**self).full_solve(now, drivers, cold) }
+    }
+
+    #[cfg(any(test, feature = "full-test"))]
+    fn full_solve(
+        &self,
+        now: f64,
+        drivers: &[Driver],
+        cold: bool,
+    ) -> Result<(Vec<f64>, u32), String> {
+        (**self).full_solve(now, drivers, cold)
+    }
 
     fn currents(&self) -> &[f64] {
         (**self).currents()
@@ -6313,7 +6338,29 @@ impl PartitionSolver for PartitionedSolver {
 
     fn voltages(&self) -> &[f64] {
         &self.voltages
-    } #[cfg(any(test, feature = "full-test"))] fn full_solve(&self, now: f64, drivers: &[Driver], cold: bool) -> Result<(Vec<f64>, u32), String> { self.full_solve_static(now, drivers, cold) }
+    }
+
+    /// The `Static` partitions in one system
+    /// ([`StaticPartitionSolver::full_solve`]). The other kinds' nodes are
+    /// not unknowns of it (`NaN`): a stepped or closed-form partition's
+    /// values are its integrator's state at `now`, which the static
+    /// partitions read only through fixed and live boundary nodes; the DC
+    /// operating point (W6-A2) is what opens their capacitors and shorts
+    /// their inductors.
+    #[cfg(any(test, feature = "full-test"))]
+    fn full_solve(
+        &self,
+        now: f64,
+        drivers: &[Driver],
+        cold: bool,
+    ) -> Result<(Vec<f64>, u32), String> {
+        let parts: Vec<usize> = (0..self.partition_kinds.len())
+            .filter(|&p| self.partition_kinds[p] == PartitionKind::Static)
+            .collect();
+        let (mut x, iterations) = self.static_solver.full_solve(&parts, now, drivers, cold)?;
+        x.resize(self.voltages.len(), f64::NAN);
+        Ok((x, iterations))
+    }
 
     fn currents(&self) -> &[f64] {
         debug_assert!(!self.derived_dirty, "currents() read while the readout pass is owed: call prepare_readout() first");
@@ -8148,29 +8195,6 @@ mod partitioned_solver_tests {
         let mut s = PartitionedSolver::build(&p).unwrap();
         s.resolve_dirty(&[], 0.0, &[]).unwrap();
         let _ = s.currents();
-    }
-}
-
-
-// ---- W6-A1 item 1: the full path's entry (test-only) ----
-// Kept here, past the tests, so no shipped line moves: the shipped module
-// stays byte-identical (its panic locations carry line numbers). The
-// `PartitionSolver::full_solve` declarations sit on the lines of
-// `voltages` for the same reason.
-
-#[cfg(any(test, feature = "full-test"))]
-impl PartitionedSolver {
-    /// `PartitionSolver::full_solve`: the `Static` partitions in one system.
-    /// The other kinds' nodes are not unknowns of it (`NaN`): a stepped or
-    /// closed-form partition's values are its integrator's state at `now`,
-    /// which the static partitions read only through fixed and live boundary
-    /// nodes; the DC operating point (W6-A2) is what opens their capacitors
-    /// and shorts their inductors.
-    fn full_solve_static(&self, now: f64, drivers: &[Driver], cold: bool) -> Result<(Vec<f64>, u32), String> {
-        let parts: Vec<usize> = (0..self.partition_kinds.len()).filter(|&p| self.partition_kinds[p] == PartitionKind::Static).collect();
-        let (mut x, iterations) = self.static_solver.full_solve(&parts, now, drivers, cold)?;
-        x.resize(self.voltages.len(), f64::NAN);
-        Ok((x, iterations))
     }
 }
 

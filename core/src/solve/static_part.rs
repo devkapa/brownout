@@ -2447,6 +2447,98 @@ impl StaticPartitionSolver {
         b[pin.row] = pin.rhs;
     }
 
+    /// W6-A1 item 1, the full path's entry: every partition in `parts`
+    /// (the `Static` ones, `PartitionedSolver::full_solve`) stamped through
+    /// [`Self::stamp_iterate`] into one `full::LinearSystem` at its own
+    /// offset and Newton-iterated as one system (`full::assemble`), from 0 V
+    /// when `cold` (classic's first solve, `netV = {gnd: 0}`) or from the
+    /// published voltages. Returns one value per node, `NaN` where the node
+    /// is not an unknown of the full system, and the iterations run.
+    ///
+    /// Handled as the partitioned solve does: device kernels (their stamp
+    /// and `limit`), LED junctions, the exact source row (`apply_exact`),
+    /// IC drivers and pulls about the iterate, the second attempt with IC
+    /// supply slopes where a partition holds a free supply, the own-pin
+    /// slide's present pin (`apply_pin`), and the power holds in force (the
+    /// IC stamp reads them). One polish iteration when any partition holds a
+    /// kernel or a junction (a linear block's re-solve gives it again).
+    ///
+    /// Declined, each with its reason:
+    /// - a hub partition (`self.hubs`): its rail is solved by the hub's own
+    ///   sensitivity system (`solve_hub`), not by a stamp, so it is left out
+    ///   and its nodes read `NaN`. Exact mode (`NO_RAIL_SHORTCUT`) frees the
+    ///   rail, so the identity set's exact runs have none.
+    /// - deciding a power hold (W1c point 1a's flips, `hold_in`, `release_in`,
+    ///   `edge_hold`) and entering or leaving an own-pin slide: these decide
+    ///   state across solves; the full solve uses the state the partitioned
+    ///   solve left, and fails where its Newton does not converge under it.
+    #[cfg(any(test, feature = "full-test"))]
+    pub(crate) fn full_solve(
+        &self,
+        parts: &[usize],
+        now: f64,
+        drivers: &[Driver],
+        cold: bool,
+    ) -> Result<(Vec<f64>, u32), String> {
+        let blocks: Vec<usize> = parts
+            .iter()
+            .copied()
+            .filter(|&p| !self.partitions[p].is_empty() && self.hubs[p].is_none())
+            .collect();
+        let sizes: Vec<usize> = blocks.iter().map(|&p| self.partitions[p].len()).collect();
+        let x0: Vec<f64> = blocks
+            .iter()
+            .flat_map(|&p| {
+                self.partitions[p]
+                    .iter()
+                    .map(move |&n| if cold { 0.0 } else { self.voltages[n] })
+            })
+            .collect();
+        let polish = blocks
+            .iter()
+            .any(|&p| self.kernels_in(p).is_some() || !self.junctions[p].is_empty());
+        let retry_slopes = blocks.iter().any(|&p| self.holds_free_ic_supply[p]);
+        let bnd = Bnd::new(&self.voltages);
+        let mut stamp = |k: usize,
+                         x: &[f64],
+                         a: &mut [f64],
+                         b: &mut [f64],
+                         slopes: bool|
+         -> Result<(), String> {
+            let p = blocks[k];
+            let size = sizes[k];
+            let slopes = slopes && self.holds_free_ic_supply[p];
+            if self.kernels_in(p).is_some() {
+                self.stamp_iterate::<WithKernels>(p, size, a, b, now, drivers, x, slopes)?;
+            } else {
+                self.stamp_iterate::<NoKernels>(p, size, a, b, now, drivers, x, slopes)?;
+            }
+            self.apply_pin(p, size, a, b);
+            Ok(())
+        };
+        let mut limit = |k: usize, new: &mut [f64], old: Option<&[f64]>| -> bool {
+            match self.kernels_in(blocks[k]) {
+                Some(set) => set.limit(new, old, &bnd),
+                None => false,
+            }
+        };
+        let solved = crate::full::assemble::solve_blocks(
+            &sizes,
+            &x0,
+            polish,
+            retry_slopes,
+            &mut stamp,
+            &mut limit,
+        )?;
+        let mut out = vec![f64::NAN; self.voltages.len()];
+        for (k, &p) in blocks.iter().enumerate() {
+            for (l, &node) in self.partitions[p].iter().enumerate() {
+                out[node] = solved.x[solved.offsets[k] + l];
+            }
+        }
+        Ok((out, solved.iterations))
+    }
+
     /// The pinned row of a `size`-wide Jacobian term (`extra`) cleared.
     fn clear_pin_row(&self, p: usize, size: usize, extra: &mut [f64]) {
         if let Some(pin) = self.pin.filter(|pin| pin.p == p) {
@@ -5067,77 +5159,6 @@ fn step_rounding(factors: &lu::LuFactorization, a: &[f64], b: &[f64], z: &[f64],
         }
     }
     noise.into_iter().fold(0.0, f64::max)
-}
-
-
-// ---- W6-A1 item 1: the full path's entry (test-only) ----
-// Kept here, past the tests, so no shipped line moves: the shipped module
-// stays byte-identical (its panic locations carry line numbers).
-
-#[cfg(any(test, feature = "full-test"))]
-impl StaticPartitionSolver {
-    /// W6-A1 item 1, the full path's entry: every partition in `parts`
-    /// (the `Static` ones, `PartitionedSolver::full_solve`) stamped through
-    /// [`Self::stamp_iterate`] into one `full::LinearSystem` at its own
-    /// offset and Newton-iterated as one system (`full::assemble`), from 0 V
-    /// when `cold` (classic's first solve, `netV = {gnd: 0}`) or from the
-    /// published voltages. Returns one value per node, `NaN` where the node
-    /// is not an unknown of the full system, and the iterations run.
-    ///
-    /// Handled as the partitioned solve does: device kernels (their stamp
-    /// and `limit`), LED junctions, the exact source row (`apply_exact`),
-    /// IC drivers and pulls about the iterate, the second attempt with IC
-    /// supply slopes where a partition holds a free supply, the own-pin
-    /// slide's present pin (`apply_pin`), and the power holds in force (the
-    /// IC stamp reads them). One polish iteration when any partition holds a
-    /// kernel or a junction (a linear block's re-solve gives it again).
-    ///
-    /// Declined, each with its reason:
-    /// - a hub partition (`self.hubs`): its rail is solved by the hub's own
-    ///   sensitivity system (`solve_hub`), not by a stamp, so it is left out
-    ///   and its nodes read `NaN`. Exact mode (`NO_RAIL_SHORTCUT`) frees the
-    ///   rail, so the identity set's exact runs have none.
-    /// - deciding a power hold (W1c point 1a's flips, `hold_in`, `release_in`,
-    ///   `edge_hold`) and entering or leaving an own-pin slide: these decide
-    ///   state across solves; the full solve uses the state the partitioned
-    ///   solve left, and fails where its Newton does not converge under it.
-    #[cfg(any(test, feature = "full-test"))]
-    pub(crate) fn full_solve(&self, parts: &[usize], now: f64, drivers: &[Driver], cold: bool) -> Result<(Vec<f64>, u32), String> {
-        let blocks: Vec<usize> = parts.iter().copied().filter(|&p| !self.partitions[p].is_empty() && self.hubs[p].is_none()).collect();
-        let sizes: Vec<usize> = blocks.iter().map(|&p| self.partitions[p].len()).collect();
-        let x0: Vec<f64> = blocks.iter().flat_map(|&p| self.partitions[p].iter().map(move |&n| if cold { 0.0 } else { self.voltages[n] })).collect();
-        let polish = blocks.iter().any(|&p| self.kernels_in(p).is_some() || !self.junctions[p].is_empty());
-        let retry_slopes = blocks.iter().any(|&p| self.holds_free_ic_supply[p]);
-        let bnd = Bnd::new(&self.voltages);
-        let mut stamp = |k: usize, x: &[f64], a: &mut [f64], b: &mut [f64], slopes: bool| -> Result<(), String> {
-            let p = blocks[k];
-            let size = sizes[k];
-            let slopes = slopes && self.holds_free_ic_supply[p];
-            if self.kernels_in(p).is_some() {
-                self.stamp_iterate::<WithKernels>(p, size, a, b, now, drivers, x, slopes)?;
-            } else {
-                self.stamp_iterate::<NoKernels>(p, size, a, b, now, drivers, x, slopes)?;
-            }
-            self.apply_pin(p, size, a, b);
-            Ok(())
-        };
-        let mut limit = |k: usize, new: &mut [f64], old: Option<&[f64]>| -> bool {
-            match self.kernels_in(blocks[k]) {
-                Some(set) => set.limit(new, old, &bnd),
-                None => false,
-            }
-        };
-        let solved = crate::full::assemble::solve_blocks(&sizes, &x0, polish, retry_slopes, &mut stamp, &mut limit)?;
-        let mut out = vec![f64::NAN; self.voltages.len()];
-        for (k, &p) in blocks.iter().enumerate() {
-            for (l, &node) in self.partitions[p].iter().enumerate() {
-                out[node] = solved.x[solved.offsets[k] + l];
-            }
-        }
-        Ok((out, solved.iterations))
-    }
-
-
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----

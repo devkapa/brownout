@@ -30,13 +30,25 @@ unsafe fn system<'a>(h: *mut FullSystem) -> &'a mut FullSystem {
 /// # Safety
 /// Each pointer valid for its stated length.
 #[no_mangle]
-pub unsafe extern "C" fn full_amd_order(n: u32, adj_ptr: *const f64, adj_idx: *const f64, nnz: u32, out: *mut f64) -> i32 {
+pub unsafe extern "C" fn full_amd_order(
+    n: u32,
+    adj_ptr: *const f64,
+    adj_idx: *const f64,
+    nnz: u32,
+    out: *mut f64,
+) -> i32 {
     let n = n as usize;
-    let ptr: Vec<i32> = std::slice::from_raw_parts(adj_ptr, n + 1).iter().map(|&v| v as i32).collect();
+    let ptr: Vec<i32> = std::slice::from_raw_parts(adj_ptr, n + 1)
+        .iter()
+        .map(|&v| v as i32)
+        .collect();
     let idx: Vec<i32> = if nnz == 0 {
         Vec::new()
     } else {
-        std::slice::from_raw_parts(adj_idx, nnz as usize).iter().map(|&v| v as i32).collect()
+        std::slice::from_raw_parts(adj_idx, nnz as usize)
+            .iter()
+            .map(|&v| v as i32)
+            .collect()
     };
     match super::amd::amd_order(n, &ptr, &idx) {
         Ok(order) => {
@@ -189,7 +201,11 @@ pub unsafe extern "C" fn full_sys_solve(h: *mut FullSystem) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn full_sys_solve_rhs(h: *mut FullSystem, rhs: *const f64, len: u32) -> i32 {
     let entry = system(h);
-    let rhs = if len == 0 { &[][..] } else { std::slice::from_raw_parts(rhs, len as usize) };
+    let rhs = if len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(rhs, len as usize)
+    };
     match entry.sys.solve_rhs(rhs) {
         Ok(x) => publish(entry, x),
         Err(message) => {
