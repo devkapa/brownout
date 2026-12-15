@@ -116,12 +116,39 @@ fn winding_dcr(r: f64) -> f64 {
 /// injections out (the homogeneous solves).
 #[allow(clippy::too_many_arguments)]
 fn assemble(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, size: usize, big: usize, ideal: &[Option<usize>], s: &[f64], inj: bool, mat: &mut [f64], rhs: &mut [f64]) {
+    assemble_with(shape, Lin::Live(live_params), bnd, size, big, ideal, s, inj, mat, rhs);
+}
+
+/// A linear element's branch, `(pin_a, pin_b, g, injection)`, as
+/// `solve::linear_elements` hands it.
+type Branch = (DynPin, DynPin, f64, f64);
+
+/// Where [`assemble_with`] reads the linear elements: walked from the live
+/// parameters, or collected once for a step (LINEXP6: the Rosenbrock step
+/// assembles eight to twelve times over one set of parameters, and each walk
+/// allocated every device's stamp and looked its parameters up).
+enum Lin<'a> {
+    Live(&'a HashMap<usize, Vec<f64>>),
+    Pre(&'a [Branch]),
+}
+
+fn branches(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>) -> Vec<Branch> {
+    let mut out = Vec::new();
+    crate::solve::linear_elements(shape, live_params, |pa, pb, g, i| out.push((*pa, *pb, g, i)));
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_with(shape: &DynShape, lin: Lin<'_>, bnd: &Bnd, size: usize, big: usize, ideal: &[Option<usize>], s: &[f64], inj: bool, mat: &mut [f64], rhs: &mut [f64]) {
     mat.iter_mut().for_each(|v| *v = 0.0);
     rhs.iter_mut().for_each(|v| *v = 0.0);
     for l in 0..shape.n {
         mat[l * big + l] += crate::solve::static_part::NODE_RSHUNT_G;
     }
-    crate::solve::linear_elements(shape, live_params, |pa, pb, g, i| stamp_two_terminal(big, mat, rhs, pa, pb, g, if inj { i } else { 0.0 }, bnd));
+    match lin {
+        Lin::Live(live_params) => crate::solve::linear_elements(shape, live_params, |pa, pb, g, i| stamp_two_terminal(big, mat, rhs, pa, pb, g, if inj { i } else { 0.0 }, bnd)),
+        Lin::Pre(list) => list.iter().for_each(|(pa, pb, g, i)| stamp_two_terminal(big, mat, rhs, pa, pb, *g, if inj { *i } else { 0.0 }, bnd)),
+    }
     for (k, cap) in shape.capacitors.iter().enumerate() {
         let (pa, pb) = (&cap.pins[0], &cap.pins[1]);
         match ideal[k] {
@@ -583,7 +610,8 @@ pub(super) fn attempt_rosenbrock(
     let (mut aj, mut bj) = (vec![0.0; size * size], vec![0.0; size]);
     stamp_devices(shape, size, &mut aj, &mut bj, &y0[..size], &bnd0);
     let (mut key, mut rhs) = (vec![0.0; size * size], vec![0.0; size]);
-    assemble(shape, live_params, &zero, size, size, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
+    let lin = branches(shape, live_params);
+    assemble_with(shape, Lin::Pre(&lin), &zero, size, size, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
     key.iter_mut().zip(&aj).for_each(|(k, a)| *k += a);
     let hit = cache.as_ref().is_some_and(|c| c.big == size && c.n == n && c.key.iter().zip(&key).all(|(a, b)| a.to_bits() == b.to_bits()));
     if !hit {
@@ -595,7 +623,7 @@ pub(super) fn attempt_rosenbrock(
     // companions held at the start.
     let instant = |sys: &ExactSys, bnd: &Bnd| -> Option<(Vec<f64>, Vec<f64>)> {
         let (mut mat, mut y) = (vec![0.0; size * size], vec![0.0; size]);
-        assemble(shape, live_params, bnd, size, size, &ideal, &vec![0.0; n], true, &mut mat, &mut y);
+        assemble_with(shape, Lin::Pre(&lin), bnd, size, size, &ideal, &vec![0.0; n], true, &mut mat, &mut y);
         y.iter_mut().zip(&bj).for_each(|(v, b)| *v += b);
         sys.lu.as_ref()?.solve(&mut y).ok()?;
         let (mut b, mut io) = (vec![0.0; n], vec![0.0; n]);
@@ -622,7 +650,7 @@ pub(super) fn attempt_rosenbrock(
     // LINEXP4's polish, on until a solve moves nothing by 0.1 uV.
     let end_solve = |s: &[f64], guess: &[f64], polish: bool, iters: &mut u64| -> Option<Vec<f64>> {
         let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
-            assemble(shape, live_params, &bnd1, size, size, &ideal, s, true, a, b);
+            assemble_with(shape, Lin::Pre(&lin), &bnd1, size, size, &ideal, s, true, a, b);
             stamp_devices(shape, size, a, b, x, &bnd1);
         };
         let solved = match &shape.kernels {
