@@ -2943,7 +2943,7 @@ impl PartitionedSolver {
                     let done = (next - *v).abs() <= 1e-9 * (1.0 + next.abs());
                     *v = next;
                     if done {
-                        return v.is_finite().then(|| (*v * j.law.current(*v)).max(0.0));
+                        return v.is_finite().then(|| crate::devices::led::max0(*v * j.law.current(*v)));
                     }
                 }
                 None

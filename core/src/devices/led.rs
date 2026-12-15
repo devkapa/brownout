@@ -303,8 +303,20 @@ impl JunctionLaw {
         let v = if v_prev > self.vsat { self.vsat } else { v_prev };
         let e = (v / self.vtn).exp();
         let gd = (self.is * e) / self.vtn;
-        let id = self.is * (e - 1.0) + gd * (v_prev - self.vsat).max(0.0);
+        let id = self.is * (e - 1.0) + gd * max0(v_prev - self.vsat);
         (gd + GMIN_D, id - gd * v_prev)
+    }
+}
+
+/// RAMP17: `x.max(0.0)` as the libm `fmax` the wasm build calls computes
+/// it (`y` where `x` is NaN or below it, else `x`), without the call: an
+/// LED step's knot re-solves run it per Newton iteration.
+#[inline]
+pub(crate) fn max0(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        0.0
+    } else {
+        x
     }
 }
 
