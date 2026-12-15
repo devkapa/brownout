@@ -4066,6 +4066,13 @@ pub struct SteppedSolver {
     /// call can commit several (a catch-up before a discontinuity re-solve,
     /// the horizon clamp), and each is charged with its own.
     bills: Vec<(f64, f64)>,
+    /// BATRAIL7: the hub is a cell (not exact mode): each stepped hub
+    /// partition's trial bills the charge its integrator moves through the
+    /// rail terminal (`pend_charge`), and each commit hands it to the rail
+    /// solve, `(partition, its end, the charge)`, which charges SoC with it
+    /// in place of the draw held at the last solve (`hub::solve_rail`).
+    cell_hub: bool,
+    hub_bills: Vec<(usize, f64, f64)>,
     /// Exact mode's cell: its model (set at load) and its state as of the
     /// last stamp the owner set. Each committed step of the battery
     /// partition is charged here and restamps the source, since one call
@@ -4291,6 +4298,8 @@ impl SteppedSolver {
             defer: None,
             deferred: Vec::new(),
             bills: Vec::new(),
+            cell_hub: false,
+            hub_bills: Vec::new(),
             cell: None,
             hub_updates: Vec::new(),
             sensitivities: 0,
@@ -4433,6 +4442,21 @@ impl SteppedSolver {
     /// first ([`Self::bills`]).
     pub(crate) fn take_bills(&mut self) -> std::vec::Drain<'_, (f64, f64)> {
         self.bills.drain(..)
+    }
+
+    /// BATRAIL7: the hub is a cell outside exact mode ([`Self::cell_hub`]).
+    pub(crate) fn set_cell_hub(&mut self, on: bool) {
+        self.cell_hub = on;
+    }
+
+    pub(crate) fn cell_hub(&self) -> bool {
+        self.cell_hub
+    }
+
+    /// BATRAIL7: the stepped hub partitions' steps committed since the last
+    /// rail solve, oldest first ([`Self::hub_bills`]).
+    pub(crate) fn take_hub_bills(&mut self) -> Vec<(usize, f64, f64)> {
+        std::mem::take(&mut self.hub_bills)
     }
 
     /// The plans held back in this call, in the order they were held (tests
@@ -5687,6 +5711,8 @@ impl SteppedSolver {
         let charge = self.partitions[&p].pend_charge;
         if self.defer == Some(p) {
             self.bills.push((self.partitions[&p].pend_t, charge));
+        } else if self.cell_hub && self.exact.is_none() && self.partitions[&p].hub {
+            self.hub_bills.push((p, self.partitions[&p].pend_t, charge));
         }
         let reseeded = !self.partitions[&p].has_prev;
         // The charge copies the trial's knots; the observer, last, takes
@@ -6339,6 +6365,7 @@ impl SteppedSolver {
         self.rail_charge = self.window_rail_charge;
         self.deferred.clear();
         self.bills.clear();
+        self.hub_bills.clear();
         self.window = false;
         for (p, mut saved) in self.journal.drain(..) {
             if let Some(part) = self.partitions.get_mut(&p) {
@@ -6455,6 +6482,7 @@ impl SteppedSolver {
         self.rail_charge = snapshot.rail_charge;
         self.deferred.clear();
         self.bills.clear();
+        self.hub_bills.clear();
         for (p, s) in snapshot.partitions {
             if let Some(part) = self.partitions.get_mut(&p) {
                 part.x = s.x;
@@ -6995,6 +7023,8 @@ impl SteppedSolver {
         // Only a cell's charge is billed (`commit_partition`); a PSU's never
         // is, so its trial skips the source-current solves.
         let billed = exact.filter(|e| e.partition == p_idx && self.cell.is_some());
+        // BATRAIL7: a stepped hub partition on a cell's rail bills its draw.
+        let hub_billed = rail.filter(|_| self.cell_hub && exact.is_none() && self.partitions[&p_idx].hub);
         let cc = match (self.cc_held, &self.cc, self.partitions[&p_idx].hub, exact) {
             // A held rail's capacitors go on from where this partition's own
             // last step left them (ruling R68).
@@ -7831,6 +7861,53 @@ impl SteppedSolver {
                     return self.plan_step_cut(p_idx, horizon, drivers, live_params, voltages, cuts + 1, cut);
                 }
             }
+        }
+        // BATRAIL7 (ruling on BATRAIL6 item 3): a stepped hub partition on a
+        // cell's rail bills the charge its integrator moved through the rail
+        // terminal over the trial, in the same quadrature as the source's
+        // bill above (each capacitor's charge moves so), its draw read as
+        // `step_sens` reads it: the rail row's residual with the rail a
+        // boundary at the rail the step solved against. The rail solve
+        // charges SoC with it at the commit, in place of the draw it held.
+        if let Some(rail_node) = hub_billed {
+            let t0 = part.t;
+            let shape = &part.shape;
+            let n = shape.n;
+            let ctx = IcStampCtx { cc: None, exact: None, keep_lu: false, ..ic_ctx };
+            let draw = |at: f64, h_sub: f64, vc_from: &[f64], i_from: &[f64], x: &[f64], u: Option<f64>, m: Method| -> f64 {
+                let u = u.unwrap_or(voltages[rail_node]);
+                let bnd = ctx.bnd.at_time(ramps, at).with_ext(rail_node, n).hold_power_at(u);
+                let z: Vec<f64> = x[..n].iter().copied().chain(std::iter::once(u)).collect();
+                stamp_residual(n + 1, &z, |a, b| stamp_step(shape, live_params, h_sub, vc_from, i_from, m, &ctx, &bnd, n + 1, &z, a, b))[n]
+            };
+            let sub = |t_s: f64, h_sub: f64, vc_s: &[f64], i_s: &[f64], i0: f64, end: &StepResult| -> (f64, f64) {
+                match &end.stage {
+                    Some(st) => {
+                        let g = TRBDF2_GAMMA;
+                        let k = 1.0 / (g * (2.0 - g));
+                        let i_g = draw(t_s + st.h_g, st.h_g, vc_s, i_s, &st.x_g, st.u_g, Method::Trap);
+                        let i_1 = draw(t_s + h_sub, st.h_2, &st.vh, &st.i_g, &end.x, end.u, Method::Be);
+                        (k * 0.5 * st.h_g * (i0 + i_g) + st.h_2 * i_1, i_1)
+                    }
+                    None => {
+                        let i_1 = draw(t_s + h_sub, h_sub, vc_s, i_s, &end.x, end.u, method);
+                        let q = match method {
+                            Method::Be => i_1 * h_sub,
+                            Method::Trap => 0.5 * (i0 + i_1) * h_sub,
+                        };
+                        (q, i_1)
+                    }
+                }
+            };
+            let i_start = part.i_src;
+            (part.pend_charge, part.pend_i_src) = match &half {
+                Some(mid) => {
+                    let (q_a, i_mid) = sub(t0, h / 2.0, &vc0, &i_prev, i_start, mid);
+                    let (q_b, i_end) = sub(t0 + h / 2.0, h / 2.0, &mid.vc, &mid.i, i_mid, &accepted);
+                    (q_a + q_b, i_end)
+                }
+                None => sub(t0, h, &vc0, &i_prev, i_start, &accepted),
+            };
         }
         part.pend_dense.clear();
         #[cfg(test)]
@@ -10410,6 +10487,8 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.defer, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.deferred, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.bills, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cell_hub, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub_bills, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cell, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub_updates, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sensitivities, w); }

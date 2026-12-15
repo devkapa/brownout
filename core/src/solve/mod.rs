@@ -4200,6 +4200,10 @@ impl PartitionedSolver {
                 solver.stepped.set_cell(model, state);
             }
         }
+        // BATRAIL7: a cell's hub charges SoC with its stepped hub partitions'
+        // own charges (`SteppedSolver::cell_hub`).
+        let cell_hub = solver.exact.is_none() && solver.hub.as_ref().is_some_and(|h| h.battery().is_some());
+        solver.stepped.set_cell_hub(cell_hub);
         Ok(solver)
     }
 

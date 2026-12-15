@@ -1936,6 +1936,15 @@ pub struct RailState {
     pub held_i: f64,
     /// The closed-form terms at the last rail solve.
     pub held_cf: Vec<CfTerm>,
+    /// BATRAIL7: on a cell's rail, each stepped hub partition's part of
+    /// `held_i`, `(partition, draw at the solved rail, dI/du)`: the SoC
+    /// integral charges it until the partition's step commits, and then its
+    /// own integrator's charge over the step in its place (`owed`).
+    pub held_parts: Vec<(usize, f64, f64)>,
+    /// BATRAIL7: the charge each stepped hub partition's held part put on the
+    /// SoC integral since its step started, `(partition, charge)`: a commit's
+    /// bill (`SteppedSolver::take_hub_bills`) replaces it.
+    pub owed: Vec<(usize, f64)>,
     /// The pending `Rail` event's version (Rails point 4).
     pub version: u64,
     pub event_t: Option<f64>,
@@ -2435,11 +2444,16 @@ pub fn advance_soc(model: &BatteryModel, state: &BatteryState, held_i: f64, held
     if !(dt > 0.0) {
         return *state;
     }
+    model.advance(state, held_charge(held_i, held_cf, dt)).state
+}
+
+/// [`advance_soc`]'s charge over `dt`.
+pub fn held_charge(held_i: f64, held_cf: &[CfTerm], dt: f64) -> f64 {
     let mut q = held_i * dt;
     for term in held_cf {
         q += term.charge(dt);
     }
-    model.advance(state, q).state
+    q
 }
 
 /// The slope of `OCV(soc) * ocvScale` and of `R(soc)` just below `soc`, where
@@ -4172,6 +4186,8 @@ impl crate::snapshot::HeapBytes for RailState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.t_last, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_i, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_cf, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_parts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.owed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.version, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.event_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cap_seg, w); }

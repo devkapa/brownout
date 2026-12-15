@@ -199,7 +199,7 @@ impl Hub {
         (r > 0.0).then_some((e / r, 1.0 / r, e_dot / r))
     }
 
-    fn battery(&self) -> Option<&BatteryModel> {
+    pub(super) fn battery(&self) -> Option<&BatteryModel> {
         match &self.kind {
             HubKind::Battery(m) => Some(m),
             HubKind::Psu { .. } => None,
@@ -828,6 +828,8 @@ impl PartitionedSolver {
             t_last: start,
             held_i: 0.0,
             held_cf: Vec::new(),
+            held_parts: Vec::new(),
+            owed: Vec::new(),
             version: 0,
             event_t: None,
             cap_seg: None,
@@ -1630,12 +1632,21 @@ impl PartitionedSolver {
     /// rail capacitor whose rail had not reached the setpoint, the charge
     /// the capacitors keep (`tie_exit`).
     fn solve_rail(&mut self, now: f64) -> Result<(f64, bool, Option<f64>), String> {
-        // SoC first, from the draws held at the last solve.
+        // SoC first, from the draws held at the last solve; a stepped hub
+        // partition's part of them only until its step commits, then the
+        // charge its own integrator moved (BATRAIL7, `settle_hub_bills`).
         {
+            let bills = self.stepped.take_hub_bills();
             let hub = self.hub.as_mut().expect("a hub");
             if let HubKind::Battery(m) = &hub.kind {
                 let dt = now - hub.state.t_last;
-                hub.state.battery = cell_soc_after(m, &hub.state, dt);
+                hub.state.battery = if bills.is_empty() && hub.state.held_parts.is_empty() {
+                    cell_soc_after(m, &hub.state, dt)
+                } else {
+                    let (q, du) = cell_path_charge(m, &hub.state, dt).unwrap_or_else(|| (if dt > 0.0 { rails::held_charge(hub.state.held_i, &hub.state.held_cf, dt) } else { 0.0 }, 0.0));
+                    let held = if dt > 0.0 { m.advance(&hub.state.battery, q).state } else { hub.state.battery };
+                    rebill_soc(m, &held, settle_hub_bills(&mut hub.state, &bills, dt, du, now))
+                };
             }
             hub.state.t_last = now;
         }
@@ -1816,6 +1827,12 @@ impl PartitionedSolver {
         // The draws held over the next interval (Rails point 6).
         let (i_d, g_d) = direct.at(u);
         let held_i = hub.state.a_run + hub.state.g_run * u + i_d;
+        // BATRAIL7: each stepped hub partition's part of it, on a cell.
+        let held_parts: Vec<(usize, f64, f64)> = if self.stepped.cell_hub() {
+            hub.contrib.iter().enumerate().filter(|&(p, c)| c.active && c.b.is_none() && self.partition_kinds[p] == PartitionKind::Stepped).map(|(p, c)| (p, c.i + c.g * (u - c.u_p), c.g)).collect()
+        } else {
+            Vec::new()
+        };
         let held_cf: Vec<CfTerm> = terms.iter().map(|t| CfTerm { a: t.a + t.g * (u - t.u_seg), b: t.b_at(u), vc0: t.vc, inf: t.inf, f: t.f, w: t.w }).collect();
         // A draining cell's closed-form hub partitions follow its rail until
         // the next solve (ruling R15 (a), `rails::CellDrive`): `kappa` from the
@@ -1926,6 +1943,7 @@ impl PartitionedSolver {
         });
         hub.state.cell_path = cell_path;
         hub.state.held_i = held_i;
+        hub.state.held_parts = held_parts;
         hub.state.held_cf = held_cf;
         if moved {
             hub.state.u = u;
@@ -5184,6 +5202,16 @@ fn sort_dedup_memo(site: usize, mut v: Vec<f64>) -> Vec<f64> {
 /// charge after 1 s, 0.003 on the 10 uV band). Off the path, or with no
 /// internal resistance or with an esr pole, the held draws as before.
 fn cell_soc_after(m: &BatteryModel, state: &rails::RailState, dt: f64) -> crate::devices::battery::BatteryState {
+    if let Some((q, _)) = cell_path_charge(m, state, dt) {
+        return m.advance(&state.battery, q).state;
+    }
+    rails::advance_soc(m, &state.battery, state.held_i, &state.held_cf, dt)
+}
+
+/// [`cell_soc_after`]'s charge on the cell's coupled path, and the rail's
+/// integral off where it was solved, `integral (u - u0) dt`; `None` off the
+/// path (the held draws).
+fn cell_path_charge(m: &BatteryModel, state: &rails::RailState, dt: f64) -> Option<(f64, f64)> {
     let soc = state.battery.soc;
     let r = m.resistance(soc);
     if let (Some((u0, modes)), true) = (state.cell_path.as_ref().and_then(|p| p.modes.as_deref().map(|modes| (p.u0, modes))), r > 0.0 && dt > 0.0) {
@@ -5192,11 +5220,64 @@ fn cell_soc_after(m: &BatteryModel, state: &rails::RailState, dt: f64) -> crate:
             let (de, _) = rails::soc_slopes(m, soc);
             let e_dot = -de * i0.max(0.0) / m.capacity_coulombs();
             let du: f64 = modes.modes.iter().map(|&(k, s)| s * rails::phi_integral(k, dt)).sum();
-            let q = i0 * dt + (0.5 * e_dot * dt * dt - du) / r;
-            return m.advance(&state.battery, q).state;
+            return Some((i0 * dt + (0.5 * e_dot * dt * dt - du) / r, du));
         }
     }
-    rails::advance_soc(m, &state.battery, state.held_i, &state.held_cf, dt)
+    None
+}
+
+/// BATRAIL7 (ruling on BATRAIL6 item 3): the stepped hub partitions' bills
+/// against what their held parts put on the SoC integral. Each held part's
+/// charge over the interval (`dt`, the rail `du` off where it was solved)
+/// is owed to its partition's step; a step's commit bills the charge its
+/// own integrator moved through the rail terminal (`SteppedSolver::
+/// hub_bills`), which replaces what its held part put on SoC since the step
+/// started. Returns that correction. A commit before `now` leaves the held
+/// part past its end owed to the next step. Held, the cell drained what the
+/// draw at the last solve drew across the whole step (a left rectangle):
+/// an RC's decaying draw on a 1e-5 Ah cell drained 6.5e-6 of SoC more than
+/// the cell delivered by 30 ms.
+fn settle_hub_bills(state: &mut rails::RailState, bills: &[(usize, f64, f64)], dt: f64, du: f64, now: f64) -> f64 {
+    let share = |d: f64, g: f64| if dt > 0.0 { d * dt + g * du } else { 0.0 };
+    for &(p, d, g) in &state.held_parts {
+        let q = share(d, g);
+        match state.owed.iter_mut().find(|o| o.0 == p) {
+            Some(o) => o.1 += q,
+            None => state.owed.push((p, q)),
+        }
+    }
+    let mut q = 0.0;
+    for &(p, t1, charge) in bills {
+        let past = match state.held_parts.iter().find(|h| h.0 == p) {
+            Some(&(_, d, g)) if t1 < now && dt > 0.0 => share(d, g) * (now - t1.max(state.t_last)) / dt,
+            _ => 0.0,
+        };
+        let owed = state.owed.iter().position(|o| o.0 == p).map_or(0.0, |k| state.owed.swap_remove(k).1);
+        q += charge - (owed - past);
+        if past != 0.0 {
+            state.owed.push((p, past));
+        }
+    }
+    q
+}
+
+/// BATRAIL8: a cell's state after [`settle_hub_bills`]'s correction `fix`. A
+/// positive one drains as any draw does; a negative one hands back charge the
+/// held parts drained beyond what their steps moved (a decaying draw held at
+/// its start over a long step), which is no reverse current: through
+/// [`BatteryModel::advance`] a primary cell would refuse it (`rejected`), and
+/// a 1e-5 Ah cell under an RC stepped to 2.5 ms stops kept 6.5e-5 of SoC too
+/// little by 30 ms. Never more than the cell has discharged.
+fn rebill_soc(m: &BatteryModel, state: &crate::devices::battery::BatteryState, fix: f64) -> crate::devices::battery::BatteryState {
+    if fix > 0.0 {
+        return m.advance(state, fix).state;
+    }
+    let back = (-fix).min(state.discharged);
+    let capacity = m.capacity_coulombs();
+    if !(back > 0.0) || !(capacity > 0.0) {
+        return *state;
+    }
+    crate::devices::battery::BatteryState { soc: (state.soc + back / capacity).min(1.0), discharged: state.discharged - back, rejected: state.rejected }
 }
 
 /// Whether `driver` of `ic` can have a branch [`PartitionedSolver::direct_at`]

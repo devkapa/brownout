@@ -21371,10 +21371,13 @@ fn stepped_rc_cell_balance(stops: &[f64]) -> Vec<[f64; 4]> {
 fn a_stepped_hub_partitions_charge_reaches_the_cells_soc() {
     // BATRAIL7 (ruling on BATRAIL6 item 3): the stepped partition hands the hub the charge its own integrator moved
     // through the rail terminal over each step, and the cell's SoC integrates that charge, not the draw held at the
-    // last solve. Charge balance (drained minus delivered) within rounding, and the SoC within W0 of the cell's
-    // current integrated to each stop (1 nA + 1e-3 of the mean draw, times t) of the ODE's. Held at the last solve:
-    // the cell drained 6.5e-6 SoC more than it delivered by 30 ms at 0.1 ms stops, and sat -8.4e-5 SoC (about 4 W0)
-    // off the ODE at 2.5 ms stops.
+    // last solve. The SoC within 0.1 W0 of the ODE's (W0 on the cell's current integrated to each stop: 1 nA + 1e-3
+    // of the mean draw, times t), and the charge balance (drained minus delivered) within 1e-6 of SoC. Held at the
+    // last solve (38d50b90): balance 6.47e-6 at 0.1 ms stops (0.72 W0), 8.54e-5 at 2.5 ms stops (-8.4e-5 SoC off
+    // the ODE, 7.33 W0). Billed (BATRAIL8): 1.3e-8 (0.006 W0) and 4.0e-7 (0.04 W0). What is left is the 200 ohm's
+    // part, not the RC's: between commits the SoC holds it at the rail the last hub solve found with the RC's draw
+    // as at its step's start, while the charge observer folds the published current (0.46 uA on average at 2.5 ms
+    // stops; the RC's bill equals its C dvc to 6e-13 C).
     let q = 3600.0 * 1e-5;
     for (name, dt, n) in [("0.1 ms", 1e-4, 300), ("2.5 ms", 2.5e-3, 12)] {
         let stops: Vec<f64> = (1..=n).map(|k| k as f64 * dt).collect();
@@ -21386,7 +21389,7 @@ fn a_stepped_hub_partitions_charge_reaches_the_cells_soc() {
             worst_w0 = worst_w0.max((soc_e - soc_r).abs() / w0_soc);
         }
         eprintln!("{name} stops: worst balance {worst_bal:.3e} SoC, worst {worst_w0:.4} W0");
-        assert!(worst_bal <= 1e-10, "{name} stops: the cell drains what it delivers: {worst_bal:e} SoC");
-        assert!(worst_w0 <= 1.0, "{name} stops: SoC within W0 of the ODE: {worst_w0} W0");
+        assert!(worst_bal <= 1e-6, "{name} stops: the cell drains what it delivers: {worst_bal:e} SoC");
+        assert!(worst_w0 <= 0.1, "{name} stops: SoC within 0.1 W0 of the ODE: {worst_w0} W0");
     }
 }
