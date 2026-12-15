@@ -477,6 +477,226 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     Some((end, mid))
 }
 
+/// LINEXP5: whether a partition holding a winding and a junction (or a
+/// kernel) may take the exponential Rosenbrock-Euler step
+/// ([`attempt_rosenbrock`]): as [`qualifies`], with the junctions and kernels
+/// allowed, and no esr-0 capacitor (its MNA branch is not the device stamps'
+/// layout).
+pub(super) fn rosenbrock_qualifies(shape: &DynShape, ic_ctx: &IcStampCtx, n_states: usize) -> bool {
+    #[cfg(test)]
+    if ROSENBROCK_OFF.with(|f| f.get()) || std::env::var_os("ROSENBROCK_OFF").is_some() {
+        return false;
+    }
+    let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
+    (!shape.inductors.is_empty() || !shape.coupled.is_empty())
+        && shape.iterates()
+        && shape.thermistors.is_empty()
+        && shape.capacitors.iter().all(|c| c.esr > 0.0)
+        && n == n_states
+        && n <= modal::MAX_N
+        && ic_ctx.cc.is_none()
+        && ic_ctx.rail.is_none()
+        && ic_ctx.exact.is_none()
+        && !ic_ctx.free_supply
+        && !ic_ctx.keep_lu
+        && ic_ctx.bnd.ext.is_none()
+        && ic_ctx.bnd.lin.is_none()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: no Rosenbrock step (fail-first runs).
+    pub(super) static ROSENBROCK_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test seam: Rosenbrock steps accepted.
+    pub(super) static ROSENBROCK_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The defect's share of W0 per step. P0MAG5 npn boards against the lx4
+/// 0.5 us references (10 s ops): at W0 / 8 the motor read 2.28 W0 (L1, stop
+/// 80) at 104422 Mops; at W0 / 32, 0.975 W0 at 133402 Mops (boost 0.043 W0
+/// at 106645, relay 0.001 at 449).
+const TOL_DIV: f64 = 32.0;
+#[cfg(test)]
+fn tol_div() -> f64 {
+    std::env::var("ROSEN_TOLDIV").ok().and_then(|v| v.parse().ok()).unwrap_or(TOL_DIV)
+}
+#[cfg(not(test))]
+fn tol_div() -> f64 {
+    TOL_DIV
+}
+
+
+/// The junctions' and kernels' Newton companions at `x`.
+fn stamp_devices(shape: &DynShape, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
+    crate::solve::stamp_junctions(&shape.junctions, size, a, b, x, bnd);
+    crate::solve::stamp_shape_kernels(shape, size, a, b, x, bnd);
+}
+
+/// A device stamp entry's regime: conducting above 1e-9 S.
+fn regime(g: f64) -> bool {
+    g.abs() > 1e-9
+}
+
+/// LINEXP5 (DESIGN.md option A): the exponential Rosenbrock-Euler step of a
+/// partition holding a winding and a junction over `[t0, t0 + h]` from the
+/// committed states `s0` and unknowns `y0`. The junctions and kernels are
+/// linearised at `y0` (their Newton companions, boundary at `t0`) into the
+/// winding network's `h -> 0` system, `s' = A0 s + b0(t)`, which the modal
+/// kernel steps exactly; the end's unknowns are Newton's on the nonlinear
+/// network at the end states (warm from the linear prediction, polished until
+/// a solve moves nothing by 0.1 uV, as LINEXP4's loop), so the published
+/// currents close KCL. The error is the end defect, `(h / 2) |F(s1) - A0 s1 -
+/// b0(t1)|` per state against W0 / `TOL_DIV` (a winding current 1 nA + 1e-3 |i|, a
+/// capacitor voltage 100 uV + 1e-3 |v|), returned as a ratio (at most 1 to
+/// accept). `None` declines the step to the trapezoid pair: a moving
+/// boundary, a system the modal kernel cannot certify, an end Newton that
+/// does not converge, or a device stamp entry that crossed 1e-9 S (a
+/// junction switching inside the step: the trapezoid pair and its crossing
+/// search take the edge).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attempt_rosenbrock(
+    cache: &mut Option<Box<ExactSys>>,
+    shape: &DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    ic_ctx: &IcStampCtx,
+    n_values: usize,
+    t0: f64,
+    h: f64,
+    s0: &[f64],
+    y0: &[f64],
+    iters: &mut u64,
+) -> Option<(StepResult, f64)> {
+    if !(h > 0.0) || !h.is_finite() || ic_ctx.ramps.is_some_and(|r| r.any_ramping()) {
+        return None;
+    }
+    let size = shape.n;
+    let n = s0.len();
+    if y0.len() < size {
+        return None;
+    }
+    let ideal = vec![None; shape.capacitors.len()];
+    let zeros = vec![0.0; n_values];
+    let zero = Bnd::new(&zeros);
+    let t1 = t0 + h;
+    let (bnd0, bnd1) = (ic_ctx.bnd.at_time(ic_ctx.ramps, t0), ic_ctx.bnd.at_time(ic_ctx.ramps, t1));
+    // The devices' companions at the step's start.
+    let (mut aj, mut bj) = (vec![0.0; size * size], vec![0.0; size]);
+    stamp_devices(shape, size, &mut aj, &mut bj, &y0[..size], &bnd0);
+    let (mut key, mut rhs) = (vec![0.0; size * size], vec![0.0; size]);
+    assemble(shape, live_params, &zero, size, size, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
+    key.iter_mut().zip(&aj).for_each(|(k, a)| *k += a);
+    let hit = cache.as_ref().is_some_and(|c| c.big == size && c.n == n && c.key.iter().zip(&key).all(|(a, b)| a.to_bits() == b.to_bits()));
+    if !hit {
+        *cache = Some(Box::new(ExactSys::build(shape, live_params, key, size, size, n, &ideal, &zero)));
+    }
+    let sys = cache.as_deref_mut()?;
+    sys.modal.as_ref()?;
+    // The unknowns at zero states and the forcing at `bnd`, the devices'
+    // companions held at the start.
+    let instant = |sys: &ExactSys, bnd: &Bnd| -> Option<(Vec<f64>, Vec<f64>)> {
+        let (mut mat, mut y) = (vec![0.0; size * size], vec![0.0; size]);
+        assemble(shape, live_params, bnd, size, size, &ideal, &vec![0.0; n], true, &mut mat, &mut y);
+        y.iter_mut().zip(&bj).for_each(|(v, b)| *v += b);
+        sys.lu.as_ref()?.solve(&mut y).ok()?;
+        let (mut b, mut io) = (vec![0.0; n], vec![0.0; n]);
+        derive(shape, bnd, size, &ideal, &y, &vec![0.0; n], &mut b, &mut io);
+        b.iter().all(|v| v.is_finite()).then_some((y, b))
+    };
+    let (_, b0) = instant(sys, &bnd0)?;
+    let (y1, b1) = instant(sys, &bnd1)?;
+    let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
+    let mut s1 = vec![0.0; n];
+    {
+        let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
+        md.at(s0, &b0, &du, h, ws, &mut s1).ok()?;
+    }
+    if !s1.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // The linear prediction at the end states.
+    let mut y_lin = y1;
+    for (r, yr) in y_lin.iter_mut().enumerate() {
+        *yr += (0..n).map(|k| sys.xs[r * n + k] * s1[k]).sum::<f64>();
+    }
+    // The end: Newton on the nonlinear network at the end states, then
+    // LINEXP4's polish, on until a solve moves nothing by 0.1 uV.
+    let end_solve = |s: &[f64], guess: &[f64], iters: &mut u64| -> Option<Vec<f64>> {
+        let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
+            assemble(shape, live_params, &bnd1, size, size, &ideal, s, true, a, b);
+            stamp_devices(shape, size, a, b, x, &bnd1);
+        };
+        let solved = match &shape.kernels {
+            Some(set) => newton::solve_limited_on(size, size, guess, false, false, None, &mut stamp, |new, old| set.limit(new, old, &bnd1)),
+            None => newton::solve_keeping_factors_on(size, size, guess, false, false, None, &mut stamp),
+        };
+        let (mut r, _) = solved.ok()?;
+        *iters += r.iterations as u64;
+        if !r.converged {
+            return None;
+        }
+        const POLISH_SETTLED: f64 = 1e-7;
+        let more = if shape.kernels.is_some() { 64 } else { 4 };
+        for _ in 0..more {
+            let (next, _) = newton::solve_keeping_factors_on(size, size, &r.x, true, false, None, &mut stamp).ok()?;
+            *iters += next.iterations as u64;
+            let moved = next.x.iter().zip(&r.x).any(|(a, b)| (a - b).abs() > POLISH_SETTLED + 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0));
+            r.x = next.x;
+            if !moved {
+                break;
+            }
+        }
+        r.x.iter().all(|v| v.is_finite()).then_some(r.x)
+    };
+    let mut y_end = end_solve(&s1, &y_lin, iters)?;
+    let (mut ds, mut ds_lin, mut i_end, mut io) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    derive(shape, &bnd1, size, &ideal, &y_end, &s1, &mut ds, &mut i_end);
+    derive(shape, &bnd1, size, &ideal, &y_lin, &s1, &mut ds_lin, &mut io);
+    let nc = shape.capacitors.len();
+    let mut ratio = 0.0f64;
+    for k in 0..n {
+        let tol = (if k < nc { 100e-6 + 1e-3 * s1[k].abs() } else { 1e-9 + 1e-3 * s1[k].abs() }) / tol_div();
+        ratio = ratio.max(0.5 * h * (ds[k] - ds_lin[k]).abs() / tol);
+    }
+    if !ratio.is_finite() {
+        return None;
+    }
+    // EXPRB32's correction: `2 h phi3(h A0) d`, the defect `d` grown as
+    // `(t / h)^2` over the step through the linear system (the forcing taken
+    // in four straight pieces, 3 % off the square's integral, a correction to
+    // a correction). It makes the step third order locally; the estimate above
+    // stays the uncorrected step's, so the control is conservative. Without
+    // it the freewheel's winding current fell 1.6 W0 behind by its knee.
+    let d: Vec<f64> = ds.iter().zip(&ds_lin).map(|(a, b)| a - b).collect();
+    let mut z = vec![0.0; n];
+    {
+        let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
+        const PIECES: usize = 4;
+        let dt = h / PIECES as f64;
+        let mut next = vec![0.0; n];
+        for j in 0..PIECES {
+            let (fa, fb) = ((j as f64 / PIECES as f64).powi(2), ((j + 1) as f64 / PIECES as f64).powi(2));
+            let c0: Vec<f64> = d.iter().map(|v| v * fa).collect();
+            let c1: Vec<f64> = d.iter().map(|v| v * (fb - fa) / dt).collect();
+            md.at(&z, &c0, &c1, dt, ws, &mut next).ok()?;
+            z.copy_from_slice(&next);
+        }
+    }
+    s1.iter_mut().zip(&z).for_each(|(s, c)| *s += c);
+    y_end = end_solve(&s1, &y_end, iters)?;
+    derive(shape, &bnd1, size, &ideal, &y_end, &s1, &mut ds, &mut i_end);
+    // A device that switched inside the step: the trapezoid pair takes it.
+    let (mut aj1, mut bj1) = (vec![0.0; size * size], vec![0.0; size]);
+    stamp_devices(shape, size, &mut aj1, &mut bj1, &y_end, &bnd1);
+    if aj.iter().zip(&aj1).any(|(a, b)| regime(*a) != regime(*b)) {
+        return None;
+    }
+    if !i_end.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let step = StepResult { x: y_end, vc: s1, i: i_end, lu: None, u: None, rail_q: None, stage: None, two: None, own: None, rail_gain: None, fine_end: None };
+    Some((step, ratio))
+}
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for ExactSys {

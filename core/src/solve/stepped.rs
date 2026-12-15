@@ -65,6 +65,13 @@ use std::collections::HashMap;
 
 #[path = "linexp.rs"]
 mod linexp;
+/// LINEXP5 test seams: no Rosenbrock step on this thread while `off`, and the
+/// Rosenbrock steps this thread has accepted (reset by `off`).
+#[cfg(test)]
+pub(crate) fn rosenbrock_seam(off: bool) -> u64 {
+    linexp::ROSENBROCK_OFF.with(|f| f.set(off));
+    linexp::ROSENBROCK_STEPS.with(|c| c.replace(0))
+}
 
 use crate::devices::{self, passives};
 use crate::digital;
@@ -7286,6 +7293,19 @@ impl SteppedSolver {
             linexp_h
         };
         let mut linexp_step = if linexp_ok { linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, linexp_h, &part.vc) } else { None };
+        // LINEXP5: a partition holding a winding and a junction, with no IC
+        // pin, watch or hold on it, tries the exponential Rosenbrock-Euler
+        // step (`linexp::attempt_rosenbrock`) at the controller's `h` first,
+        // shortened on its end defect; a declined step (a junction switching
+        // inside it, a moving boundary) takes the trapezoid pair below.
+        let mut rosenbrock_ok = !linexp_ok
+            && part.watches.is_empty()
+            && !part.regimes
+            && !held_here
+            && linexp::rosenbrock_qualifies(&part.shape, &ic_ctx, part.vc.len())
+            && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        let mut rosenbrock_taken = false;
+        let mut rosenbrock_tries = 0;
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
         #[cfg(test)]
@@ -7317,6 +7337,31 @@ impl SteppedSolver {
                 half = Some(mid);
                 growth = Some(0.0);
                 break;
+            }
+            #[cfg(test)]
+            if fixed_h.is_some() {
+                rosenbrock_ok = false;
+            }
+            if rosenbrock_ok {
+                match linexp::attempt_rosenbrock(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, h, &vc0, &x0, &mut part.newton_iterations) {
+                    Some((step, r)) if r <= 1.0 => {
+                        #[cfg(test)]
+                        linexp::ROSENBROCK_STEPS.with(|c| c.set(c.get() + 1));
+                        ratio = r;
+                        accepted = step;
+                        half = None;
+                        growth = None;
+                        rosenbrock_taken = true;
+                        break;
+                    }
+                    Some((_, r)) => {
+                        h = (h * next_step_factor(r, Method::Be).clamp(0.2, 0.9)).max(H_MIN);
+                        rosenbrock_tries += 1;
+                        rosenbrock_ok = rosenbrock_tries < 4 && h > 4.02 * H_MIN;
+                        continue;
+                    }
+                    None => rosenbrock_ok = false,
+                }
             }
             let attempt = if holding && held_table.get().is_none() {
                 attempt_held(&mut part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, &mut ends)
@@ -7421,6 +7466,10 @@ impl SteppedSolver {
             part.changing = ratio * (H_MAX / h).powi(order_exp) > QUIET_FRACTION;
         }
         part.h = (h * next_step_factor(growth.unwrap_or(ratio), if trb { Method::Trap } else { method })).clamp(H_MIN, if part.changing { ACTIVE_H_MAX } else { H_MAX });
+        // LINEXP5: the Rosenbrock step is order 1 in its defect.
+        if rosenbrock_taken {
+            part.h = (h * next_step_factor(ratio, Method::Be)).clamp(H_MIN, if part.changing { ACTIVE_H_MAX } else { H_MAX });
+        }
         // EDGE: the next step is held to the allowance of every crossing its
         // watched nodes approach (`crossing_time_ratio`): `h` scaled by the
         // ratio's `-1/p` power. A cap, never a rejection, and never below
