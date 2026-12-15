@@ -2543,7 +2543,6 @@ impl StaticPartitionSolver {
     /// W6-A2's stability screen: each block of `parts` (as [`Self::full_solve`]
     /// takes them) stamped about the present voltages, as one dense
     /// block-diagonal row-major matrix over the returned nodes.
-    #[cfg(any(test, feature = "full-test"))]
     pub(crate) fn dc_jacobian(&self, parts: &[usize], now: f64, drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
         let blocks: Vec<usize> = parts.iter().copied().filter(|&p| !self.partitions[p].is_empty() && self.hubs[p].is_none()).collect();
         let nodes: Vec<usize> = blocks.iter().flat_map(|&p| self.partitions[p].iter().copied()).collect();
@@ -2570,7 +2569,6 @@ impl StaticPartitionSolver {
 
     /// W6-A2's escape kick: `v[node]` written over every node of `parts`'
     /// partitions as their next warm start; returns the nodes written.
-    #[cfg(any(test, feature = "full-test"))]
     pub(crate) fn dc_seed(&mut self, parts: &[usize], v: &[f64]) -> Vec<usize> {
         let mut written = Vec::new();
         for &p in parts {

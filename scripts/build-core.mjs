@@ -129,6 +129,9 @@ const EXPECTED_FUNCTION_EXPORTS = [
   // W2c: load carry-forward (core/README.md, "Carry").
   "bo_engine_carry_take",
   "bo_engine_carry_ptr",
+  // W6-A2: the DC operating point (core/README.md, "DC operating point").
+  "bo_engine_dc_operating_point",
+  "bo_engine_dc_op_ptr",
   // W2b: the observer (core/README.md, "Acquisition").
   "bo_engine_acquire",
   "bo_engine_acquire_take",

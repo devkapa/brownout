@@ -269,11 +269,16 @@ struct Counters {
 
 /// The carry a scratch load may take: a board record is dropped (a load
 /// claims the live board it names, `carry::release_loaded_boards`).
-fn scratch_carry(carry: &[f64]) -> Vec<f64> {
+/// For the DC program (`dc`), an integrator's record goes too: its device is
+/// a resistor there, which carries none.
+fn scratch_carry(program: &Program, carry: &[f64], dc: bool) -> Vec<f64> {
+    let integrator = |device: usize| {
+        program.devices.get(device).is_some_and(|d| matches!(d.kind, kinds::CAPACITOR | kinds::INDUCTOR | kinds::COUPLED_INDUCTOR))
+    };
     let mut out = Vec::with_capacity(carry.len());
     if let Ok(records) = crate::carry::records(carry) {
         for r in records {
-            if r.family != crate::carry::FAMILY_BOARD {
+            if r.family != crate::carry::FAMILY_BOARD && !(dc && integrator(r.device)) {
                 out.extend([r.device as f64, r.family as f64, r.version as f64, r.values.len() as f64]);
                 out.extend_from_slice(r.values);
             }
@@ -317,7 +322,7 @@ impl Rung {
         let pta = !dc;
         let mut dc = if dc { dc_program(program, scale).ok()? } else { program.clone() };
         dc.options.no_solution_cache = true;
-        dc.carry = scratch_carry(&dc.carry);
+        dc.carry = scratch_carry(program, &program.carry, !pta);
         let overlay = dc.devices.len();
         for node in 1..dc.node_count {
             dc.devices.push(Device {
@@ -1065,6 +1070,7 @@ mod tests {
         assert!(live.voltages()[2] < 4.0, "mid-charge before the OP");
         let op = dc_operating_point(&mut live, &p, None);
         assert!(op.converged);
+        assert_eq!(op.method, Method::Direct, "the live carry's capacitor record must not sink the DC program's load");
         assert_eq!(live.time().to_bits(), t.to_bits(), "the clock is kept");
         w0_v("cap node after commit", live.voltages()[2], 5.0);
         live.advance(t + 1e-3).expect("advance after the OP");

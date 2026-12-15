@@ -234,7 +234,6 @@ pub trait PartitionSolver {
     /// applied), as one dense row-major matrix over the returned nodes, for
     /// the operating point's stability screen. Reads the solver's state and
     /// changes none of it.
-    #[cfg(any(test, feature = "full-test"))]
     fn dc_jacobian(&self, _now: f64, _drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
         Err("full: this solver has no full path".to_string())
     }
@@ -242,7 +241,6 @@ pub trait PartitionSolver {
     /// W6-A2: writes `v[node]` over every static partition's node as the
     /// next solve's warm start (the escape kick of the operating point's
     /// stability screen). Nothing is re-solved here.
-    #[cfg(any(test, feature = "full-test"))]
     fn dc_seed(&mut self, _v: &[f64]) -> Result<(), String> {
         Err("full: this solver has no full path".to_string())
     }
@@ -944,12 +942,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
         (**self).full_solve(now, drivers, cold)
     }
 
-    #[cfg(any(test, feature = "full-test"))]
     fn dc_jacobian(&self, now: f64, drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
         (**self).dc_jacobian(now, drivers)
     }
 
-    #[cfg(any(test, feature = "full-test"))]
     fn dc_seed(&mut self, v: &[f64]) -> Result<(), String> {
         (**self).dc_seed(v)
     }
@@ -6390,7 +6386,6 @@ impl PartitionSolver for PartitionedSolver {
         Ok((x, iterations))
     }
 
-    #[cfg(any(test, feature = "full-test"))]
     fn dc_jacobian(&self, now: f64, drivers: &[Driver]) -> Result<(Vec<usize>, Vec<f64>), String> {
         let parts: Vec<usize> = (0..self.partition_kinds.len())
             .filter(|&p| self.partition_kinds[p] == PartitionKind::Static)
@@ -6398,7 +6393,6 @@ impl PartitionSolver for PartitionedSolver {
         self.static_solver.dc_jacobian(&parts, now, drivers)
     }
 
-    #[cfg(any(test, feature = "full-test"))]
     fn dc_seed(&mut self, v: &[f64]) -> Result<(), String> {
         let parts: Vec<usize> = (0..self.partition_kinds.len())
             .filter(|&p| self.partition_kinds[p] == PartitionKind::Static)

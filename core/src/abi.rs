@@ -712,6 +712,61 @@ pub extern "C" fn bo_engine_carry_ptr(h: u32) -> *const f64 {
 /// takes (`0`: 2^20). `interval == 0` disarms. `0`, or `-5` for an unusable
 /// handle, `-8` for a malformed node buffer, a node out of range, a
 /// non-finite origin, or an interval negative or not finite.
+std::thread_local! {
+    /// The last `bo_engine_dc_operating_point`'s result (see there).
+    static DC_OP_RESULT: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// W6-A2: classic's `dcOperatingPoint` on engine `h`, whose loaded program
+/// the host passes again (`ptr`, `len_f64`: the same encoding as
+/// `bo_engine_load`; the engine keeps no copy). `max_outer` is classic's
+/// `maxOuterRegimeIters` (NaN for the default). The ladder runs on scratch
+/// engines; on success `h` is reloaded at the point with its clock kept
+/// (its snapshots stay valid), on failure it is untouched. Returns the
+/// result's length (read through `bo_engine_dc_op_ptr`): `[converged,
+/// method (0 direct, 1 gmin, 2 source, 3 pseudo-transient), iterations,
+/// regimeIterations, n, v x n]`, `v` one voltage per node as
+/// `bo_engine_node_voltages`; a negative code for a bad handle or program.
+#[no_mangle]
+pub extern "C" fn bo_engine_dc_operating_point(h: u32, ptr: *const f64, len_f64: u32, max_outer: f64) -> i32 {
+    let handles = HANDLES.get();
+    let engine = match slot_mut(handles, h) {
+        Some(HandleState::Loaded(engine, _)) => engine,
+        _ => return fail(&BoError::bad_handle(format!("engine handle {h}: unknown or no program loaded"))),
+    };
+    if ptr.is_null() {
+        return fail(&BoError::malformed("program pointer is null"));
+    }
+    // SAFETY: as `bo_engine_load`.
+    let data = unsafe { std::slice::from_raw_parts(ptr, len_f64 as usize) };
+    let program = match Program::parse(data) {
+        Ok(p) => p,
+        Err(err) => return fail(&err),
+    };
+    let requested = if max_outer.is_nan() { None } else { Some(max_outer) };
+    let op = crate::full::dcop::dc_operating_point(engine, &program, requested);
+    let method = match op.method {
+        crate::full::dcop::Method::Direct => 0.0,
+        crate::full::dcop::Method::Gmin => 1.0,
+        crate::full::dcop::Method::Source => 2.0,
+        crate::full::dcop::Method::PseudoTransient => 3.0,
+    };
+    DC_OP_RESULT.with(|r| {
+        let mut r = r.borrow_mut();
+        r.clear();
+        r.extend([if op.converged { 1.0 } else { 0.0 }, method, op.iterations as f64, op.regime_iterations as f64, op.voltages.len() as f64]);
+        r.extend_from_slice(&op.voltages);
+        r.len() as i32
+    })
+}
+
+/// The buffer of the last [`bo_engine_dc_operating_point`], valid until the
+/// next such call.
+#[no_mangle]
+pub extern "C" fn bo_engine_dc_op_ptr() -> *const f64 {
+    DC_OP_RESULT.with(|r| r.borrow().as_ptr())
+}
+
 #[no_mangle]
 pub extern "C" fn bo_engine_acquire(h: u32, nodes: *const f64, n: u32, origin: f64, interval: f64, limit: u32) -> i32 {
     let handles = HANDLES.get();
