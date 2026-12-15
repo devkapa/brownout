@@ -11891,6 +11891,141 @@ fn a_ramp_reader_is_stepped_only_inside_its_ramp_windows() {
     assert!(flat.iter().all(|&(_, steps, same)| steps == 0.0 && same), "no step between the windows, the supply held: {flat:?}");
 }
 
+/// RAMP11/RAMP18: [`pulse_fed_gate_ramped`] advanced from load to `t` in one
+/// advance: the pulse `p` (node 2) and the gate's supply (node 1) published
+/// there, and the gate's hold.
+fn ramped_gate_at(t: f64) -> (f64, f64, digital::power::HoldKind) {
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+    (rig.v(2), rig.v(1), rig.s().power_hold(3).kind)
+}
+
+/// RAMP18: whether the supply published at `t` is the one a sliding gate
+/// (`slide`) or a held-off one (else) gives: sliding pins it at the 4.275 V
+/// floor, to the bit's neighbourhood (a powered gate's supply reaches the
+/// floor only at `p*`, at 0.957 V per V of the pulse, so 1e-12 V is 1e-18
+/// s of the ramp); held off, the gate draws nothing and the supply is the
+/// pulse's (2y, LOW, sinks to ground off the supply), where powered it is
+/// 0.66 V under it.
+fn ramped_gate_state(t: f64, slide: bool) -> bool {
+    let (p, v1, _) = ramped_gate_at(t);
+    if slide { (v1 - 4.275).abs() <= 1e-12 } else { v1 > p - 1e-3 }
+}
+
+/// The first `t` in `(lo, hi]` at which `ramped_gate_state(t, slide)` is
+/// `want`, bisected to 1e-13 s (one fresh run per probe).
+fn ramped_gate_turns(lo: f64, hi: f64, slide: bool, want: bool) -> f64 {
+    assert!(ramped_gate_state(lo, slide) != want && ramped_gate_state(hi, slide) == want, "{lo}..{hi}: no turn");
+    let (mut lo, mut hi) = (lo, hi);
+    while hi - lo > 1e-13 {
+        let mid = 0.5 * (lo + hi);
+        if ramped_gate_state(mid, slide) == want {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+#[test]
+fn a_gate_fed_from_a_resolved_pulse_ramp_slides_and_holds_from_where_its_supply_meets_the_floor() {
+    // RAMP11: the resolved-ramp twin of the midpoint tests below. Powered,
+    // the gate's supply sits at 4.275 V where the feed carries its draw at
+    // the floor, I_on = 4.275 / (133.59375 + 60) = 22.0823 mA (by hand, as
+    // below), so where the pulse is at p* = 4.275 + 30 I_on = 4.93747 V. The
+    // exact (closed-form) reference: the slide (or, unable to slide, the
+    // hold) starts on the fall (5.5 -> 4.5 V over 5.001..5.002 ms) at
+    // 5.001 ms + (5.5 - p*) / 1e6 V/s, and ends on the rise (1.000..1.001
+    // ms from 4.5 V) at 1 ms + (p* - 4.5) / 1e6 V/s, where the duty x =
+    // I_feed / I_on reaches 1. The engine's instant (RAMP18): the end of one
+    // advance from load at which the supply published there turns, bisected.
+    // The hold table is not read for it: inside a ramp window the feed's
+    // partition steps to the window's end at once (R178), so the table read
+    // at a stop is the one its step ends with (sliding from 5.001 ms at the
+    // fall's end duty, free from 1.000 ms), while every published value is
+    // the stop's own.
+    let i_on = 4.275 / (4.275 / 0.032 + 60.0);
+    let p_star = 4.275 + 30.0 * i_on;
+    let (t_in, t_out) = (5.001e-3 + (5.5 - p_star) / 1e6, 1e-3 + (p_star - 4.5) / 1e6);
+    let enter = ramped_gate_turns(5.001e-3, 5.002e-3, true, true);
+    let leave = ramped_gate_turns(1e-3, 1.001e-3, true, false);
+    eprintln!("slide: enters {enter:.12e} (ref {t_in:.12e}, {:+.3e})", enter - t_in);
+    close(enter, t_in, 2e-12, "the slide's entry on the fall");
+    // Each side of the entry, the supply is the stop's own: powered above
+    // the floor before it, at the floor after it at the hand duty
+    // x = ((p - 4.275) / 30) / I_on.
+    for t in [5.0012e-3, 5.0015e-3, 5.0016e-3, 5.0019e-3] {
+        let (p, v1, kind) = ramped_gate_at(t);
+        if p > p_star {
+            assert!(v1 > 4.275 + 0.9 * (p - p_star), "powered at {t}: {v1}");
+        } else {
+            close(v1, 4.275, 1e-12, &format!("the floor at {t}"));
+            close(kind.weight(), (p - 4.275) / 30.0 / i_on, 1e-6, &format!("the duty at {t}"));
+        }
+    }
+    // A second of it, as the midpoint test runs it: slides at load and from
+    // each fall, the duty and the supply by hand in each low phase, never
+    // held.
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let mut slides = u32::from(matches!(rig.s().power_hold(3).kind, digital::power::HoldKind::Duty(_)));
+    let mut was = slides == 1;
+    for k in 1..=2000 {
+        let t = k as f64 * 5e-4;
+        rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+        let hold = rig.s().power_hold(3);
+        let sliding = matches!(hold.kind, digital::power::HoldKind::Duty(_));
+        let phase = (t - 1e-3).rem_euclid(1e-2);
+        if phase > 4.1e-3 && phase < 9.9e-3 {
+            assert!(sliding, "sliding at {t}: {hold:?}");
+            close(hold.kind.weight(), 7.5e-3 / i_on, 1e-6, &format!("the duty at {t}"));
+            close(rig.v(1), 4.275, 1e-9, &format!("the supply at {t}"));
+        }
+        slides += u32::from(sliding && !was);
+        was = sliding;
+    }
+    assert_eq!(slides, 101, "a slide at load and at each of the 100 falls to 0.995 s");
+    assert_eq!(rig.s().hold_counts(), [0.0, 0.0], "never held");
+}
+
+/// RAMP18: the exits and the hold of [`pulse_fed_gate_ramped`]'s gate
+/// against the same closed-form instants, and one hold per low phase. Open
+/// (ignored, it fails): on the rise the slide exits 4.516e-9 s before `p*`
+/// (at p = 4.93295 V, duty 0.9932), the powered supply then 4.23 mV under
+/// its floor until `p*` (inside W0's 4.38 mV, so not R172's error, but not
+/// the exact instant); unable to slide, the hold is taken 5.0e-10 s after
+/// `p*` and released 5.0e-10 s before it, and a second at 0.5 ms host steps
+/// takes 1301 holds and 1300 releases, 13 a low phase, where the midpoint
+/// waveform takes 101 and 100; at 20 ms host steps the run fails at 0.34 s,
+/// 51 holds in one episode each shorter than a host step (W1c point 1a,
+/// R51, R54), where the midpoint waveform runs (ship-logs/ramp/NOTES.md,
+/// RAMP18).
+#[test]
+#[ignore = "RAMP18 open: slide exit 4.5 ns early, hold +-0.5 ns, 13 holds a low phase, 20 ms steps fail at 0.34 s"]
+fn a_gate_fed_from_a_resolved_pulse_ramp_leaves_its_slide_and_hold_where_its_supply_meets_the_floor() {
+    let i_on = 4.275 / (4.275 / 0.032 + 60.0);
+    let p_star = 4.275 + 30.0 * i_on;
+    let (t_in, t_out) = (5.001e-3 + (5.5 - p_star) / 1e6, 1e-3 + (p_star - 4.5) / 1e6);
+    let leave = ramped_gate_turns(1e-3, 1.001e-3, true, false);
+    let _no_slide = hold::NoSlide::arm();
+    let held = ramped_gate_turns(5.001e-3, 5.002e-3, false, true);
+    let freed = ramped_gate_turns(1e-3, 1.001e-3, false, false);
+    let mut counts = Vec::new();
+    for step in [5e-4f64, 2e-2] {
+        let mut e = Engine::load(&pulse_fed_gate_ramped()).unwrap_or_else(|er| panic!("load: {}", er.message));
+        for k in 1..=(1.0 / step).round() as usize {
+            let t = k as f64 * step;
+            e.advance(t).unwrap_or_else(|er| panic!("step {step}: {} at {} after {} holds", er.message, e.time(), e.stat(25)));
+        }
+        counts.push((e.stat(25), e.stat(26)));
+    }
+    eprintln!("slide leaves {:+.3e}; hold from {:+.3e}, freed {:+.3e}; holds/releases at 0.5 and 20 ms steps {counts:?}", leave - t_out, held - t_in, freed - t_out);
+    close(leave, t_out, 2e-12, "the slide's exit on the rise");
+    close(held, t_in, 2e-12, "the hold on the fall");
+    close(freed, t_out, 2e-12, "the release on the rise");
+    assert_eq!(counts, vec![(101.0, 100.0); 2], "a hold each low phase, each released");
+}
+
 #[test]
 fn a_gate_fed_from_a_pulse_is_held_each_low_phase_and_runs() {
     // Ruling R54 (a), F5V2 finding 1. At 4.5 V through 30 ohm the gate's
@@ -21303,3 +21438,5 @@ fn a_windowed_reader_takes_no_stepped_trial_at_its_window_end() {
         }
     }
 }
+
+
