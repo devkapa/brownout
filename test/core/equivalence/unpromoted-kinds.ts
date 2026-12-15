@@ -79,7 +79,6 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0). It waits for transistor_overcurrent with bjt_npn.",
   },
-  // W3-F: implemented; the JFETs and the opto wait for a portable suite case (W6-A2), scr and analog_switch for their promotion commits.
   {
     kind: "njfet",
     ruling: "R174",
@@ -97,11 +96,6 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     ruling: "R174",
     reason:
       "Implemented by W3-F: its three extended-semis cases pass on CoreEngine (w3f-suites.test.ts) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
-  },
-  {
-    kind: "analog_switch",
-    ruling: "R174",
-    reason: "Implemented by W3-F; held here only until its promotion commit records its cases (extended-semis).",
   },
   // W3-F: the triac's classic suite cases pass on the core (extended-semis.test.ts through the adapter), but on its
   // skeleton classic commutes one accepted step late (Q-W3-28) and its sample there is in the old quadrant.

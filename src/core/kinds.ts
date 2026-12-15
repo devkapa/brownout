@@ -285,6 +285,10 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // adapter, its dcOperatingPoint case on CoreEngine (test/core/w3f-suites.test.ts), its skeleton against classic (0 W0),
   // and the latch against its closed forms through every phase (core/src/solve/w3f_tests.rs).
   "scr",
+  // W3-F (R174): the snapshot-replay case passes on the core through the adapter, the three dcOperatingPoint cases on
+  // CoreEngine (test/core/w3f-suites.test.ts), its skeleton against classic (0 W0), and the VIH/VIL band on a divider
+  // through every ctrl phase (core/src/solve/w3f_tests.rs).
+  "analog_switch",
 ]);
 
 /**
