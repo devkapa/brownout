@@ -1642,7 +1642,7 @@ mod tests {
         let _guard = lock();
         let h = bo_engine_create();
         assert_eq!(load(h, &divider_program()), 0);
-        assert_eq!(bo_engine_records(h, 4), -8);
+        assert_eq!(bo_engine_records(h, crate::slow::failures::RECORD_CHANNELS), -8);
         assert!(last_error().contains("unknown channel"), "{}", last_error());
         assert_eq!(with_engine(h, usize::MAX, |e| e.records_buffer().len()), 0, "a refused collect leaves no records");
         let empty = bo_engine_create();

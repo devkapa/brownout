@@ -54,6 +54,12 @@ impl FailureKind {
 /// limit, aux`.
 pub const RECORD_LEN: usize = 7;
 
+/// The number of `bo_engine_records` channels: 0 failures, 1 warnings, 2
+/// tripped PTCs, 3 the latch log, 4 resistor overload stress (W3R7). The
+/// first unknown channel is `RECORD_CHANNELS`; add a channel here, in
+/// `slow_records` and in the ABI docs together.
+pub const RECORD_CHANNELS: u32 = 5;
+
 /// A failure record before it is written to the ABI buffer. `pin` is the
 /// pin's index in the device's pin records (for an IC, `vcc` and `gnd` are 0
 /// and 1), or `None` for classic's absent `pinId`, which the buffer encodes as
