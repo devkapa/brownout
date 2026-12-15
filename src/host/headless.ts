@@ -424,6 +424,16 @@ export interface HeadlessRunnerOptions {
    * requires but is never something a normal host should do.
    */
   coreSupportedKinds?: ReadonlySet<string>;
+  /**
+   * Tests only (AVRLEAD), and only with `engine: "core"` (the constructor
+   * throws otherwise): every AVR board a load powers up is already past the
+   * ATmega328P's start-up from reset, its cycle 0 at the load, as
+   * test/helpers/avr-running-engine.ts leaves a classic engine's boards
+   * (core/README.md, Options key 8 `AVR_RUNNING`). A reset still waits the
+   * start-up out. Only `"core"`, so no fallback can run the boards on
+   * classic with a start-up the caller asked to skip.
+   */
+  avrRunning?: boolean;
 }
 
 export interface HeadlessRunOptions {
@@ -571,6 +581,8 @@ export class HeadlessRunner {
 
   private readonly _engineChoice: "classic" | "core" | "auto";
   private readonly _coreSupportedKinds: ReadonlySet<string>;
+  /** HeadlessRunnerOptions.avrRunning (AVRLEAD, tests only): passed to every core load. */
+  private readonly _avrRunning: boolean;
   /**
    * Created lazily on the first successful core load, then reused across
    * every later load() call — see HeadlessRunnerOptions.engine's doc comment.
@@ -607,6 +619,10 @@ export class HeadlessRunner {
     this._integrationMethod = options?.integrationMethod ?? "be";
     this._engineChoice = options?.engine ?? "classic";
     this._coreSupportedKinds = options?.coreSupportedKinds ?? CORE_SUPPORTED_KINDS;
+    this._avrRunning = options?.avrRunning ?? false;
+    if (this._avrRunning && this._engineChoice !== "core") {
+      throw new Error(`HeadlessRunner: avrRunning needs engine "core", got "${this._engineChoice}"`);
+    }
   }
 
   /**
@@ -823,6 +839,7 @@ export class HeadlessRunner {
       this._coreEngine ??= new CoreEngine();
       this._coreEngine.load(circuit, undefined, {
         integrationMethod: this._integrationMethod,
+        ...(this._avrRunning ? { avrRunning: true } : {}),
         ...(seedSimTime !== undefined ? { simTime: seedSimTime } : {}),
       });
       return null;

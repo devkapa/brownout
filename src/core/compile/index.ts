@@ -175,6 +175,13 @@ export interface CompileOptions {
    */
   startTimeS?: number;
   /**
+   * `AVR_RUNNING` (option key 8, tests only, AVRLEAD): every AVR board this
+   * load powers up is already past its start-up from reset, its cycle 0 at
+   * the load, as test/helpers/avr-running-engine.ts leaves a classic board.
+   * A reset still waits the start-up out. Written only when on.
+   */
+  avrRunning?: boolean;
+  /**
    * W2c: EEPROM images by component id that replace the authored `contents`
    * as the ROM blob: what a carrying reload hands on (src/core/carry.ts,
    * `eepromCarryImages`). An image of the wrong size is ignored.
@@ -200,6 +207,7 @@ function buildOptionPairs(ambientC: number, options: CompileOptions): ProgramOpt
   if (options.noSolutionCache) pairs.push([CORE_OPTION_KEYS.NO_SOLUTION_CACHE, 1]);
   if (options.noRailShortcut) pairs.push([CORE_OPTION_KEYS.NO_RAIL_SHORTCUT, 1]);
   if (options.forceStepped) pairs.push([CORE_OPTION_KEYS.FORCE_STEPPED, 1]);
+  if (options.avrRunning) pairs.push([CORE_OPTION_KEYS.AVR_RUNNING, 1]);
   pairs.push([CORE_OPTION_KEYS.AMBIENT_C, ambientC]);
   // Unlike the boolean switches above (omitted when off), START_TIME is
   // ALWAYS written, on every program: it's the load-time seed for Rust's own
