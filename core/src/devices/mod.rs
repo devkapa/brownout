@@ -44,6 +44,7 @@ pub mod breakdown;
 pub(crate) mod bjt;
 pub mod diode;
 pub mod ics;
+pub(crate) mod jfet;
 pub(crate) mod kernel;
 pub mod led;
 pub mod passives;
