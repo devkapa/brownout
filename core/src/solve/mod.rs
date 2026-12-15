@@ -245,6 +245,12 @@ pub trait PartitionSolver {
         Err("full: this solver has no full path".to_string())
     }
 
+    /// W6A2c: every static partition (the ones [`Self::dc_seed`] seeds),
+    /// for the operating point's commit to re-solve from a seed.
+    fn static_partitions(&self) -> Vec<PartitionId> {
+        Vec::new()
+    }
+
     /// Every device's currently published current, in record order
     /// (`bo_engine_device_currents`'s contract). Current as of the last
     /// [`Self::prepare_readout`]; a solver that defers part of it may assert
@@ -948,6 +954,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn dc_seed(&mut self, v: &[f64]) -> Result<(), String> {
         (**self).dc_seed(v)
+    }
+
+    fn static_partitions(&self) -> Vec<PartitionId> {
+        (**self).static_partitions()
     }
 
     fn currents(&self) -> &[f64] {
@@ -6401,6 +6411,13 @@ impl PartitionSolver for PartitionedSolver {
             self.voltages[node] = v[node];
         }
         Ok(())
+    }
+
+    fn static_partitions(&self) -> Vec<PartitionId> {
+        (0..self.partition_kinds.len())
+            .filter(|&p| self.partition_kinds[p] == PartitionKind::Static)
+            .map(|p| PartitionId(p as u32))
+            .collect()
     }
 
     fn currents(&self) -> &[f64] {

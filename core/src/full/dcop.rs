@@ -876,6 +876,9 @@ pub fn dc_operating_point(live: &mut Engine, program: &Program, max_outer: Optio
     match Engine::load(&p) {
         Ok(engine) => {
             live.adopt(engine);
+            // The reload re-solves cold: hold the point (a latch's Newton
+            // would walk back to the saddle the ladder escaped).
+            let _ = live.dc_resolve(&op.voltages);
             live.publish_currents(&op.currents);
             op.voltages = live.voltages().to_vec();
         }
@@ -1161,7 +1164,7 @@ mod tests {
         }
         let before = live.snapshot();
         let (t, v_before) = (live.time().to_bits(), live.voltages().to_vec());
-        let steps = (live.stat(10) + live.stat(11));
+        let steps = live.stat(10) + live.stat(11);
         assert!(steps > 0.0, "the advances stepped and iterated");
         let op = dc_operating_point(&mut live, &p, None);
         assert!(op.converged);
@@ -1243,6 +1246,21 @@ mod tests {
         assert_eq!(op.method, Method::Direct);
         assert!((1..=2).contains(&op.regime_iterations), "regime solves {}", op.regime_iterations);
         assert!(op.iterations >= 1, "iterations {}", op.iterations);
+    }
+
+    /// dc-homotopy-pathological "the accepted point is one of the two
+    /// stable states" through the facade: the commit must hold the point on
+    /// the live engine. A reload of a circuit with no capacitor re-solves
+    /// cold, and its Newton walks back to the saddle the ladder escaped.
+    #[test]
+    fn the_commit_holds_the_latched_state_on_the_live_engine() {
+        let p = bjt_latch();
+        let mut live = Engine::load(&p).expect("load");
+        let op = dc_operating_point(&mut live, &p, None);
+        assert_latched(&op);
+        let (vc1, vc2) = (live.voltages()[2], live.voltages()[3]);
+        assert!(vc1.min(vc2) < 0.4 && vc1.max(vc2) > 4.0, "live engine after commit: vc1 {vc1}, vc2 {vc2}");
+        w0_v("live vc1 is the point's", vc1, op.voltages[2]);
     }
 
     #[test]

@@ -421,6 +421,27 @@ impl Engine {
         self.kernel.solver_mut().dc_seed(&full)
     }
 
+    /// W6A2c: `v` (one value per node) seeded as [`Self::dc_seed`] does,
+    /// then every static partition re-solved from it as one event at the
+    /// present instant (a failure rolls it back). The operating point's
+    /// commit holds its point this way: a reload re-solves cold, and a
+    /// circuit with several roots (a latch) can walk to another.
+    pub fn dc_resolve(&mut self, v: &[f64]) -> Result<(), BoError> {
+        let before = self.snapshot();
+        if let Err(e) = self.dc_seed(v) {
+            return Err(BoError::invalid_argument(e));
+        }
+        clear_search_runaway();
+        let dirty = self.kernel.solver().static_partitions();
+        let result = self.kernel.resolve_as_event(dirty);
+        self.apply_digital_writes();
+        self.finish_readout();
+        if result.is_err() {
+            self.restore(&before);
+        }
+        searched(result.map_err(map_kernel_error))
+    }
+
     /// One current per device of the program as read, the record's own
     /// `elementI` included; the parts a Thevenin equivalent appends (an ideal
     /// generator and its series resistor) are left out, as [`Self::voltages`]

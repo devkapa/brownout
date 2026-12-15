@@ -2320,6 +2320,24 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         }
     }
 
+    /// W6A2c: re-solves `dirty` as ONE event at the current time, from
+    /// whatever warm start the solver holds (the operating point's commit
+    /// seeds the point first), in the envelope of
+    /// [`Self::apply_params_as_event`]; a failure rolls the instant back.
+    pub fn resolve_as_event(&mut self, dirty: Vec<PartitionId>) -> Result<(), KernelError> {
+        let window = self.open_window();
+        if let Err(e) = self.run_deltas(dirty, Vec::new(), true) {
+            self.roll_back(window);
+            return Err(e);
+        }
+        self.close_window(window);
+        self.stalled = 0;
+        self.host_step = None;
+        self.publish_settled();
+        self.solver.reobserve_at(self.time);
+        Ok(())
+    }
+
     /// `bo_engine_reset_failures` (README W1g point 13) as ONE event at the
     /// current time, the envelope of [`Self::apply_params_as_event`]: the
     /// solver clears every latch, stress integrator, PTC and `output_sag`
