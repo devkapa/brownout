@@ -244,3 +244,48 @@ pub unsafe extern "C" fn full_sys_error_ptr(h: *mut FullSystem) -> *const u8 {
 pub unsafe extern "C" fn full_sys_error_len(h: *mut FullSystem) -> u32 {
     system(h).error.len() as u32
 }
+
+thread_local! {
+    /// The last [`full_engine_solve`] failure's message (UTF-8).
+    static ENGINE_ERROR: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// W6-A1 item 1: the full path's solve of engine `h`'s present state
+/// (`crate::engine::Engine::full_solve`, from 0 V when `cold` is 1) into
+/// `out` (`n` f64s, one per node; `NaN` where a node is not an unknown of
+/// the full system). Returns the iterations run, `-1` for an unusable
+/// handle or a wrong `n`, `-2` when the solve fails ([`full_engine_error_ptr`]
+/// and [`full_engine_error_len`] read its message).
+///
+/// # Safety
+/// `out` valid for `n` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn full_engine_solve(h: u32, cold: u32, out: *mut f64, n: u32) -> i32 {
+    let result = crate::abi::with_engine(h, None, |e| Some(e.full_solve(cold == 1)));
+    match result {
+        None => -1,
+        Some(Ok((x, iterations))) => {
+            if x.len() != n as usize {
+                return -1;
+            }
+            std::slice::from_raw_parts_mut(out, n as usize).copy_from_slice(&x);
+            iterations as i32
+        }
+        Some(Err(message)) => {
+            ENGINE_ERROR.with(|e| *e.borrow_mut() = message.into_bytes());
+            -2
+        }
+    }
+}
+
+/// The last [`full_engine_solve`] failure's message bytes.
+#[no_mangle]
+pub extern "C" fn full_engine_error_ptr() -> *const u8 {
+    ENGINE_ERROR.with(|e| e.borrow().as_ptr())
+}
+
+/// The last [`full_engine_solve`] failure's message length.
+#[no_mangle]
+pub extern "C" fn full_engine_error_len() -> u32 {
+    ENGINE_ERROR.with(|e| e.borrow().len() as u32)
+}

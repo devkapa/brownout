@@ -16,6 +16,8 @@
 //! [`abi`] exist only with the `full-test` feature, for the host's suites).
 
 pub mod amd;
+#[cfg(any(test, feature = "full-test"))]
+pub mod assemble;
 pub mod dense;
 pub mod sparse;
 #[cfg(feature = "full-test")]

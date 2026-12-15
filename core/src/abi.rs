@@ -95,7 +95,7 @@ fn slot_mut(handles: &mut [HandleState], h: u32) -> Option<&mut HandleState> {
 /// `bo_engine_load` / `bo_engine_advance` carry an error code), so an
 /// unusable handle just reads back a sentinel (`0`, `NaN`, or a null
 /// pointer) instead of the real value.
-fn with_engine<R>(h: u32, missing: R, f: impl FnOnce(&mut Engine) -> R) -> R {
+pub(crate) fn with_engine<R>(h: u32, missing: R, f: impl FnOnce(&mut Engine) -> R) -> R {
     let handles = HANDLES.get();
     match slot_mut(handles, h) {
         Some(HandleState::Loaded(engine, _)) => f(engine),

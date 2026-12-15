@@ -46,6 +46,9 @@ const srcFullTestDest = path.join(srcCoreDir, "brownout-core.full-test.wasm");
 // only EXPECTED_FUNCTION_EXPORTS).
 const FULL_TEST_EXPORTS = [
   "full_amd_order",
+  "full_engine_solve",
+  "full_engine_error_ptr",
+  "full_engine_error_len",
   "full_sparse_threshold",
   "full_sys_create",
   "full_sys_destroy",
