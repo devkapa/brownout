@@ -271,6 +271,17 @@ export interface CoreExports {
   /** The buffer from the last {@link CoreExports.bo_engine_carry_take}, valid until the next call on this engine. */
   bo_engine_carry_ptr?(h: number): number;
   /**
+   * W6-A2: classic's `dcOperatingPoint` on engine `h`, its loaded program
+   * passed again (`ptr`/`len` as {@link CoreExports.bo_engine_load}); NaN
+   * `maxOuter` for the default. On success the engine is reloaded at the
+   * point, clock kept; on failure untouched. Returns the result's length,
+   * read through {@link CoreExports.bo_engine_dc_op_ptr}: `[converged,
+   * method, iterations, regimeIterations, n, v x n]`. Optional.
+   */
+  bo_engine_dc_operating_point?(h: number, ptr: number, len: number, maxOuter: number): number;
+  /** The last {@link CoreExports.bo_engine_dc_operating_point} result. */
+  bo_engine_dc_op_ptr?(): number;
+  /**
    * Ruling R86: advance toward `tEnd` for about `budgetMs` of the host's wall
    * time (the `env.bo_host_now_ms` import, {@link coreImports}): `0` reached,
    * `1` yielded short of it at an instant (call again with the same `tEnd`),

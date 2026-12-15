@@ -75,6 +75,7 @@ import type { McuBusEvent, McuDebugSnapshot, PinDriveState } from "../sim/engine
 import { BOARD_KINDS, MCU_BOARD_KINDS, PICO_LOGIC_PINS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
+  DcOperatingPointResult,
   SimCircuit,
   SimFailure,
   ServoEngineState,
@@ -1526,6 +1527,48 @@ export class CoreEngine implements EngineReadout {
   getElementI(): Record<string, number> {
     this._requireLoaded();
     return this._elementI;
+  }
+
+  /**
+   * W6-A2: classic `SimEngine.dcOperatingPoint` (R172: within W0 of
+   * classic). The ladder (direct, gmin, source stepping, pseudo-transient,
+   * each acceptance screened for stability) runs Rust-side on scratch
+   * engines (`bo_engine_dc_operating_point`); on success this engine is
+   * reloaded at the point with its clock kept, its snapshots still valid,
+   * and the readouts republished; on failure nothing changes and `netV` is
+   * the present frame. A build without the export throws
+   * `CoreUnsupportedError`.
+   */
+  dcOperatingPoint(options?: { maxOuterRegimeIters?: number }): DcOperatingPointResult {
+    const compiled = this._requireLoaded();
+    const program = compiled.program;
+    const raw = coreCall((exports) => {
+      if (typeof exports.bo_engine_dc_operating_point !== "function" || typeof exports.bo_engine_dc_op_ptr !== "function") {
+        throw new CoreUnsupportedError(["dcOperatingPoint: this core build has no DC operating point"]);
+      }
+      const ptr = exports.bo_alloc(program.length) >>> 0;
+      try {
+        new Float64Array(exports.memory.buffer, ptr, program.length).set(program);
+        const len = exports.bo_engine_dc_operating_point(this._handle, ptr, program.length, options?.maxOuterRegimeIters ?? Number.NaN);
+        if (len < 0) throw new Error(`bo_engine_dc_operating_point failed (code ${String(len)}): ${readCoreErrorMessage(exports)}`);
+        return copyF64(exports, exports.bo_engine_dc_op_ptr() >>> 0, len);
+      } finally {
+        exports.bo_free(ptr, program.length);
+      }
+    });
+    const converged = raw[0] === 1;
+    const methods = ["direct", "gmin", "source", "pseudo-transient"] as const;
+    if (converged) {
+      this._lastConverged = true;
+      this._publishReadouts();
+    }
+    return {
+      converged,
+      method: methods[raw[1] ?? 3] ?? "pseudo-transient",
+      iterations: raw[2] ?? 0,
+      regimeIterations: raw[3] ?? 0,
+      netV: { ...this._netV },
+    };
   }
 
   /**

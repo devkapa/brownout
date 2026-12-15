@@ -7104,19 +7104,14 @@
         {
           "describe": "Wave A3 bit identity — load()+step trajectories",
           "name": "diode-led: seed converges (rescue gate untaken) and the trajectory is bitwise reproducible",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "diode",
             "led",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:diode). The diode-led fixture pairs a led with a plain diode; diode is not in the W1 plan's kind table at all.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A2"
-          ]
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
         },
         {
           "describe": "Wave A3 bit identity — load()+step trajectories",
@@ -7136,34 +7131,25 @@
         },
         {
           "name": "Wave A3 dcOperatingPoint — no simTime advance rc-ladder: simTime is bitwise unchanged at t=0 and mid-run",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: the rc-ladder loads, and the case fails with TypeError: engine.dcOperatingPoint is not a function. A DC operating point without advancing time is not part of the core yet (W6-A2).",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — no simTime advance",
           "name": "diode-led: simTime is bitwise unchanged at t=0 and mid-run",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "diode",
             "led",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:diode). The diode-led fixture pairs a led with a plain diode; diode is not in the W1 plan's kind table at all. The case also calls dcOperatingPoint(), which the adapter does not implement.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A2"
-          ]
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — no simTime advance",
@@ -7179,7 +7165,7 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "Verified by running against the core (W1f): the circuit loads now (bench_psu is implemented), and the case fails with TypeError: engine.dcOperatingPoint is not a function. A DC operating point without advancing time is not part of the core's ABI or the adapter (the small-signal and OP analyses are W6).",
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
           "package": "W6-B",
           "blockedBy": [
             "W6-A2",
@@ -7194,7 +7180,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: the rc-ladder loads, and the case fails with TypeError: engine.dcOperatingPoint is not a function. A DC operating point without advancing time is not part of the core yet (W6-A2).",
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
           "package": "W6-A2",
           "blockedBy": [
             "W6-A2"
@@ -7231,7 +7217,7 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "Verified by running against the core (W1f): the circuit loads, and the case fails with TypeError: engine.dcOperatingPoint is not a function; it also restores with saveState()/restoreState(). DC operating point is W6; state save and restore (rollback through the host) is W2.",
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
           "package": "W6-A2",
           "blockedBy": [
             "W6-A2"
@@ -15714,6 +15700,340 @@
           "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/dc-homotopy-pathological.test.ts",
+      "cases": [
+        {
+          "describe": "pathological cold start — bistable BJT latch",
+          "name": "dcOperatingPoint converges on the latch at some ladder stage",
+          "status": "portable",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "pathological cold start — bistable BJT latch",
+          "name": "the accepted point is one of the two stable states, not the saddle",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds bjt_npn, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — bistable BJT latch",
+          "name": "repeated cold runs from fresh engines land on the identical point",
+          "status": "portable",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
+          "name": "dcOperatingPoint converges on the NMOS latch at some ladder stage",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
+          "name": "the accepted point is one of the two stable states, not the saddle",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
+          "name": "repeated cold runs from fresh engines land on the identical point",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — three-diode chain through 1 milliohm",
+          "name": "converges with wiring-bounded current and 0.6-0.8 V per junction",
+          "status": "portable",
+          "kinds": [
+            "diode",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
+          "name": "+5 uV lands at the high rail without regime oscillation",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds lm358, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-O",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
+          "name": "-5 uV lands at the low rail without regime oscillation",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds lm358, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-O",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — zener shunt regulator on the breakdown knee",
+          "name": "lands cleanly on the knee with a self-consistent branch current",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "voltage_source",
+            "zener_diode"
+          ],
+          "reason": "Builds zener_diode, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-D2",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "Wave A3 rescue at load()",
+          "name": "load() must not report a converged seed on a frame violating the junction law",
+          "status": "portable",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "Wave A3 rescue at load()",
+          "name": "impossible parallel sources fail cleanly through the whole ladder",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/dc-operating-point.test.ts",
+      "cases": [
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "puts the full source voltage on a series cap with no divider current",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "settles a cap across the bottom of a divider at the divider voltage",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "treats an inductor as a short bounded by its winding resistance",
+          "status": "portable",
+          "kinds": [
+            "inductor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "keeps a declared capacitor leakage path conducting at the point",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint IC vs OP distinction",
+          "name": "commits the OP solution, not a preloaded initial condition",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint method reporting",
+          "name": "solves an easy linear circuit directly with sensible counters",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "dcOperatingPoint option sanitisation",
+          "name": "treats non-finite outer-iteration budgets as the default",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint state commitment",
+          "name": "normalises trap histories and keeps stepping in trap mode",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "inductor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds inductor, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "P0-MAG",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "dcOperatingPoint state commitment",
+          "name": "keeps stepping in backward-Euler mode after an OP commit",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "inductor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint failure isolation",
+          "name": "reports failure and leaves the engine exactly as it was",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "dcOperatingPoint reentrancy",
+          "name": "gives identical results and committed state on back-to-back calls",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint reentrancy",
+          "name": "does not poison ordinary stepping or a later load after a failed call",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        }
+      ]
     }
   ],
   "unwired": [
@@ -20148,390 +20468,6 @@
           ],
           "reason": "Reads a classic-internal detail in its own body (engine.state, solver iteration or step counts, step breakpoints, loadedComponents, matrixDimensions) that has no core counterpart and is not part of the accuracy contract.",
           "disposition": "classic-internal"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/dc-homotopy-pathological.test.ts",
-      "cases": [
-        {
-          "describe": "pathological cold start — bistable BJT latch",
-          "name": "dcOperatingPoint converges on the latch at some ladder stage",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — bistable BJT latch",
-          "name": "the accepted point is one of the two stable states, not the saddle",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — bistable BJT latch",
-          "name": "repeated cold runs from fresh engines land on the identical point",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
-          "name": "dcOperatingPoint converges on the NMOS latch at some ladder stage",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
-          "name": "the accepted point is one of the two stable states, not the saddle",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
-          "name": "repeated cold runs from fresh engines land on the identical point",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — three-diode chain through 1 milliohm",
-          "name": "converges with wiring-bounded current and 0.6-0.8 V per junction",
-          "status": "not-yet",
-          "kinds": [
-            "diode",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds diode, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
-          "name": "+5 uV lands at the high rail without regime oscillation",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-O",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
-          "name": "-5 uV lands at the low rail without regime oscillation",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-O",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — zener shunt regulator on the breakdown knee",
-          "name": "lands cleanly on the knee with a self-consistent branch current",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "voltage_source",
-            "zener_diode"
-          ],
-          "reason": "Builds zener_diode, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D2",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "Wave A3 rescue at load()",
-          "name": "load() must not report a converged seed on a frame violating the junction law",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "Wave A3 rescue at load()",
-          "name": "impossible parallel sources fail cleanly through the whole ladder",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/dc-operating-point.test.ts",
-      "cases": [
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "puts the full source voltage on a series cap with no divider current",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "settles a cap across the bottom of a divider at the divider voltage",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "treats an inductor as a short bounded by its winding resistance",
-          "status": "not-yet",
-          "kinds": [
-            "inductor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "P0-MAG",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "keeps a declared capacitor leakage path conducting at the point",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint IC vs OP distinction",
-          "name": "commits the OP solution, not a preloaded initial condition",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint method reporting",
-          "name": "solves an easy linear circuit directly with sensible counters",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint option sanitisation",
-          "name": "treats non-finite outer-iteration budgets as the default",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint state commitment",
-          "name": "normalises trap histories and keeps stepping in trap mode",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "inductor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "P0-MAG",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint state commitment",
-          "name": "keeps stepping in backward-Euler mode after an OP commit",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "inductor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "P0-MAG",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint failure isolation",
-          "name": "reports failure and leaves the engine exactly as it was",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint reentrancy",
-          "name": "gives identical results and committed state on back-to-back calls",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint reentrancy",
-          "name": "does not poison ordinary stepping or a later load after a failed call",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
         }
       ]
     },
