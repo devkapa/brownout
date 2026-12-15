@@ -289,6 +289,10 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // CoreEngine (test/core/w3f-suites.test.ts), its skeleton against classic (0 W0), and the VIH/VIL band on a divider
   // through every ctrl phase (core/src/solve/w3f_tests.rs).
   "analog_switch",
+  // W3-F3 (R174, Q-W3-28): its three extended-semis cases pass on the core through the adapter, and its skeleton against
+  // the latch's closed-form reference (test/core/equivalence/fine-reference.ts, triacLoadReference): the core within W0
+  // at every sample, classic excused only from each commutation to the end of the accepted step after it.
+  "triac",
 ]);
 
 /**

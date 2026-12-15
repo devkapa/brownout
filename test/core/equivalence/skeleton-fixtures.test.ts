@@ -15,6 +15,7 @@ import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
 import { initCore } from "../../../src/core/wasm.js";
 import { KIND_PACKAGE } from "../suites/classification-totals.js";
 import { declineReasons } from "./decline.js";
+import { R174_DIVERGENCE_ID } from "./fine-reference.js";
 import { runEquivalenceHarness, type HarnessRun } from "./harness.js";
 import { missingCoreKinds } from "./kinds-of.js";
 import { ENGINE_OWNED_BOARD_KINDS, SKELETONS, buildSkeletonCircuit, loadSkeletonCorpus } from "./skeleton-fixtures.js";
@@ -130,6 +131,21 @@ describe("the harness runs every skeleton on both engines", () => {
     // The select edits land at 0.01 s (sa) and 0.02 s (sb); each hit is the sample 20.001 ns after, inside the 25 ns.
     expect(used.map((h) => h.mismatch.id)).toEqual(["u1/1y", "u1/2y"]);
     used.forEach((h, i) => expect(h.mismatch.sampleTime - 0.01 * (i + 1)).toBeCloseTo(20.001e-9, 15));
+  });
+
+  it("the triac skeleton passes against its fine reference, classic excused only in the accepted step after each commutation (R174, Q-W3-28)", () => {
+    const outcome = run.skeletonOutcomes.find(({ skeleton }) => skeleton.spec.kind === "triac")!;
+    expect(outcome.result.status).toBe("pass");
+    const hits = ("knownDivergences" in outcome.result ? outcome.result.knownDivergences : []).filter((h) => h.divergenceId === R174_DIVERGENCE_ID);
+    // Each edge drops the old quadrant and fires the new one inside the 0.1 ms ramp; classic shows the old quadrant at
+    // the sample 10 ns before the ramp's end and blocks at its end (one commit per accepted step), the core and the
+    // reference are in the new quadrant at both. At 0.06 s the gate is gone, so only the drop-out sample is late.
+    const instants = [...new Set(hits.map((h) => h.mismatch.sampleTime.toFixed(9)))];
+    expect(instants).toEqual(["0.020099990", "0.020100000", "0.030199990", "0.030200000", "0.040099990", "0.040100000", "0.050199990", "0.050200000", "0.060099990"]);
+    for (const h of hits) {
+      expect(h.richardson!.coreError, `${h.mismatch.id} at ${h.mismatch.sampleTime}`).toBeLessThanOrEqual(h.richardson!.tolerance);
+      expect(h.richardson!.classicError, `${h.mismatch.id} at ${h.mismatch.sampleTime}`).toBeGreaterThan(h.richardson!.tolerance);
+    }
   });
 
   it("every named not-yet row (unpromoted-kinds.ts) names a skeleton of an unpromoted kind that carries that kind, with numbers", () => {

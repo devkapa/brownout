@@ -243,7 +243,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 114 | `tl431` | `ref`, `anode`, `cathode` (by id, SC:1073-1075); cathode on the ground net declined (Q-W3-62) | `[ambient_c]` (the load-time ambient, classic `junctionVt`) | empty | W3-C2 (smooth kernel, `devices::shunt_ref`; outside 40-89, no `vcc_range`) |
 | 120, 121 | `njfet`, `pjfet` | `d`, `g`, `s` (by id) | `[vto, idss, lambda, Is]` (classic's `jfetParams` clamps: `vto = -max(0.05, |vto|)`, `idss >= 1e-9`, `lambda >= 0`, `Is >= 1e-30`; compile/w3f.ts) | empty | W3-F (smooth kernel, `devices::jfet`: the Shichman-Hodges channel and two guarded gate junctions; the reported current is the channel less the gate-drain junction's) |
 | 122 | `opto_npn` | `led_a`, `led_k`, `c`, `e` (by id), then `b`: the internal base node the compiler allocates (compile/topology.ts, classic's `internalNodes`) | `[ctr, betaF, vf, iRated, Is]` (`ctr >= 0`, `betaF >= 1`) | empty | W3-F (smooth kernel, `devices::opto`: classic's LED junction, Ebers-Moll NPN on `(b, c, e)`, photocurrent `(ctr / betaF) I_led` from `c` into `b` in the same solve, Q-W3-F1; the reported current is the LED's) |
-| 123, 124 | `scr`, `triac` | `a`, `k`, `g` / `mt1`, `mt2`, `g` (by id) | `[vgt, igt, ih, vtm, ron]` (classic's `thyristorParams` floors 0.3, 1e-6, 1e-6, 0.1, 1e-3) | empty | W3-F (promoted: scr; regime kernels, `devices::thyristor`: blocking 1 nS, conducting `(v - pol vtm) / ron`; classic's commit as `regime_of`, the crossing located by W3-G) |
+| 123, 124 | `scr`, `triac` | `a`, `k`, `g` / `mt1`, `mt2`, `g` (by id) | `[vgt, igt, ih, vtm, ron]` (classic's `thyristorParams` floors 0.3, 1e-6, 1e-6, 0.1, 1e-3) | empty | W3-F (promoted: scr, triac; regime kernels, `devices::thyristor`: blocking 1 nS, conducting `(v - pol vtm) / ron`; classic's commit as `regime_of`, the crossing located by W3-G) |
 | 125 | `analog_switch` | `a`, `b`, `ctrl` (by id) | `[ron, roff]` (`ron >= 1e-3`; `roff > 0 ? max(1, roff) : 1e9`) | empty | W3-F (promoted; regime kernel, `devices::analog_switch`: on at `V(ctrl) >= 2.0`, off at `<= 0.8`, kept between) |
 
 
@@ -254,8 +254,14 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   sit at the same fixed point; across an LED edge the core is the instantaneous law.
 - **Q-W3-28 (thyristors, analog switch): classic flips one accepted step late.** Classic changes a latch in `commitState`,
   so the step that crosses a threshold is solved under the old regime; the core locates the crossing and commits there.
-  On the triac skeleton (a 50 Hz square across the load) classic's sample just after a commutation is in the old
-  quadrant (n1 -1.18881 V where the truth and the core are +1.20879 V): the triac is not promoted (unpromoted-kinds.ts).
+  On the triac skeleton (a 50 Hz square across the load) classic's sample 10 ns before an edge's end is in the old
+  quadrant and its sample at the end blocks (0.0201 s: n1 -1.18881 V, then 9.99999 V, where the truth and the core are
+  +1.20879 V, 1832 W0). R174 (W3-F3): the skeleton is judged against a fine reference, the latch's closed form per
+  regime with each commutation located on a 10 ns and 5 ns grid (`triacLoadReference`, test/core/equivalence/
+  fine-reference.ts; the instants match the closed forms |vs| = vtm and the reverse current at ih). The core holds it
+  within W0 at every sample; the divergence row (`r174-classic-off-fine-reference`) excuses classic only from each
+  commutation to the end of the accepted step after the one it falls in: 36 mismatches at 9 instants, each 0.0201 s,
+  0.0302 s, 0.0401 s, 0.0502 s edge's last two samples and 0.06009999 s. The triac is promoted.
 
 **Registered divergences, W3-C** (plan decision 7: where classic and the datasheet differ):
 

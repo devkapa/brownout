@@ -97,14 +97,6 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-F: its three extended-semis cases pass on CoreEngine (w3f-suites.test.ts) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
   },
-  // W3-F: the triac's classic suite cases pass on the core (extended-semis.test.ts through the adapter), but on its
-  // skeleton classic commutes one accepted step late (Q-W3-28) and its sample there is in the old quadrant.
-  {
-    kind: "triac",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-F (regime kernel, classic's latch as regime_of). Its three extended-semis cases pass on the core, and the core holds the truth at every commutation of its skeleton, but classic flips one accepted step late (Q-W3-28): the sample just after each source edge has classic in the old quadrant, 2.4 V off. Promotion waits for a known-divergence row scoped to classic's accepted step after each commutation.",
-  },
   // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
   // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
   {
@@ -135,12 +127,6 @@ export interface NotYetRow {
 
 /** Both-engine comparisons that fail by design, one row per entry. */
 export const NOT_YET_ROWS: readonly NotYetRow[] = [
-  {
-    entry: "skeleton/triac",
-    kind: "triac",
-    numbers:
-      "0.0201 s (the end of the source's 0.1 ms rise from -10 V to +10 V, the gate driven at 5 V through 220 ohm since 0.02 s): truth n1 = +1.20879 V (fired forward after the zero-crossing drop-out: 1.2 V + 0.1 ohm x 87.9 mA), core +1.20879 V (0 W0), classic -1.18881 V (still in the reverse quadrant, 1832 W0; rl 0.11187 A where the truth is 0.08789 A).",
-  },
   {
     entry: "skeleton/inductor",
     kind: "inductor",
