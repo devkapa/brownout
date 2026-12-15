@@ -1293,42 +1293,66 @@ fn a_sine_plus_a_triangle_into_one_winding_is_the_sum_of_each_alone_in_one_step_
 /// circulates through the diode: the supply's current is the KCL sum at its
 /// node of what the winding, its core loss and the diode publish, about the
 /// diode's leakage. Read every 25 us to 3 ms, every published current and
-/// voltage is within W0 of the same circuit read every 0.25 us (whose short
-/// steps start each Newton solve at the answer).
+/// voltage is within W0 of the same circuit read every 0.25 us under the
+/// default integration (whose short steps start each Newton solve at the
+/// answer). LINEXP5: under either integration option, and the trapezoid's
+/// own 0.25 us run is within W0 of that reference too.
 #[test]
 fn a_winding_freewheeling_through_a_diode_publishes_currents_that_sum_at_every_stop() {
-    let diode = dev(kinds::DIODE, 2, &[2, 1], vec![0.7, 1.0, 1.0, 0.0, 0.0, 0.0]);
-    // The default integration: a trapezoid partition is solved as classic
-    // solves it, with no polish (its supply reads up to 8.8e-5 A here).
-    let options = Options::default();
-    let p = program(4, vec![source(0, 1, 0, 6.0), inductor(1, 1, 2, 2e-3, 5.0, 1e5), diode, resistor(3, 2, 3, 10.0), dev(kinds::SWITCH, 4, &[3, 0], vec![1.0])], options);
-    let (mut e, mut r) = (Engine::load(&p).unwrap(), Engine::load(&p).unwrap());
-    let (mut worst, mut at) = (0.0f64, (0.0, ""));
-    let mut opened = false;
-    for k in 1..=120 {
-        let t = k as f64 * 25e-6;
-        if !opened && t > 1e-3 {
+    let diode = || dev(kinds::DIODE, 2, &[2, 1], vec![0.7, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    let board = |options| program(4, vec![source(0, 1, 0, 6.0), inductor(1, 1, 2, 2e-3, 5.0, 1e5), diode(), resistor(3, 2, 3, 10.0), dev(kinds::SWITCH, 4, &[3, 0], vec![1.0])], options);
+    let stop = |k: usize| k as f64 * 25e-6;
+    let open = |e: &mut Engine, k: usize| {
+        if stop(k) > 1e-3 && stop(k - 1) <= 1e-3 {
             e.set_params(&[(4, 0, 0.0)]).unwrap();
-            r.set_params(&[(4, 0, 0.0)]).unwrap();
-            opened = true;
         }
-        e.advance(t).unwrap();
-        advance_fine(&mut r, t, 0.25e-6);
-        for (d, name) in ["V1", "L1", "D1", "R1", "S1"].iter().enumerate() {
-            let (got, want) = (e.currents()[d], r.currents()[d]);
-            let w = (got - want).abs() / (1e-9 + 1e-3 * want.abs());
-            if w > worst {
-                (worst, at) = (w, (t, *name));
+    };
+    // The reference: the default integration read every 0.25 us.
+    let mut r = Engine::load(&board(Options::default())).unwrap();
+    let reference: Vec<(Vec<f64>, Vec<f64>)> = (1..=120)
+        .map(|k| {
+            open(&mut r, k);
+            advance_fine(&mut r, stop(k), 0.25e-6);
+            (r.currents()[..5].to_vec(), r.voltages()[..4].to_vec())
+        })
+        .collect();
+    let worst_of = |e: &mut Engine, dt: Option<f64>| {
+        let (mut worst, mut at) = (0.0f64, (0.0, ""));
+        for k in 1..=120 {
+            open(e, k);
+            match dt {
+                Some(dt) => advance_fine(e, stop(k), dt),
+                None => e.advance(stop(k)).unwrap(),
+            }
+            let (ri, rv) = &reference[k - 1];
+            for (d, name) in ["V1", "L1", "D1", "R1", "S1"].iter().enumerate() {
+                let (got, want) = (e.currents()[d], ri[d]);
+                let w = (got - want).abs() / (1e-9 + 1e-3 * want.abs());
+                if w > worst {
+                    (worst, at) = (w, (stop(k), *name));
+                }
+            }
+            for n in 1..4 {
+                let (got, want) = (e.voltages()[n], rv[n]);
+                let w = (got - want).abs() / (100e-6 + 1e-3 * want.abs());
+                if w > worst {
+                    (worst, at) = (w, (stop(k), "node"));
+                }
             }
         }
-        for n in 1..4 {
-            let (got, want) = (e.voltages()[n], r.voltages()[n]);
-            let w = (got - want).abs() / (100e-6 + 1e-3 * want.abs());
-            if w > worst {
-                (worst, at) = (w, (t, "node"));
-            }
-        }
+        (worst, at)
+    };
+    let mut runs = Vec::new();
+    for options in [Options::default(), trap()] {
+        let (worst, at) = worst_of(&mut Engine::load(&board(options)).unwrap(), None);
+        runs.push((format!("integration {} at 25 us stops", options.integration), worst, at));
     }
-    eprintln!("freewheel, integration {}: worst {worst:.3} W0 on {} at {:e}", options.integration, at.1, at.0);
-    assert!(worst <= 1.0, "integration {}: {worst:.3} W0 on {} at {:e}", options.integration, at.1, at.0);
+    let (worst, at) = worst_of(&mut Engine::load(&board(trap())).unwrap(), Some(0.25e-6));
+    runs.push(("integration 1 at 0.25 us".to_string(), worst, at));
+    for (what, worst, at) in &runs {
+        eprintln!("freewheel, {what}: worst {worst:.3} W0 on {} at {:e}", at.1, at.0);
+    }
+    for (what, worst, at) in &runs {
+        assert!(*worst <= 1.0, "{what}: {worst:.3} W0 on {} at {:e}", at.1, at.0);
+    }
 }
