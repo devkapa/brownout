@@ -24,6 +24,15 @@ codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 
+# The `full-test` module (scripts/build-core.mjs --full-test): release
+# numerics without the shipped build's whole-crate LTO, so the second build
+# every test run pays stays short. Floating point is the same at any opt
+# level (no fast-math), so the suites see the shipped code's arithmetic.
+[profile.full-test]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 [features]
 # W7: the AVR emulator port (core/src/mcu/avr, a port of avr8js 0.21.0).
 # W4-AVR P2: the MCU boards (kinds 100/101) run on it, so the shipped wasm
@@ -42,3 +51,9 @@ rp2040-test = ["rp2040"]
 # The iCE40 UltraPlus fabric (core/src/mcu/fpga.rs, a port of brownout's
 # fpga.ts) and its lock-step test exports. Off by default, as `avr`.
 fpga = []
+# W6-A1: the full-matrix path's linear backends (core/src/full) exported for
+# the host's suites (core/src/full/abi.rs, `full_*`), which run classic's
+# amd-ordering, sparse-mna, sparse-refactor and linear-backend-equivalence
+# cases on them (test/core/suites/linear/). Never shipped:
+# scripts/build-core.mjs builds it apart, with `--full-test`.
+full-test = []

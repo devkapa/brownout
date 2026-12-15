@@ -11,7 +11,7 @@ export default defineConfig({
     // src/core/brownout-core.wasm exists and is fresh against the current
     // source. globalSetup (unlike setupFiles) runs once for the whole run,
     // in the main process, not once per worker.
-    globalSetup: ["test/setup/build-core.ts"],
+    globalSetup: ["test/setup/build-core.ts", "test/setup/build-core-full-test.ts"],
     // The migrated corpus predates the avr8js injection seam; the setup file
     // registers the module once per worker so MCU suites run as authored.
     setupFiles: ["test/setup/register-mcu-modules.ts"],
