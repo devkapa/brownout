@@ -879,6 +879,12 @@ pub fn dc_operating_point(live: &mut Engine, program: &Program, max_outer: Optio
             // The reload re-solves cold: hold the point (a latch's Newton
             // would walk back to the saddle the ladder escaped).
             let _ = live.dc_resolve(&op.voltages);
+            // The live solve lands within its Newton tolerance of the point,
+            // its device currents a step behind its voltages (a zener's
+            // ~0.5 uA at the knee); classic publishes the point itself, KCL
+            // closed: the point's voltages and currents are the readout
+            // (an open cap's current its leakage), the state the re-solve's.
+            let _ = live.dc_seed(&op.voltages);
             live.publish_currents(&op.currents);
             op.voltages = live.voltages().to_vec();
         }
@@ -1261,6 +1267,31 @@ mod tests {
         let (vc1, vc2) = (live.voltages()[2], live.voltages()[3]);
         assert!(vc1.min(vc2) < 0.4 && vc1.max(vc2) > 4.0, "live engine after commit: vc1 {vc1}, vc2 {vc2}");
         w0_v("live vc1 is the point's", vc1, op.voltages[2]);
+    }
+
+    /// dc-homotopy-pathological "lands cleanly on the knee with a
+    /// self-consistent branch current": 9 V, 330 ohm, a 5.1 V zener at its
+    /// knee. The published frame after the commit closes Ohm's law and KCL
+    /// within 1 nA (the live solve's own zener current is ~0.5 uA behind
+    /// its voltages, within its Newton tolerance).
+    #[test]
+    fn the_commit_publishes_a_self_consistent_frame_at_the_zener_knee() {
+        let p = program(
+            3,
+            vec![
+                dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![9.0]),
+                dev(kinds::RESISTOR, &[1, 2], vec![330.0]),
+                dev(kinds::ZENER_DIODE, &[0, 2], vec![0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]),
+            ],
+        );
+        let mut live = Engine::load(&p).expect("load");
+        let op = dc_operating_point(&mut live, &p, None);
+        assert!(op.converged);
+        let (v, i) = (live.voltages().to_vec(), live.currents().to_vec());
+        assert!(v[2] > 5.0 && v[2] < 5.3, "cathode {}", v[2]);
+        assert!((i[1] - (v[1] - v[2]) / 330.0).abs() <= 1e-9, "Ohm: {:e}", i[1] - (v[1] - v[2]) / 330.0);
+        assert!(i[2] < -0.005, "the zener conducts in reverse: {}", i[2]);
+        assert!((i[1] + i[2]).abs() <= 1e-9, "KCL: {:e}", i[1] + i[2]);
     }
 
     #[test]
