@@ -7344,7 +7344,13 @@ impl SteppedSolver {
             }
             if rosenbrock_ok {
                 match linexp::attempt_rosenbrock(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, h, &vc0, &x0, &mut part.newton_iterations) {
-                    Some((step, r)) if r <= 1.0 => {
+                    // LINEXP6: at the floor there is no smaller step, so the
+                    // Rosenbrock step is taken there as the pair is (R78 (a)):
+                    // the freewheel's knee (its diode handing the winding
+                    // current to the core-loss path, a 20 ns decay) crawled
+                    // at the floor through a rejected Rosenbrock step and a
+                    // pair per step, 18 pairs a period on the motor.
+                    Some((step, r)) if r <= 1.0 || h <= H_MIN * 1.01 => {
                         #[cfg(test)]
                         linexp::ROSENBROCK_STEPS.with(|c| c.set(c.get() + 1));
                         ratio = r;
@@ -7357,7 +7363,7 @@ impl SteppedSolver {
                     Some((_, r)) => {
                         h = (h * next_step_factor(r, Method::Be).clamp(0.2, 0.9)).max(H_MIN);
                         rosenbrock_tries += 1;
-                        rosenbrock_ok = rosenbrock_tries < 4 && h > 4.02 * H_MIN;
+                        rosenbrock_ok = rosenbrock_tries < 4;
                         continue;
                     }
                     None => rosenbrock_ok = false,
