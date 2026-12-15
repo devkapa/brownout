@@ -254,6 +254,55 @@ fn t2_gate_charge_miller_transient_six_cadences() {
     }
 }
 
+/// W3-T3: Cgs/Cgd charge conservation over a switching cycle, through the
+/// whole solver. The gate is driven through Rg 10 k by a source stepped 0 ->
+/// 5 V -> 0 (the PMOS's mirror -5 V on a -5 V supply), each half held 500 us
+/// (40 gate time constants); the drain is loaded by Rd 1 k. The charge the
+/// engine integrates through Rg (`charge_arm`) over the turn-on half equals
+/// the gate's charge change between the two DC points, `Cgs vGS + Cgd vGD`
+/// at each (an independent Newton on the level-1 law and the body diode);
+/// the turn-off half returns it; the whole cycle nets zero. The node shunt's
+/// leak (1e-12 S at the gate, 2.5e-15 C a half) is inside the tolerance.
+#[test]
+fn t3_gate_charge_is_conserved_over_a_switching_cycle() {
+    let (vgg, vdd, rg, rd, half) = (5.0, 5.0, 10e3, 1e3, 500e-6);
+    let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
+        let dc = |drive: f64| {
+            newton([drive, pol * vdd], |x| {
+                let (vg, vd) = (x[0], x[1]);
+                [(drive - vg) / rg - G_SHUNT * vg, (pol * vdd - vd) / rd - G_SHUNT * vd - drain_current(m, pol, vd, vg, 0.0)]
+            })
+        };
+        let q_gate = |x: [f64; 2]| m.cgs * x[0] + m.cgd * (x[0] - x[1]);
+        let (off, on) = (dc(0.0), dc(pol * vgg));
+        let dq = q_gate(on) - q_gate(off);
+        // Nodes: 1 gate drive, 2 gate, 3 drain, 4 drain supply. Devices: 0
+        // the drive, 1 the supply, 2 Rg, 3 Rd, 4 the MOS.
+        let p = program(5, vec![source(0, 1, 0, 0.0), source(1, 4, 0, pol * vdd), resistor(2, 1, 2, rg), resistor(3, 4, 3, rd), mos(kind, 4, 3, 2, 0, m)]);
+        let mut e = Engine::load(&p).expect("the program loads");
+        e.advance(half).expect("settles off");
+        for (node, want) in [(2, off[0]), (3, off[1])] {
+            assert!((e.voltages()[node] - want).abs() <= w0v(want), "kind {kind}: off node {node} {} want {want}", e.voltages()[node]);
+        }
+        e.charge_arm(&[2]).expect("Rg arms");
+        e.set_params(&[(0, 0, pol * vgg)]).expect("gate drive up");
+        e.advance(2.0 * half).expect("turns on");
+        for (node, want) in [(2, on[0]), (3, on[1])] {
+            assert!((e.voltages()[node] - want).abs() <= w0v(want), "kind {kind}: on node {node} {} want {want}", e.voltages()[node]);
+        }
+        let q_on = e.take_charge()[2];
+        e.set_params(&[(0, 0, 0.0)]).expect("gate drive down");
+        e.advance(3.0 * half).expect("turns off");
+        let q_off = e.take_charge()[2];
+        let tol = 1e-5 * dq.abs() + 1e-14;
+        println!("kind {kind}: dQ_G {dq:e} C; through Rg on {q_on:e}, off {q_off:e}, cycle {:e}", q_on + q_off);
+        assert!((q_on - dq).abs() <= tol, "kind {kind}: turn-on charge {q_on:e} want {dq:e}");
+        assert!((q_off + dq).abs() <= tol, "kind {kind}: turn-off charge {q_off:e} want {:e}", -dq);
+        assert!((q_on + q_off).abs() <= tol, "kind {kind}: the cycle nets {:e} C", q_on + q_off);
+    }
+}
+
 /// W3-T2c (start-up window, NOTES), the W3-D1d repro: is the load-kick miss
 /// the stepped start's step control or the MOS kernel? The Miller board above,
 /// NMOS, against RK4, inside the first 2 us, at the event cadence (the
