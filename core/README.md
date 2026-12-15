@@ -240,7 +240,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 91 | `thermal` (synthetic) | none | `[device, rThetaJA, tauS, hasShutdown, tripC, restartC]` (Thermal record below) | empty | W1g |
 | 100, 101 | `arduino_uno`, `arduino_nano` | `5v`, `gnd`, then `d0..d13 a0..a5` (Uno, `L` 20), plus `a6 a7` (Nano, `L` 22; analog-only, no driver) | `[vcc, usbPower, idleCurrent]`; `usbPower` (1) is live | `[slotBase, pinFlags x L, word x W]`, `W <= 16384` program words, each in `[0, 65535]` (MCU boards below) | W4-AVR P2 |
 | 114 | `tl431` | `ref`, `anode`, `cathode` (by id, SC:1073-1075); cathode on the ground net declined (Q-W3-62) | `[ambient_c]` (the load-time ambient, classic `junctionVt`) | empty | W3-C2 (smooth kernel, `devices::shunt_ref`; outside 40-89, no `vcc_range`) |
-| 117 | `dcdc_converter` | `in_pos`, `in_neg`, `out_pos`, `out_neg` (by id), then `X`, the branch unknown on an internal node (W3R3 pattern); IN-/OUT- are one net (graph.ts union) | `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]` (classic amps-regulators.ts reads; `vdropout` -1 = legacy, `hysteresis` = `vout`, decision 8 (a)) | empty | W3-X (regime kernel, `devices::dcdc`; not promoted) |
+| 117 | `dcdc_converter` | `in_pos`, `in_neg`, `out_pos`, `out_neg` (by id), then `X`, the branch unknown on an internal node (W3R3 pattern); IN-/OUT- are one net (graph.ts union) | `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]` (classic amps-regulators.ts reads; `vdropout` -1 = legacy, `hysteresis` = `vout`, decision 8 (a)) | empty | W3-X (regime kernel, `devices::dcdc`; promoted by W3X5) |
 
 
 **Registered divergences, W3-C** (plan decision 7: where classic and the datasheet differ):
@@ -295,6 +295,16 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 - **W3X5, `dcdc_converter` 100 uF output discharging through the old exit window (reg 2 hold).** Output at 1 us:
   core 4.998002399 V, classic 4.998004789 V, continuous 4.998002398 V (W3-R probe-trunc.log): classic 2.4 uV off (the
   pin is 5e-10 V; W0 5.1 mV), the core 1 nV. Classic-internal as `linear_reg`'s.
+- **W3X4, `dcdc_converter` UVLO hysteresis band (plan decision 8 (a); where classic and the datasheet differ).** The
+  buck `dcdc-buck-5v` (vout 5, vdropout 1.5, vinMin 7) from 12 V into 10 ohm, its input stepped to 5 V: classic tests
+  `vinMin <= V_i <= vinMax` on every iterate with no hysteresis and turns OFF (reg 3, output 0 V, input 0 A) at every
+  step size. The LM2596 (TI SNVS124G, section 8.3.2, Figure 8-4) turns off at about `vinMin - vout` ("approximately
+  equal to the value of the output voltage": on at 13 V, off at 8 V for a 5 V output), so the core keeps a running
+  part on down to `vinMin - hysteresis` (`hysteresis` = `vout` by default) and runs it in DROPOUT there: output
+  3.500000 V, input 0.288235 A = 3.5^2 / 10 / (0.85 x 5). Classic is 972 W0 off in volts and 1000 W0 in amps
+  (ship-logs/w3x probe-lag.mts STEP=uvlo). No gate-1 case reaches the band. Behind a current-limited supply the band
+  is what gives the part a static operating point (D3; `w3x_limited_psu_buck_reaches_its_dropout_operating_point`).
+
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
 `usb_power`), `idleCurrent` (classic `MCU_BOARD_IDLE_CURRENT_A`: 0.045 Uno, 0.020

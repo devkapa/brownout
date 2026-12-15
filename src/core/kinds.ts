@@ -281,6 +281,12 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // (core/README.md, W3R5): there classic is off the physics and the core follows it.
   "linear_reg",
   "lm317",
+  // W3-X (R174), W3X5: the dc-dc converter (code 117). Every gate-1 case that builds one runs on the core and passes
+  // (29 portable; the shorted-source case and the two fixed-10-us trajectory pins classic-internal), its skeleton
+  // passes, the closed forms and a 0.2 A limited supply's operating point hold at six cadences
+  // (core/src/solve/w3x_tests.rs), and boards without it are identical. The UVLO hysteresis band and the two
+  // trajectory pins are registered divergences (core/README.md, W3-X).
+  "dcdc_converter",
 ]);
 
 /**
