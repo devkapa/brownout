@@ -71,6 +71,51 @@ fn a_sketch_s_first_pin_write_comes_after_the_start_up_delay() {
 }
 
 #[test]
+fn under_avr_running_a_board_loads_past_its_start_up_and_writes_at_the_program_s_own_times() {
+    // AVRLEAD: option key 8 (AVR_RUNNING) is classic's test/helpers
+    // avrRunningEngine(): the board's cycle 0 runs at the load, so each of
+    // Blink's D13 edges shows at its own cycle time, and at a later
+    // START_TIME the same edges shift by exactly that time.
+    let mut b = AvrBoard::new(hex_words(BLINK));
+    while b.advance((1.2 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let edges: Vec<(f64, bool)> = b.take_edges().into_iter().filter(|e| e.pin == 13 && e.cycle > 16).map(|e| (e.cycle as f64 / CLOCK_HZ, e.state == PinState::High)).collect();
+    assert!(edges.len() >= 2, "blink toggles D13 every 500 ms: {edges:?}");
+    for start in [0.0, 0.25] {
+        let mut p = uno(BLINK);
+        p.options.avr_running = true;
+        p.options.start_time = start;
+        let mut e = Engine::load(&p).unwrap();
+        for &(t, high) in &edges {
+            let t = start + t;
+            e.advance(t - 1e-6).unwrap();
+            assert_eq!(d13_high(&e), !high, "start {start}: before the edge at {t}");
+            e.advance(t + 1e-6).unwrap();
+            assert_eq!(d13_high(&e), high, "start {start}: after the edge at {t}");
+        }
+    }
+}
+
+#[test]
+fn under_avr_running_a_reset_still_waits_out_the_start_up() {
+    // AVRLEAD: the seed covers the load only; resetArduino boots the board
+    // through its start-up from reset as classic's _avrBooted does.
+    let mut b = AvrBoard::new(hex_words(BLINK));
+    while b.advance((0.1 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let t0 = b.take_edges().into_iter().find(|e| e.pin == 13 && e.state == PinState::High).map(|e| e.cycle as f64 / CLOCK_HZ).expect("blink drives D13 high");
+    let mut p = uno(BLINK);
+    p.options.avr_running = true;
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(t0 + 1e-6).unwrap();
+    assert!(d13_high(&e), "D13 low at {} s under AVR_RUNNING", t0 + 1e-6);
+    e.advance(0.6).unwrap();
+    e.board_call(0, 11, &[]).unwrap();
+    e.advance(0.6 + t0 + 1e-6).unwrap();
+    assert!(!d13_high(&e), "D13 high {} s after a reset, inside the start-up", t0 + 1e-6);
+    e.advance(0.6 + AVR_START_UP_S + t0 + 1e-6).unwrap();
+    assert!(d13_high(&e), "D13 low after the reset's start-up and the first write");
+}
+
+#[test]
 fn a_board_in_the_kernel_drives_its_pins_at_the_program_s_edge_times() {
     let mut b = AvrBoard::new(hex_words(BLINK));
     while b.advance((2.5 * CLOCK_HZ) as u64, false) != Stop::Deadline {}

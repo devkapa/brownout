@@ -94,12 +94,19 @@ trailer  MAGIC
   | 5 | `AMBIENT_C` | finite °C | `25` |
   | 6 | `FLOATING_MODEL` | `0` classic hash (the only value in W1) | `0` |
   | 7 | `START_TIME` | finite seconds `>= 0`: the absolute time the loaded program starts at | `0` |
+  | 8 | `AVR_RUNNING` | `0` / `1` (tests only): AVR boards load past their start-up from reset | `0` |
 
   `START_TIME` exists because classic keeps absolute `simTime` across a
   reload, and time-dependent behaviour keys on it: floating-input buckets
   (§1.5) and waveform source phase. The facade passes the time it carries
   over, so Rust's clock is always absolute and no time base is layered on
   top.
+
+  `AVR_RUNNING` (AVRLEAD) is classic's test seed `avrRunningEngine()`
+  (test/helpers/avr-running-engine.ts): every AVR board the load powers up
+  has its cycle 0 at `START_TIME`, with no `AVR_START_UP_CYCLES` hold ahead
+  of it. A reset (board call 11) still waits the start-up out; a Pico has no
+  start-up hold. Load-time only (`bo_engine_set_option` gives `-8`).
 
 - **Readout slot counts.** `S` digital slots and `C` channel slots (see
   Readouts). The compiler assigns every slot; Rust only writes numbers.
@@ -1017,7 +1024,7 @@ export lands in its list in the same change that adds it.
 | `bo_engine_device_count` / `bo_engine_device_currents` | `(h) -> u32` / `(h) -> *const f64` | One current per device record, in record order. | v1 |
 | `bo_engine_stat` | `(h, i: u32) -> f64` | Counters (below). Unknown `i` gives `NaN`. Index 11 counts static iterations too from W1e (below). | v1 |
 | `bo_error_ptr` / `bo_error_len` | `() -> *const u8` / `() -> u32` | UTF-8 message for the most recent non-zero return. | v1 |
-| `bo_engine_set_option` | `(h, key: u32, value: f64) -> i32` | Change an option after load. Key 2 takes effect at the next event; keys 1 and 3-7 are load-time only (`-8` after load). `FORCE_STEPPED` and `NO_RAIL_SHORTCUT` are load-time only because each decides partition classification or membership, which is fixed at load. | v2 (W1a); key 3 load-time only from W1f |
+| `bo_engine_set_option` | `(h, key: u32, value: f64) -> i32` | Change an option after load. Key 2 takes effect at the next event; keys 1 and 3-8 are load-time only (`-8` after load). `FORCE_STEPPED` and `NO_RAIL_SHORTCUT` are load-time only because each decides partition classification or membership, which is fixed at load. | v2 (W1a); key 3 load-time only from W1f |
 | `bo_engine_next_event_time` | `(h) -> f64` | Time of the earliest pending event, `+Infinity` when none. | v2 (W1a) |
 | `bo_engine_next_digital_due_time` | `(h) -> f64` | Time of the earliest pending driver commit (a live token; a commit held by the power-loss hold is not pending), `+Infinity` when none. Classic's `nextScheduledEventTime()` counterpart for a host that clamps its steps onto digital due times; it ignores stepped, crossing and bucket events. | v2 (W1c) |
 | `bo_engine_digital_slot_count` / `bo_engine_digital_slots` | `(h) -> u32` / `(h) -> *const f64` | `S` values; `NaN` means the key is absent this pass. | v2 (W1a) |

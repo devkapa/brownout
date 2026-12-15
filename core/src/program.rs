@@ -92,6 +92,13 @@ pub struct Options {
     /// waveform source phase) — the facade passes the time it carries over,
     /// so the engine clock and the kernel both start here instead of at 0.
     pub start_time: f64,
+    /// Key 8: `AVR_RUNNING`, a test seed (tests only, like `FORCE_STEPPED`):
+    /// every AVR board this load powers up is already past the ATmega328P's
+    /// start-up from reset (`AVR_START_UP_CYCLES`, EDGEIC5), its cycle 0 at
+    /// `start_time`, as classic's test/helpers `avrRunningEngine()` leaves a
+    /// board after each load (`holdStartUp(0)`, boot time at the load). A
+    /// reset (`resetArduino`) still waits the start-up out; a Pico has none.
+    pub avr_running: bool,
 }
 
 impl Default for Options {
@@ -104,6 +111,7 @@ impl Default for Options {
             ambient_c: 25.0,
             floating_model: 0,
             start_time: 0.0,
+            avr_running: false,
         }
     }
 }
@@ -294,7 +302,7 @@ impl Program {
 
         let option_count = r.count_of("option count O", 2)?;
         let mut options = Options::default();
-        let mut seen_keys = [false; 8]; // indices 1..=7 used; 0 unused
+        let mut seen_keys = [false; 9]; // indices 1..=8 used; 0 unused
         for i in 0..option_count {
             Self::parse_option(&mut r, i, &mut options, &mut seen_keys)?;
         }
@@ -342,12 +350,12 @@ impl Program {
         r: &mut Reader,
         index: usize,
         options: &mut Options,
-        seen_keys: &mut [bool; 8],
+        seen_keys: &mut [bool; 9],
     ) -> Result<(), BoError> {
         let key_f = r.raw(&format!("option[{index}] key"))?;
         Reader::check_whole("option key", key_f)?;
         let key = key_f as usize;
-        if !(1..=7).contains(&key) {
+        if !(1..=8).contains(&key) {
             return Err(BoError::malformed(format!(
                 "option[{index}]: unknown option key {key_f}"
             )));
@@ -416,7 +424,12 @@ impl Program {
                 }
                 options.start_time = value;
             }
-            _ => unreachable!("key was already range-checked to 1..=7"),
+            8 => {
+                options.avr_running = switch_value(value).ok_or_else(|| {
+                    BoError::malformed(format!("option AVR_RUNNING: value must be 0 or 1, got {value}"))
+                })?;
+            }
+            _ => unreachable!("key was already range-checked to 1..=8"),
         }
         Ok(())
     }
@@ -1049,6 +1062,20 @@ mod tests {
     }
 
     #[test]
+    fn avr_running_is_off_by_default_and_key_8_switches_it_on() {
+        // AVRLEAD: the test seed that loads AVR boards past their start-up.
+        assert!(!Program::parse(&build_full(2.0, &[], 0.0, 0.0, &[])).unwrap().options.avr_running);
+        assert!(!Program::parse(&build_full(2.0, &[(8.0, 0.0)], 0.0, 0.0, &[])).unwrap().options.avr_running);
+        assert!(Program::parse(&build_full(2.0, &[(8.0, 1.0)], 0.0, 0.0, &[])).unwrap().options.avr_running);
+        for bad in [0.5, 2.0, -1.0, f64::NAN] {
+            let err = Program::parse(&build_full(2.0, &[(8.0, bad)], 0.0, 0.0, &[])).unwrap_err();
+            assert_eq!(err.code, -1, "AVR_RUNNING {bad} should be rejected");
+        }
+        let err = Program::parse(&build_full(2.0, &[(9.0, 1.0)], 0.0, 0.0, &[])).unwrap_err();
+        assert!(err.message.contains("unknown option key 9"), "{}", err.message);
+    }
+
+    #[test]
     fn start_time_defaults_to_zero_and_accepts_zero_explicitly() {
         let data = build_full(2.0, &[(7.0, 0.0)], 0.0, 0.0, &[]);
         let p = Program::parse(&data).unwrap();
@@ -1074,7 +1101,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_option_key() {
-        for key in [0.0, 8.0, 100.0] {
+        // 8 is AVR_RUNNING since AVRLEAD; 9 is the first unused key.
+        for key in [0.0, 9.0, 100.0] {
             let data = build_full(2.0, &[(key, 0.0)], 0.0, 0.0, &[]);
             let err = Program::parse(&data).unwrap_err();
             assert_eq!(err.code, -1, "key {key} should be rejected");
@@ -2035,6 +2063,7 @@ impl crate::snapshot::HeapBytes for Options {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ambient_c, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.floating_model, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.start_time, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.avr_running, w); }
         n
     }
 }
