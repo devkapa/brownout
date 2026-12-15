@@ -1882,6 +1882,47 @@ pub(crate) fn stamp_two_terminal(size: usize, a: &mut [f64], b: &mut [f64], pin_
     }
 }
 
+/// RAMP17: [`stamp_two_terminal`]'s right-hand side alone, the same
+/// arithmetic, for a caller that holds the matrix's factors already.
+pub(crate) fn stamp_two_terminal_b(b: &mut [f64], pin_a: &DynPin, pin_b: &DynPin, g: f64, ieq: f64, bnd: &Bnd) {
+    if g == 0.0 && ieq == 0.0 {
+        return;
+    }
+    match (bnd.local(pin_a), bnd.local(pin_b)) {
+        (Some(la), Some(lb)) => {
+            b[la] -= ieq;
+            b[lb] += ieq;
+        }
+        (Some(la), None) => b[la] += g * bnd.get(pin_b.node) - ieq,
+        (None, Some(lb)) => b[lb] += g * bnd.get(pin_a.node) + ieq,
+        (None, None) => {}
+    }
+}
+
+/// RAMP17: the key of the matrix a partition's linear branches stamp (its
+/// node shunts are fixed): each branch's pins and conductance bits, its
+/// injection aside (the right-hand side's alone). Two equal keys of one
+/// partition stamp the same matrix, bit for bit. One branch's words.
+#[inline]
+pub(crate) fn branch_key(key: &mut Vec<u64>, pa: &DynPin, pb: &DynPin, g: f64) {
+    let pin = |p: &DynPin| ((p.node as u64) << 32) | p.local.map_or(0, |l| l as u64 + 1);
+    key.extend([pin(pa), pin(pb), g.to_bits()]);
+}
+
+/// RAMP17: two [`branch_key`]s equal, word by word (a slice `==` is a
+/// byte-wise `memcmp` call on wasm, several times the cost).
+#[inline]
+pub(crate) fn same_key(a: &[u64], b: &[u64]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut same = true;
+    for i in 0..a.len() {
+        same &= a[i] == b[i];
+    }
+    same
+}
+
 /// What the dynamic solvers need of W1f's topology at build: the rail node
 /// (outside exact mode), which partitions read it, and which non-free nodes
 /// each partition reads that can move after load (README, Rails points 2 and

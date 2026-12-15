@@ -4823,39 +4823,84 @@ impl SteppedSolver {
     /// unit step of each node in `moving` gives `dV_th/dV_w` exactly.
     /// `None` for any partition other than that.
     /// RAMP16: every buffer is `scratch`'s, `[dV_th/dV_w]` written to `k`
-    /// (the same arithmetic). `(V_th, r, law)`.
+    /// (the same arithmetic). `(V_th, r, law)`. RAMP17: the matrix's LU
+    /// and `r` are kept per partition (`scratch.memo`) under the key of the
+    /// branches that stamp it ([`crate::solve::branch_key`]), refactored
+    /// only when that key moves (a live parameter); the right-hand sides
+    /// are stamped alone ([`crate::solve::stamp_two_terminal_b`]). The
+    /// same arithmetic, bit for bit.
     pub(crate) fn junction_thevenin(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], moving: &[usize], scratch: &mut TheveninScratch, k: &mut Vec<f64>) -> Option<(f64, f64, crate::devices::led::JunctionLaw)> {
         let shape = &self.partitions.get(&p)?.shape;
         let [jn] = &shape.junctions[..] else { return None };
         let n = shape.n;
         let (la, lc) = (jn.anode.local, jn.cathode.local);
         let across = |x: &[f64]| la.map_or(0.0, |l| x[l]) - lc.map_or(0.0, |l| x[l]);
-        let TheveninScratch { a: sa, b: sb, z: sz, x: sx, a1: sa1, b1: sb1, shifted: ss, piv: sp, branches: sbr } = scratch;
-        let (mut a, mut b, mut z, mut x, mut a1, mut b1, mut shifted, mut branches) = (sa.take(), sb.take(), sz.take(), sx.take(), sa1.take(), sb1.take(), ss.take(), sbr.take());
+        let TheveninScratch { a: sa, b: sb, z: sz, x: sx, b1: sb1, shifted: ss, piv: sp, branches: sbr, key: skey, memo } = scratch;
+        let (mut b, mut x, mut b1, mut shifted, mut branches, mut key) = (sb.take(), sx.take(), sb1.take(), ss.take(), sbr.take(), skey.take());
         // RAMP16: `stamp_linear_base`'s branches, read once (its live
         // parameters looked up once): each stamp below is its own sequence.
-        crate::solve::linear_elements(shape, live_params, |pa, pb, g, inj| branches.push((*pa, *pb, g, inj)));
-        let stamp = |a: &mut [f64], b: &mut [f64], bnd: &crate::solve::Bnd| {
-            for l in 0..n {
-                a[l * n + l] += crate::solve::static_part::NODE_RSHUNT_G;
-            }
+        crate::solve::linear_elements(shape, live_params, |pa, pb, g, inj| {
+            branches.push((*pa, *pb, g, inj));
+            crate::solve::branch_key(&mut key, pa, pb, g);
+        });
+        let stamp_b = |b: &mut [f64], bnd: &crate::solve::Bnd| {
             for (pa, pb, g, inj) in &branches {
-                crate::solve::stamp_two_terminal(n, a, b, pa, pb, *g, *inj, bnd);
+                crate::solve::stamp_two_terminal_b(b, pa, pb, *g, *inj, bnd);
             }
         };
-        a.resize(n * n, 0.0);
         b.resize(n, 0.0);
-        stamp(&mut a, &mut b, &crate::solve::Bnd::new(values));
-        let Ok(lu) = crate::lu::lu_factor_with(a, n, sp.take()) else { return None };
-        let out = (|| {
-            z.resize(n, 0.0);
-            for (l, sign) in [(la, 1.0), (lc, -1.0)] {
-                if let Some(l) = l {
-                    z[l] += sign;
+        let slot = memo.iter().position(|m| m.p == p);
+        let m = match slot.filter(|&s| crate::solve::same_key(&memo[s].key, &key)) {
+            Some(s) => {
+                stamp_b(&mut b, &crate::solve::Bnd::new(values));
+                Some(s)
+            }
+            None => {
+                // The matrix, its LU and `r`, as before RAMP17; the slot's
+                // old factors lend their buffers.
+                let (mut a, piv) = match slot.and_then(|s| memo.swap_remove(s).lu.into_buffers()) {
+                    Some(bufs) => bufs,
+                    None => (sa.take(), sp.take()),
+                };
+                a.clear();
+                a.resize(n * n, 0.0);
+                for l in 0..n {
+                    a[l * n + l] += crate::solve::static_part::NODE_RSHUNT_G;
+                }
+                let bnd = crate::solve::Bnd::new(values);
+                for (pa, pb, g, inj) in &branches {
+                    crate::solve::stamp_two_terminal(n, &mut a, &mut b, pa, pb, *g, *inj, &bnd);
+                }
+                let lu = crate::lu::lu_factor_with(a, n, piv).ok();
+                let r = lu.as_ref().and_then(|lu| {
+                    let mut z = sz.take();
+                    z.resize(n, 0.0);
+                    for (l, sign) in [(la, 1.0), (lc, -1.0)] {
+                        if let Some(l) = l {
+                            z[l] += sign;
+                        }
+                    }
+                    let r = lu.solve(&mut z).ok().map(|()| across(&z));
+                    sz.put(z);
+                    r
+                });
+                match (lu, r) {
+                    (Some(lu), Some(r)) => {
+                        memo.push(TheveninMemo { p, key: key.clone(), lu, r });
+                        Some(memo.len() - 1)
+                    }
+                    (lu, _) => {
+                        if let Some((a, piv)) = lu.and_then(|lu| lu.into_buffers()) {
+                            sa.put(a);
+                            sp.put(piv);
+                        }
+                        None
+                    }
                 }
             }
-            lu.solve(&mut z).ok()?;
-            let r = across(&z);
+        };
+        let out = m.and_then(|m| {
+            let (lu, r) = (&memo[m].lu, memo[m].r);
             let pins = |vals: &[f64]| (if la.is_none() { vals[jn.anode.node] } else { 0.0 }) - (if lc.is_none() { vals[jn.cathode.node] } else { 0.0 });
             x.extend_from_slice(&b);
             lu.solve(&mut x).ok()?;
@@ -4864,11 +4909,9 @@ impl SteppedSolver {
             k.clear();
             for &w in moving {
                 shifted[w] = values[w] + 1.0;
-                a1.clear();
-                a1.resize(n * n, 0.0);
                 b1.clear();
                 b1.resize(n, 0.0);
-                stamp(&mut a1, &mut b1, &crate::solve::Bnd::new(&shifted));
+                stamp_b(&mut b1, &crate::solve::Bnd::new(&shifted));
                 for (d, b0) in b1.iter_mut().zip(&b) {
                     *d -= b0;
                 }
@@ -4877,15 +4920,12 @@ impl SteppedSolver {
                 shifted[w] = values[w];
             }
             (r.is_finite() && v_th.is_finite() && k.iter().all(|c| c.is_finite())).then_some((v_th, r, jn.law))
-        })();
-        if let Some((a, piv)) = lu.into_buffers() {
-            scratch.a.put(a);
-            scratch.piv.put(piv);
-        }
-        for (slot, buf) in [(&mut scratch.b, b), (&mut scratch.z, z), (&mut scratch.x, x), (&mut scratch.a1, a1), (&mut scratch.b1, b1), (&mut scratch.shifted, shifted)] {
+        });
+        for (slot, buf) in [(sb, b), (sx, x), (sb1, b1), (ss, shifted)] {
             slot.put(buf);
         }
-        scratch.branches.put(branches);
+        sbr.put(branches);
+        skey.put(key);
         out
     }
 
@@ -10268,11 +10308,24 @@ pub(crate) struct TheveninScratch {
     b: crate::shared::Scratch<f64>,
     z: crate::shared::Scratch<f64>,
     x: crate::shared::Scratch<f64>,
-    a1: crate::shared::Scratch<f64>,
     b1: crate::shared::Scratch<f64>,
     shifted: crate::shared::Scratch<f64>,
     piv: crate::shared::Scratch<usize>,
     branches: crate::shared::Scratch<(crate::solve::DynPin, crate::solve::DynPin, f64, f64)>,
+    key: crate::shared::Scratch<u64>,
+    /// RAMP17: each partition's last Thevenin matrix, by key.
+    memo: Vec<TheveninMemo>,
+}
+
+/// RAMP17: partition `p`'s Thevenin matrix, factored, and the resistance
+/// `r` it shows the junction, under the key of the branches that stamped
+/// it ([`crate::solve::branch_key`]).
+#[derive(Clone, Debug)]
+pub(crate) struct TheveninMemo {
+    p: usize,
+    key: Vec<u64>,
+    lu: LuFactorization,
+    r: f64,
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
@@ -10838,11 +10891,24 @@ impl crate::snapshot::HeapBytes for TheveninScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.b, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.z, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.x, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.a1, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.b1, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.shifted, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.piv, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.branches, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.memo, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for TheveninMemo {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.p, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lu, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.r, w); }
         n
     }
 }
