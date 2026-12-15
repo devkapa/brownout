@@ -1254,7 +1254,7 @@ fn solve_step_noting(
         if slopes && (linear || !ic_ctx.free_supply || h > H_MIN * 1.01) {
             break;
         }
-        let stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
+        let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
             if let (false, Some((gated, flips))) = (slopes, noting.as_mut()) {
                 for (k, &(d, ic)) in gated.iter().enumerate() {
                     let v = |node: usize| match ic_ctx.node_owner.get(&node) {
@@ -1281,14 +1281,45 @@ fn solve_step_noting(
                 e.apply(n, a, b);
             }
         };
+        // LINEXP4 (below): a polished partition holding a winding takes its
+        // polish in the loop after the solve.
+        let polish_on = polish && !linear && (!shape.inductors.is_empty() || !shape.coupled.is_empty());
         // N1V item 2: a kernel's `limit` between iterates.
         let solved = match &shape.kernels {
-            Some(set) => newton::solve_limited_on(n, n, x_from, linear, polish, exact.map(|e| e.local), stamp, |new, old| set.limit(new, old, &bnd)),
-            None => newton::solve_keeping_factors_on(n, n, x_from, linear, polish, exact.map(|e| e.local), stamp),
+            Some(set) => newton::solve_limited_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp, |new, old| set.limit(new, old, &bnd)),
+            None => newton::solve_keeping_factors_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp),
         };
-        let (r, factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+        let (mut r, mut factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
         // Counted before the verdict: a rejected step's iterations were run.
         *newton_iters += r.iterations as u64;
+        // LINEXP4: a polished partition holding a winding and a junction
+        // polishes on until its last linear solve moves nothing by more than
+        // `POLISH_SETTLED`, instead of Newton's one polish. Newton passes an
+        // iterate within 1 uV + 1e-3 |v| of the last, and one polish leaves
+        // the junction's law current at the iterate `0.5 I / (n Vt)^2 dx^2`
+        // off the linearised current the winding's end current balanced
+        // (`dx` the polish's move): the supply's current, the KCL sum of the
+        // published readings at its node, carried that residual where the
+        // truth is the junction's leakage (a freewheel's supply read 1.2e-8 A
+        // against 1.9e-11 A, 12 W0, at 25 us stops; the motor board's 638 W0).
+        // A last move under 0.1 uV leaves under 7.6e-12 A at 1 A through an
+        // n = 1 junction. Polishing to a few ulps instead (`take_cc_step`'s
+        // rule) read the same on every board at 1.25x the motor board's ops.
+        const POLISH_SETTLED: f64 = 1e-7;
+        const POLISH_MORE: u32 = 4;
+        const KERNEL_POLISH_MORE: u32 = 64;
+        if polish_on && r.converged {
+            let more = if shape.kernels.is_some() { KERNEL_POLISH_MORE } else { POLISH_MORE };
+            for _ in 0..more {
+                let (next, f) = newton::solve_keeping_factors_on(n, n, &r.x, true, false, exact.map(|e| e.local), &mut stamp).map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+                *newton_iters += next.iterations as u64;
+                let moved = next.x.iter().zip(&r.x).any(|(a, b)| (a - b).abs() > POLISH_SETTLED + 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0));
+                (r.x, factors) = (next.x, f);
+                if !moved {
+                    break;
+                }
+            }
+        }
         if linear || r.converged {
             result = Some((r, factors));
             break;
