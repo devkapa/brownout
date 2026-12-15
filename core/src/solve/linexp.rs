@@ -620,7 +620,7 @@ pub(super) fn attempt_rosenbrock(
     }
     // The end: Newton on the nonlinear network at the end states, then
     // LINEXP4's polish, on until a solve moves nothing by 0.1 uV.
-    let end_solve = |s: &[f64], guess: &[f64], iters: &mut u64| -> Option<Vec<f64>> {
+    let end_solve = |s: &[f64], guess: &[f64], polish: bool, iters: &mut u64| -> Option<Vec<f64>> {
         let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
             assemble(shape, live_params, &bnd1, size, size, &ideal, s, true, a, b);
             stamp_devices(shape, size, a, b, x, &bnd1);
@@ -635,7 +635,7 @@ pub(super) fn attempt_rosenbrock(
             return None;
         }
         const POLISH_SETTLED: f64 = 1e-7;
-        let more = if shape.kernels.is_some() { 64 } else { 4 };
+        let more = if !polish { 0 } else if shape.kernels.is_some() { 64 } else { 4 };
         for _ in 0..more {
             let (next, _) = newton::solve_keeping_factors_on(size, size, &r.x, true, false, None, &mut stamp).ok()?;
             *iters += next.iterations as u64;
@@ -647,7 +647,7 @@ pub(super) fn attempt_rosenbrock(
         }
         r.x.iter().all(|v| v.is_finite()).then_some(r.x)
     };
-    let mut y_end = end_solve(&s1, &y_lin, iters)?;
+    let mut y_end = end_solve(&s1, &y_lin, false, iters)?;
     let (mut ds, mut ds_lin, mut i_end, mut io) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
     derive(shape, &bnd1, size, &ideal, &y_end, &s1, &mut ds, &mut i_end);
     derive(shape, &bnd1, size, &ideal, &y_lin, &s1, &mut ds_lin, &mut io);
@@ -682,7 +682,7 @@ pub(super) fn attempt_rosenbrock(
         }
     }
     s1.iter_mut().zip(&z).for_each(|(s, c)| *s += c);
-    y_end = end_solve(&s1, &y_end, iters)?;
+    y_end = end_solve(&s1, &y_end, true, iters)?;
     derive(shape, &bnd1, size, &ideal, &y_end, &s1, &mut ds, &mut i_end);
     // A device that switched inside the step: the trapezoid pair takes it.
     let (mut aj1, mut bj1) = (vec![0.0; size * size], vec![0.0; size]);
