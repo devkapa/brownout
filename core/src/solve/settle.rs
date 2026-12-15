@@ -329,6 +329,12 @@ pub(super) struct SlowScratch {
     /// RAMP17: `step_terms`' key and the terms it writes, empty between
     /// steps.
     pub step_key: crate::shared::Scratch<u64>,
+    /// RAMP17: whether slow device `i`'s visit can close along a step
+    /// (`close_step_power`): a thermal resistor with a partition
+    /// `linear_system` applies to, or a thermal LED with a stateless one
+    /// (any of its partitions: their kinds move, their facts do not).
+    /// Built at load; `close_step_power` returns `false` for the rest.
+    pub step_may: Vec<bool>,
     pub step_terms: crate::shared::Scratch<(usize, f64)>,
     /// RAMP16: an LED step's buffers (`led_step_knots`), empty between
     /// steps, so a step on the Thevenin view allocates nothing.
@@ -1145,6 +1151,7 @@ impl PartitionedSolver {
             cell_gate: vec![GATE_ANY; self.slow_model.cells.len()],
             dev_bits: words(self.slow_model.devs.len()),
             force_bits: words(self.slow_model.devs.len()),
+            step_may: self.slow_model.devs.iter().map(|sd| sd.thermal && sd.parts.iter().any(|&p| (sd.kind == kinds::RESISTOR && self.stepped.linear(p)) || (sd.led.is_some() && self.stepped.stateless(p)))).collect(),
             ..SlowScratch::default()
         };
     }
@@ -1855,7 +1862,7 @@ impl PartitionedSolver {
             if !idle && (backward || old.drive != new) {
                 // RAMP14: the stretch since the integrator's last close, a
                 // divider node's or an LED's motion along the step.
-                let stepped = backward && old.t0 < now && self.close_step_power(i, dev, old.t0, from, now);
+                let stepped = backward && old.t0 < now && self.slow_scratch.step_may.get(i).copied().unwrap_or(true) && self.close_step_power(i, dev, old.t0, from, now);
                 let th = self.sw().thermal_mut(dev).expect("checked above");
                 if backward {
                     if !stepped {
@@ -4203,6 +4210,7 @@ impl crate::snapshot::HeapBytes for SlowScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_seg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_sens, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_may, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_terms, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.thevenin, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_motion, w); }
