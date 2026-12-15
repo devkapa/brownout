@@ -57,13 +57,13 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
   },
   // W3-D2: the breakdown law as a second junction-law form on the diode's path. Not every sample is within W0 of its
   // reference (core/src/solve/breakdown_tests.rs; ship-logs/w3d2/NOTES.md), so neither kind is promoted.
-  // W3-X: the dc-dc converter, wired in compile (compile/dcdc.ts) on W3-R's base; promotion waits on its wave5 cases
-  // on the core, its R174 rows (the legacy REG input lag, the UVLO hysteresis band) and identity (ship-logs/w3x/NOTES.md).
+  // W3-X: the dc-dc converter, wired in compile (compile/dcdc.ts) on W3-R's base; promotion waits on the 3 regulator-cc-exit
+  // cases below, the UVLO hysteresis band's R174 row and identity (ship-logs/w3x/NOTES.md).
   {
     kind: "dcdc_converter",
     ruling: "R174",
     reason:
-      "Implemented by W3-X as a regime kernel (code 117) with UVLO hysteresis (decision 8 (a), TI LM2596 SNVS124G Figure 8-4). Its closed forms and a 0.2 A limited supply's dropout operating point pass in core/src/solve/w3x_tests.rs; its wave5-converters-batteries cases have not yet run on the core.",
+      "Implemented by W3-X as a regime kernel (code 117) with UVLO hysteresis (decision 8 (a), TI LM2596 SNVS124G Figure 8-4). Its closed forms and a 0.2 A limited supply's dropout operating point pass in core/src/solve/w3x_tests.rs; its 22 wave5-converters-batteries cases and 6 of 9 regulator-cc-exit cases run on the core and pass (W3X4; the wave5 IN-/OUT- source short is a -3 decline, classic-only). Not promoted: 3 regulator-cc-exit cases with an output capacitor read off classic's trajectory (the core locates the CC entry and exit, classic takes them per solve; ship-logs/w3x/NOTES.md W3X4).",
   },
   {
     kind: "zener_diode",

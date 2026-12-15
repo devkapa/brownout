@@ -10968,347 +10968,256 @@
         {
           "describe": "dcdc-buck-5v — non-isolated common return",
           "name": "rejects a voltage source connected across IN− and OUT−",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "dcdc_converter",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "A voltage source across IN- and OUT- (one copper return, so one node) is a source shorted to itself: core/README.md's documented -3 (ERR_UNSUPPORTED_TOPOLOGY) rejection of a loop of ideal sources, which HeadlessRunner falls back to classic for, so the core-suites adapter's load() throws CoreSuiteFellBackError by design (the high-impedance 'conflicting ideal voltage constraints' case is the precedent). The host still rejects the circuit.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "dcdc-buck-5v — averaged buck headroom",
           "name": "cannot boost a 12 V input to a 12 V setpoint",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc-buck-5v — averaged buck headroom",
           "name": "cannot boost a 12 V input to a 20 V setpoint",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc-buck-5v — averaged buck headroom",
           "name": "recovers from dropout in the first accepted step when Vin gains headroom",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc-buck-5v — averaged buck headroom",
           "name": "balances present-solve input power on a sub-limit CV load step",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — REG mode: 12 V in, 5 V out, 10 Ω load, eta=0.85",
           "name": "V_out = 5.0 V ± 100 mV (REG constraint: V(out_pos)−V(out_neg) = vout)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — REG mode: 12 V in, 5 V out, 10 Ω load, eta=0.85",
           "name": "I_out ≈ 0.5 A ± 50 mA (V_out / R_load = 5/10 = 0.5 A)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — REG mode: 12 V in, 5 V out, 10 Ω load, eta=0.85",
           "name": "I_in ≈ 0.245 A ± 10 mA (Pout/(eta×Vin) = 2.5/(0.85×12) = 0.245 A)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — REG mode: 12 V in, 5 V out, 10 Ω load, eta=0.85",
           "name": "lastConverged = true (REG is linear per step; converges immediately)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — REG mode: 12 V in, 5 V out, 10 Ω load, eta=0.85",
           "name": "all net voltages are finite",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — CC mode: vout=5, iLimit=1, 2 Ω load",
           "name": "I_out ≈ 1.0 A ± 0.1 A (CC clamp = iLimit)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — CC mode: vout=5, iLimit=1, 2 Ω load",
           "name": "V_out ≈ 2.0 V ± 0.2 V (iLimit × R_load = 1.0 × 2 = 2.0 V in CC)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — CC mode: vout=5, iLimit=1, 2 Ω load",
           "name": "lastConverged = true (CC is linear per step; converges immediately)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — CC mode: vout=5, iLimit=1, 2 Ω load",
           "name": "all net voltages are finite",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — same-step CC compliance recovery",
           "name": "bounds '100 Ω recovery load' at 5 V without creating output energy",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — same-step CC compliance recovery",
           "name": "bounds 'near-open 1 GΩ load' at 5 V without creating output energy",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — same-step CC compliance recovery",
           "name": "enters CC and balances input power in the first accepted hard-load step",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — same-step CC compliance recovery",
           "name": "holds 5 V differential with zero load when a downstream SPST opens",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "switch",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — OFF outside its declared 7–35 V input range",
           "name": "Vin=0 V produces no output energy",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — OFF outside its declared 7–35 V input range",
           "name": "Vin=5 V produces no output energy",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — OFF outside its declared 7–35 V input range",
           "name": "Vin=-12 V produces no output energy",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — OFF outside its declared 7–35 V input range",
           "name": "Vin=36 V produces no output energy",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "dcdc_converter — OFF outside its declared 7–35 V input range",
           "name": "recovers from UVLO when valid input power is restored",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         }
       ]
     },
@@ -14947,17 +14856,13 @@
         {
           "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
           "name": "holds reg 2 on every fixed step",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
@@ -14970,17 +14875,13 @@
         {
           "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
           "name": "returns to REG once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "'dcdc_converter, 12 V -> 5 V, 1 A': slight overload",
@@ -15111,17 +15012,13 @@
         {
           "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
           "name": "holds reg 2 on every fixed step",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
@@ -15134,17 +15031,13 @@
         {
           "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
           "name": "returns to DROPOUT once the load lightens under the limit (fixed steps)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "'dcdc-buck-5v in dropout, 9 V in (7.5 …': slight overload",
@@ -15176,17 +15069,13 @@
         {
           "describe": "'dcdc-buck-5v, 0.5 A into 14.8 ohm, in…': CC to DROPOUT without a reload",
           "name": "goes straight from CC to DROPOUT on the step the ceiling falls under the CC output (fixed 0.1 ms steps)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "pulse_source",
             "resistor"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "'dcdc-buck-5v, 0.5 A into 14.8 ohm, in…': CC to DROPOUT without a reload",
@@ -15199,18 +15088,14 @@
         {
           "describe": "'dcdc_converter': LED load slightly over the limit",
           "name": "holds reg 2 on every fixed step, then returns to REG when the LED's resistor grows",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "dcdc_converter",
             "led",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
-          "package": "W3-X",
-          "blockedBy": [
-            "W3-X"
-          ]
+          "reason": "W3-X: runs on the core (dcdc_converter regime kernel, code 117, compile/dcdc.ts) and passes (ship-logs/w3x/w3x4-wave5-converters-batteries-trial2.log, w3x4-ccexit-trial1.log)."
         },
         {
           "describe": "'dcdc_converter': LED load slightly over the limit",
@@ -15270,7 +15155,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet. Kinds and packages re-derived from the circuits the case loads (G-0 verifier V3).",
+          "reason": "Builds dcdc_converter (W3-X, code 117), which runs on the core and fails this case's classic-precision trajectory (ship-logs/w3x/w3x4-ccexit-trial1.log, NOTES W3X4): the core locates the CC entry and exit where classic takes them per solve (its regulators' active sets); per-solve sets (w3x4-active-sets-attempt.diff) pass the 0.2% case but break the limited-PSU exact mode, and the 10 us cases then read classic's BE trajectory off by its own step error (an R174 candidate).",
           "package": "W3-X",
           "blockedBy": [
             "W3-X"
@@ -15336,7 +15221,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
+          "reason": "Builds dcdc_converter (W3-X, code 117), which runs on the core and fails this case's classic-precision trajectory (ship-logs/w3x/w3x4-ccexit-trial1.log, NOTES W3X4): the core locates the CC entry and exit where classic takes them per solve (its regulators' active sets); per-solve sets (w3x4-active-sets-attempt.diff) pass the 0.2% case but break the limited-PSU exact mode, and the 10 us cases then read classic's BE trajectory off by its own step error (an R174 candidate).",
           "package": "W3-X",
           "blockedBy": [
             "W3-X"
@@ -15385,7 +15270,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds dcdc_converter, not on the core yet.",
+          "reason": "Builds dcdc_converter (W3-X, code 117), which runs on the core and fails this case's classic-precision trajectory (ship-logs/w3x/w3x4-ccexit-trial1.log, NOTES W3X4): the core locates the CC entry and exit where classic takes them per solve (its regulators' active sets); per-solve sets (w3x4-active-sets-attempt.diff) pass the 0.2% case but break the limited-PSU exact mode, and the 10 us cases then read classic's BE trajectory off by its own step error (an R174 candidate).",
           "package": "W3-X",
           "blockedBy": [
             "W3-X"
