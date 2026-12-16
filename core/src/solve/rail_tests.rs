@@ -20790,7 +20790,15 @@ fn a_curved_partition_on_a_cells_path_keeps_the_10_uv_band() {
     // `RAIL_DRIFT_V` at every solve once the partition is driven, and its
     // rail events over 30 ms (both bursts' span) are the band's within 5 %
     // (measured with 1 ms stops: 14,431 against 1,043 before, 1,043 after).
-    let p = cold_212_tpl4();
+    // BATRAIL18 (R124): the board's rail capacitor (device 12, 0.71 uF
+    // across the cell) makes its rail a state of the cell, on the
+    // capacitors' segment, so no coupled path drives node 5 there. The
+    // claim is the coupled path's: it moves to the same board with the
+    // capacitor swapped for a 1 Pohm leak (indices kept), whose rail is
+    // still algebraic and moving.
+    let mut p = cold_212_tpl4();
+    assert_eq!((p.devices[12].kind, p.devices[12].pins[0].node, p.devices[12].pins[1].node), (3, 1, 0), "device 12 is the rail capacitor");
+    p.devices[12] = fz(1, 12, &[1, 0], vec![1e15], vec![]);
     let run = |fixed: bool| {
         rails::force_fixed_cell_band(fixed);
         let mut rig = Rig::load(&p).unwrap();
