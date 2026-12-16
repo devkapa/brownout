@@ -45,11 +45,12 @@ import {
 import { compileCombinationalIc } from "./ics.js";
 import { compileRegisterIc } from "./registers.js";
 import { compileMemoryIc } from "./memories.js";
-import { compileDiode } from "./diodes.js";
+import { compileBreakdownDiode, compileDiode } from "./diodes.js";
+import { compileLm393, compileTl431 } from "./comparators.js";
 import { compileBjt, compileMos } from "./transistors.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
-import { BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
+import { BOARD_KINDS, MCU_BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compilePicoKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
 import type { KindCompileContext } from "./seam.js";
 import { compileVariableKind, VARIABLE_LIVE_PARAM_SPECS } from "./variable.js";
 import { compileMagneticsKind, MAGNETICS_LIVE_PARAM_SPECS } from "./magnetics.js";
@@ -419,7 +420,7 @@ export function compileCircuit(
     for (const reason of slowPhysicsDeclines(component)) reasons.add(reason);
     writer.addDevice(input);
     const pinIds = pinIdsOfRecord(component, input);
-    const board = BOARD_KINDS.has(component.kind);
+    const board = MCU_BOARD_KINDS.has(component.kind);
     // A DHT's DATA pull-up (W4AVR-30) is unrated on classic too: it takes the board resistors' unreachable rating.
     const boardR = (board || component.kind === "dht") && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
     const boardNonUsb = board && input.kindCode !== CORE_KIND_CODES.voltage_source;
@@ -743,6 +744,46 @@ export function compileCircuit(
         });
         return;
       }
+      // `zener_diode`, `tvs_diode` (codes 37, 38, W3-D2): the `zener` record, the
+      // breakdown law's reads (compile/diodes.ts).
+      case "zener_diode":
+      case "tvs_diode": {
+        const result = compileBreakdownDiode(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // `lm393` (code 44) and `tl431` (code 114), W3-C: the comparator's and
+      // the shunt reference's kernel records (compile/comparators.ts). No
+      // slots; the tl431 carries the load-time ambient.
+      case "lm393":
+      case "tl431": {
+        const result =
+          component.kind === "lm393"
+            ? compileLm393(built, openKeys, component)
+            : // A non-finite ambient is already a reason above; the placeholder keeps the record finite.
+              compileTl431(built, openKeys, component, Number.isFinite(ambientC) ? ambientC : AMBIENT_DEFAULT_C);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
 
       // `rgb_led`, `bicolor_led`, `seg7_cc`, `seg7_ca` (codes 31-34): by-id
       // pins, one shared channel-slot allocation (compile/leds.ts owns each
@@ -929,6 +970,10 @@ export function compileCircuit(
       case "arduino_uno":
       case "arduino_nano":
         compileBoardKind(kindCtx, component, componentIndex);
+        return;
+
+      case "raspberry_pi_pico":
+        compilePicoKind(kindCtx, component, componentIndex);
         return;
 
       case "dht":

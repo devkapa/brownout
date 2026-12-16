@@ -61,6 +61,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 
 const max7219Hex = readFileSync(
   join(__dirname, "__fixtures__/max7219_frame.hex"),
@@ -175,7 +176,7 @@ function max7219DiscreteDriveCircuit(
 
 describe("MAX7219 — event-path integration (Arduino Uno)", () => {
   it("decodes the max7219_frame.hex sketch display state after one 20 ms step", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(max7219ArduinoCircuit());
 
     // 20 ms contains 320 000 AVR cycles at 16 MHz.  The sketch's setup() burst
@@ -222,7 +223,7 @@ describe("MAX7219 — sampled fallback (discrete voltage sources)", () => {
 
     // Construct the initial circuit with CS=high (deselected), CLK=low, DIN=low.
     const circuit = max7219DiscreteDriveCircuit(5, 0, 0);
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit);
 
     // One brief step at idle to establish committed levels (CS=high → lastCS=1).
@@ -334,7 +335,7 @@ describe("MAX7219 — shutdown and power behaviour", () => {
       ],
     };
 
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit);
     engine.step(0.02);
 
@@ -392,7 +393,7 @@ describe("MAX7219 — shutdown and power behaviour", () => {
       ],
     };
 
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit);
     engine.step(0.02);
 

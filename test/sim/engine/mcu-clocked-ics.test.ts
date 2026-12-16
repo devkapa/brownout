@@ -20,6 +20,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AVR_START_UP_S } from "../../../src/sim/engine/arduino.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
@@ -90,7 +91,8 @@ function pinVoltage(engine: SimEngine, id: string, pin: string): number {
 function runFixed(circuit: SimCircuit, h: number, durationS: number): SimEngine {
   const engine = new SimEngine();
   engine.load(circuit);
-  const steps = Math.round(durationS / h);
+  // `durationS` of the sketch's own time: the board's cycle 0 runs AVR_START_UP_S after the load (EDGEIC5).
+  const steps = Math.round((AVR_START_UP_S + durationS) / h);
   for (let i = 0; i < steps; i++) engine.step(h);
   return engine;
 }
@@ -156,7 +158,7 @@ describe("74HC595 driven by an Arduino", () => {
   it("shows the byte shiftOut() sent under the host's adaptive stepping", () => {
     const runner = new HeadlessRunner();
     runner.load(unoBoard(SHIFTOUT_HEX));
-    runner.run({ durationS: 5e-3 });
+    runner.run({ durationS: AVR_START_UP_S + 5e-3 });
     expect(registers(runner.engine)).toEqual(expected);
   });
 
@@ -279,6 +281,8 @@ describe("74HC595 driven by an Arduino", () => {
     const program = intelHex([...SETUP, ...CLOCK_PULSE, ...CLOCK_PULSE, ...CLOCK_PULSE, ...LATCH_PULSE, avr.halt]);
     const engine = new SimEngine();
     engine.load(unoBoard(program, { extra: timer }));
+    // Past the board's start-up from reset (EDGEIC5): the steps below run the program.
+    engine.step(AVR_START_UP_S);
     engine.step(100e-6);
     const solvesBefore = engine.electricalSolveCount;
     engine.step(100e-6);

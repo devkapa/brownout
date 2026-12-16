@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 
 const servoPrecisionHex = readFileSync(
   join(__dirname, "__fixtures__/servo_precision.hex"),
@@ -94,7 +95,7 @@ function arduinoServoCircuit(): SimCircuit {
 
 describe("servo engine electromechanical integration", () => {
   it("decodes an Arduino pulse at cycle precision instead of 100 us / 18 degree steps", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(arduinoServoCircuit());
 
     // Match the worker's MCU outer-step ceiling. The fixture emits a
@@ -123,7 +124,7 @@ describe("servo engine electromechanical integration", () => {
   });
 
   it("decodes a target without teleporting and advances at the declared supply-scaled speed", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(5, 0));
     command(engine, 5, 2e-3);
 
@@ -143,7 +144,7 @@ describe("servo engine electromechanical integration", () => {
   });
 
   it("stops below the exact model's brownout voltage while retaining the command target", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(4, 0));
     command(engine, 4, 2e-3);
 
@@ -156,7 +157,7 @@ describe("servo engine electromechanical integration", () => {
   });
 
   it("draws the declared moving current through the solved supply branch", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(5, 0));
     command(engine, 5, 2e-3);
 
@@ -168,7 +169,7 @@ describe("servo engine electromechanical integration", () => {
   });
 
   it("replays actual angle, velocity, and load exactly after adaptive rollback", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(5, 0));
     command(engine, 5, 2e-3);
     engine.step(1e-3);

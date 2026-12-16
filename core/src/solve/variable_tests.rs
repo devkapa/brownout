@@ -115,6 +115,28 @@ fn ts_implemented_kinds() -> Vec<String> {
         .collect()
 }
 
+/// The `CORE_IMPLEMENTED_KINDS` names whose Rust shape is behind a cargo
+/// feature (the `#[cfg]` rows of kinds.rs `SHAPES`), each with whether this
+/// build has it. The shipped wasm is built with `avr,rp2040`
+/// (scripts/build-core.mjs), so only a build without the feature may lack
+/// these codes; a default-features `cargo test --lib` is such a build.
+const FEATURE_GATED_KINDS: &[(&str, bool)] = &[
+    ("arduino_uno", cfg!(feature = "avr")),
+    ("arduino_nano", cfg!(feature = "avr")),
+    ("dht", cfg!(feature = "avr")),
+    ("bmp280", cfg!(feature = "avr")),
+    ("ssd1306", cfg!(feature = "avr")),
+    ("servo", cfg!(feature = "avr")),
+    ("hd44780", cfg!(feature = "avr")),
+    ("max7219", cfg!(feature = "avr")),
+    // W7-R7d: the Pico (kind 102) has its code only with both `avr` and `rp2040`.
+    ("raspberry_pi_pico", cfg!(all(feature = "avr", feature = "rp2040"))),
+];
+
+fn rust_kind_code(name: &str) -> Option<u32> {
+    (0..=255u32).find(|&c| kinds::shape(c).is_some_and(|s| s.name == name))
+}
+
 #[test]
 fn every_implemented_kind_has_a_solver_placement() {
     // The H1b kinds are routed whether or not they are in the TS set (all
@@ -123,15 +145,24 @@ fn every_implemented_kind_has_a_solver_placement() {
     let mut names = ts_implemented_kinds();
     assert!(names.len() > 40 && names.iter().any(|n| n == "resistor"), "the parse found the set: {names:?}");
     names.extend(h1b.iter().map(|s| s.to_string()));
+    // The list is exact both ways: a gated kind has its code iff its feature
+    // is on, so a stale row (a cfg removed) fails here, and with the features
+    // on every gated kind goes through the placement check below.
+    for &(name, on) in FEATURE_GATED_KINDS {
+        assert!(names.iter().any(|n| n == name), "{name} is not in CORE_IMPLEMENTED_KINDS");
+        assert_eq!(rust_kind_code(name).is_some(), on, "{name}: a Rust code iff its feature is on");
+    }
     for name in &names {
         // `ground` compiles to no record; a bead is a `resistor` record and a
         // crystal `capacitor` and `inductor` records around an internal node
-        // (R56 3).
+        // (R56 3). A feature-gated kind in a build without its feature has
+        // no code to place.
         let codes = match name.as_str() {
             "ground" => continue,
             "ferrite_bead" => vec![kinds::RESISTOR],
             "crystal" => vec![kinds::CAPACITOR, kinds::INDUCTOR],
-            _ => vec![(0..=255u32).find(|&c| kinds::shape(c).is_some_and(|s| s.name == name)).unwrap_or_else(|| panic!("{name}: no Rust kind code"))],
+            _ if FEATURE_GATED_KINDS.contains(&(name.as_str(), false)) => continue,
+            _ => vec![rust_kind_code(name).unwrap_or_else(|| panic!("{name}: no Rust kind code"))],
         };
         for code in codes {
             assert!(super::placement(code).is_some(), "{name} (code {code}) reaches no arm of the solver build");

@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 
 const hex = (name: string) => readFileSync(join(__dirname, "__fixtures__", `${name}.hex`), "utf-8");
 
@@ -32,7 +33,7 @@ function circuit({ sda = "a4", scl = "a5", vcc = "5v" as string | null, firmware
 }
 
 function run(c: SimCircuit, seconds = 0.06) {
-  const engine = new SimEngine();
+  const engine = avrRunningEngine();
   engine.load(c);
   for (let t = 0; t < seconds; t += 0.001) engine.step(0.001);
   return engine;
@@ -90,7 +91,7 @@ describe("SSD1306 on a board's I2C bus", () => {
   });
 
   it("takes the panel's supply from its parameter, building the module again only when that changes", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     const parts = (engine as unknown as { _boardParts: Map<string, { externalVcc: boolean }> })._boardParts;
     const withSupply = (supply?: string) => {
       const c = circuit();

@@ -76,6 +76,53 @@ function requireAvr8(): Avr8Module {
 
 const CLOCK_HZ = 16_000_000;
 
+/**
+ * The Uno's and Nano's low fuse, 0xFF (Arduino AVR boards 1.8.7 boards.txt, `uno.bootloader.low_fuses` and both
+ * `nano.menu.cpu.atmega328*` entries): CKSEL[3:0] = 1111, low power crystal 8.0-16.0 MHz, and SUT[1:0] = 11
+ * (ATmega328/P datasheet Atmel-42735B 11/2016, Table 31-7 p.349-350, Table 13-3 p.51). EDGEIC5.
+ */
+export const AVR_LOW_FUSE = 0xff;
+
+/**
+ * The start-up from reset a low-power-crystal low fuse selects, in whole cycles at CLOCK_HZ and VCC = 5.0 V:
+ * ATmega328/P Atmel-42735B Table 13-4 p.52, the row CKSEL0 and SUT[1:0] pick, start-up time plus the additional
+ * delay from reset. The 65 ms and 4.1 ms are the watchdog-oscillator time-outs (8K and 512 cycles, Table 13-2 p.50),
+ * here in microseconds so the sum is exact (65 ms x 16 MHz = 1,040,000 cycles). Sec 13.2.2 p.50: from reset the
+ * start-up sequence for the clock includes both the time-out delay and the start-up time. Only CKSEL[3:1] = 100-111
+ * (low power crystal) is modelled. The core's twin is core/src/mcu/avr/host.rs avr_start_up_cycles, with the same
+ * table and the same arithmetic.
+ */
+export function avrStartUpCycles(lowFuse: number): number {
+  if ((lowFuse & 0x0f) >> 1 < 0b100) throw new Error("not a low power crystal CKSEL");
+  const cksel0 = lowFuse & 1;
+  const sut = (lowFuse >> 4) & 0b11;
+  // [start-up CK, reset CK, reset time-out us] per Table 13-4, indexed by CKSEL0 * 4 + SUT.
+  const rows: ReadonlyArray<readonly [number, number, number]> = [
+    [258, 14, 4100],
+    [258, 14, 65_000],
+    [1024, 14, 0],
+    [1024, 14, 4100],
+    [1024, 14, 65_000],
+    [16 * 1024, 14, 0],
+    [16 * 1024, 14, 4100],
+    [16 * 1024, 14, 65_000],
+  ];
+  const [startCk, resetCk, timeOutUs] = rows[cksel0 * 4 + sut]!;
+  return timeOutUs * (CLOCK_HZ / 1_000_000) + startCk + resetCk;
+}
+
+/**
+ * The board's start-up from reset on its fuses: "Crystal Oscillator, slowly rising power", 16K CK + 14 CK + 65 ms =
+ * 1,056,398 cycles at 16 MHz. The board runs its first cycle this many cycles after its power-up or reset, its pins
+ * inputs until then. Carried as an integer (EDGEIC5c ruling): the board takes it off its owed cycles whole, so
+ * floating-point noise in the seconds never reaches the floor of its owed cycles. The core's twin is
+ * core/src/mcu/avr/host.rs AVR_START_UP_CYCLES; the two must agree.
+ */
+export const AVR_START_UP_CYCLES = avrStartUpCycles(AVR_LOW_FUSE);
+
+/** AVR_START_UP_CYCLES in seconds (66.024875 ms), for display and tests only; the core's AVR_START_UP_S twin. */
+export const AVR_START_UP_S = AVR_START_UP_CYCLES / CLOCK_HZ;
+
 // Flash size for ATmega328P: 32 KiB = 0x8000 16-bit words.
 const FLASH_WORDS = 0x8000;
 const EEPROM_BYTES = 1024;
@@ -233,6 +280,8 @@ export class ArduinoMcu implements MicrocontrollerCore {
   private _circuitLevel = new Map<string, 0 | 1>();
   private _targetLow = new Set<string>();
   private _cyclesOwed = 0;
+  // EDGEIC5c: whole cycles of start-up from reset still to pass before the board's cycle 0 (holdStartUp).
+  private _startUpCycles = 0;
   // Debugging: byte addresses to pause at, a one-shot step target, and where the board is paused (null: running).
   private _breakpoints = new Set<number>();
   private _stepStops: Set<number> | null = null;
@@ -455,6 +504,14 @@ export class ArduinoMcu implements MicrocontrollerCore {
       return;
     }
     this._cyclesOwed += seconds * CLOCK_HZ;
+    if (this._startUpCycles > 0) {
+      // In its start-up from reset the board runs nothing (its pins stay inputs); the hold's whole cycles come off
+      // the owed ones first, so the step it ends in runs only the cycles after it.
+      const take = Math.min(this._startUpCycles, Math.max(0, Math.floor(this._cyclesOwed)));
+      this._cyclesOwed -= take;
+      this._startUpCycles -= take;
+      if (this._startUpCycles > 0) return;
+    }
 
     const cpu = this.cpu;
     // Hoist the instruction dispatcher out of the loop: this runs ~16M times
@@ -528,6 +585,14 @@ export class ArduinoMcu implements MicrocontrollerCore {
     this._pausedAt = pc;
     this._stepStops = null;
     this._cyclesOwed = 0;
+  }
+
+  /**
+   * EDGEIC5c: the board's cycle 0 runs `cycles` whole cycles of stepped time from now (its start-up from reset,
+   * AVR_START_UP_CYCLES); until then step() runs nothing. Unstepped time (unpowered, paused) does not count.
+   */
+  holdStartUp(cycles: number): void {
+    this._startUpCycles = cycles;
   }
 
   /** The CPU's state: PC as a byte address, SP, SREG, a copy of r0-r31, and the cycle count. */
@@ -622,6 +687,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
     this._stepStops = null;
     this._attachCommsPeripherals();
     this._cyclesOwed = 0;
+    this._startUpCycles = 0;
     // Clear accumulated edge history so decoders start clean after a reset.
     this._pinEvents = [];
     this._lastPinLevel.clear();

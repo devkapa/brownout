@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { ArduinoMcu } from "../../../src/sim/engine/arduino.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 
 const hex = (name: string) => readFileSync(join(__dirname, "__fixtures__", `${name}.hex`), "utf-8");
 
@@ -67,7 +68,7 @@ describe("ArduinoMcu bus events", () => {
 
 describe("SimEngine bus events", () => {
   it("reports each board's events on the simulation's clock", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load({
       components: [
         {
@@ -107,7 +108,7 @@ describe("SimEngine bus events", () => {
   }
 
   it("dates events from the board's own clock, so time the board did not run after them does not move them", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(uno(1));
     for (let i = 0; i < 5; i++) engine.step(0.01);
     engine.load(uno(0)); // unplugged: the board keeps its state and runs nothing
@@ -118,7 +119,7 @@ describe("SimEngine bus events", () => {
   });
 
   it("places events drained step by step exactly as their cycles are apart", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(uno(1));
     const events: Array<{ t: number; cycle: number }> = [];
     for (let i = 0; i < 200; i++) {
@@ -134,7 +135,7 @@ describe("SimEngine bus events", () => {
 
 describe("SimEngine bus event order", () => {
   it("reports events in the order they reach the wires, a START held for the bus-free time after a byte sent in it", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load({
       components: [
         {

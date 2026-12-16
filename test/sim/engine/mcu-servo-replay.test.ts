@@ -34,6 +34,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 
 const BLINK_HEX = readFileSync(join(__dirname, "__fixtures__/blink.hex"), "utf-8");
 const SERVO_HEX = readFileSync(join(__dirname, "__fixtures__/servo_precision.hex"), "utf-8");
@@ -182,7 +183,7 @@ describe("HC-SR04 triggered by an Arduino", () => {
     // the now-armed sensor and scheduled echoRiseAt = 250.0625 us after
     // boot, and the sensor emitted a full phantom ECHO pulse by 3.2 ms —
     // 12.5 ms before the first real measurement.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(BLINK_HEX, true, false, true));
     const early = sensorTimeline(engine, 40, 100e-6);
     expect(early.map((tr) => tr.phase)).toEqual(["armed"]);
@@ -195,9 +196,9 @@ describe("HC-SR04 triggered by an Arduino", () => {
     // The strongest form: with the consumed-once handout the split changes
     // nothing in the decode — every phase transition, its time, and the echo
     // schedule match the no-555 run.
-    const plain = new SimEngine();
+    const plain = avrRunningEngine();
     plain.load(circuit(BLINK_HEX, false, false, true));
-    const split = new SimEngine();
+    const split = avrRunningEngine();
     split.load(circuit(BLINK_HEX, true, false, true));
     const a = sensorTimeline(plain, 700, 100e-6);
     const b = sensorTimeline(split, 700, 100e-6);
@@ -214,7 +215,7 @@ describe("HC-SR04 triggered by an Arduino", () => {
   });
 
   it("still arms and fires real echoes on schedule without a 555", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(BLINK_HEX, false, false, true));
     const tl = sensorTimeline(engine, 700, 100e-6);
     expect(tl[0]!.phase).toBe("armed");
@@ -245,7 +246,7 @@ describe("a servo driven by an Arduino", () => {
     // was read 3 times under the split (once per solve). Once-per-step reads
     // a list at most twice — the committed pass plus the rolled-back trial —
     // while the steps really do split into 3 solves.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(SERVO_HEX, true, true, false));
     const { counts } = countListReads(engine, "d9");
     let maxSolves = 0;
@@ -265,7 +266,7 @@ describe("a servo driven by an Arduino", () => {
     // a cycle-timestamped width, not a step-grained sample, with no double
     // decode of the boot pair into a phantom minimum-width command.
     for (const timer of [false, true]) {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       engine.load(circuit(SERVO_HEX, timer, true, false));
       for (let step = 0; step < 200 && !Number.isFinite(engine.getServoState("servo")?.pulseMs); step++) {
         engine.step(100e-6);
@@ -323,7 +324,7 @@ describe("a servo and an HC-SR04 on one microcontroller", () => {
     // Both decoders draw on the one consumed-once handout inside the same
     // pass: the sensor arms from the boot pair without the phantom second
     // feed, while the servo decodes its pulse at cycle precision.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit(SHARED_HEX, true, true, true));
     const early = sensorTimeline(engine, 40, 100e-6);
     expect(early.map((tr) => tr.phase)).toEqual(["armed"]);

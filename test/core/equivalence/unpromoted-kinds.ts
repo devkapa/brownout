@@ -47,19 +47,27 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by P0-MAG, not promoted. The core is within 0.7 W0 of the RK4 truth; classic, which stamps the temperature committed a step earlier, is off by up to 415 W0 at its 1 ms step, so the plain comparison against classic fails by design. Promotion waits for a closed-form (truth) counterpart in the table, R134 (3) (a).",
   },
-  // W3-D1, W3-D1b. R174 (2026-12-13) judges the diode skeleton against its fine reference, not classic (fine-reference.ts),
-  // and promotes the diode once the core is within W0 of it everywhere; the core is not yet (the skeleton/diode row).
+  // W3-C, W3-C2. R174: a kind is promoted when every sample is within W0 of its reference. The tl431 was (W3-C2: closed
+  // forms at six cadences, ngspice, fixture 127 and its skeleton) and is promoted; the lm393 is not.
   {
-    kind: "diode",
+    kind: "lm393",
     ruling: "R174",
     reason:
-      "Implemented by W3-D1 on the LED junction path (R120). Judged against the fine reference under R174: the node voltage holds W0 through every knee, but on the harness's stops the junction and capacitor currents do not (skeleton/diode row), so it is not promoted.",
+      "Implemented by W3-C as a regime kernel (code 44). Its skeleton, its wave4 cases on the core (5 of 6; the unpowered one declines) and its static goldens pass, but on a Schmitt relaxation oscillator against its piecewise closed form it is within W0 only at a 10 us cadence: coarser cadences reach 2.46 W0 on the levels and 2.7e-2 of a phase on the 4th edge, because the step after each algebraic jump of OUT is backward Euler and the error compounds. It stays unpromoted until step control after output jumps is fixed (W3-D1d's area). Also not ported: the open-supply gating (compile declines), supply-gating chatter and the output_sag diagnostic.",
+  },
+  // W3-D2: the breakdown law as a second junction-law form on the diode's path. Not every sample is within W0 of its
+  // reference (core/src/solve/breakdown_tests.rs; ship-logs/w3d2/NOTES.md), so neither kind is promoted.
+  {
+    kind: "zener_diode",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-D2 (classic's breakdown law, golden within 4 ulp). The zener regulator into a resistor holds the node to 0.048 W0 of the closed form at six cadences, but the zener current misses W0 (up to 9.7 W0 at the every-event cadence: a W0-correct node at 5.1 V moves a knee current by its error over Vt), so it is not promoted.",
   },
   {
-    kind: "schottky_diode",
+    kind: "tvs_diode",
     ruling: "R174",
     reason:
-      "Implemented by W3-D1 on the diode's path, its skeleton passing against classic (4.5e-15 V); it shares the diode's code and law, so it waits for the diode's R174 promotion.",
+      "Implemented by W3-D2 (classic's breakdown law and the bidirectional two-knee law, golden within 4 ulp). The TVS clamping a ramp holds its node to 0.14 W0 of the closed form, but its current misses W0 (up to 38 W0), and onto a capacitor the node misses W0 at 1 ms and every event (1.20 and 2.89 W0, as the RC alone does), so it is not promoted.",
   },
   // W3-T2: the MOSFETs on the device kernel. Ruling R177: every charge starts discharged at load, so classic's DC gate
   // seed is a ruled divergence and the start-up is judged against a fine reference (ngspice .tran UIC, RK4), not classic.
@@ -74,7 +82,22 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     ruling: "R177",
     reason: "Implemented by W3-T2 with nmos's law at the opposite polarity; its overcurrent warning matches classic's (W3-T2c); waits for the start-up window with nmos.",
   },
+  // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
+  // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
+  {
+    kind: "raspberry_pi_pico",
+    ruling: "R174",
+    reason:
+      "3V3 back-fed regulator not ported (W7-R7g); blocked on N1V-K (charged kernels on a sliding supply). Implemented by W7-R7d (kind 102; the corpus boards agree with classic, 5 of 5), but it is not promoted until the regulator lands: its skeleton, a bench supply on the 3V3 pin with USB off, is declined with topology:ic-pins:u.",
+  },
 ];
+
+/**
+ * Unpromoted kinds that are BLOCKED and have no portable suite case: the classic suites that build them also need the blocked
+ * part (the Pico's are the 3V3 back-fed regulator, W7-R7g), and a corpus board is not a suite case, so the coverage floor
+ * (classification-totals.test.ts and gate-reporter.ts) does not ask them for one. Delete the kind from here when it lands.
+ */
+export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico"]);
 
 /** The kinds the unpromoted rows name, as a set. */
 export const UNPROMOTED_KIND_NAMES: ReadonlySet<string> = new Set(UNPROMOTED_KINDS.map((k) => k.kind));
@@ -110,12 +133,6 @@ export const NOT_YET_ROWS: readonly NotYetRow[] = [
     kind: "pmos",
     numbers:
       "R177. As skeleton/nmos at the opposite polarity: classic's settled gate-charge current is 1.0e-7 A on vg, rl and m1 at 1 ms (91 W0; core 5e-12 A), 1.99e-7 A on vg at 11 ms (166 W0; core 0), 1.16e-7 A at 21 ms, where it also moves n1 by 1.16e-4 V (1.16 W0; core 6.5e-9 V).",
-  },
-  {
-    entry: "skeleton/diode",
-    kind: "diode",
-    numbers:
-      "R174, judged against the fine reference (fine-reference.ts: trapezoid with Newton at 10 ns and 5 ns, agreeing within 0.1 W0, on the law written out and the catalog capacitor's 1 ohm ESR and 10 Mohm leakage). W3-D1's 106 W0 at the 57 us knee was the earlier truth's, which left out the ESR: with it the core's d1.k is within 0.124 W0 at all 2170 samples of a 2 us probe grid (ship-logs/w3d1/skel-diode-truth-esr.log). On the harness's own 120 stops the core is still off it: n1 1.35 W0 at 11 ms (the 220 ohm decay), d1 3.4 W0 at 16.1 ms (end of a rise), r1 9.6, c1 16.9 and rx/sx 15.9 W0 at 12.0 ms (sub-mA currents against amps' 1 nA floor); 93 core samples over W0. Classic, recorded: n1 1102 W0, d1 623 W0, c1 262601 W0.",
   },
   {
     entry: "skeleton/inductor",

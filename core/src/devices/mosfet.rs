@@ -97,7 +97,7 @@ impl Mos {
             lambda: p[mos_param::LAMBDA],
             cgs: p[mos_param::CGS],
             cgd: p[mos_param::CGD],
-            body: JunctionLaw { vtn: vt, is, vsat: 40.0 * vt },
+            body: JunctionLaw::shockley(vt, is, 40.0 * vt),
             i_c_max: p[mos_param::I_C_MAX],
         }
     }

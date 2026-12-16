@@ -90,7 +90,7 @@ impl Rp2040 {
         } else if (FLASH_START..FLASH_END).contains(&address) {
             le32(&self.flash, (address & 0x00ff_ffff) as usize)
         } else if (RAM_START..RAM_END).contains(&address) {
-            le32(&self.sram, (address - RAM_START) as usize)
+            self.sram.le32((address - RAM_START) as usize)
         } else if (DPRAM_START..DPRAM_END).contains(&address) {
             le32(&self.dpram, (address - DPRAM_START) as usize)
         } else if address >> 12 == 0xe000e {
@@ -124,7 +124,7 @@ impl Rp2040 {
                 self.halt(Stop::OutOfRange { address });
                 return 0;
             }
-            le16(&self.sram, off)
+            self.sram.le16(off)
         } else {
             let value = self.read_u32(address & 0xffff_fffc);
             if address & 2 != 0 {
@@ -139,7 +139,7 @@ impl Rp2040 {
         if (FLASH_START..FLASH_WIN_END).contains(&address) {
             self.flash[(address - FLASH_START) as usize] as u32
         } else if (RAM_START..RAM_END).contains(&address) {
-            self.sram[(address - RAM_START) as usize] as u32
+            self.sram.byte((address - RAM_START) as usize) as u32
         } else {
             let value = self.read_u16(address & 0xffff_fffe);
             if address & 1 != 0 {
@@ -157,7 +157,7 @@ impl Rp2040 {
             // A misaligned index is a non-integer property on a typed array,
             // which JavaScript ignores.
             if address & 3 == 0 {
-                self.bootrom[(address / 4) as usize] = value;
+                std::rc::Rc::make_mut(&mut self.bootrom)[(address / 4) as usize] = value;
             }
         } else if (FLASH_START..FLASH_WIN_END).contains(&address) {
             let off = (address - FLASH_START) as usize;
@@ -174,7 +174,7 @@ impl Rp2040 {
                 self.halt(Stop::OutOfRange { address });
                 return;
             }
-            self.sram[off..off + 4].copy_from_slice(&value.to_le_bytes());
+            self.sram.write(off, &value.to_le_bytes());
             self.mark_sram_dirty(off, 4);
         } else if (DPRAM_START..DPRAM_END).contains(&address) {
             // The reference stores the word and then calls the USB
@@ -198,7 +198,7 @@ impl Rp2040 {
     pub fn write_u8(&mut self, address: u32, value: u32) {
         if (RAM_START..RAM_END).contains(&address) {
             let off = (address - RAM_START) as usize;
-            self.sram[off] = value as u8;
+            self.sram.write(off, &[value as u8]);
             self.mark_sram_dirty(off, 1);
             return;
         }
@@ -223,7 +223,7 @@ impl Rp2040 {
                 self.halt(Stop::OutOfRange { address });
                 return;
             }
-            self.sram[off..off + 2].copy_from_slice(&(value as u16).to_le_bytes());
+            self.sram.write(off, &(value as u16).to_le_bytes());
             self.mark_sram_dirty(off, 2);
             return;
         }
@@ -272,7 +272,7 @@ impl Rp2040 {
         } else if (FLASH_START..FLASH_END).contains(&a) {
             le32(&self.flash, (a & 0x00ff_ffff) as usize)
         } else if (RAM_START..RAM_END).contains(&a) {
-            le32(&self.sram, (a - RAM_START) as usize)
+            self.sram.le32((a - RAM_START) as usize)
         } else {
             0xffff_ffff
         }

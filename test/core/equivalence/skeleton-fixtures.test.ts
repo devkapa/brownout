@@ -111,8 +111,8 @@ describe("the harness runs every skeleton on both engines", () => {
       // A skeleton of an implemented, unpromoted kind (R147) that fails by design has a named not-yet row with its numbers
       // (unpromoted-kinds.ts) and must still fail: a row that has started to pass is deleted, and the kind judged for promotion.
       const notYet = NOT_YET_ROWS.find((row) => row.entry === skeleton.entry.id);
-      const want = missing.length > 0 ? "core-stimuli-pending" : notYet ? "fail" : "pass";
-      if (!notYet && missing.length === 0 && skeleton.entry.kinds.some((k) => UNPROMOTED_KIND_NAMES.has(k)) && result.status !== "pass") {
+      const want = missing.length > 0 || skeleton.spec.expectedDecline ? "core-stimuli-pending" : notYet ? "fail" : "pass";
+      if (!notYet && !skeleton.spec.expectedDecline && missing.length === 0 && skeleton.entry.kinds.some((k) => UNPROMOTED_KIND_NAMES.has(k)) && result.status !== "pass") {
         problems.push(`${skeleton.spec.kind}: an unpromoted-kind skeleton that does not pass has no named not-yet row (unpromoted-kinds.ts)`);
       }
       if (result.status !== want) {
@@ -142,12 +142,13 @@ describe("the harness runs every skeleton on both engines", () => {
     }
   });
 
-  it("says why the core declines each pending skeleton: declined with unsupported-kind for its kinds", () => {
+  it("says why the core declines each pending skeleton: declined with unsupported-kind for its kinds, or with the reason its expectedDecline names", () => {
     for (const { skeleton, result } of run.skeletonOutcomes) {
       if (result.status !== "core-stimuli-pending") continue;
       const declined = declineReasons(skeleton.circuit);
       expect(declined.accepted, `${skeleton.spec.kind}`).toBe(false);
-      expect(declined.reasons, `${skeleton.spec.kind}`).toContain(`unsupported-kind:${skeleton.spec.kind}`);
+      const want = skeleton.spec.expectedDecline?.reason ?? `unsupported-kind:${skeleton.spec.kind}`;
+      expect(declined.reasons, `${skeleton.spec.kind}`).toContain(want);
     }
   });
 });

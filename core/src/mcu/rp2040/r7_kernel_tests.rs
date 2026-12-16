@@ -30,10 +30,11 @@ const BUTTON: u32 = 1;
 /// and GP14 behind 1 kohm from a source on node 29 (device 1), present only
 /// when `button`.
 fn pico(usb: bool, button: bool) -> Program {
-    let mut board = dev(kinds::RASPBERRY_PI_PICO, 0, &[1, 0], vec![3.3, if usb { 1.0 } else { 0.0 }, 0.0]);
+    let mut board = dev(kinds::RASPBERRY_PI_PICO, 0, &[1, 0], vec![3.3, if usb { 1.0 } else { 0.0 }, 0.0, 1e-4]);
     board.pins.extend((0..kinds::PICO_LOGIC_PINS).map(|i| pin(2 + i)));
     board.blob = vec![0.0; 1 + kinds::PICO_LOGIC_PINS];
     board.blob.push(0.0);
+    board.blob.push(ECHO.len() as f64);
     board.blob.extend(ECHO.iter().map(|&w| f64::from(w)));
     let mut devices = vec![board, dev(kinds::VOLTAGE_SOURCE, 1, &[29, 0], vec![0.0]), dev(kinds::VOLTAGE_SOURCE, 2, &[1, 0], vec![3.3])];
     if button {
@@ -79,4 +80,35 @@ fn a_pico_without_usb_power_drives_nothing() {
     e.set_params(&[(BUTTON, 0, 3.3)]).unwrap();
     e.advance(1e-3).unwrap();
     assert!(e.voltages()[LED_NODE].abs() < 1e-9);
+}
+
+/// W7-R7c item 3: the board a carry stashed (`carry::FAMILY_BOARD`), its
+/// clock in ns, claimed from the store by the test.
+fn carried_board_nanos(block: &[f64]) -> Option<f64> {
+    let r = crate::carry::records(block).unwrap().into_iter().find(|r| r.family == crate::carry::FAMILY_BOARD && r.device == 0)?;
+    crate::mcu::avr::host::claim_carried_pico(r.values[0] as u32).map(|h| h.board.nanos())
+}
+
+#[test]
+fn a_reload_with_the_same_image_carries_the_running_pico() {
+    let mut first = Engine::load(&pico(true, true)).unwrap();
+    first.advance(0.05).unwrap();
+    let taken = first.carry_take().unwrap().to_vec();
+    let at_take = carried_board_nanos(&taken).expect("the take stashes the Pico");
+    assert!(at_take >= 0.05e9, "the board ran to the take ({at_take} ns)");
+    let reload = |carry: &[f64]| {
+        let mut p = pico(true, true);
+        p.options.start_time = 0.05;
+        p.carry = carry.to_vec();
+        Engine::load(&p).unwrap()
+    };
+    // Carried: the reloaded board is the one taken, its clock where it was.
+    let mut carried = reload(&taken);
+    let again = carried.carry_take().unwrap().to_vec();
+    assert!(carried_board_nanos(&again).unwrap() >= at_take, "the carried board keeps its clock");
+    // Cold (no carry): the program restarts at the reload.
+    let mut cold = reload(&[]);
+    let fresh = cold.carry_take().unwrap().to_vec();
+    assert!(carried_board_nanos(&fresh).unwrap() < 0.01e9, "a cold board starts at 0");
+    drop(first);
 }

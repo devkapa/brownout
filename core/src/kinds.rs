@@ -53,6 +53,12 @@ pub const SEG7_CA: u32 = 34;
 /// (`led_param`, positional pins, no blob).
 pub const DIODE: u32 = 35;
 pub const SCHOTTKY_DIODE: u32 = 36;
+/// W3-D2: the zener and the TVS. Classic's `zenerDiodeModel` and
+/// `tvsDiodeModel` run the breakdown law (`stampBreakdownDiode`, EL:886-945;
+/// the bidirectional TVS its own symmetric body, SC:235-270), so both carry
+/// the `zener` record (`zener_param`, positional pins, no blob).
+pub const ZENER_DIODE: u32 = 37;
+pub const TVS_DIODE: u32 = 38;
 /// W3-T1: the bipolar transistors, the first catalog kinds on the device
 /// kernel (devices/bjt.rs, family `Bjt`): pins `[C, B, E]` positional,
 /// `bjt_param`, no blob. A transistor block 110-119 (40-89 is the IC range
@@ -66,6 +72,11 @@ pub const NMOS: u32 = 112;
 pub const PMOS: u32 = 113;
 
 pub const NE555: u32 = 40;
+/// W3-C: the lm393 comparator, a device kernel (`devices::comparator`; D-K).
+/// It is an IC with a VCC pin, so it stays in the 40-89 IC block
+/// (compile/thermal.ts reads `vcc_range` for every code there). 41-43 are
+/// W3-O's op-amps.
+pub const LM393: u32 = 44;
 
 pub const IC_74LS00: u32 = 50;
 pub const IC_74LS04: u32 = 51;
@@ -118,6 +129,12 @@ pub const ARDUINO_NANO: u32 = 101;
 /// W7-R7 P2: the Raspberry Pi Pico (`Family::Pico`, `mcu::rp2040`). Only with
 /// both `avr` (the board machinery) and `rp2040` (the machine).
 pub const RASPBERRY_PI_PICO: u32 = 102;
+
+/// W3-C2: the tl431 shunt reference, a device kernel (`devices::shunt_ref`;
+/// D-K). It has no supply range, so it is outside the 40-89 IC block, where
+/// compile/thermal.ts would decline it for want of `vcc_range` (as it did the
+/// BJT). 112 and 113 are W3-T2's MOSFETs.
+pub const TL431: u32 = 114;
 
 /// A board part's electrical side (W4AVR-30, block 94-99 under the boards'
 /// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
@@ -498,6 +515,15 @@ pub mod board_param {
     pub const LIVE: &[usize] = &[];
 }
 
+/// A Pico's params (W7-R7d): [`board_param`]'s three, then classic's step.
+pub mod pico_param {
+    /// Classic's step `h`, seconds: `RP2040Mcu.step(h)` pumps the REPL once
+    /// at the end of each step, so the board pumps the record's script at
+    /// that cadence on its own clock (`PicoBoard::set_script`).
+    pub const STEP_S: usize = 3;
+    pub const COUNT: usize = 4;
+}
+
 /// A DHT record's params after the 13 IC params (W4AVR-30), in order.
 pub mod dht_param {
     /// 22 or 11.
@@ -731,27 +757,50 @@ pub const PICO_BOOTROM_WORDS: usize = 4096;
 /// The most flash words a Pico record carries (2 MiB, the Pico's W25Q16JV).
 pub const PICO_FLASH_WORDS: usize = 1 << 19;
 
-/// A Pico (W7-R7 P2): `3v3`, `gnd`, then [`PICO_LOGIC_PINS`]; params as a
-/// board's (`vcc` is the regulator's setpoint, 3.3 V); the blob is
-/// `[slotBase, pinFlags x 27, n, bootrom words x n, flash words...]`, each
-/// word a u32 (the flash image from its XIP base, little-endian).
+/// A Pico (W7-R7 P2): `3v3`, `gnd`, then [`PICO_LOGIC_PINS`]; params
+/// [`pico_param`] (`vcc` is the regulator's setpoint, 3.3 V; the step is
+/// finite and > 0); the blob is `[slotBase, pinFlags x 27, n, bootrom words
+/// x n, m, flash words x m, script bytes...]`, each word a u32 (the flash
+/// image from its XIP base, little-endian), each script byte in [0, 255]
+/// (classic's `charCodeAt(i) & 0xff`; none: no program is fed).
 #[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
 fn pico_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
     let logic = pin_count.saturating_sub(2);
     let head = &blob[..=logic];
     board_flags_check(params, head)?;
+    let step = params[pico_param::STEP_S];
+    if !(step.is_finite() && step > 0.0) {
+        return Err(format!("step must be finite and > 0, got {step}"));
+    }
     let n = blob.get(1 + logic).copied().unwrap_or(-1.0);
     if !is_code_in(n, PICO_BOOTROM_WORDS as u32) {
         return Err(format!("boot ROM length must be an integer in [0, {PICO_BOOTROM_WORDS}], got {n}"));
     }
-    let rest = &blob[2 + logic..];
-    if rest.len() < n as usize || rest.len() - n as usize > PICO_FLASH_WORDS {
-        return Err(format!("expected {n} boot ROM words and at most {PICO_FLASH_WORDS} flash words, got {}", rest.len()));
+    let at = 2 + logic + n as usize;
+    let m = blob.get(at).copied().unwrap_or(-1.0);
+    if !is_code_in(m, PICO_FLASH_WORDS as u32) {
+        return Err(format!("expected {n} boot ROM words, then a flash length in [0, {PICO_FLASH_WORDS}], got {m}"));
     }
-    if let Some(bad) = rest.iter().find(|v| !is_code_in(**v, u32::MAX)) {
+    let script = at + 1 + m as usize;
+    if blob.len() < script {
+        return Err(format!("expected {m} flash words, got {}", blob.len() - at - 1));
+    }
+    if let Some(bad) = blob[2 + logic..script].iter().find(|v| !is_code_in(**v, u32::MAX)) {
         return Err(format!("boot ROM and flash words must be u32 integers, got {bad}"));
     }
+    if let Some(bad) = blob[script..].iter().find(|v| !is_code_in(**v, 255)) {
+        return Err(format!("script bytes must be integers in [0, 255], got {bad}"));
+    }
     Ok(())
+}
+
+/// A Pico record's images and script (the blob of [`pico_check`]).
+#[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
+pub fn pico_blob_parts(blob: &[f64], logic: usize) -> (&[f64], &[f64], &[f64]) {
+    let n = blob[1 + logic] as usize;
+    let at = 2 + logic + n;
+    let m = blob[at] as usize;
+    (&blob[2 + logic..at], &blob[at + 1..at + 1 + m], &blob[at + 1 + m..])
 }
 
 /// A board's params and its `[slotBase, pinFlags...]` head ([`board_check`]'s
@@ -837,6 +886,20 @@ pub mod rgb_param {
 }
 
 /// `bicolor_led` params.
+/// `zener_diode` and `tvs_diode` params (W3-D2). The TVS carries its literal
+/// forward drop (`junctionVf(1.1)`, SC:232) in `VF` and `n` 1 in `N`, and
+/// `vbr` in `VZ`; the zener has `BIDIRECTIONAL` 0.
+pub mod zener_param {
+    pub const VF: usize = 0;
+    pub const N: usize = 1;
+    pub const I_RATED: usize = 2;
+    pub const VZ: usize = 3;
+    pub const IZ_KNEE: usize = 4;
+    pub const BIDIRECTIONAL: usize = 5;
+    pub const BURNT: usize = 6;
+    pub const COUNT: usize = 7;
+}
+
 pub mod bicolor_param {
     pub const VF1: usize = 0;
     pub const VF2: usize = 1;
@@ -853,6 +916,17 @@ pub mod seg7_param {
     pub const VF: usize = 0;
     pub const I_RATED: usize = 1;
     pub const COUNT: usize = 2;
+}
+
+fn zener_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    use zener_param::*;
+    if !(params[N] > 0.0) {
+        return Err(format!("zener n must be > 0, got {}", params[N]));
+    }
+    if !is_switch_value(params[BIDIRECTIONAL]) {
+        return Err(format!("zener bidirectional must be 0 or 1, got {}", params[BIDIRECTIONAL]));
+    }
+    burnt_check(params[BURNT])
 }
 
 fn burnt_check(burnt: f64) -> Result<(), String> {
@@ -1369,7 +1443,7 @@ const SHAPES: &[KindShape] = &[
     #[cfg(feature = "avr")]
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(all(feature = "avr", feature = "rp2040"))]
-    KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(2 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: pico_param::COUNT, blob: BlobShape::AtLeast(3 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
@@ -1401,6 +1475,10 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: LED, name: "led", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: DIODE, name: "diode", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: SCHOTTKY_DIODE, name: "schottky_diode", pins: 2, pins_max: 2, params: led_param::COUNT, blob: BlobShape::Exact(0), check: led_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: LM393, name: "lm393", pins: 8, pins_max: 8, params: crate::devices::comparator::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::comparator::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: TL431, name: "tl431", pins: 3, pins_max: 3, params: crate::devices::shunt_ref::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::shunt_ref::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ZENER_DIODE, name: "zener_diode", pins: 2, pins_max: 2, params: zener_param::COUNT, blob: BlobShape::Exact(0), check: zener_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: TVS_DIODE, name: "tvs_diode", pins: 2, pins_max: 2, params: zener_param::COUNT, blob: BlobShape::Exact(0), check: zener_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: BJT_NPN, name: "bjt_npn", pins: 3, pins_max: 3, params: bjt_param::COUNT, blob: BlobShape::Exact(0), check: bjt_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: BJT_PNP, name: "bjt_pnp", pins: 3, pins_max: 3, params: bjt_param::COUNT, blob: BlobShape::Exact(0), check: bjt_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: NMOS, name: "nmos", pins: 3, pins_max: 3, params: mos_param::COUNT, blob: BlobShape::Exact(0), check: mos_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },

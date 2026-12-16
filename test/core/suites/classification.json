@@ -5168,6 +5168,50 @@
             "resistor",
             "28c16"
           ]
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c16: a write 4.8 ms after power-on is ignored",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c16"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c16: the delay runs again when the supply comes back",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c16"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c256: a write 4.8 ms after power-on is ignored",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c256"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
+        },
+        {
+          "describe": "EEPROM VCC power-on delay (EDGEIC5)",
+          "name": "28c256: the delay runs again when the supply comes back",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor",
+            "28c256"
+          ],
+          "reason": "EDGEIC5: the 28C16/28C256 VCC power-on delay (AT28C16 doc 0540B p.2 (b); AT28C256 doc 0006M sec 4.6.1 (b)) is on both engines (b569485 core, 6463323 classic); the core's twins are ics.rs an_eeprom_accepts_no_write_in_the_5_ms_after_power_on and an_eeprom_s_power_on_delay_runs_again_when_its_supply_comes_back."
         }
       ]
     },
@@ -6835,6 +6879,42 @@
           "kinds": [],
           "reason": "Builds no circuit through SimEngine: it exercises the TS-only ArduinoMcu emulator, the Intel-hex parser, the pin tables or buildNets-level classification directly, so there is nothing to run on the core (the avr8js port is gated by W4-AVR's own emulator tests).",
           "disposition": "engine-independent"
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "is 16K CK + 14 CK + 65 ms on the boards' 0xFF low fuse, the same bits as the core's",
+          "status": "classic-only",
+          "disposition": "engine-independent",
+          "kinds": [],
+          "reason": "Builds no circuit: it checks arduino.ts's start-up constants (ATmega328/P Atmel-42735B Table 13-4 p.52); the core pins the same bits in core/src/mcu/avr/kernel_tests.rs."
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "ends inside a step at a whole cycle: at h = 1e-4 the board has run 661 x 1600 - 1,056,398 cycles after step 661",
+          "status": "classic-only",
+          "disposition": "classic-internal",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "Measures classic's step against a bare TS ArduinoMcu run (classic's floor of its owed cycles); the core's twin is host_tests a_start_up_that_ends_mid_step_puts_the_first_instruction_at_a_whole_cycle, and test/core/boards-debug.test.ts holds both engines to the same cycle."
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "runs a sketch's first pin write AVR_START_UP_S after power-up on the uno",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno"
+          ],
+          "reason": "EDGEIC5: the start-up from reset is on both engines (c62fc50 core, 687dfde classic); run through the adapter."
+        },
+        {
+          "describe": "ATmega328P start-up from reset (EDGEIC5)",
+          "name": "runs a sketch's first pin write AVR_START_UP_S after power-up on the nano",
+          "status": "portable",
+          "kinds": [
+            "arduino_nano"
+          ],
+          "reason": "EDGEIC5: the start-up from reset is on both engines (c62fc50 core, 687dfde classic); run through the adapter."
         }
       ]
     },
@@ -9089,122 +9169,90 @@
         {
           "describe": "zener_diode — forward conduction (regression)",
           "name": "carries 4.0–5.0 mA through a 5V/1kΩ circuit",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "zener_diode — reverse blocking well below vz",
           "name": "passes less than 1 nA at 3V reverse-bias (2.1V below vz)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "zener_diode — reverse blocking well below vz",
           "name": "node voltage stays near supply (no regulation well below vz)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "zener_diode — regulation at vz (the point of the part)",
           "name": "regulates the cathode at ~5.1V with ~8mA through the loop",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "voltage_source",
             "zener_diode"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:zener_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A zener (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — unidirectional blocking below vbr",
           "name": "blocks at 5V (below vbr=6.8V)",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — unidirectional clamping at vbr",
           "name": "clamps at 12V: cathode held near 6.8V, ~23mA flows",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — bidirectional symmetric clamping",
           "name": "clamps in forward polarity: anode held near 6.8V, ~25mA",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "tvs_diode — bidirectional symmetric clamping",
           "name": "clamps symmetrically in reversed polarity: same |V| and |I|",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "resistor",
             "tvs_diode",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:tvs_diode). zener_diode and tvs_diode are W3-D2.",
-          "package": "W3-D2",
-          "blockedBy": [
-            "W3-D2"
-          ]
+          "reason": "A TVS (W3-D2, the breakdown law as a second junction-law form on the LED junction path) on an ideal source through a resistor."
         },
         {
           "describe": "ptc_fuse — normal conduction below hold current",
@@ -9446,7 +9494,7 @@
             "voltage_source",
             "resistor"
           ],
-          "reason": "W3. Verified by running against the core (W1g): load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm393).",
+          "reason": "W3-C2: ran on the core and failed (output_sag [] where classic latches ['u1.1']): the lm393 runs on the core since W3-C, but its output-sag diagnostic (classic's _drivenOutputTargets lm393 case, SE:8814) is not ported. Was: W3. Verified by running against the core (W1g): load() throws CoreSuiteFellBackError (reasons: unsupported-kind:lm393).",
           "package": "W3-C",
           "blockedBy": [
             "W3-C"
@@ -14843,6 +14891,130 @@
             "voltage_source"
           ],
           "reason": "A PNP (W3-T1) sourcing a resistor from a 5 V rail: one free node solved by the kernel's Newton."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/wave4-comparator-shunt.test.ts",
+      "cases": [
+        {
+          "describe": "catalog entries — lm393 and tl431",
+          "name": "lm393 part is defined and correct",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "catalog entries — lm393 and tl431",
+          "name": "tl431 part is defined and correct",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "LM393 — comparator unit 1 released (IN+ > IN-)",
+          "name": "OUT1 ≈ 5 V when IN1+ > IN1- (pull-up holds high, no sink)",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — comparator unit 1 sinking (IN+ < IN-)",
+          "name": "OUT1 ≈ 39 mV when sinking (voltage divider: R_sink=78.125Ω / 10kΩ pull-up)",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — threshold crossing flips output state",
+          "name": "output is released when IN+>IN- and sinking when IN+<IN- (two separate runs)",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — hysteresis band: dither within ±1 mV does not flip committed state",
+          "name": "committed output stays released when dithered within ±1 mV of threshold",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — dual units operate independently",
+          "name": "unit 1 released and unit 2 sinking simultaneously in the same chip",
+          "status": "portable",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the lm393 regime kernel (code 44, core/src/devices/comparator.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "LM393 — unpowered: output released (hi-Z), no sink",
+          "name": "unpowered LM393 has released output — pull-up holds OUT1 at ~5 V",
+          "status": "not-yet",
+          "kinds": [
+            "lm393",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: ran against the core and fell back (unsupported-feature:lm393-open-supply:cmp). The case leaves VCC (pin 8) and GND (pin 4) unwired; classic reads an open supply pin as suppliesConnected false (unpowered, both outputs released), which the kernel, reading only the two supply node voltages, does not reproduce, so compile/comparators.ts declines it. Waits for the open-supply port (classic's _isOpenPin / _noSupplyReturnIds gating).",
+          "package": "W3-C",
+          "blockedBy": [
+            "W3-C"
+          ]
+        },
+        {
+          "describe": "TL431 — adjustable shunt regulator Vout = Vref*(1+R1/R2)",
+          "name": "cathode ≈ 4.99 V and shunt current ≈ 7 mA with R1=R2=10k on 12 V supply",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "tl431",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "TL431 — REF tied directly to cathode → cathode regulates at Vref",
+          "name": "cathode ≈ 2.495 V when REF is shorted to cathode",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "tl431",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
+        },
+        {
+          "describe": "TL431 — REF below Vref: device off, cathode floats near supply",
+          "name": "cathode ≈ 12 V when REF is tied to GND (device off)",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "tl431",
+            "voltage_source"
+          ],
+          "reason": "W3-C2: the tl431 shunt-reference kernel (code 114, core/src/devices/shunt_ref.rs, compile/comparators.ts). Ran through the adapter on the core and passed."
         }
       ]
     },
@@ -24583,162 +24755,6 @@
           ],
           "reason": "Imports or calls a classic-internal export of sim-engine.js that the adapter does not provide.",
           "disposition": "classic-internal"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/wave4-comparator-shunt.test.ts",
-      "cases": [
-        {
-          "describe": "catalog entries — lm393 and tl431",
-          "name": "lm393 part is defined and correct",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "catalog entries — lm393 and tl431",
-          "name": "tl431 part is defined and correct",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "LM393 — comparator unit 1 released (IN+ IN-) OUT1 ≈ 5 V when IN1+",
-          "name": "IN1- (pull-up holds high, no sink)",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — comparator unit 1 sinking (IN+ < IN-)",
-          "name": "OUT1 ≈ 39 mV when sinking (voltage divider: R_sink=78.125Ω / 10kΩ pull-up)",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — threshold crossing flips output state",
-          "name": "output is released when IN+>IN- and sinking when IN+<IN- (two separate runs)",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — hysteresis band: dither within ±1 mV does not flip committed state",
-          "name": "committed output stays released when dithered within ±1 mV of threshold",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — dual units operate independently",
-          "name": "unit 1 released and unit 2 sinking simultaneously in the same chip",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "LM393 — unpowered: output released (hi-Z), no sink",
-          "name": "unpowered LM393 has released output — pull-up holds OUT1 at ~5 V",
-          "status": "not-yet",
-          "kinds": [
-            "lm393",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm393, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "TL431 — adjustable shunt regulator Vout = Vref*(1+R1/R2)",
-          "name": "cathode ≈ 4.99 V and shunt current ≈ 7 mA with R1=R2=10k on 12 V supply",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "tl431",
-            "voltage_source"
-          ],
-          "reason": "Builds tl431, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "TL431 — REF tied directly to cathode → cathode regulates at Vref",
-          "name": "cathode ≈ 2.495 V when REF is shorted to cathode",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "tl431",
-            "voltage_source"
-          ],
-          "reason": "Builds tl431, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
-        },
-        {
-          "describe": "TL431 — REF below Vref: device off, cathode floats near supply",
-          "name": "cathode ≈ 12 V when REF is tied to GND (device off)",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "tl431",
-            "voltage_source"
-          ],
-          "reason": "Builds tl431, not on the core yet.",
-          "package": "W3-C",
-          "blockedBy": [
-            "W3-C"
-          ]
         }
       ]
     },

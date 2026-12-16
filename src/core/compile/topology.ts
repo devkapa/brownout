@@ -59,7 +59,7 @@ const INTERNAL_NODE_KINDS: ReadonlySet<string> = new Set(["crystal"]);
 /** Whether `component` owns an internal node: a crystal, or a USB-powered board (compile/boards.ts). */
 function hasInternalNode(component: SimCircuit["components"][number]): boolean {
   if (INTERNAL_NODE_KINDS.has(component.kind)) return true;
-  return (component.kind === "arduino_uno" || component.kind === "arduino_nano") && Number(component.params.usb_power ?? 1) !== 0;
+  return (component.kind === "arduino_uno" || component.kind === "arduino_nano" || component.kind === "raspberry_pi_pico") && Number(component.params.usb_power ?? 1) !== 0;
 }
 
 /** The key of a USB-powered Nano's second internal node, VUSB (compile/boards.ts): after its `m`, before the next part's. */

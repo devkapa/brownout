@@ -10,6 +10,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
+import { EEPROM_POWER_ON_DELAY_S } from "../../src/sim/engine/devices/digital-ics.js";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 
 type Component = SimCircuit["components"][number];
@@ -47,7 +48,8 @@ beforeAll(async () => {
 });
 
 describe("core: a 28C16/28C256 written by a 2 us /WE pulse", () => {
-  // Address 0b101 (A0, A2 high), data 0xA5, /CE low, /OE high; /WE idles high and drops for 2 us at 20 us.
+  // Address 0b101 (A0, A2 high), data 0xA5, /CE low, /OE high; /WE idles high and drops for 2 us at 20 us past the
+  // part's 5 ms VCC power-on delay (EDGEIC5: no write is accepted inside it).
   const ADDR = 0b101;
   const DATA = 0xa5;
   for (const kind of ["28c16", "28c256"] as const) {
@@ -57,7 +59,7 @@ describe("core: a 28C16/28C256 written by a 2 us /WE pulse", () => {
       const rom: Component = { id: "rom", kind, pins: pins.map((id) => ({ id })), params: kind === "28c256" ? { sdpBypass: 1 } : {} };
       const level = (bit: number) => (bit ? ["vcc", "pos"] : ["vcc", "neg"]) as [string, string];
       const circuit: SimCircuit = {
-        components: [vcc, rom, pulse("we", { v1: 5, v2: 0, td: 20 * US, pw: 2 * US, per: 0 })],
+        components: [vcc, rom, pulse("we", { v1: 5, v2: 0, td: EEPROM_POWER_ON_DELAY_S + 20 * US, pw: 2 * US, per: 0 })],
         wires: [
           wire("vcc", "pos", "rom", "vcc"),
           wire("vcc", "neg", "rom", "gnd"),
@@ -69,7 +71,7 @@ describe("core: a 28C16/28C256 written by a 2 us /WE pulse", () => {
           ...Array.from({ length: 8 }, (_, i) => wire(...level((DATA >> i) & 1), "rom", `io${i}`)),
         ],
       };
-      const image = run(circuit, kind === "28c16" ? 1e-3 : 11e-3, (engine) => engine.takeEepromUpdates().rom);
+      const image = run(circuit, EEPROM_POWER_ON_DELAY_S + (kind === "28c16" ? 1e-3 : 11e-3), (engine) => engine.takeEepromUpdates().rom);
       expect(image, "the write completed and published an image").toBeDefined();
       expect(image![ADDR]).toBe(DATA);
       expect([...image!].filter((b, a) => a !== ADDR && b !== 0xff)).toEqual([]);
@@ -135,7 +137,7 @@ describe("core: an EEPROM addressed through two cascaded 595s", () => {
     const rom: Component = { id: "rom", kind: "28c16", pins: PINS_28C16.map((id) => ({ id })), params: {} };
     const level = (bit: number) => (bit ? ["vcc", "pos"] : ["vcc", "neg"]) as [string, string];
     const circuit: SimCircuit = {
-      components: [...base.components, rom, pulse("we", { v1: 5, v2: 0, td: 18.5 * P, pw: 2 * US, per: 0 })],
+      components: [...base.components, rom, pulse("we", { v1: 5, v2: 0, td: EEPROM_POWER_ON_DELAY_S + 18.5 * P, pw: 2 * US, per: 0 })],
       wires: [
         ...base.wires,
         wire("vcc", "pos", "rom", "vcc"),
@@ -149,7 +151,8 @@ describe("core: an EEPROM addressed through two cascaded 595s", () => {
         ...Array.from({ length: 8 }, (_, bit) => wire(...level((0x5a >> bit) & 1), "rom", `io${bit}`)),
       ],
     };
-    const { image, bytes } = run(circuit, 1e-3, (engine) => ({
+    // The /WE pulse waits out the EEPROM's 5 ms power-on delay (EDGEIC5); the 595s hold the address latched.
+    const { image, bytes } = run(circuit, EEPROM_POWER_ON_DELAY_S + 1e-3, (engine) => ({
       image: engine.takeEepromUpdates().rom,
       bytes: ["u1", "u2"].map((id) => OUTPUTS.reduce((byte, pin, bit) => byte | ((engine.digitalState[`${id}/${pin}`] ?? 0) << bit), 0)),
     }));

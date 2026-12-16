@@ -231,6 +231,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 32 | `bicolor_led` | `a1`, `a2`, `k` (by id, SC:551-552) | the 5 `bicolor_led` params | `[channelBase]`, 2 channel slots | W1e |
 | 33, 34 | `seg7_cc`, `seg7_ca` | `a b c d e f g dp com com2` (by id; segments in channel order, DI:1206) | the 2 `seg7` params | `[channelBase]`, 8 channel slots | W1e |
 | 40 | `ne555` | `8` (vcc), `1` (gnd), then `2 3 4 5 6 7` (by id; NE555 record below) | the 13 IC params, with 7-9, 11 and 12 set to 0 | `[slotBase, 0 x 6]` | W1e |
+| 44 | `lm393` | `1..8` positional in catalog order: `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC` (by id, AR:1200-1235) | `[vcc_min, vcc_max, io_max]` (catalog `vcc_range`, `io_max`; compile/comparators.ts) | empty | W3-C (regime kernel, `devices::comparator`; not promoted) |
 | 50-59, 61 | the 11 combinational ICs: `74ls00`, `74ls04`, `74ls08`, `74ls32`, `74ls86`, `74ls157`, `74ls283`, `74hc138`, `74hc14`, `74ls47`, `74ls245` | `vcc`, `gnd` (the pins classic's `supplyPinsForComponent` resolves), then the kind's logic pins in `icPinMap(kind)` order, by id (table below) | the 13 IC params below, then the kind's delay tail (74ls157: 2 pairs since R167, 74ls245: 2 pairs, the other nine: none) | `[slotBase, pinFlags x L]`, `L` the logic-pin count | W1c; tail W1d |
 | 70-72 | `74ls161`, `74ls173`, `74hc74` | `vcc`, `gnd`, then the kind's logic pins by id (sequential table below) | the 13 IC params, then the kind's delay tail | `[slotBase, pinFlags x L]` | W1d |
 | 80 | `74ls189` | `vcc`, `gnd`, then the memory logic pins by id (memory table below) | the 13 IC params, then the kind's delay tail | `[slotBase, pinFlags x L]`, or that and `nibble x 16` (RAM preload below) | W1d |
@@ -238,6 +239,22 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 90 | `rating` (synthetic) | none | `[device, pMax, rPower]` (Rating record below) | empty | W1g |
 | 91 | `thermal` (synthetic) | none | `[device, rThetaJA, tauS, hasShutdown, tripC, restartC]` (Thermal record below) | empty | W1g |
 | 100, 101 | `arduino_uno`, `arduino_nano` | `5v`, `gnd`, then `d0..d13 a0..a5` (Uno, `L` 20), plus `a6 a7` (Nano, `L` 22; analog-only, no driver) | `[vcc, usbPower, idleCurrent]`; `usbPower` (1) is live | `[slotBase, pinFlags x L, word x W]`, `W <= 16384` program words, each in `[0, 65535]` (MCU boards below) | W4-AVR P2 |
+| 114 | `tl431` | `ref`, `anode`, `cathode` (by id, SC:1073-1075); cathode on the ground net declined (Q-W3-62) | `[ambient_c]` (the load-time ambient, classic `junctionVt`) | empty | W3-C2 (smooth kernel, `devices::shunt_ref`; outside 40-89, no `vcc_range`) |
+
+
+**Registered divergences, W3-C** (plan decision 7: where classic and the datasheet differ):
+
+- **Q-W3-57, tl431 cathode unbounded (mirrored).** Classic's `I_ka = 1 mA e^(min(d, 5 VtNZ)/VtNZ) + slope
+  max(0, d - 5 VtNZ)`, `d = V(ref) - V(anode) - 2.495`, has no `V(cathode)` term and no cap: with REF driven above
+  Vref the device sinks whatever the law gives, pulling the cathode below Vref and below the anode, and above 100 mA.
+  Datasheet (TI SLVS543S, rev. May 2024, p5): section 6.4 Recommended Operating Conditions, `VKA` Vref (min) to 36 V,
+  `IKA` 1 to 100 mA; section 6.1 Absolute Maximum Ratings, `IKA` -100 to 150 mA, `VKA` 37 V (with respect to ANODE).
+  The core mirrors classic (R172); a saturating kernel is the genuine fix, owner's call.
+- **Q-W3-52, lm393 propagation delay (core zero, classic one accepted step).** Classic commits each unit's output in
+  `commitState` after the step it crossed in, so the new output stamps from the next step: a lag of one accepted step,
+  whatever its size. The core commits at the located crossing (zero delay). Datasheet (TI SLCS005AH, rev. April 2025,
+  p10): section 5.11 Switching Characteristics (LM393, VCC 5 V, RL 5.1 kohm to 5 V, CL 15 pF), response time 1.3 us typ
+  for a 100 mV step with 5 mV overdrive, 0.3 us typ for a TTL-level step; neither engine models it.
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's

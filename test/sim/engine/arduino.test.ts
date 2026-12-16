@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ArduinoMcu, parseIntelHex, ARDUINO_IO_PINS, ARDUINO_ANALOG_PINS } from "../../../src/sim/engine/arduino.js";
+import { ArduinoMcu, parseIntelHex, ARDUINO_IO_PINS, ARDUINO_ANALOG_PINS, AVR_LOW_FUSE, AVR_START_UP_CYCLES, AVR_START_UP_S, avrStartUpCycles } from "../../../src/sim/engine/arduino.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { buildNets } from "../../../src/sim/engine/graph.js";
 import { ARDUINO_NANO_PINS, cloneArduinoUnoPins, isArduinoBoardKind } from "../../../src/circuit/arduino.js";
@@ -221,6 +221,8 @@ describe("SimEngine MCU commit ordering", () => {
 
     const engine = new SimEngine();
     engine.load(circuit);
+    // Past the board's start-up from reset (EDGEIC5), so the step below runs firmware.
+    engine.step(AVR_START_UP_S);
     const mcu = engineArduinoMcu(engine);
     const sequence: string[] = [];
     const internal = engine as unknown as {
@@ -380,6 +382,64 @@ function nanoCircuit(params: Record<string, number | string> = {}): SimCircuit {
     wires: [],
   };
 }
+
+describe("ATmega328P start-up from reset (EDGEIC5)", () => {
+  it("is 16K CK + 14 CK + 65 ms on the boards' 0xFF low fuse, the same bits as the core's", () => {
+    // ATmega328/P Atmel-42735B Table 13-4 p.52; core/src/mcu/avr/kernel_tests.rs pins 0x3FB0_E701_96D8_F4F9.
+    expect(AVR_LOW_FUSE).toBe(0xff);
+    // EDGEIC5c: carried as whole cycles, 16K CK + 14 CK + 65 ms x 16 MHz; the seconds are derived from them.
+    expect(AVR_START_UP_CYCLES).toBe(avrStartUpCycles(0xff));
+    expect(AVR_START_UP_CYCLES).toBe(16 * 1024 + 14 + 1_040_000);
+    expect(AVR_START_UP_S).toBe(AVR_START_UP_CYCLES / 16e6);
+    const bits = new DataView(new ArrayBuffer(8));
+    bits.setFloat64(0, AVR_START_UP_S);
+    expect(bits.getBigUint64(0).toString(16)).toBe("3fb0e70196d8f4f9");
+    expect(Math.abs(AVR_START_UP_S - 66.024875e-3)).toBeLessThan(1e-15);
+  });
+
+  it("ends inside a step at a whole cycle: at h = 1e-4 the board has run 661 x 1600 - 1,056,398 cycles after step 661", () => {
+    // EDGEIC5c: the start-up is 1,056,398 cycles exactly, 660.25 steps of 1e-4 s. At step 661's end the board stands
+    // at the first instruction boundary at or after cycle 1202 (classic floors its owed cycles; the core's twin is
+    // host_tests a_start_up_that_ends_mid_step_puts_the_first_instruction_at_a_whole_cycle).
+    const engine = new SimEngine();
+    engine.load(arduinoCircuit());
+    for (let i = 1; i <= 660; i++) engine.step(1e-4);
+    expect(engine.mcuDebugSnapshot("uno")!.cycles, "nothing runs inside the start-up").toBe(0);
+    engine.step(1e-4);
+    const ran = engine.mcuDebugSnapshot("uno")!.cycles;
+    expect(ran).toBeGreaterThanOrEqual(661 * 1600 - AVR_START_UP_CYCLES);
+    // The board stops at the first boundary at or after its target: a bare core run 1202 cycles stands there too.
+    const bare = new ArduinoMcu(blinkHex);
+    bare.step(1202 / 16e6);
+    expect(ran).toBe(bare.clock!().cycles);
+  });
+
+  for (const [kind, circuit] of [["uno", () => arduinoCircuit()], ["nano", () => nanoCircuit({ usb_power: 1 })]] as const) {
+    it(`runs a sketch's first pin write AVR_START_UP_S after power-up on the ${kind}`, () => {
+      // Blink's first digitalWrite(13, HIGH) at its own time t0 (a bare core, 1 us resolution).
+      const bare = new ArduinoMcu(blinkHex);
+      let t0 = 0;
+      while (bare.pinDriveState("d13") !== "out-high") {
+        bare.step(1e-6);
+        t0 += 1e-6;
+        if (t0 > 0.1) throw new Error("blink never drove D13 high");
+      }
+      const engine = new SimEngine();
+      engine.load(circuit());
+      const d13Net = pinNet(engine, kind, "d13");
+      // D13 as the board drives it at t: classic stamps a step with the drive the previous step left (its one-step
+      // MCU lag, R172 (iv)), so the level is read after one more 1 us step.
+      const runTo = (t: number): number => {
+        while (engine.simTime < t - 1e-12) engine.step(Math.min(1e-4, t - engine.simTime));
+        engine.step(1e-6);
+        return engine.getNetV()[d13Net] ?? 0;
+      };
+      expect(runTo(t0 + 5e-6), "D13 high before the start-up delay ran out").toBeLessThan(1);
+      expect(runTo(AVR_START_UP_S + t0 - 5e-6), "D13 high before AVR_START_UP_S + t0").toBeLessThan(1);
+      expect(runTo(AVR_START_UP_S + t0 + 5e-6), "D13 low after AVR_START_UP_S + t0").toBeGreaterThan(4);
+    });
+  }
+});
 
 describe("Arduino Nano board integration", () => {
   it("is classified as a 30-pin DIP", () => {

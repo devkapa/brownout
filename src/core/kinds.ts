@@ -72,6 +72,8 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // W4-AVR P2: the MCU boards compile (compile/boards.ts); routing unchanged.
   "arduino_uno",
   "arduino_nano",
+  // W7-R7d (P6): the Pico compiles (compile/boards.ts `compilePicoKind`); routing unchanged until its corpus agrees.
+  "raspberry_pi_pico",
   // W4AVR-30 (W4-AVR P4b): the DHT on a board pin (compile/boards.ts `compileDhtKind`).
   "dht",
   // W4AVR-33: the BMP280 on a board's I2C bus (compile/boards.ts `compileBmp280Kind`).
@@ -129,10 +131,18 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "crystal",
   // W1h H4c: the thermistor (code 12), its body temperature a stepped state (R56 5).
   "thermistor",
-  // W3-D1, landed and not promoted: the diode and the Schottky (codes 35, 36), the `led` junction path with the
-  // diode literals (compile/diodes.ts, core/src/devices/diode.rs).
+  // W3-D1: the diode and the Schottky (codes 35, 36), the `led` junction path with the diode literals
+  // (compile/diodes.ts, core/src/devices/diode.rs); promoted by W3-D1f (CORE_SUPPORTED_KINDS).
   "diode",
   "schottky_diode",
+  // W3-C: the lm393 comparator (code 44, a regime kernel) and the tl431 shunt reference (code 114, a smooth kernel),
+  // compile/comparators.ts, core/src/devices/comparator.rs and shunt_ref.rs.
+  "lm393",
+  "tl431",
+  // W3-D2, landed and not promoted: the zener and the TVS (codes 37, 38), the breakdown law as a second junction-law
+  // form on the same path (compile/diodes.ts, core/src/devices/breakdown.rs).
+  "zener_diode",
+  "tvs_diode",
   // W3-T1, landed and not promoted: the bipolar transistors (codes 110, 111), the first catalog kinds on the device
   // kernel (compile/transistors.ts, core/src/devices/bjt.rs).
   "bjt_npn",
@@ -212,6 +222,10 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "led",
   "rgb_led",
   "bicolor_led",
+  // W3-D1f: the diode and the Schottky (codes 35, 36), promoted under R174: the diode skeleton within W0 of its fine
+  // reference at every harness sample; the Schottky shares its path and law.
+  "diode",
+  "schottky_diode",
   "seg7_cc",
   "seg7_ca",
   "ne555",
@@ -255,6 +269,11 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // W3-T2g: the bipolar transistors; fixtures 127 and 128 and the six-cadence cases agree with classic within W0 (R172).
   "bjt_npn",
   "bjt_pnp",
+  // W3-C2 (R174): every sample within W0 of its references: the bisected closed forms at six cadences
+  // (core/src/solve/w3c_tests.rs), an ngspice B-source deck of classic's law (test/core/tl431-ngspice.test.ts, worst
+  // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
+  // (test/core/equivalence/unpromoted-kinds.ts).
+  "tl431",
 ]);
 
 /**
@@ -303,6 +322,9 @@ export const CORE_KIND_CODES = {
   // W3-D1: the `led` record with the diode literals (core/src/kinds.rs `DIODE`); 37 and 38 stay free for W3-D2.
   diode: 35,
   schottky_diode: 36,
+  // W3-D2: the `zener` record (core/src/kinds.rs `ZENER_DIODE`, `zener_param`).
+  zener_diode: 37,
+  tvs_diode: 38,
   // W3-T1: the BJT record (core/src/kinds.rs `BJT_NPN`, `bjt_param`), a transistor block 110-119 (40-89 is the IC
   // range compile/thermal.ts scans); 112 and 113 stay free for W3-T2's MOSFETs.
   bjt_npn: 110,
@@ -311,6 +333,8 @@ export const CORE_KIND_CODES = {
   nmos: 112,
   pmos: 113,
   ne555: 40,
+  // W3-C: the comparator stays in the IC block (it has a VCC pin; 41-43 are W3-O's op-amps).
+  lm393: 44,
   "74ls00": 50,
   "74ls04": 51,
   "74ls08": 52,
@@ -351,6 +375,10 @@ export const CORE_KIND_CODES = {
   // MCU boards (block 100-109; 102-109 reserved), W4-AVR P2: core/README.md "MCU boards".
   arduino_uno: 100,
   arduino_nano: 101,
+  raspberry_pi_pico: 102,
+  // W3-C2: the tl431 has no supply range, so it is outside the 40-89 IC block compile/thermal.ts scans for
+  // `vcc_range` (112 and 113 are W3-T2's MOSFETs).
+  tl431: 114,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -475,6 +503,9 @@ export const CORE_EEPROM_SIZE: Readonly<Record<string, number>> = { "28c16": 204
  */
 export const CORE_LED_PARAM = { vf: 0, n: 1, iRated: 2, isSet: 3, is: 4, burnt: 5 } as const;
 export const CORE_LED_PARAM_COUNT = 6;
+/** W3-D2: `zener_diode` and `tvs_diode` params (core/src/kinds.rs `zener_param`). */
+export const CORE_ZENER_PARAM = { vf: 0, n: 1, iRated: 2, vz: 3, izKnee: 4, bidirectional: 5, burnt: 6 } as const;
+export const CORE_ZENER_PARAM_COUNT = 7;
 /** BJT params (W3-T1; core/src/kinds.rs `bjt_param`): pins C, B, E positional, no blob. `iCMax` 0: no rating (W3-T2c). */
 export const CORE_BJT_PARAM = { is: 0, betaF: 1, betaR: 2, nF: 3, nR: 4, earlyVoltage: 5, iCMax: 6 } as const;
 export const CORE_BJT_PARAM_COUNT = 7;
@@ -657,6 +688,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.resistor, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 22, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
   [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 24, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
+  // W7-R7d: `[3v3, gnd, 27 logic pins]`, `[vcc, usb_power, idle, stepS]`, blob `[slotBase, flags x 27, n, rom x n, m, flash x m, script...]`.
+  [CORE_KIND_CODES.raspberry_pi_pico, { pins: 29, pinsMax: 29, params: 4, blob: { atLeast: 30 }, liveParams: [] }],
   // `[vcc, gnd, data]`, the 13 IC params then `[variant, humidity, celsius]`, blob `[slotBase, dataFlags, board + 1, boardPin]`.
   // W4AVR-34: blob `[slotBase, 0, (board + 1, pin) ...]`, every board with an I/O pin on DATA.
   [CORE_KIND_CODES.dht, { pins: 3, pinsMax: 3, params: CORE_IC_PARAM_COUNT + 3, blob: { atLeast: 4 }, liveParams: [] }],
@@ -688,6 +721,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.led, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
   [CORE_KIND_CODES.diode, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
   [CORE_KIND_CODES.schottky_diode, ledShape(2, CORE_LED_PARAM_COUNT, 0)],
+  [CORE_KIND_CODES.zener_diode, ledShape(2, CORE_ZENER_PARAM_COUNT, 0)],
+  [CORE_KIND_CODES.tvs_diode, ledShape(2, CORE_ZENER_PARAM_COUNT, 0)],
   [CORE_KIND_CODES.bjt_npn, { pins: 3, pinsMax: 3, params: CORE_BJT_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.bjt_pnp, { pins: 3, pinsMax: 3, params: CORE_BJT_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.nmos, { pins: 3, pinsMax: 3, params: CORE_MOS_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
@@ -697,6 +732,10 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   [CORE_KIND_CODES.seg7_ca, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   // NE555: pins `8 1 2 3 4 5 6 7`, the 13 IC params with 7-9, 11 and 12 forced to 0, blob `[slotBase, 0 x 6]`.
+  // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max]`; tl431 pins `[ref, anode, cathode]`,
+  // params `[ambient_c]`. No blob, no slots.
+  [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],

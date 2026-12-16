@@ -32,6 +32,8 @@ use crate::devices::mosfet::Mos;
 use crate::program::Device;
 use crate::shared::Shared;
 use crate::solve::{pin_voltage, Bnd, DynPin};
+use crate::devices::comparator::Lm393;
+use crate::devices::shunt_ref::Tl431;
 
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
@@ -909,6 +911,9 @@ pub(crate) enum KernelFamily {
     TestClamp,
     #[cfg(test)]
     TestComparator,
+    /// W3-C: the lm393 (a regime kind) and the tl431 (smooth).
+    Lm393,
+    Tl431,
 }
 
 impl Clone for KernelFamily {
@@ -967,6 +972,8 @@ pub(crate) struct KernelSet {
     pub test_clamps: Shared<[Placed<TestClamp>]>,
     #[cfg(test)]
     pub test_comparators: Shared<[Placed<TestComparator>]>,
+    pub lm393: Shared<[Placed<Lm393>]>,
+    pub tl431: Shared<[Placed<Tl431>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -988,6 +995,8 @@ macro_rules! for_each_kernel {
             for $p in _set.test_clamps.iter() $body
             for $p in _set.test_comparators.iter() $body
         }
+        for $p in _set.lm393.iter() $body
+        for $p in _set.tl431.iter() $body
     }};
 }
 
@@ -1011,6 +1020,8 @@ macro_rules! for_each_regime_mut {
             regime_family_mut(&mut _set.test_clamps, |$p| $body);
             regime_family_mut(&mut _set.test_comparators, |$p| $body);
         }
+        regime_family_mut(&mut _set.lm393, |$p| $body);
+        regime_family_mut(&mut _set.tl431, |$p| $body);
     }};
 }
 
@@ -1061,6 +1072,8 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_CLAMP_KIND => Some(KernelFamily::TestClamp),
         #[cfg(test)]
         TEST_COMPARATOR_KIND => Some(KernelFamily::TestComparator),
+        crate::kinds::LM393 => Some(KernelFamily::Lm393),
+        crate::kinds::TL431 => Some(KernelFamily::Tl431),
         _ => None,
     }
 }
@@ -1118,6 +1131,8 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::TestClamp) => TestClamp::REGIMES > 1,
         #[cfg(test)]
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES > 1,
+        Some(KernelFamily::Lm393) => Lm393::REGIMES > 1,
+        Some(KernelFamily::Tl431) => Tl431::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         Some(KernelFamily::Mos) => Mos::REGIMES > 1,
         None => false,
@@ -1144,6 +1159,8 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::TestClamp) => TestClamp::REGIMES,
         #[cfg(test)]
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES,
+        Some(KernelFamily::Lm393) => Lm393::REGIMES,
+        Some(KernelFamily::Tl431) => Tl431::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
         Some(KernelFamily::Mos) => Mos::REGIMES,
         None => 1,
@@ -1170,6 +1187,8 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestClamp) => TestClamp::DYNAMIC,
         #[cfg(test)]
         Some(KernelFamily::TestComparator) => TestComparator::DYNAMIC,
+        Some(KernelFamily::Lm393) => Lm393::DYNAMIC,
+        Some(KernelFamily::Tl431) => Tl431::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         Some(KernelFamily::Mos) => Mos::DYNAMIC,
         None => false,
@@ -1197,6 +1216,8 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestClamp => Some(TestClamp::T),
         #[cfg(test)]
         KernelFamily::TestComparator => Some(TestComparator::T),
+        KernelFamily::Lm393 => Some(Lm393::T),
+        KernelFamily::Tl431 => Some(Tl431::T),
         KernelFamily::Bjt => Some(Bjt::T),
         KernelFamily::Mos => Some(Mos::T),
     }
@@ -1249,6 +1270,12 @@ impl KernelSet {
                 out.push((KernelFamily::TestComparator, i as u32, p.pins[..TestComparator::T].iter().map(|q| q.node).collect()));
             }
         }
+        for (i, p) in self.lm393.iter().enumerate() {
+            out.push((KernelFamily::Lm393, i as u32, p.pins[..Lm393::T].iter().map(|q| q.node).collect()));
+        }
+        for (i, p) in self.tl431.iter().enumerate() {
+            out.push((KernelFamily::Tl431, i as u32, p.pins[..Tl431::T].iter().map(|q| q.node).collect()));
+        }
         out
     }
 
@@ -1273,6 +1300,8 @@ impl KernelSet {
             KernelFamily::TestClamp => self.test_clamps[index as usize].terminal_current(t, voltages),
             #[cfg(test)]
             KernelFamily::TestComparator => self.test_comparators[index as usize].terminal_current(t, voltages),
+            KernelFamily::Lm393 => self.lm393[index as usize].terminal_current(t, voltages),
+            KernelFamily::Tl431 => self.tl431[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
             KernelFamily::Mos => self.moss[index as usize].terminal_current(t, voltages),
         }
@@ -1646,6 +1675,37 @@ impl KernelSet {
         all.then_some(out)
     }
 
+    /// W3-D1d: the currents a nonlinear device's step is judged on (the
+    /// stepped partition's `junction_partition_currents`), coarse `xc`
+    /// against fine `xf`, as `f(coarse, fine, coarse - fine)`: a
+    /// junction-shaped kind's law current, read as a junction's is (no GMIN,
+    /// its change from the voltage's, `JunctionLaw::current_change`), so a
+    /// kernel junction takes the junction partition's steps; any other
+    /// nonlinear kind's memoryless terminal currents. Linear kinds are not
+    /// judged here (their partitions do not iterate; their charges are
+    /// judged as charges).
+    pub(crate) fn for_each_judged_current(&self, xc: &[f64], xf: &[f64], bnd: &Bnd, mut f: impl FnMut(f64, f64, f64)) {
+        for_each_kernel!(self, p => {
+            if !p.k.linear() {
+                let (vc, vf) = (p.voltages(xc, bnd), p.voltages(xf, bnd));
+                match p.k.junction_law() {
+                    Some(law) if p.t() == 2 => {
+                        let (a, b) = (vc[0] - vc[1], vf[0] - vf[1]);
+                        f(law.current(a), law.current(b), law.current_change(a, b));
+                    }
+                    _ => {
+                        let (mut ec, mut ef) = (Eval::ZERO, Eval::ZERO);
+                        p.k.eval(&vc[..p.t()], &p.state, p.regime, Want::CURRENT, &mut ec);
+                        p.k.eval(&vf[..p.t()], &p.state, p.regime, Want::CURRENT, &mut ef);
+                        for k in 0..p.t() {
+                            f(ec.i[k], ef.i[k], ec.i[k] - ef.i[k]);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// Whether every device's kind is linear ([`DeviceKernel::linear`]).
     pub(crate) fn linear(&self) -> bool {
         let mut all = true;
@@ -1819,6 +1879,8 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_clamps: Vec<Placed<TestClamp>>,
         #[cfg(test)]
         test_comparators: Vec<Placed<TestComparator>>,
+        lm393: Vec<Placed<Lm393>>,
+        tl431: Vec<Placed<Tl431>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1843,14 +1905,16 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestClamp) => v.test_clamps.push(Placed::new(d, device, TestClamp::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestComparator) => v.test_comparators.push(Placed::new(d, device, TestComparator::from_params(&device.params), &resolve)),
+                Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_params(&device.params), &resolve)),
+                Some(KernelFamily::Tl431) => v.tl431.push(Placed::new(d, device, Tl431::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2121,7 +2185,7 @@ impl DeviceKernel for TestExpDiode {
     /// 700 `vt` (about 18 V) the kind's own law is no current a board
     /// carries; the band's `f'' <= f' / vt` holds on the tangent too.
     fn junction_law(&self) -> Option<crate::devices::led::JunctionLaw> {
-        Some(crate::devices::led::JunctionLaw { vtn: self.vt, is: self.is, vsat: 700.0 * self.vt })
+        Some(crate::devices::led::JunctionLaw::shockley(self.vt, self.is, 700.0 * self.vt))
     }
     fn element_current(&self, v: &[f64], _e: &Eval) -> f64 {
         self.is * (((v[0] - v[1]) / self.vt).exp() - 1.0)
@@ -2167,7 +2231,7 @@ impl TestCharge {
         if p.len() == 6 {
             return TestCharge { c: p[0], law: None, c1: p[1], skew: p[2], cg: p[3], skew_w: p[4], datum: p[5] != 0.0 };
         }
-        let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw { vtn: p[1], is: p[2], vsat: p[3] });
+        let law = (p.len() >= 4).then(|| crate::devices::led::JunctionLaw::shockley(p[1], p[2], p[3]));
         // N8 item 3: `[c, c1]` is the plain law's `q = c v + c1 v^2`; N9
         // item 3: `[c, c1, skew]`.
         let c1 = if matches!(p.len(), 2 | 3) { p[1] } else { p.get(4).copied().unwrap_or(0.0) };
@@ -2375,7 +2439,7 @@ pub(crate) struct TestDiode {
 #[cfg(test)]
 impl TestDiode {
     fn from_params(p: &[f64]) -> Self {
-        TestDiode { law: crate::devices::led::JunctionLaw { vtn: p[0], is: p[1], vsat: p[2] } }
+        TestDiode { law: crate::devices::led::JunctionLaw::shockley(p[0], p[1], p[2]) }
     }
 }
 
@@ -2633,9 +2697,9 @@ mod tests {
 
     #[test]
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
-        // W3-T1's BJTs are the first, W3-T2's MOSFETs next; every other
-        // kind waits for its package.
-        let landed = [crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::NMOS, crate::kinds::PMOS];
+        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-T2 the MOSFETs;
+        // every other kind waits for its package.
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::NMOS, crate::kinds::PMOS];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -2694,6 +2758,8 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_triangles, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_clamps, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_comparators, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lm393, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tl431, w); }
         n
     }
 }

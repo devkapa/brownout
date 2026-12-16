@@ -649,8 +649,9 @@ fn n4_a_charged_kernel_diode_tracks_an_rk4_truth_at_six_cadences_and_never_extra
     // the capacitor's companions (TR-BDF2 and BE, the error norm), and its
     // charge current published in its elementI. Every stop of every host
     // cadence is held to W0 against RK4 at 1 ns. A nonlinear kernel's
-    // partition iterates, as a junction's does: no step is extrapolated (N5
-    // item 1: N4's "extrapolation on and off" ran the same steps twice).
+    // partition iterates, as a junction's does: no trapezoid step is
+    // extrapolated (N5 item 1); its TR-BDF2 pair is, as a junction's is
+    // since W3-D1c (W3-D1d).
     let led = sturdy_led(2, 2, 0);
     let law = led::junctions(0, &led, Options::default().ambient_c)[0].law;
     let (r, cj) = (1e3, 1e-7);
@@ -680,7 +681,11 @@ fn n4_a_charged_kernel_diode_tracks_an_rk4_truth_at_six_cadences_and_never_extra
         }
     }
     assert_eq!(crate::solve::stepped::EXTRAPOLATED.with(|c| c.get()), 0, "a nonlinear kernel's step was extrapolated");
-    assert_eq!(crate::solve::stepped::EXTRAP_TRBDF2.with(|c| c.get()), 0, "a nonlinear kernel's step was extrapolated (TR-BDF2)");
+    // W3-D1d: an iterated partition off a CC rail commits the Richardson
+    // extrapolation of its TR-BDF2 pair (W3-D1c's junction control, extended
+    // to nonlinear kernels), so a kernel's steps are extrapolated where a
+    // junction's are; the trapezoid's never.
+    assert!(crate::solve::stepped::EXTRAP_TRBDF2.with(|c| c.get()) > 0, "a nonlinear kernel's TR-BDF2 pair is extrapolated, as a junction's is");
     println!("N4 charged diode vs RK4, worst (voltage, current) share of W0: {worst:?}");
 }
 

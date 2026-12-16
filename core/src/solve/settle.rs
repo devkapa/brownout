@@ -248,6 +248,12 @@ pub(super) struct SlowModel {
     pub stepped_junctions: Vec<(usize, Vec<(usize, DynJunction)>)>,
     /// Per `PartitionedSolver::junctions` entry, its law as loaded.
     pub load_laws: Vec<led::JunctionLaw>,
+    /// Per slow device (`devs` index), the `PartitionedSolver::junctions`
+    /// entries it owns, ascending. INT2PERF2: `apply_stamp` scanned every
+    /// junction of the circuit for the device's own on each restamp (115 on
+    /// the SAP-1, thousands of times a simulated second); the owner set is
+    /// fixed at load, so the scan is done once here.
+    pub junctions_of: Vec<Vec<u32>>,
     /// Per slow LED device without a thermal identity, the largest junction
     /// voltage at which each of its junctions (in `led_devices` order) carries
     /// at most `ifMax`: at or below them `peakI <= ifMax`, so the damage rate
@@ -533,6 +539,9 @@ pub(super) fn voltage_span_bound(program: &Program, resolved: &[partition::Resol
                     // W3-D1: a junction, like the LEDs above.
                     | kinds::DIODE
                     | kinds::SCHOTTKY_DIODE
+                    // W3-D2: a breakdown junction, passive like the diode.
+                    | kinds::ZENER_DIODE
+                    | kinds::TVS_DIODE
                     | kinds::RATING
                     | kinds::THERMAL
                     // W1h: passive conductances, a contact or a resistor each.
@@ -1115,6 +1124,7 @@ impl PartitionedSolver {
             model.node_note.push(NodeNote { cells, cells_end: model.note_cells.len() as u32, leds, leds_end: model.led_on_node.len() as u32, part: part.map_or(u32::MAX, |p| p as u32) });
         }
         model.load_laws = self.junctions.iter().map(|j| j.law).collect();
+        model.junctions_of = model.devs.iter().map(|sd| (0..self.junctions.len()).filter(|&k| self.junctions[k].device == sd.device).map(|k| k as u32).collect()).collect();
         model.any = !model.devs.is_empty() || !model.sag_ics.is_empty();
         self.slow_model = (model).into();
         let mut trail_parts = vec![false; part_count];
@@ -2273,10 +2283,8 @@ impl PartitionedSolver {
                 if self.slow_model.devs[i].static_stamps {
                     self.set_static_stamp(dev, StampState { failed, tripped: false, law, law_gen }, clear_caches);
                 }
-                for k in 0..self.junctions.len() {
-                    if self.junctions[k].device != dev {
-                        continue;
-                    }
+                for &k in &self.slow_model.junctions_of[i] {
+                    let k = k as usize;
                     let base = law.unwrap_or(self.slow_model.load_laws[k]);
                     // A failed junction is skipped by every KCL walk this solver
                     // runs; the zero law keeps the hub's direct-device sums from
@@ -3622,6 +3630,7 @@ impl crate::snapshot::HeapBytes for SlowModel {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_sag, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stepped_junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.load_laws, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions_of, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_safe, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.safe_junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.any, w); }

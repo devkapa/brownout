@@ -71,8 +71,8 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
-import type { McuBusEvent, McuDebugSnapshot } from "../sim/engine/mcu.js";
-import { BOARD_KINDS } from "./compile/boards.js";
+import type { McuBusEvent, McuDebugSnapshot, PinDriveState } from "../sim/engine/mcu.js";
+import { BOARD_KINDS, MCU_BOARD_KINDS, PICO_LOGIC_PINS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
   SimCircuit,
@@ -230,9 +230,10 @@ const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdo
 /**
  * Kinds whose record bakes the ambient in at load: the LED family's junctions read the program's `AMBIENT_C`, and a
  * `battery_pack`'s temperature factor and initial operating point are computed from it by `compileBatteryPack`
- * (compile/sources.ts). A part with a thermal record reads it too (`compiled.thermalDevices`).
+ * (compile/sources.ts). The `tl431` record carries the ambient as its own param (its `Vt`, compile/comparators.ts).
+ * A part with a thermal record reads it too (`compiled.thermalDevices`).
  */
-const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "bjt_npn", "bjt_pnp", "nmos", "pmos", "battery_pack"]);
+const AMBIENT_AT_LOAD_KINDS: ReadonlySet<string> = new Set(["led", "rgb_led", "bicolor_led", "seg7_cc", "seg7_ca", "diode", "schottky_diode", "zener_diode", "tvs_diode", "tl431", "bjt_npn", "bjt_pnp", "nmos", "pmos", "battery_pack"]);
 
 /**
  * Whether this is a development build, for diagnostics a production host must
@@ -1095,12 +1096,32 @@ export class CoreEngine implements EngineReadout {
    */
   drainSerialOutput(): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const [id, device] of this._boardDevices()) {
+    // W7-R7e: a Pico drains its USB CDC text (the REPL) here too; it answers no other board call.
+    for (const [id, device] of this._boardDevices(MCU_BOARD_KINDS)) {
       const bytes = this._boardCall(device, 1);
       if (bytes.length === 0) continue;
       let text = "";
       for (const b of bytes) text += String.fromCharCode(b);
       out[id] = text;
+    }
+    return out;
+  }
+
+  /**
+   * W7-R7f, test-only (scripts/perf/pico-corpus.ts splits a Pico's board current per pin with it): each Pico's pads
+   * as the circuit sees them at the engine's time, header pin to classic's `pinDriveState` name (rp2040.ts: a bus
+   * keeper shows as "input"), from the read-only board call op 16. Classic has no counterpart; nothing ships on it.
+   */
+  picoPadStates(): Record<string, Record<string, PinDriveState>> {
+    const names: readonly PinDriveState[] = ["out-low", "out-high", "input", "input-pullup", "input-pulldown", "input"];
+    const out: Record<string, Record<string, PinDriveState>> = {};
+    for (const [id, device] of this._boardDevices(new Set(["raspberry_pi_pico"]))) {
+      const codes = this._boardCall(device, 16);
+      const pads: Record<string, PinDriveState> = {};
+      PICO_LOGIC_PINS.forEach((pin, i) => {
+        if (i < codes.length) pads[pin] = names[codes[i]!] ?? "input";
+      });
+      out[id] = pads;
     }
     return out;
   }
@@ -1203,12 +1224,12 @@ export class CoreEngine implements EngineReadout {
   }
 
   /** Board component id -> its board record (the first record compileBoardKind writes). */
-  private _boardDevices(): Map<string, number> {
+  private _boardDevices(kinds: ReadonlySet<string> = BOARD_KINDS): Map<string, number> {
     const out = new Map<string, number>();
     const compiled = this._compiled;
     if (!compiled) return out;
     compiled.devices.forEach((device, i) => {
-      if (BOARD_KINDS.has(device.kind) && !out.has(device.componentId)) out.set(device.componentId, i);
+      if (kinds.has(device.kind) && !out.has(device.componentId)) out.set(device.componentId, i);
     });
     return out;
   }

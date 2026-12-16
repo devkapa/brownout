@@ -2,7 +2,7 @@
   "status": "pass",
   "phases": [
     {
-      "durationS": 0.001
+      "durationS": 0.006
     },
     {
       "set": [

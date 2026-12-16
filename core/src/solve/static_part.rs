@@ -798,6 +798,12 @@ pub struct StaticPartitionSolver {
     /// its device and channel, in the order `junctions` holds them: the list
     /// `junctions` is rebuilt from after a latch, a re-arm or a reset.
     junction_full: crate::shared::Shared<[Vec<led::Junction>]>,
+    /// Per device key (a key past the end owns no junction), the partitions
+    /// whose `junction_full` holds one of its junctions and its
+    /// `kcl_junctions` entries, both ascending. INT2PERF2: `set_device_stamp`
+    /// scanned every junction of the circuit for these on each restamp; both
+    /// sets are fixed at load.
+    junction_owner: crate::shared::Shared<[(Vec<u32>, Vec<u32>)]>,
     /// Per `kcl_junctions` entry: whether its device has not failed, and its
     /// law generation (the memo's key).
     kcl_active: Vec<bool>,
@@ -859,7 +865,7 @@ impl StaticPartitionSolver {
     /// Each table this solver shares with snapshots, by address (W2a tests).
     #[cfg(test)]
     pub(crate) fn shared_tables(&self) -> Vec<(&'static str, usize)> {
-        vec![("partitions", crate::shared::Shared::addr(&self.partitions)), ("local_index", crate::shared::Shared::addr(&self.local_index)), ("fixed", crate::shared::Shared::addr(&self.fixed)), ("resolved", crate::shared::Shared::addr(&self.resolved)), ("matrix_base", crate::shared::Shared::addr(&self.matrix_base)), ("rhs_base", crate::shared::Shared::addr(&self.rhs_base)), ("resistors", crate::shared::Shared::addr(&self.resistors)), ("switches", crate::shared::Shared::addr(&self.switches)), ("switch_index_by_device", crate::shared::Shared::addr(&self.switch_index_by_device)), ("ics", crate::shared::Shared::addr(&self.ics)), ("holds_free_ic_supply", crate::shared::Shared::addr(&self.holds_free_ic_supply)), ("junctions", crate::shared::Shared::addr(&self.junctions)), ("kcl_rows", crate::shared::Shared::addr(&self.kcl_rows)), ("kcl_junctions", crate::shared::Shared::addr(&self.kcl_junctions)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers)), ("part_drivers", crate::shared::Shared::addr(&self.part_drivers)), ("ic_drivers", crate::shared::Shared::addr(&self.ic_drivers)), ("part_ics", crate::shared::Shared::addr(&self.part_ics)), ("ic_of_device", crate::shared::Shared::addr(&self.ic_of_device)), ("part_pulls", crate::shared::Shared::addr(&self.part_pulls)), ("stamps_by_node", crate::shared::Shared::addr(&self.stamps_by_node)), ("resolved_terms", crate::shared::Shared::addr(&self.resolved_terms)), ("live_rhs", crate::shared::Shared::addr(&self.live_rhs)), ("part_waves", crate::shared::Shared::addr(&self.part_waves)), ("stamp_of_device", crate::shared::Shared::addr(&self.stamp_of_device)), ("junction_full", crate::shared::Shared::addr(&self.junction_full))]
+        vec![("partitions", crate::shared::Shared::addr(&self.partitions)), ("local_index", crate::shared::Shared::addr(&self.local_index)), ("fixed", crate::shared::Shared::addr(&self.fixed)), ("resolved", crate::shared::Shared::addr(&self.resolved)), ("matrix_base", crate::shared::Shared::addr(&self.matrix_base)), ("rhs_base", crate::shared::Shared::addr(&self.rhs_base)), ("resistors", crate::shared::Shared::addr(&self.resistors)), ("switches", crate::shared::Shared::addr(&self.switches)), ("switch_index_by_device", crate::shared::Shared::addr(&self.switch_index_by_device)), ("ics", crate::shared::Shared::addr(&self.ics)), ("holds_free_ic_supply", crate::shared::Shared::addr(&self.holds_free_ic_supply)), ("junctions", crate::shared::Shared::addr(&self.junctions)), ("kcl_rows", crate::shared::Shared::addr(&self.kcl_rows)), ("kcl_junctions", crate::shared::Shared::addr(&self.kcl_junctions)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers)), ("part_drivers", crate::shared::Shared::addr(&self.part_drivers)), ("ic_drivers", crate::shared::Shared::addr(&self.ic_drivers)), ("part_ics", crate::shared::Shared::addr(&self.part_ics)), ("ic_of_device", crate::shared::Shared::addr(&self.ic_of_device)), ("part_pulls", crate::shared::Shared::addr(&self.part_pulls)), ("stamps_by_node", crate::shared::Shared::addr(&self.stamps_by_node)), ("resolved_terms", crate::shared::Shared::addr(&self.resolved_terms)), ("live_rhs", crate::shared::Shared::addr(&self.live_rhs)), ("part_waves", crate::shared::Shared::addr(&self.part_waves)), ("stamp_of_device", crate::shared::Shared::addr(&self.stamp_of_device)), ("junction_full", crate::shared::Shared::addr(&self.junction_full)), ("junction_owner", crate::shared::Shared::addr(&self.junction_owner))]
     }
 }
 
@@ -1090,6 +1096,17 @@ impl StaticPartitionSolver {
             .collect();
         let junction_memo = vec![JunctionMemo::default(); kcl_junctions.len()];
         let kcl_count = kcl_junctions.len();
+        let mut junction_owner: Vec<(Vec<u32>, Vec<u32>)> = vec![(Vec::new(), Vec::new()); kcl_junctions.iter().map(|j| j.device + 1).max().unwrap_or(0)];
+        for (p, list) in junction_full.iter().enumerate() {
+            for j in list {
+                if junction_owner[j.device].0.last() != Some(&(p as u32)) {
+                    junction_owner[j.device].0.push(p as u32);
+                }
+            }
+        }
+        for (k, j) in kcl_junctions.iter().enumerate() {
+            junction_owner[j.device].1.push(k as u32);
+        }
         let mut stamp_of_device = vec![u32::MAX; program.devices.len()];
         for (id, stamp) in resistors.iter().enumerate().filter(|(_, s)| s.publishes) {
             stamp_of_device[stamp.device_index] = id as u32;
@@ -1229,6 +1246,7 @@ impl StaticPartitionSolver {
             published,
             channel_stamps: channel_stamps.into(),
             junction_full: junction_full.into(),
+            junction_owner: junction_owner.into(),
             kcl_active: vec![true; kcl_count],
             kcl_law_gen: vec![0; kcl_count],
             stamp_states: HashMap::new(),
@@ -1436,17 +1454,16 @@ impl StaticPartitionSolver {
             }
         }
         // The junctions: every partition that holds one of the device's.
-        let junction_parts: Vec<usize> = (0..self.junction_full.len()).filter(|&p| self.junction_full[p].iter().any(|j| j.device == device)).collect();
-        for p in junction_parts {
+        let owner = self.junction_owner.get(device).map_or((0, 0), |o| (o.0.len(), o.1.len()));
+        for n in 0..owner.0 {
+            let p = self.junction_owner[device].0[n] as usize;
             self.rebuild_junctions(p);
             if !touched.contains(&p) {
                 touched.push(p);
             }
         }
-        for k in 0..self.kcl_junctions.len() {
-            if self.kcl_junctions[k].device != device {
-                continue;
-            }
+        for n in 0..owner.1 {
+            let k = self.junction_owner[device].1[n] as usize;
             self.kcl_active[k] = !state.failed;
             self.kcl_law_gen[k] = state.law_gen;
             if let Some(law) = state.law {
@@ -1539,24 +1556,26 @@ impl StaticPartitionSolver {
     /// from the junctions placed at load, in their load order: a failed
     /// device's dropped, a held law applied (README W1g points 4 and 12).
     fn rebuild_junctions(&mut self, p: usize) {
-        let placed: Vec<DynJunction> = self.junction_full[p]
-            .iter()
-            .filter_map(|j| {
-                let state = self.stamp_states.get(&j.device).copied().unwrap_or_default();
-                if state.failed {
-                    return None;
-                }
-                let mut placed = place_junction(j, p, &self.local_index, &self.fixed).expect("placed in this partition at load");
-                if let Some(law) = state.law {
-                    placed.law = law;
-                }
-                Some(placed)
-            })
-            .collect();
+        // INT2PERF2: refilled in place. A fresh list per restamp was a
+        // malloc/free pair per call, and W3-D2's wider `JunctionLaw` took the
+        // SAP-1's past dlmalloc's small bins (256 bytes) onto its slower
+        // large-chunk path.
+        let placed = &mut self.junctions[p];
+        placed.clear();
+        placed.extend(self.junction_full[p].iter().filter_map(|j| {
+            let state = self.stamp_states.get(&j.device).copied().unwrap_or_default();
+            if state.failed {
+                return None;
+            }
+            let mut placed = place_junction(j, p, &self.local_index, &self.fixed).expect("placed in this partition at load");
+            if let Some(law) = state.law {
+                placed.law = law;
+            }
+            Some(placed)
+        }));
         if let Some(hub) = self.hubs[p].as_mut() {
-            hub.shape.junctions = placed.clone();
+            hub.shape.junctions.clone_from(placed);
         }
-        self.junctions[p] = placed;
     }
 
     /// Every junction law this solver stamps or folds into the KCL, with the
@@ -1898,6 +1917,13 @@ impl StaticPartitionSolver {
             key.extend_from_slice(&j.law.vtn.to_bits().to_le_bytes());
             key.extend_from_slice(&j.law.is.to_bits().to_le_bytes());
             key.extend_from_slice(&j.law.vsat.to_bits().to_le_bytes());
+            // W3-D2: a breakdown law's knee (a Shockley key is unchanged).
+            if let led::LawForm::Breakdown(k) | led::LawForm::Symmetric(k) = j.law.form {
+                key.push(if matches!(j.law.form, led::LawForm::Breakdown(_)) { 1 } else { 2 });
+                for x in [k.iz_knee, k.vtnz, k.vsatz, k.vz] {
+                    key.extend_from_slice(&x.to_bits().to_le_bytes());
+                }
+            }
         }
     }
 
@@ -3738,7 +3764,7 @@ impl StaticPartitionSolver {
             // V, so by ulps of `is e^(v/vtn) = gd vtn` too), and its
             // voltage's rounding through its slope.
             let (g, _) = j.law.companion(v);
-            branch(&j.anode, &j.cathode, i, ulps * (i.abs() + g * (j.law.vtn + v.abs())));
+            branch(&j.anode, &j.cathode, i, ulps * (i.abs() + g * (j.law.eval_scale() + v.abs())));
         }
         // Each device kernel's terminal currents, each into its own row.
         if let Some(set) = &hub.shape.kernels {
@@ -5371,6 +5397,7 @@ impl crate::snapshot::HeapBytes for StaticPartitionSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.published, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.channel_stamps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junction_full, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.junction_owner, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_active, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_law_gen, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stamp_states, w); }

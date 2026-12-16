@@ -37,7 +37,7 @@
  * starts cold).
  */
 import { isRamKind, ramPreloadWords } from "../circuit/types.js";
-import { BOARD_KINDS } from "./compile/boards.js";
+import { MCU_BOARD_KINDS } from "./compile/boards.js";
 import type { CompiledCircuit } from "./compile/index.js";
 import type { SimCircuit } from "../sim/engine/sim-engine.js";
 import { authoredBatteryCharge, netPairKey } from "../sim/engine/sim-engine.js";
@@ -215,7 +215,7 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
     if (!old || !isComponent(old.componentId)) continue;
     const id = old.componentId;
     let at: number | undefined;
-    if (!BOARD_KINDS.has(old.kind)) at = newIndex.get(id);
+    if (!MCU_BOARD_KINDS.has(old.kind)) at = newIndex.get(id);
     else if (r.family === CARRY_FAMILY.board) {
       // The board record is the id's first (compileBoardKind writes it before the rails); a usb_power toggle adds or
       // drops rail records after it, so the count of records says nothing about where the board is.
