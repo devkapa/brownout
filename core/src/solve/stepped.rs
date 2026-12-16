@@ -6573,6 +6573,10 @@ impl SteppedSolver {
     /// W4-E: the relay contacts whose regime flipped at a commit since the
     /// last call, `(contact, sel)` in commit order, for the solver to write
     /// as the contact's `sel` (wherever the contact sits).
+    pub(crate) fn may_flip_relays(&self) -> bool {
+        self.has_relays
+    }
+
     pub(crate) fn has_relay_flips(&self) -> bool {
         self.has_relays && self.partitions.values().any(|p| !p.relay_out.is_empty())
     }

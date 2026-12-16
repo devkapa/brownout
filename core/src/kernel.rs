@@ -758,6 +758,9 @@ pub struct Kernel<S: PartitionSolver, E: DeviceEvaluator> {
     driver_partition: Vec<Option<PartitionId>>,
     time: f64,
     solver: S,
+    /// W4-E: the solver's [`PartitionSolver::may_flip_relays`], taken at
+    /// construction, so a circuit without a relay never asks for flips.
+    relays: bool,
     /// The solver's [`PartitionSolver::holds_flag`], taken at construction:
     /// `Some(false)` says the hold table is empty without a call.
     holds_flag: Option<std::rc::Rc<std::cell::Cell<bool>>>,
@@ -885,6 +888,7 @@ impl<S: PartitionSolver + Clone, E: DeviceEvaluator + Clone> Clone for Kernel<S,
         let solver = self.solver.clone();
         let holds_flag = solver.holds_flag();
         Kernel {
+            relays: self.relays,
             solver,
             heap: self.heap.clone(),
             drivers: self.drivers.clone(),
@@ -967,6 +971,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> crate::snapshot::HeapBytes for Kern
 impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     pub fn new(solver: S, evaluator: E) -> Self {
         Kernel {
+            relays: solver.may_flip_relays(),
             holds_flag: solver.holds_flag(),
             heap: EventHeap::new(),
             drivers: Vec::new(),
@@ -1119,6 +1124,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     /// propagates a livelock end to end; a real host could equally use it to
     /// move from a placeholder solver to a fully compiled one.
     pub fn set_solver(&mut self, solver: S) {
+        self.relays = solver.may_flip_relays();
         self.solver = solver;
     }
 
@@ -1546,7 +1552,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         // W4-E: a relay regime that flipped at a stepped commit this pass
         // restamps its contact at that instant (the commit's time is this
         // delta's); the partitions the contact dirtied re-solve here.
-        if popped > 0 {
+        if self.relays && popped > 0 {
             dirty.extend(self.solver.take_relay_flips());
         }
         Ok((popped, changed))
@@ -2163,7 +2169,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             // before finding 1's fix.
             // W4-E: a relay regime the clamp's commit flipped restamps its
             // contact at `t_end`, in a delta cycle there.
-            Ok(readers) if readers.is_empty() && self.solver.has_relay_flips() => {
+            Ok(readers) if readers.is_empty() && self.relays && self.solver.has_relay_flips() => {
                 let dirty = self.solver.take_relay_flips();
                 self.run_deltas(dirty, readers, true)
             }
@@ -2174,7 +2180,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 self.settle_slow_after(true)
             }
             Ok(readers) => {
-                let dirty = self.solver.take_relay_flips();
+                let dirty = if self.relays { self.solver.take_relay_flips() } else { Vec::new() };
                 self.run_deltas(dirty, readers, true)
             }
             Err(e) => Err(KernelError::SolveFailed(e)),

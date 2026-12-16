@@ -770,6 +770,12 @@ pub trait PartitionSolver {
         false
     }
 
+    /// W4-E: whether this solver holds a relay regime at all (read once by
+    /// the kernel at construction). Default no.
+    fn may_flip_relays(&self) -> bool {
+        false
+    }
+
     /// One `bo_engine_records` channel at `now`, 7 f64 a record, into `out`
     /// (cleared first). `false` for an unknown channel. Channels 0-2 project
     /// without committing anything; channel 3 is a take.
@@ -1138,6 +1144,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn has_relay_flips(&self) -> bool {
         (**self).has_relay_flips()
+    }
+
+    fn may_flip_relays(&self) -> bool {
+        (**self).may_flip_relays()
     }
 
     fn collect_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
@@ -7184,6 +7194,10 @@ impl PartitionSolver for PartitionedSolver {
 
     fn has_relay_flips(&self) -> bool {
         self.stepped.has_relay_flips()
+    }
+
+    fn may_flip_relays(&self) -> bool {
+        self.stepped.may_flip_relays()
     }
 
     fn take_relay_flips(&mut self) -> Vec<PartitionId> {
