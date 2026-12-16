@@ -377,3 +377,50 @@ fn t2c_load_kick_miss_shrinks_with_the_forced_step() {
     }
     assert!(event_worst <= 1.0, "the event cadence inside the load kick: {event_worst:.2} W0 off RK4");
 }
+
+/// W3-T4 (R174 tail): the gate board of test/core/mos-equivalence.test.ts, a
+/// 0 -> 5 V step through Rg 1k into Cgs 1u and Cgd 2u (channel off, drain and
+/// source on the datum; tau 3 ms), held to W0 of the closed form
+/// vG = 5 (1 - exp(-t / tau)) at every 1 ms stop out to 12 ms, nmos and pmos,
+/// on the gate-resistor current (5 - vG) / Rg as the suite reads it. A
+/// two-capacitor RC on the same stops is the control.
+#[test]
+fn t4_gate_capacitance_step_holds_w0_to_12_ms() {
+    let (r, cgs, cgd) = (1e3, 1e-6, 2e-6);
+    let tau = r * (cgs + cgd);
+    let m = Model { vto: 100.0, k: 0.01, lambda: 0.0, cgs, cgd };
+    let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+    // Nodes: 1 drive, 2 gate. Devices: 0 drive, 1 Rg, 2 the MOS (or the caps).
+    let boards: [(&str, f64, Vec<Device>); 4] = [
+        ("nmos", 1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), mos(kinds::NMOS, 2, 0, 2, 0, m)]),
+        ("pmos", -1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), mos(kinds::PMOS, 2, 0, 2, 0, m)]),
+        ("caps", 1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), cap(2, 2, 0, cgs), cap(3, 2, 0, cgd)]),
+        ("caps-stepped", 1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), cap(2, 2, 0, cgs), cap(3, 2, 0, cgd)]),
+    ];
+    let mut fails = Vec::new();
+    for (name, pol, devices) in boards {
+        let mut p = program(3, devices);
+        p.options.force_stepped = name == "caps-stepped";
+        let mut e = Engine::load(&p).expect("the program loads");
+        e.set_params(&[(0, 0, pol * 5.0)]).expect("the step");
+        let mut worst: f64 = 0.0;
+        let mut line = String::new();
+        let mut steps0 = e.stat(10);
+        for k in 1..=12 {
+            let t = k as f64 * 1e-3;
+            e.advance(t).expect("advances");
+            let got = (pol * 5.0 - e.voltages()[2]).abs() / r;
+            let want = 5.0 * (-t / tau).exp() / r;
+            let off = (got - want).abs() / w0i(want);
+            worst = worst.max(off);
+            let steps = e.stat(10);
+            line += &format!(" {k}ms {off:.3}W0/{}st", steps - steps0);
+            steps0 = steps;
+        }
+        println!("{name}: worst {worst:.3} W0;{line}");
+        if worst > 1.0 {
+            fails.push(format!("{name} {worst:.3} W0"));
+        }
+    }
+    assert!(fails.is_empty(), "past W0 of the closed form: {fails:?}");
+}

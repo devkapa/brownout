@@ -213,7 +213,7 @@ describe.each([["nmos", 1], ["pmos", -1]] as const)("W3-T3: %s gate-capacitance 
     },
   } as const;
 
-  it.each(Object.keys(boards) as (keyof typeof boards)[])("%s: the core within W0 of the closed form at the suite's 1 ms step, the tail to 12 ms bounded; classic's backward Euler off it", (name) => {
+  it.each(Object.keys(boards) as (keyof typeof boards)[])("%s: the core within W0 of the closed form at every 1 ms sample to 12 ms; classic's backward Euler off it", (name) => {
     const b = boards[name];
     const classicCircuit = b.circuit();
     const classic = new SimEngine();
@@ -233,20 +233,15 @@ describe.each([["nmos", 1], ["pmos", -1]] as const)("W3-T3: %s gate-capacitance 
       for (const [id, w] of Object.entries(b.want(t))) {
         const got = Math.abs(ki[id] ?? Number.NaN);
         const off = Math.abs(got - w) / w0i(w);
-        // The suite case's own sample (1 ms) is held to W0; the tail is the finding below.
-        if (k === 1) expect(off, `t ${t} ${id}: core ${got} closed form ${w}`).toBeLessThanOrEqual(1);
-        else tail = Math.max(tail, off);
+        if (k > 1) tail = Math.max(tail, off);
         worst = Math.max(worst, off);
         if (k === 1) classicAt1ms = Math.max(classicAt1ms, Math.abs(Math.abs(ci[id] ?? Number.NaN) - w) / w0i(w));
       }
     }
     // R174's premise: classic is the less accurate engine here.
     expect(classicAt1ms).toBeGreaterThan(10);
-    // FINDING (W3-T3 NOTES), bounded where measured so a change shows: past the suite's sample the core's gate-resistor
-    // current drifts off the closed form as the decay proceeds (a relative error growing about linearly in t: the
-    // nonlinear kernel partition's step control, not the law; a two-capacitor RC control on the same stops is exact):
-    // gate 0.61 W0 at 5 ms to 2.98 W0 at 12 ms; coupling 0.54 W0 at 5 ms to 1.83 W0 at 12 ms (drain current alike).
-    expect(tail, "the 2-12 ms tail").toBeLessThanOrEqual(3.5);
+    // Every sample to 12 ms within W0 (W3-T4; W3-T3 had bounded a drift growing to 2.98 W0 at 12 ms here).
+    expect(worst, "every sample, 1 to 12 ms").toBeLessThanOrEqual(1);
     console.log(`${kind} ${name}: core at 1 ms within W0, tail worst ${tail.toFixed(3)} W0 (all ${worst.toFixed(3)}); classic at 1 ms ${classicAt1ms.toFixed(1)} W0 (R174)`);
     core.dispose();
   });
