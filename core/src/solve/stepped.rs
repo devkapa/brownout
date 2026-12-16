@@ -216,6 +216,9 @@ struct FineEnd {
     /// An extrapolated TR-BDF2 step (CAPERR4): the coarse step's trapezoidal
     /// stage (`gamma h`), a point of the bill alone.
     coarse_g: Option<Box<FineEnd>>,
+    /// W3T8: an extrapolated floor step ([`extrapolate_be`]): the backward
+    /// Euler pair's first half end (`h / 2`), a point of the bill alone.
+    mid: Option<Box<FineEnd>>,
 }
 
 /// `-du/da_o` of a CC step's solve, its rail unknown `rail` of `size`,
@@ -349,6 +352,18 @@ impl ChargeStep {
             w[4] = h * b;
             w[5] = -kg * h / 6.0;
             w[6] = -2.0 * h * b / 3.0;
+            return w;
+        }
+        if self.extrap && n == 3 && !self.knots[0].hermite {
+            // W3T8: an extrapolated floor step (`extrapolate_be`). Points:
+            // start, end (extrapolated), the first half's end, the fine end.
+            // The backward Euler pair's quadratures are `h/2 (im + if)` and
+            // `h ic` with `ic = 2 if - ie`, and `2 fine - coarse` is `h (im +
+            // ie - if)`.
+            let h = self.end() - self.t0;
+            w[1] = h;
+            w[2] = h;
+            w[3] = -h;
             return w;
         }
         if self.extrap {
@@ -4679,7 +4694,10 @@ impl SteppedSolver {
         let mut knots = part.pend_dense.knots.clone();
         let u0 = part.pend_dense.u0;
         let ends_only = knots.is_empty();
-        let extrap = !ends_only && (knots.len() == 2 || knots.len() == 4) && part.pend_dense.bill_fine.is_some();
+        // W3T8: an extrapolated floor step's one knot, its first half end
+        // and its fine end (`ChargeStep::weights`).
+        let floor_pair = knots.len() == 1 && part.pend_dense.bill_coarse.is_some();
+        let extrap = !ends_only && (knots.len() == 2 || knots.len() == 4 || floor_pair) && part.pend_dense.bill_fine.is_some();
         if extrap {
             // An extrapolated TR-BDF2 step's coarse stage before the fine end
             // (CAPERR4), which stays last, at the step's end.
@@ -7797,7 +7815,7 @@ impl SteppedSolver {
         #[cfg(test)]
         STEP_LOG.with(|l| {
             if let Some(v) = l.borrow_mut().as_mut() {
-                v.push(StepRec { p_idx, t_end: part.t + h, h, ratio, x: accepted.x.clone(), vc: accepted.vc.clone(), trbdf2: accepted.fine_end.as_ref().is_some_and(|f| f.coarse_g.is_some()), extrap: accepted.fine_end.is_some(), method: match method { Method::Trap => 1, Method::Be if trb => 2, Method::Be => 0 }, be_next: start_be_next, cell_partition, landed_crossing });
+                v.push(StepRec { p_idx, t_end: part.t + h, h, ratio, x: accepted.x.clone(), vc: accepted.vc.clone(), trbdf2: accepted.fine_end.as_ref().is_some_and(|f| f.coarse_g.is_some()), extrap: accepted.fine_end.as_ref().is_some_and(|f| f.mid.is_none()), method: match method { Method::Trap => 1, Method::Be if trb => 2, Method::Be => 0 }, be_next: start_be_next, cell_partition, landed_crossing });
             }
         });
         #[cfg(test)]
@@ -7811,7 +7829,7 @@ impl SteppedSolver {
         });
         // Test counters (CAPERR2, CAPERR4): the accepted steps that were extrapolated.
         #[cfg(test)]
-        if let Some(f) = accepted.fine_end.as_ref() {
+        if let Some(f) = accepted.fine_end.as_ref().filter(|f| f.mid.is_none()) {
             EXTRAP_LOG.with(|l| l.borrow_mut().push((part.t + h, f.coarse_g.is_some())));
             if f.coarse_g.is_some() {
                 EXTRAP_TRBDF2.with(|c| c.set(c.get() + 1));
@@ -7884,9 +7902,16 @@ impl SteppedSolver {
             let rail_i0 = ic_ctx.cc.and_then(|c| c.cap).filter(|_| ic_ctx.cc.is_some_and(|c| !c.seed)).map(|cap| cap.i);
             let bill_fine = match (&half, &accepted.fine_end) {
                 (Some(_), Some(f)) => Some(Knot { t: t0 + h, x: f.x.clone(), vc: f.vc.clone(), i: f.i.clone(), hermite: true, stage: false, u: None, rail_i: None }),
+                (None, Some(f)) if f.mid.is_some() => Some(Knot { t: t0 + h, x: f.x.clone(), vc: f.vc.clone(), i: f.i.clone(), hermite: false, stage: false, u: None, rail_i: None }),
                 _ => None,
             };
-            let bill_coarse = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref()).map(|c| Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None });
+            // W3T8: an extrapolated floor step's first half end, in the
+            // coarse stage's place (a floor step is backward Euler).
+            let bill_coarse = accepted.fine_end.as_ref().and_then(|f| match (&f.coarse_g, &f.mid) {
+                (Some(c), _) => Some(Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None }),
+                (None, Some(m)) => Some(Knot { t: t0 + h / 2.0, x: m.x.clone(), vc: m.vc.clone(), i: m.i.clone(), hermite: false, stage: false, u: None, rail_i: None }),
+                (None, None) => None,
+            });
             part.pend_dense = PendDense { knots, solved, u0, rail_i0, bill_fine, bill_coarse };
         }
         #[cfg(test)]
@@ -8294,8 +8319,17 @@ fn attempt_step(
         // the steps there (the series currents on a fast node ask for steps
         // below the floor), so each plain floor step added backward Euler's
         // error: the Miller knee 2.75 W0 off RK4 at 10 ns steps.
-        if junction_extrap_at_floor(junction_partition, ic_ctx) {
-            return Ok((extrapolate_be(coarse, fine, shape_n), ratio, None, ringing, rest));
+        //
+        // W3T8: only where the floor holds the steps: a pair whose estimate
+        // would let the next step double (`next_step_factor`'s cap, the
+        // steps after a discontinuity) commits the plain step, as it did
+        // before W3-T5. There the correction bought nothing the controller
+        // asked for, and it moved the boards that hold two forms of one
+        // circuit to rounding off their tested agreement (led_rc's charge
+        // bill, a kernel diode against the LED, exact mode's rail block by
+        // block against whole).
+        if ratio > FLOOR_EXTRAP_RATIO && junction_extrap_at_floor(junction_partition, ic_ctx) && method == Method::Be && coarse.stage.is_none() {
+            return Ok((extrapolate_be(coarse, mid, fine, shape_n), ratio, None, ringing, rest));
         }
         return Ok((coarse, ratio, None, ringing, rest));
     }
@@ -8304,7 +8338,7 @@ fn attempt_step(
     // guard allows it.
     if let Some(rate) = rate {
         if rate * h <= extrap_limit() {
-            let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g: None });
+            let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g: None, mid: None });
             let mut ex = fine;
             ex.fine_end = Some(fine_end);
             for k in 0..shape_n {
@@ -8488,11 +8522,19 @@ fn attempt_trbdf2_extrapolated(
 /// W3-T5: whether a floor step (`attempt_step`'s `at_floor`, its halves
 /// converged) commits [`extrapolate_be`]: a junction partition off a CC
 /// rail whose pairs above the floor commit their extrapolation (W3-D1c,
-/// `W3D1C_MODE` bit 2).
+/// `W3D1C_MODE` bit 2). W3T8: not the partition carrying the rail
+/// (`keep_lu`, or exact mode's hub source): a CC-capable rail's partition
+/// between its CC spells stays as it was (W3-D1c's notes: CC-rail
+/// partitions untouched).
 #[inline]
 fn junction_extrap_at_floor(junction_partition: bool, ic_ctx: &IcStampCtx) -> bool {
-    junction_partition && ic_ctx.cc.is_none() && junction_check_mode().0 & 4 != 0 && floor_extrap_on()
+    junction_partition && ic_ctx.cc.is_none() && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && junction_check_mode().0 & 4 != 0 && floor_extrap_on()
 }
+
+/// W3T8: the floor pair's error ratio above which [`extrapolate_be`] is
+/// committed: `(0.9 / 2)^2`, where backward Euler's `next_step_factor` stops
+/// doubling the step.
+const FLOOR_EXTRAP_RATIO: f64 = 0.2025;
 
 #[cfg(not(test))]
 #[inline]
@@ -8510,10 +8552,20 @@ fn floor_extrap_on() -> bool {
 
 /// W3-T5: the Richardson extrapolation of a backward Euler pair (the one
 /// step over `h` and the two halves), second order: `2 fine - coarse` on
-/// every node, charge and series current. Committed as one step (no half,
-/// no fine end), as the plain floor step was.
-fn extrapolate_be(coarse: StepResult, fine: StepResult, shape_n: usize) -> StepResult {
+/// every node, charge and series current. Committed as one step (no half),
+/// as the plain floor step was, its interpolation the plain step's.
+/// W3T8: its charge bill is its own, the pair's `(2 fine - coarse)`
+/// quadrature `h (i_mid + i_fine - i_coarse)` read at the first half's end,
+/// the extrapolated end and the fine end ([`ChargeStep::weights`]), so a
+/// capacitor's bill is `C dvc` of the published charges and KCL holds at
+/// each point (a backward Euler bill of the end alone, `h (2 i_fine -
+/// i_coarse)`, ran `h (i_fine - i_mid)` past it: 1.6e-14 C on led_rc's
+/// capacitor, 3.1e-13 C over a MOS gate's switching cycle).
+fn extrapolate_be(coarse: StepResult, mid: StepResult, fine: StepResult, shape_n: usize) -> StepResult {
+    let mid = Box::new(FineEnd { x: mid.x, vc: mid.vc, i: mid.i, coarse_g: None, mid: None });
+    let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g: None, mid: Some(mid) });
     let mut ex = fine;
+    ex.fine_end = Some(fine_end);
     for k in 0..shape_n {
         ex.x[k] += ex.x[k] - coarse.x[k];
     }
@@ -8530,9 +8582,9 @@ fn extrapolate_trbdf2(coarse: StepResult, fine: StepResult, vc0: &[f64], shape_n
     let m = (1.0 - g) * (1.0 - g) * k;
     let coarse_g = coarse.stage.as_ref().map(|st| {
         let vc_g = st.vh.iter().zip(vc0).map(|(vh, v0)| (vh + m * v0) / k).collect();
-        Box::new(FineEnd { x: st.x_g.clone(), vc: vc_g, i: st.i_g.clone(), coarse_g: None })
+        Box::new(FineEnd { x: st.x_g.clone(), vc: vc_g, i: st.i_g.clone(), coarse_g: None, mid: None })
     });
-    let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g });
+    let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g, mid: None });
     let mut ex = fine;
     ex.fine_end = Some(fine_end);
     for k in 0..shape_n {
@@ -10016,6 +10068,7 @@ impl crate::snapshot::HeapBytes for FineEnd {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vc, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.i, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.coarse_g, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.mid, w); }
         n
     }
 }
