@@ -756,6 +756,20 @@ pub trait PartitionSolver {
         false
     }
 
+    /// W4-E: writes every relay contact whose regime flipped at a stepped
+    /// commit since the last call (`stepped::StepScheduler::take_relay_flips`)
+    /// and returns the partitions that restamp dirtied, for the kernel's
+    /// delta cycle to re-solve, as a host's switch edit's are. Default none:
+    /// a solver with no relay.
+    fn take_relay_flips(&mut self) -> Vec<PartitionId> {
+        Vec::new()
+    }
+
+    /// W4-E: whether a relay flip waits for `take_relay_flips`.
+    fn has_relay_flips(&self) -> bool {
+        false
+    }
+
     /// One `bo_engine_records` channel at `now`, 7 f64 a record, into `out`
     /// (cleared first). `false` for an unknown channel. Channels 0-2 project
     /// without committing anything; channel 3 is a take.
@@ -1116,6 +1130,14 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn take_fixed_republish(&mut self) -> bool {
         (**self).take_fixed_republish()
+    }
+
+    fn take_relay_flips(&mut self) -> Vec<PartitionId> {
+        (**self).take_relay_flips()
+    }
+
+    fn has_relay_flips(&self) -> bool {
+        (**self).has_relay_flips()
     }
 
     fn collect_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
@@ -1521,6 +1543,39 @@ pub(crate) struct DynShape {
     /// and hub partitions since N2 (`stamp_shape_kernels`); a kernel makes
     /// its partition step or iterate, so a `ClosedForm` shape never holds one.
     pub kernels: Option<Box<crate::devices::kernel::KernelSet>>,
+    /// W4-E: every relay whose coil inductor is in this partition (the
+    /// relay regime: the coil current's thresholds, located on this
+    /// partition's steps; the contact it restamps sits wherever it sits).
+    pub relays: Vec<DynRelay>,
+}
+
+/// W4-E: a relay regime owned by the partition stepping its coil.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DynRelay {
+    /// The contact record (`kinds::RELAY`), whose `sel` the regime writes.
+    pub contact: usize,
+    /// The coil's index in the shape's `inductors`.
+    pub coil: usize,
+    /// Pull-in and drop-out coil currents, `vPull / coilR`, `vDrop / coilR`.
+    pub i_pull: f64,
+    pub i_drop: f64,
+}
+
+impl DynRelay {
+    /// The relay regime's law (ruling Q-W4-2, on the coil current): from
+    /// released, pulls in at `|i| >= iPull`; from energised, drops out at
+    /// `|i| < iDrop`; else holds (classic's hysteresis, `EA:303-310`, with
+    /// `v = i R` at DC).
+    pub(crate) fn next(&self, energized: bool, i: f64) -> bool {
+        if energized { i.abs() >= self.i_drop } else { i.abs() >= self.i_pull }
+    }
+
+    /// The signed distance to the boundary the held position watches,
+    /// negative inside it: released `|i| - iPull`, energised `iDrop - |i|`
+    /// (zero on the boundary counts as crossed, as `next` does).
+    pub(crate) fn distance(&self, energized: bool, i: f64) -> f64 {
+        if energized { self.i_drop - i.abs() } else { i.abs() - self.i_pull }
+    }
 }
 
 impl DynShape {
@@ -1831,7 +1886,19 @@ pub(crate) fn compile_dyn_shape(p_idx: usize, nodes: &[usize], local_index: &[Op
         }
     }
     let kernels = place_kernels(p_idx, local_index, fixed, program);
-    DynShape { nodes: nodes.to_vec(), n: nodes.len(), stamped, capacitors, inductors, coupled, thermistors, junctions, kernels }
+    // W4-E: a relay regime belongs to the partition stepping its coil.
+    let relays = program
+        .devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.kind == kinds::RELAY)
+        .filter_map(|(d, device)| {
+            let coil_dev = d.checked_sub(kinds::RELAY_COIL_OFFSET)?;
+            let coil = inductors.iter().position(|l| l.device_index == coil_dev)?;
+            Some(DynRelay { contact: d, coil, i_pull: device.params[kinds::relay_param::I_PULL], i_drop: device.params[kinds::relay_param::I_DROP] })
+        })
+        .collect();
+    DynShape { nodes: nodes.to_vec(), n: nodes.len(), stamped, capacitors, inductors, coupled, thermistors, junctions, kernels, relays }
 }
 
 /// Every kernel device whose free pins are in partition `p_idx` (the union
@@ -7115,6 +7182,49 @@ impl PartitionSolver for PartitionedSolver {
         std::mem::take(&mut self.slow_scratch.republish)
     }
 
+    fn has_relay_flips(&self) -> bool {
+        self.stepped.has_relay_flips()
+    }
+
+    fn take_relay_flips(&mut self) -> Vec<PartitionId> {
+        let mut flips = Vec::new();
+        self.stepped.take_relay_flips(&mut flips);
+        if flips.is_empty() {
+            return Vec::new();
+        }
+        // The contact's `sel` written as a host's switch edit writes it
+        // (`apply_params`), but no host edit: the rail's slope and the
+        // host-edit flag are the host's.
+        let mut touched = BTreeSet::new();
+        let mut static_triples = Vec::new();
+        for &(device_index, param_index, value) in &flips {
+            if let Some(params) = self.live_params.get_mut(&device_index) {
+                params[param_index] = value;
+            }
+            if let Some(info) = self.switches.get(&device_index) {
+                match info.owner {
+                    Owner::Static => static_triples.push((device_index, param_index, value)),
+                    Owner::ClosedForm(p) | Owner::Stepped(p) => {
+                        touched.insert(PartitionId(p as u32));
+                    }
+                }
+            }
+        }
+        if !static_triples.is_empty() {
+            touched.extend(self.static_solver.apply_params(&static_triples));
+        }
+        self.refresh_kcl_contributions(&flips);
+        for &(device_index, _, _) in &flips {
+            self.note_param_write(device_index);
+        }
+        if let Some(hub) = self.hub.as_mut() {
+            if flips.iter().any(|&(d, _, _)| hub.direct_devices.binary_search(&d).is_ok()) {
+                hub.dirty = true;
+            }
+        }
+        touched.into_iter().collect()
+    }
+
     fn collect_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
         self.slow_records(channel, now, out)
     }
@@ -8235,6 +8345,19 @@ impl crate::snapshot::HeapBytes for DynShape {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.thermistors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kernels, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.relays, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for DynRelay {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.contact, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.coil, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.i_pull, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.i_drop, w); }
         n
     }
 }

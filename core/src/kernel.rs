@@ -1543,6 +1543,12 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 }
             }
         }
+        // W4-E: a relay regime that flipped at a stepped commit this pass
+        // restamps its contact at that instant (the commit's time is this
+        // delta's); the partitions the contact dirtied re-solve here.
+        if popped > 0 {
+            dirty.extend(self.solver.take_relay_flips());
+        }
         Ok((popped, changed))
     }
 
@@ -2155,13 +2161,22 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             // entirely rather than spend a delta pass (and its stats) on a
             // guaranteed no-op, exactly matching what this branch always did
             // before finding 1's fix.
+            // W4-E: a relay regime the clamp's commit flipped restamps its
+            // contact at `t_end`, in a delta cycle there.
+            Ok(readers) if readers.is_empty() && self.solver.has_relay_flips() => {
+                let dirty = self.solver.take_relay_flips();
+                self.run_deltas(dirty, readers, true)
+            }
             Ok(readers) if readers.is_empty() => {
                 self.drain_scheduled();
                 // The clamp published the dynamic partitions at `t_end`, so the
                 // slow devices settle there too (W1g point 2).
                 self.settle_slow_after(true)
             }
-            Ok(readers) => self.run_deltas(Vec::new(), readers, true),
+            Ok(readers) => {
+                let dirty = self.solver.take_relay_flips();
+                self.run_deltas(dirty, readers, true)
+            }
             Err(e) => Err(KernelError::SolveFailed(e)),
         };
         match clamp_result {

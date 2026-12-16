@@ -7923,6 +7923,37 @@ Recorded at the W1g integration. None changes a rule above until it lands.
    and every device that reads such a pin gets an event at each bucket
    boundary.
 
+## W4-E: the relay (W4E2)
+
+The relay compiles to three records sharing its `componentIndex`
+(compile/magnetics.ts): an `inductor` (`coilL`, `coil_a` to an internal node
+`m`), a `resistor` (`coilR`, `m` to `coil_b`) and a `relay` contact record
+(code 103, pins `[com, nc, no]`, params `[sel, iPull, iDrop]`, the currents
+`vPull/coilR`, `vDrop/coilR`). `m` is a free node, so the coil always steps,
+on the partition's own integrator, even straight across a source; it has the
+inductor's flyback, carry and snapshot. Its `elementI` is the inductor
+record's current alone (readout.ts).
+
+The contact stamps as an `spdt_switch` (`sel` 0 `com-nc`, 1 `com-no`). Its
+position is a regime the coil's partition owns (`DynShape::relays`): after
+each accepted trial the coil current's distance to the held position's
+threshold (released `|i| - iPull`, energised `iDrop - |i|`) is read at the
+step's start and end, a sign change cuts the step to the crossing
+(`regime::classify`, as a regime kernel's crossing is), and the landing
+trial's commit flips the position (journaled and snapshotted with the
+partition's regimes). The kernel takes the flips after the events of a delta
+pass, and after the horizon clamp (`PartitionSolver::take_relay_flips`), and
+writes the contact's `sel` as a switch edit writes it, so the contact
+restamps at the located instant wherever it sits (static, closed-form or
+another stepped partition). This is not a regime kernel: `KERNEL_DECLINE_REGIME`
+is untouched. Divergences from classic (R174, each against its closed form):
+the coil's integrator (classic: BE), the contact at the located instant
+(classic: one accepted step late), and the thresholds on the coil current
+(Q-W4-2: classic reads the coil voltage, which holds the contact through a
+flyback tail). `relay` is on the W6a regime signature list of the DC
+operating point (Q-W4-3); until W6a lands, a load starts released at zero
+coil current, as classic's does, and the first steps pull it in.
+
 ## Equivalence harness rules
 
 Under scripted stimuli (gate 2d) a scripted circuit has no

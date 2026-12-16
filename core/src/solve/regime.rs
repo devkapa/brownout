@@ -283,6 +283,10 @@ pub(crate) struct RegimeRecord {
     pub pending: Vec<(u32, Held)>,
     /// W3-G3: each device's last flip (the chatter detector's streaks).
     pub chatter: Vec<Chatter>,
+    /// W4-E: each relay regime's committed position (`DynShape::relays`
+    /// order, `true` energised) and the flips the pending trial proposed.
+    pub relay_sel: Vec<bool>,
+    pub relay_pend: Vec<(u32, bool)>,
 }
 
 #[cfg(test)]
@@ -385,6 +389,8 @@ impl crate::snapshot::HeapBytes for RegimeRecord {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.relay_sel, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.relay_pend, w); }
         n
     }
 }

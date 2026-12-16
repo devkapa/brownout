@@ -515,6 +515,7 @@ pub(super) fn voltage_span_bound(program: &Program, resolved: &[partition::Resol
                     | kinds::SWITCH
                     | kinds::PUSH_BUTTON
                     | kinds::SPDT_SWITCH
+                    | kinds::RELAY
                     | kinds::DIP_SWITCH
                     | kinds::FUSE
                     | kinds::PTC_FUSE

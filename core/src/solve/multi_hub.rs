@@ -637,6 +637,19 @@ impl PartitionSolver for MultiHubSolver {
         Ok(self.lift(s, ids))
     }
 
+    fn has_relay_flips(&self) -> bool {
+        self.parts.iter().any(|p| p.has_relay_flips())
+    }
+
+    fn take_relay_flips(&mut self) -> Vec<PartitionId> {
+        let mut out = Vec::new();
+        for s in 0..self.parts.len() {
+            let ids = self.parts[s].take_relay_flips();
+            out.extend(self.lift(s, ids));
+        }
+        out
+    }
+
     fn reset_failures(&mut self, now: f64) -> Result<Vec<PartitionId>, String> {
         let mut out = Vec::new();
         for s in 0..self.parts.len() {

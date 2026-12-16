@@ -839,3 +839,74 @@ fn a_relay_coil_on_the_winding_path_flies_back_and_drops_out_on_the_tail() {
     w0_i("coil at the drop-out", e.device_state(1).unwrap()[0], i0 * (-t / tau).exp());
     assert!(((found - truth) / truth).abs() < 1e-3, "drop-out at {found} vs truth {truth}");
 }
+
+/// W4-E (W4E2): the relay as compile/magnetics.ts writes it: the coil
+/// inductor `coil_a -> m`, the coil resistance `m -> coil_b`, then the
+/// contact record `[com, nc, no]` (`kinds::RELAY_COIL_OFFSET` records after
+/// the inductor), classic's defaults `coilR 70`, `coilL 0.05`, `vPull 3.5`,
+/// `vDrop 1.5`.
+fn relay_records(ci: usize, coil_a: usize, m: usize, coil_b: usize, com: usize, nc: usize, no: usize) -> [Device; 3] {
+    let (r, l) = (70.0, 0.05);
+    [inductor(ci, coil_a, m, l, 0.0, 0.0), resistor(ci, m, coil_b, r), dev(kinds::RELAY, ci, &[com, nc, no], vec![0.0, 3.5 / r, 1.5 / r])]
+}
+
+#[test]
+fn a_relay_pulls_in_at_the_located_instant_and_restamps_its_contact_there() {
+    // 5 V across the coil from rest: i = i_inf (1 - e^{-t/tau}), tau = L/R;
+    // pull-in at i = vPull/R: t = tau ln(1 / (1 - vPull/5)). The contact
+    // (com -> 1 kohm -> ground, no on a second 5 V source, nc unloaded) moves
+    // com from 0 to 5 V AT that instant (classic: one accepted step later).
+    // Nodes: 1 coil_a, 2 m, 3 com, 4 nc, 5 no.
+    let [l, r, c] = relay_records(1, 1, 2, 0, 3, 4, 5);
+    let p = program(6, vec![source(0, 1, 0, 5.0), l, r, c, source(2, 5, 0, 5.0), resistor(3, 3, 0, 1000.0)], Options::default());
+    crate::solve::stepped::RELAY_LOG.with(|g| g.borrow_mut().clear());
+    let mut e = Engine::load(&p).unwrap();
+    let tau = 0.05 / 70.0;
+    let truth = tau * (1.0f64 / (1.0 - 3.5 / 5.0)).ln();
+    e.advance(0.99 * truth).unwrap();
+    w0_v("com before the pull-in", e.voltages()[3], 0.0);
+    e.advance(1.01 * truth).unwrap();
+    w0_v("com after the pull-in", e.voltages()[3], 5.0 * 1000.0 / (1000.0 + 1e-3));
+    e.advance(20e-3).unwrap();
+    w0_i("coil at steady state", e.device_state(1).unwrap()[0], 5.0 / 70.0);
+    let log = crate::solve::stepped::RELAY_LOG.with(|g| g.borrow().clone());
+    assert_eq!(log.len(), 1, "one flip: {log:?}");
+    let (t, contact, energised) = log[0];
+    assert!(energised && contact == 3, "{log:?}");
+    assert!(((t - truth) / truth).abs() < 2e-3, "pull-in at {t:e} vs truth {truth:e}");
+}
+
+#[test]
+fn a_relay_drops_out_on_its_coil_current_not_its_flyback_voltage() {
+    // Ruling Q-W4-3 (W4E2 brief ruling 3): the contact's force goes with the
+    // coil current. 5 V -> switch -> coil_a (node 1), 1 kohm coil_a ->
+    // ground as the only suppression. At the opening the coil current
+    // i0 = 5/70 A flows on through the 1 kohm: coil_a flies back to
+    // -71.4 V and the current decays with tau' = L/(1k + R). Classic's
+    // voltage criterion (|v_coil| >= vDrop) would hold the contact through
+    // the tail to tau' ln(1000 i0 / vDrop) (W4E1's truth); on the current
+    // it drops out at tau' ln(i0 / iDrop), iDrop = vDrop/R.
+    // Nodes: 1 coil_a, 2 m, 3 com, 4 nc, 5 no, 6 supply.
+    let [l, r, c] = relay_records(1, 1, 2, 0, 3, 4, 5);
+    let switch = dev(kinds::SWITCH, 4, &[6, 1], vec![1.0]);
+    let p = program(7, vec![source(0, 6, 0, 5.0), l, r, c, resistor(2, 1, 0, 1000.0), switch, resistor(3, 3, 0, 1000.0), source(5, 5, 0, 5.0)], Options::default());
+    crate::solve::stepped::RELAY_LOG.with(|g| g.borrow_mut().clear());
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(20e-3).unwrap();
+    let i0 = e.device_state(1).unwrap()[0];
+    w0_i("coil before the opening", i0, 5.0 / 70.0);
+    w0_v("com energised", e.voltages()[3], 5.0 * 1000.0 / (1000.0 + 1e-3));
+    e.set_params(&[(5, 0, 0.0)]).unwrap();
+    w0_v("coil_a at the opening", e.voltages()[1], -1000.0 * i0);
+    let tau = 0.05 / 1070.0;
+    let truth = tau * (i0 / (1.5 / 70.0)).ln();
+    let classic = tau * (1000.0 * i0 / 1.5).ln();
+    e.advance(20e-3 + 0.99 * truth).unwrap();
+    w0_v("com still energised just before", e.voltages()[3], 5.0 * 1000.0 / (1000.0 + 1e-3));
+    e.advance(20e-3 + 1.01 * truth).unwrap();
+    w0_v("com released just after", e.voltages()[3], 0.0);
+    assert!(e.voltages()[1] < -1.5, "coil_a still past -vDrop ({}): the voltage criterion would hold", e.voltages()[1]);
+    let log = crate::solve::stepped::RELAY_LOG.with(|g| g.borrow().clone());
+    let drop = log.iter().find(|f| !f.2).unwrap_or_else(|| panic!("no drop-out: {log:?}")).0 - 20e-3;
+    assert!(((drop - truth) / truth).abs() < 2e-3, "drop-out at {drop:e} vs truth {truth:e} (classic's voltage criterion: {classic:e})");
+}

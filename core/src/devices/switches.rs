@@ -46,7 +46,7 @@ fn is_closed(v: f64) -> bool {
 pub fn contact_pairs(kind: u32, pin_count: usize) -> Vec<(usize, usize)> {
     match kind {
         kinds::SWITCH | kinds::PUSH_BUTTON => vec![(0, 1)],
-        kinds::SPDT_SWITCH => vec![(0, 1), (0, 2)],
+        kinds::SPDT_SWITCH | kinds::RELAY => vec![(0, 1), (0, 2)],
         kinds::DIP_SWITCH => (0..pin_count / 2).map(|i| (2 * i, 2 * i + 1)).collect(),
         _ => Vec::new(),
     }
@@ -68,7 +68,7 @@ pub fn contact_pairs(kind: u32, pin_count: usize) -> Vec<(usize, usize)> {
 fn is_contact_closed(kind: u32, contact_index: usize, params: &[f64]) -> bool {
     match kind {
         kinds::SWITCH | kinds::PUSH_BUTTON => is_closed(params[0]),
-        kinds::SPDT_SWITCH => {
+        kinds::SPDT_SWITCH | kinds::RELAY => {
             let selects_c = params[0] != 0.0;
             if contact_index == 0 {
                 !selects_c

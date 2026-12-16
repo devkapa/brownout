@@ -3572,6 +3572,13 @@ struct Partition {
     /// W3-G3: each regime device's last flip, the chatter detector's run
     /// (`regime_instant`); journaled with the regimes.
     chatter: Vec<crate::solve::regime::Chatter>,
+    /// W4-E: each relay regime's committed position (`shape.relays` order,
+    /// `true` energised), the flips the pending trial's end proposes, and
+    /// the committed flips the solver has not taken yet, `(contact, sel)`
+    /// (`StepScheduler::take_relay_flips`).
+    relay_sel: Vec<bool>,
+    pend_relays: Vec<(u32, bool)>,
+    relay_out: Vec<(usize, f64)>,
     /// Whether this partition holds a free IC supply node (W1c contract
     /// point 3) — a build-time topology fact (`SteppedSolver::build`
     /// computes it once, from `collect_ics`/`local_index`), not part of any
@@ -3730,10 +3737,14 @@ impl Partition {
             vc0[thermistor_slot(&shape, k)] = th.params[crate::kinds::thermistor_param::AMBIENT_C];
         }
         let regimes = shape.kernels.as_ref().is_some_and(|k| k.has_regimes());
+        let relay_sel = vec![false; shape.relays.len()];
         Partition {
             regimes,
             pend_regimes: Vec::new(),
             chatter: Vec::new(),
+            relay_sel,
+            pend_relays: Vec::new(),
+            relay_out: Vec::new(),
             shape,
             x: vec![0.0; n],
             vc: vc0, // README: "Initial vc = 0 at load"; a winding's current 0 too (Q-O29); a thermistor at its ambient.
@@ -3897,6 +3908,10 @@ impl PartitionSnapshot {
             self.regimes.pending.clone_from(&part.pend_regimes);
             self.regimes.chatter.clone_from(&part.chatter);
         }
+        if !part.relay_sel.is_empty() {
+            self.regimes.relay_sel.clone_from(&part.relay_sel);
+            self.regimes.relay_pend.clone_from(&part.pend_relays);
+        }
         self.stress_watch = part.stress_watch;
         self.sens.clone_from(&part.sens);
         self.pend_lu.clone_from(&part.pend_lu);
@@ -3952,6 +3967,9 @@ impl PartitionSnapshot {
 #[derive(Clone)]
 pub struct SteppedSolver {
     partitions: HashMap<usize, Partition>,
+    /// W4-E: whether any partition owns a relay regime (built once), so a
+    /// circuit with none tests one bool per clamp for relay flips.
+    has_relays: bool,
     node_owner: crate::shared::Shared<HashMap<usize, (usize, usize)>>,
     method: Method,
     /// `Step` events this solver wants scheduled, drained by
@@ -4212,7 +4230,9 @@ impl SteppedSolver {
             part.rail_ic = part.hub && rail_ic.as_ref().is_some_and(|r| r[p_idx]);
             parts.insert(p_idx, part);
         }
+        let has_relays = parts.values().any(|p| !p.relay_sel.is_empty());
         SteppedSolver {
+            has_relays,
             partitions: parts,
             node_owner: node_owner.into(),
             method: Method::from_option(program.options.integration),
@@ -6310,6 +6330,10 @@ impl SteppedSolver {
                     std::mem::swap(&mut part.pend_regimes, &mut saved.regimes.pending);
                     std::mem::swap(&mut part.chatter, &mut saved.regimes.chatter);
                 }
+                if !part.relay_sel.is_empty() {
+                    std::mem::swap(&mut part.relay_sel, &mut saved.regimes.relay_sel);
+                    std::mem::swap(&mut part.pend_relays, &mut saved.regimes.relay_pend);
+                }
                 part.stress_watch = saved.stress_watch;
                 saved.restore_w1f(part);
             }
@@ -6421,6 +6445,10 @@ impl SteppedSolver {
                     part.shape.kernels.as_mut().expect("a regime partition has kernels").restore_regimes(&s.regimes.held);
                     part.pend_regimes = s.regimes.pending;
                     part.chatter = s.regimes.chatter;
+                }
+                if !part.relay_sel.is_empty() {
+                    part.relay_sel = s.regimes.relay_sel;
+                    part.pend_relays = s.regimes.relay_pend;
                 }
                 part.stress_watch = s.stress_watch;
                 part.sens = s.sens;
@@ -6535,7 +6563,27 @@ impl SteppedSolver {
             r.pending.clone_from(&part.pend_regimes);
             r.chatter.clone_from(&part.chatter);
         }
+        if !part.relay_sel.is_empty() {
+            r.relay_sel.clone_from(&part.relay_sel);
+            r.relay_pend.clone_from(&part.pend_relays);
+        }
         r
+    }
+
+    /// W4-E: the relay contacts whose regime flipped at a commit since the
+    /// last call, `(contact, sel)` in commit order, for the solver to write
+    /// as the contact's `sel` (wherever the contact sits).
+    pub(crate) fn has_relay_flips(&self) -> bool {
+        self.has_relays && self.partitions.values().any(|p| !p.relay_out.is_empty())
+    }
+
+    pub(crate) fn take_relay_flips(&mut self, out: &mut Vec<(usize, usize, f64)>) {
+        if !self.has_relays {
+            return;
+        }
+        for part in self.partitions.values_mut() {
+            out.extend(part.relay_out.drain(..).map(|(d, sel)| (d, crate::kinds::relay_param::SEL, sel)));
+        }
     }
 
     /// W3-G: every committed regime of every stepped partition, `(device,
@@ -6700,6 +6748,16 @@ impl SteppedSolver {
                 set.set_held(device, h);
             }
             part.pend_regimes.clear();
+        }
+        // W4-E: the relay flips the trial's end proposed take effect here.
+        if !part.pend_relays.is_empty() {
+            for &(r, e) in &part.pend_relays {
+                part.relay_sel[r as usize] = e;
+                part.relay_out.push((part.shape.relays[r as usize].contact, if e { 1.0 } else { 0.0 }));
+                #[cfg(test)]
+                RELAY_LOG.with(|l| l.borrow_mut().push((part.pend_t, part.shape.relays[r as usize].contact, e)));
+            }
+            part.pend_relays.clear();
         }
         part.has_pend = false;
         part.prev_t = part.t;
@@ -7028,6 +7086,7 @@ impl SteppedSolver {
         if part.regimes {
             part.pend_regimes.clear();
         }
+        part.pend_relays.clear();
         let vc0 = part.vc.clone();
         let x0 = part.x.clone();
         let i_prev = part.i_prev.clone();
@@ -7676,6 +7735,35 @@ impl SteppedSolver {
                     set.proposals_at(&accepted.x, &bnd1, &mut flips);
                     part.pend_regimes.clear();
                     part.pend_regimes.extend(flips.into_iter().map(|(d, r)| (d, crate::solve::regime::Held::pure(r))));
+                }
+            }
+        }
+
+        // W4-E: a relay regime's boundary (its coil current at a threshold)
+        // crossed inside the trial is located as a regime kernel's is: the
+        // step is cut to the crossing; the trial that lands on it proposes
+        // the contact's new position, which its commit hands the solver
+        // (`take_relay_flips`) to restamp the contact wherever it sits.
+        if !part.shape.relays.is_empty() && !held_here && held_table.get().is_none() {
+            let nc = part.shape.capacitors.len();
+            let (mut d0, mut d1) = (Vec::with_capacity(part.shape.relays.len()), Vec::with_capacity(part.shape.relays.len()));
+            for (r, rel) in part.shape.relays.iter().enumerate() {
+                d0.push(rel.distance(part.relay_sel[r], vc0[nc + rel.coil]));
+                d1.push(rel.distance(part.relay_sel[r], accepted.vc[nc + rel.coil]));
+            }
+            match crate::solve::regime::classify(&d0, &d1, h, 2.0 * H_MIN, cuts) {
+                crate::solve::regime::Crossing::Cut(f) => {
+                    (part.h, part.changing, part.cc_exited) = start_state;
+                    return self.plan_step_cut(p_idx, horizon, drivers, live_params, voltages, cuts + 1, f * h);
+                }
+                crate::solve::regime::Crossing::Landed | crate::solve::regime::Crossing::None => {
+                    part.pend_relays.clear();
+                    for (r, rel) in part.shape.relays.iter().enumerate() {
+                        let next = rel.next(part.relay_sel[r], accepted.vc[nc + rel.coil]);
+                        if next != part.relay_sel[r] {
+                            part.pend_relays.push((r as u32, next));
+                        }
+                    }
                 }
             }
         }
@@ -9730,6 +9818,8 @@ thread_local! {
     /// Every cut `plan_step` makes for a stressed device: (partition, the
     /// step's start, the trial's h, the cut h).
     pub(crate) static STRESS_CUT_LOG: std::cell::RefCell<Vec<(usize, f64, f64, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// W4-E: every relay flip a commit takes: (the commit's time, contact, energised).
+    pub(crate) static RELAY_LOG: std::cell::RefCell<Vec<(f64, usize, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// W3-G: every regime a commit holds: (the commit's time, device, regime).
     pub(crate) static REGIME_LOG: std::cell::RefCell<Vec<(f64, usize, u8)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// W3-G2: every hold a commit takes, refits or releases: (time, device, held).
@@ -10060,6 +10150,9 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_regimes, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.relay_sel, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_relays, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.relay_out, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.holds_free_ic_supply, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub, w); }
@@ -10173,6 +10266,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.partitions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.has_relays, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_owner, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.method, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scheduled, w); }

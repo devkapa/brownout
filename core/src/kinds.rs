@@ -168,6 +168,31 @@ pub const HD44780: u32 = 99;
 /// would touch both sides' tables for nothing. Only with the `avr` feature.
 pub const MAX7219: u32 = 94;
 
+/// W4-E: a relay's contact (spec w4 2): pins `[com, nc, no]`, params
+/// [`relay_param`]. Its coil compiles to an `inductor` record (`coil_a` to the
+/// relay's internal node) and a `resistor` record (`coilR`, internal node to
+/// `coil_b`), the two records just before this one (`RELAY_COIL_OFFSET`). The
+/// contact stamps as an `spdt_switch` whose `sel` the core writes when the
+/// coil current crosses a threshold (the relay regime, `solve::stepped`):
+/// 0 is released (`com-nc`), 1 energised (`com-no`).
+pub const RELAY: u32 = 103;
+
+/// The relay's coil inductor record sits this many records before its
+/// contact record (compile/magnetics.ts writes inductor, resistor, contact).
+pub const RELAY_COIL_OFFSET: usize = 2;
+
+/// `relay` record params.
+pub mod relay_param {
+    /// The contact's position, 0 released (`com-nc`), 1 energised (`com-no`).
+    pub const SEL: usize = 0;
+    /// Pull-in current `vPull / coilR` (ruling Q-W4-2: the contact's force
+    /// goes with the coil current).
+    pub const I_PULL: usize = 1;
+    /// Drop-out current `vDrop / coilR`.
+    pub const I_DROP: usize = 2;
+    pub const COUNT: usize = 3;
+}
+
 /// How many blob values a kind's record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobShape {
@@ -255,6 +280,18 @@ pub(crate) fn single_switch_check(_: usize, params: &[f64], _: &[f64]) -> Result
     } else {
         Err(format!("switch state must be 0 or 1, got {}", params[0]))
     }
+}
+
+/// `relay` params `[sel, iPull, iDrop]`: `sel` 0 or 1, both currents finite
+/// (classic takes `vPull`, `vDrop` as authored, spec 2.1).
+fn relay_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    if !is_switch_value(params[relay_param::SEL]) {
+        return Err(format!("relay sel must be 0 or 1, got {}", params[relay_param::SEL]));
+    }
+    if !params[1..].iter().all(|v| v.is_finite()) {
+        return Err("relay pull-in and drop-out currents must be finite".to_string());
+    }
+    Ok(())
 }
 
 /// Params `[k, sw1..sw8]`: `k` positions in `[2, 8]` and exactly `2k` pins
@@ -1308,6 +1345,7 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: SWITCH, name: "switch", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: single_switch_check, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: PUSH_BUTTON, name: "push_button", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: single_switch_check, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: SPDT_SWITCH, name: "spdt_switch", pins: 3, pins_max: 3, params: 1, blob: BlobShape::Exact(0), check: single_switch_check, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: RELAY, name: "relay", pins: 3, pins_max: 3, params: relay_param::COUNT, blob: BlobShape::Exact(0), check: relay_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: FUSE, name: "fuse", pins: 2, pins_max: 2, params: fuse_param::COUNT, blob: BlobShape::Exact(0), check: fuse_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: PTC_FUSE, name: "ptc_fuse", pins: 2, pins_max: 2, params: ptc_param::COUNT, blob: BlobShape::Exact(0), check: ptc_fuse_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: DIP_SWITCH, name: "dip_switch", pins: 4, pins_max: 16, params: 9, blob: BlobShape::Exact(0), check: dip_switch_check, live_params: &[1, 2, 3, 4, 5, 6, 7, 8], digital_slots: no_slots, channel_slots: no_slots },
