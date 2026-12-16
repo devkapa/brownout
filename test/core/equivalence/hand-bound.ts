@@ -312,7 +312,8 @@ function checkSidecarAgainstModel(spec: HandBoundSpec, hand: HandEdges): void {
   same("falls", spec.hand.falls, hand.down.length);
   same("period", spec.hand.periodS, hand.periodS);
   same("duty", spec.hand.duty, hand.duty);
-  same("pulse", spec.hand.pulseS, hand.pulsesS?.[0]);
+  // The pulse is the pressed one, ln 3 R C: the power-on pulse also carries the rail's power-up (hand-555.ts, R124).
+  same("pulse", spec.hand.pulseS, hand.pulsesS?.[hand.pulsesS.length - 1]);
   if (spec.counter) same("final count", spec.hand.finalCount, hand.finalCount);
 }
 

@@ -86,7 +86,6 @@ use crate::digital;
 use crate::error::BoError;
 use crate::kinds;
 use crate::program::{Device, Program};
-use crate::rails::RAIL_TAU_MAX;
 use crate::waveform::{self, SgForm};
 
 /// One entry per source that fixed a node during propagation, in the order
@@ -1314,8 +1313,8 @@ fn check_signal_gens(program: &Program) -> Result<(), BoError> {
 /// Hub classification (README, Rails point 1), after the propagation: at
 /// most one candidate, its return fixed at 0 V (node 0 or an anchor), its
 /// rail free, no ideal source on the rail, no rail capacitor to a node a
-/// waveform source moves, and a battery's `R(soc0) C_rail` below
-/// `RAIL_TAU_MAX`. Every failure is `-3`.
+/// waveform source moves, and a battery's `R(soc0) C_rail` finite (ruling
+/// R124: its rail capacitors are a state of the rail). Every failure is `-3`.
 fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSource], anchor_nodes: &[usize]) -> Result<Option<RailTopology>, BoError> {
     let mut candidates = program.devices.iter().enumerate().filter(|(_, d)| is_hub_candidate(d));
     let Some((device_index, device)) = candidates.next() else { return Ok(None) };
@@ -1384,11 +1383,12 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
                 })
                 .map(|d| d.params[0])
                 .sum();
+            // Ruling R124: the rail capacitors are a state of the hub rail
+            // (`C du/dt = (E - u) / r - I_draw`, the hub's rail segment), so
+            // any finite time constant loads; `RAIL_TAU_MAX` is retired.
             let tau = model.resistance(soc0) * c_rail;
-            if !(tau < RAIL_TAU_MAX) {
-                return Err(BoError::unsupported_topology(format!(
-                    "{name} (component {ci}): battery rail time constant r*C_rail = {tau:e} s is not below {RAIL_TAU_MAX:e} s"
-                )));
+            if !tau.is_finite() {
+                return Err(BoError::unsupported_topology(format!("{name} (component {ci}): battery rail time constant r*C_rail = {tau:e} s is not finite")));
             }
             model.emf(soc0)
         }

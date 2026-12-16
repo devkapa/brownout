@@ -4167,7 +4167,6 @@ Constants, all from P3:35-38 unless marked new:
 | `RAIL_CC_RESOLVE_V` | `1e-6` V (new) | the re-solve band while a PSU is in CC with no rail capacitor (Rails point 3) |
 | `RAIL_CC_CAP_RESOLVE_V` | `1e-3` V (new) | the band of a curved hub partition without a curvature band while a PSU ramps a rail capacitor in CC (Rails point 3; none lacks one since ruling R7 (a)) |
 | `REACHED_REL` | `1e-12` (new) | the reached-width `η = REACHED_REL·max(1, abs(threshold))`: a rail-event watch aims `2η` past a threshold and counts it reached within `η` of that aim, so at `η` or more past it (Rails point 4); a PSU's capacitor demand re-enters CC only past `iLimit + REACHED_REL·max(1, iLimit)` (Rails point 5) |
-| `RAIL_TAU_MAX` | `1e-4` s (new) | the largest battery rail time constant `r·C_rail` the core accepts (Rails point 7) |
 | `RAMP_STEP_RATIO` | `0.01` (new) | the longest pulse ramp, relative to the source's event timescale, that is a midpoint step (Sources point 3) |
 | `slide_drift(edge)` | `1e-4 + 1e-3·abs(edge)` V (new, ruling R92) | W0's voltage tolerance at a sliding chip's edge: its duty is solved again once its supply drifts this far, and a `Rail` watch sits on both levels (W1c point 1a, the slide) |
 | `SLIDE_FOLLOW_MAX` | `100` per host step, or per `SLIDE_FOLLOW_SPAN` (10 ms) of a longer one, whichever allows more (new, ruling R92; per time since R53V) | duties solved again in one host step before a slide is given up as one that cannot be followed: the chip is held as before the ruling for that host step only, and the next host step's retry runs the hold procedure for it again (`hold::reenter_slides`), which slides it again or puts the solver back (held until the circuit changed, cold 2575 tpl 2's 555 sat unpowered in CV for 0.63 s after one source ramp). Cold 230 tpl 2 (a stepped hub partition on a CC rail moving the rail past W0 at each 210 ns step), 559 tpl 0 and `a_rail_ic_at_its_power_edge_on_a_cc_rail_capacitor_is_held_as_on_the_segment` ran under the hold and declined through `SLIDE_SOLVES_MAX` without it; G's boards (175/2, 696/2, 627/4) take at most 42 |
@@ -4197,8 +4196,6 @@ Constants, all from P3:35-38 unless marked new:
        classic cannot solve either, except through `R`);
      - no ideal source (codes 2, 21 with `iLimit = 0`, 22-25) has a pin on
        the rail node (it would propagate from a moving node);
-     - for a battery, `R(soc0)·C_rail < RAIL_TAU_MAX`, where `C_rail` is the
-       summed capacitance of the rail capacitors (point 7);
      - no capacitor runs from the rail node to a node a waveform source
        moves, directly or through a source stacked on it (point 7).
    - The rail node is neither fixed nor free. The union-find skips it as it
@@ -5833,9 +5830,17 @@ Constants, all from P3:35-38 unless marked new:
      PSU): its current enters the published source current, as rule 2a's
      does, but not the rail equation, and the charge it moves is not counted
      in SoC. In CV, and on a battery with `r = 0`, this is exact. On a
-     battery with `r > 0` the rail's own `r·C_rail` time constant is not
-     modelled (90 ns for 0.9 Ω and 100 nF); above `RAIL_TAU_MAX` it would
-     show at quiet instants, so the load is `-3` (point 1). In CC the rail
+     battery with `r > 0` the rail capacitors are a state of the rail (ruling
+     R124, BATRAIL13): `C_rail du/dt = (E(soc) - u)/r - I_draw(u)`, the
+     cell taken as its Norton (`E/r` beside `1/r`) on the same segment a CC
+     rail capacitor takes (point 4: the closed form between solves, its
+     watches, the coupled path with closed-form hub partitions, a stepped hub
+     partition's step carrying the capacitors, ruling R68), at any `r·C_rail`
+     (`RAIL_TAU_MAX` and its `-3` are retired). At load the capacitors hold
+     the charge they were loaded with (0 V unless carried) and the rail is
+     that charge after the 1 ps backward-Euler seed every stepped partition
+     takes at load (`SEED_H`), as exact mode's; the charge they move is
+     billed to the cell's SoC with the draws. In CC the rail
      capacitance makes the rail a closed form (point 4), with the
      capacitors' `esr` entering as a static offset and its nanosecond
      transient not modelled. A rail capacitor whose far pin is a waveform
@@ -5846,8 +5851,11 @@ Constants, all from P3:35-38 unless marked new:
      in exact mode too: the hub is classified before exact mode frees the
      rail node.
    - **A cell's rail capacitor** (CAPI, ruling R115 Q4: a published
-     capacitor current is within W0 of the true one in every circuit). The
-     model: on a battery the rail is algebraic (point 2) and a rail
+     capacitor current is within W0 of the true one in every circuit). Since
+     ruling R124 a cell of `r > 0` carries its rail capacitors on the rail's
+     segment (above), and its capacitors publish `C_k dq/dt` of it as in CC;
+     what follows serves the algebraic cell rail that remains (`r = 0`).
+     The model: on a battery the rail is algebraic (point 2) and a rail
      capacitor is not in its equation, so the solver carries no charge of
      its own for it; the capacitor's charge follows the rail, `q = C dV`
      with `dV` its pins' published difference, and its current is `C
@@ -8687,25 +8695,6 @@ failures and warnings (W1g)"):
   at 1 ms and 1/60 s stops, under the trapezoidal option as well (within
   0.001 at 10 us): the step controller's error accumulated over a run of
   steps, open.
-- **A cell's rail capacitor in the rail's own dynamics** (ruling R124;
-  required for 1.0.0). On a battery the rail is algebraic (Rails point 7):
-  `r·C_rail` is left out, under `RAIL_TAU_MAX`. At a switching edge the rail
-  therefore steps at once and the capacitor's step charge `C dV` is in no
-  published current, where classic holds the rail and shows the capacitor
-  supplying the step: a pulse the size of the load step, decaying over
-  `r·C_rail`, in the capacitor's current and, mirrored, in the cell's.
-  Measured against classic (SHIPV-F: a 2 ohm cell, 22 uF, a 49 mA load on a
-  push button): 50 mA apart at the edge and the rail 98 mV apart (40 mA with
-  0.5 ohm esr, 32 mA with an LED load), under 1 mA after 150 to 250 us,
-  under 1 uA after 470 to 710 us; 2.2 uC per edge is not shown. A 555's own
-  edge on that cell steps 5 mA. Between edges the engines agree: the
-  capacitor reads `C dV/dt` of the published rail within 2.8e-13 A at 12,003
-  stops and KCL at the rail node closes to 5e-12 A. Beside it: the cell's
-  published current now carries the capacitor's, while its state of charge
-  counts load charge only, so the integral of the published current differs
-  from the discharged charge by the capacitor's own, at most `C V`. Closing
-  it carries a rail capacitor as a state of the rail's equation (the hub
-  work of 1.0.0), which also retires `RAIL_TAU_MAX`.
 - **A bench supply declined though nothing drives it** (ruling R123). The
   back-drive check (`bench-psu-back-driven`, Rails point 9) reads a sink on
   some boards whose only source is the supply: 4 of about 20,000 random

@@ -9,6 +9,16 @@
  * through DIS_OHM while R_A still feeds it from the rail (core/README.md NE555
  * point 7), so the discharge runs through R_B + (DIS || R_A) toward
  * DIS / (DIS + R_A) of the rail instead of toward 0.
+ *
+ * Power-up (ruling R124): the model's rail is up at t = 0, but a cell with a
+ * rail capacitor starts it discharged and charges it through its own r, so
+ * the rail rises as E (1 - e^(-t / (r C_rail))). The timing capacitor charges
+ * through R C (milliseconds) from that rail; for t much longer than r C_rail
+ * a first-order lag of time constant tau delays such a response by tau, so
+ * every edge timed from load lands r C_rail after the steady-rail value:
+ * `railUpOffsetS` = r x C_rail (77: 2 ohm x 22 uF = 44 us; 78: 0.9 ohm x
+ * 47 uF = 42.3 us). An edge timed from a later event (a button press, with
+ * the rail long settled) carries no offset.
  */
 
 export const LN2 = Math.LN2;
@@ -21,6 +31,9 @@ export interface AstableHandModel {
   readonly cF: number;
   /** The discharge pin's resistance (core/README.md NE555 point 7: 10 ohm). */
   readonly disOhm: number;
+  /** The cell's internal resistance and its rail capacitors' total (ruling R124's power-up offset; absent: 0). */
+  readonly cellOhm?: number;
+  readonly railCapF?: number;
 }
 
 export interface MonostableHandModel {
@@ -29,6 +42,8 @@ export interface MonostableHandModel {
   readonly cF: number;
   /** When the trigger button is pressed (the fixture's phase boundary). */
   readonly pressS: number;
+  readonly cellOhm?: number;
+  readonly railCapF?: number;
 }
 
 /**
@@ -42,6 +57,8 @@ export interface PotAstableHandModel {
   readonly position: number;
   readonly cF: number;
   readonly disOhm: number;
+  readonly cellOhm?: number;
+  readonly railCapF?: number;
 }
 
 /** The R2 a potentiometer model stands for. */
@@ -64,13 +81,21 @@ export interface HandEdges {
   readonly finalCount: number;
 }
 
+/** Ruling R124: the power-up delay of every edge timed from load, r x C_rail (the header). */
+export function railUpOffsetS(model: HandModel): number {
+  return (model.cellOhm ?? 0) * (model.railCapF ?? 0);
+}
+
 export function handEdges(model: HandModel, endS: number): HandEdges {
   if (model.kind === "astable-pot") {
-    return handEdges({ kind: "astable", raOhm: model.raOhm, rbOhm: potRheostatOhm(model), cF: model.cF, disOhm: model.disOhm }, endS);
+    const { raOhm, cF, disOhm, cellOhm, railCapF } = model;
+    return handEdges({ kind: "astable", raOhm, rbOhm: potRheostatOhm(model), cF, disOhm, ...(cellOhm !== undefined ? { cellOhm } : {}), ...(railCapF !== undefined ? { railCapF } : {}) }, endS);
   }
+  const offset = railUpOffsetS(model);
   if (model.kind === "monostable") {
+    // The power-on pulse is timed from load (offset); the pressed one from the press.
     const width = LN3 * model.rOhm * model.cF;
-    return { up: [model.pressS], down: [width, model.pressS + width], pulsesS: [width, width], finalCount: 2 };
+    return { up: [model.pressS], down: [offset + width, model.pressS + width], pulsesS: [offset + width, width], finalCount: 2 };
   }
   const { raOhm: ra, rbOhm: rb, cF: c, disOhm: dis } = model;
   const tH = LN2 * (ra + rb) * c;
@@ -78,7 +103,8 @@ export function handEdges(model: HandModel, endS: number): HandEdges {
   const tL = (rb + (dis * ra) / (dis + ra)) * c * Math.log((2 / 3 - k) / (1 / 3 - k));
   const up: number[] = [];
   const down: number[] = [];
-  let t = LN3 * (ra + rb) * c; // from load the capacitor is empty and OUT high: 0 to 2/3
+  // From load the capacitor is empty and OUT high: 0 to 2/3, behind the rail's power-up (r C_rail).
+  let t = offset + LN3 * (ra + rb) * c;
   down.push(t);
   for (;;) {
     t += tL;

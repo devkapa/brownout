@@ -103,42 +103,81 @@ fn coupled_open(t: f64) -> (f64, f64, f64) {
     (vc, u, r / (big_r + r) * e / tau * (-t / tau).exp())
 }
 
+/// Ruling R124 (BATRAIL13): [`coupled_rc`] with its rail capacitor a state of
+/// the rail, by hand. The states are the rail capacitor's charge `q` (as a
+/// voltage) and `vc`; the rail is algebraic in them, `(E - u)/r = (u - q)/esr
+/// + (u - vc)/R + g_sw u` (`u = q` at `esr = 0`), so `C_r q' = (u - q)/esr`
+/// and `C vc' = (u - vc)/R` are linear, `x' = A x + b`, solved exactly on
+/// `A`'s two real poles from `x0` at `t = 0` (the fast `r C_r`, the slow
+/// `(R + r) C`). Returns `(q, vc, u, C_r q')`, the last the capacitor's
+/// current. BATRAIL11's form of this model was right: its 17 % at 0.1 ms
+/// (2.25e-4 against 2.71e-4 A) was the stepped integrator's own error ten
+/// `r C_r` into the inrush's tail, where the rate is 1e-4 of its start.
+fn coupled_two_pole(c_r: f64, esr: f64, g_sw: f64, x0: [f64; 2], t: f64) -> (f64, f64, f64, f64) {
+    let (e, r, big_r, c) = (5.0, 1.0, 1000.0, 1e-6);
+    let (a, b) = if esr > 0.0 {
+        let s = 1.0 / r + 1.0 / esr + 1.0 / big_r + g_sw;
+        let (k1, k2) = (esr * c_r, big_r * c);
+        ([[(1.0 / (esr * s) - 1.0) / k1, 1.0 / (big_r * s) / k1], [1.0 / (esr * s) / k2, (1.0 / (big_r * s) - 1.0) / k2]], [e / (r * s) / k1, e / (r * s) / k2])
+    } else {
+        ([[-(1.0 / r + 1.0 / big_r + g_sw) / c_r, 1.0 / (big_r * c_r)], [1.0 / (big_r * c), -1.0 / (big_r * c)]], [e / (r * c_r), 0.0])
+    };
+    let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    let x_inf = [-(a[1][1] * b[0] - a[0][1] * b[1]) / det, -(a[0][0] * b[1] - a[1][0] * b[0]) / det];
+    let (half, disc) = ((a[0][0] + a[1][1]) / 2.0, ((a[0][0] - a[1][1]).powi(2) / 4.0 + a[0][1] * a[1][0]).sqrt());
+    let l = [half + disc, half - disc];
+    let ev = [[a[0][1], l[0] - a[0][0]], [a[0][1], l[1] - a[0][0]]];
+    let d = [x0[0] - x_inf[0], x0[1] - x_inf[1]];
+    let m = ev[0][0] * ev[1][1] - ev[1][0] * ev[0][1];
+    let al = [(d[0] * ev[1][1] - ev[1][0] * d[1]) / m, (ev[0][0] * d[1] - d[0] * ev[0][1]) / m];
+    let (mut x, mut dx) = (x_inf, [0.0; 2]);
+    for i in 0..2 {
+        for k in 0..2 {
+            x[k] += al[i] * ev[i][k] * (l[i] * t).exp();
+            dx[k] += al[i] * ev[i][k] * l[i] * (l[i] * t).exp();
+        }
+    }
+    let u = if esr > 0.0 { x[0] + esr * c_r * dx[0] } else { x[0] };
+    (x[0], x[1], u, c_r * dx[0])
+}
+
 #[test]
 fn a_cell_rail_capacitor_carries_c_du_dt_of_the_coupled_rc_and_of_the_switched_load() {
-    // Before the switch, the hand closed form above: the rail capacitor reads
-    // `C_r u'` with `u'` from `coupled_open` (5 uA at t = 0, falling with
-    // tau' = 1.001 ms). After the switch closes at t1 = 0.5 ms the rail adds
-    // `u / 100`: `a = 1 + r/R + r/100 = 1.011`, `u = (E + (r/R) vc)/a`, `vc'
-    // = (u - vc)/(R C)`, so the right-hand rate at t1 is `(r/R)/a vc'(t1)`
-    // with `vc(t1)` continuous from the open phase, and from then `vc`
-    // settles on `vc_inf = E / (1 + r/100) = 4.950495` at the rate `lambda =
-    // (1 - r/(R a))/(R C)`: `u'(t) = (r/R)/a (vc_inf - vc(t1)) lambda
-    // e^(-lambda (t - t1))`. The jump of `u` itself at t1 (about -49 mV, the
-    // unmodelled `r C_r` transient's) carries no published current: the
-    // reading there is the right-hand one (README).
-    let (e, r, big_r, c, c_r) = (5.0, 1.0, 1000.0, 1e-6, 10e-6);
+    // Ruling R124 (BATRAIL13): the rail capacitor is a state of the rail, so
+    // the board is the two-pole system of `coupled_two_pole`, from the
+    // capacitors discharged at load (the 1 ps seed's 0.5 uV is below W0):
+    // the inrush through r (r C_r about 10 us), then the 1 kohm RC (1 ms).
+    // At every stop the rail is the hand rail within W0 and the rail
+    // capacitor reads the hand `C_r q'` within W0, and `C_r` times the
+    // published rail's right-hand rate. After the switch closes at t1 = 0.5
+    // ms (100 ohm and its 1 mohm across the rail) the rail does not jump (the
+    // capacitor holds it; the algebraic rail stepped about -49 mV there) but
+    // turns onto the closed poles from the open phase's state: the right-hand
+    // rate at t1 is the closed system's at that state.
+    let (c_r, g_sw) = (10e-6, 1.0 / 100.001);
     let mut eng = Engine::load(&coupled_rc(0.0)).unwrap();
     let t1 = 0.5e-3;
+    let check = |eng: &mut Engine, u: f64, i_cap: f64, at: &str| {
+        assert!((eng.voltages()[1] - u).abs() <= 1e-4 + 1e-3 * u.abs(), "{at}: the rail {} against the hand {u}", eng.voltages()[1]);
+        within_w0(eng.currents()[1], i_cap, &format!("{at}: the rail capacitor against C_r q' by hand"));
+        let rate = rail_rate(eng, 1);
+        within_w0(eng.currents()[1], c_r * rate, &format!("{at}: the rail capacitor against C_r du/dt of the published rail"));
+    };
     for k in 1..=10 {
         let t = t1 * k as f64 / 10.0;
         eng.advance(t).unwrap();
-        let (_, u, du) = coupled_open(t);
-        assert!((eng.voltages()[1] - u).abs() <= 2.0 * crate::rails::RAIL_DRIFT_V, "the rail on its hand closed form at {t}");
-        within_w0(eng.currents()[1], c_r * du, &format!("rail capacitor at {t} against C_r u' by hand"));
-        within_w0(eng.currents()[1], c_r * rail_rate(&mut eng, 1), &format!("rail capacitor at {t} against C_r du/dt of the published rail"));
+        let (_, _, u, i_cap) = coupled_two_pole(c_r, 0.0, 0.0, [0.0, 0.0], t);
+        check(&mut eng, u, i_cap, &format!("open at {t}"));
     }
+    let (q1, vc1, u1, _) = coupled_two_pole(c_r, 0.0, 0.0, [0.0, 0.0], t1);
     eng.set_params(&[(5, 0, 1.0)]).unwrap();
-    let a = 1.0 + r / big_r + r / 100.0;
-    let vc1 = coupled_open(t1).0;
-    let vc_inf = e / (1.0 + r / 100.0);
-    let lambda = (1.0 - r / (big_r * a)) / (big_r * c);
-    let du = |t: f64| (r / big_r) / a * (vc_inf - vc1) * lambda * (-lambda * (t - t1)).exp();
-    within_w0(eng.currents()[1], c_r * du(t1), "rail capacitor just after the switch, the right-hand rate");
+    assert!((eng.voltages()[1] - u1).abs() <= 1e-4 + 1e-3 * u1, "the rail does not jump at the switch: {} against {u1}", eng.voltages()[1]);
+    within_w0(eng.currents()[1], coupled_two_pole(c_r, 0.0, g_sw, [q1, vc1], 0.0).3, "rail capacitor just after the switch, the right-hand rate");
     for k in 1..=10 {
         let t = t1 + 2e-3 * k as f64 / 10.0;
         eng.advance(t).unwrap();
-        within_w0(eng.currents()[1], c_r * du(t), &format!("rail capacitor at {t}, switch closed, against C_r u' by hand"));
-        within_w0(eng.currents()[1], c_r * rail_rate(&mut eng, 1), &format!("rail capacitor at {t} against C_r du/dt of the published rail"));
+        let (_, _, u, i_cap) = coupled_two_pole(c_r, 0.0, g_sw, [q1, vc1], t - t1);
+        check(&mut eng, u, i_cap, &format!("closed at {t}"));
     }
 }
 
@@ -176,18 +215,20 @@ fn the_cells_current_is_its_loads_plus_its_rail_capacitors_at_every_published_in
 
 #[test]
 fn a_rail_capacitor_with_esr_follows_the_rail_as_one_without() {
-    // The model takes the capacitor's own `esr C` lag out as it takes the
-    // cell's `r C_r` (both are the rail capacitor's transient, which the
-    // algebraic rail does not carry): with esr 0.05 ohm (`esr C_r` = 0.5 us)
-    // the reading is still `C_r u'` of the hand closed form, at every stop,
-    // where the staircase it replaced read `(u - vc)/esr` of the rail's last
-    // move, ten times `C_r u'` at 10 us stops on fixture 77.
+    // Ruling R124 (BATRAIL13): with esr 0.05 ohm the rail capacitor is the
+    // same state of the rail, the rail `esr I_cap` above its charge (Rails
+    // point 4's static offset): the reading is `C_r q'` of the hand two-pole
+    // system with that esr (`coupled_two_pole`), from the inrush on, at every
+    // stop, where the staircase CAPI replaced read `(u - vc)/esr` of the
+    // rail's last move, ten times `C_r u'` at 10 us stops on fixture 77.
     let c_r = 10e-6;
     let mut eng = Engine::load(&coupled_rc(0.05)).unwrap();
     for k in 1..=50 {
         let t = 1e-5 * k as f64;
         eng.advance(t).unwrap();
-        within_w0(eng.currents()[1], c_r * coupled_open(t).2, &format!("esr 0.05 at {t}"));
+        let (_, _, u, i_cap) = coupled_two_pole(c_r, 0.05, 0.0, [0.0, 0.0], t);
+        within_w0(eng.currents()[1], i_cap, &format!("esr 0.05 at {t}"));
+        assert!((eng.voltages()[1] - u).abs() <= 1e-4 + 1e-3 * u.abs(), "esr 0.05 at {t}: the rail {} against the hand {u}", eng.voltages()[1]);
     }
 }
 
@@ -196,9 +237,11 @@ fn two_rail_capacitors_each_carry_their_own_c_du_dt_whichever_way_round_and_to_a
     // The board of `coupled_rc` with the 10 uF split: 4.7 uF rail to ground
     // (device 1), 3.3 uF ground to rail (device 6, so its `pins[0] - pins[1]`
     // falls as the rail rises: `-C u'`), 2 uF rail to node 4 (device 7),
-    // which an ideal 1 V source (device 8) fixes: `d(u - 1)/dt = u'`. The
-    // rail's equation does not see them (Rails point 7), so `u'` is
-    // `coupled_open`'s, and each reads its own `C_k u'` signed by its pins.
+    // which an ideal 1 V source (device 8) fixes: `d(u - 1)/dt = u'`. Ruling
+    // R124 (BATRAIL13): together they are the rail's 10 uF state, loaded
+    // discharged, so its charge as a rail voltage starts at 2 uF x 1 V / 10 uF
+    // = 0.2 V, and `u'` is `coupled_two_pole`'s from there; each reads its own
+    // `C_k u'` signed by its pins.
     let p = program(
         5,
         vec![
@@ -217,7 +260,7 @@ fn two_rail_capacitors_each_carry_their_own_c_du_dt_whichever_way_round_and_to_a
     for k in 1..=20 {
         let t = 5e-5 * k as f64;
         eng.advance(t).unwrap();
-        let du = coupled_open(t).2;
+        let du = coupled_two_pole(10e-6, 0.0, 0.0, [0.2, 0.0], t).3 / 10e-6;
         within_w0(eng.currents()[1], 4.7e-6 * du, &format!("4.7 uF at {t}"));
         within_w0(eng.currents()[6], -3.3e-6 * du, &format!("3.3 uF, reversed, at {t}"));
         within_w0(eng.currents()[7], 2e-6 * du, &format!("2 uF to the 1 V node at {t}"));
@@ -366,7 +409,7 @@ fn exact_mode_carries_the_rail_capacitor_in_the_rails_partition_and_closes_kcl()
 fn the_charge_of_a_cell_rail_capacitor_is_c_du_of_its_rail_between_instants() {
     // Charge (README): the integral of the published current. On the coupled
     // path that is `C_r (u(t1) - u(t0))` over a span with no jump of the
-    // rail; by hand from `coupled_open`, 10 uF (u(1 ms) - u(0.2 ms)). The
+    // rail; by hand, 10 uF (u(1 ms) - u(0.2 ms)). The
     // cell's charge is minus what leaves the rail, the capacitor's included.
     let mut eng = Engine::load(&coupled_rc(0.0)).unwrap();
     eng.advance(0.2e-3).unwrap();
@@ -376,7 +419,10 @@ fn the_charge_of_a_cell_rail_capacitor_is_c_du_of_its_rail_between_instants() {
     }
     let out = eng.take_charge().to_vec();
     let (t0, t1) = (out[0], out[1]);
-    let want = 10e-6 * (coupled_open(t1).1 - coupled_open(t0).1);
+    // Ruling R124 (BATRAIL13): the charge is the rail state's, `q` of
+    // `coupled_two_pole` from the capacitor discharged at load.
+    let q = |t: f64| coupled_two_pole(10e-6, 0.0, 0.0, [0.0, 0.0], t).0;
+    let want = 10e-6 * (q(t1) - q(t0));
     let span = t1 - t0;
     assert!((out[2] - want).abs() <= 1e-9 * span + 1e-3 * want.abs(), "rail capacitor charge {:e} against {want:e}", out[2]);
     // The cell against the 1 kohm and the capacitor (the shunt's charge is

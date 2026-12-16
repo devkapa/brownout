@@ -3766,8 +3766,8 @@ fn exact_mode_starts_a_battery_rail_capacitor_discharged_and_charges_it_through_
     // discharged 1 uF rail capacitor across a 5 V cell with 100 ohm starts at
     // 0 V, as classic's does. With r = 0.9 the rail charges through the
     // cell's resistance, a Thevenin RC toward 5 * 100 / 100.9 V with tau =
-    // (0.9 || 100) * 1 uF = 0.89 us, which default mode does not model (Rails
-    // point 7: it reads the settled rail from load); with r = 0 the row holds
+    // (0.9 || 100) * 1 uF = 0.89 us, which default mode models too (ruling
+    // R124: the hub rail's capacitor segment); with r = 0 the row holds
     // the rail at 5 V from load. From 100 us on the two modes agree within
     // W0's tolerance.
     for r in [0.9, 0.0] {
@@ -3821,10 +3821,15 @@ fn a_cell_rail_capacitor_starts_discharged_and_charges_through_r_in_every_mode()
             ex2.advance(t).unwrap();
             let at = format!("{mode} at {t:e}");
             close(rig.v(1), ex2.v(1), 1e-4 + 1e-3 * ex2.v(1).abs(), &format!("{at}: the rail against exact mode"));
-            close(rig.i(0), ex2.i(0), 1e-9 + 1e-3 * ex2.i(0).abs(), &format!("{at}: the cell's current against exact mode"));
-            close(rig.i(1), ex2.i(1), 1e-9 + 1e-3 * ex2.i(1).abs(), &format!("{at}: the rail capacitor's current against exact mode"));
+            // BATRAIL13: the hub's segment is the RC's own exponential, so the
+            // currents are held to the hand RC within W0. Exact mode's are its
+            // backward-Euler steps' (the cell's current 1.8e-3 off the hand
+            // value at 0.1 ms, 2.1e-2 at 0.25 ms, past W0), so only its rail,
+            // within W0, is the reference here.
             let hand = vth * (1.0 - (-t / tau).exp());
-            close(rig.v(1), hand, 0.01 * hand, &format!("{at}: the rail against the hand RC"));
+            close(rig.v(1), hand, 1e-4 + 1e-3 * hand, &format!("{at}: the rail against the hand RC"));
+            close(rig.i(0), -(5.0 - hand) / 2.0, 1e-9 + 1e-3 * (5.0 - hand) / 2.0, &format!("{at}: the cell's current against the hand RC"));
+            close(rig.i(1), (5.0 - hand) / 2.0 - hand / 1e3, 1e-9 + 1e-3 * ((5.0 - hand) / 2.0 - hand / 1e3).abs(), &format!("{at}: the rail capacitor's current against the hand RC"));
         }
     }
     ex.advance(1e-3).unwrap();
@@ -4052,11 +4057,16 @@ fn hub_classification_declines_what_rails_point_1_declines() {
     let m = declines(vec![source(0, 1, 2, 5.0), resistor(1, 1, 0, 100.0), resistor(2, 2, 0, 100.0)], 3);
     assert!(m.contains("floating"), "{m}");
     // {5 V, 0.9 ohm} with 1000 uF across it: r C_rail = 0.9 ms (F4's
-    // bat-reservoir-declined).
-    let m = declines(vec![battery(0, 1, 0, 5.0, 0.9), capacitor(1, 1, 0, 1e-3, 0.0), resistor(2, 1, 0, 100.0)], 2);
-    assert!(m.contains("time constant"), "{m}");
-    // 100 nF is 90 ns: it loads.
-    assert!(PartitionedSolver::build(&program(2, vec![battery(0, 1, 0, 5.0, 0.9), capacitor(1, 1, 0, 1e-7, 0.0), resistor(2, 1, 0, 100.0)])).is_ok());
+    // bat-reservoir-declined until ruling R124 retired `RAIL_TAU_MAX`). It
+    // loads now, at any time constant, its rail capacitors a state of the hub
+    // rail starting discharged (the 1 ps seed, E/r into C/1e-12 S); so does
+    // 100 nF (90 ns).
+    for c_rail in [1e-3, 1e-7] {
+        let p = program(2, vec![battery(0, 1, 0, 5.0, 0.9), capacitor(1, 1, 0, c_rail, 0.0), resistor(2, 1, 0, 100.0)]);
+        assert!(PartitionedSolver::build(&p).is_ok(), "{c_rail:e} F loads");
+        let rig = Rig::load(&p).unwrap();
+        close(rig.v(1), 5.0 / 0.9 * 1e-12 / c_rail, 1e-9, &format!("{c_rail:e} F: the rail at load, at the discharged capacitor"));
+    }
 }
 
 #[test]

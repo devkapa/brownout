@@ -132,8 +132,6 @@ impl BandRule {
     }
 }
 
-/// The largest battery rail time constant `r * C_rail` the core accepts.
-pub const RAIL_TAU_MAX: f64 = 1e-4;
 /// The scalar Newton over the direct devices (Rails point 2).
 pub const RAIL_NEWTON_TOL: f64 = 1e-12;
 pub const RAIL_NEWTON_MAX: u32 = 50;

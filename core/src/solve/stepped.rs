@@ -3168,7 +3168,7 @@ fn holds_state_devices(shape: &DynShape) -> bool {
 /// capacitor a large-but-FINITE companion conductance instead, letting a
 /// correspondingly tiny but genuinely nonzero current reach whatever sits
 /// beyond it, matching what classic's own identical seed produces.
-const SEED_H: f64 = 1e-12;
+pub(super) const SEED_H: f64 = 1e-12;
 
 /// The node voltages AND each capacitor's own instantaneous series current
 /// consistent with `vc` HELD FIXED (not evolving), via a single tiny BE step
