@@ -3076,10 +3076,10 @@ impl StaticPartitionSolver {
         if self.kernels_in(p_idx).is_some() {
             return self.newton_in_kernels(p_idx, now, drivers, gated, flips);
         }
-        if !self.junctions[p_idx].is_empty() {
-            return self.newton_in_junctions(p_idx, now, drivers, gated, flips);
+        if self.junctions[p_idx].is_empty() {
+            return self.newton_in_plain(p_idx, now, drivers, gated, flips);
         }
-        self.newton_in_m::<NoKernels, false>(p_idx, now, drivers, gated, flips)
+        self.newton_in_m::<NoKernels, true>(p_idx, now, drivers, gated, flips)
     }
 
     /// [`Self::newton_in`] for a partition holding a device kernel, kept out
@@ -3089,13 +3089,16 @@ impl StaticPartitionSolver {
         self.newton_in_m::<WithKernels, true>(p_idx, now, drivers, gated, flips)
     }
 
-    /// [`Self::newton_in`] for a partition holding a junction and no kernel,
-    /// out of line for the same reason (W3-T2e): with the KCL-checked solve
-    /// compiled into the `NoKernels` body the SAP-1 cost +0.35 % instructions
-    /// over 7c605c8 at the same iteration count, +0.22 % with it out of line.
+    /// [`Self::newton_in`] for a partition holding neither a kernel nor a
+    /// junction (ICs and linear parts only), out of line (W3T9): the
+    /// junction body, the KCL-checked solve, is the one the SAP-1 runs (every
+    /// one of its ideal board's 25,954 solves), and compiled into
+    /// `newton_in` it cost 0.5 M fewer ops on the ideal board and 1.9 M on
+    /// the battery than out of line (W3-T2e had kept it out of line, at the
+    /// time +0.22 % against +0.35 % compiled into one body with this one).
     #[inline(never)]
-    fn newton_in_junctions(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
-        self.newton_in_m::<NoKernels, true>(p_idx, now, drivers, gated, flips)
+    fn newton_in_plain(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+        self.newton_in_m::<NoKernels, false>(p_idx, now, drivers, gated, flips)
     }
 
     /// [`Self::newton_in`]'s body, stamping kernels when `M` says so. A
@@ -3157,16 +3160,19 @@ impl StaticPartitionSolver {
             // (`CHECKED`, constant per entry, so the IC-only body is as before).
             debug_assert!(CHECKED || (!M::ON && self.junctions[p_idx].is_empty()));
             let result = if CHECKED {
-                let bnd = Bnd::new(&self.voltages);
+                let voltages = &self.voltages;
                 // W3-T6: each junction's current at `x` (`I(v) + GMIN_D v`,
                 // the `I(v)` its companion about `x` is built from), on its
                 // pins' rows, evaluated only when `solve_checked_on` checks
                 // (a passing step past `NEWTON_ABS`). W3-T2f recorded it on
                 // every stamp instead, and the recording stamp, out of line,
                 // cost the SAP-1 more than the check it fed (+0.3 % of its
-                // ops with the rest of the check).
+                // ops with the rest of the check). W3T9: its `Bnd` is built
+                // there too, not on every solve (the SAP-1 checks a few
+                // solves in a thousand).
                 let junctions = &self.junctions[p_idx];
                 let junction_currents = |x: &[f64], scale: &mut [f64]| {
+                    let bnd = Bnd::new(voltages);
                     for j in junctions.iter() {
                         let v = pin_voltage(&j.anode, x, &bnd) - pin_voltage(&j.cathode, x, &bnd);
                         let i = (j.law.current(v) + led::GMIN_D * v).abs();
@@ -3178,6 +3184,7 @@ impl StaticPartitionSolver {
                     }
                 };
                 if M::ON {
+                    let bnd = Bnd::new(voltages);
                     let set = self.kernels_in(p_idx).expect("a kernel partition");
                     let currents = |x: &[f64], scale: &mut [f64]| {
                         junction_currents(x, scale);
