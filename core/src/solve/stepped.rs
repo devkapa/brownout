@@ -785,7 +785,7 @@ impl StressProbe {
             StressProbe::Led { device, junctions, if_max } => (failures::led_q(devices::led::peak_current_with(device, junctions, v), *if_max), 1.0),
             StressProbe::Ptc { a, b, params } => match params.untripped_constant((v(*a) - v(*b)).abs() / params.resistance(false)) {
                 crate::slow::stress::StressDrive::Constant { q, zero, .. } => (q, zero),
-                crate::slow::stress::StressDrive::Segment(_) | crate::slow::stress::StressDrive::Max(_) | crate::slow::stress::StressDrive::Sine(_) => (-1.0, 1.0),
+                crate::slow::stress::StressDrive::Segment(_) | crate::slow::stress::StressDrive::Max(_) | crate::slow::stress::StressDrive::Sine(_) | crate::slow::stress::StressDrive::ExpLin(_) => (-1.0, 1.0),
             },
             StressProbe::Pot { cw, wiper, ccw, r_cw, r_ccw, p_max } => (failures::pot_q(v(*cw) - v(*wiper), v(*wiper) - v(*ccw), *r_cw, *r_ccw, *p_max), 1.0),
         }
