@@ -1813,6 +1813,30 @@ impl PartitionedSolver {
                         // to 1.2 s (+16 % wall), every reading the same.
                         let carried = self.stepped.any_hub_stepping();
                         let ramp = if coupled || sliding || carried { 0.0 } else { ramp.map_or(0.0, |r| -r.adot / g) };
+                        // BATRAIL20: on a cell (`g_x > 0`) a stepped hub
+                        // partition's draw moves on between rail solves while
+                        // the segment held it where the last solve read it:
+                        // through 78's OUT-high the timing chain's current
+                        // falls ~0.27 A/s, and the rail ran `r dI/dt` times
+                        // the solve's age low (-4.0 uV, the edges -1.66 us/s).
+                        // The asymptote follows the stepped partitions' summed
+                        // draw rate (`hub_draw_rate`: their states moving at
+                        // their committed rates), as a PSU's follows a ramp
+                        // (R99 (3)). Not on the coupled path, nor while a chip
+                        // slides on the rail (above).
+                        let ramp = if g_x > 0.0 && hub.stepped_hubs && !coupled && !sliding {
+                            let mut adot = 0.0;
+                            for p in self.stepped.hub_partitions() {
+                                if hub.contrib[p].active {
+                                    if let Some((di, _)) = self.stepped.hub_draw_rate(p, u, &self.driver_snapshot, &self.live_params, &self.voltages) {
+                                        adot += di;
+                                    }
+                                }
+                            }
+                            ramp - adot / g
+                        } else {
+                            ramp
+                        };
                         *cap_seg = Some(CapSeg {
                             t0: now,
                             u0: u,
@@ -3415,9 +3439,12 @@ impl PartitionedSolver {
                         th.push(up + band);
                         th.push(up - band);
                     }
-                    let motion = match &seg.modes {
-                        Some(modes) => Motion::Path(Rc::clone(modes)),
-                        None => Motion::Seg(seg.clone()),
+                    // BATRAIL20: a segment on its stepped partitions' draw
+                    // ramp is watched on its ramped path, as a PSU's is.
+                    let motion = match (&seg.modes, seg.ramp_path()) {
+                        (Some(modes), _) => Motion::Path(Rc::clone(modes)),
+                        (None, Some(path)) => Motion::Path(Rc::new(path)),
+                        (None, None) => Motion::Seg(seg.clone()),
                     };
                     watches.push(Watch { value: u, thresholds: th, cap: None, terms: vec![motion] });
                     if seg.modes.is_none() {
@@ -5322,6 +5349,7 @@ impl PartitionedSolver {
 const SORT_WINDOWS: usize = 0;
 const SORT_KINKS: usize = 1;
 const SORT_EDGES: usize = 2;
+
 
 thread_local! {
     /// Per call site, the last list [`sort_dedup_memo`] sorted, by its bits,

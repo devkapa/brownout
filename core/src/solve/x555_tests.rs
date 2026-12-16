@@ -1435,3 +1435,80 @@ fn edge4_fine_stop_vs_alg() {
         EDGE_OFF.with(|c| c.set(0));
     }
 }
+
+/// The hand truth's rail and timing node sampled at `ts` (cold start, RK4 at
+/// 1 us steps landed on each sample and on each edge's crossing).
+fn hand_samples(b: &Board, h: &Hand, ts: &[f64]) -> Vec<([f64; 2], bool)> {
+    let (mut high, mut powered) = (true, false);
+    let mut y = [0.0f64, 0.0];
+    let f = |y: [f64; 2], high: bool, powered: bool| {
+        let (i, dvc) = draw(b, h, y[0], y[1], high, powered);
+        [((h.e - y[0]) / h.r - i) / b.c_dec, dvc]
+    };
+    let rk4 = |y: [f64; 2], high: bool, powered: bool, hs: f64| {
+        let k1 = f(y, high, powered);
+        let k2 = f([y[0] + hs / 2.0 * k1[0], y[1] + hs / 2.0 * k1[1]], high, powered);
+        let k3 = f([y[0] + hs / 2.0 * k2[0], y[1] + hs / 2.0 * k2[1]], high, powered);
+        let k4 = f([y[0] + hs * k3[0], y[1] + hs * k3[1]], high, powered);
+        [y[0] + hs / 6.0 * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]), y[1] + hs / 6.0 * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])]
+    };
+    let g = |y: [f64; 2], high: bool, powered: bool| if !powered { y[0] - V_ON } else if high { y[1] - 2.0 / 3.0 * y[0] } else { y[0] / 3.0 - y[1] };
+    let mut t = 0.0f64;
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < ts.len() {
+        let step: f64 = 1e-6f64.min(ts[k] - t).max(1e-13);
+        let yn = rk4(y, high, powered, step);
+        if g(yn, high, powered) > 0.0 && g(y, high, powered) <= 0.0 {
+            let (mut lo, mut hi) = (0.0, step);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if g(rk4(y, high, powered, mid), high, powered) > 0.0 { hi = mid } else { lo = mid }
+            }
+            y = rk4(y, high, powered, hi);
+            t += hi;
+            if !powered { powered = true } else { high = !high }
+            continue;
+        }
+        t += step;
+        y = yn;
+        if (t - ts[k]).abs() < 1e-12 {
+            out.push((y, high));
+            k += 1;
+        }
+    }
+    out
+}
+
+/// BATRAIL20 (cause A): forceStepped 78's rail, a cell's R124 segment, follows
+/// the 555's draw between rail solves. The segment held the stepped timing
+/// partition's draw where the last solve read it while the chain's current
+/// fell ~0.27 A/s through OUT-high, so the rail ran `r dI/dt` times the
+/// solve's age low: -4.0 uV against the hand through the whole high phase
+/// (exact mode -0.44), the edges -1.66 us a second. Mean rail - hand over
+/// each phase, sampled at 1/7 ms stops from 5 ms to 50 ms.
+#[test]
+fn stepped_555_on_a_cell_rail_follows_its_draw_between_rail_solves() {
+    let (prog, b) = (P78, &B78);
+    let h = hand(prog);
+    let stop = 1e-3 / 7.0;
+    let ts: Vec<f64> = (1..=(0.05 / stop) as usize).map(|k| k as f64 * stop).collect();
+    let hs = hand_samples(b, &h, &ts);
+    let mut p = Program::parse(prog).unwrap();
+    p.options.force_stepped = true;
+    let mut e = Engine::load(&p).unwrap();
+    let (mut sh, mut sl, mut nh, mut nl) = (0.0, 0.0, 0, 0);
+    for (k, &t) in ts.iter().enumerate() {
+        e.advance(t).unwrap();
+        if t < 0.005 {
+            continue;
+        }
+        let (y, high) = hs[k];
+        let d = e.voltages()[1] - y[0];
+        if high { sh += d; nh += 1 } else { sl += d; nl += 1 }
+    }
+    let (high, low) = (sh / nh as f64 * 1e6, sl / nl as f64 * 1e6);
+    eprintln!("rail - hand mean: OUT high {high:+.3} uV ({nh}), low {low:+.3} uV ({nl})");
+    assert!(high.abs() < 1.0 && low.abs() < 1.0, "the rail runs off the hand between rail solves: high {high:+.3} uV, low {low:+.3} uV");
+}
+
