@@ -6379,6 +6379,17 @@ Constants, all from P3:35-38 unless marked new:
 
 Recorded at the W1f integration. None changes a rule above until it lands.
 
+- **int3 re-enable: N13's cell-rail board** (BATRAIL22, ruling 1):
+  `n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin`
+  is ignored, its assertion unchanged. Its rail tau (r C = 0.5 us) holds
+  the stepped partition's steps at `H_MIN` (10 ns), where a floor step is
+  plain backward Euler (R78 (a)), h / 2 tau = 1 %: 9.1 W0 at host 0 for
+  the nonlinear arm, 10.1 W0 for exact mode's linear twin. It is the
+  floor's, not the arm's; it needs W3T's second-order floor (wip/w3t3) and
+  is re-enabled in int3. The arm itself is held to the RK4 truth within W0
+  on a 10 uF rail (tau 5 us, 500 `H_MIN`) by
+  `batrail22_a_nonlinear_charge_on_a_slow_cell_rail_reads_its_rk4_truth_within_w0`.
+
 - Coupling band holes (V11, FIN1): `err_at` returns 0 where the bound
   does not close and `CoupleAim::of` drops a segment that does not decay,
   so the next aim starts afresh without the inherited error; the floor

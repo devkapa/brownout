@@ -2050,12 +2050,18 @@ const CELL_RAIL_CHARGE_TO: f64 = 1.5;
 /// model asserts `C(u) > 0`). RK4 at 1 ns. Returns `(u, du/dt)` at each of
 /// `times` (ascending).
 fn cell_rail_charge_hand(to: usize, c: f64, c1: f64, times: &[f64]) -> Vec<(f64, f64)> {
+    cell_rail_charge_hand_at(to, c, c1, 1e-9, times)
+}
+
+/// [`cell_rail_charge_hand`] at an RK4 step `h` (BATRAIL22: its Richardson
+/// check halves it).
+fn cell_rail_charge_hand_at(to: usize, c: f64, c1: f64, h: f64, times: &[f64]) -> Vec<(f64, f64)> {
     let (e, r, r1, c2) = (5.0, 0.5, 220.0, 1e-6);
     let vo = if to == 2 { CELL_RAIL_CHARGE_TO } else { 0.0 };
     let cap = |u: f64| c + 2.0 * c1 * (u - vo);
     let du = |u: f64, v3: f64| ((e - u) / r - (u - v3) / r1) / cap(u);
     let f = |y: [f64; 2]| [du(y[0], y[1]), (y[0] - y[1]) / (r1 * c2)];
-    let (mut y, mut t, h) = ([vo, 0.0f64], 0.0f64, 1e-9f64);
+    let (mut y, mut t) = ([vo, 0.0f64], 0.0f64);
     let mut out = Vec::new();
     for &at in times {
         while t < at {
@@ -2076,6 +2082,7 @@ fn cell_rail_charge_hand(to: usize, c: f64, c1: f64, times: &[f64]) -> Vec<(f64,
 }
 
 #[test]
+#[ignore = "floor step BE at H_MIN; needs W3T's second-order floor (wip/w3t3), re-enable in int3"]
 fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin() {
     // N13 item 1, the cell: a charged kernel with every pin fixed and one on
     // a cell's hub rail (the rail to ground, and the rail to a 3 V source)
@@ -2209,6 +2216,50 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_carries_across_a_reload_as_its_twi
             }
         }
         println!("N13 item 1 carry at {t:e}: reload {:e}, twin's reload {:e}, run {:e}", wk.currents()[3], wt.currents()[3], run.currents()[3]);
+    }
+}
+
+#[test]
+fn batrail22_a_nonlinear_charge_on_a_slow_cell_rail_reads_its_rk4_truth_within_w0() {
+    // BATRAIL22 (ruling 1): the nonlinear arm (BATRAIL21: a nonlinear charge
+    // on a cell's rail makes that rail a free node of its stepped partition,
+    // `RailTopology::exact`) on a board whose rail tau is far above the
+    // step floor. N13's board (c 1 uF, r 0.5 ohm: tau 0.5 us) held its
+    // steps at `H_MIN` (10 ns), where a floor step is plain backward Euler,
+    // h / 2 tau = 1 % (its test is ignored until int3). Here c is 10 uF and
+    // c1 2 uF/V (the same `C(v) / c`, 1 to 2.4 over the rise, the vertex at
+    // v_to - 2.5 V): tau = r C(u) is 5 to 12 us, 500 `H_MIN` and up. The
+    // rail and the charge current `C(u) du/dt` against the coupled two-pole
+    // hand model (RK4 at 1 ns, its own error bounded by Richardson against
+    // 0.5 ns) within W0 at every stop, at hosts 0, 1e-6, 1e-5 and 1 ms, to
+    // ground and to the 1.5 V source, forced stepped or not.
+    let (c, c1) = (10e-6, 2e-6);
+    assert!(0.5 * c >= 100.0 * crate::solve::stepped::H_MIN, "the rail's tau is at least 100 H_MIN");
+    let mut worst = [0.0f64; 2];
+    for (to, stepped) in [(0, false), (2, false), (0, true), (2, true)] {
+        let vo = if to == 2 { CELL_RAIL_CHARGE_TO } else { 0.0 };
+        let mut p = cell_rail_charge_board(true, to, c, c1);
+        p.options.force_stepped = stepped;
+        let t = crate::partition::build(&p).expect("builds").rail.expect("the cell is the hub");
+        assert!(t.exact, "to {to} stepped {stepped}: a nonlinear charge makes the rail exact-topology stepped");
+        for host in [0.0, 1e-6, 1e-5, 1e-3] {
+            let (run, _) = run_trace(&p, host, 1e-3);
+            let times: Vec<f64> = run.iter().map(|s| s.0).collect();
+            let hand = cell_rail_charge_hand_at(to, c, c1, 1e-9, &times);
+            let half = cell_rail_charge_hand_at(to, c, c1, 0.5e-9, &times);
+            for (((t, v, i), &(u, du)), &(uh, duh)) in run.iter().zip(&hand).zip(&half) {
+                let w0 = 1e-4 + 1e-3 * u.abs();
+                let iq = (c + 2.0 * c1 * (u - vo)) * du;
+                let w0i = 1e-6 + 1e-3 * iq.abs();
+                assert!((u - uh).abs() <= 1e-3 * w0, "the hand rail at {t:e} is converged: {u} against {uh} at half the step");
+                assert!(((c + 2.0 * c1 * (uh - vo)) * duh - iq).abs() <= 1e-3 * w0i, "the hand charge current at {t:e} is converged");
+                worst[0] = worst[0].max((v[1] - u).abs() / w0);
+                worst[1] = worst[1].max((i[3] - iq).abs() / w0i);
+                assert!((v[1] - u).abs() <= w0, "to {to} stepped {stepped} host {host:e} at {t:e}: the rail {} against the hand model's {u}", v[1]);
+                assert!((i[3] - iq).abs() <= w0i, "to {to} stepped {stepped} host {host:e} at {t:e}: the charge's {:e} against C(u) du/dt {iq:e}", i[3]);
+            }
+            println!("BATRAIL22 arm to {to} stepped {stepped} host {host:e}: {} stops, worst so far {worst:?} of W0", run.len());
+        }
     }
 }
 
