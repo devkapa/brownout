@@ -3980,7 +3980,7 @@ impl PartitionedSolver {
         // and the charge count it. Not in `cap_devices`: its KCL is its
         // kernel's (`kcl_kernels`, `with_kernel_charge`).
         // N16 item 2 (d): `partition::build` decides which (the same
-        // predicate as its DIRECT guard, `psu_rail_capacitor_kernel`).
+        // predicate as its DIRECT guard, `rail_capacitor_kernel`).
         for &d in &rail_capacitor_kernels {
             let device = &program.devices[d];
             let (u, w) = (device.pins[0].node, device.pins[1].node);

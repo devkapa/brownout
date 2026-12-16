@@ -172,7 +172,7 @@ pub struct PartitionBuild {
     pub rail: Option<RailTopology>,
     /// N14 item 1: the plain capacitor kernels `solve` places as rail
     /// capacitors on a bench supply's hub rail, in device order
-    /// ([`psu_rail_capacitor_kernel`], N16 item 2 (d)).
+    /// ([`rail_capacitor_kernel`], N16 item 2 (d)).
     pub rail_capacitor_kernels: Vec<usize>,
     /// node -> whether its boundary value can change after load: the rail
     /// (outside exact mode), and every node a waveform source fixes, directly
@@ -345,14 +345,17 @@ pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin 
 
 /// N14 item 1, N16 item 2 (d): whether kernel `device` is a plain
 /// capacitor kernel (`capacitor_kernel`: two terminals, linear, no
-/// current) from a bench supply's hub rail, outside exact mode (whose rail
-/// is a partition's node), to a node nothing moves, no pin of it in a
-/// partition: one of the rail capacitors, as its catalog twin. The one
+/// current) from a hub rail, outside exact mode (whose rail is a
+/// partition's node), to a node nothing moves, no pin of it in a
+/// partition: one of the rail capacitors, as its catalog twin. BATRAIL18
+/// (N13 ruling): a cell's rail too, now that R124 gives a cell's rail
+/// capacitors a segment (its `C` in `c_rail`, its current its share of the
+/// segment's capacitor current, its charge carried with the rail's). The one
 /// decision the DIRECT guard (`build`) and the placement
 /// (`PartitionedSolver::build`, from [`PartitionBuild::rail_capacitor_kernels`])
 /// both read.
-fn psu_rail_capacitor_kernel(program: &Program, device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool) -> bool {
-    let Some(t) = rail.filter(|t| !t.exact && program.devices[t.device].kind != kinds::BATTERY_PACK) else { return false };
+fn rail_capacitor_kernel(device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool) -> bool {
+    let Some(t) = rail.filter(|t| !t.exact) else { return false };
     devices::kernel::capacitor_kernel(device).is_some()
         && device.pins.len() == 2
         && device.pins.iter().all(|pin| local_index[pin.node].is_none())
@@ -969,11 +972,11 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                     // refuses a fixed rail, only `!exact` fixes it above, and
                     // every free node from 1 up gets a `local_index`), so a
                     // kernel reaching this branch with a rail pin is outside
-                    // exact mode: `psu_rail_capacitor_kernel`'s `!t.exact`
+                    // exact mode: `rail_capacitor_kernel`'s `!t.exact`
                     // never declines a kernel the guard before N16 accepted.
                     debug_assert!(rail.is_none_or(|t| !t.exact || device.pins.iter().all(|pin| pin.node != t.rail)), "an exact-mode rail pin outside every partition");
                     let psu_rail = rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK);
-                    if psu_rail_capacitor_kernel(program, device, rail, &local_index, &moving) {
+                    if rail_capacitor_kernel(device, rail, &local_index, &moving) {
                         rail_capacitor_kernels.push(d);
                     }
                     (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && psu_rail && !rail_capacitor_kernels.contains(&d)).then_some(KERNEL_DECLINE_DIRECT)

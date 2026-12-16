@@ -90,6 +90,17 @@ pub(super) struct Hub {
     /// (N11 item 1), by device index, ascending: direct devices whose draw
     /// and slope are `eval`'s at the rail (`KernelSet::rail_draw`).
     pub direct_kernels: Vec<u32>,
+    /// BATRAIL18 (N13 ruling): the charged direct kernels on a cell's rail
+    /// that are not plain capacitors (those are `caps`, as their twins), by
+    /// device index, ascending. Each joins the rail capacitors' segment:
+    /// `c_rail` is `c_caps` plus their `dq/du` at the rail as each solve
+    /// starts (`refresh_charge_kernels_c`), their current `C(v)` times the
+    /// segment's charge slope (`kernel_rail_rate`).
+    pub charge_kernels: Vec<u32>,
+    /// `caps`' summed capacitance and `sum(esr_k C_k^2)`, `c_rail` and
+    /// `esr_eff`'s parts that `charge_kernels` do not move.
+    pub c_caps: f64,
+    pub esr_sq: f64,
     /// Whether the rail must solve at the next opportunity.
     pub dirty: bool,
     w_dirty: bool,
@@ -816,6 +827,11 @@ impl PartitionedSolver {
             }
         }
         direct_kernels.sort_unstable();
+        let charge_kernels: Vec<u32> = if matches!(kind, HubKind::Battery(_)) {
+            direct_kernels.iter().copied().filter(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize]) && !caps.iter().any(|&(k, _)| self.fixed_pair_capacitors[k as usize].device_index == d as usize)).collect()
+        } else {
+            Vec::new()
+        };
         for &i in &rail_ics {
             let ic = &self.ics[i as usize].1;
             for pin in [&ic.vcc, &ic.gnd].into_iter().chain(&ic.logic) {
@@ -889,6 +905,9 @@ impl PartitionedSolver {
             direct_junctions,
             direct_leaks,
             direct_kernels,
+            charge_kernels,
+            c_caps: c_rail,
+            esr_sq: esr_eff * c_rail * c_rail,
             dirty: true,
             w_dirty: true,
             scan_pre: Vec::new(),
@@ -896,6 +915,7 @@ impl PartitionedSolver {
             chase_end: false,
             force_act: false,
         }));
+        self.refresh_charge_kernels_c(None);
     }
 
     /// Hands the stepped and closed-form solvers the running ramps, or none.
@@ -1649,6 +1669,32 @@ impl PartitionedSolver {
         (a, g, terms, parts)
     }
 
+    /// BATRAIL18 (N13 ruling): `c_rail` and `esr_eff` with the charge
+    /// kernels' `dq/du` at the capacitors' charge (as a rail voltage: the
+    /// segment's at `now`, else the charge the rail capacitors were loaded
+    /// with, 0 V on a cold load) as this solve starts, so a nonlinear
+    /// charge joins the segment at its present capacitance (the band of a
+    /// rail with direct kernels is the floor, `RAIL_DRIFT_V`). Where that sum
+    /// is not positive (a charge whose `C(v)` falls through 0) the rail has
+    /// no capacitor to integrate and is algebraic there, as before R124.
+    #[cold]
+    #[inline(never)]
+    fn refresh_charge_kernels_c(&mut self, now: Option<f64>) {
+        let Some(hub) = self.hub.as_ref().filter(|h| !h.charge_kernels.is_empty()) else { return };
+        let u = match (hub.state.cap_seg.as_ref(), now) {
+            (Some(seg), Some(now)) => seg.charge_at(now),
+            _ if hub.c_caps > 0.0 => self.rail_cap_ends().map(|(k, sign, far)| {
+                let cap = &self.fixed_pair_capacitors[k];
+                cap.c * (sign * cap.vc0 + self.voltages[far])
+            }).sum::<f64>() / hub.c_caps,
+            _ => 0.0,
+        };
+        let c = hub.c_caps + self.kernels.rail_charge_c(&hub.charge_kernels, &self.voltages, hub.node, u);
+        let hub = self.hub.as_mut().expect("checked above");
+        hub.c_rail = if c > 0.0 && c.is_finite() { c } else { 0.0 };
+        hub.esr_eff = if hub.c_rail > 0.0 { hub.esr_sq / (hub.c_rail * hub.c_rail) } else { 0.0 };
+    }
+
     /// One rail solve at `now` (Rails points 2, 5 and 6): advances SoC, solves
     /// the rail in the present regime, runs the regime rules (at most one
     /// transition) and holds the draws for the next interval. Returns the
@@ -1656,6 +1702,7 @@ impl PartitionedSolver {
     /// rail capacitor whose rail had not reached the setpoint, the charge
     /// the capacitors keep (`tie_exit`).
     fn solve_rail(&mut self, now: f64) -> Result<(f64, bool, Option<f64>), String> {
+        self.refresh_charge_kernels_c(Some(now));
         // SoC first, from the draws held at the last solve; a stepped hub
         // partition's part of them only until its step commits, then the
         // charge its own integrator moved (BATRAIL7, `settle_hub_bills`).

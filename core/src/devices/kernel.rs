@@ -602,6 +602,26 @@ impl<K: DeviceKernel> Placed<K> {
         (v, e)
     }
 
+    /// As a charged direct device of a hub rail (BATRAIL18, N13 ruling):
+    /// `sum dq_t/dv_s` over its rail terminals `t, s`, every rail terminal
+    /// at `u`, the others at the published voltages.
+    pub(crate) fn rail_charge_c(&self, voltages: &[f64], rail: usize, u: f64) -> f64 {
+        let mut v = self.voltages_global(voltages);
+        let on = |t: usize| self.pins[t].node == rail;
+        for t in (0..K::T).filter(|&t| on(t)) {
+            v[t] = u;
+        }
+        let mut e = Eval::ZERO;
+        self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: true, charge: true }, &mut e);
+        let mut c = 0.0;
+        for t in (0..K::T).filter(|&t| on(t)) {
+            for s in (0..K::T).filter(|&s| on(s)) {
+                c += e.c[t][s];
+            }
+        }
+        c
+    }
+
     /// As a direct device of a hub rail (N11 item 1): its current drawn
     /// from the rail, the sum of its rail terminals', with every rail
     /// terminal at `u` and the others at the published voltages, and that
@@ -1355,6 +1375,20 @@ impl KernelSet {
             }
         });
         out
+    }
+
+    /// BATRAIL18 (N13 ruling): the rail capacitance `dq/du` of the direct
+    /// rail devices `devices` (ascending device indices) with every rail
+    /// terminal at `u` and the others at the published voltages, summed
+    /// over their rail terminals' charges ([`Placed::rail_charge_c`]).
+    pub(crate) fn rail_charge_c(&self, devices: &[u32], voltages: &[f64], rail: usize, u: f64) -> f64 {
+        let mut c = 0.0;
+        for_each_kernel!(self, p => {
+            if devices.binary_search(&p.device).is_ok() {
+                c += p.rail_charge_c(voltages, rail, u);
+            }
+        });
+        c
     }
 
     /// The draw of the direct rail devices `devices` (ascending device

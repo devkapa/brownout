@@ -2021,25 +2021,64 @@ fn cell_rail_charge_board(k: bool, to: usize, c: f64, c1: f64) -> Program {
     program(4, vec![battery(0, 1, 0, 5.0, 0.5), resistor(1, 1, 3, 220.0), capacitor(2, 3, 0, 1e-6), charge, source(4, 2, 0, 3.0), thermal_of(3)])
 }
 
+/// BATRAIL18 (N13 ruling): the coupled two-pole hand model of
+/// [`cell_rail_charge_board`] under ruling R124, the rail `u` a state of the
+/// cell and the charge (`C(u) du/dt = (E - u) / r - (u - v3) / 220`, `C(u)
+/// = c + 2 c1 (u - v_to)`), the RC's node `v3` the other (`dv3/dt = (u -
+/// v3) / 220 uF`), from rest (both 0 V); where `C(u)` is not positive (a
+/// charge to the 3 V source with `c1` 0.2 uF/V below 0.5 V) the rail has no
+/// capacitor to integrate and is algebraic, `u = (E 220 + r v3) / 220.5`, as
+/// the engine's (`refresh_charge_kernels_c`). RK4 at 1 ns. Returns `(u,
+/// du/dt)` at each of `times` (ascending).
+fn cell_rail_charge_hand(to: usize, c: f64, c1: f64, times: &[f64]) -> Vec<(f64, f64)> {
+    let (e, r, r1, c2) = (5.0, 0.5, 220.0, 1e-6);
+    let vo = if to == 2 { 3.0 } else { 0.0 };
+    let cap = |u: f64| c + 2.0 * c1 * (u - vo);
+    let alg = |v3: f64| (e * r1 + r * v3) / (r1 + r);
+    let du = |u: f64, v3: f64| if cap(u) > 0.0 { ((e - u) / r - (u - v3) / r1) / cap(u) } else { 0.0 };
+    let f = |y: [f64; 2]| [du(y[0], y[1]), (y[0] - y[1]) / (r1 * c2)];
+    let (mut y, mut t, h) = ([0.0f64, 0.0f64], 0.0f64, 1e-9f64);
+    let mut out = Vec::new();
+    for &at in times {
+        while t < at {
+            if cap(y[0]) <= 0.0 {
+                y[0] = alg(y[1]);
+            }
+            let hs = h.min(at - t);
+            let k1 = f(y);
+            let k2 = f([y[0] + hs / 2.0 * k1[0], y[1] + hs / 2.0 * k1[1]]);
+            let k3 = f([y[0] + hs / 2.0 * k2[0], y[1] + hs / 2.0 * k2[1]]);
+            let k4 = f([y[0] + hs * k3[0], y[1] + hs * k3[1]]);
+            for j in 0..2 {
+                y[j] += hs / 6.0 * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
+            }
+            t += hs;
+        }
+        out.push((y[0], f(y)[0]));
+    }
+    out
+}
+
 #[test]
 fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin() {
     // N13 item 1, the cell: a charged kernel with every pin fixed and one on
     // a cell's hub rail (the rail to ground, and the rail to a 3 V source)
-    // is a direct device of the rail. A cell's rail is algebraic and its
-    // catalog rail capacitor follows it (`publish_fixed_pair_capacitors`:
-    // `C dV/dt` of the rail as published, the rail's end-of-step slope where
-    // nothing models it between solves, R165): the kernel's charge current
-    // is `C(v)` times the same rate (`kernel_rail_rate`,
-    // `RailState::rail_slope`). Against the twin at six host cadences:
-    // every voltage and current within W0 (1e-4 V + 1e-3, 1e-6 A + 1e-3),
-    // its `elementI` the twin capacitor's; a nonlinear charge (`c1` 0.2
-    // uF/V) as `C(v) / c` of the linear one's at every stop (the charge
-    // never loads the cell's rail, so the two runs are one to the bit); its
-    // heat `(v1 - v_to) i`; and the rail against the closed form (the cell
-    // into 220.5 ohm and 1 uF) within W0. Before N13 it declined
-    // (`KERNEL_DECLINE_DIRECT`).
+    // is a direct device of the rail. BATRAIL18 (N13 ruling, R124): a
+    // cell's rail capacitance is a state of the rail, and the charge joins
+    // it as its twin rail capacitor does: a plain capacitor kernel is one of
+    // the rail capacitors (`rail_capacitor_kernel`), a nonlinear charge adds
+    // its `C(u)` to `c_rail` at each solve (`refresh_charge_kernels_c`), its
+    // current `C(v)` times the segment's charge slope (`kernel_rail_rate`).
+    // Against the twin at six host cadences: every voltage and current
+    // within W0 (1e-4 V + 1e-3, 1e-6 A + 1e-3), its `elementI` the twin
+    // capacitor's; its heat `(v1 - v_to) i`; and the rail and the charge
+    // current, linear and nonlinear (`c1` 0.2 uF/V), against the coupled
+    // two-pole hand model (`cell_rail_charge_hand`: the cell, the charge and
+    // the 220 ohm / 1 uF RC from rest) within W0. Before R124 the rail was
+    // algebraic, so a nonlinear charge never loaded it and read `C(v) / c`
+    // of the linear one's to the bit, and the rail was the RC's closed form.
+    // Before N13 it declined (`KERNEL_DECLINE_DIRECT`).
     let c = 1e-6;
-    let tau = 220.5e-6;
     let mut worst = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     // `stepped`: the RC forced to step, so nothing models the rail between
     // its solves and the rate is the last move's (the rail's anchor), not
@@ -2069,35 +2108,30 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin()
                     assert!((x - y).abs() <= w0, "to {to} host {host:e} at {t:e}: device {d}: {x:e} against the twin's {y:e}");
                 }
             }
-            assert_eq!(k.len(), nl.len(), "to {to} host {host:e}: the nonlinear run's stops");
-            for ((t, va, ia), (_, vn, inl)) in k.iter().zip(&nl) {
-                assert_eq!(va, vn, "to {to} host {host:e} at {t:e}: the charge does not load the cell's rail");
-                let want = (c + 2.0 * 2e-7 * (va[1] - vo)) / c * ia[3];
-                assert!((inl[3] - want).abs() <= 1e-12 * want.abs() + 1e-18, "to {to} host {host:e} at {t:e}: nonlinear {:e} against C(v)/c of the linear {want:e}", inl[3]);
-            }
-            // The rail against the closed form: `v3 = E (1 - e^(-t/tau))`
-            // through 220.5 ohm, the rail `E - 0.5 (E - v3) / 220.5`.
-            // Its charge current against `c du/dt` of that rail.
-            for (t, v, i) in &k {
-                let v3 = 5.0 * (1.0 - (-t / tau).exp());
-                let u = 5.0 - 0.5 * (5.0 - v3) / 220.5;
+            // The rail against the hand model, and the charge current
+            // against `C(u) du/dt` of it, linear and nonlinear.
+            for (run, c1) in [(&k, 0.0), (&nl, 2e-7)] {
+            let times: Vec<f64> = run.iter().map(|s| s.0).collect();
+            let hand = cell_rail_charge_hand(to, c, c1, &times);
+            for ((t, v, i), &(u, du)) in run.iter().zip(&hand) {
                 let w0 = 1e-4 + 1e-3 * u;
                 worst.2 = worst.2.max((v[1] - u).abs() / w0);
-                assert!((v[1] - u).abs() <= w0, "to {to} stepped {stepped} host {host:e} at {t:e}: the rail {} against {u}", v[1]);
+                assert!((v[1] - u).abs() <= w0, "to {to} stepped {stepped} c1 {c1:e} host {host:e} at {t:e}: the rail {} against the hand model's {u}", v[1]);
                 // Stepped, the published rate is the rail's slope at the end
                 // of the hub's last step (R165, N15: `rail_end_slope`), the
                 // twin's too; before N15 it was the chord over the rail's
                 // last move, which lagged the tangent by about `h / 2 tau`
                 // of a step `h` (55 % at the end, inside the floor). W0 on
                 // both paths.
-                let iq = c * 0.5 / 220.5 * 5.0 / tau * (-t / tau).exp();
+                let iq = (c + 2.0 * c1 * (u - vo)) * du;
                 let w0 = 1e-6 + 1e-3 * iq.abs();
                 if stepped {
                     worst.4 = worst.4.max((i[3] - iq).abs() / iq.abs());
                 } else {
                     worst.3 = worst.3.max((i[3] - iq).abs() / w0);
                 }
-                assert!((i[3] - iq).abs() <= w0, "to {to} stepped {stepped} host {host:e} at {t:e}: the kernel's {:e} against c du/dt {iq:e}", i[3]);
+                assert!((i[3] - iq).abs() <= w0, "to {to} stepped {stepped} c1 {c1:e} host {host:e} at {t:e}: the kernel's {:e} against C(u) du/dt {iq:e}", i[3]);
+            }
             }
             let moving = k.iter().filter(|s| s.2[3] != 0.0).count();
             println!("N13 item 1 cell to {to} stepped {stepped} host {host:e}: {} stops, {moving} with a charge current; end kernel {:e} twin {:e}", k.len(), k.last().unwrap().2[3], twin.last().unwrap().2[3]);
@@ -2300,7 +2334,7 @@ fn n14_a_nonlinear_charge_on_a_bench_supplys_rail_still_declines() {
 
 #[test]
 fn n17_in_exact_mode_a_charge_on_a_bench_supplys_rail_sits_in_the_rails_partition_never_at_the_direct_guard() {
-    // N17 item 4 (N16V): `psu_rail_capacitor_kernel` reads `!t.exact`,
+    // N17 item 4 (N16V): `rail_capacitor_kernel` reads `!t.exact`,
     // which the guard before N16 did not. In exact mode the rail is a free
     // node, so it is in a partition and the kernel with it: the guard's
     // `None` branch (no pin in a partition) never sees a kernel on the rail
