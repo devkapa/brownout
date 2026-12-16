@@ -341,40 +341,17 @@ where
         limit(&mut x, None);
     }
     debug_assert!(rows.iter().all(|&r| (r as usize) < n));
-    // The current scales, on the stack for a small partition (W3-T2f: an
-    // allocation per checked solve was a measurable share of the check's
-    // cost on the SAP-1's LED partitions); a large one sizes `heap` at its
-    // first check, and most solves pass on a step below `NEWTON_ABS` and
-    // never check (below).
-    let mut heap: Vec<f64> = Vec::new();
+    // W3-T7: `solve_limited_on`'s loop, and at a passing step within
+    // `NEWTON_ABS` its polish; at a passing step past it the restamp, its
+    // residual rows and the polish first (W3-T6, below). Only a polish that
+    // does not settle goes out of line to judge KCL and iterate on
+    // (`checked_from`), so the loop every solve runs holds no state of the
+    // check's (W3-T6 kept it in the loop: ~+26 ops an iteration).
     let mut iterations = 0u32;
-    // W3-T5: whether a passing iterate has failed the KCL check. The solve
-    // about it that follows is the polish the unchecked solve would have
-    // returned, so from then on a point that passes is the answer as it
-    // stands, not polished again: a polish that satisfies KCL is returned
-    // bit for bit as `solve_keeping_factors_on` returns it (the SAP-1's LED
-    // partitions at load), and one that does not iterates on (fixture 128).
-    let mut failed = false;
-    // W3-T6: the stamp about `x` that failed the check, which the next
-    // iteration factors instead of stamping again, and an iterate already
-    // solved (its factors, and whether `limit` moved it): the polish of a
-    // passing iterate that failed its check. Every other iteration is
-    // `iterate`, the unchecked solve's own.
-    let mut restamped: Option<(Vec<f64>, Vec<f64>)> = None;
-    let mut next: Option<(Vec<f64>, lu::LuFactorization, bool)> = None;
     loop {
-        let (solved, factors, limited) = match next.take() {
-            Some(s) => s,
-            None => {
-                iterations += 1;
-                let (mut solved, factors) = match restamped.take() {
-                    Some((a, b)) => factor_solve(size, a, b, hub)?,
-                    None => iterate(size, &x, hub, &mut stamp)?,
-                };
-                let limited = !linear && limit(&mut solved, Some(&x));
-                (solved, factors, limited)
-            }
-        };
+        iterations += 1;
+        let (mut solved, factors) = iterate(size, &x, hub, &mut stamp)?;
+        let limited = !linear && limit(&mut solved, Some(&x));
         let mut converged = !forced_unconverged && !limited;
         for k in 0..n {
             let (new, old) = (solved[k], x[k]);
@@ -393,13 +370,10 @@ where
             // 1 uV, far inside `KCL_REL` i. Only a step the relative term
             // passed (0fe9f31's 10.6 mV at 11.3 V) is checked; the check run
             // on every passing step cost +0.2 % of the SAP-1's instructions.
-            // After a failed check (W3-T5, `failed`) a small step is the
-            // answer as it stands for the same reason, without the polish.
-            // (W3-T6: read on the passing iterate only, not on every one.)
             let small = solved[..n].iter().zip(&x[..n]).all(|(new, old)| (new - old).abs() <= NEWTON_ABS);
             x = solved;
             if small {
-                if !polish || failed {
+                if !polish {
                     return Ok((NewtonResult { x, iterations, converged: true }, factors));
                 }
                 iterations += 1;
@@ -412,7 +386,149 @@ where
             let mut a = vec![0.0; size * size];
             let mut b = vec![0.0; size];
             stamp(&x, &mut a, &mut b);
-            let mut stack = [0.0f64; KCL_STACK];
+            let mut res_stack = [(0.0f64, 0.0f64); KCL_STACK];
+            let mut res_heap: Vec<(f64, f64)> = Vec::new();
+            let res: &mut [(f64, f64)] = if rows.len() <= KCL_STACK {
+                &mut res_stack[..rows.len()]
+            } else {
+                res_heap.resize(rows.len(), (0.0, 0.0));
+                &mut res_heap
+            };
+            kcl_residuals(size, &a, &b, &x, rows, res);
+            if polish && iterations < max_iterations {
+                // W3-T6: the polish first. Whether `x` meets KCL decides only
+                // whether the polish `p` is the answer now (it does) or the
+                // next iterate (it does not, W3-T5), and a next iterate that
+                // passes within `NEWTON_ABS` of `x`, unlimited, is the answer
+                // as it stands: where `p` lands there the check cannot change
+                // the answer, its iterations or its factors, and is not
+                // judged. On the SAP-1 a quadratic Newton puts nearly every
+                // polish there, so the check's device currents (a law
+                // evaluation per junction) are rarely read.
+                iterations += 1;
+                let (mut p, p_factors) = factor_solve(size, a, b, hub)?;
+                let p_limited = limit(&mut p, Some(&x));
+                let settled = !forced_unconverged && !p_limited && p[..n].iter().zip(&x[..n]).all(|(new, old)| (new - old).abs() <= NEWTON_ABS);
+                if settled {
+                    return Ok((NewtonResult { x: p, iterations, converged: true }, p_factors));
+                }
+                return checked_from(size, n, x, factors, Pending::Polished(p, p_factors, p_limited), res, iterations, polish, forced_unconverged, max_iterations, hub, rows, &mut stamp, &mut limit, &mut currents);
+            }
+            return checked_from(size, n, x, factors, Pending::Stamped(a, b), res, iterations, polish, forced_unconverged, max_iterations, hub, rows, &mut stamp, &mut limit, &mut currents);
+        }
+        x = solved;
+        if iterations >= max_iterations {
+            return Ok((NewtonResult { x, iterations, converged: false }, factors));
+        }
+    }
+}
+
+/// What [`solve_checked_on`] hands [`checked_from`] with a passing iterate
+/// to judge: its polish, solved and not settled (and whether `limit` moved
+/// it), or, where no polish is taken, the restamp about it.
+enum Pending {
+    Polished(Vec<f64>, lu::LuFactorization, bool),
+    Stamped(Vec<f64>, Vec<f64>),
+}
+
+/// [`solve_checked_on`] from a passing iterate `x` (its factors `factors`)
+/// past [`NEWTON_ABS`] whose polish did not settle, or that takes no polish:
+/// `x` is judged on `res` (`kcl_residuals` of its restamp), and the
+/// iterations that follow a failed check run here. Out of line (W3-T7): on
+/// the SAP-1 a few solves in a thousand get here.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn checked_from<F, L, C>(size: usize, n: usize, mut x: Vec<f64>, factors: lu::LuFactorization, pending: Pending, res: &[(f64, f64)], mut iterations: u32, polish: bool, forced_unconverged: bool, max_iterations: u32, hub: Option<usize>, rows: &[u32], stamp: &mut F, limit: &mut L, currents: &mut C) -> Result<(NewtonResult, lu::LuFactorization), String>
+where
+    F: FnMut(&[f64], &mut [f64], &mut [f64]),
+    L: FnMut(&mut [f64], Option<&[f64]>) -> bool,
+    C: FnMut(&[f64], &mut [f64]),
+{
+    let linear = false;
+    // The current scales, on the stack for a small partition (W3-T2f: an
+    // allocation per checked solve was a measurable share of the check's
+    // cost on the SAP-1's LED partitions); a large one sizes `heap`.
+    let mut heap: Vec<f64> = Vec::new();
+    let mut stack = [0.0f64; KCL_STACK];
+    let met = {
+        let scale: &mut [f64] = if n <= KCL_STACK {
+            &mut stack[..n]
+        } else {
+            heap.resize(n, -1.0);
+            &mut heap
+        };
+        kcl_judged(&x, rows, res, scale, currents)
+    };
+    // W3-T5: a passing iterate has failed the KCL check. The solve about it
+    // that follows is the polish the unchecked solve would have returned, so
+    // from then on a point that passes is the answer as it stands, not
+    // polished again: a polish that satisfies KCL is returned bit for bit as
+    // `solve_keeping_factors_on` returns it (the SAP-1's LED partitions at
+    // load), and one that does not iterates on (fixture 128).
+    // W3-T6: the stamp about `x` that failed the check, which the next
+    // iteration factors instead of stamping again, and an iterate already
+    // solved (its factors, and whether `limit` moved it): the polish of a
+    // passing iterate that failed its check. Every other iteration is
+    // `iterate`, the unchecked solve's own.
+    let mut restamped: Option<(Vec<f64>, Vec<f64>)> = None;
+    let mut next: Option<(Vec<f64>, lu::LuFactorization, bool)> = None;
+    match pending {
+        Pending::Polished(p, p_factors, p_limited) => {
+            if met {
+                return Ok((NewtonResult { x: p, iterations, converged: true }, p_factors));
+            }
+            next = Some((p, p_factors, p_limited));
+        }
+        Pending::Stamped(a, b) => {
+            if met {
+                if polish {
+                    iterations += 1;
+                    let (mut polished, polish_factors) = factor_solve(size, a, b, hub)?;
+                    limit(&mut polished, Some(&x));
+                    return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
+                }
+                return Ok((NewtonResult { x, iterations, converged: true }, factors));
+            }
+            if iterations >= max_iterations {
+                return Ok((NewtonResult { x, iterations, converged: false }, factors));
+            }
+            restamped = Some((a, b));
+        }
+    }
+    drop(factors);
+    // From here a passing iterate is the answer as it stands (W3-T5): a step
+    // within `NEWTON_ABS` without a check, one past it when it meets KCL.
+    loop {
+        let (solved, factors, limited) = match next.take() {
+            Some(s) => s,
+            None => {
+                iterations += 1;
+                let (mut solved, factors) = match restamped.take() {
+                    Some((a, b)) => factor_solve(size, a, b, hub)?,
+                    None => iterate(size, &x, hub, stamp)?,
+                };
+                let limited = !linear && limit(&mut solved, Some(&x));
+                (solved, factors, limited)
+            }
+        };
+        let mut converged = !forced_unconverged && !limited;
+        for k in 0..n {
+            let (new, old) = (solved[k], x[k]);
+            if (new - old).abs() > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
+                converged = false;
+            }
+        }
+        if converged {
+            let small = solved[..n].iter().zip(&x[..n]).all(|(new, old)| (new - old).abs() <= NEWTON_ABS);
+            x = solved;
+            if small {
+                return Ok((NewtonResult { x, iterations, converged: true }, factors));
+            }
+            // The restamp about the passing iterate: the next iteration's
+            // stamp when it does not meet KCL.
+            let mut a = vec![0.0; size * size];
+            let mut b = vec![0.0; size];
+            stamp(&x, &mut a, &mut b);
             let mut res_stack = [(0.0f64, 0.0f64); KCL_STACK];
             let mut res_heap: Vec<(f64, f64)> = Vec::new();
             let res: &mut [(f64, f64)] = if rows.len() <= KCL_STACK {
@@ -428,37 +544,9 @@ where
                 heap.resize(n, -1.0);
                 &mut heap
             };
-            if polish && !failed && iterations < max_iterations {
-                // W3-T6: the polish first. Whether `x` meets KCL decides only
-                // whether the polish `p` is the answer now (it does) or the
-                // next iterate (it does not, W3-T5), and a next iterate that
-                // passes within `NEWTON_ABS` of `x`, unlimited, is the answer
-                // as it stands: where `p` lands there the check cannot change
-                // the answer, its iterations or its factors, and is not
-                // judged. On the SAP-1 a quadratic Newton puts nearly every
-                // polish there, so the check's device currents (a law
-                // evaluation per junction) are rarely read.
-                iterations += 1;
-                let (mut p, p_factors) = factor_solve(size, a, b, hub)?;
-                let p_limited = limit(&mut p, Some(&x));
-                let settled = !forced_unconverged && !p_limited && p[..n].iter().zip(&x[..n]).all(|(new, old)| (new - old).abs() <= NEWTON_ABS);
-                if settled || kcl_judged(&x, rows, res, scale, &mut currents) {
-                    return Ok((NewtonResult { x: p, iterations, converged: true }, p_factors));
-                }
-                failed = true;
-                next = Some((p, p_factors, p_limited));
-                continue;
-            }
-            if kcl_judged(&x, rows, res, scale, &mut currents) {
-                if polish && !failed {
-                    iterations += 1;
-                    let (mut polished, polish_factors) = factor_solve(size, a, b, hub)?;
-                    limit(&mut polished, Some(&x));
-                    return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
-                }
+            if kcl_judged(&x, rows, res, scale, currents) {
                 return Ok((NewtonResult { x, iterations, converged: true }, factors));
             }
-            failed = true;
             if iterations >= max_iterations {
                 return Ok((NewtonResult { x, iterations, converged: false }, factors));
             }
