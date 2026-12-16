@@ -1682,6 +1682,84 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_max_exp_line_rate_matches_direct_stepping_across_its_hand_overs_and_does_not_depend_on_where_it_is_closed() {
+        // RAMP24: `StressDrive::MaxExpLin` (a pot on a ramping CC segment)
+        // against classic's rule stepped directly at 20 ns: `max(k0 V0^2, k1
+        // V1^2) - c` read at each step's midpoint (tie to cw), floored bleed.
+        // Case 0: two relaxations onto rising lines whose larger rate hands
+        // over twice while positive (cw -> ccw near 4 ms, back near 33 ms,
+        // both roots of `q0 V0 - q1 V1`). Case 1: ramp forms, cw falling
+        // through 0 V and on negative, so cw hands to ccw (near 3.5 ms, at a
+        // bleed) and back near 53 ms through the root of `q0 V0 + q1 V1`.
+        // Thresholds fall between and after the hand-overs. Each case is
+        // checked to be one where either single rate integrates to a
+        // different `S` and reach, so neither can stand for the max.
+        let (c, recovery) = (1.0, 0.3);
+        let el = |e: ExpVoltage, m: f64| ExpLinVoltage { e, m };
+        let cases = [
+            ([1.0 / 0.49, 1.0 / 0.49], [el(ExpVoltage::new(0.65, 1.0, 5e-3, 0.0), 15.5), el(ExpVoltage::new(1.0, 0.3, 5e-3, 0.0), 5.0)], [0.03, 0.1]),
+            ([1.0 / 0.49, 0.6 / 0.49], [el(ExpVoltage::ramp(0.9, 0.2, 4e-3, 0.0), -30.0), el(ExpVoltage::ramp(0.8, -0.1, 4e-3, 0.0), 5.0)], [0.012, 0.024]),
+        ];
+        for (n, &(k, v, thresholds)) in cases.iter().enumerate() {
+            let drive = MaxExpLinRate::drive(k, c, recovery, v).expect("one frame");
+            assert!(matches!(drive, StressDrive::MaxExpLin(_)), "case {n}: {drive:?}");
+            let (t0, t1, s0) = (1e-3f64, 6e-2f64, 0.002f64);
+            let h = 2e-8f64;
+            let steps = ((t1 - t0) / h).round() as u64;
+            let mids = [t0 + 0.37 * (t1 - t0), t0 + 0.61 * (t1 - t0), t0 + 0.93 * (t1 - t0)];
+            // [the max, cw alone, ccw alone]
+            let (mut s, mut reach, mut at_mids) = ([s0; 3], [[None; 2]; 3], [0.0; 3]);
+            let (mut hand_overs, mut last) = (0, None);
+            for j in 0..steps {
+                let t = t0 + j as f64 * h;
+                for (i, &m) in mids.iter().enumerate() {
+                    if (t - m).abs() < 0.5 * h {
+                        at_mids[i] = s[0];
+                    }
+                }
+                let (v0, v1) = (v[0].at(t + 0.5 * h), v[1].at(t + 0.5 * h));
+                let (r0, r1) = (k[0] * v0 * v0, k[1] * v1 * v1);
+                let larger = usize::from(r0 < r1);
+                if last.is_some_and(|l| l != larger) {
+                    hand_overs += 1;
+                }
+                last = Some(larger);
+                for (w, rate) in [r0.max(r1) - c, r0 - c, r1 - c].into_iter().enumerate() {
+                    let before = s[w];
+                    s[w] = if rate > 0.0 { before + rate * h } else { (before - recovery * h).max(0.0) };
+                    for (x, &thr) in thresholds.iter().enumerate() {
+                        if reach[w][x].is_none() && s[w] >= thr {
+                            reach[w][x] = Some(t + h * (thr - before) / (s[w] - before));
+                        }
+                    }
+                }
+            }
+            assert_eq!(hand_overs, 2, "case {n}: the larger rate hands over twice in the run");
+            for w in [1, 2] {
+                assert!((s[w] - s[0]).abs() > 1e-3, "case {n}: a single rate ({w}) integrates to {} like the max {}", s[w], s[0]);
+                assert_ne!(reach[w], reach[0], "case {n}: a single rate ({w}) reaches like the max");
+            }
+            let got = drive.value_after(s0, t0, t1);
+            assert!((got - s[0]).abs() < 1e-7 + 1e-6 * s[0].abs(), "case {n}: closed form {got}, direct {}", s[0]);
+            for (i, &m) in mids.iter().enumerate() {
+                let at_mid = drive.value_after(s0, t0, m);
+                assert!((at_mid - at_mids[i]).abs() < 1e-7 + 1e-6 * at_mids[i].abs(), "case {n}: closed form at {m}: {at_mid}, direct {}", at_mids[i]);
+                let split = drive.value_after(at_mid, m, t1);
+                assert!((split - got).abs() < 1e-12 * (1.0 + got.abs()), "case {n}: split at {m}: {split} vs {got}");
+            }
+            for (x, &thr) in thresholds.iter().enumerate() {
+                let direct = reach[0][x].expect("every threshold is reached in the run");
+                let when = drive.time_to_reach(s0, t0, thr).expect("reaches");
+                assert!((when - direct).abs() < 1e-8, "case {n}: closed form reaches {thr} at {when}, direct at {direct}");
+                for &m in mids.iter().filter(|&&m| m < when) {
+                    let later = drive.time_to_reach(drive.value_after(s0, t0, m), m, thr).expect("reaches");
+                    assert!((later - when).abs() < 1e-12 * when, "case {n}: reach of {thr} split at {m}: {later} vs {when}");
+                }
+            }
+        }
+    }
+
     /// The resistor/fuse/LED recoveries and thresholds, as the README's
     /// constants table gives them (SE:120-122 and PA/SC): used only to pin
     /// expected values, the per-kind drives are G2a's.
