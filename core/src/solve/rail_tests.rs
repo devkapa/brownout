@@ -3792,6 +3792,46 @@ fn exact_mode_starts_a_battery_rail_capacitor_discharged_and_charges_it_through_
 }
 
 #[test]
+fn a_cell_rail_capacitor_starts_discharged_and_charges_through_r_in_every_mode() {
+    // Ruling R124: a cell's rail capacitor is a state of the rail's own
+    // dynamics, so default mode and forceStepped start it discharged and
+    // charge it through the cell's r as exact mode and classic do (BATRAIL10:
+    // fixtures 77 and 78 loaded the rail at its DC value and led exact mode's
+    // every 555 edge by r C_rail = 2 ohm x 22 uF = 44 us). A 5 V cell of 2 ohm,
+    // 22 uF and 1 kohm: a Thevenin RC toward 5 x 1000 / 1002 V with tau =
+    // (2 || 1000) x 22 uF = 43.9 us. At load the rail is the 1 ps seed (E/r
+    // into C/1e-12 S), and at every stop of the power-up, inside tau and after
+    // it, each mode reads exact mode's rail, cell current and capacitor current
+    // within W0, and the rail within 1 % of the hand value (the backward-Euler
+    // steps' own error, under 0.2 % here).
+    let devices = || vec![battery(0, 1, 0, 5.0, 2.0), capacitor(1, 1, 0, 22e-6, 0.0), resistor(2, 1, 0, 1e3)];
+    let (vth, tau) = (5.0 * 1e3 / 1002.0, (2.0 * 1e3 / 1002.0) * 22e-6);
+    let mut ex = Rig::load(&exact(program(2, devices()))).unwrap();
+    let stepped = {
+        let mut p = program(2, devices());
+        p.options.force_stepped = true;
+        p
+    };
+    for (mode, p) in [("default", program(2, devices())), ("forceStepped", stepped)] {
+        let mut rig = Rig::load(&p).unwrap();
+        close(rig.v(1), 5.0 / 2.0 * 1e-12 / 22e-6, 1e-9, &format!("{mode}: the rail at load, at the discharged capacitor"));
+        let mut ex2 = Rig::load(&exact(program(2, devices()))).unwrap();
+        for t in [2.5e-6, 1e-5, 2.2e-5, 4.4e-5, 1e-4, 2.5e-4, 1e-3] {
+            rig.advance(t).unwrap();
+            ex2.advance(t).unwrap();
+            let at = format!("{mode} at {t:e}");
+            close(rig.v(1), ex2.v(1), 1e-4 + 1e-3 * ex2.v(1).abs(), &format!("{at}: the rail against exact mode"));
+            close(rig.i(0), ex2.i(0), 1e-9 + 1e-3 * ex2.i(0).abs(), &format!("{at}: the cell's current against exact mode"));
+            close(rig.i(1), ex2.i(1), 1e-9 + 1e-3 * ex2.i(1).abs(), &format!("{at}: the rail capacitor's current against exact mode"));
+            let hand = vth * (1.0 - (-t / tau).exp());
+            close(rig.v(1), hand, 0.01 * hand, &format!("{at}: the rail against the hand RC"));
+        }
+    }
+    ex.advance(1e-3).unwrap();
+    close(ex.v(1), vth, 1e-4 + 1e-3 * vth, "exact mode settled at the Thevenin rail");
+}
+
+#[test]
 fn exact_mode_enters_cc_at_a_load_step_that_lands_on_a_committed_step() {
     // The same rule at a later solve: {5 V, 0.1 A} with 100 uF and 100 ohm,
     // settled in CV, and 50 ohm switched in at 10 ms, where the host's
