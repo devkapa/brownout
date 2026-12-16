@@ -41,6 +41,7 @@
 pub mod audio;
 pub mod battery;
 pub mod diode;
+pub mod hcsr04;
 pub mod ics;
 pub(crate) mod kernel;
 pub mod led;
