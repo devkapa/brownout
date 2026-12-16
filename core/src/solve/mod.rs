@@ -775,7 +775,7 @@ pub trait PartitionSolver {
     fn collect_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
         let _ = now;
         out.clear();
-        channel <= 4
+        channel < crate::slow::failures::RECORD_CHANNELS
     }
 
     /// The W1g device state (thermal, PTC) of `device` at `now`, or `None`

@@ -3033,7 +3033,8 @@ impl PartitionedSolver {
 
     /// `bo_engine_records` (C ABI): channel 0 the failures in latch order,
     /// an `output_sag` projected to `now` (point 9, "Record"); 1 the Rust
-    /// warnings in latch order; 2 the tripped PTCs; 3 the latch log, taken.
+    /// warnings in latch order; 2 the tripped PTCs; 3 the latch log, taken; 4 the
+    /// resistor overload stress (W3R7).
     pub(super) fn slow_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
         out.clear();
         let push = |out: &mut Vec<f64>, r: &LatchRecord| out.extend([r.device as f64, r.code as f64, r.pin as f64, r.since, r.value, r.limit, r.aux]);
