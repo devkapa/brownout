@@ -2619,6 +2619,103 @@ fn psunl2_a_charge_on_a_bench_supplys_rail_to_a_moving_node_still_declines() {
     assert!(Engine::load(&still).is_ok());
 }
 
+/// PSUNL5 (N21 item 2.4, a ramping far node): the reference for the charge
+/// pair `q = c v + c1 v^2` from the bench supply's rail (50 V, 20 mA: CC
+/// throughout) to node 2, which a pulse source with resolved ramps moves
+/// (`vf(t)`, piecewise linear): direct stepping of `C(vd) dvd/dt = I_lim -
+/// G (vd + vf)` (the pair carries `I_lim - G u`; the rail `u = vd + vf` is
+/// what gains `vf'`) by RK4 at `h` and `h / 2`, cut at every ramp
+/// corner, Richardson-extrapolated (`(16 y_h/2 - y_h) / 15`). Returns
+/// `(rail, kernel current)` at each stop and the largest `|y_h - y_h/2|`.
+fn psu_rail_ramp_truth(params: &[f64], c: f64, c1: f64, stops: &[f64]) -> (Vec<(f64, f64)>, f64) {
+    let (i_lim, g) = (0.02, 1.0 / 1e3 + NODE_RSHUNT_G);
+    let pulse = crate::devices::sources::Pulse::from_params(params);
+    let vf = |t: f64| pulse.voltage_at(t);
+    let corners: Vec<f64> = {
+        let (td, tr, tf, pw, per) = (params[2], params[3], params[4], params[5], params[6]);
+        let mut out = Vec::new();
+        let mut k = 0.0;
+        while td + k * per <= *stops.last().unwrap() {
+            let b = td + k * per;
+            out.extend([b, b + tr, b + tr + pw, b + tr + pw + tf]);
+            k += 1.0;
+        }
+        out
+    };
+    let run = |h: f64| {
+        let (mut t, mut vd) = (0.0f64, 0.0f64);
+        let mut out = Vec::new();
+        let mut ends: Vec<f64> = corners.iter().chain(stops).copied().filter(|&x| x > 0.0).collect();
+        ends.sort_by(f64::total_cmp);
+        ends.dedup();
+        for &end in &ends {
+            // Smooth between corners: `vf` is one line here.
+            let f = |t: f64, vd: f64| (i_lim - g * (vd + vf(t))) / (c + 2.0 * c1 * vd);
+            let n = ((end - t) / h).ceil().max(1.0);
+            let dt = (end - t) / n;
+            for _ in 0..n as usize {
+                let k1 = f(t, vd);
+                let k2 = f(t + 0.5 * dt, vd + 0.5 * dt * k1);
+                let k3 = f(t + 0.5 * dt, vd + 0.5 * dt * k2);
+                let k4 = f(t + dt, vd + dt * k3);
+                vd += dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+                t += dt;
+            }
+            t = end;
+            if stops.contains(&end) {
+                let u = vd + vf(t);
+                out.push((u, i_lim - g * u));
+            }
+        }
+        out
+    };
+    let (a, b) = (run(2e-7), run(1e-7));
+    let spread = a.iter().zip(&b).map(|(x, y)| (x.0 - y.0).abs().max((x.1 - y.1).abs())).fold(0.0, f64::max);
+    (a.iter().zip(&b).map(|(x, y)| ((16.0 * y.0 - x.0) / 15.0, (16.0 * y.1 - x.1) / 15.0)).collect(), spread)
+}
+
+#[test]
+fn psunl5_a_charge_on_a_bench_supplys_rail_to_a_ramping_node_follows_direct_stepping() {
+    // N21 item 2.4 for a far node a resolved ramp moves (PSUNL5): a pulse
+    // source (0 to 3 V, 0.2 ms ramps, 1 ms period) on the charge pair's far
+    // pin. The pair adds `C(vd) vf'` to the rail's CC drive (up to 15 mA of
+    // the 20 mA limit), so the rail is an exponential onto a shifted level
+    // and the pair's voltage an exponential onto a line, segment by segment
+    // (`ramp_seg_volts`). Before PSUNL5 it declined DIRECT. Judged against
+    // direct fine stepping (`psu_rail_ramp_truth`) within W0 at host stops
+    // 1 ms, 1/60 s and 0.1 s to 0.2 s, rail and kernel current; the kernel
+    // heats by `vd i` at each stop. The 2.2 junction-law board and the
+    // three-terminal one stay to a still node (not built for a ramp).
+    let pulse_params = vec![0.0, 3.0, 1e-4, 2e-4, 2e-4, 2e-4, 1e-3];
+    let mut p = psu_rail_charge_board(true, 50.0, 2, 2e-7);
+    p.devices[3] = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: pulse_params.clone(), blob: vec![0.0] };
+    p.digital_slot_count = 1;
+    let t_end = 0.2;
+    let mut worst = (0.0f64, 0.0f64);
+    for host in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut stops = Vec::new();
+        let mut t = 0.0f64;
+        while t < t_end {
+            t = (t + host).min(t_end);
+            stops.push(t);
+        }
+        let (truth, spread) = psu_rail_ramp_truth(&pulse_params, 1e-6, 2e-7, &stops);
+        assert!(spread < 1e-6, "host {host:e}: the reference's own spread {spread:e}");
+        let mut e = Engine::load(&p).expect("a charge pair to a ramping node on a bench supply's rail loads");
+        for (&s, &(u, i)) in stops.iter().zip(&truth) {
+            e.advance(s).expect("advances");
+            let (got_u, got_i) = (e.voltages()[1], e.currents()[2]);
+            let (wu, wi) = ((got_u - u).abs() / (1e-4 + 1e-3 * u.abs()), (got_i - i).abs() / (1e-9 + 1e-3 * i.abs()));
+            worst = (worst.0.max(wu), worst.1.max(wi));
+            assert!(wu <= 1.0 && wi <= 1.0, "host {host:e} at {s:e}: rail {got_u} against {u}, kernel {got_i:e} against {i:e}");
+            let vd = got_u - e.voltages()[2];
+            let heat = thermal_power(&mut e, 2, s).expect("the kernel heats");
+            assert!((heat - vd * got_i).abs() <= 1e-9 * (vd * got_i).abs() + 1e-12, "host {host:e} at {s:e}: heat {heat:e} against vd i {:e}", vd * got_i);
+        }
+    }
+    println!("PSUNL5 2.4 ramp: worst W0 shares (rail, current) {worst:?}");
+}
+
 /// PSUNL3: the PSUNL2 runs go to 0.2 s, so the 1/60 s and 0.1 s host
 /// cadences stop past the 1 ms the 2.1 runs end at (12 and 2 stops).
 const PSU_RAIL_T_END: f64 = 0.2;

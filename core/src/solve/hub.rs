@@ -1389,6 +1389,10 @@ impl PartitionedSolver {
     /// The band and the secant are in the rail's own voltage: the pair's
     /// rail row `dq_r/dv_r` (`KernelSet::rail_charge`), so a kernel of
     /// three or more terminals reads the same way (item 2.3).
+    /// PSUNL6 (item 2.4): with its other pins where they stand, that is the
+    /// pair's own voltage; a far pin a ramp moves turns the secant's
+    /// direction to the pair's (`travel`) and its band to a watch of its own
+    /// (`rail_charge_band`).
     fn refresh_rail_charge_pairs(&mut self, now: f64) -> Result<(), String> {
         if self.rail_charge_pairs.is_empty() {
             return Ok(());
@@ -1396,14 +1400,19 @@ impl PartitionedSolver {
         let Some(hub) = self.hub.as_ref() else { return Ok(()) };
         let seg = hub.state.cap_seg.as_ref().filter(|_| hub.state.reg == Regime::Cc);
         let seg_u = seg.map(|s| s.at(now));
-        let travel = seg.map_or(0.0, |s| {
-            let r = s.charge_slope_at(now);
-            if r > 0.0 { 1.0 } else if r < 0.0 { -1.0 } else { 0.0 }
-        });
+        let rate = seg.map(|s| s.charge_slope_at(now));
         let node = hub.node;
         for j in 0..self.rail_charge_pairs.len() {
             let (k, d, _) = self.rail_charge_pairs[j];
             let cap = &self.fixed_pair_capacitors[k as usize];
+            // PSUNL6 (N21 item 2.4): the direction the pair's own voltage
+            // travelled, the rail's less its far pin's (a ramp's slope over
+            // the step ending here; 0 on a still node).
+            let travel = rate.map_or(0.0, |r| {
+                let far = if cap.nodes.0 == node { cap.nodes.1 } else { cap.nodes.0 };
+                let r = r - self.wave.node_rate_ending(far, now);
+                if r > 0.0 { 1.0 } else if r < 0.0 { -1.0 } else { 0.0 }
+            });
             // The rail where the pair's charge stands (PSUNL2 item 2.3: its
             // rail terminal's; every other terminal is still).
             let x = seg_u.unwrap_or_else(|| {
@@ -1457,13 +1466,56 @@ impl PartitionedSolver {
     /// value where its CC segment was aimed (`refresh_rail_charge_pairs`
     /// keeps `dv`; PSUNL2: the secant's band ends there): a threshold of
     /// the segment's watch, where the rail solves again.
-    fn rail_charge_band(&self, u: f64, th: &mut Vec<f64>) {
-        for &(_, _, dv) in &self.rail_charge_pairs {
+    ///
+    /// PSUNL6 (N21 item 2.4): the band is in the pair's own voltage `vd = u
+    /// - vf` (`dv` was found with its far pin where it stands). A pair whose
+    /// far pin a resolved ramp moves (`m`, [`Self::rail_cap_far_slope`])
+    /// has `vd` the segment's motion less `m τ`, an exponential onto a line:
+    /// its band is a watch of its own on that path (`band`), not rail
+    /// thresholds.
+    fn rail_charge_band(&self, now: f64, seg: &CapSeg, u: f64, th: &mut Vec<f64>, band: &mut Vec<Watch>) {
+        for &(k, _, dv) in &self.rail_charge_pairs {
             if dv > 0.0 {
-                th.push(u + dv);
-                th.push(u - dv);
+                let m = self.rail_cap_far_slope(k as usize, now);
+                if m == 0.0 {
+                    th.push(u + dv);
+                    th.push(u - dv);
+                } else {
+                    let mut modes = seg.modes_at(now);
+                    modes.push((0.0, -m));
+                    band.push(Watch { value: 0.0, thresholds: vec![dv, -dv], cap: None, terms: vec![Motion::Path(Rc::new(RailModes::new(modes, 0.0, None)))] });
+                }
             }
         }
+    }
+
+    /// PSUNL6 (N21 item 2.4): the slope a resolved ramp moves rail
+    /// capacitor `k`'s far pin at from `now` (`from <= now < until`), 0 on a
+    /// still node. Only a kernel pair reaches a moving far pin
+    /// (`partition::psu_rail_capacitor_kernel`), and the ramp's corners
+    /// solve the rail again (`direct_nodes`).
+    fn rail_cap_far_slope(&self, k: usize, now: f64) -> f64 {
+        let Some(hub) = self.hub.as_ref() else { return 0.0 };
+        let cap = &self.fixed_pair_capacitors[k];
+        let far = if cap.nodes.0 == hub.node { cap.nodes.1 } else { cap.nodes.0 };
+        match self.wave.node_ramp_span(far) {
+            Some((slope, from, until)) if from <= now && now < until => slope,
+            _ => 0.0,
+        }
+    }
+
+    /// PSUNL6 (N21 item 2.4): `sum C_k m_k` over the PSU rail's capacitors
+    /// whose far pin a ramp moves: each carries `C_k (du/dt - m_k)`, so the
+    /// rail's drive gains the constant `C_k m_k` until the next corner, and
+    /// the rail is an exponential onto a shifted level there (in CV, the
+    /// supply delivers `-C_k m_k` more). 0 without a running ramp, and for
+    /// every catalog build (no rail capacitor reaches a moving node).
+    fn rail_cap_ramp_drive(&self, now: f64) -> f64 {
+        let Some(hub) = self.hub.as_ref().filter(|h| h.psu().is_some()) else { return 0.0 };
+        if hub.caps.is_empty() || !self.wave.any_ramping() {
+            return 0.0;
+        }
+        hub.caps.iter().map(|&(k, _)| self.fixed_pair_capacitors[k as usize].c * self.rail_cap_far_slope(k as usize, now)).sum()
     }
 
     fn rail_cap_ends(&self) -> impl Iterator<Item = (usize, f64, usize)> + '_ {
@@ -1735,6 +1787,10 @@ impl PartitionedSolver {
         // charge; the segment held its draw linearised over the step.
         let handed = self.stepped.take_rail_charge(now);
         let (a_p, g_p, terms, cf_parts) = self.partition_totals(now);
+        // PSUNL6 (N21 item 2.4): a rail capacitor to a ramping node adds
+        // `C m` to the drive, in CC and in the regime rules alike.
+        let ramp_drive = self.rail_cap_ramp_drive(now);
+        let a_p = if ramp_drive != 0.0 { a_p - ramp_drive } else { a_p };
         // A CC rail capacitor's segment held the closed-form draws where they
         // stood when it was aimed; the charge their motion took since is
         // known in closed form, and comes off the capacitors' charge here.
@@ -3323,6 +3379,8 @@ impl PartitionedSolver {
         let hub = self.hub.as_ref().unwrap();
         let u = hub.state.u;
         let (a_p, g_p, terms, _) = self.partition_totals(now);
+        let ramp_drive = self.rail_cap_ramp_drive(now);
+        let a_p = if ramp_drive != 0.0 { a_p - ramp_drive } else { a_p };
         let (i_d, g_d) = self.direct_at(u);
         let (a0, g) = (a_p + (i_d - g_d * u), g_p + g_d);
         let draw = a0 + g * u;
@@ -3481,7 +3539,7 @@ impl PartitionedSolver {
                         th.push(*v);
                         th.push(hub.state.u_scan + rails::RAIL_SCAN_V);
                         th.push(hub.state.u_scan - rails::RAIL_SCAN_V);
-                        self.rail_charge_band(u, &mut th);
+                        self.rail_charge_band(now, seg, u, &mut th, &mut watches);
                         let mut rails_p = Vec::new();
                         let rule = hub.resolve_band();
                         self.static_solver.nonlinear_hub_rails(rule, &mut rails_p);
