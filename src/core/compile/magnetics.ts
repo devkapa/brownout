@@ -32,8 +32,8 @@ import { pinByIdOrGround, type LiveParamSpec } from "./passives.js";
 import type { KindCompileContext, SimComponent } from "./seam.js";
 import { deadBandHashPrefix, openPinHashPrefix } from "./topology.js";
 
-/** Kinds this module compiles (inductor, coupled_inductor, crystal). */
-export const MAGNETICS_KINDS: ReadonlySet<string> = new Set(["inductor", "coupled_inductor", "crystal", "relay"]);
+/** The W1h kinds this module compiles (inductor, coupled_inductor, crystal); it also compiles the W4-E `relay`. */
+export const MAGNETICS_KINDS: ReadonlySet<string> = new Set(["inductor", "coupled_inductor", "crystal"]);
 
 /** Pin ids of the coupled inductor's record, in order (by id). */
 export const COUPLED_INDUCTOR_PIN_IDS = ["a1", "b1", "a2", "b2"] as const;
