@@ -21464,3 +21464,15 @@ fn a_gate_held_at_each_low_phase_of_a_resolved_pulse_ramp_runs_at_host_steps_lon
     // at 0.34 s, 51 holds counted as one episode.
     ramped_gate_no_slide_run(2e-2);
 }
+
+#[test]
+fn a_gate_held_at_each_low_phase_of_a_resolved_pulse_ramp_takes_one_hold_a_low_phase() {
+    // RAMP20 (b): at 0.5 ms host steps, each host step's retry of the held
+    // chip (ruling R51 (b), at the clamp) freed it and re-seeded its
+    // partition, which held it again: a hold and a release every host step
+    // of the 6 ms low phase, 13 a low phase (1301, 1300 over 1 s). A chip
+    // the re-seed holds again is the same hold: it keeps its episode and
+    // neither count moves. One hold a low phase: 100 low phases in 1 s,
+    // plus the first fall's.
+    assert_eq!(ramped_gate_no_slide_run(5e-4), (101.0, 100.0));
+}

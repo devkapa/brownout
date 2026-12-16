@@ -2513,6 +2513,12 @@ impl PartitionedSolver {
     /// when its hold was shorter than this host step and no foreign driver
     /// change in the instant caused it; `Err` past the guard.
     pub(super) fn release_episode(&mut self, d: usize, now: f64) -> Result<(), String> {
+        let episode = self.released_episode(d, now);
+        self.set_episode(d, episode)
+    }
+
+    /// [`Self::release_episode`]'s episode, not yet entered.
+    fn released_episode(&self, d: usize, now: f64) -> Episode {
         let was = self.episode(d);
         // Ruling R54 (a): a release that answers a waveform's edge is not
         // the chip's own, whether the edge is a corner (its `Source` event)
@@ -2529,7 +2535,7 @@ impl PartitionedSolver {
                 episode.released_at = f64::NEG_INFINITY;
             }
         }
-        self.set_episode(d, episode)
+        episode
     }
 
     /// The rail loop's passes with `seed` re-solved first, as a probe or the
@@ -2680,10 +2686,17 @@ impl PartitionedSolver {
         if due.is_empty() {
             return Ok(());
         }
+        // Each chip's release is entered only once the re-seed is in: one
+        // it holds again is the same hold (its episode as it was, neither
+        // count moved), not a release and a fresh hold every host step (at
+        // 0.5 ms host steps the ramped pulse-fed gate counted 13 of each a
+        // 6 ms low phase on 8c9ff8e7). Its release episode is read before
+        // the re-seed moves the supply, as it was.
+        let mut released: Vec<(usize, Episode, Episode)> = Vec::with_capacity(due.len());
         let mut parts: Vec<usize> = Vec::new();
         for &(d, q) in &due {
+            released.push((d, self.episode(d), self.released_episode(d, now)));
             let _ = self.set_power_hold(d, PowerHold::FREE);
-            self.release_episode(d, now)?;
             readers.push(DeviceId(d as u32));
             parts.push(q);
         }
@@ -2696,7 +2709,24 @@ impl PartitionedSolver {
         self.stepped.cc = None;
         readers.extend(stepped?);
         self.end_dynamic_writes();
-        self.take_stepped_holds()
+        let taken = self.take_stepped_holds();
+        for (d, was, episode) in released {
+            match self.power_hold(d).kind {
+                HoldKind::Off => {
+                    self.hold_counts = [self.hold_counts[0] - 1, self.hold_counts[1] - 1];
+                    self.set_episode(d, was)?;
+                }
+                // Freed, released; re-entered as a slide, released and held
+                // as before (`take_stepped_holds` from free).
+                HoldKind::Duty(_) => {
+                    let mut held = episode.held(now);
+                    held.stepped = true;
+                    self.set_episode(d, held)?;
+                }
+                _ => self.set_episode(d, episode)?,
+            }
+        }
+        taken
     }
 
     /// The holds and releases the static solver took in its last resolve,
