@@ -104,14 +104,39 @@ function ls00OpenInput(): SimCircuit {
   };
 }
 
+const ls00 = (id: string): Component => ({
+  id,
+  kind: "74ls00",
+  position: { x: 0, y: 0 },
+  rotation: 0,
+  pins: ["1a", "1b", "1y", "2a", "2b", "2y", "gnd", "3y", "3a", "3b", "4y", "4a", "4b", "vcc"].map((p) => ({ id: p })),
+  params: {},
+});
+
+const hc14 = (id: string): Component => ({
+  id,
+  kind: "74hc14",
+  position: { x: 0, y: 0 },
+  rotation: 0,
+  pins: ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"].map((p) => ({ id: p })),
+  params: {},
+});
+
+const powered = (...ids: string[]) => ids.flatMap((id) => [wire("vcc", "pos", id, "vcc"), wire("vcc", "neg", id, "gnd")]);
+
 /** One reading of `key` per 10 ms floating-noise bucket over `seconds`. */
 function trace(circuit: SimCircuit, key: string, seconds = 1): number[] {
+  return traces(circuit, [key], seconds)[0]!;
+}
+
+/** `trace` for several keys from one run. */
+function traces(circuit: SimCircuit, keys: string[], seconds = 1): number[][] {
   const engine = new SimEngine();
   engine.load(circuit);
-  const out: number[] = [];
+  const out: number[][] = keys.map(() => []);
   for (let i = 0; i < seconds * 100; i++) {
     engine.step(1e-2);
-    out.push(engine.digitalState[key] ?? -1);
+    keys.forEach((key, k) => out[k]!.push(engine.digitalState[key] ?? -1));
   }
   return out;
 }
@@ -144,5 +169,64 @@ describe("open IC inputs read by logic family", () => {
     // The board adds no wire to the lone /PRE1 strip.
     expect(seated.wires.some((w) => (w.from_component === "F" && w.from_pin === "pre1_n") || (w.to_component === "F" && w.to_pin === "pre1_n"))).toBe(false);
     expect(trace(seated, "F/q1")).toEqual(trace(hc74OpenPreset(), "F/q1"));
+  });
+});
+
+describe("an undriven net of IC inputs reads like a lone open pin", () => {
+  it("two 74LS00 inputs wired only to each other read HIGH in every bucket", () => {
+    // u1.1a <-> u2.1a and nothing else; each gate's other input tied HIGH.
+    const circuit: SimCircuit = {
+      components: [ls00("u1"), ls00("u2"), supply()],
+      wires: [
+        ...powered("u1", "u2"),
+        wire("vcc", "pos", "u1", "1b"),
+        wire("vcc", "pos", "u2", "1b"),
+        wire("u1", "1a", "u2", "1a"),
+      ],
+    };
+    const [y1, y2] = traces(circuit, ["u1/1y", "u2/1y"], 0.5);
+    expect(new Set(y1)).toEqual(new Set([0]));
+    expect(new Set(y2)).toEqual(new Set([0]));
+  });
+
+  it("two 74HC14 inputs wired only to each other float together: one verdict, not pinned", () => {
+    const circuit: SimCircuit = {
+      components: [hc14("u1"), supply()],
+      wires: [...powered("u1"), wire("u1", "1a", "u1", "2a")],
+    };
+    const [y1, y2] = traces(circuit, ["u1/1y", "u1/2y"]);
+    expect(y1).toEqual(y2);
+    expect(new Set(y1)).toEqual(new Set([0, 1]));
+  });
+
+  it("a 74HC14 input sharing an undriven net with a 74LS00 input reads HIGH: the TTL input pulls it up", () => {
+    const circuit: SimCircuit = {
+      components: [ls00("u1"), hc14("u2"), supply()],
+      wires: [...powered("u1", "u2"), wire("vcc", "pos", "u1", "1b"), wire("u1", "1a", "u2", "1a")],
+    };
+    const [ls, hc] = traces(circuit, ["u1/1y", "u2/1y"], 0.5);
+    expect(new Set(ls)).toEqual(new Set([0]));
+    expect(new Set(hc)).toEqual(new Set([0]));
+  });
+
+  it("a resistor to ground drives the net: the inputs read LOW", () => {
+    const circuit: SimCircuit = {
+      components: [
+        ls00("u1"),
+        ls00("u2"),
+        supply(),
+        { id: "r1", kind: "resistor", position: { x: 0, y: 0 }, rotation: 0, pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100 } },
+      ],
+      wires: [
+        ...powered("u1", "u2"),
+        wire("vcc", "pos", "u1", "1b"),
+        wire("vcc", "pos", "u2", "1b"),
+        wire("u1", "1a", "u2", "1a"),
+        wire("u1", "1a", "r1", "a"),
+        wire("r1", "b", "vcc", "neg"),
+      ],
+    };
+    const [y1] = traces(circuit, ["u1/1y"], 0.2);
+    expect(new Set(y1)).toEqual(new Set([1]));
   });
 });

@@ -109,13 +109,18 @@ trailer  MAGIC
   ```
   A **pin record** is four values: `node, flags, openHash, deadHash`.
   - `node`: the pin's node index, `< N`.
-  - `flags`: bit 0 `OPEN` (the pin is open by classic's rule, spec §1.6: its
-    net holds only this component and no wire touches this component's pins
-    on it; the compiler computes it, G8); bit 1 `OPEN_HIGH` (the pin is in
-    classic's `IC_OPEN_HIGH_PINS`, spec §1.5). Every other bit must be 0.
+  - `flags`: bit 0 `OPEN` (the pin is open by classic's rule,
+    `src/sim/engine/open-pins.ts`, which both engines load: its net holds
+    only this component and no wire touches this component's pins on it, G8,
+    or every pin on its net is a digital IC input, so nothing drives it);
+    bit 1 `OPEN_HIGH` (the pin is in classic's `IC_OPEN_HIGH_PINS`, spec
+    §1.5, or it is a CMOS input on an undriven net that a TTL input on the
+    same net pulls up). Every other bit must be 0.
   - `openHash`: the FNV-1a-32 state (basis `0x811c9dc5`, per UTF-16 code
     unit `h ^= unit; h = h * 0x01000193 mod 2^32`) after hashing the string
-    `${componentId}:${pinId}:`. `deadHash`: the same after
+    `${componentId}:${pinId}:`; for a pin on an undriven net of several
+    inputs, that of the net's smallest `${componentId}\0${pinId}` key, so
+    every input on the net reads one floating verdict. `deadHash`: the same after
     `${componentId}:${pinId}:undefined:`. Rust finishes classic's key by
     hashing the bucket's decimal digits (ASCII, one unit each) onto the
     state. The component and pin id strings never reach Rust. Both are

@@ -12937,6 +12937,48 @@
             "voltage_source"
           ],
           "reason": "The breadboard is converted to alias wires before load, and a lone pin on a strip gets none, so both runs load the same circuit; the case compares two runs of whichever engine is under test."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "two 74LS00 inputs wired only to each other read HIGH in every bucket",
+          "status": "portable",
+          "kinds": [
+            "74ls00",
+            "voltage_source"
+          ],
+          "reason": "Both inputs are OPEN on the core too: compile/topology.ts takes OPEN from the same open-pins.ts classification classic loads, and an open TTL input reads HIGH (levels.rs)."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "two 74HC14 inputs wired only to each other float together: one verdict, not pinned",
+          "status": "portable",
+          "kinds": [
+            "74hc14",
+            "voltage_source"
+          ],
+          "reason": "Both pin records carry the net's shared open hash (the smaller pin key's prefix), so the core reads one floating verdict for both, as classic does."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "a 74HC14 input sharing an undriven net with a 74LS00 input reads HIGH: the TTL input pulls it up",
+          "status": "portable",
+          "kinds": [
+            "74ls00",
+            "74hc14",
+            "voltage_source"
+          ],
+          "reason": "The CMOS pin record carries OPEN_HIGH (pulled up by the TTL input on its net), the TTL pin reads HIGH by family: the same reads classic gives."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "a resistor to ground drives the net: the inputs read LOW",
+          "status": "portable",
+          "kinds": [
+            "74ls00",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "A resistor on the net makes it driven, so neither pin is OPEN on either engine; plain threshold reads."
         }
       ]
     }

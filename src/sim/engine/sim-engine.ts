@@ -41,6 +41,7 @@ import {
 } from "./elements.js";
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
+import { classifyOpenPins } from "./open-pins.js";
 import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, openInputReadsHigh, pulseVoltage } from "./digital.js";
 import { ARDUINO_IO_PINS, type PinEvent } from "./arduino.js";
 import { type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, mcuFactory } from "./mcu.js";
@@ -1746,6 +1747,25 @@ export function specsForComponent(comp: SimComponent): ElectricalSpecs | undefin
   return partFor(comp)?.electrical_specs ?? undefined;
 }
 
+/** Logic families of the digital ICs whose inputs read through the engine's IC logic paths. */
+const UNDRIVEN_INPUT_FAMILIES = new Set(["LS-TTL", "HC-CMOS", "CMOS-4000", "CMOS-EEPROM"]);
+/** Catalog pin functions that only ever sense their net (never "io" or "tri_state"). */
+const UNDRIVEN_INPUT_FUNCTIONS = new Set(["input", "clock", "reset", "enable", "load"]);
+
+/**
+ * The catalog logic family when `pinId` of `comp` is a digital IC's logic
+ * input, one that can never drive its net; else null. The predicate
+ * open-pins.ts's undriven-net rule runs on, shared with compile/topology.ts.
+ */
+export function undrivenInputFamily(comp: SimComponent, pinId: string): string | null {
+  const family = specsForComponent(comp)?.logic_family;
+  if (!family || !UNDRIVEN_INPUT_FAMILIES.has(family)) return null;
+  const fn = partFor(comp)?.pin_layout.find((p) => p.id === pinId)?.function;
+  if (fn != null) return UNDRIVEN_INPUT_FUNCTIONS.has(fn) ? family : null;
+  const role = icPinMap(comp.kind).find((p) => p.id === pinId)?.role;
+  return role === "input" || role === "clock" || role === "control" ? family : null;
+}
+
 // Exported for devices/amps-regulators.ts (the op-amp stamps); stays here
 // because the engine's _thermalDissipationW analog-ic branch reads the same
 // catalog quiescent draw for package heating.
@@ -2113,6 +2133,10 @@ export class SimEngine {
   // component -> pin maps avoid building a composite string key each time.
   private _pinNodeByComp = new Map<string, Map<string, number>>();
   private _openPinsByComp = new Map<string, Set<string>>();
+  /** open-pins.ts: an open pin on a shared floating net -> the pin whose floating key the net reads. */
+  private _openFloatKeyByComp = new Map<string, Map<string, readonly [string, string]>>();
+  /** open-pins.ts: open CMOS inputs a TTL input on the same undriven net pulls HIGH. */
+  private _openPulledHighByComp = new Map<string, Set<string>>();
   private _floatingNoiseCache = new Map<string, Map<string, { bucket: number; n: number }>>();
   private _thermalProfileCache = new Map<string, ThermalDeviceProfile | undefined>();
   private _batteryModelCache = new Map<string, BatteryModelResolution>();
@@ -6275,9 +6299,6 @@ export class SimEngine {
 
     for (const net of this.nets) {
       const row = this.nodeIdx.get(net.id) ?? -1;
-      const componentIds = new Set(net.pins.map(([componentId]) => componentId));
-      const pinsByComponent = new Map<string, Set<string>>();
-
       for (const [componentId, pinId] of net.pins) {
         const key = `${componentId}\0${pinId}`;
         this._pinToNetIndex.set(key, net.id);
@@ -6288,35 +6309,36 @@ export class SimEngine {
           this._pinNodeByComp.set(componentId, byPin);
         }
         byPin.set(pinId, row);
-        let pinIds = pinsByComponent.get(componentId);
-        if (!pinIds) {
-          pinIds = new Set();
-          pinsByComponent.set(componentId, pinIds);
-        }
-        pinIds.add(pinId);
       }
+    }
 
-      // A multi-component net is externally connected for every pin on it.
-      if (componentIds.size > 1) continue;
-
-      const componentId = net.pins[0]?.[0];
-      if (!componentId) continue;
-      const pinIds = pinsByComponent.get(componentId)!;
-      const hasExplicitPackageWire = circuit.wires.some((wire) =>
-        (wire.from_component === componentId && pinIds.has(wire.from_pin))
-        || (wire.to_component === componentId && pinIds.has(wire.to_pin)),
-      );
-      if (!hasExplicitPackageWire) {
-        let open = this._openPinsByComp.get(componentId);
-        if (!open) {
-          open = new Set();
-          this._openPinsByComp.set(componentId, open);
-        }
-        for (const pinId of pinIds) {
-          this._openPinKeys.add(`${componentId}\0${pinId}`);
-          open.add(pinId);
-        }
+    const openPins = classifyOpenPins(circuit, this.nets, (componentId, pinId) => {
+      const component = this._componentById.get(componentId);
+      return component ? undrivenInputFamily(component, pinId) : null;
+    });
+    this._openPinKeys = new Set(openPins.open);
+    this._openFloatKeyByComp = new Map();
+    for (const [key, shared] of openPins.floatKey) {
+      const [componentId, pinId] = key.split("\0") as [string, string];
+      let byPin = this._openFloatKeyByComp.get(componentId);
+      if (!byPin) this._openFloatKeyByComp.set(componentId, (byPin = new Map()));
+      byPin.set(pinId, shared);
+    }
+    this._openPulledHighByComp = new Map();
+    for (const key of openPins.pulledHigh) {
+      const [componentId, pinId] = key.split("\0") as [string, string];
+      let pins = this._openPulledHighByComp.get(componentId);
+      if (!pins) this._openPulledHighByComp.set(componentId, (pins = new Set()));
+      pins.add(pinId);
+    }
+    for (const key of openPins.open) {
+      const [componentId, pinId] = key.split("\0") as [string, string];
+      let open = this._openPinsByComp.get(componentId);
+      if (!open) {
+        open = new Set();
+        this._openPinsByComp.set(componentId, open);
       }
+      open.add(pinId);
     }
   }
 
@@ -6560,11 +6582,16 @@ export class SimEngine {
   }
 
   private _floatingLogicHigh(comp: SimComponent, pinId: string, power: IcPowerInfo): boolean {
-    const bucket = Math.floor((this.simTime + 1e-12) / 0.01);
-    const n = this._floatingNoise(comp.id, pinId, bucket);
+    return this._floatingNoise(comp.id, pinId, this._floatingBucket()) < this._floatingPHigh(power);
+  }
+
+  private _floatingBucket(): number {
+    return Math.floor((this.simTime + 1e-12) / 0.01);
+  }
+
+  private _floatingPHigh(power: IcPowerInfo): number {
     const family = power.specs?.logic_family ?? "";
-    const pHigh = family.includes("TTL") ? 0.7 : 0.5;
-    return n < pHigh;
+    return family.includes("TTL") ? 0.7 : 0.5;
   }
 
   /**
@@ -6575,6 +6602,10 @@ export class SimEngine {
    */
   private _openLogicHigh(comp: SimComponent, pinId: string, power: IcPowerInfo): boolean {
     if (openInputReadsHigh(comp.kind, pinId, power.specs?.logic_family)) return true;
+    if (this._openPulledHighByComp.get(comp.id)?.has(pinId)) return true;
+    // Inputs sharing one floating net read one verdict, from one key.
+    const shared = this._openFloatKeyByComp.get(comp.id)?.get(pinId);
+    if (shared) return this._floatingNoise(shared[0], shared[1], this._floatingBucket()) < this._floatingPHigh(power);
     return this._floatingLogicHigh(comp, pinId, power);
   }
 
@@ -6734,6 +6765,9 @@ export class SimEngine {
       // deterministically. Skip the seeded weak-pull stamp — nothing else reads
       // these open nets and seeding them LOW can assert an active-low control.
       if (openHighPins?.has(pin.id)) continue;
+      // So do CMOS inputs a TTL input on the same undriven net pulls up: the
+      // TTL input's own pull sets the node (the core's OPEN_HIGH, the same).
+      if (this._openPulledHighByComp.get(comp.id)?.has(pin.id)) continue;
       const node = this._pinNode(comp.id, pin.id);
       if (node < 0) continue;
       // A TTL input pulls its open pin up; a CMOS one drifts (floating model).
