@@ -1318,6 +1318,8 @@ fn check_signal_gens(program: &Program) -> Result<(), BoError> {
 /// rail free, no ideal source on the rail, no rail capacitor to a node a
 /// waveform source moves, and a battery's `R(soc0) C_rail` finite (ruling
 /// R124: its rail capacitors are a state of the rail). Every failure is `-3`.
+/// The rail is free (`exact`) in exact mode and on a cell whose rail holds
+/// a nonlinear charge (BATRAIL21).
 fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSource], anchor_nodes: &[usize]) -> Result<Option<RailTopology>, BoError> {
     let mut candidates = program.devices.iter().enumerate().filter(|(_, d)| is_hub_candidate(d));
     let Some((device_index, device)) = candidates.next() else { return Ok(None) };
@@ -1370,6 +1372,24 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
             cap.component_index
         )));
     }
+    // BATRAIL21 (ruling 1): a charge on a cell's rail that is not one of
+    // its rail capacitors (a charged kernel with no internal node, every pin
+    // on the rail or a fixed node, other than a plain capacitor kernel to a
+    // node no waveform moves, `rail_capacitor_kernel`) holds a `dq/du` that
+    // moves with the rail, which the segment's constant `C_rail` does not
+    // integrate. That cell's rail is a free node of its stepped partition
+    // (exact mode's form, BATRAIL11), for that rail only; every other cell
+    // keeps the segment (ruling R124).
+    let nonlinear_charge = device.kind == kinds::BATTERY_PACK
+        && program.devices.iter().any(|d| {
+            let on_rail = d.pins.iter().filter(|p| p.node == rail).count();
+            let plain_cap = devices::kernel::capacitor_kernel(d).is_some() && d.pins.len() == 2 && on_rail == 1 && d.pins.iter().all(|p| p.node == rail || !by_wave[p.node]);
+            devices::kernel::is_dynamic_kind(d.kind)
+                && devices::kernel::terminal_count(d.kind) == Some(d.pins.len())
+                && on_rail > 0
+                && d.pins.iter().all(|p| p.node == rail || fixed[p.node].is_some())
+                && !plain_cap
+        });
     let u0 = match device.kind {
         kinds::BATTERY_PACK => {
             let model = BatteryModel::from_record(&device.params, &device.blob);
@@ -1397,7 +1417,7 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
         }
         _ => device.params[0],
     };
-    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut, u0 }))
+    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || nonlinear_charge, u0 }))
 }
 
 /// W3-H: two hub candidates on one rail node (`hub_sections`): two supplies
