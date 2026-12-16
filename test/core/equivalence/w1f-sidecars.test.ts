@@ -87,14 +87,15 @@ describe("pulsePieces", () => {
     }
   });
 
-  it("makes the catalog default's 1 us ramps midpoint steps and keeps a 1 ms ramp on a 4 ms segment (Sources point 3)", () => {
-    const steps = pulseModelPieces(cases[0]!, 2e-3);
-    expect(steps.every((q) => q.v0 === q.v1)).toBe(true);
-    const want = [0, 0.5e-6, 5.015e-4, 1.0005e-3, 1.5015e-3];
-    expect(steps).toHaveLength(want.length);
-    steps.forEach((q, i) => expect(q.t0).toBeCloseTo(want[i]!, 15));
-    const ramps = pulseModelPieces(cases[1]!, 0.01);
-    expect(ramps.filter((q) => q.v0 !== q.v1)).toHaveLength(2);
+  it("resolves the catalog default's 1 us ramps and a 1 ms ramp on a 4 ms segment alike (Sources point 3, R175)", () => {
+    const pieces = pulseModelPieces(cases[0]!, 2e-3);
+    // Rise 0..1 us, high to 501 us, fall to 502 us, low to 1 ms, and again.
+    const ramps = pieces.filter((q) => q.v0 !== q.v1);
+    expect(ramps).toHaveLength(4);
+    const want = [0, 1e-6, 5.01e-4, 5.02e-4, 1e-3, 1.001e-3, 1.501e-3, 1.502e-3];
+    expect(pieces).toHaveLength(want.length);
+    pieces.forEach((q, i) => expect(q.t0).toBeCloseTo(want[i]!, 15));
+    expect(pulseModelPieces(cases[1]!, 0.01).filter((q) => q.v0 !== q.v1)).toHaveLength(2);
   });
 });
 
@@ -284,13 +285,19 @@ describe("rampCrossings", () => {
 });
 
 describe("psuRailGate", () => {
-  it("the first sag crosses 4.275 V where 2 + 3 e^(-dt / 2 ms) does, from the load step's midpoint", () => {
+  it("the first sag crosses 4.275 V where the CC rail under the load's 1 us ramp does (entry at 3 V, then 2 + A e^(-dt / 2 ms))", () => {
     const { circuit, expected } = fixture("50-psu-cc-rail-sag-74ls04");
     const gate = psuRailGate(circuit, expected.sidecar as PsuRailGateModel, 0.04);
     expect(gate.gateLowV).toBeCloseTo(4.275, 12);
     expect(gate.flips.map((f) => f.powered)).toEqual([true, false, true, false, true, false, true]);
-    // With the node shunt left out of the hand formula the asymptote moves by 4e-11 V; the crossing by far less than 1 ns.
-    const down = 0.01 + 0.5e-6 + 2e-3 * Math.log(3 / (4.275 - 2));
+    // R175 resolves the load's 1 us ramp (5 -> 0 V from 10 ms, s = 5e6 V/s). The rail goes CC where the 20 ohm load
+    // reaches 0.1 A (p = 3 V, 0.4 us in), at 5 V; on the ramp u = V - (p + 2) obeys u' = -u / tau + s (tau = RC = 2 ms,
+    // u = 0 at entry), so at the ramp's end (0.6 us later) V - 2 = A = s tau (1 - e^(-0.6 us / tau)), and from there
+    // V = 2 + A e^(-dt / tau) crosses 4.275 V. Exact for the model's pieces (RAMP11; the brute-force RK4 below is the
+    // fine reference for the same regimes).
+    const tau = 2e-3;
+    const amp = 5e6 * tau * -Math.expm1(-0.6e-6 / tau);
+    const down = 0.01 + 1e-6 + tau * Math.log(amp / (4.275 - 2));
     expect(Math.abs(gate.flips[1]!.t - down)).toBeLessThan(1e-12);
   });
 

@@ -314,6 +314,33 @@ impl JunctionLaw {
         let ieq = id - gd * v_prev;
         (g, ieq)
     }
+
+    /// RAMP16: [`Self::companion`] with the one exponential it and
+    /// [`Self::current`] share computed once (the same bits: `current`'s
+    /// clamp `v.min(vsat)` is `companion`'s for any `v` but NaN, which
+    /// takes `companion` itself). An LED step's knot re-solves run it.
+    pub fn companion_one_exp(&self, v_prev: f64) -> (f64, f64) {
+        if !matches!(self.form, LawForm::Shockley) || v_prev.is_nan() {
+            return self.companion(v_prev);
+        }
+        let v = if v_prev > self.vsat { self.vsat } else { v_prev };
+        let e = (v / self.vtn).exp();
+        let gd = (self.is * e) / self.vtn;
+        let id = self.is * (e - 1.0) + gd * max0(v_prev - self.vsat);
+        (gd + GMIN_D, id - gd * v_prev)
+    }
+}
+
+/// RAMP17: `x.max(0.0)` as the libm `fmax` the wasm build calls computes
+/// it (`y` where `x` is NaN or below it, else `x`), without the call: an
+/// LED step's knot re-solves run it per Newton iteration.
+#[inline]
+pub(crate) fn max0(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        0.0
+    } else {
+        x
+    }
 }
 
 /// One junction of one device (LEDs point 1). Listed even when self-shorted,
@@ -706,6 +733,18 @@ mod tests {
         let id = law.current(v_prev);
         assert!((g * v_prev + ieq - id).abs() < 1e-9, "g*v+ieq should reconstruct I(vPrev): {} vs {}", g * v_prev + ieq, id);
         assert!(g > GMIN_D);
+    }
+
+    #[test]
+    fn companion_one_exp_is_companion_bit_for_bit() {
+        let law = JunctionLaw::at(1.8, 0.02, 2.0, None, 25.0);
+        for k in -400..=400 {
+            let v = law.vsat + f64::from(k) * 0.0137;
+            let (a, b) = (law.companion(v), law.companion_one_exp(v));
+            assert_eq!((a.0.to_bits(), a.1.to_bits()), (b.0.to_bits(), b.1.to_bits()), "at {v}");
+        }
+        let (a, b) = (law.companion(law.vsat), law.companion_one_exp(law.vsat));
+        assert_eq!((a.0.to_bits(), a.1.to_bits()), (b.0.to_bits(), b.1.to_bits()));
     }
 
     #[test]

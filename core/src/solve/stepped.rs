@@ -785,7 +785,7 @@ impl StressProbe {
             StressProbe::Led { device, junctions, if_max } => (failures::led_q(devices::led::peak_current_with(device, junctions, v), *if_max), 1.0),
             StressProbe::Ptc { a, b, params } => match params.untripped_constant((v(*a) - v(*b)).abs() / params.resistance(false)) {
                 crate::slow::stress::StressDrive::Constant { q, zero, .. } => (q, zero),
-                crate::slow::stress::StressDrive::Segment(_) | crate::slow::stress::StressDrive::Max(_) => (-1.0, 1.0),
+                crate::slow::stress::StressDrive::Segment(_) | crate::slow::stress::StressDrive::Max(_) | crate::slow::stress::StressDrive::Sine(_) | crate::slow::stress::StressDrive::ExpLin(_) | crate::slow::stress::StressDrive::MaxExpLin(_) => (-1.0, 1.0),
             },
             StressProbe::Pot { cw, wiper, ccw, r_cw, r_ccw, p_max } => (failures::pot_q(v(*cw) - v(*wiper), v(*wiper) - v(*ccw), *r_cw, *r_ccw, *p_max), 1.0),
         }
@@ -1095,6 +1095,16 @@ thread_local! { pub(crate) static HOLD_CUTS: std::cell::Cell<u64> = const { std:
 // X555C, its check at commit, `cell_hold_cut`).
 #[cfg(test)]
 thread_local! { pub(crate) static NO_HOLD_REACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+// Test counter (RAMP4): step-doubling trials `plan_step` ran (one per pass
+// of its attempt loop).
+#[cfg(test)]
+thread_local! { pub(crate) static DOUBLING_TRIALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+// Test switch (RAMP4): a windowed ramp reader is stepped inside its windows
+// as before R178's static path (the fine reference's engine).
+#[cfg(test)]
+thread_local! { pub(crate) static STATIC_WINDOW_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 // The partition `plan_step` is planning steps by TR-BDF2 (R96): set there,
 // read by `take_step`, so its trials, crossing searches and hold retries all
@@ -3202,7 +3212,7 @@ fn seed_holding(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
     if !holds_around(ic_ctx) {
         return solve_initial_x(shape, live_params, vc, x_from, ic_ctx).map(|s| (s, Vec::new()));
     }
-    let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>| seed_noting(shape, live_params, vc, x_from, ctx, noting);
+    let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>, from: Option<&[f64]>| seed_noting(shape, live_params, vc, from.unwrap_or(x_from), ctx, noting);
     let (seed, held) = hold_around(ic_ctx, &mut solve).map(|(seed, held)| (seed, held.map_or_else(Vec::new, |h| h.1))).map_err(StepError::into_message)?;
     // Held off at its edge by the procedure (a capacitor holding the supply
     // there through the seed reads unpowered either way), or not held: the
@@ -3305,6 +3315,128 @@ fn holds_around(ic_ctx: &IcStampCtx) -> bool {
     ic_ctx.free_supply && ic_ctx.iterated && ic_ctx.cc.is_none()
 }
 
+/// R178 (RAMP4): one step of a partition with no state inside a ramp
+/// window (`SteppedSolver::ramp_static`), as static solves. Its solution at
+/// any instant is a function of its boundary there alone, so the step to
+/// `t0 + h` is the static solve at that instant (backward Euler over a
+/// network with no capacitor), and no step-doubling pair bounds it. What
+/// the partition holds that changes discretely inside the step is taken at
+/// the step's end (RAMP8, R179):
+/// - a free chip whose supply this partition holds crossing an edge of its
+///   power window: its verdict is held at the step's start's (a probe) so
+///   the solve is continuous; past the edge at the step's end, the solve
+///   there is the free one under W1c point 1a (`hold_around`), which enters
+///   the slide or the hold the chip takes (returned with its table, dated
+///   at the step's end);
+/// - a sliding chip's exit (`OwnStep::exit`): the step's solve exits.
+///
+/// IC input thresholds the partition's watches read are cut after it, as
+/// any step's are (`refine_crossing_h`). Returns the step's length, its
+/// solution and the holds it took; `NoConverge` where a static solve does
+/// not converge (the caller steps the window as before).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn static_window(
+    shape: &DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    vc0: &[f64],
+    x0: &[f64],
+    i_prev: &[f64],
+    t0: f64,
+    h: f64,
+    newton_iters: &mut u64,
+    ic_ctx: &IcStampCtx,
+) -> Result<(f64, StepResult, Option<(Vec<digital::power::PowerHold>, Vec<(usize, digital::power::PowerHold)>)>), StepError> {
+    use crate::solve::hold;
+    let local = |node: usize| ic_ctx.node_owner.get(&node).is_some_and(|&(p, _)| p == ic_ctx.p_idx);
+    let gated: Vec<(usize, &digital::IcRecord)> = ic_ctx.ics.iter().filter(|(d, ic)| ic_ctx.bnd.hold(*d).is_free() && !ic.vcc.open && !ic.gnd.open && (local(ic.vcc.node) || local(ic.gnd.node))).map(|(d, ic)| (*d, ic)).collect();
+    if gated.iter().any(|(_, ic)| !ic.plain) {
+        return Err(StepError::NoConverge);
+    }
+    let supply = |x: &[f64], ic: &digital::IcRecord| {
+        let v = |node: usize| match ic_ctx.node_owner.get(&node) {
+            Some(&(p, l)) if p == ic_ctx.p_idx => x[l],
+            _ => ic_ctx.bnd.get(node),
+        };
+        v(ic.vcc.node) - v(ic.gnd.node)
+    };
+    // Each free chip's verdict at the step's start, held through the
+    // solves below.
+    let on0: Vec<bool> = gated.iter().map(|&(_, ic)| digital::power::powered(ic, supply(x0, ic), 0.0)).collect();
+    let mut table: Vec<digital::power::PowerHold> = ic_ctx.bnd.holds.to_vec();
+    if let Some(top) = gated.iter().map(|g| g.0).max() {
+        if table.len() <= top {
+            table.resize(top + 1, digital::power::PowerHold::FREE);
+        }
+    }
+    for (&(d, _), &on) in gated.iter().zip(&on0) {
+        table[d] = hold::probe(on);
+    }
+    let probe_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), ..*ic_ctx };
+    let mut solve = |tau: f64, x_from: &[f64], ctx: &IcStampCtx, iters: &mut u64| solve_step_noting(shape, live_params, tau, vc0, x_from, i_prev, Method::Be, iters, ctx, t0 + tau, false, None);
+    // How far past its window's edge each free chip's held supply is,
+    // signed, less Newton's absolute tolerance: the farthest. Powered at
+    // the start, past either edge; off, inside the window. RAMP20 (c): the
+    // margin was Newton's whole tolerance there (NEWTON_REL of the supply,
+    // 4.3 mV at an LS floor), against a powered supply landed either side
+    // of the floor by warm start (5.9e-6 V and 4.0e-5 V apart on the
+    // pulse-fed gate) whose free solve read the chip powered on one side
+    // and starving on the other; it let a freed slide run powered up to
+    // 4.3 mV under its floor, 4.5 ns of the ramp. A free solve that stops
+    // powered past the edge now takes the chip as alternating
+    // (`hold_around`).
+    let past = |x: &[f64]| {
+        gated
+            .iter()
+            .zip(&on0)
+            .map(|(&(_, ic), &on)| {
+                let (lo, hi) = digital::levels::power_window(ic);
+                let s = supply(x, ic);
+                let tol = newton::NEWTON_ABS;
+                if on {
+                    (lo - s).max(s - hi) - tol
+                } else {
+                    (s - lo).min(hi - s) - tol
+                }
+            })
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    // RAMP8 (R179): what changes discretely inside the step is taken at
+    // the step's end, the instant this solve already lands on, not located
+    // inside it: a slide's exit (its solve there exits and is the step) and
+    // a free chip's power edge (the free solve below, from this solve's
+    // solution). The located instants (RAMP5's regula falsi on the exit's
+    // residual, and on the held supply's distance past the edge) left
+    // every read identical at every cadence to the R174 fine reference
+    // (RAMP7 item 3) and cost the pulse-fed gate a third of its wall time.
+    let end = solve(h, x0, &probe_ctx, newton_iters)?;
+    // RAMP21: a held supply the loop stopped within its tolerance of an
+    // edge is judged at the probe's fixed point (`hold_around`); the
+    // solution stands as solved.
+    let judged = if gated.iter().any(|&(_, ic)| near_edge(ic, supply(&end.x, ic))) {
+        let mut run = |from: &[f64]| solve(h, from, &probe_ctx, newton_iters).ok().map(|r| r.x);
+        fixed_point(&mut run, &end.x, &|x| gated.iter().map(|&(_, ic)| supply(x, ic)).collect())
+    } else {
+        None
+    };
+    if gated.is_empty() || past(judged.as_deref().unwrap_or(&end.x)) <= 0.0 {
+        return Ok((h, end, None));
+    }
+    if past(x0) > 0.0 {
+        // Already within Newton's tolerance past its edge at the start (a
+        // plan cut short of it): the stepped trials take it.
+        return Err(StepError::NoConverge);
+    }
+    // Past the edge the free solve, under W1c point 1a, from the held
+    // solution there: its first iterate reads the verdict past the edge.
+    // From the near side, a Newton whose first update moved the supply
+    // the few uV across the edge stopped there as converged, the verdict
+    // read at its start (powered) and its supply under the floor.
+    let x_end = end.x;
+    let mut free = |ctx: &IcStampCtx, noting: Option<Noting>, from: Option<&[f64]>| solve_step_noting(shape, live_params, h, vc0, from.unwrap_or(&x_end), i_prev, Method::Be, newton_iters, ctx, t0 + h, false, noting);
+    let (step, held) = hold_around(ic_ctx, &mut free)?;
+    Ok((h, step, held))
+}
+
 /// W1c point 1a around one solve of a stepped partition (`solve`, a seed or
 /// a step, under the context it is handed), as the static solver runs it
 /// around an iterated partition's Newton (`StaticPartitionSolver::hold_in`):
@@ -3316,20 +3448,10 @@ fn holds_around(ic_ctx: &IcStampCtx) -> bool {
 /// and, when it held any, the table it solved under and the holds taken;
 /// any other failure is the solve's own.
 #[allow(clippy::type_complexity)]
-fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<Noting>) -> Result<StepResult, StepError>) -> Result<(StepResult, Option<(Vec<digital::power::PowerHold>, Vec<(usize, digital::power::PowerHold)>)>), StepError> {
+fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<Noting>, Option<&[f64]>) -> Result<StepResult, StepError>) -> Result<(StepResult, Option<(Vec<digital::power::PowerHold>, Vec<(usize, digital::power::PowerHold)>)>), StepError> {
     use crate::solve::hold;
     let local = |node: usize| ic_ctx.node_owner.get(&node).is_some_and(|&(p, _)| p == ic_ctx.p_idx);
     let gated: Vec<(usize, &digital::IcRecord)> = ic_ctx.ics.iter().filter(|(_, ic)| local(ic.vcc.node) || local(ic.gnd.node)).map(|(d, ic)| (*d, ic)).collect();
-    let mut flips = hold::Flips::new(gated.len());
-    match solve(ic_ctx, Some((&gated, &mut flips))) {
-        Ok(solved) => return Ok((solved, None)),
-        Err(StepError::NoConverge) => {}
-        Err(err) => return Err(err),
-    }
-    let a: Vec<usize> = flips.alternating();
-    if a.is_empty() {
-        return Err(StepError::NoConverge);
-    }
     let supply = |x: &[f64], ic: &digital::IcRecord| {
         let v = |node: usize| match ic_ctx.node_owner.get(&node) {
             Some(&(p, l)) if p == ic_ctx.p_idx => x[l],
@@ -3337,19 +3459,94 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
         };
         v(ic.vcc.node) - v(ic.gnd.node)
     };
+    let mut flips = hold::Flips::new(gated.len());
+    let mut stood: Option<StepResult> = None;
+    let a: Vec<usize> = match solve(ic_ctx, Some((&gated, &mut flips)), None) {
+        // RAMP20 (d): Newton stops once its update is inside its tolerance
+        // (NEWTON_REL of the supply, 4.3 mV at an LS floor), with each free
+        // chip's verdict read at the iterate before that update. A last
+        // update that carried a powered chip's supply out of its window
+        // stopped there as converged, powered: the ramped pulse-fed gate,
+        // unable to slide, was held 0.5 ns after its supply met the floor
+        // and freed 0.5 ns before (0.34 mV under it, powered). Such a chip
+        // starves itself at the solution: the procedure takes it as one
+        // whose verdict alternates.
+        //
+        // RAMP21: nor is the converged iterate the solution. The loop
+        // restamps each chip at the iterate's supply with that supply's
+        // slope left out (classic's), so it converges linearly (a factor of
+        // 0.093 an iteration on the pulse-fed gate) and stops a tenth of its
+        // last update off its fixed point: there 4.4e-5 V, on either side of
+        // the floor. Read at the iterate, the gate's supply landed above its
+        // floor with the fixed point under it, 4.6e-11 s of the ramp before
+        // `p*` (the slide's exit, the release) and after it (the hold). A
+        // free chip read powered within that tolerance of its window's edge
+        // is judged at the fixed point of its powered solve instead
+        // (`fixed_point`); the solution itself stands as solved.
+        Ok(solved) => {
+            let stale: Vec<usize> = (0..gated.len())
+                .filter(|&k| ic_ctx.bnd.hold(gated[k].0).is_free() && flips.last(k) == Some(true))
+                .filter(|&k| {
+                    let (ic, s) = (gated[k].1, supply(&solved.x, gated[k].1));
+                    if !digital::power::powered(ic, s, 0.0) {
+                        return true;
+                    }
+                    if !near_edge(ic, s) {
+                        return false;
+                    }
+                    let mut table: Vec<digital::power::PowerHold> = ic_ctx.bnd.holds.to_vec();
+                    let top = gated.iter().map(|g| g.0).max().unwrap_or(0);
+                    if table.len() <= top {
+                        table.resize(top + 1, digital::power::PowerHold::FREE);
+                    }
+                    for (j, &(d, other)) in gated.iter().enumerate() {
+                        if table[d].is_free() {
+                            table[d] = hold::probe(j == k || digital::power::powered(other, supply(&solved.x, other), 0.0));
+                        }
+                    }
+                    let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), entry_floor: None, ..*ic_ctx };
+                    let mut run = |from: &[f64]| solve(&ctx, None, Some(from)).ok().map(|r| r.x);
+                    fixed_point(&mut run, &solved.x, &|x| vec![supply(x, ic)]).is_some_and(|x| !digital::power::powered(ic, supply(&x, ic), 0.0))
+                })
+                .collect();
+            if stale.is_empty() {
+                return Ok((solved, None));
+            }
+            stood = Some(solved);
+            stale
+        }
+        Err(StepError::NoConverge) => flips.alternating(),
+        Err(err) => return Err(err),
+    };
+    if a.is_empty() {
+        return Err(StepError::NoConverge);
+    }
     let mut table: Vec<digital::power::PowerHold> = ic_ctx.bnd.holds.to_vec();
     let top = gated.iter().map(|g| g.0).max().unwrap_or(0);
     if table.len() <= top {
         table.resize(top + 1, digital::power::PowerHold::FREE);
     }
-    let mut under = |table: &[digital::power::PowerHold], entry_floor: Option<bool>| {
-        let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(table), entry_floor, ..*ic_ctx };
-        solve(&ctx, None).ok()
-    };
     for &k in &a {
         table[gated[k].0] = hold::probe(true);
     }
-    let Some(on) = under(&table, None) else { return Err(StepError::NoConverge) };
+    // A stale verdict the procedure does not confirm (held powered, the
+    // chip carries itself) leaves the solve as it stood.
+    let Some(mut on) = solve(&IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), entry_floor: None, ..*ic_ctx }, None, None).ok() else { return stood.map(|s| (s, None)).ok_or(StepError::NoConverge) };
+    // RAMP21: held powered, each chip read at its fixed point where the
+    // loop stopped it near its edge: whether it starves, and the drop its
+    // release level (`held_off`) carries.
+    if a.iter().any(|&k| near_edge(gated[k].1, supply(&on.x, gated[k].1))) {
+        let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), entry_floor: None, ..*ic_ctx };
+        let mut run = |from: &[f64]| solve(&ctx, None, Some(from)).ok().map(|r| r.x);
+        let reads = |x: &[f64]| a.iter().map(|&k| supply(x, gated[k].1)).collect::<Vec<f64>>();
+        if let Some(x) = fixed_point(&mut run, &on.x, &reads) {
+            on.x = x;
+        }
+    }
+    let mut under = |table: &[digital::power::PowerHold], entry_floor: Option<bool>| {
+        let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(table), entry_floor, ..*ic_ctx };
+        solve(&ctx, None, None).ok()
+    };
     let starving: Vec<(usize, f64)> = a
         .iter()
         .map(|&k| gated[k])
@@ -3357,7 +3554,7 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
         .map(|(d, ic)| (d, supply(&on.x, ic)))
         .collect();
     if starving.is_empty() {
-        return Err(StepError::NoConverge);
+        return stood.map(|s| (s, None)).ok_or(StepError::NoConverge);
     }
     for &k in &a {
         table[gated[k].0] = ic_ctx.bnd.hold(gated[k].0);
@@ -3392,6 +3589,35 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
     }
     let Some(solved) = under(&table, None) else { return Err(StepError::NoConverge) };
     Ok((solved, Some((table, taken))))
+}
+
+/// RAMP21: the fixed point of a solve whose chips are held, from its
+/// solution `x`: `run` (the solve from a given start) again from its own
+/// solution until each supply `reads` reads moves no more than Newton's
+/// absolute tolerance. Each run is one more step of the slope-less loop,
+/// whose stop leaves a tenth of its last update (`hold_around`). `None`
+/// when a run fails or it does not settle in `FIXED_POINT_RUNS`.
+fn fixed_point(run: &mut dyn FnMut(&[f64]) -> Option<Vec<f64>>, x: &[f64], reads: &dyn Fn(&[f64]) -> Vec<f64>) -> Option<Vec<f64>> {
+    const FIXED_POINT_RUNS: usize = 8;
+    let mut x = x.to_vec();
+    for _ in 0..FIXED_POINT_RUNS {
+        let next = run(&x)?;
+        let moved = reads(&next).iter().zip(reads(&x)).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+        x = next;
+        if moved <= newton::NEWTON_ABS {
+            return Some(x);
+        }
+    }
+    None
+}
+
+/// Whether a supply `s` lies within Newton's tolerance of either edge of
+/// `ic`'s window, where the slope-less loop's stop may land it on the far
+/// side of its fixed point (RAMP21, `hold_around`).
+fn near_edge(ic: &digital::IcRecord, s: f64) -> bool {
+    let (lo, hi) = digital::levels::power_window(ic);
+    let band = newton::NEWTON_ABS + newton::NEWTON_REL * s.abs();
+    (s - lo).abs() <= band || (hi - s).abs() <= band
 }
 
 /// [`hold_around`]'s levels (ruling R92, R114 (a)): `starving` (device,
@@ -3669,6 +3895,11 @@ struct Partition {
     /// nothing steps, publishes or schedules it, and its events are stale.
     /// The owner sets it (`SteppedSolver::promote`/`demote`) and journals it.
     parked: bool,
+    /// R178: the ramping nodes it reads when it is stepped only for them
+    /// (`PartitionBuild::ramp_windowed`), empty otherwise. Outside its ramp
+    /// windows it plans no step: its solution is its static one there
+    /// ([`SteppedSolver::flat_between_ramps`]).
+    ramp_window: Vec<usize>,
     /// Within a horizon clamp (`sync_partition`): a step of it left CC at
     /// its cut, and the clamp's later steps are solved in CV.
     cc_exited: bool,
@@ -3802,6 +4033,7 @@ impl Partition {
             pend_held: false,
             rail_q: None,
             parked: false,
+            ramp_window: Vec::new(),
             cc_exited: false,
             cc_switch: false,
             pend_dense: PendDense::default(),
@@ -3967,6 +4199,10 @@ impl PartitionSnapshot {
 #[derive(Clone)]
 pub struct SteppedSolver {
     partitions: HashMap<usize, Partition>,
+    /// RAMP16: each partition's [`StepFacts`], by partition index (empty
+    /// for one this solver does not own), built with the solver: what an
+    /// LED or divider visit reads without a lookup in `partitions`.
+    facts: crate::shared::Shared<[StepFacts]>,
     node_owner: crate::shared::Shared<HashMap<usize, (usize, usize)>>,
     method: Method,
     /// `Step` events this solver wants scheduled, drained by
@@ -4149,7 +4385,7 @@ impl SteppedSolver {
     /// Each table this solver shares with snapshots, by address (W2a tests).
     #[cfg(test)]
     pub(crate) fn shared_tables(&self) -> Vec<(&'static str, usize)> {
-        vec![("node_owner", crate::shared::Shared::addr(&self.node_owner)), ("ics", crate::shared::Shared::addr(&self.ics)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers))]
+        vec![("node_owner", crate::shared::Shared::addr(&self.node_owner)), ("ics", crate::shared::Shared::addr(&self.ics)), ("facts", crate::shared::Shared::addr(&self.facts)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers))]
     }
 }
 
@@ -4227,7 +4463,9 @@ impl SteppedSolver {
             part.rail_ic = part.hub && rail_ic.as_ref().is_some_and(|r| r[p_idx]);
             parts.insert(p_idx, part);
         }
+        let facts: Vec<StepFacts> = (0..kinds.len()).map(|p| parts.get(&p).map(|part: &Partition| StepFacts::of(part, &ics)).unwrap_or_default()).collect();
         SteppedSolver {
+            facts: facts.into(),
             partitions: parts,
             node_owner: node_owner.into(),
             method: Method::from_option(program.options.integration),
@@ -4636,6 +4874,256 @@ impl SteppedSolver {
     /// Partition `p`'s compiled shape.
     pub(crate) fn shape_of(&self, p: usize) -> Option<&DynShape> {
         self.partitions.get(&p).map(|part| &part.shape)
+    }
+
+    /// RAMP14 2: whether partition `p` holds no state, no kernel and no IC
+    /// pin (junctions allowed), so [`Self::stateless_solve`] applies.
+    /// RAMP16: read off [`StepFacts`].
+    pub(crate) fn stateless(&self, p: usize) -> bool {
+        self.facts.get(p).is_some_and(|f| f.stateless)
+    }
+
+    /// RAMP16: partition `p`'s one junction's `(anode, cathode)` nodes, when
+    /// it holds exactly one ([`StepFacts`]).
+    pub(crate) fn one_junction(&self, p: usize) -> Option<(usize, usize)> {
+        self.facts.get(p)?.junction
+    }
+
+    /// RAMP17: whether [`Self::linear_system`] applies to partition `p`
+    /// (read off [`StepFacts`], the checks it starts with).
+    pub(crate) fn linear(&self, p: usize) -> bool {
+        self.facts.get(p).is_some_and(|f| f.linear)
+    }
+
+    /// RAMP14 2: a [`Self::stateless`] partition `p`'s solution with its
+    /// boundary at `values` (global, the boundary nodes read from it):
+    /// Newton through the junctions' companions from `x` (in place) to a
+    /// step under 1e-9 of each node (RAMP15; the iterate after it is then
+    /// within ~1e-16, Newton's square, far under any power tolerance). What
+    /// a stateless partition a ramp or sine moves sits at between its steps.
+    /// `false` when it does not converge in 60 iterations. RAMP15: the
+    /// linear part is stamped once per solve and every buffer is
+    /// `scratch`'s (the same arithmetic).
+    pub(crate) fn stateless_solve(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], x: &mut [f64], scratch: &mut StatelessScratch) -> bool {
+        let Some(part) = self.partitions.get(&p) else { return false };
+        let shape = &part.shape;
+        let (n, bnd) = (shape.n, crate::solve::Bnd::new(values));
+        if x.len() != n {
+            return false;
+        }
+        let StatelessScratch { a0, b0, a, b, piv } = scratch;
+        a0.clear();
+        a0.resize(n * n, 0.0);
+        b0.clear();
+        b0.resize(n, 0.0);
+        crate::solve::stamp_linear_base(shape, n, a0, b0, live_params, &bnd);
+        for _ in 0..60 {
+            a.clear();
+            a.extend_from_slice(a0);
+            b.clear();
+            b.extend_from_slice(b0);
+            crate::solve::stamp_junctions(&shape.junctions, n, a, b, x, &bnd);
+            let Ok(lu) = crate::lu::lu_factor_with(std::mem::take(a), n, std::mem::take(piv)) else { return false };
+            let solved = lu.solve(b).is_ok();
+            if let Some((ab, pb)) = lu.into_buffers() {
+                (*a, *piv) = (ab, pb);
+            }
+            if !solved {
+                return false;
+            }
+            let done = b.iter().zip(x.iter()).all(|(v, w)| (v - w).abs() <= 1e-9 * (1.0 + v.abs()));
+            x.copy_from_slice(b);
+            if done {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// RAMP15: a [`Self::stateless`] partition `p` holding one junction
+    /// and nothing else nonlinear, seen from that junction: `v = V_th - r
+    /// I(v)`, exact for the linear rest, with `V_th` the junction's voltage
+    /// while it carries nothing (the boundary at `values`) and `r` the
+    /// resistance the partition shows it. The companion iteration `v <-
+    /// (V_th - r ieq) / (1 + r g)` is [`Self::stateless_solve`]'s Newton
+    /// reduced to its one unknown. `V_th` is affine in the boundary, so a
+    /// unit step of each node in `moving` gives `dV_th/dV_w` exactly.
+    /// `None` for any partition other than that.
+    /// RAMP16: every buffer is `scratch`'s, `[dV_th/dV_w]` written to `k`
+    /// (the same arithmetic). `(V_th, r, law)`. RAMP17: the matrix's LU
+    /// and `r` are kept per partition (`scratch.memo`) under the key of the
+    /// branches that stamp it ([`crate::solve::branch_key`]), refactored
+    /// only when that key moves (a live parameter); the right-hand sides
+    /// are stamped alone ([`crate::solve::stamp_two_terminal_b`]). The
+    /// same arithmetic, bit for bit.
+    pub(crate) fn junction_thevenin(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>, values: &[f64], moving: &[usize], scratch: &mut TheveninScratch, k: &mut Vec<f64>) -> Option<(f64, f64, crate::devices::led::JunctionLaw)> {
+        let shape = &self.partitions.get(&p)?.shape;
+        let [jn] = &shape.junctions[..] else { return None };
+        let n = shape.n;
+        let (la, lc) = (jn.anode.local, jn.cathode.local);
+        let across = |x: &[f64]| la.map_or(0.0, |l| x[l]) - lc.map_or(0.0, |l| x[l]);
+        let TheveninScratch { a: sa, b: sb, z: sz, x: sx, b1: sb1, shifted: ss, piv: sp, branches: sbr, key: skey, memo } = scratch;
+        let (mut b, mut x, mut b1, mut shifted, mut branches, mut key) = (sb.take(), sx.take(), sb1.take(), ss.take(), sbr.take(), skey.take());
+        // RAMP16: `stamp_linear_base`'s branches, read once (its live
+        // parameters looked up once): each stamp below is its own sequence.
+        crate::solve::linear_elements(shape, live_params, |pa, pb, g, inj| {
+            branches.push((*pa, *pb, g, inj));
+            crate::solve::branch_key(&mut key, pa, pb, g);
+        });
+        let stamp_b = |b: &mut [f64], bnd: &crate::solve::Bnd| {
+            for (pa, pb, g, inj) in &branches {
+                crate::solve::stamp_two_terminal_b(b, pa, pb, *g, *inj, bnd);
+            }
+        };
+        b.resize(n, 0.0);
+        let slot = memo.iter().position(|m| m.p == p);
+        let m = match slot.filter(|&s| crate::solve::same_key(&memo[s].key, &key)) {
+            Some(s) => {
+                stamp_b(&mut b, &crate::solve::Bnd::new(values));
+                Some(s)
+            }
+            None => {
+                // The matrix, its LU and `r`, as before RAMP17; the slot's
+                // old factors lend their buffers.
+                let (mut a, piv) = match slot.and_then(|s| memo.swap_remove(s).lu.into_buffers()) {
+                    Some(bufs) => bufs,
+                    None => (sa.take(), sp.take()),
+                };
+                a.clear();
+                a.resize(n * n, 0.0);
+                for l in 0..n {
+                    a[l * n + l] += crate::solve::static_part::NODE_RSHUNT_G;
+                }
+                let bnd = crate::solve::Bnd::new(values);
+                for (pa, pb, g, inj) in &branches {
+                    crate::solve::stamp_two_terminal(n, &mut a, &mut b, pa, pb, *g, *inj, &bnd);
+                }
+                let lu = crate::lu::lu_factor_with(a, n, piv).ok();
+                let r = lu.as_ref().and_then(|lu| {
+                    let mut z = sz.take();
+                    z.resize(n, 0.0);
+                    for (l, sign) in [(la, 1.0), (lc, -1.0)] {
+                        if let Some(l) = l {
+                            z[l] += sign;
+                        }
+                    }
+                    let r = lu.solve(&mut z).ok().map(|()| across(&z));
+                    sz.put(z);
+                    r
+                });
+                match (lu, r) {
+                    (Some(lu), Some(r)) => {
+                        memo.push(TheveninMemo { p, key: key.clone(), lu, r });
+                        Some(memo.len() - 1)
+                    }
+                    (lu, _) => {
+                        if let Some((a, piv)) = lu.and_then(|lu| lu.into_buffers()) {
+                            sa.put(a);
+                            sp.put(piv);
+                        }
+                        None
+                    }
+                }
+            }
+        };
+        let out = m.and_then(|m| {
+            let (lu, r) = (&memo[m].lu, memo[m].r);
+            let pins = |vals: &[f64]| (if la.is_none() { vals[jn.anode.node] } else { 0.0 }) - (if lc.is_none() { vals[jn.cathode.node] } else { 0.0 });
+            x.extend_from_slice(&b);
+            lu.solve(&mut x).ok()?;
+            let v_th = across(&x) + pins(values);
+            shifted.extend_from_slice(values);
+            k.clear();
+            for &w in moving {
+                shifted[w] = values[w] + 1.0;
+                b1.clear();
+                b1.resize(n, 0.0);
+                stamp_b(&mut b1, &crate::solve::Bnd::new(&shifted));
+                for (d, b0) in b1.iter_mut().zip(&b) {
+                    *d -= b0;
+                }
+                lu.solve(&mut b1).ok()?;
+                k.push(across(&b1) + pins(&shifted) - pins(values));
+                shifted[w] = values[w];
+            }
+            (r.is_finite() && v_th.is_finite() && k.iter().all(|c| c.is_finite())).then_some((v_th, r, jn.law))
+        });
+        for (slot, buf) in [(sb, b), (sx, x), (sb1, b1), (ss, shifted)] {
+            slot.put(buf);
+        }
+        sbr.put(branches);
+        skey.put(key);
+        out
+    }
+
+    /// RAMP14 2: the nodes partition `p`'s stamps read off its boundary, in
+    /// pin order. RAMP16: built with the partition (`Partition::new`), not
+    /// per call.
+    pub(crate) fn boundary_nodes(&self, p: usize) -> &[usize] {
+        self.facts.get(p).map_or(&[], |f| &f.boundary)
+    }
+
+    /// RAMP14: partition `p`'s solve as one linear system when it holds no
+    /// state and nothing nonlinear (no capacitor, inductor, thermistor,
+    /// junction, kernel or IC pin): `A x = b + sum_w c_w V_w`, the rail a
+    /// boundary node like any other,
+    /// as `(A, [(w, c_w)])`, `A` row-major `n x n` with the node shunts and
+    /// `c_w` the conductances from its rows to each boundary node `w`. Then
+    /// `dx/dV_w = A^-1 c_w`, exact for any value of `w`: what a stateless
+    /// partition stepped for the ramps or sines it reads (a divider) follows
+    /// its sources by. `None` otherwise.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn linear_system(&self, p: usize, live_params: &HashMap<usize, Vec<f64>>) -> Option<(Vec<f64>, Vec<(usize, Vec<f64>)>)> {
+        // RAMP16: the checks below, read off `StepFacts` first.
+        if !self.facts.get(p).is_some_and(|f| f.linear) {
+            return None;
+        }
+        let part = self.partitions.get(&p)?;
+        let shape = &part.shape;
+        let stateless = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
+        if !stateless || shape.nonlinear() || part.holds_free_ic_supply {
+            return None;
+        }
+        let free = |node: usize| shape.nodes.contains(&node);
+        if self.ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node))) {
+            return None;
+        }
+        let n = shape.n;
+        let mut a = vec![0.0; n * n];
+        for l in 0..n {
+            a[l * n + l] += crate::solve::static_part::NODE_RSHUNT_G;
+        }
+        let mut cols: Vec<(usize, Vec<f64>)> = Vec::new();
+        crate::solve::linear_elements(shape, live_params, |pa, pb, g, _inj| {
+            if g == 0.0 {
+                return;
+            }
+            let mut boundary = |w: usize, l: usize| {
+                let k = cols.iter().position(|(n_, _)| *n_ == w).unwrap_or_else(|| {
+                    cols.push((w, vec![0.0; n]));
+                    cols.len() - 1
+                });
+                cols[k].1[l] += g;
+            };
+            match (pa.local, pb.local) {
+                (Some(i), Some(j)) => {
+                    a[i * n + i] += g;
+                    a[j * n + j] += g;
+                    a[i * n + j] -= g;
+                    a[j * n + i] -= g;
+                }
+                (Some(i), None) => {
+                    a[i * n + i] += g;
+                    boundary(pb.node, i);
+                }
+                (None, Some(j)) => {
+                    a[j * n + j] += g;
+                    boundary(pa.node, j);
+                }
+                (None, None) => {}
+            }
+        });
+        Some((a, cols))
     }
 
     /// Partition `p`'s pending step as it commits, from its committed state,
@@ -5177,6 +5665,54 @@ impl SteppedSolver {
         if let Some(part) = self.partitions.get_mut(&p) {
             part.parked = parked;
         }
+    }
+
+    /// R178: partition `p` is stepped only for the ramping `nodes` it reads
+    /// (`PartitionBuild::ramp_windowed`), so only inside their ramp windows.
+    pub(crate) fn set_ramp_window(&mut self, p: usize, nodes: Vec<usize>) {
+        if let Some(part) = self.partitions.get_mut(&p) {
+            part.ramp_window = nodes;
+        }
+    }
+
+    /// R178 (Sources point 3): whether partition `p`, stepped only for the
+    /// ramps it reads, stands between its ramp windows now: no ramp it reads
+    /// runs, so its boundary is flat until the next corner, whose `Source`
+    /// event catches it up and re-solves it (`source_edge_at`). With no
+    /// state of its own its solution is then its static one, held: it plans
+    /// no step and its horizon clamp moves it on unsolved. Not while the
+    /// charge or exact mode's deferred plans read its steps, on the rail, or
+    /// beside a supply that steps.
+    ///
+    /// RAMP6: a ramp ending at the partition's instant counts as ended. Its
+    /// `Step` there commits before the corner's `Source` event (same
+    /// instant) clears it, and the plan after that commit was a stepped
+    /// trial past the window, which the corner then discarded.
+    fn flat_between_ramps(&self, p: usize) -> bool {
+        let part = &self.partitions[&p];
+        self.ramp_static(p) && !self.ramps.as_deref().is_some_and(|r| part.ramp_window.iter().any(|&n| r.ramping[n] && r.node_ramp(n).is_none_or(|(_, end)| end > part.t)))
+    }
+
+    /// RAMP19 (ruling R54 (a)): whether partition `p`, stepped only for the
+    /// ramps it reads, reads one that runs at `now` (its last instant
+    /// included): a hold released there answers the waveform's edge,
+    /// resolved, as one released at a corner's `Source` event does.
+    pub(crate) fn reads_running_ramp(&self, p: usize, now: f64) -> bool {
+        let Some(part) = self.partitions.get(&p) else { return false };
+        self.ramps.as_deref().is_some_and(|r| part.ramp_window.iter().any(|&n| r.ramping[n] && r.node_ramp(n).is_none_or(|(_, end)| end >= now)))
+    }
+
+    /// R178: whether partition `p` is stepped only for the ramps it reads
+    /// and may stand on its static solution now: [`Self::flat_between_ramps`]
+    /// between its windows, [`static_window`]'s solves inside them.
+    fn ramp_static(&self, p: usize) -> bool {
+        let part = &self.partitions[&p];
+        !part.ramp_window.is_empty()
+            && !part.hub
+            && !part.on_rail
+            && part.supply_deps.is_empty()
+            && self.defer.is_none()
+            && !self.charge_on.get(p).copied().unwrap_or(false)
     }
 
     /// Ruling R59 (1) (B): partition `p`'s PSU entered CC. It starts stepping
@@ -6757,6 +7293,7 @@ impl SteppedSolver {
     }
 
     fn sync_partition_steps(&mut self, p_idx: usize, horizon: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Result<(), String> {
+        let mut committed = false;
         loop {
             let (t, has_pend, pend_t) = {
                 let part = &self.partitions[&p_idx];
@@ -6773,12 +7310,41 @@ impl SteppedSolver {
                 // edge's) was otherwise handed on to `handle_step` with nothing
                 // pending once the edge's catch-up had committed it.
                 self.partitions.get_mut(&p_idx).unwrap().version += 1;
+                committed = true;
                 continue;
+            }
+            if !has_pend && self.flat_between_ramps(p_idx) {
+                self.hold_flat(p_idx, horizon);
+                break;
             }
             self.plan_step(p_idx, horizon, drivers, live_params, voltages)?;
             self.commit_partition(p_idx, drivers, live_params, voltages)?;
         }
+        // R175: a pending trial committed here outright had its `Step` event
+        // scheduled; it goes stale with the trial. One that ends on the very
+        // corner a ramp's `Source` event catches it up to (the step control
+        // lands on corners) left that event current with nothing pending,
+        // and it committed an empty trial at the same instant.
+        if committed {
+            self.partitions.get_mut(&p_idx).unwrap().version += 1;
+        }
         Ok(())
+    }
+
+    /// R178: brings partition `p`, flat between its ramp windows
+    /// ([`Self::flat_between_ramps`]), on to `horizon` unsolved: its state
+    /// there is its state now. The observer reads the span as flat.
+    fn hold_flat(&mut self, p: usize, horizon: f64) {
+        let dense = self.dense_on.get(p).copied().unwrap_or(false);
+        let part = self.partitions.get_mut(&p).unwrap();
+        if dense {
+            let knot = Knot { t: horizon, x: part.x.clone(), vc: part.vc.clone(), i: part.i_prev.clone(), hermite: false, stage: false, u: None, rail_i: None };
+            self.dense.push(DenseSeg { p, t0: part.t, x0: part.x.clone(), vc0: part.vc.clone(), i0: part.i_prev.clone(), knots: vec![knot], solved: Vec::new(), steady: true, affine: false, sens: None, pre_arm: false });
+        }
+        part.prev_t = part.t;
+        part.prev_x.clone_from(&part.x);
+        part.has_prev = true;
+        part.t = horizon;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6825,6 +7391,9 @@ impl SteppedSolver {
         self.sync_supplies(p_idx, now, catchup_drivers, drivers, live_params, voltages, currents, readers, visiting)?;
         if held || (self.defer.is_some() && self.partitions[&p_idx].supply_deps.iter().any(|b| self.deferred.contains(b))) {
             self.hold(p_idx);
+            return Ok(());
+        }
+        if self.flat_between_ramps(p_idx) {
             return Ok(());
         }
         self.plan_step(p_idx, f64::INFINITY, drivers, live_params, voltages)?;
@@ -6938,6 +7507,12 @@ impl SteppedSolver {
     #[allow(clippy::too_many_arguments)]
     fn plan_step_cut(&mut self, p_idx: usize, horizon: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64], cuts: u32, cut: f64) -> Result<(), String> {
         let option_method = self.method;
+        // R178 (RAMP4): a partition with no state inside a ramp window is
+        // solved statically (`static_window`), not stepped.
+        #[cfg(test)]
+        let ramp_static = self.ramp_static(p_idx) && !STATIC_WINDOW_OFF.with(|c| c.get());
+        #[cfg(not(test))]
+        let ramp_static = self.ramp_static(p_idx);
         // Each partition this one's watches take a supply from is a known
         // trajectory only as far as its pending trial reaches, so a step
         // never runs past the nearest trial's end (below): inside it the
@@ -7008,6 +7583,10 @@ impl SteppedSolver {
         // failed Newton, a quarter of the step each time.
         let cc = cc.map(|c| CcStep { cv: part.cc_exited, ..c });
         let shape_n = part.shape.n;
+        // R178: the end of the ramp window the partition stands in, when it
+        // is stepped only for its ramp reads.
+        let window_end = (!part.ramp_window.is_empty()).then(|| ramps.map(|r| part.ramp_window.iter().filter_map(|&n| r.node_ramp(n)).fold(f64::INFINITY, |e, (_, end)| e.min(end)))).flatten().filter(|&e| e > part.t && e.is_finite());
+        let static_path = ramp_static && window_end.is_some() && cc.is_none() && exact.is_none_or(|e| e.partition != p_idx) && !part.regimes;
         // R79 (a): a linear partition (no junction, no IC stamp that follows
         // its own iterate) steps by the trapezoidal rule whatever the
         // INTEGRATION option; the step after a discontinuity stays backward
@@ -7019,7 +7598,7 @@ impl SteppedSolver {
         // `trap_off`) keeps backward Euler until its next discontinuity,
         // under either option.
         let trap_run = !part.trap_off && (option_method == Method::Trap || (!part.iterated_on(cc.is_some()) && !part.on_rail));
-        let mut method = if part.be_next_step || !trap_run { Method::Be } else { Method::Trap };
+        let mut method = if part.be_next_step || !trap_run || static_path { Method::Be } else { Method::Trap };
         // R96, R98: a backward Euler step is TR-BDF2 (`take_step`), except
         // the one after a discontinuity (a CV/CC regime switch is one: exact
         // mode's re-solve and default mode's restart both set
@@ -7042,7 +7621,7 @@ impl SteppedSolver {
         // 1.4 % long from 1 ms host stops up against an independent truth.
         let cell_partition = self.cell.is_some() && self.exact.is_some_and(|e| e.partition == p_idx);
         let cc_trb = cc.is_some_and(|c| c.cap.is_none() && !c.coupled);
-        let trb = !part.be_next_step && (cc.is_none() || cc_trb);
+        let trb = !part.be_next_step && (cc.is_none() || cc_trb) && !static_path;
         let hold_reach = match (&self.cell, cell_partition && trb) {
             (Some((model, state)), true) => cell_hold_reach(model, state.soc, part.i_src),
             _ => f64::INFINITY,
@@ -7073,7 +7652,12 @@ impl SteppedSolver {
         // most in a step, a horizon on the step, never the error controller.
         let start_state = (part.h, part.changing, part.cc_exited);
         self.plan_start.insert(p_idx, start_state);
-        let mut h = part.h.min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        // R178: a partition stepped only for its ramp reads holds no state,
+        // so a step of any length is its static solution at the step's end
+        // and no error controller bounds it: inside a window it steps to the
+        // window's end at once (its crossings and the cuts below still cut
+        // it), not up from `POST_EVENT_H` by doubling.
+        let mut h = window_end.map_or(part.h, |e| e - part.t).min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
         #[cfg(test)]
@@ -7097,103 +7681,134 @@ impl SteppedSolver {
         // inside them (`attempt_held`); `ends` the holds' ends and roots.
         let holding = part.regimes && !held_here && part.shape.kernels.as_ref().is_some_and(|k| k.regime_devices().iter().any(|d| d.1.duty > 0.0));
         let mut ends: Vec<(u32, crate::solve::regime::Held, f64)> = Vec::new();
-        loop {
-            let attempt = if holding && held_table.get().is_none() {
-                attempt_held(&mut part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, &mut ends)
-            } else {
-                attempt_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, keep_coarse.then_some(&mut coarse_x))
-            };
-            match attempt {
-                Ok((step, r, mid, ringing, rest)) => {
-                    let coupling = coupling_ratio(ic_ctx.cc, &step, mid.as_ref(), method, part.t + 0.5 * h, part.t + h);
-                    ratio = r.max(coupling);
-                    #[cfg(test)]
-                    if fixed_h.is_some() {
-                        ratio = 0.0;
-                    }
-                    let mut smooth = rest.max(coupling);
-                    if ic_ctx.cc.is_some() && part.cc_switch {
-                        ratio *= CC_STEP_TOL_SCALE;
-                        smooth *= CC_STEP_TOL_SCALE;
-                    }
-                    // R81 (3), the ring-aware R77: a trapezoidal step that
-                    // fails on its ringing series currents alone (`ringing`,
-                    // everything else within tolerance) is taken. A shorter
-                    // step does not shrink the trapezoid's `-1` mode, so
-                    // failing it shortened the step for good: INTEGRATION
-                    // trap's draining cell in exact mode (`exact_mode_takes_
-                    // e_and_r_per_step...`) took 15 million steps to 0.6 s.
-                    // Classic fails it and crawls; a recorded divergence.
-                    if ratio > 1.0 && method == Method::Trap && h > H_MIN * 1.01 && ringing > 1.0 && smooth <= 1.0 {
-                        ratio = smooth;
-                    }
-                    // R81 (1): a trapezoidal step that fails its estimate
-                    // even at the floor meets a stiff mode the trapezoid
-                    // does not damp, which no shorter step removes: the
-                    // partition goes on by backward Euler until its next
-                    // discontinuity, under either INTEGRATION option
-                    // (counted, stat `27`; a recorded divergence from
-                    // classic's trap mode, which crawls). Falling back on a
-                    // ring above the floor instead gave up the trapezoid for
-                    // good on a board whose inrush rang once (the R68
-                    // two-partition board, node 6 at 10 ms 18.8 W0 off the
-                    // fine reference against 1.5).
-                    if ratio > 1.0 && method == Method::Trap && h <= H_MIN * 1.01 {
-                        method = Method::Be;
-                        part.pend_trap_off = true;
-                        continue;
-                    }
-                    // At the floor there is no smaller step: it is taken,
-                    // and its estimate holds the next one there (R78 (a)).
-                    if ratio <= 1.0 || h <= H_MIN * 1.01 {
+        // R178 (RAMP4): inside its window a partition with no state is its
+        // static solution at the step's end (`static_window`), and the
+        // step ends at the first discrete change it locates; a static solve
+        // that does not converge falls back on the stepped trials below.
+        let mut static_entry = false;
+        'plan: {
+            if static_path {
+                match static_window(&part.shape, live_params, &vc0, &x0, &i_prev, part.t, h, &mut part.newton_iterations, &ic_ctx) {
+                    Ok((h_s, step, held)) => {
+                        h = h_s;
                         accepted = step;
-                        half = mid;
-                        // A ring inside R77's tolerance passes, and a shorter
-                        // step would not shrink it, so it does not set the
-                        // growth; the rest of the estimate does (R88's
-                        // divergence: classic feeds the whole capsI ratio to
-                        // its next factor, and crawls on 287/3).
-                        if ratio <= 1.0 {
-                            growth = Some(smooth);
-                        }
-                        break;
-                    }
-                    h = (h * next_step_factor(ratio, if trb { Method::Trap } else { method })).max(H_MIN);
-                    part.changing = true;
-                }
-                // A rejected step (README, LEDs point 8; classic's
-                // `nextFactor: 0.25`, HL:609-617): retry the whole trio at a
-                // quarter of `h`, and give up only when there is no smaller
-                // step to try (classic's `hitMinStep`, HL:827-829).
-                Err(StepError::NoConverge) => {
-                    if h <= H_MIN * 1.01 {
-                        // A chip alternating at its power edge
-                        // through the smallest step is held there (W1c point
-                        // 1a, `hold_around`), as at a seed.
-                        if held_table.get().is_none() && holds_around(&ic_ctx) {
-                            let (shape, t0) = (&part.shape, part.t);
-                            let iters = &mut part.newton_iterations;
-                            let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>| solve_step_noting(shape, live_params, h, &vc0, &x0, &i_prev, method, iters, ctx, t0 + h, false, noting);
-                            if let Ok((step, Some((table, taken)))) = hold_around(&ic_ctx, &mut solve) {
-                                let _ = held_table.set(table);
-                                ic_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(held_table.get().unwrap()), ..ic_ctx };
-                                // A slide entered: its duty steps in here.
-                                if taken.iter().any(|t| matches!(t.1.kind, digital::power::HoldKind::Duty(_))) {
-                                    part.pend_be_next = true;
-                                }
-                                step_taken = taken;
-                                ratio = 1.0;
-                                accepted = step;
-                                half = None;
-                                break;
+                        half = None;
+                        ratio = 0.0;
+                        if let Some((table, taken)) = held {
+                            let _ = held_table.set(table);
+                            ic_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(held_table.get().unwrap()), ..ic_ctx };
+                            if taken.iter().any(|t| matches!(t.1.kind, digital::power::HoldKind::Duty(_))) {
+                                part.pend_be_next = true;
                             }
+                            step_taken = taken;
+                            static_entry = true;
                         }
-                        return Err(format!("stepped: Newton did not converge at the minimum step h = {h:e} s"));
+                        break 'plan;
                     }
-                    h = (0.25 * h).max(H_MIN);
-                    part.changing = true;
+                    Err(StepError::NoConverge) => {}
+                    Err(StepError::Failed(message)) => return Err(message),
                 }
-                Err(StepError::Failed(message)) => return Err(message),
+            }
+            loop {
+                #[cfg(test)]
+                DOUBLING_TRIALS.with(|c| c.set(c.get() + 1));
+                let attempt = if holding && held_table.get().is_none() {
+                    attempt_held(&mut part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, &mut ends)
+                } else {
+                    attempt_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, keep_coarse.then_some(&mut coarse_x))
+                };
+                match attempt {
+                    Ok((step, r, mid, ringing, rest)) => {
+                        let coupling = coupling_ratio(ic_ctx.cc, &step, mid.as_ref(), method, part.t + 0.5 * h, part.t + h);
+                        ratio = r.max(coupling);
+                        #[cfg(test)]
+                        if fixed_h.is_some() {
+                            ratio = 0.0;
+                        }
+                        let mut smooth = rest.max(coupling);
+                        if ic_ctx.cc.is_some() && part.cc_switch {
+                            ratio *= CC_STEP_TOL_SCALE;
+                            smooth *= CC_STEP_TOL_SCALE;
+                        }
+                        // R81 (3), the ring-aware R77: a trapezoidal step that
+                        // fails on its ringing series currents alone (`ringing`,
+                        // everything else within tolerance) is taken. A shorter
+                        // step does not shrink the trapezoid's `-1` mode, so
+                        // failing it shortened the step for good: INTEGRATION
+                        // trap's draining cell in exact mode (`exact_mode_takes_
+                        // e_and_r_per_step...`) took 15 million steps to 0.6 s.
+                        // Classic fails it and crawls; a recorded divergence.
+                        if ratio > 1.0 && method == Method::Trap && h > H_MIN * 1.01 && ringing > 1.0 && smooth <= 1.0 {
+                            ratio = smooth;
+                        }
+                        // R81 (1): a trapezoidal step that fails its estimate
+                        // even at the floor meets a stiff mode the trapezoid
+                        // does not damp, which no shorter step removes: the
+                        // partition goes on by backward Euler until its next
+                        // discontinuity, under either INTEGRATION option
+                        // (counted, stat `27`; a recorded divergence from
+                        // classic's trap mode, which crawls). Falling back on a
+                        // ring above the floor instead gave up the trapezoid for
+                        // good on a board whose inrush rang once (the R68
+                        // two-partition board, node 6 at 10 ms 18.8 W0 off the
+                        // fine reference against 1.5).
+                        if ratio > 1.0 && method == Method::Trap && h <= H_MIN * 1.01 {
+                            method = Method::Be;
+                            part.pend_trap_off = true;
+                            continue;
+                        }
+                        // At the floor there is no smaller step: it is taken,
+                        // and its estimate holds the next one there (R78 (a)).
+                        if ratio <= 1.0 || h <= H_MIN * 1.01 {
+                            accepted = step;
+                            half = mid;
+                            // A ring inside R77's tolerance passes, and a shorter
+                            // step would not shrink it, so it does not set the
+                            // growth; the rest of the estimate does (R88's
+                            // divergence: classic feeds the whole capsI ratio to
+                            // its next factor, and crawls on 287/3).
+                            if ratio <= 1.0 {
+                                growth = Some(smooth);
+                            }
+                            break;
+                        }
+                        h = (h * next_step_factor(ratio, if trb { Method::Trap } else { method })).max(H_MIN);
+                        part.changing = true;
+                    }
+                    // A rejected step (README, LEDs point 8; classic's
+                    // `nextFactor: 0.25`, HL:609-617): retry the whole trio at a
+                    // quarter of `h`, and give up only when there is no smaller
+                    // step to try (classic's `hitMinStep`, HL:827-829).
+                    Err(StepError::NoConverge) => {
+                        if h <= H_MIN * 1.01 {
+                            // A chip alternating at its power edge
+                            // through the smallest step is held there (W1c point
+                            // 1a, `hold_around`), as at a seed.
+                            if held_table.get().is_none() && holds_around(&ic_ctx) {
+                                let (shape, t0) = (&part.shape, part.t);
+                                let iters = &mut part.newton_iterations;
+                                let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>, from: Option<&[f64]>| solve_step_noting(shape, live_params, h, &vc0, from.unwrap_or(&x0), &i_prev, method, iters, ctx, t0 + h, false, noting);
+                                if let Ok((step, Some((table, taken)))) = hold_around(&ic_ctx, &mut solve) {
+                                    let _ = held_table.set(table);
+                                    ic_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(held_table.get().unwrap()), ..ic_ctx };
+                                    // A slide entered: its duty steps in here.
+                                    if taken.iter().any(|t| matches!(t.1.kind, digital::power::HoldKind::Duty(_))) {
+                                        part.pend_be_next = true;
+                                    }
+                                    step_taken = taken;
+                                    ratio = 1.0;
+                                    accepted = step;
+                                    half = None;
+                                    break;
+                                }
+                            }
+                            return Err(format!("stepped: Newton did not converge at the minimum step h = {h:e} s"));
+                        }
+                        h = (0.25 * h).max(H_MIN);
+                        part.changing = true;
+                    }
+                    Err(StepError::Failed(message)) => return Err(message),
+                }
             }
         }
         let order_exp = if method == Method::Trap || trb { 3 } else { 2 };
@@ -7467,7 +8082,9 @@ impl SteppedSolver {
         // `sp_board` (a) charged from a 0.3 ms host stop over a 157 us step
         // to 4.10 V judged off, and slid from 1.13 ms where 20 us stops slid
         // from 0.70 ms; cut, both enter at the floor's crossing.
-        if (exact.is_some() || part.holds_free_ic_supply) && ic_ctx.cc.is_none() {
+        // A held step's chip is not cut again (`hold_around` took it at the
+        // floor, or a static window step at the edge it located).
+        if (exact.is_some() || part.holds_free_ic_supply) && ic_ctx.cc.is_none() && held_table.get().is_none() {
             let gated: Vec<(usize, &digital::IcRecord)> = ics.iter().filter(|(d, ic)| !held(*d) && !ic.vcc.open && !ic.gnd.open && (in_p(ic.vcc.node) || in_p(ic.gnd.node))).map(|(d, ic)| (*d, ic)).collect();
             {
                 let supply = |x: &[f64], ic: &digital::IcRecord| {
@@ -7962,7 +8579,9 @@ impl SteppedSolver {
         part.pend_t = part.t + h;
         part.has_pend = true;
         part.version += 1;
-        let since = part.t;
+        // A static window step's entry is dated at its end, where its solves
+        // located the edge (`static_window`); a stepped one's at its start.
+        let since = if static_entry { part.t + h } else { part.t };
         // Ruling R113 (3): the hold a two-state step's exit took, into this
         // copy and to the owner, at the step's end (no hold at its start,
         // ruling R106 (a)'s `pend_held`); a slide's duty goes to the owner
@@ -9926,6 +10545,83 @@ thread_local! {
     pub(crate) static FORCE_HELD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+/// RAMP15: [`SteppedSolver::stateless_solve`]'s buffers, kept across the
+/// solves of one LED step's knots.
+#[derive(Default)]
+pub(crate) struct StatelessScratch {
+    a0: Vec<f64>,
+    b0: Vec<f64>,
+    a: Vec<f64>,
+    b: Vec<f64>,
+    piv: Vec<usize>,
+}
+
+/// RAMP16: build-time facts of a stepped partition an LED or divider
+/// visit reads (`SteppedSolver::facts`): the boundary nodes its stamps
+/// read, in pin order ([`SteppedSolver::boundary_nodes`]), whether it is
+/// [`SteppedSolver::stateless`], whether `linear_system` applies, and its
+/// one junction's nodes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StepFacts {
+    boundary: Vec<usize>,
+    stateless: bool,
+    linear: bool,
+    junction: Option<(usize, usize)>,
+}
+
+impl StepFacts {
+    fn of(part: &Partition, ics: &[(usize, digital::IcRecord)]) -> Self {
+        let shape = &part.shape;
+        let mut boundary = Vec::new();
+        let pins = shape.stamped.iter().flat_map(|s| s.pins.iter()).chain(shape.junctions.iter().flat_map(|j| [&j.anode, &j.cathode]));
+        for pin in pins.filter(|pin| pin.local.is_none()) {
+            if !boundary.contains(&pin.node) {
+                boundary.push(pin.node);
+            }
+        }
+        let no_state = shape.capacitors.is_empty() && shape.inductors.is_empty() && shape.coupled.is_empty() && shape.thermistors.is_empty();
+        let free = |node: usize| shape.nodes.contains(&node);
+        let no_ic_pin = !ics.iter().any(|(_, ic)| free(ic.vcc.node) || free(ic.gnd.node) || ic.logic.iter().any(|pin| free(pin.node)));
+        StepFacts {
+            boundary,
+            stateless: no_state && shape.kernels.is_none() && !part.holds_free_ic_supply && no_ic_pin,
+            linear: no_state && !shape.nonlinear() && !part.holds_free_ic_supply && no_ic_pin,
+            junction: match &shape.junctions[..] {
+                [j] => Some((j.anode.node, j.cathode.node)),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// RAMP16: [`SteppedSolver::junction_thevenin`]'s buffers, empty between
+/// calls, so an LED step's Thevenin view allocates nothing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TheveninScratch {
+    a: crate::shared::Scratch<f64>,
+    b: crate::shared::Scratch<f64>,
+    z: crate::shared::Scratch<f64>,
+    x: crate::shared::Scratch<f64>,
+    b1: crate::shared::Scratch<f64>,
+    shifted: crate::shared::Scratch<f64>,
+    piv: crate::shared::Scratch<usize>,
+    branches: crate::shared::Scratch<(crate::solve::DynPin, crate::solve::DynPin, f64, f64)>,
+    key: crate::shared::Scratch<u64>,
+    /// RAMP17: each partition's last Thevenin matrix, by key.
+    memo: Vec<TheveninMemo>,
+}
+
+/// RAMP17: partition `p`'s Thevenin matrix, factored, and the resistance
+/// `r` it shows the junction, under the key of the branches that stamped
+/// it ([`crate::solve::branch_key`]).
+#[derive(Clone, Debug)]
+pub(crate) struct TheveninMemo {
+    p: usize,
+    key: Vec<u64>,
+    lu: LuFactorization,
+    r: f64,
+}
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for Method {
@@ -10257,6 +10953,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_q, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parked, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp_window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_exited, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }
@@ -10346,6 +11043,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.partitions, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.facts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_owner, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.method, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scheduled, w); }
@@ -10463,6 +11161,48 @@ impl crate::snapshot::HeapBytes for Crossing {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watcher, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.index, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rising, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for StepFacts {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.boundary, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stateless, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.linear, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.junction, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for TheveninScratch {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.a, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.z, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.x, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.b1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.shifted, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.piv, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.branches, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.memo, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for TheveninMemo {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.p, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lu, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.r, w); }
         n
     }
 }

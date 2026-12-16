@@ -469,8 +469,8 @@ fn dc_has_no_events_and_the_other_shapes_name_their_class() {
         ("triangle/default", ShapeClass::Linear),
         ("ramp/default", ShapeClass::Linear),
         ("pwl/simple", ShapeClass::Linear),
-        // W1f Q5: a pulse ramp of 1 us against a 500 us flat top is a midpoint step; 100 us of 300 us is resolved.
-        ("pulse/default", ShapeClass::Constant),
+        // R175: every pulse ramp with a length is resolved, 1 us against a 500 us flat top as 100 us of 300 us.
+        ("pulse/default", ShapeClass::Linear),
         ("pulse/slow-ramps", ShapeClass::Linear),
         // A table of fewer than two points never moves.
         ("pwl/single-point", ShapeClass::Constant),
@@ -584,15 +584,18 @@ fn noise_buckets_are_one_event_each_100_us_from_the_delay_a_picosecond_early() {
 
 #[test]
 fn a_pulse_schedule_is_the_w1f_one_with_the_delay_as_td_and_the_period_as_one_over_f() {
-    // Default: 1 us ramps against a 500 us top are midpoint steps (Q5): rise at tr/2, fall at tr + pw + tf/2.
+    // Default (R175): the 1 us ramps resolve: the rise's corners at 0 and tr with its midpoint between, the fall's
+    // from tr + pw, the next rise from one period.
     let (p, blob) = case("pulse/default");
     let sched = Schedule::new(p, blob);
     let rise = sched.event(0).unwrap();
-    assert_eq!((rise.time, rise.kind, rise.level), (1e-6 / 2.0, EventKind::Edge, 5.0));
-    let fall = sched.event(1).unwrap();
-    assert_eq!((fall.time, fall.level), (((1e-6 + 5e-4) + 1e-6 / 2.0), 0.0));
-    let next_rise = sched.event(2).unwrap();
-    assert_eq!(next_rise.time, (0.0 + 1.0 * (1.0 / 1000.0)) + 1e-6 / 2.0);
+    assert_eq!((rise.time, rise.kind, rise.level), (0.0, EventKind::Corner, 0.0));
+    let mid = sched.event(1).unwrap();
+    assert_eq!((mid.time, mid.kind), (1e-6 / 2.0, EventKind::Mid));
+    let fall = sched.event(3).unwrap();
+    assert_eq!((fall.time, fall.kind, fall.level), ((1e-6 + 5e-4), EventKind::Corner, 5.0));
+    let next_rise = sched.event(6).unwrap();
+    assert_eq!(next_rise.time, 0.0 + 1.0 * (1.0 / 1000.0));
     // Slow ramps resolve: start, mid, end for the rise, then for the fall.
     let (p, blob) = case("pulse/slow-ramps");
     let sched = Schedule::new(p, blob);

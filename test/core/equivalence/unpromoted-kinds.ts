@@ -119,7 +119,7 @@ export const NOT_YET_ROWS: readonly NotYetRow[] = [
     entry: "skeleton/inductor",
     kind: "inductor",
     numbers:
-      "0.99 us (inside the 1 us rise): truth i = 2.4418e-4 A and n0 = 4.95 V; core 2.9383e-4 A (+4.97e-5 A, 202 W0) and 5.0 V (a midpoint step, 9 W0); classic 5.3349e-4 A (backward Euler across the whole ramp, 1180 W0). After the edge the core keeps +4.97e-5 A (V * 0.1 us / L), decaying with L / R: 1.05 W0 at 2.002 ms. Classic's 400 us steps are 6 to 289000 W0 off the truth.",
+      "0.99 us (inside the 1 us rise): truth i = 2.4418e-4 A and n0 = 4.95 V; core (recorded before R175, which resolved this ramp; stale, re-measure on promotion) 2.9383e-4 A (+4.97e-5 A, 202 W0) and 5.0 V (a midpoint step then, 9 W0); classic 5.3349e-4 A (backward Euler across the whole ramp, 1180 W0). After the edge the core keeps +4.97e-5 A (V * 0.1 us / L), decaying with L / R: 1.05 W0 at 2.002 ms. Classic's 400 us steps are 6 to 289000 W0 off the truth.",
   },
   {
     entry: "synthetic/100-inductor-rl",
@@ -137,7 +137,7 @@ export const NOT_YET_ROWS: readonly NotYetRow[] = [
     entry: "skeleton/crystal",
     kind: "crystal",
     numbers:
-      "9.99 us (inside the 10 us rise): truth n2 = 5.0015e-4 V and i = 5.0015e-7 A; core -2.504e-5 V and +2.50e-8 A (5.2 W0 and 350 W0: a midpoint step at 5 us rings the 1 MHz motional branch for 10 periods, the ramp is exactly 10 periods and does not); classic 5.0608e-4 V and 5.0608e-7 A (4.0 W0). The ring left by the step is still 11.3 W0 on the current at 1 ms.",
+      "9.99 us (inside the 10 us rise): truth n2 = 5.0015e-4 V and i = 5.0015e-7 A; core -2.504e-5 V and +2.50e-8 A (5.2 W0 and 350 W0, recorded before R175 resolved this ramp; stale, re-measure on promotion: a midpoint step at 5 us rang the 1 MHz motional branch for 10 periods, the ramp is exactly 10 periods and does not); classic 5.0608e-4 V and 5.0608e-7 A (4.0 W0). The ring left by the step is still 11.3 W0 on the current at 1 ms.",
   },
   {
     entry: "skeleton/thermistor",

@@ -182,6 +182,14 @@ pub struct PartitionBuild {
     /// node -> whether a waveform source with a resolved ramp moves it
     /// (Sources point 3).
     pub ramp_node: Vec<bool>,
+    /// Per partition: the ramping nodes it reads when it is stepped only
+    /// because it reads them (R178, Sources point 3): a partition that is
+    /// `Static` but for its ramp reads, with no junction or kernel (no state
+    /// a step advances), off the hub rail, reading no sine, and whose ICs
+    /// take their supplies from fixed nodes or from the partition itself.
+    /// It is stepped only inside its ramp windows; empty for every other
+    /// partition.
+    pub ramp_windowed: Vec<Vec<usize>>,
     /// Per partition: the non-free nodes its stamps read, ascending.
     pub reads: Vec<Vec<usize>>,
     /// Per partition: whether it reads the rail node (a hub partition, Rails
@@ -741,25 +749,27 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             live[t.rail] = true;
         }
     }
-    // A capacitor or LED junction across a ramping node and another non-free
-    // node would follow the ramp in a closed form nobody ported (Sources
-    // point 3).
+    // A capacitor or LED junction across a sine's node and another non-free
+    // node would follow the sine in a closed form nobody ported (Sources
+    // point 3). Across a resolved ramp both are ported (RAMP6, R178): the
+    // capacitor follows the ramp's line in closed form (the solver's
+    // `FixedPairCapacitor`), the junction is read at the ramp's value.
     for device in &program.devices {
         if device.kind != kinds::CAPACITOR {
             continue;
         }
         let (u, w) = (device.pins[0].node, device.pins[1].node);
-        if u != w && fixed[u].is_some() && fixed[w].is_some() && (ramp_node[u] || ramp_node[w]) {
+        if u != w && fixed[u].is_some() && fixed[w].is_some() && (sine_node[u] || sine_node[w]) {
             return Err(BoError::unsupported_topology(format!(
-                "capacitor (component {}) across a resolved ramp: its ramp response is not ported",
+                "capacitor (component {}) across a signal_gen sine: its response is not ported",
                 device.component_index
             )));
         }
     }
     for j in junctions.iter().filter(|j| j.stamped()) {
-        if fixed[j.anode].is_some() && fixed[j.cathode].is_some() && (ramp_node[j.anode] || ramp_node[j.cathode]) {
+        if fixed[j.anode].is_some() && fixed[j.cathode].is_some() && (sine_node[j.anode] || sine_node[j.cathode]) {
             return Err(BoError::unsupported_topology(format!(
-                "LED junction (component {}) across a resolved ramp: its ramp response is not ported",
+                "LED junction (component {}) across a signal_gen sine: its response is not ported",
                 program.devices[j.device].component_index
             )));
         }
@@ -828,9 +838,17 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // (Sources point 3, R3 (b)). Membership and classification stay fixed at
     // load.
     let ramp_bound = ramp_nonlinear_readers(program, &local_index, &ramp_node, &hub, rail.filter(|t| !t.exact).map(|t| t.rail));
+    // R178: a Static partition stepped only for its ramp reads is stepped
+    // only inside its ramp windows (`ramp_windowed`): outside them the ramp
+    // is flat, and a partition with no state is then its static solution.
+    let ic_supplies_local = ic_supplies_local(program, &local_index, partitions.len(), rail.map(|t| t.rail));
+    let mut ramp_windowed = vec![Vec::new(); partitions.len()];
     for (p, nodes) in reads.iter().enumerate() {
         let line_only = !nodes.iter().any(|&node| sine_node[node]);
         if nodes.iter().any(|&node| ramp_node[node]) && !(line_only && kinds_by_partition[p] == PartitionKind::ClosedForm && !hub[p] && !ramp_bound[p]) {
+            if line_only && kinds_by_partition[p] == PartitionKind::Static && !hub[p] && !holds_junction[p] && !holds_kernel[p] && ic_supplies_local[p] {
+                ramp_windowed[p] = nodes.iter().copied().filter(|&node| ramp_node[node]).collect();
+            }
             kinds_by_partition[p] = PartitionKind::Stepped;
         }
     }
@@ -1020,10 +1038,33 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         rail_capacitor_kernels,
         live,
         ramp_node,
+        ramp_windowed,
         reads,
         hub,
         cc_switch,
     })
+}
+
+/// Per partition, whether every IC with a pin in it takes its supplies
+/// (`vcc`, `gnd`) from fixed nodes other than the hub rail or from the
+/// partition itself (R178's `ramp_windowed`): its stamps then move only
+/// with the partition's own solution, its fixed reads and the events that
+/// dirty it, never with another partition's steps.
+fn ic_supplies_local(program: &Program, local_index: &[Option<(usize, usize)>], count: usize, rail: Option<usize>) -> Vec<bool> {
+    let mut ok = vec![true; count];
+    for device in program.devices.iter().filter(|d| digital::is_ic(d.kind)) {
+        let ic = digital::IcRecord::from_device(device);
+        let supplies = [ic.vcc.node, ic.gnd.node];
+        let pins = supplies.iter().copied().chain(ic.logic.iter().map(|pin| pin.node));
+        for p in pins.filter_map(|node| local_index[node].map(|(p, _)| p)) {
+            let local = supplies.iter().all(|&s| match local_index[s] {
+                None => Some(s) != rail,
+                Some((q, _)) => q == p,
+            });
+            ok[p] &= local;
+        }
+    }
+    ok
 }
 
 /// Per partition, whether an IC makes its response to a resolved ramp

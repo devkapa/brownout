@@ -9,10 +9,6 @@
 //! Adding a period to the previous edge would drift by an ulp per edge, and
 //! the computed instants are the ones the kernel's events land on.
 
-/// The longest pulse ramp, relative to the source's event timescale, that is
-/// a midpoint step (Sources point 3); a longer one is resolved.
-pub const RAMP_STEP_RATIO: f64 = 0.01;
-
 /// The largest edge or cycle index the schedules search for: `n` and `c` are
 /// exact as f64 below 2^52, and an instant this far out is no timeline.
 const MAX_INDEX: f64 = 4_503_599_627_370_496.0;
@@ -363,32 +359,22 @@ impl Clock {
 
 // ---- pulse edges and ramps (Sources point 3) -----------------------------------
 
-/// How one ramp is modelled.
+/// How one ramp is modelled (Sources point 3, R175).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RampMode {
-    /// A step of the level at the ramp's midpoint.
+    /// A ramp of length 0: the level changes at its instant.
     Step,
-    /// Resolved: corner events at its start and end, one at its midpoint (the
-    /// slot), and `pulseVoltage`'s linear value between the corners.
+    /// A ramp with a length: corner events at its start and end, one at its
+    /// midpoint (the slot), and `pulseVoltage`'s linear value between the
+    /// corners.
     Resolved,
 }
 
-/// The shortest flat segment of a pulse's cycle, `min(pw, per - tr - pw - tf)`
-/// when periodic and `pw` when one-shot. The margin is clamped at 0 against
-/// a `per` equal to `tr + pw + tf` that rounds a hair under it.
-pub fn event_timescale(tr: f64, tf: f64, pw: f64, per: f64) -> f64 {
-    if per.is_finite() && per > 0.0 {
-        pw.min((per - tr - pw - tf).max(0.0))
-    } else {
-        pw
-    }
-}
-
-/// A ramp of length `len` is a midpoint step when `len <= RAMP_STEP_RATIO *
-/// t_ev`, and resolved otherwise. A ramp of length 0 is a step at its instant
-/// whatever `t_ev`.
-pub fn ramp_mode(len: f64, t_ev: f64) -> RampMode {
-    if len == 0.0 || len <= RAMP_STEP_RATIO * t_ev {
+/// R175 (2026-12-13) retired the midpoint step: every ramp with a length is
+/// resolved, however short against its cycle; only a ramp of length 0 is a
+/// step.
+pub fn ramp_mode(len: f64) -> RampMode {
+    if len == 0.0 {
         RampMode::Step
     } else {
         RampMode::Resolved
@@ -480,8 +466,11 @@ impl Pulse {
     /// Reads a validated record.
     pub fn from_params(params: &[f64]) -> Self {
         let (v1, v2, td, tr, tf, pw, per) = (params[0], params[1], params[2], params[3], params[4], params[5], params[6]);
-        let t_ev = event_timescale(tr, tf, pw, per);
-        Pulse { v1, v2, td, tr, tf, pw, per, rise: ramp_mode(tr, t_ev), fall: ramp_mode(tf, t_ev) }
+        // RAMP6: a ramp between equal levels moves nothing, so it is a step
+        // (the slot's, at the midpoint) and reads as no ramp at all. RAMP11:
+        // equal as values, so +0 and -0 are equal levels too.
+        let (rise, fall) = if v1 == v2 { (RampMode::Step, RampMode::Step) } else { (ramp_mode(tr), ramp_mode(tf)) };
+        Pulse { v1, v2, td, tr, tf, pw, per, rise, fall }
     }
 
     pub fn rise_mode(&self) -> RampMode {
@@ -1382,55 +1371,71 @@ mod tests {
         Pulse::from_params(&[v1, v2, td, tr, tf, pw, per])
     }
 
+    /// R175 (2026-12-13): the midpoint-step rule is retired. Every ramp with a
+    /// length is a piecewise-linear segment with an event at each corner,
+    /// whatever its share of the cycle; the catalog's 1 us ramps included.
     #[test]
-    fn the_catalog_defaults_are_midpoint_steps() {
-        // 1 us ramps, pw 500 us, per 1 ms: T_ev = 498 us, 0.002 of it.
+    fn the_catalog_defaults_are_resolved_ramps() {
+        // 1 us ramps, pw 500 us, per 1 ms: 0.002 of the shorter flat segment.
         let p = pulse(0.0, 5.0, 0.0, 1e-6, 1e-6, 5e-4, 1e-3);
-        assert_ulps(event_timescale(1e-6, 1e-6, 5e-4, 1e-3), 4.98e-4, 16, "T_ev");
-        assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step));
-        assert!(!p.has_resolved_ramp());
-        assert_eq!(p.events_per_cycle(), 2);
+        assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Resolved, RampMode::Resolved));
+        assert!(p.has_resolved_ramp());
+        assert_eq!(p.events_per_cycle(), 6);
+        let rise = p.event(0).unwrap();
+        assert_eq!((rise.kind, rise.time, rise.level), (PulseEventKind::RampStart, 0.0, 0.0));
+        assert_eq!(p.event(2).unwrap().kind, PulseEventKind::RampEnd);
+        assert_eq!(p.event(2).unwrap().time, 1e-6);
     }
 
     #[test]
     fn a_1_ms_rise_with_4_ms_pulse_width_is_resolved() {
-        // 1 ms ramps, pw 4 ms, per 10 ms: T_ev = 4 ms, 0.25 of it.
         let p = pulse(0.0, 5.0, 0.0, 1e-3, 1e-3, 4e-3, 1e-2);
-        assert_ulps(event_timescale(1e-3, 1e-3, 4e-3, 1e-2), 4e-3, 16, "T_ev");
         assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Resolved, RampMode::Resolved));
         assert!(p.has_resolved_ramp());
         assert_eq!(p.events_per_cycle(), 6);
     }
 
     #[test]
-    fn the_threshold_is_one_percent_of_the_event_timescale_inclusive() {
-        // One-shot: T_ev = pw = 1 ms, so the threshold is RAMP_STEP_RATIO * 1e-3.
-        let limit = RAMP_STEP_RATIO * 1e-3;
-        assert_eq!(pulse(0.0, 5.0, 0.0, limit, limit, 1e-3, 0.0).rise_mode(), RampMode::Step, "on the threshold is a step");
-        let just_over = f64::from_bits(limit.to_bits() + 1);
-        assert_eq!(pulse(0.0, 5.0, 0.0, just_over, limit, 1e-3, 0.0).rise_mode(), RampMode::Resolved, "an ulp over is resolved");
-        assert_eq!(pulse(0.0, 5.0, 0.0, just_over, limit, 1e-3, 0.0).fall_mode(), RampMode::Step, "each ramp on its own");
-        assert_eq!(ramp_mode(1e-5, 1e-3), RampMode::Step);
-        assert_eq!(ramp_mode(2e-5, 1e-3), RampMode::Resolved);
+    fn every_ramp_with_a_length_is_resolved_however_short() {
+        // The retired bound (1 % of a 1 ms pulse width, inclusive) and far
+        // below it: each ramp is resolved, each on its own.
+        for len in [1e-5, 1e-6, 1e-9, 1e-15] {
+            let p = pulse(0.0, 5.0, 0.0, len, len, 1e-3, 0.0);
+            assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Resolved, RampMode::Resolved), "len {len}");
+            // A reader between the corners sees the line.
+            assert_eq!(p.event(1).unwrap().level, 2.5, "the midpoint of {len}");
+        }
+        // n1's original pulse: 10 ms ramps on a 1 s width (the old bound).
+        let p = pulse(0.0, 12.0, 0.0, 0.01, 0.01, 1.0, 4.0);
+        assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Resolved, RampMode::Resolved));
+        let (level, next) = p.load_state(0.004);
+        assert_eq!((level.value, next), (4.8, Some(1)));
     }
 
     #[test]
     fn a_zero_length_ramp_is_a_step_whatever_the_timescale() {
-        assert_eq!(ramp_mode(0.0, 0.0), RampMode::Step);
-        assert_eq!(ramp_mode(0.0, 1e-3), RampMode::Step);
-        // pw = 0 makes T_ev 0, so any ramp with a length is resolved.
-        assert_eq!(ramp_mode(1e-9, 0.0), RampMode::Resolved);
         let p = pulse(0.0, 5.0, 0.0, 0.0, 1e-3, 0.0, 1e-2);
         assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Resolved));
+        let p = pulse(0.0, 5.0, 0.0, 0.0, 0.0, 1e-3, 1e-2);
+        assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step));
+        assert_eq!(p.events_per_cycle(), 2);
     }
 
     #[test]
-    fn the_timescale_uses_the_shorter_flat_segment() {
-        // Long pulse, short gap: per - tr - pw - tf = 1 ms is the shorter.
-        assert_ulps(event_timescale(1e-6, 1e-6, 9e-3, 1e-2 + 2e-6), 1e-3, 64, "gap");
-        assert_eq!(event_timescale(1e-6, 1e-6, 4e-3, 0.0), 4e-3, "one-shot");
-        assert_eq!(event_timescale(1e-6, 1e-6, 4e-3, f64::INFINITY), 4e-3, "a non-finite period is one-shot");
-        assert!(event_timescale(1e-3, 1e-3, 1e-3, 3e-3) < 1e-18, "per = tr + pw + tf leaves no gap");
+    fn a_ramp_between_equal_levels_moves_nothing_and_is_a_step() {
+        // RAMP6: a pulse whose v1 equals v2 (a host's constant pulse supply,
+        // w6tp-edge-counterparts' pulseSupply) has no line to follow: its
+        // edges are steps at the midpoint that move only the slot, as before
+        // R175, and nothing reading its node is a ramp reader.
+        let p = pulse(5.0, 5.0, 0.0, 1e-6, 1e-6, 1e-3, 2e-3);
+        assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step));
+        assert!(!p.has_resolved_ramp());
+        // RAMP11: +0 and -0 are one level (equal values, unequal bits).
+        for (v1, v2) in [(0.0, -0.0), (-0.0, 0.0)] {
+            let p = pulse(v1, v2, 0.0, 1e-6, 1e-6, 1e-3, 2e-3);
+            assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Step), "{v1} -> {v2}");
+            assert!(!p.has_resolved_ramp(), "{v1} -> {v2}");
+        }
     }
 
     // ---- pulse edges ---------------------------------------------------------------------
@@ -1440,19 +1445,23 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_pulse_steps_at_the_ramp_midpoints() {
-        // {0, 5, 0, 1 us, 1 us, 500 us, 1 ms}: up at 0.5 us, down at 501.5 us,
-        // up at 1.0005 ms.
+    fn a_catalog_pulse_resolves_both_ramps_and_flips_its_slot_at_their_midpoints() {
+        // {0, 5, 0, 1 us, 1 us, 500 us, 1 ms} (R175): the rise's corners at 0
+        // and 1 us with its midpoint at 0.5 us, the fall's at 501 and 502 us
+        // with its midpoint at 501.5 us, the next rise from 1 ms.
         let p = pulse(0.0, 5.0, 0.0, 1e-6, 1e-6, 5e-4, 1e-3);
-        let e = times(&p, 0, 3);
-        assert_ulps(e[0].0, 5e-7, 8, "first up");
-        assert_ulps(e[1].0, 5.015e-4, 8, "down");
-        assert_ulps(e[2].0, 1.0005e-3, 8, "second up");
-        assert_eq!((e[0].1, e[1].1, e[2].1), (true, false, true));
-        assert_eq!((e[0].2, e[1].2, e[2].2), (5.0, 0.0, 5.0));
-        let up = p.event(0).unwrap();
-        assert_eq!((up.kind, up.slot, up.ramp), (PulseEventKind::Step, 1.0, None));
-        assert_eq!(p.event(1).unwrap().slot, 0.0);
+        let e = times(&p, 0, 7);
+        for (k, want) in [0.0, 5e-7, 1e-6, 5.01e-4, 5.015e-4, 5.02e-4, 1e-3].into_iter().enumerate() {
+            assert_ulps(e[k].0, want, 8, &format!("event {k}"));
+        }
+        for (k, want) in [0.0, 2.5, 5.0, 5.0, 2.5, 0.0].into_iter().enumerate() {
+            // A midpoint's level is the line at its computed instant.
+            assert!((e[k].2 - want).abs() < 1e-9, "event {k} level {}", e[k].2);
+        }
+        let kinds: Vec<_> = (0..6).map(|k| p.event(k).unwrap().kind).collect();
+        assert_eq!(kinds, [PulseEventKind::RampStart, PulseEventKind::RampMid, PulseEventKind::RampEnd, PulseEventKind::RampStart, PulseEventKind::RampMid, PulseEventKind::RampEnd]);
+        let slots: Vec<_> = (0..6).map(|k| p.event(k).unwrap().slot).collect();
+        assert_eq!(slots, [0.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
         // The flip instants are the ramp midpoints classic's readout flips at
         // (probe P8: 0 at 0.2 us, 1 at 0.6 us of a 1 us rise).
         assert_eq!(p.slot_of(p.voltage_at(0.2e-6)), 0.0);
@@ -1460,12 +1469,12 @@ mod tests {
     }
 
     #[test]
-    fn a_one_shot_has_two_edges_only() {
-        let p = pulse(0.0, 5.0, 1e-3, 1e-6, 1e-6, 5e-4, 0.0);
+    fn a_one_shot_with_zero_ramps_has_two_edges_only() {
+        let p = pulse(0.0, 5.0, 1e-3, 0.0, 0.0, 5e-4, 0.0);
         assert!(p.is_one_shot());
         let e = times(&p, 0, 2);
-        assert_ulps(e[0].0, 1.0005e-3, 8, "up");
-        assert_ulps(e[1].0, 1.5015e-3, 8, "down");
+        assert_ulps(e[0].0, 1e-3, 8, "up");
+        assert_ulps(e[1].0, 1.5e-3, 8, "down");
         assert!(p.event(2).is_none() && p.event(3).is_none() && p.event(100).is_none());
         assert_eq!(p.first_event_after(0.0), Some(0));
         assert_eq!(p.first_event_after(1.2e-3), Some(1));
@@ -1508,6 +1517,7 @@ mod tests {
     #[test]
     fn pulse_edge_times_do_not_drift_over_ten_thousand_cycles_from_a_late_start() {
         let p = pulse(0.0, 5.0, 0.0, 1e-6, 1e-6, 5e-4, 1e-3);
+        let offsets_us = [0.0, 0.5, 1.0, 501.0, 501.5, 502.0];
         let start = 12.345;
         let k0 = p.first_event_after(start).unwrap();
         assert!(p.event(k0).unwrap().time > start && p.event(k0 - 1).unwrap().time <= start);
@@ -1515,16 +1525,22 @@ mod tests {
         for i in 0..20_000u64 {
             let k = k0 + i;
             let e = p.event(k).unwrap();
-            // Independent closed form: up at (1000 c + 0.5) us, down at
-            // (1000 c + 501.5) us; each numerator is exact, so one division.
-            let c = (k / 2) as f64;
-            let exact = if e.rising { (c * 1000.0 + 0.5) / 1e6 } else { (c * 1000.0 + 501.5) / 1e6 };
+            // Independent closed form: the rise's corners and midpoint at
+            // (1000 c + 0 / 0.5 / 1) us, the fall's at (1000 c + 501 / 501.5 /
+            // 502) us; each numerator is exact, so one division.
+            let c = (k / 6) as f64;
+            let exact = (c * 1000.0 + offsets_us[(k % 6) as usize]) / 1e6;
             assert_ulps(e.time, exact, 6, &format!("event {k}"));
             if let Some(prev) = previous {
                 assert!(e.time > prev.time, "event {k} is later than the one before");
-                // The flat level between two events is pulseVoltage's there.
+                // After a ramp's end the flat level is pulseVoltage's; inside
+                // a ramp the segment is.
                 let mid = prev.time + (e.time - prev.time) / 2.0;
-                assert_eq!(p.voltage_at(mid), prev.level, "between events {} and {k}", k - 1);
+                match prev.ramp {
+                    // 12 s in, an ulp of `t` is 1.8e-15 s, on a 5 V/us line.
+                    Some(seg) if prev.kind != PulseEventKind::RampEnd => assert!((seg.value(mid) - p.voltage_at(mid)).abs() < 1e-6, "on the ramp after {}", k - 1),
+                    _ => assert_eq!(p.voltage_at(mid), prev.level, "between events {} and {k}", k - 1),
+                }
             }
             previous = Some(e);
         }
@@ -1585,14 +1601,14 @@ mod tests {
 
     #[test]
     fn a_step_rise_with_a_resolved_fall_orders_one_event_then_three() {
-        // tr = 1 us is a step, tf = 1 ms is resolved (T_ev 4 ms).
-        let p = pulse(0.0, 5.0, 0.0, 1e-6, 1e-3, 4e-3, 1e-2);
+        // tr = 0 is a step, tf = 1 ms is resolved.
+        let p = pulse(0.0, 5.0, 0.0, 0.0, 1e-3, 4e-3, 1e-2);
         assert_eq!((p.rise_mode(), p.fall_mode()), (RampMode::Step, RampMode::Resolved));
         assert_eq!(p.events_per_cycle(), 4);
         let kinds: Vec<_> = (0..4).map(|k| p.event(k).unwrap().kind).collect();
         assert_eq!(kinds, [PulseEventKind::Step, PulseEventKind::RampStart, PulseEventKind::RampMid, PulseEventKind::RampEnd]);
-        assert_ulps(p.event(0).unwrap().time, 5e-7, 8, "the step at the rise's midpoint");
-        assert_ulps(p.event(1).unwrap().time, 4.001e-3, 8, "the fall starts at tr + pw");
+        assert_eq!(p.event(0).unwrap().time, 0.0, "the step at its instant");
+        assert_ulps(p.event(1).unwrap().time, 4e-3, 8, "the fall starts at tr + pw");
     }
 
     #[test]
@@ -1610,24 +1626,26 @@ mod tests {
 
     #[test]
     fn a_pulse_with_a_negative_td_has_its_first_events_in_the_past() {
-        // td = -0.5 ms: cycle 0 began before START_TIME. Its up step (at
-        // -499.5 us) is applied at load; its down step, at -500 us + 501.5 us =
-        // 1.5 us, is still to come. The next up is cycle 1's, at 500.5 us.
+        // td = -0.5 ms: cycle 0 began before START_TIME. Its rise (-500 us to
+        // -499 us) is applied at load; its fall, from -500 us + 501 us = 1 us
+        // (midpoint 1.5 us, end 2 us), is still to come. The next rise is
+        // cycle 1's, its midpoint at 500.5 us.
         let p = pulse(0.0, 5.0, -5e-4, 1e-6, 1e-6, 5e-4, 1e-3);
         let (level, next) = p.load_state(0.0);
-        assert_eq!((level.value, level.slot), (5.0, 1.0), "still inside the first pulse");
+        assert_eq!((level.value, level.slot, level.ramp), (5.0, 1.0, None), "still inside the first pulse");
         assert_eq!(p.voltage_at(0.0), 5.0, "as classic reads it");
-        assert_eq!(next, Some(1));
-        assert!((p.event(1).unwrap().time - 1.5e-6).abs() < 1e-15, "down at 1.5 us");
-        assert!(!p.event(1).unwrap().rising);
-        assert!((p.event(2).unwrap().time - 5.005e-4).abs() < 1e-15, "then up at td + per + tr/2");
+        assert_eq!(next, Some(3));
+        assert!((p.event(3).unwrap().time - 1e-6).abs() < 1e-15, "the fall starts at 1 us");
+        assert!((p.event(4).unwrap().time - 1.5e-6).abs() < 1e-15, "the slot drops at 1.5 us");
+        assert!(!p.event(4).unwrap().rising);
+        assert!((p.event(7).unwrap().time - 5.005e-4).abs() < 1e-15, "then up at td + per + tr/2");
         // Later loads agree with classic's level: high inside cycle 1's pulse
-        // (500.5 us to 1.0015 ms), low after it.
+        // (500 us to 1.002 ms), low after it.
         let (level, next) = p.load_state(9e-4);
-        assert_eq!((level.value, level.slot, next), (5.0, 1.0, Some(3)));
+        assert_eq!((level.value, level.slot, next), (5.0, 1.0, Some(9)));
         assert_eq!(p.voltage_at(9e-4), 5.0);
         let (level, next) = p.load_state(1.2e-3);
-        assert_eq!((level.value, level.slot, next), (0.0, 0.0, Some(4)));
+        assert_eq!((level.value, level.slot, next), (0.0, 0.0, Some(12)));
         assert_eq!(p.voltage_at(1.2e-3), 0.0);
     }
 
@@ -1637,15 +1655,15 @@ mod tests {
         // Inside the high plateau.
         let (level, next) = p.load_state(2e-4);
         assert_eq!((level.value, level.slot), (5.0, 1.0));
-        assert_eq!(next, Some(1));
+        assert_eq!(next, Some(3));
         // In the low gap.
         let (level, next) = p.load_state(7e-4);
         assert_eq!((level.value, level.slot), (0.0, 0.0));
-        assert_eq!(next, Some(2));
-        // Exactly on an event's own time: applied.
-        let t_up = p.event(0).unwrap().time;
+        assert_eq!(next, Some(6));
+        // Exactly on an event's own time (the rise's end corner): applied.
+        let t_up = p.event(2).unwrap().time;
         let (level, next) = p.load_state(t_up);
-        assert_eq!((level.value, level.slot, next), (5.0, 1.0, Some(1)));
+        assert_eq!((level.value, level.slot, level.ramp, next), (5.0, 1.0, None, Some(3)));
     }
 
     #[test]

@@ -4294,16 +4294,21 @@ fn a_clamped_fall_on_its_successors_instant_applies_first_and_the_clock_reads_hi
 }
 
 #[test]
-fn a_pulse_steps_at_its_ramp_midpoints() {
-    // {v1 0, v2 5, td 0, tr 1 us, tf 1 us, pw 500 us, per 1 ms}: 1 us ramps
-    // against an event timescale of 498 us are midpoint steps (Sources point
-    // 3): up at 0.5 us, down at 501.5 us, up at 1000.5 us (F2's schedule).
+fn a_pulse_follows_its_ramps_with_an_event_at_each_corner() {
+    // {v1 0, v2 5, td 0, tr 1 us, tf 1 us, pw 500 us, per 1 ms}: R175 resolves
+    // the 1 us ramps (Sources point 3): the rise's corners at 0 and 1 us and
+    // its midpoint (the slot) at 0.5 us, the fall's at 501, 501.5 and 502 us,
+    // then the next rise from 1 ms (the corner at the instant of load is
+    // applied there).
     let p = program(2, vec![pulse(0, 1, 0, [0.0, 5.0, 0.0, 1e-6, 1e-6, 5e-4, 1e-3], 0), resistor(1, 1, 0, 1000.0)]);
     let mut e = Engine::load(&p).unwrap();
     assert_eq!((e.voltages()[1], e.digital_slots()[0]), (0.0, 0.0));
     let walked = walk_events(&mut e, 1, 0, 1.2e-3);
-    assert_eq!(walked, vec![(5e-7, 5.0, 1.0), (5.015e-4, 0.0, 0.0), (1.0005e-3, 5.0, 1.0)]);
-    assert_eq!(e.stat(19), 3.0);
+    let want = [(5e-7, 2.5, 1.0), (1e-6, 5.0, 1.0), (5.01e-4, 5.0, 1.0), (5.015e-4, 2.5, 0.0), (5.02e-4, 0.0, 0.0), (1e-3, 0.0, 0.0), (1.0005e-3, 2.5, 1.0), (1.001e-3, 5.0, 1.0)];
+    assert_eq!(walked.len(), want.len(), "{walked:?}");
+    for (got, want) in walked.iter().zip(want) {
+        assert!((got.0 - want.0).abs() < 1e-15 && (got.1 - want.1).abs() < 1e-9 && got.2 == want.2, "{got:?} vs {want:?}");
+    }
 }
 
 /// A 74LS00 with Schmitt inputs (0.9 V and 1.7 V), supplied from `vcc`.
@@ -4407,10 +4412,16 @@ fn a_resolved_ramp_is_a_linear_boundary_with_stepped_readers_and_an_exact_crossi
     eprintln!("ramp RC: {checked} single steps, worst against the recursion {worst_be:.3e}, against the exact continuous response {worst_exact:.3e}; steps {}", e.stat(10));
     e.advance(5.6e-3).unwrap();
     assert_eq!(e.digital_slots()[0], 0.0, "the slot back at 0 past the fall's midpoint");
-    // A capacitor straight across the ramp node is declined (rule 2a).
+    // A capacitor straight across the ramp node loads (RAMP6's port, R178):
+    // it carries C s over the 5000 V/s rise and nothing on the flat top.
     let mut d = devices();
     d.push(capacitor(5, 1, 0, 1e-6, 0.0));
-    assert_eq!(PartitionedSolver::build(&program(8, d)).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
+    let mut rig = Rig::load(&program(8, d)).expect("loads: the ramp response is ported");
+    for (t, want) in [(0.5e-3, 1e-6 * 5000.0), (2e-3, 0.0)] {
+        rig.advance(t).unwrap();
+        let i = rig.i(5);
+        assert!((i - want).abs() <= 1e-9 + 1e-3 * want.abs(), "the capacitor at {t}: {i} vs C s {want}");
+    }
 }
 
 // ---- Sources point 3, R3 (b): a linear closed-form reader of a resolved ramp ----
@@ -11479,7 +11490,7 @@ fn a_static_release_in_an_instant_that_then_fails_is_undone_with_it() {
     let _no_slide = hold::NoSlide::arm();
     let logic = [0, 0, 3, 4, 4, 5, 0, 0, 6, 0, 0, 7];
     let devs = vec![
-        pulse(0, 2, 0, [4.5, 5.5, 1e-3, 1e-6, 1e-6, 4e-3, 1e-2], 0),
+        pulse(0, 2, 0, [4.5, 5.5, 1e-3 + 5e-7, 0.0, 0.0, 4e-3 + 1e-6, 1e-2], 0),
         source(1, 4, 0, 5.0),
         resistor(2, 2, 1, 30.0),
         ls00(3, 1, 0, logic, 10e-9, 1),
@@ -11614,7 +11625,7 @@ fn stale_hold_board(cell: bool) -> Program {
     } else {
         vec![source(0, 2, 0, 5.0), resistor(1, 2, 1, 100.0)]
     };
-    devs.extend([ls00(2, 1, 0, logic, 10e-9, 0), resistor(3, 3, 4, 60.0), resistor(4, 2, 5, 1000.0), pulse(5, 4, 0, [0.0, 5.0, 1e-3, 1e-6, 1e-6, 4e-3, 1e-2], 4)]);
+    devs.extend([ls00(2, 1, 0, logic, 10e-9, 0), resistor(3, 3, 4, 60.0), resistor(4, 2, 5, 1000.0), pulse(5, 4, 0, [0.0, 5.0, 1e-3 + 5e-7, 0.0, 0.0, 4e-3 + 1e-6, 1e-2], 4)]);
     program(8, devs)
 }
 
@@ -11820,11 +11831,26 @@ fn an_episode_counts_only_short_holds_its_chip_released_itself() {
     assert!(!hold::Changes::None.foreign_to(7));
 }
 
-/// F5V2's pulse-fed gate: a 4.5 <-> 5.5 V pulse (1 us edges, 4 ms high
-/// from 1 ms, 10 ms period) through 30 ohm to a 74LS00's vcc, its 1y (inputs
+/// F5V2's pulse-fed gate: a 4.5 <-> 5.5 V pulse (steps at 1.0005 ms and
+/// 5.0015 ms, 10 ms period: the 1 us edges' midpoints, the waveform these hold
+/// tests were written on before R175 resolved every ramp) through 30 ohm to a 74LS00's vcc, its 1y (inputs
 /// low, so high) into 60 ohm to ground. Nodes: 1 vcc, 2 the feed, 3 1y,
 /// 4 a 5 V source pulling 2y through 1 k at 5.
 fn pulse_fed_gate() -> Program {
+    let logic = [0, 0, 3, 4, 4, 5, 0, 0, 6, 0, 0, 7];
+    program(8, vec![
+        pulse(0, 2, 0, [4.5, 5.5, 1e-3 + 5e-7, 0.0, 0.0, 4e-3 + 1e-6, 1e-2], 0),
+        source(1, 4, 0, 5.0),
+        resistor(2, 2, 1, 30.0),
+        ls00(3, 1, 0, logic, 10e-9, 1),
+        resistor(4, 3, 0, 60.0),
+        resistor(5, 4, 5, 1000.0),
+    ])
+}
+
+/// R178: [`pulse_fed_gate`] with its pulse's 1 us edges resolved, as R175
+/// loads it (td 1 ms, tr = tf = 1 us, pw 4 ms, per 10 ms).
+fn pulse_fed_gate_ramped() -> Program {
     let logic = [0, 0, 3, 4, 4, 5, 0, 0, 6, 0, 0, 7];
     program(8, vec![
         pulse(0, 2, 0, [4.5, 5.5, 1e-3, 1e-6, 1e-6, 4e-3, 1e-2], 0),
@@ -11834,6 +11860,181 @@ fn pulse_fed_gate() -> Program {
         resistor(4, 3, 0, 60.0),
         resistor(5, 4, 5, 1000.0),
     ])
+}
+
+#[test]
+fn a_ramp_reader_is_stepped_only_inside_its_ramp_windows() {
+    // R178: the 30 ohm feed's partition (the gate's supply) holds no state
+    // and is stepped only because it reads the pulse's resolved ramps. Its
+    // steps fall inside the ramp windows [1 ms, 1.001 ms] and [5.001 ms,
+    // 5.002 ms]; between them the pulse is flat and it takes none, its
+    // supply held to the bit.
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let mut flat = Vec::new();
+    let mut windows = Vec::new();
+    let mut last = (rig.s().stepped_steps(), rig.v(1).to_bits());
+    for k in 1..=24 {
+        let t = k as f64 * 5e-4;
+        rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+        let now = (rig.s().stepped_steps(), rig.v(1).to_bits());
+        // Host steps (t - 0.5 ms, t] a ramp runs in (a ramp starting at t
+        // runs in the next one).
+        let ramp = |a: f64| a > t - 5e-4 - 1e-12 && a < t - 1e-12;
+        if [1e-3, 1.001e-3, 5.001e-3, 5.002e-3, 11e-3, 11.001e-3].iter().any(|&a| ramp(a)) {
+            windows.push((t, now.0 - last.0));
+        } else if t > 5e-4 {
+            flat.push((t, now.0 - last.0, now.1 == last.1));
+        }
+        last = now;
+    }
+    assert!(windows.iter().all(|&(_, steps)| steps > 0.0), "stepped inside each window: {windows:?}");
+    assert!(flat.iter().all(|&(_, steps, same)| steps == 0.0 && same), "no step between the windows, the supply held: {flat:?}");
+}
+
+/// RAMP11/RAMP18: [`pulse_fed_gate_ramped`] advanced from load to `t` in one
+/// advance: the pulse `p` (node 2) and the gate's supply (node 1) published
+/// there, and the gate's hold.
+fn ramped_gate_at(t: f64) -> (f64, f64, digital::power::HoldKind) {
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+    (rig.v(2), rig.v(1), rig.s().power_hold(3).kind)
+}
+
+/// RAMP18: whether the supply published at `t` is the one a sliding gate
+/// (`slide`) or a held-off one (else) gives: sliding pins it at the 4.275 V
+/// floor, to the bit's neighbourhood (a powered gate's supply reaches the
+/// floor only at `p*`, at 0.957 V per V of the pulse, so 1e-12 V is 1e-18
+/// s of the ramp); held off, the gate draws nothing and the supply is the
+/// pulse's (2y, LOW, sinks to ground off the supply), where powered it is
+/// 0.66 V under it.
+fn ramped_gate_state(t: f64, slide: bool) -> bool {
+    let (p, v1, _) = ramped_gate_at(t);
+    if slide { (v1 - 4.275).abs() <= 1e-12 } else { v1 > p - 1e-3 }
+}
+
+/// The first `t` in `(lo, hi]` at which `ramped_gate_state(t, slide)` is
+/// `want`, bisected to 1e-13 s (one fresh run per probe).
+fn ramped_gate_turns(lo: f64, hi: f64, slide: bool, want: bool) -> f64 {
+    assert!(ramped_gate_state(lo, slide) != want && ramped_gate_state(hi, slide) == want, "{lo}..{hi}: no turn");
+    let (mut lo, mut hi) = (lo, hi);
+    while hi - lo > 1e-13 {
+        let mid = 0.5 * (lo + hi);
+        if ramped_gate_state(mid, slide) == want {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+#[test]
+fn a_gate_fed_from_a_resolved_pulse_ramp_slides_and_holds_from_where_its_supply_meets_the_floor() {
+    // RAMP11: the resolved-ramp twin of the midpoint tests below. Powered,
+    // the gate's supply sits at 4.275 V where the feed carries its draw at
+    // the floor, I_on = 4.275 / (133.59375 + 60) = 22.0823 mA (by hand, as
+    // below), so where the pulse is at p* = 4.275 + 30 I_on = 4.93747 V. The
+    // exact (closed-form) reference: the slide (or, unable to slide, the
+    // hold) starts on the fall (5.5 -> 4.5 V over 5.001..5.002 ms) at
+    // 5.001 ms + (5.5 - p*) / 1e6 V/s, and ends on the rise (1.000..1.001
+    // ms from 4.5 V) at 1 ms + (p* - 4.5) / 1e6 V/s, where the duty x =
+    // I_feed / I_on reaches 1. The engine's instant (RAMP18): the end of one
+    // advance from load at which the supply published there turns, bisected.
+    // The hold table is not read for it: inside a ramp window the feed's
+    // partition steps to the window's end at once (R178), so the table read
+    // at a stop is the one its step ends with (sliding from 5.001 ms at the
+    // fall's end duty, free from 1.000 ms), while every published value is
+    // the stop's own.
+    let i_on = 4.275 / (4.275 / 0.032 + 60.0);
+    let p_star = 4.275 + 30.0 * i_on;
+    let (t_in, t_out) = (5.001e-3 + (5.5 - p_star) / 1e6, 1e-3 + (p_star - 4.5) / 1e6);
+    let enter = ramped_gate_turns(5.001e-3, 5.002e-3, true, true);
+    let leave = ramped_gate_turns(1e-3, 1.001e-3, true, false);
+    eprintln!("slide: enters {enter:.12e} (ref {t_in:.12e}, {:+.3e})", enter - t_in);
+    close(enter, t_in, 2e-12, "the slide's entry on the fall");
+    // Each side of the entry, the supply is the stop's own: powered above
+    // the floor before it, at the floor after it at the hand duty
+    // x = ((p - 4.275) / 30) / I_on.
+    for t in [5.0012e-3, 5.0015e-3, 5.0016e-3, 5.0019e-3] {
+        let (p, v1, kind) = ramped_gate_at(t);
+        if p > p_star {
+            assert!(v1 > 4.275 + 0.9 * (p - p_star), "powered at {t}: {v1}");
+        } else {
+            close(v1, 4.275, 1e-12, &format!("the floor at {t}"));
+            close(kind.weight(), (p - 4.275) / 30.0 / i_on, 1e-6, &format!("the duty at {t}"));
+        }
+    }
+    // A second of it, as the midpoint test runs it: slides at load and from
+    // each fall, the duty and the supply by hand in each low phase, never
+    // held.
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let mut slides = u32::from(matches!(rig.s().power_hold(3).kind, digital::power::HoldKind::Duty(_)));
+    let mut was = slides == 1;
+    for k in 1..=2000 {
+        let t = k as f64 * 5e-4;
+        rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+        let hold = rig.s().power_hold(3);
+        let sliding = matches!(hold.kind, digital::power::HoldKind::Duty(_));
+        let phase = (t - 1e-3).rem_euclid(1e-2);
+        if phase > 4.1e-3 && phase < 9.9e-3 {
+            assert!(sliding, "sliding at {t}: {hold:?}");
+            close(hold.kind.weight(), 7.5e-3 / i_on, 1e-6, &format!("the duty at {t}"));
+            close(rig.v(1), 4.275, 1e-9, &format!("the supply at {t}"));
+        }
+        slides += u32::from(sliding && !was);
+        was = sliding;
+    }
+    assert_eq!(slides, 101, "a slide at load and at each of the 100 falls to 0.995 s");
+    assert_eq!(rig.s().hold_counts(), [0.0, 0.0], "never held");
+}
+
+/// RAMP18: the exits and the hold of [`pulse_fed_gate_ramped`]'s gate
+/// against the same closed-form instants, and one hold per low phase. Open
+/// (ignored, it fails): on the rise the slide exits 4.516e-9 s before `p*`
+/// (at p = 4.93295 V, duty 0.9932), the powered supply then 4.23 mV under
+/// its floor until `p*` (inside W0's 4.38 mV, so not R172's error, but not
+/// the exact instant); unable to slide, the hold is taken 5.0e-10 s after
+/// `p*` and released 5.0e-10 s before it, and a second at 0.5 ms host steps
+/// takes 1301 holds and 1300 releases, 13 a low phase, where the midpoint
+/// waveform takes 101 and 100; at 20 ms host steps the run fails at 0.34 s,
+/// 51 holds in one episode each shorter than a host step (W1c point 1a,
+/// R51, R54), where the midpoint waveform runs (ship-logs/ramp/NOTES.md,
+/// RAMP18).
+/// RAMP19 (a) and RAMP20 (b) take the counts to 101 and 100 at both host
+/// steps. RAMP20 (c), (d): the exit and the hold now land 4.627e-11 s
+/// before, 4.633e-11 s after and 4.627e-11 s before `p*`: the free solve's
+/// supply there sits 4.4e-5 V off the hand reference (the two-state solve,
+/// pinned at the floor, meets it: the entry is exact).
+/// RAMP21: the offset was the solve's stop, not its fixed point: the loop
+/// restamps the gate at the iterate's supply, that supply's slope left out
+/// (classic's), so it converges by a factor of 0.093 an iteration and stops
+/// a tenth of its last update short. The free and probe solves that decide
+/// the edge now read a supply the stop left within its tolerance of the
+/// edge at the fixed point: exit -1.0e-12 s, hold +7e-14 s, release -1e-14
+/// s.
+#[test]
+fn a_gate_fed_from_a_resolved_pulse_ramp_leaves_its_slide_and_hold_where_its_supply_meets_the_floor() {
+    let i_on = 4.275 / (4.275 / 0.032 + 60.0);
+    let p_star = 4.275 + 30.0 * i_on;
+    let (t_in, t_out) = (5.001e-3 + (5.5 - p_star) / 1e6, 1e-3 + (p_star - 4.5) / 1e6);
+    let leave = ramped_gate_turns(1e-3, 1.001e-3, true, false);
+    let _no_slide = hold::NoSlide::arm();
+    let held = ramped_gate_turns(5.001e-3, 5.002e-3, false, true);
+    let freed = ramped_gate_turns(1e-3, 1.001e-3, false, false);
+    let mut counts = Vec::new();
+    for step in [5e-4f64, 2e-2] {
+        let mut e = Engine::load(&pulse_fed_gate_ramped()).unwrap_or_else(|er| panic!("load: {}", er.message));
+        for k in 1..=(1.0 / step).round() as usize {
+            let t = k as f64 * step;
+            e.advance(t).unwrap_or_else(|er| panic!("step {step}: {} at {} after {} holds", er.message, e.time(), e.stat(25)));
+        }
+        counts.push((e.stat(25), e.stat(26)));
+    }
+    eprintln!("slide leaves {:+.3e}; hold from {:+.3e}, freed {:+.3e}; holds/releases at 0.5 and 20 ms steps {counts:?}", leave - t_out, held - t_in, freed - t_out);
+    close(leave, t_out, 2e-12, "the slide's exit on the rise");
+    close(held, t_in, 2e-12, "the hold on the fall");
+    close(freed, t_out, 2e-12, "the release on the rise");
+    assert_eq!(counts, vec![(101.0, 100.0); 2], "a hold each low phase, each released");
 }
 
 #[test]
@@ -21194,3 +21395,212 @@ fn a_cells_rail_solves_by_the_instant_its_crossings_were_searched_to_however_nea
     assert!(at <= floor.max(st.cell_until), "the rail's next solve at {at:.17}, its crossings searched only to {:.17}", st.cell_until);
 }
 
+/// RAMP4: [`pulse_fed_gate_ramped`] read at `reads` (host stops, ascending)
+/// with R178's static path on or off; each read's nodes 1 and 3, and the
+/// step-doubling trials the reads inside `(a, b)` ran.
+fn ramp4_reads(reads: &[f64], window: (f64, f64), off: bool) -> (Vec<(f64, f64, f64)>, u64) {
+    crate::solve::stepped::STATIC_WINDOW_OFF.with(|c| c.set(off));
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let mut out = Vec::new();
+    let mut trials = 0;
+    for &t in reads {
+        let before = crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get());
+        rig.advance(t).unwrap_or_else(|er| panic!("{er:?} at {t}"));
+        if t > window.0 && t <= window.1 {
+            trials += crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get()) - before;
+        }
+        out.push((t, rig.v(1), rig.v(3)));
+    }
+    crate::solve::stepped::STATIC_WINDOW_OFF.with(|c| c.set(false));
+    (out, trials)
+}
+
+#[test]
+fn a_stateless_ramp_reader_is_solved_statically_inside_its_windows() {
+    // R178 (RAMP4): inside a ramp window the 30 ohm feed's partition (no
+    // state) is its static solution at each instant: no step-doubling
+    // trial, and at every host read inside the window the value a 1 ns
+    // stepped reference (the stepped path, host stops every 1 ns) reads
+    // there, within W0. The fall carries the gate's supply onto its
+    // 4.275 V floor (a slide entered inside the window), the rise off it.
+    let w0 = |v: f64| 100e-6 + 1e-3 * v.abs();
+    for (a, b) in [(5.001e-3f64, 5.002e-3f64), (11.0e-3, 11.001e-3)] {
+        let mut coarse: Vec<f64> = (1..=(a / 5e-4).floor() as usize).map(|k| k as f64 * 5e-4).filter(|&t| t < a).collect();
+        coarse.push(a);
+        let reads: Vec<f64> = coarse.iter().copied().chain((1..=10).map(|k| a + k as f64 * 1e-7)).chain([b + 5e-4]).collect();
+        let mut fine: Vec<f64> = coarse.clone();
+        fine.extend((1..=1000).map(|k| a + k as f64 * 1e-9));
+        fine.push(b + 5e-4);
+        let (got, trials) = ramp4_reads(&reads, (a, b), false);
+        let (truth, _) = ramp4_reads(&fine, (a, b), true);
+        for &(t, v1, v3) in got.iter().filter(|r| r.0 > a) {
+            let &(_, r1, r3) = truth.iter().find(|r| (r.0 - t).abs() < 1e-13).unwrap();
+            assert!((v1 - r1).abs() <= w0(r1) && (v3 - r3).abs() <= w0(r3), "{t:e}: v1 {v1} vs {r1}, v3 {v3} vs {r3}");
+        }
+        assert_eq!(trials, 0, "window ({a:e}, {b:e}]: no step-doubling trial");
+    }
+}
+
+// ---- RAMP6 (R178): a capacitor and an LED junction across a resolved ramp ----
+
+/// A 0 -> 5 V pulse (td 1 ms, tr 1 us, tf 2 us, pw 2 ms, per 10 ms) on node 1,
+/// with across it: c0 1 uF esr 0, c1 1 uF esr 10 ohm (tau 10 us), an LED,
+/// and 1 k to ground.
+fn caps_across_a_pulse() -> Program {
+    program(2, vec![
+        pulse(0, 1, 0, [0.0, 5.0, 1e-3, 1e-6, 2e-6, 2e-3, 1e-2], 0),
+        capacitor(1, 1, 0, 1e-6, 0.0),
+        capacitor(2, 1, 0, 1e-6, 10.0),
+        led(3, 1, 0),
+        resistor(4, 1, 0, 1000.0),
+    ])
+}
+
+#[test]
+fn a_capacitor_across_a_resolved_ramp_follows_the_ramp_in_closed_form() {
+    // RAMP6 (R178, the port RAMP3 item 2 named): across the ideal pulse the
+    // esr-0 capacitor carries C s over each ramp and nothing outside; the
+    // esr one follows vc = dV(t) - s tau + (vc0 - dV0 + s tau) e^(-(t-t0)/tau),
+    // so i = C s (1 - e^(-(t-t0)/tau)) from rest, decaying at tau after the
+    // corner. The reference is that closed form, evaluated here.
+    let (c, tau) = (1e-6, 1e-5);
+    let rise = 5.0 / 1e-6;
+    let fall = -5.0 / 2e-6;
+    let (t_r, t_f) = (1e-3, 1e-3 + 1e-6 + 2e-3);
+    let i_esr = |t: f64| -> f64 {
+        let ramp = |t0: f64, len: f64, s: f64, i0: f64| -> (f64, f64) {
+            // i at the ramp's end, and i at t if t lies in it.
+            let at = |x: f64| c * s + (i0 - c * s) * (-(x - t0) / tau).exp();
+            (at(t0 + len), at(t.min(t0 + len)))
+        };
+        if t < t_r {
+            return 0.0;
+        }
+        let (i_end, i_in) = ramp(t_r, 1e-6, rise, 0.0);
+        if t <= t_r + 1e-6 {
+            return i_in;
+        }
+        let i_hold = |i_end: f64, t1: f64| i_end * (-(t - t1) / tau).exp();
+        if t < t_f {
+            return i_hold(i_end, t_r + 1e-6);
+        }
+        let i0 = i_end * (-(t_f - (t_r + 1e-6)) / tau).exp();
+        let (i_end2, i_in2) = ramp(t_f, 2e-6, fall, i0);
+        if t <= t_f + 2e-6 {
+            return i_in2;
+        }
+        i_hold(i_end2, t_f + 2e-6)
+    };
+    let mut rig = Rig::load(&caps_across_a_pulse()).expect("loads: the ramp response is ported");
+    let reads = [0.5e-3, 1e-3 + 2.5e-7, 1e-3 + 7.5e-7, 1e-3 + 1e-6 + 3e-6, 1e-3 + 1e-6 + 2.5e-5, 2e-3, t_f + 1e-6, t_f + 1.9e-6, t_f + 2e-6 + 1e-5, 4e-3];
+    for t in reads {
+        rig.advance(t).unwrap();
+        let in_rise = t > t_r && t < t_r + 1e-6;
+        let in_fall = t > t_f && t < t_f + 2e-6;
+        let s = if in_rise { rise } else if in_fall { fall } else { 0.0 };
+        let w0 = |i: f64| 1e-9 + 1e-3 * i.abs();
+        let (i0, i1) = (rig.i(1), rig.i(2));
+        assert!((i0 - c * s).abs() <= w0(c * s), "esr 0 at {t}: {i0} vs C s {}", c * s);
+        let want = i_esr(t);
+        assert!((i1 - want).abs() <= w0(want), "esr 10 at {t}: {i1} vs closed form {want}");
+    }
+}
+
+#[test]
+fn an_led_junction_across_a_resolved_ramp_reads_its_current_at_the_ramps_value() {
+    // RAMP6: an LED straight across the ideal pulse has no state; its current
+    // at a read inside a ramp is the junction's at the ramp's value then. The
+    // reference: the same LED across a fixed source of that value.
+    // A 0 -> 2 V pulse keeps it near its rating (at 5 V it burns out).
+    let p = program(2, vec![pulse(0, 1, 0, [0.0, 2.0, 1e-3, 1e-6, 2e-6, 2e-3, 1e-2], 0), led(3, 1, 0), resistor(4, 1, 0, 1000.0)]);
+    let mut rig = Rig::load(&p).expect("loads: the ramp response is ported");
+    for (t, v) in [(1e-3 + 2e-7, 0.4), (1e-3 + 5e-7, 1.0), (1e-3 + 9e-7, 1.8), (1e-3 + 1e-6 + 2e-3 + 1e-6, 1.0), (1e-3 + 1e-6 + 2e-3 + 1.9e-6, 0.1)] {
+        rig.advance(t).unwrap();
+        let fixed = program(2, vec![source(0, 1, 0, v), led(3, 1, 0)]);
+        let want = Rig::load(&fixed).unwrap().i(1);
+        let got = rig.i(1);
+        assert!((rig.v(1) - v).abs() <= 1e-9, "the node reads the ramp at {t}: {}", rig.v(1));
+        assert!((got - want).abs() <= 1e-9 + 1e-3 * want.abs(), "LED at {t}: {got} vs {want} at a fixed {v} V");
+    }
+}
+
+#[test]
+fn a_windowed_reader_takes_no_stepped_trial_at_its_window_end() {
+    // RAMP6: the static path's last step ends on the window's end, where the
+    // partition's Step commits before the corner's Source event clears the
+    // ramp. The plan after that commit read the ramp as running with no
+    // window left (a stepped trial past the end, 1 per rise at 1 ms frames
+    // on fb57e08, which the corner then discarded); the ramp ending at the
+    // partition's instant now counts as ended and the partition holds flat.
+    let mut rig = Rig::load(&pulse_fed_gate_ramped()).unwrap();
+    let before = crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get());
+    let mut sup = Vec::new();
+    for k in 1..=12 {
+        rig.advance(k as f64 * 1e-3).unwrap();
+        sup.push(rig.v(1));
+    }
+    let trials = crate::solve::stepped::DOUBLING_TRIALS.with(|c| c.get()) - before;
+    assert_eq!(trials, 0, "no step-doubling trial around the windows at 1 ms frames");
+    // RAMP11/12: the supply holds, to the bit within each flat stretch, and
+    // within W0 (R172) of the same board with the pulse replaced by a fixed
+    // source at that stretch's level (5.5 V high: 2..5 ms; 4.5 V low: 6..10
+    // ms, the chip sliding at its floor), advanced to the same instant: not
+    // merely a higher value high than low. Not to 1e-9: high, the twin reads
+    // 4.3e-5 V above the windowed reader at 2 ms (RAMP12, measured; 1/100 of
+    // W0 there, and 1/12,000 of the 0.54 V between the stretches).
+    let twin = |v: f64, t: f64| {
+        let mut p = pulse_fed_gate_ramped();
+        p.devices[0] = source(0, 2, 0, v);
+        let mut r = Rig::load(&p).unwrap();
+        r.advance(t).unwrap();
+        r.v(1)
+    };
+    for (first, last, v) in [(1, 3, 5.5), (5, 9, 4.5)] {
+        for k in first..=last {
+            if k > first {
+                assert_eq!(sup[k].to_bits(), sup[k - 1].to_bits(), "held flat at {} ms: {sup:?}", k + 1);
+            }
+            let want = twin(v, (k + 1) as f64 * 1e-3);
+            eprintln!("windowed reader at {} ms: {:.15} vs the {v} V twin's {want:.15} ({:+.3e})", k + 1, sup[k], sup[k] - want);
+            assert!((sup[k] - want).abs() <= 1e-4 + 1e-3 * want.abs(), "the supply at {} ms: {} vs the {v} V twin's {want}", k + 1, sup[k]);
+        }
+    }
+}
+
+
+
+/// [`pulse_fed_gate_ramped`] run for 1 s at `step` host steps with the
+/// gate unable to slide (`hold::NoSlide`): its holds and releases.
+fn ramped_gate_no_slide_run(step: f64) -> (f64, f64) {
+    let _no_slide = hold::NoSlide::arm();
+    let mut e = Engine::load(&pulse_fed_gate_ramped()).unwrap_or_else(|er| panic!("load: {}", er.message));
+    for k in 1..=(1.0 / step).round() as usize {
+        let t = k as f64 * step;
+        e.advance(t).unwrap_or_else(|er| panic!("step {step}: {} at {} after {} holds", er.message, e.time(), e.stat(25)));
+    }
+    (e.stat(25), e.stat(26))
+}
+
+#[test]
+fn a_gate_held_at_each_low_phase_of_a_resolved_pulse_ramp_runs_at_host_steps_longer_than_a_period() {
+    // RAMP19 (a): unable to slide, the gate is held from the fall's p* to
+    // the rise's, 6 ms, which at 20 ms host steps is shorter than a host
+    // step. Its release on the rise answers the pulse's ramp lifting its
+    // supply, a waveform edge resolved (ruling R54 (a)), not its own draw,
+    // so each high phase starts a fresh episode, as on the midpoint
+    // waveform (where the edge's Source event marks it). The run declined
+    // at 0.34 s, 51 holds counted as one episode.
+    ramped_gate_no_slide_run(2e-2);
+}
+
+#[test]
+fn a_gate_held_at_each_low_phase_of_a_resolved_pulse_ramp_takes_one_hold_a_low_phase() {
+    // RAMP20 (b): at 0.5 ms host steps, each host step's retry of the held
+    // chip (ruling R51 (b), at the clamp) freed it and re-seeded its
+    // partition, which held it again: a hold and a release every host step
+    // of the 6 ms low phase, 13 a low phase (1301, 1300 over 1 s). A chip
+    // the re-seed holds again is the same hold: it keeps its episode and
+    // neither count moves. One hold a low phase: 100 low phases in 1 s,
+    // plus the first fall's.
+    assert_eq!(ramped_gate_no_slide_run(5e-4), (101.0, 100.0));
+}

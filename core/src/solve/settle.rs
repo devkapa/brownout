@@ -25,9 +25,9 @@ use crate::kinds;
 use crate::partition::{self, PartitionKind};
 use crate::program::Program;
 use crate::slow::failures::{self, FailureKind};
-use crate::slow::stress::{PtcDrive, PtcParams, SegmentRate, StepMean, StressDrive};
+use crate::slow::stress::{ExpLinRate, PtcDrive, PtcParams, SegmentRate, SineRate, StepMean, StressDrive};
 use crate::slow::thermal::{PowerDrive, Shutdown, ThermalConfig};
-use crate::slow::{is_due, warnings, ExpVoltage, LatchKey, LatchRecord, SlowEventKind};
+use crate::slow::{is_due, warnings, ExpLinVoltage, ExpVoltage, LatchKey, LatchRecord, SineVoltage, SlowEventKind};
 
 /// Where a slow device's drive comes from between two publishes (point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,6 +322,32 @@ pub(super) struct SlowScratch {
     /// whose drives follow it. `None` (not yet seen) at load and after a
     /// rollback, which re-drives them once more.
     pub rail_seg: Option<Option<crate::rails::CapSeg>>,
+    /// RAMP14: each stateless linear stepped partition's sensitivity to its
+    /// boundary nodes (`step_terms`), with the bits of the matrix and columns
+    /// it was solved from: solved once per plan, again only when they move.
+    pub step_sens: Vec<(u32, Vec<u64>, Vec<(u32, Vec<f64>)>)>,
+    /// RAMP17: `step_terms`' key and the terms it writes, empty between
+    /// steps.
+    pub step_key: crate::shared::Scratch<u64>,
+    /// RAMP17: whether slow device `i`'s visit can close along a step
+    /// (`close_step_power`): a thermal resistor with a partition
+    /// `linear_system` applies to, or a thermal LED with a stateless one
+    /// (any of its partitions: their kinds move, their facts do not).
+    /// Built at load; `close_step_power` returns `false` for the rest.
+    pub step_may: Vec<bool>,
+    pub step_terms: crate::shared::Scratch<(usize, f64)>,
+    /// RAMP16: an LED step's buffers (`led_step_knots`), empty between
+    /// steps, so a step on the Thevenin view allocates nothing.
+    pub thevenin: crate::solve::stepped::TheveninScratch,
+    pub led_motion: crate::shared::Scratch<(usize, f64, Option<(f64, f64, f64, f64)>)>,
+    pub led_moving: crate::shared::Scratch<usize>,
+    pub led_k: crate::shared::Scratch<f64>,
+    pub led_knots: crate::shared::Scratch<(f64, f64)>,
+    pub led_stack: crate::shared::Scratch<(f64, f64, f64, f64, f64, f64, u32)>,
+    /// RAMP16: by slow index, `(t, v)`: an LED junction's committed voltage
+    /// at its last visit, the seed of the start re-solve of a step that
+    /// starts there (`led_step_knots`).
+    pub led_last: Vec<(f64, f64)>,
 }
 
 /// One device's drives at an instant.
@@ -353,6 +379,12 @@ const DEVICE_TOL_REL: f64 = 1e-4;
 /// The least spacing of a device's re-anchors: twice the no-progress window,
 /// so a device's own re-anchors never make a run of instants by themselves.
 const REDRIVE_MIN_DT: f64 = 2.0 * crate::kernel::NO_PROGRESS_DT;
+
+/// RAMP12: a pin ramp's line, as `ExpVoltage`'s ramp form, has a time constant
+/// this many times the time left on the ramp, so over that time it bends from
+/// the line by at most `1/(2 x 1e12)` of the motion (`expm1`'s series), and its
+/// asymptote lies far past anything the ramp reaches before its end.
+const RAMP_PIN_TAU_SPANS: f64 = 1e12;
 
 /// A node voltage as a closed form: a fixed value, or a segment's
 /// exponential.
@@ -1119,6 +1151,7 @@ impl PartitionedSolver {
             cell_gate: vec![GATE_ANY; self.slow_model.cells.len()],
             dev_bits: words(self.slow_model.devs.len()),
             force_bits: words(self.slow_model.devs.len()),
+            step_may: self.slow_model.devs.iter().map(|sd| sd.thermal && sd.parts.iter().any(|&p| (sd.kind == kinds::RESISTOR && self.stepped.linear(p)) || (sd.led.is_some() && self.stepped.stateless(p)))).collect(),
             ..SlowScratch::default()
         };
     }
@@ -1827,10 +1860,15 @@ impl PartitionedSolver {
             let zero = PowerDrive::Constant(0.0);
             let idle = old.temp0 == old.cfg.ambient_c && old.drive == zero && new == zero;
             if !idle && (backward || old.drive != new) {
+                // RAMP14: the stretch since the integrator's last close, a
+                // divider node's or an LED's motion along the step.
+                let stepped = backward && old.t0 < now && self.slow_scratch.step_may.get(i).copied().unwrap_or(true) && self.close_step_power(i, dev, old.t0, from, now);
                 let th = self.sw().thermal_mut(dev).expect("checked above");
                 if backward {
-                    if let Some(t) = from {
-                        th.close(t);
+                    if !stepped {
+                        if let Some(t) = from {
+                            th.close(t);
+                        }
                     }
                     th.drive = new;
                     th.close(now);
@@ -1844,7 +1882,7 @@ impl PartitionedSolver {
             if self.thermal_gate {
                 let (v, g) = match new {
                     PowerDrive::Constant(p) => self.thermal_gate_width(i, p, now),
-                    PowerDrive::Squared { .. } => (0.0, 0.0),
+                    PowerDrive::Squared { .. } | PowerDrive::Sine { .. } | PowerDrive::Line { .. } | PowerDrive::ExpLin { .. } => (0.0, 0.0),
                 };
                 let th = self.slow.thermal(dev).expect("checked above");
                 if th.gate_v.to_bits() != v.to_bits() || th.gate_g.to_bits() != g.to_bits() {
@@ -1906,7 +1944,12 @@ impl PartitionedSolver {
                 self.pending_schedule.push((t, EventKind::Slow { device: DeviceId(dev as u32), token: token & !crate::events::SLOW_ANCHOR }));
             }
         }
-        if !backward && (wrote || force) {
+        // RAMP10: a drive held over a pin's known motion (a ramp segment, a
+        // running ramp's pin) is re-driven by its deadline even when this
+        // visit wrote nothing: under its stress limit, or at zero power, it
+        // is quiet now and not at the deadline (`moving_drive_by`).
+        let anchor = wrote || (!backward && drives.redrive_by.is_finite() && self.on_known_motion(i, now));
+        if !backward && (wrote || force || anchor) {
             let next = self.sw().reschedule(dev);
             if let Some((t, _, token)) = next {
                 // The token's top bit marks a re-anchor, so a device's own
@@ -1918,7 +1961,7 @@ impl PartitionedSolver {
             // event, which re-drives it anyway, and only for a drive this
             // visit wrote: a quiet device is not re-anchored.
             let by = drives.redrive_by.max(now + REDRIVE_MIN_DT);
-            if wrote && drives.redrive_by.is_finite() && next.is_none_or(|(t, _, _)| by < t) {
+            if anchor && drives.redrive_by.is_finite() && next.is_none_or(|(t, _, _)| by < t) {
                 let token = self.slow.token(dev) | crate::events::SLOW_ANCHOR;
                 self.pending_schedule.push((by, EventKind::Slow { device: DeviceId(dev as u32), token }));
             }
@@ -2362,7 +2405,7 @@ impl PartitionedSolver {
     fn pair_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpVoltage, f64)> {
         let sd = &self.slow_model.devs[i];
         if matches!(sd.class, Class::Static | Class::FixedPair) {
-            return self.rail_volts(n0, n1, now);
+            return self.rail_volts(i, n0, n1, now).or_else(|| self.ramp_pin_volts(i, n0, n1, now));
         }
         if sd.class != Class::ClosedForm {
             return None;
@@ -2410,6 +2453,29 @@ impl PartitionedSolver {
         Some((v, by_a.min(by_b)))
     }
 
+    /// RAMP10 (B): a ramp's corner that leaves `node` where it was (a ramp's
+    /// start, or an end the reads already published) publishes nothing, but
+    /// it changes how the node moves: the static and fixed-pair devices on it
+    /// are re-driven, so a drive held over the ramp (`ramp_pin_volts`)
+    /// starts, or ends, at the corner and not at the next host stop.
+    pub(super) fn note_ramp_corner(&mut self, node: usize, now: f64) {
+        if !self.slow_model.any {
+            return;
+        }
+        for i in 0..self.slow_model.devs.len() {
+            let sd = &self.slow_model.devs[i];
+            if !sd.cold && matches!(sd.class, Class::Static | Class::FixedPair) && sd.nodes.contains(&node) {
+                // A corner may solve nothing (RAMP6), so no settle would
+                // visit it: its re-anchor, one floor step after the corner
+                // (an event at the corner's own instant split a budgeted
+                // run from an unsplit one, R86 (a)).
+                let dev = sd.device;
+                let token = self.slow.token(dev) | crate::events::SLOW_ANCHOR;
+                self.pending_schedule.push((now + REDRIVE_MIN_DT, EventKind::Slow { device: DeviceId(dev as u32), token }));
+            }
+        }
+    }
+
     /// R30: notes every static or fixed-pair device the rail reaches when the
     /// CC rail capacitor's segment is not the one the last settle saw.
     fn note_rail_segment(&mut self) {
@@ -2437,11 +2503,13 @@ impl PartitionedSolver {
     /// `tol / (|σ| S)`, `S = Σ|s_k|` bounding the rail's slope from now on.
     /// `None` without a segment (the rail moves only at its events, which
     /// publish) or for a device the rail does not reach (`σ = 0`).
-    fn rail_volts(&self, n0: usize, n1: usize, now: f64) -> Option<(ExpVoltage, f64)> {
+    fn rail_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpVoltage, f64)> {
         let hub = self.hub.as_ref()?;
         let seg = hub.state.cap_seg.as_ref()?;
         let rail = hub.node;
-        let (mut c, mut sigma, mut exact) = (0.0, 0.0, true);
+        // `c_rate`: how the pins held at their published value move on (a
+        // running ramp's node), for a ramp segment's deadline only.
+        let (mut c, mut sigma, mut exact, mut c_rate) = (0.0, 0.0, true, 0.0);
         for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
             if node == rail {
                 sigma += sign;
@@ -2449,6 +2517,16 @@ impl PartitionedSolver {
                 exact &= self.static_solver.hub_node_line_exact(node).is_some();
                 c += sign * a;
                 sigma += sign * s;
+            } else if seg.ramp != 0.0 {
+                // RAMP9: a pin a running ramp moves is read where the ramp
+                // has it now (a re-drive is no publish), and moves on at its
+                // slope while the ramp runs.
+                c += sign * self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
+                if let Some((slope, from, until)) = self.wave.node_ramp_span(node) {
+                    if from <= now && now < until {
+                        c_rate += sign * slope;
+                    }
+                }
             } else {
                 c += sign * self.voltages[node];
             }
@@ -2464,10 +2542,592 @@ impl PartitionedSolver {
             return Some((v, f64::INFINITY));
         }
         let v_at = c + sigma * seg.at(now);
+        if seg.ramp != 0.0 {
+            return Some((ExpVoltage::new(v_at, 0.0, 1.0, now), self.ramp_redrive_by(i, n0, n1, v_at, sigma, c_rate, seg, now)));
+        }
         let slope: f64 = seg.modes_at(now).iter().map(|&(_, s)| s.abs()).sum();
         let tol = DEVICE_TOL_V + DEVICE_TOL_REL * v_at.abs();
         let by = if slope > 0.0 { now + tol / (sigma.abs() * slope) } else { f64::INFINITY };
         Some((ExpVoltage::new(v_at, 0.0, 1.0, now), by))
+    }
+
+    /// RAMP22: device `i`'s voltage between pins `(n0, n1)` on a CC rail
+    /// segment a running ramp moves (`seg.ramp != 0`, one exponential, every
+    /// pin on the rail, on an exact hub line or held), as its exact path:
+    /// `c + σ u(t)` plus the held pins' own ramps, `u = u0 + A φ_k(s) + ramp
+    /// s` (`A = slope - α ramp`), an exponential onto a line. Re-driven by
+    /// the end of the first pin ramp that ends (the segment itself ends at a
+    /// regime change or its ramp's end, where `note_rail_segment`
+    /// re-drives). `None` wherever [`Self::rail_volts`] has no ramp segment
+    /// or holds the drive for another reason (coupled modes, an inexact
+    /// line), so the held drive and its re-anchors stand there.
+    fn ramp_seg_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpLinVoltage, f64)> {
+        self.ramp_seg_pair(i, n0, n1, now).filter(|p| p.2).map(|(v, by, _)| (v, by))
+    }
+
+    /// RAMP23: [`Self::ramp_seg_volts`] for a pin pair that may be off the
+    /// rail altogether (`false`: its two pins' held values and their own
+    /// ramps, a line in the segment's frame), as a pot's other segment is.
+    fn ramp_seg_pair(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpLinVoltage, f64, bool)> {
+        let hub = self.hub.as_ref()?;
+        let seg = hub.state.cap_seg.as_ref().filter(|g| g.ramp != 0.0 && g.modes.is_none() && g.k > 0.0)?;
+        if !matches!(self.slow_model.devs[i].class, Class::Static | Class::FixedPair) {
+            return None;
+        }
+        let rail = hub.node;
+        let (mut c, mut sigma, mut m, mut by) = (0.0, 0.0, 0.0, f64::INFINITY);
+        for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
+            if node == rail {
+                sigma += sign;
+            } else if let Some((a, s)) = self.static_solver.hub_node_line(node) {
+                self.static_solver.hub_node_line_exact(node)?;
+                c += sign * a;
+                sigma += sign * s;
+            } else {
+                // As `rail_volts`: where the ramp has the pin now, moving on
+                // at its slope until it ends.
+                let v = self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
+                match self.wave.node_ramp_span(node) {
+                    Some((slope, from, until)) if from <= now && now < until => {
+                        c += sign * (v - slope * (now - seg.t0));
+                        m += sign * slope;
+                        by = by.min(until);
+                    }
+                    _ => c += sign * v,
+                }
+            }
+        }
+        let a = seg.slope - seg.alpha * seg.ramp;
+        let e = ExpVoltage::ramp(c + sigma * seg.u0, -sigma * a / seg.k, 1.0 / seg.k, seg.t0);
+        Some((ExpLinVoltage { e, m: m + sigma * seg.ramp }, by, sigma != 0.0))
+    }
+
+    /// RAMP9 (R179): when device `i`'s drive between pins `(n0, n1)`, held
+    /// at `v` on a CC rail segment a running ramp moves (`seg.ramp != 0`, no
+    /// exact form), must be re-driven ([`Self::moving_drive_by`]). The
+    /// segment's motion from `now` is known: `u(now + τ) = u(now) + u' τ - a
+    /// (τ - φ_k(τ))`, `a = u' - ramp`, and the held pins move at `c_rate` (a
+    /// running ramp's node), so the device's voltage moves by at most `B τ +
+    /// A τ^2 / 2`, `B = |σ u' + c_rate|`, `A = |σ a| k` (`0 <= τ - φ_k(τ) <= k
+    /// τ^2 / 2`). Not the slope bound `Σ|s_k|` of a segment without a ramp:
+    /// the exponential and the ramp's line oppose at a segment's start (the
+    /// rail is still at the load), and summed they re-anchored every 2 ns
+    /// (250-500 per 1 us window on 50-psu). The segment itself ends at the
+    /// ramp's window end and a regime change, where `note_rail_segment`
+    /// re-drives.
+    #[allow(clippy::too_many_arguments)]
+    fn ramp_redrive_by(&self, i: usize, n0: usize, n1: usize, v: f64, sigma: f64, c_rate: f64, seg: &crate::rails::CapSeg, now: f64) -> f64 {
+        let du = seg.slope_at(now);
+        let b = (sigma * du + c_rate).abs();
+        let a = (sigma * (du - seg.ramp)).abs() * seg.k;
+        self.moving_drive_by(i, n0, n1, v, b, a, now)
+    }
+
+    /// RAMP9/RAMP10: the instant device `i`'s drive between pins `(n0, n1)`,
+    /// held at `v` while its voltage moves by at most `b τ + a τ^2 / 2` in
+    /// `τ` from `now`, must be re-driven: that bound's root at the width `w`
+    /// the drive may move by. A thermal device's `w` is its share of the
+    /// slow model's tolerance ([`Self::ramp_drive_width`]). A stress drive
+    /// is a threshold, not an integral, under its limit (the integrator only
+    /// bleeds there): its `w` is the distance from `|v|` to the limit
+    /// ([`Self::stress_level`]), so the deadline is where the bound first
+    /// reaches the limit, from either side. A drive with neither is held
+    /// (infinity), as is one the bound never moves. Bounded below by
+    /// [`REDRIVE_MIN_DT`] where it is scheduled.
+    #[allow(clippy::too_many_arguments)]
+    fn moving_drive_by(&self, i: usize, n0: usize, n1: usize, v: f64, b: f64, a: f64, now: f64) -> f64 {
+        let mut w = if self.slow_model.devs[i].thermal { self.ramp_drive_width(i, v, now) } else { f64::INFINITY };
+        if let Some(level) = self.stress_level(i, n0, n1) {
+            w = w.min((v.abs() - level).abs());
+            // RAMP11 (0a): above it the stress integral is the time to
+            // failure, so the rate is held to R29's tolerance there.
+            if v.abs() > level {
+                w = w.min(DEVICE_TOL_V + DEVICE_TOL_REL * v.abs());
+            }
+        }
+        if !(w < f64::INFINITY) {
+            return f64::INFINITY;
+        }
+        let den = b + (b * b + 2.0 * a * w).sqrt();
+        if den > 0.0 { now + 2.0 * w / den } else { f64::INFINITY }
+    }
+
+    /// RAMP10: whether static or fixed-pair device `i`'s drive is held over
+    /// a known motion with a deadline of [`Self::moving_drive_by`]: a CC rail
+    /// segment a running ramp moves, or a pin a ramp moves now.
+    fn on_known_motion(&self, i: usize, now: f64) -> bool {
+        let sd = &self.slow_model.devs[i];
+        matches!(sd.class, Class::Static | Class::FixedPair)
+            && (self.hub.as_ref().and_then(|h| h.state.cap_seg.as_ref()).is_some_and(|s| s.ramp != 0.0)
+                || sd.nodes.iter().any(|&n| self.wave.node_ramp_span(n).is_some_and(|(_, from, until)| from <= now && now < until)))
+    }
+
+    /// RAMP10: the voltage across pins `(n0, n1)` of device `i` at which its
+    /// stress rate turns positive (`k V^2 = c`, as [`Self::drives`] builds
+    /// it): a resistor's `1/sqrt(k)`, a fuse's `rNormal iRating`, a pot
+    /// segment's `sqrt(r limit)`, a PTC's hold voltage (`iHold rNormal`)
+    /// untripped or its cool level tripped. Infinity for a rate that can
+    /// never turn positive; `None` for a kind with no such level.
+    fn stress_level(&self, i: usize, n0: usize, n1: usize) -> Option<f64> {
+        let sd = &self.slow_model.devs[i];
+        let positive = |x: f64| if x > 0.0 { x } else { f64::INFINITY };
+        match sd.kind {
+            kinds::RESISTOR if sd.p_max > 0.0 => {
+                let r = sd.record[0];
+                let k = if sd.r_power > 0.0 { sd.r_power / (r * r * sd.p_max) } else { 0.0 };
+                Some(if k > 0.0 { (1.0 / k).sqrt() } else { f64::INFINITY })
+            }
+            kinds::FUSE => {
+                use kinds::fuse_param::*;
+                Some(positive((sd.record[R_NORMAL] * sd.record[I_RATING]).abs()))
+            }
+            kinds::POTENTIOMETER | kinds::TRIMMER => {
+                use kinds::pot_param::*;
+                let params = self.live_params.get(&sd.program_device).map_or(sd.record.as_slice(), |p| p.as_slice());
+                let (r_cw, r_ccw, p_max) = (params[R_CW], params[R_CCW], sd.record[P_MAX]);
+                let r = if n0 == sd.nodes[0] && n1 == sd.nodes[1] { r_cw } else { r_ccw };
+                Some(positive((r * failures::pot_segment_limit(r, r_cw, r_ccw, p_max)).sqrt()))
+            }
+            kinds::PTC_FUSE => {
+                let e = self.slow.ptc(sd.device)?;
+                let p = e.params;
+                Some(positive(if e.tripped { p.cool_current_limit() * p.resistance(true) } else { p.i_hold * p.r_normal }))
+            }
+            _ => None,
+        }
+    }
+
+    /// RAMP10 (B): a static or fixed-pair device with a pin a running ramp
+    /// moves, off any CC rail segment (a CV rail, or none): nothing publishes
+    /// between host stops and the ramp's corners, so its drive was held at
+    /// the last publish. Its voltage is read where the ramp has it now (a
+    /// re-drive is no publish). Only for kinds whose drive reads this voltage
+    /// (a resistor, fuse, pot or PTC); `None` when no pin is on a running ramp.
+    ///
+    /// RAMP12: the motion is exactly linear until the first moving pin's ramp
+    /// ends, so the drive is that line, as `ExpVoltage`'s ramp form with a
+    /// time constant [`RAMP_PIN_TAU_SPANS`] times the span (its curvature is
+    /// `s/(2 tau)` of the motion, under 1e-12), which the stress and thermal
+    /// integrators take exactly (rating crossings solved in closed form), and
+    /// it is re-anchored once, one floor step past the ramp's end. a1baf5b
+    /// held it constant and re-anchored it at R29's width above a rating:
+    /// ~25,000 re-anchors on each 1.1 ms edge of 2575 tpl 2 (resistor 19,
+    /// rated 1.2 V, on the pulse), so the budget-split run tripped R86 (c)'s
+    /// progress floor (RAMP12 0b).
+    fn ramp_pin_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpVoltage, f64)> {
+        let sd = &self.slow_model.devs[i];
+        if !matches!(sd.kind, kinds::RESISTOR | kinds::FUSE | kinds::POTENTIOMETER | kinds::TRIMMER | kinds::PTC_FUSE) {
+            return None;
+        }
+        let (mut v, mut rate, mut moving, mut end) = (0.0, 0.0, false, f64::INFINITY);
+        for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
+            match self.wave.node_ramp_span(node) {
+                Some((slope, from, until)) if from <= now && now < until => {
+                    moving = true;
+                    v += sign * self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
+                    rate += sign * slope;
+                    end = end.min(until);
+                }
+                _ => v += sign * self.voltages[node],
+            }
+        }
+        if !moving {
+            return None;
+        }
+        if rate == 0.0 || !end.is_finite() {
+            return Some((ExpVoltage::new(v, 0.0, 1.0, now), self.moving_drive_by(i, n0, n1, v, rate.abs(), 0.0, now)));
+        }
+        // Past the end the line runs on for the floor step only: a re-anchor
+        // at the corner's own instant would split a budgeted run from an
+        // unsplit one (R86 (a), as `note_ramp_corner`).
+        let tau = RAMP_PIN_TAU_SPANS * (end - now).max(REDRIVE_MIN_DT);
+        Some((ExpVoltage::ramp(v, -rate * tau, tau, now), end + REDRIVE_MIN_DT))
+    }
+
+    /// RAMP14: how stepped partition `p`'s pins `(n0, n1)` follow its
+    /// boundary nodes, `V(n0) - V(n1)` moving by `sum c_w dV_w`, as `(w,
+    /// c_w)`: a pin free in `p` through `dx/dV_w = A^-1 c_w`
+    /// (`SteppedSolver::linear_system`), a pin on the boundary node itself by
+    /// 1. The columns are solved once per plan: kept with the bits of the
+    /// system they came from, and solved again only when those move (a knob,
+    /// a switch, a failure). `None` for a partition with state or anything
+    /// nonlinear. RAMP17: kept under the key of the branches that stamp the
+    /// system ([`crate::solve::branch_key`]), so a step whose key holds
+    /// builds no matrix; the terms are written to `terms`.
+    fn step_terms(&mut self, p: usize, n0: usize, n1: usize, terms: &mut Vec<(usize, f64)>) -> Option<()> {
+        if !self.stepped.linear(p) {
+            return None;
+        }
+        let mut key = self.slow_scratch.step_key.take();
+        crate::solve::linear_elements(self.stepped.shape_of(p)?, &self.live_params, |pa, pb, g, _| crate::solve::branch_key(&mut key, pa, pb, g));
+        let found = self.slow_scratch.step_sens.iter().position(|e| e.0 as usize == p);
+        let k = match found {
+            Some(k) if crate::solve::same_key(&self.slow_scratch.step_sens[k].1, &key) => {
+                self.slow_scratch.step_key.put(key);
+                k
+            }
+            found => {
+                let Some((a, cols)) = self.stepped.linear_system(p, &self.live_params) else {
+                    self.slow_scratch.step_key.put(key);
+                    return None;
+                };
+                let n = (a.len() as f64).sqrt() as usize;
+                let lu = crate::lu::lu_factor(a, n).ok()?;
+                let mut solved = Vec::with_capacity(cols.len());
+                for (w, mut c) in cols {
+                    lu.solve(&mut c).ok()?;
+                    if !c.iter().all(|v| v.is_finite()) {
+                        return None;
+                    }
+                    solved.push((w as u32, c));
+                }
+                let entry = (p as u32, key, solved);
+                match found {
+                    Some(k) => {
+                        self.slow_scratch.step_sens[k] = entry;
+                        k
+                    }
+                    None => {
+                        self.slow_scratch.step_sens.push(entry);
+                        self.slow_scratch.step_sens.len() - 1
+                    }
+                }
+            }
+        };
+        for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
+            let mut add = |w: usize, c: f64| match terms.iter_mut().find(|t| t.0 == w) {
+                Some(t) => t.1 += c,
+                None => terms.push((w, c)),
+            };
+            match self.local_index[node] {
+                Some((q, l)) if q == p => {
+                    for (w, col) in &self.slow_scratch.step_sens[k].2 {
+                        add(*w as usize, sign * col[l]);
+                    }
+                }
+                Some(_) => {}
+                None => add(node, sign),
+            }
+        }
+        terms.retain(|t| t.1 != 0.0);
+        Some(())
+    }
+
+    /// RAMP14: thermal resistor `i`'s power from `t0` (where its integrator
+    /// stands) to `now` on a stateless linear stepped partition (a divider
+    /// node) the ramps or a sine on its boundary move, with the instant it
+    /// holds from: the device's voltage is its value at `now` plus `sum c_w
+    /// (V_w(t) - V_w(now))` ([`Self::step_terms`]), a line back to where the
+    /// ramps' slope began (or `t0`), the sine's own closed form, or with no
+    /// wave moving, a CC rail's exponential segment over the committed step
+    /// `[step, now]` (as `rail_volts`), which the integrator takes exactly. The backward rule held the step's end
+    /// value over it, first order in the step (3.35 C off the fine reference
+    /// at one step per 0.1 s, RAMP12 0d). `None` for anything else, or when
+    /// nothing moves the pins.
+    fn step_power(&mut self, i: usize, t0: f64, step: f64, now: f64) -> Option<(PowerDrive, f64)> {
+        let sd = &self.slow_model.devs[i];
+        if sd.kind != kinds::RESISTOR || !sd.thermal || self.slow.is_failed(sd.device) || !(sd.record[0] > 0.0) {
+            return None;
+        }
+        let (r, n0, n1) = (sd.record[0], sd.nodes[0], sd.nodes[1]);
+        let p = sd.parts.iter().copied().find(|&p| self.partition_kinds[p] == PartitionKind::Stepped)?;
+        let mut terms = self.slow_scratch.step_terms.take();
+        let out = self.step_terms(p, n0, n1, &mut terms).and_then(|()| self.step_power_terms(&terms, t0, step, now, r, n0, n1));
+        self.slow_scratch.step_terms.put(terms);
+        out
+    }
+
+    /// RAMP17: [`Self::step_power`] past its partition's terms.
+    #[allow(clippy::too_many_arguments)]
+    fn step_power_terms(&self, terms: &[(usize, f64)], t0: f64, step: f64, now: f64, r: f64, n0: usize, n1: usize) -> Option<(PowerDrive, f64)> {
+        let (mut rate, mut b, mut form, mut ok, mut start) = (0.0, 0.0, None::<(f64, f64, f64)>, true, t0);
+        for &(w, c) in terms {
+            if self.wave.sine_term(w).is_some() {
+                // RAMP16: one `sine_term` walk (`sine_motion` is `None`
+                // without one).
+                if let Some((amp, omega, d, phi)) = self.wave.sine_motion(w, t0) {
+                    ok &= form.is_none_or(|f| f == (omega, d, phi));
+                    form = Some((omega, d, phi));
+                    b += c * amp;
+                } else {
+                    ok = false;
+                }
+            } else {
+                let (slope, since) = self.wave.node_rate_since(w, now);
+                if slope != 0.0 {
+                    rate += c * slope;
+                    start = start.max(since);
+                }
+            }
+        }
+        let v_now = self.voltages[n0] - self.voltages[n1];
+        // The CC rail through the partition's rail column, where its
+        // segment is one exponential (as `rail_volts`' exact branch).
+        let rail = self.hub.as_ref().and_then(|h| {
+            let c = terms.iter().find(|t| t.0 == h.node)?.1;
+            let seg = h.state.cap_seg.as_ref().filter(|g| g.modes.is_none() && g.k > 0.0 && g.ramp == 0.0 && g.slope != 0.0)?;
+            let base = v_now - c * seg.at(now);
+            Some(ExpVoltage::ramp(base + c * seg.u0, -c * seg.slope / seg.k, 1.0 / seg.k, seg.t0))
+        });
+        // RAMP22: the same rail on a segment a running ramp moves, `u0 + A
+        // φ_k + ramp s`, with the partition's own pin ramps (`rate`, from
+        // `start`) as one exponential onto a line; from where both hold.
+        let ramp_rail = self.hub.as_ref().and_then(|h| {
+            let c = terms.iter().find(|t| t.0 == h.node)?.1;
+            let seg = h.state.cap_seg.as_ref().filter(|g| g.modes.is_none() && g.k > 0.0 && (g.ramp != 0.0 || rate != 0.0))?;
+            let from = if rate != 0.0 { start } else { t0.max(step) };
+            if !(from >= seg.t0 && from < now) {
+                return None;
+            }
+            let base = v_now - c * seg.at(now) - rate * (now - seg.t0);
+            let e = ExpVoltage::ramp(base + c * seg.u0, -c * (seg.slope - seg.alpha * seg.ramp) / seg.k, 1.0 / seg.k, seg.t0);
+            Some((ExpLinVoltage { e, m: c * seg.ramp + rate }, from))
+        });
+        match form {
+            _ if !ok => None,
+            None if ramp_rail.is_some() && (rate != 0.0 || rail.is_none()) => ramp_rail.map(|(v, from)| (PowerDrive::ExpLin { gain: 1.0 / r, v }, from)),
+            // The segment is re-anchored at each step: over the committed
+            // step `[step, now]` only, which lies in one.
+            None if rate == 0.0 => rail.filter(|_| t0.max(step) < now).map(|v| (PowerDrive::Squared { gain: 1.0 / r, v }, t0.max(step))),
+            Some((omega, d, phi)) if rate == 0.0 && b != 0.0 => {
+                let mut v = SineVoltage { k: 0.0, b, omega, d, phi };
+                v.k = v_now - b * v.theta(now).sin();
+                Some((PowerDrive::Sine { gain: 1.0 / r, v }, t0))
+            }
+            None if rate != 0.0 && start < now => {
+                let tau = RAMP_PIN_TAU_SPANS * (now - start).max(REDRIVE_MIN_DT);
+                Some((PowerDrive::Squared { gain: 1.0 / r, v: ExpVoltage::ramp(v_now - rate * (now - start), -rate * tau, tau, start) }, start))
+            }
+            _ => None,
+        }
+    }
+
+    /// RAMP14: thermal device `i`'s (`dev`'s) integrator closed from `t0`
+    /// (where it stands) to `now` along the step's motion, a divider node's
+    /// exact one ([`Self::step_power`]) or an LED's re-solved knots
+    /// ([`Self::led_step_knots`]); `false`, touching nothing, where neither
+    /// applies. RAMP15: out of `visit_noted`'s line, which every device's
+    /// visit runs (the SAP-1's did not grow).
+    #[inline(never)]
+    fn close_step_power(&mut self, i: usize, dev: usize, t0: f64, from: Option<f64>, now: f64) -> bool {
+        // Up to `now`, a divider node's exact motion, from where the
+        // integrator stands (a re-solve that is no step's end, a ramp's end,
+        // closes the stretch since the last step).
+        if let Some((d, start)) = self.step_power(i, t0, from.unwrap_or(now), now) {
+            let th = self.sw().thermal_mut(dev).expect("checked by the caller");
+            th.close(start);
+            th.drive = d;
+            th.close(now);
+            return true;
+        }
+        // RAMP14 2: an LED's, re-solved through its junction law.
+        let Some(knots) = self.led_step_knots(i, t0, now) else { return false };
+        let th = self.sw().thermal_mut(dev).expect("checked by the caller");
+        th.close(knots[0].0);
+        for w in knots.windows(2) {
+            th.drive = PowerDrive::Line { p: w[0].1, slope: (w[1].1 - w[0].1) / (w[1].0 - w[0].0), t: w[0].0 };
+            th.close(w[1].0);
+        }
+        self.slow_scratch.led_knots.put(knots);
+        true
+    }
+
+    /// RAMP14 2: LED `i`'s power from `t0` (where its integrator stands) to
+    /// `now` on a stateless stepped partition (its junction, no capacitor)
+    /// the ramps or a sine on its boundary move, as `(t, P)` knots from where
+    /// that motion holds: the partition re-solved through the junction law
+    /// (`SteppedSolver::stateless_solve`) with its boundary where the sources
+    /// have it, at instants bisected until the power at each piece's middle
+    /// is within half of R130's tolerance (`1e-3 C + 1e-3` of the rise,
+    /// through `R_theta`) of the piece's line; the integrator takes each
+    /// piece's line exactly (`PowerDrive::Line`). The backward rule held the
+    /// step's end power over it (0.354 C off the fine reference at 0.1 s
+    /// stops, RAMP12 0d). At most 2^12 pieces; `None` for anything else.
+    fn led_step_knots(&mut self, i: usize, t0: f64, now: f64) -> Option<Vec<(f64, f64)>> {
+        let sd = &self.slow_model.devs[i];
+        if !sd.thermal || self.slow.is_failed(sd.device) {
+            return None;
+        }
+        let e = &self.led_devices[sd.led?];
+        if e.absent() || self.led_two_state(e).is_some() {
+            return None;
+        }
+        let j = *e.junctions.first()?;
+        // RAMP16: where the junction stands now, kept for the next step.
+        let v = self.voltages[j.anode] - self.voltages[j.cathode];
+        if self.slow_scratch.led_last.len() <= i {
+            self.slow_scratch.led_last.resize(i + 1, (f64::NAN, 0.0));
+        }
+        let last = std::mem::replace(&mut self.slow_scratch.led_last[i], (now, v));
+        let p = sd.parts.iter().copied().find(|&p| self.partition_kinds[p] == PartitionKind::Stepped)?;
+        let th = *self.slow.thermal(sd.device)?;
+        if !(th.cfg.r_theta > 0.0) {
+            return None;
+        }
+        let mut motion = self.slow_scratch.led_motion.take();
+        let mut start = t0;
+        // RAMP16: one `sine_term` walk per node (`sine_motion` is `None`
+        // without one), the common case of a visit nothing moves.
+        for &w in self.stepped.boundary_nodes(p) {
+            if self.wave.sine_term(w).is_some() {
+                motion.push((w, 0.0, Some(self.wave.sine_motion(w, t0)?)));
+            } else {
+                let (slope, since) = self.wave.node_rate_since(w, now);
+                if slope != 0.0 {
+                    motion.push((w, slope, None));
+                    start = start.max(since);
+                }
+            }
+        }
+        if motion.is_empty() || !(start < now) || !self.stepped.stateless(p) {
+            self.slow_scratch.led_motion.put(motion);
+            return None;
+        }
+        let rise = (th.temperature_at(now) - th.cfg.ambient_c).abs();
+        let tol_p = 0.5 * (1e-3 + 1e-3 * rise) / th.cfg.r_theta;
+        // How far each moving node is from where it stands at `now`.
+        let moved = |t: f64, &(_, slope, sine): &(usize, f64, Option<(f64, f64, f64, f64)>)| match sine {
+            Some((b, omega, d, phi)) => b * ((omega * (t - d) + phi).sin() - (omega * (now - d) + phi).sin()),
+            None => slope * (t - now),
+        };
+        // RAMP15: the end is the committed solution itself (the power the
+        // integrator holds from `now`, `led_power`'s), not a re-solve.
+        let pe = (v * j.law.current(v)).max(0.0);
+        // RAMP15: one junction in a linear rest is one unknown, its own
+        // voltage against the partition's Thevenin view of it, which the
+        // boundary moves along a line in `dV_th/dV_w`.
+        let (mut moving, mut k) = (self.slow_scratch.led_moving.take(), self.slow_scratch.led_k.take());
+        moving.extend(motion.iter().map(|m| m.0));
+        let thevenin = self.stepped.junction_thevenin(p, &self.live_params, &self.voltages, &moving, &mut self.slow_scratch.thevenin, &mut k);
+        self.slow_scratch.led_moving.put(moving);
+        if let Some((v_th, r, law)) = thevenin.filter(|_| self.stepped.one_junction(p) == Some((j.anode, j.cathode))) {
+            let power = |t: f64, v: &mut f64| -> Option<f64> {
+                let u = v_th + motion.iter().zip(&k).map(|(m, c)| c * moved(t, m)).sum::<f64>();
+                for _ in 0..60 {
+                    let (g, ieq) = law.companion_one_exp(*v);
+                    let next = (u - r * ieq) / (1.0 + r * g);
+                    let done = (next - *v).abs() <= 1e-9 * (1.0 + next.abs());
+                    *v = next;
+                    if done {
+                        return v.is_finite().then(|| crate::devices::led::max0(*v * j.law.current(*v)));
+                    }
+                }
+                None
+            };
+            // RAMP16: a step starting where this LED's last visit stood
+            // seeds the start's re-solve with that committed solution: its
+            // first Newton step is then under the stop (1e-9), and the
+            // knot is that step's iterate, one companion and no more.
+            let seed = (last.0 == start && last.1.is_finite()).then_some(last.1);
+            let (mut knots, mut stack) = (self.slow_scratch.led_knots.take(), self.slow_scratch.led_stack.take());
+            let knots = led_knots(start, now, v, pe, tol_p, seed, |a, b| 0.5 * (a + b), power, &mut knots, &mut stack).map(|()| knots);
+            self.slow_scratch.led_stack.put(stack);
+            // Tests hold the reduction to the whole partition's Newton.
+            #[cfg(test)]
+            if let Some(knots) = &knots {
+                let nodes = self.stepped.shape_of(p)?.nodes.clone();
+                let (mut scratch, mut values) = (crate::solve::stepped::StatelessScratch::default(), self.voltages.clone());
+                for &(t, pk) in &knots[..knots.len() - 1] {
+                    for m in &motion {
+                        values[m.0] = self.voltages[m.0] + moved(t, m);
+                    }
+                    let mut x: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
+                    assert!(self.stepped.stateless_solve(p, &self.live_params, &values, &mut x, &mut scratch));
+                    for (l, &n) in nodes.iter().enumerate() {
+                        values[n] = x[l];
+                    }
+                    let v = values[j.anode] - values[j.cathode];
+                    let full = (v * j.law.current(v)).max(0.0);
+                    assert!((full - pk).abs() <= 1e-9 * full.abs() + 1e-15, "LED knot at {t}: Thevenin {pk} vs Newton {full}");
+                }
+            }
+            self.slow_scratch.led_k.put(k);
+            self.slow_scratch.led_motion.put(motion);
+            return knots;
+        }
+        self.slow_scratch.led_k.put(k);
+        let nodes = self.stepped.shape_of(p)?.nodes.clone();
+        let mut scratch = crate::solve::stepped::StatelessScratch::default();
+        let mut values = self.voltages.clone();
+        // Solves at `t` from `x` (the seed, in place).
+        let power = |t: f64, x: &mut Vec<f64>| -> Option<f64> {
+            for m in &motion {
+                values[m.0] = self.voltages[m.0] + moved(t, m);
+            }
+            if !self.stepped.stateless_solve(p, &self.live_params, &values, x, &mut scratch) {
+                return None;
+            }
+            for (l, &n) in nodes.iter().enumerate() {
+                values[n] = x[l];
+            }
+            let v = values[j.anode] - values[j.cathode];
+            Some((v * j.law.current(v)).max(0.0))
+        };
+        let x_now: Vec<f64> = nodes.iter().map(|&n| self.voltages[n]).collect();
+        let (mut knots, mut stack) = (Vec::new(), Vec::new());
+        let knots = led_knots(start, now, x_now, pe, tol_p, None, |a: &Vec<f64>, b: &Vec<f64>| a.iter().zip(b).map(|(u, w)| 0.5 * (u + w)).collect(), power, &mut knots, &mut stack).map(|()| knots);
+        self.slow_scratch.led_motion.put(motion);
+        knots
+    }
+
+    /// RAMP13: a static or fixed-pair device with a pin a running sine
+    /// moves (past its delay) and no other pin moving: nothing publishes
+    /// between host stops, so its drive was held at the last publish (65.6 C
+    /// off a fine reference at one advance per 0.1 s, RAMP12 0d). The
+    /// voltage across `(n0, n1)` is the sine's own closed form from where it
+    /// has the pins now; the next edge of the sine's source (a disable, a
+    /// record change) re-drives. `None` for two pins on different sines, or
+    /// a pin a ramp moves.
+    fn sine_pin_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<SineVoltage> {
+        if !matches!(self.slow_model.devs[i].class, Class::Static | Class::FixedPair) {
+            return None;
+        }
+        let (mut v, mut b, mut form) = (0.0, 0.0, None::<(f64, f64, f64)>);
+        for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
+            if let Some((amp, omega, d, phi)) = self.wave.sine_motion(node, now) {
+                if form.is_some_and(|f| f != (omega, d, phi)) {
+                    return None;
+                }
+                form = Some((omega, d, phi));
+                b += sign * amp;
+            } else if self.wave.node_ramp_span(node).is_some_and(|(_, from, until)| from <= now && now < until) {
+                return None;
+            }
+            v += sign * self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
+        }
+        let (omega, d, phi) = form?;
+        let mut sv = SineVoltage { k: 0.0, b, omega, d, phi };
+        sv.k = v - b * sv.theta(now).sin();
+        Some(sv)
+    }
+
+    /// The voltage width device `i`'s drive may move by from `v` inside a
+    /// ramp segment ([`Self::ramp_redrive_by`]). A thermal resistor's power
+    /// `v^2/R` within half of R130's tolerance (`1e-3 P + 1e-9 W`, and the
+    /// temperature's `1e-3 C + 1e-3 rise` through `R_theta`), as R132's
+    /// gate takes it ([`Self::thermal_gate_width`]); any other drive (a
+    /// stress rate, a rated resistor's included, a junction's power) within
+    /// R29's device tolerance ([`DEVICE_TOL_V`] plus [`DEVICE_TOL_REL`]), as
+    /// off a ramp.
+    fn ramp_drive_width(&self, i: usize, v: f64, now: f64) -> f64 {
+        let sd = &self.slow_model.devs[i];
+        let device_tol = DEVICE_TOL_V + DEVICE_TOL_REL * v.abs();
+        let r = sd.record.first().copied().unwrap_or(0.0);
+        if sd.kind != kinds::RESISTOR || !sd.thermal || !(r > 0.0) {
+            return device_tol;
+        }
+        let Some(th) = self.slow.thermal(sd.device) else { return device_tol };
+        let p = v * v / r;
+        let mut budget = (1e-3 * p + 1e-9) / 1.001;
+        if th.cfg.r_theta > 0.0 {
+            let rise = (th.temperature_at(now) - th.cfg.ambient_c).min(th.cfg.r_theta * (p * (1.0 - 1e-3) - 1e-9)).max(0.0);
+            budget = budget.min((1e-3 + 1e-3 * rise) / th.cfg.r_theta);
+        }
+        let budget = 0.5 * budget;
+        // (2 |v| w + w^2) / R = budget, in its cancellation-free form; a
+        // rated one's stress rate keeps R29's tolerance too.
+        let w = r * budget / (v.abs() + (v * v + r * budget).sqrt());
+        if sd.p_max > 0.0 { w.min(device_tol) } else { w }
     }
 
     /// A node's voltage at `t` inside the instant: a closed-form partition's
@@ -2516,6 +3176,40 @@ impl PartitionedSolver {
             Some(v) => v.at(now),
             None => self.voltages[sd.nodes[0]] - self.voltages[sd.nodes[1]],
         };
+        // RAMP22: a resistor or fuse on a ramping CC rail segment takes the
+        // segment's exact path in place of the held drive and its re-anchors.
+        if seg.is_some() && matches!(sd.kind, kinds::RESISTOR | kinds::FUSE | kinds::PTC_FUSE) {
+            if let Some((v, by)) = self.ramp_seg_volts(i, sd.nodes[0], sd.nodes[1], now) {
+                out.redrive_by = by;
+                if sd.kind == kinds::RESISTOR {
+                    let r = sd.record[0];
+                    if sd.p_max > 0.0 {
+                        let k = if sd.r_power > 0.0 { sd.r_power / (r * r * sd.p_max) } else { 0.0 };
+                        out.stress = Some(StressDrive::ExpLin(ExpLinRate { k, c: 1.0, recovery: failures::RESISTOR_RECOVERY, v }));
+                    }
+                    if sd.thermal {
+                        out.power = Some(if failed { PowerDrive::Constant(0.0) } else { PowerDrive::ExpLin { gain: 1.0 / r, v } });
+                    }
+                } else if sd.kind == kinds::FUSE {
+                    use kinds::fuse_param::*;
+                    let (r_normal, i_rating) = (sd.record[R_NORMAL], sd.record[I_RATING]);
+                    let k = if i_rating > 0.0 { 1.0 / ((r_normal * i_rating) * (r_normal * i_rating)) } else { 0.0 };
+                    out.stress = Some(StressDrive::ExpLin(ExpLinRate { k, c: 1.0, recovery: failures::FUSE_RECOVERY, v }));
+                } else if let Some(entry) = self.slow.ptc(dev) {
+                    // RAMP23: a PTC's stamp is `rNormal` or `200 rNormal`, changed
+                    // only by its own trip or recovery (a stamp change, which ends
+                    // the segment), so its current is `|V|/R` exactly along it.
+                    out.ptc = Some(if entry.tripped {
+                        let (drive, until) = entry.params.tripped_explin(v, now);
+                        out.redrive_by = out.redrive_by.min(until);
+                        drive
+                    } else {
+                        PtcDrive::Stress(entry.params.untripped_explin(v))
+                    });
+                }
+                return out;
+            }
+        }
         match sd.kind {
             kinds::RESISTOR => {
                 let r = sd.record[0];
@@ -2524,10 +3218,14 @@ impl PartitionedSolver {
                     out.stress = Some(match seg {
                         // rate = k V^2 - 1 with k = rPower/(R^2 pMax) (point 5).
                         Some(v) => StressDrive::Segment(SegmentRate { k: if sd.r_power > 0.0 { sd.r_power / (r * r * sd.p_max) } else { 0.0 }, c: 1.0, recovery: failures::RESISTOR_RECOVERY, v }),
-                        None => {
-                            let d = failures::resistor_overload(dv, r, sd.r_power, sd.p_max);
-                            StressDrive::Constant { rate: d.rate, recovery: d.recovery, zero: 1.0, q: failures::resistor_q(dv, r, sd.r_power, sd.p_max) }
-                        }
+                        None => match self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now).filter(|_| sd.r_power > 0.0) {
+                            // RAMP13: a running sine's exact motion.
+                            Some(v) => StressDrive::Sine(SineRate { k: sd.r_power / (r * r * sd.p_max), c: 1.0, recovery: failures::RESISTOR_RECOVERY, v }),
+                            None => {
+                                let d = failures::resistor_overload(dv, r, sd.r_power, sd.p_max);
+                                StressDrive::Constant { rate: d.rate, recovery: d.recovery, zero: 1.0, q: failures::resistor_q(dv, r, sd.r_power, sd.p_max) }
+                            }
+                        },
                     });
                 }
                 if sd.thermal {
@@ -2535,7 +3233,10 @@ impl PartitionedSolver {
                     out.power = Some(match (failed, seg) {
                         (true, _) => PowerDrive::Constant(0.0),
                         (false, Some(v)) => PowerDrive::Squared { gain: 1.0 / r, v },
-                        (false, None) => PowerDrive::Constant(dv * dv / r),
+                        (false, None) => match self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now) {
+                            Some(v) => PowerDrive::Sine { gain: 1.0 / r, v },
+                            None => PowerDrive::Constant(dv * dv / r),
+                        },
                     });
                 }
             }
@@ -2546,6 +3247,11 @@ impl PartitionedSolver {
                     Some(v) => {
                         let k = if i_rating > 0.0 { 1.0 / ((r_normal * i_rating) * (r_normal * i_rating)) } else { 0.0 };
                         StressDrive::Segment(SegmentRate { k, c: 1.0, recovery: failures::FUSE_RECOVERY, v })
+                    }
+                    None if i_rating > 0.0 && self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now).is_some() => {
+                        // RAMP13: a running sine's exact motion.
+                        let v = self.sine_pin_volts(i, sd.nodes[0], sd.nodes[1], now).expect("checked in the guard");
+                        StressDrive::Sine(SineRate { k: 1.0 / ((r_normal * i_rating) * (r_normal * i_rating)), c: 1.0, recovery: failures::FUSE_RECOVERY, v })
                     }
                     None => {
                         let dv = dv_now;
@@ -2562,6 +3268,17 @@ impl PartitionedSolver {
                 let params = self.live_params.get(&sd.program_device).map_or(sd.record.as_slice(), |p| p.as_slice());
                 let (r_cw, r_ccw, p_max) = (params[R_CW], params[R_CCW], sd.record[P_MAX]);
                 let [cw, wiper, ccw] = [sd.nodes[0], sd.nodes[1], sd.nodes[2]];
+                // RAMP23: on a CC rail segment a running ramp moves, both
+                // segments' exact paths (one on the rail at least), the larger
+                // ratio taken exactly between its crossovers.
+                if let (Some((a, by_a, on_a)), Some((b, by_b, on_b))) = (self.ramp_seg_pair(i, cw, wiper, now), self.ramp_seg_pair(i, wiper, ccw, now)) {
+                    let k = |r: f64| 1.0 / (r * failures::pot_segment_limit(r, r_cw, r_ccw, p_max));
+                    if let Some(d) = (on_a || on_b).then(|| crate::slow::stress::MaxExpLinRate::drive([k(r_cw), k(r_ccw)], 1.0, failures::RESISTOR_RECOVERY, [a, b])).flatten() {
+                        out.redrive_by = by_a.min(by_b);
+                        out.stress = Some(d);
+                        return out;
+                    }
+                }
                 let segs = [self.pair_volts(i, cw, wiper, now), self.pair_volts(i, wiper, ccw, now)];
                 out.redrive_by = segs.iter().flatten().map(|&(_, by)| by).fold(f64::INFINITY, f64::min);
                 let held = |a: usize, b: usize| self.voltages[a] - self.voltages[b];
@@ -3415,6 +4132,39 @@ impl PartitionedSolver {
     }
 }
 
+/// RAMP14 2 / RAMP15: an LED step's `(t, P)` knots over `[start, now]`,
+/// bisected until the power at each piece's middle is within `tol_p` of
+/// the piece's line, at most 2^12 pieces; the piece keeps its middle as a
+/// knot. RAMP17: back from RAMP15's 2 `tol_p` (6.26e-4 C on the 0d led, 1
+/// `tol_p` 3.12e-4): accuracy is not traded for ops. `power(t, x)` solves
+/// at `t` from the seed `x` (in place); the start is seeded from the end's solution `x_now`, each middle from its
+/// ends' `mid` (a line's error, second order in the piece). RAMP16: the
+/// knots are written to `knots`, the pieces kept on `stack` (the caller's
+/// buffers; `None` leaves them to be cleared). `seed`, the start's seed
+/// when the caller has a better one than `x_now` (where it last stood).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn led_knots<S: Clone>(start: f64, now: f64, x_now: S, pe: f64, tol_p: f64, seed: Option<S>, mid: impl Fn(&S, &S) -> S, mut power: impl FnMut(f64, &mut S) -> Option<f64>, knots: &mut Vec<(f64, f64)>, stack: &mut Vec<(f64, f64, S, f64, f64, S, u32)>) -> Option<()> {
+    let mut x_start = seed.unwrap_or_else(|| x_now.clone());
+    let ps = power(start, &mut x_start)?;
+    knots.clear();
+    knots.push((start, ps));
+    stack.clear();
+    stack.push((start, ps, x_start, now, pe, x_now, 0u32));
+    while let Some((a, pa, xa, b, pb, xb, depth)) = stack.pop() {
+        let m = 0.5 * (a + b);
+        let mut xm = mid(&xa, &xb);
+        let pm = power(m, &mut xm)?;
+        if (pm - 0.5 * (pa + pb)).abs() <= tol_p || depth >= 12 {
+            knots.push((m, pm));
+            knots.push((b, pb));
+        } else {
+            stack.push((m, pm, xm.clone(), b, pb, xb, depth + 1));
+            stack.push((a, pa, xa, m, pm, xm, depth + 1));
+        }
+    }
+    Some(())
+}
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for Class {
@@ -3573,6 +4323,17 @@ impl crate::snapshot::HeapBytes for SlowScratch {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ptc_since, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ptc_log, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_seg, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_sens, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_may, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.step_terms, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.thevenin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_motion, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_moving, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_k, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_knots, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_stack, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.led_last, w); }
         n
     }
 }

@@ -865,9 +865,11 @@ function runDigitalAlignment(entry: CorpusEntry, circuit: SimCircuit): DigitalAl
 /**
  * A spec sampling on the clock's falling edge sees the clock key inverted, so
  * `sampleCycles` (rising edges) samples before each fall. A source whose
- * rise is a midpoint step clocks a reader at its input threshold inside the
- * ramp in classic and at the midpoint in the core (Sources point 3), so
- * per-cycle state is only defined away from the rise.
+ * rise has a length clocks a reader at its input threshold inside the ramp
+ * (in classic, and in the core since R175 resolved every ramp; before it the
+ * core stepped short ramps at their midpoints, Sources point 3), at instants
+ * the two engines locate differently, so per-cycle state is only defined
+ * away from the rise.
  */
 function onClockEdge(trace: readonly DigitalTraceEvent[], spec: DigitalFixtureSpec): readonly DigitalTraceEvent[] {
   if (spec.clockEdge !== "falling") return trace;
