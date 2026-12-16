@@ -12005,8 +12005,14 @@ fn a_gate_fed_from_a_resolved_pulse_ramp_slides_and_holds_from_where_its_supply_
 /// before, 4.633e-11 s after and 4.627e-11 s before `p*`: the free solve's
 /// supply there sits 4.4e-5 V off the hand reference (the two-state solve,
 /// pinned at the floor, meets it: the entry is exact).
+/// RAMP21: the offset was the solve's stop, not its fixed point: the loop
+/// restamps the gate at the iterate's supply, that supply's slope left out
+/// (classic's), so it converges by a factor of 0.093 an iteration and stops
+/// a tenth of its last update short. The free and probe solves that decide
+/// the edge now read a supply the stop left within its tolerance of the
+/// edge at the fixed point: exit -1.0e-12 s, hold +7e-14 s, release -1e-14
+/// s.
 #[test]
-#[ignore = "RAMP20 open: slide exit and hold within 4.6e-11 s of p*, not 2e-12 (a 4.4e-5 V offset of the free solve)"]
 fn a_gate_fed_from_a_resolved_pulse_ramp_leaves_its_slide_and_hold_where_its_supply_meets_the_floor() {
     let i_on = 4.275 / (4.275 / 0.032 + 60.0);
     let p_star = 4.275 + 30.0 * i_on;

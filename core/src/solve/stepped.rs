@@ -3197,7 +3197,7 @@ fn seed_holding(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
     if !holds_around(ic_ctx) {
         return solve_initial_x(shape, live_params, vc, x_from, ic_ctx).map(|s| (s, Vec::new()));
     }
-    let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>| seed_noting(shape, live_params, vc, x_from, ctx, noting);
+    let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>, from: Option<&[f64]>| seed_noting(shape, live_params, vc, from.unwrap_or(x_from), ctx, noting);
     let (seed, held) = hold_around(ic_ctx, &mut solve).map(|(seed, held)| (seed, held.map_or_else(Vec::new, |h| h.1))).map_err(StepError::into_message)?;
     // Held off at its edge by the procedure (a capacitor holding the supply
     // there through the seed reads unpowered either way), or not held: the
@@ -3394,7 +3394,16 @@ fn static_window(
     // every read identical at every cadence to the R174 fine reference
     // (RAMP7 item 3) and cost the pulse-fed gate a third of its wall time.
     let end = solve(h, x0, &probe_ctx, newton_iters)?;
-    if gated.is_empty() || past(&end.x) <= 0.0 {
+    // RAMP21: a held supply the loop stopped within its tolerance of an
+    // edge is judged at the probe's fixed point (`hold_around`); the
+    // solution stands as solved.
+    let judged = if gated.iter().any(|&(_, ic)| near_edge(ic, supply(&end.x, ic))) {
+        let mut run = |from: &[f64]| solve(h, from, &probe_ctx, newton_iters).ok().map(|r| r.x);
+        fixed_point(&mut run, &end.x, &|x| gated.iter().map(|&(_, ic)| supply(x, ic)).collect())
+    } else {
+        None
+    };
+    if gated.is_empty() || past(judged.as_deref().unwrap_or(&end.x)) <= 0.0 {
         return Ok((h, end, None));
     }
     if past(x0) > 0.0 {
@@ -3408,7 +3417,7 @@ fn static_window(
     // the few uV across the edge stopped there as converged, the verdict
     // read at its start (powered) and its supply under the floor.
     let x_end = end.x;
-    let mut free = |ctx: &IcStampCtx, noting: Option<Noting>| solve_step_noting(shape, live_params, h, vc0, &x_end, i_prev, Method::Be, newton_iters, ctx, t0 + h, false, noting);
+    let mut free = |ctx: &IcStampCtx, noting: Option<Noting>, from: Option<&[f64]>| solve_step_noting(shape, live_params, h, vc0, from.unwrap_or(&x_end), i_prev, Method::Be, newton_iters, ctx, t0 + h, false, noting);
     let (step, held) = hold_around(ic_ctx, &mut free)?;
     Ok((h, step, held))
 }
@@ -3424,7 +3433,7 @@ fn static_window(
 /// and, when it held any, the table it solved under and the holds taken;
 /// any other failure is the solve's own.
 #[allow(clippy::type_complexity)]
-fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<Noting>) -> Result<StepResult, StepError>) -> Result<(StepResult, Option<(Vec<digital::power::PowerHold>, Vec<(usize, digital::power::PowerHold)>)>), StepError> {
+fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<Noting>, Option<&[f64]>) -> Result<StepResult, StepError>) -> Result<(StepResult, Option<(Vec<digital::power::PowerHold>, Vec<(usize, digital::power::PowerHold)>)>), StepError> {
     use crate::solve::hold;
     let local = |node: usize| ic_ctx.node_owner.get(&node).is_some_and(|&(p, _)| p == ic_ctx.p_idx);
     let gated: Vec<(usize, &digital::IcRecord)> = ic_ctx.ics.iter().filter(|(_, ic)| local(ic.vcc.node) || local(ic.gnd.node)).map(|(d, ic)| (*d, ic)).collect();
@@ -3437,7 +3446,7 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
     };
     let mut flips = hold::Flips::new(gated.len());
     let mut stood: Option<StepResult> = None;
-    let a: Vec<usize> = match solve(ic_ctx, Some((&gated, &mut flips))) {
+    let a: Vec<usize> = match solve(ic_ctx, Some((&gated, &mut flips)), None) {
         // RAMP20 (d): Newton stops once its update is inside its tolerance
         // (NEWTON_REL of the supply, 4.3 mV at an LS floor), with each free
         // chip's verdict read at the iterate before that update. A last
@@ -3447,8 +3456,44 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
         // and freed 0.5 ns before (0.34 mV under it, powered). Such a chip
         // starves itself at the solution: the procedure takes it as one
         // whose verdict alternates.
+        //
+        // RAMP21: nor is the converged iterate the solution. The loop
+        // restamps each chip at the iterate's supply with that supply's
+        // slope left out (classic's), so it converges linearly (a factor of
+        // 0.093 an iteration on the pulse-fed gate) and stops a tenth of its
+        // last update off its fixed point: there 4.4e-5 V, on either side of
+        // the floor. Read at the iterate, the gate's supply landed above its
+        // floor with the fixed point under it, 4.6e-11 s of the ramp before
+        // `p*` (the slide's exit, the release) and after it (the hold). A
+        // free chip read powered within that tolerance of its window's edge
+        // is judged at the fixed point of its powered solve instead
+        // (`fixed_point`); the solution itself stands as solved.
         Ok(solved) => {
-            let stale: Vec<usize> = (0..gated.len()).filter(|&k| ic_ctx.bnd.hold(gated[k].0).is_free() && flips.last(k) == Some(true) && !digital::power::powered(gated[k].1, supply(&solved.x, gated[k].1), 0.0)).collect();
+            let stale: Vec<usize> = (0..gated.len())
+                .filter(|&k| ic_ctx.bnd.hold(gated[k].0).is_free() && flips.last(k) == Some(true))
+                .filter(|&k| {
+                    let (ic, s) = (gated[k].1, supply(&solved.x, gated[k].1));
+                    if !digital::power::powered(ic, s, 0.0) {
+                        return true;
+                    }
+                    if !near_edge(ic, s) {
+                        return false;
+                    }
+                    let mut table: Vec<digital::power::PowerHold> = ic_ctx.bnd.holds.to_vec();
+                    let top = gated.iter().map(|g| g.0).max().unwrap_or(0);
+                    if table.len() <= top {
+                        table.resize(top + 1, digital::power::PowerHold::FREE);
+                    }
+                    for (j, &(d, other)) in gated.iter().enumerate() {
+                        if table[d].is_free() {
+                            table[d] = hold::probe(j == k || digital::power::powered(other, supply(&solved.x, other), 0.0));
+                        }
+                    }
+                    let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), entry_floor: None, ..*ic_ctx };
+                    let mut run = |from: &[f64]| solve(&ctx, None, Some(from)).ok().map(|r| r.x);
+                    fixed_point(&mut run, &solved.x, &|x| vec![supply(x, ic)]).is_some_and(|x| !digital::power::powered(ic, supply(&x, ic), 0.0))
+                })
+                .collect();
             if stale.is_empty() {
                 return Ok((solved, None));
             }
@@ -3466,16 +3511,27 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
     if table.len() <= top {
         table.resize(top + 1, digital::power::PowerHold::FREE);
     }
-    let mut under = |table: &[digital::power::PowerHold], entry_floor: Option<bool>| {
-        let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(table), entry_floor, ..*ic_ctx };
-        solve(&ctx, None).ok()
-    };
     for &k in &a {
         table[gated[k].0] = hold::probe(true);
     }
     // A stale verdict the procedure does not confirm (held powered, the
     // chip carries itself) leaves the solve as it stood.
-    let Some(on) = under(&table, None) else { return stood.map(|s| (s, None)).ok_or(StepError::NoConverge) };
+    let Some(mut on) = solve(&IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), entry_floor: None, ..*ic_ctx }, None, None).ok() else { return stood.map(|s| (s, None)).ok_or(StepError::NoConverge) };
+    // RAMP21: held powered, each chip read at its fixed point where the
+    // loop stopped it near its edge: whether it starves, and the drop its
+    // release level (`held_off`) carries.
+    if a.iter().any(|&k| near_edge(gated[k].1, supply(&on.x, gated[k].1))) {
+        let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), entry_floor: None, ..*ic_ctx };
+        let mut run = |from: &[f64]| solve(&ctx, None, Some(from)).ok().map(|r| r.x);
+        let reads = |x: &[f64]| a.iter().map(|&k| supply(x, gated[k].1)).collect::<Vec<f64>>();
+        if let Some(x) = fixed_point(&mut run, &on.x, &reads) {
+            on.x = x;
+        }
+    }
+    let mut under = |table: &[digital::power::PowerHold], entry_floor: Option<bool>| {
+        let ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(table), entry_floor, ..*ic_ctx };
+        solve(&ctx, None, None).ok()
+    };
     let starving: Vec<(usize, f64)> = a
         .iter()
         .map(|&k| gated[k])
@@ -3518,6 +3574,35 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
     }
     let Some(solved) = under(&table, None) else { return Err(StepError::NoConverge) };
     Ok((solved, Some((table, taken))))
+}
+
+/// RAMP21: the fixed point of a solve whose chips are held, from its
+/// solution `x`: `run` (the solve from a given start) again from its own
+/// solution until each supply `reads` reads moves no more than Newton's
+/// absolute tolerance. Each run is one more step of the slope-less loop,
+/// whose stop leaves a tenth of its last update (`hold_around`). `None`
+/// when a run fails or it does not settle in `FIXED_POINT_RUNS`.
+fn fixed_point(run: &mut dyn FnMut(&[f64]) -> Option<Vec<f64>>, x: &[f64], reads: &dyn Fn(&[f64]) -> Vec<f64>) -> Option<Vec<f64>> {
+    const FIXED_POINT_RUNS: usize = 8;
+    let mut x = x.to_vec();
+    for _ in 0..FIXED_POINT_RUNS {
+        let next = run(&x)?;
+        let moved = reads(&next).iter().zip(reads(&x)).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+        x = next;
+        if moved <= newton::NEWTON_ABS {
+            return Some(x);
+        }
+    }
+    None
+}
+
+/// Whether a supply `s` lies within Newton's tolerance of either edge of
+/// `ic`'s window, where the slope-less loop's stop may land it on the far
+/// side of its fixed point (RAMP21, `hold_around`).
+fn near_edge(ic: &digital::IcRecord, s: f64) -> bool {
+    let (lo, hi) = digital::levels::power_window(ic);
+    let band = newton::NEWTON_ABS + newton::NEWTON_REL * s.abs();
+    (s - lo).abs() <= band || (hi - s).abs() <= band
 }
 
 /// [`hold_around`]'s levels (ruling R92, R114 (a)): `starving` (device,
@@ -7662,7 +7747,7 @@ impl SteppedSolver {
                             if held_table.get().is_none() && holds_around(&ic_ctx) {
                                 let (shape, t0) = (&part.shape, part.t);
                                 let iters = &mut part.newton_iterations;
-                                let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>| solve_step_noting(shape, live_params, h, &vc0, &x0, &i_prev, method, iters, ctx, t0 + h, false, noting);
+                                let mut solve = |ctx: &IcStampCtx, noting: Option<Noting>, from: Option<&[f64]>| solve_step_noting(shape, live_params, h, &vc0, from.unwrap_or(&x0), &i_prev, method, iters, ctx, t0 + h, false, noting);
                                 if let Ok((step, Some((table, taken)))) = hold_around(&ic_ctx, &mut solve) {
                                     let _ = held_table.set(table);
                                     ic_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(held_table.get().unwrap()), ..ic_ctx };
