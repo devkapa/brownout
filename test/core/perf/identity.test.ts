@@ -78,6 +78,45 @@ describe("frameTimes", () => {
     expect([...times].sort((a, b) => a - b)).toEqual(times);
     expect(new Set(times).size).toBe(times.length);
   });
+
+  // BATRAIL17: frameTimes was quadratic in the frame count (each frame searched every time already kept), so a
+  // 400 ms run at 2.5 us frames took 141 s and 40 000 frames take seconds. The times below are the quadratic version's, computed by `quadratic`.
+  const quadratic = (spec: { frameS: number; seconds: number; phases?: readonly PhaseSpec[] }): number[] => {
+    const boundaries: number[] = [];
+    let at = 0;
+    for (const phase of spec.phases ?? []) boundaries.push((at += phase.durationS));
+    const end = Math.max(spec.seconds, at);
+    boundaries.push(end);
+    const times: number[] = [];
+    const add = (t: number): void => {
+      if (!times.some((known) => Math.abs(known - t) < 1e-12)) times.push(t);
+    };
+    for (const b of boundaries) add(b);
+    const frames = Math.ceil(end / spec.frameS - 1e-9);
+    for (let k = 1; k <= frames; k += 1) add(Math.min(k * spec.frameS, end));
+    return times.sort((a, b) => a - b);
+  };
+
+  it("gives the same frame times as the quadratic search on the fixtures' phases", () => {
+    for (const name of ["79-battery-555-monostable-button", "13-rc-switch-toggle"]) {
+      const { phases } = fixture(name);
+      for (const frameS of [1 / 60, 1e-3, 1 / 3000, 1e-4, 7e-5]) {
+        for (const seconds of [0.03, 0.4, 0.41]) {
+          const spec = { frameS, seconds, ...(phases ? { phases } : {}) };
+          expect(frameTimes(spec), `${name} ${frameS} ${seconds}`).toEqual(quadratic(spec));
+        }
+      }
+    }
+  });
+
+  it("is linear in the frame count: 400 ms of 10 us frames in well under a second", () => {
+    const { phases } = fixture("79-battery-555-monostable-button");
+    const t0 = performance.now();
+    const times = frameTimes({ frameS: 1e-5, seconds: 0.4, ...(phases ? { phases } : {}) });
+    expect(times.length).toBe(40_000);
+    expect(times[19_999]).toBe(0.2);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  }, 60_000);
 });
 
 describe("recordings carry real data", () => {

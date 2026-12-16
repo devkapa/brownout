@@ -1986,6 +1986,7 @@ impl PartitionedSolver {
         }
         hub.state.reg = reg;
         hub.state.cap_seg = cap_seg;
+        self.stepped.rail_seg = hub.state.cap_seg.clone().filter(|s| hub.battery().is_some() && s.modes.is_none());
         let cell_before = hub.state.cell;
         hub.state.cell = cell;
         let cad_on = rails::cell_cadence() && cell_path.is_some();

@@ -4125,6 +4125,9 @@ pub struct SteppedSolver {
     /// (`(partition, (rail, t0, u0, slope))`, [`Self::set_rail_lin`]), set
     /// only while that replan runs.
     rail_lin: Option<(usize, (usize, f64, f64, f64))>,
+    /// BATRAIL16: the R124 segment a cell's rail follows between rail
+    /// solves, which a stepped hub partition's trial steps against.
+    pub(crate) rail_seg: Option<crate::rails::CapSeg>,
     /// EDGE4: each watching hub partition's last commit in CV, `(t, rail
     /// bits)` as the rail loop solved it there ([`Self::set_rail_lin`]).
     rail_hist: HashMap<usize, (f64, u64)>,
@@ -4311,6 +4314,7 @@ impl SteppedSolver {
             replanning: false,
             plan_start: HashMap::new(),
             rail_lin: None,
+            rail_seg: None,
             rail_hist: HashMap::new(),
             trail: Vec::new(),
             stress_probes: HashMap::new(),
@@ -7142,7 +7146,9 @@ impl SteppedSolver {
         let mut step_taken: Vec<(usize, digital::power::PowerHold)> = Vec::new();
         // EDGE4: the rail as a line through the step, for the replan that set it.
         let lin = self.rail_lin.filter(|l| l.0 == p_idx && l.1 .1 == part.t && voltages[l.1 .0].to_bits() == l.1 .2.to_bits() && cc.is_none()).map(|l| l.1);
-        let mut ic_ctx = IcStampCtx { now: part.t, drivers, ics, node_owner, bnd: Bnd::new(voltages).with_holds(holds).with_lin(lin), ramps, keep_lu, exact, cc, p_idx, iterated: part.iterated_on(cc.is_some()), free_supply: part.holds_free_ic_supply, slides: slide_ok, rail, entry_floor: None };
+        // BATRAIL16: on a cell's R124 segment the trial steps against the rail as the segment moves it.
+        let seg_c = self.rail_seg.clone().filter(|_| part.hub && lin.is_none() && cc.is_none() && exact.is_none());
+        let mut ic_ctx = IcStampCtx { now: part.t, drivers, ics, node_owner, bnd: Bnd::new(voltages).with_holds(holds).with_lin(lin).with_seg(rail.zip(seg_c.as_ref())), ramps, keep_lu, exact, cc, p_idx, iterated: part.iterated_on(cc.is_some()), free_supply: part.holds_free_ic_supply, slides: slide_ok, rail, entry_floor: None };
 
         let supply_reach = traces.iter().filter(|tr| tr.t1 > part.t + 1e-15).map(|tr| tr.t1 - part.t).fold(f64::INFINITY, f64::min);
         // Ruling R90 (a): a stressed device's ratio may change by e^0.5 at
@@ -8071,7 +8077,10 @@ impl SteppedSolver {
         part.pend_lu = accepted.lu.map(Rc::new);
         part.pend_two = accepted.two;
         part.pend_own = accepted.own.clone();
-        part.pend_u = accepted.u.unwrap_or_else(|| rail.map_or(0.0, |r| voltages[r]));
+        part.pend_u = accepted.u.unwrap_or_else(|| match (rail, seg_c.as_ref()) {
+            (Some(_), Some(s)) => s.at(part.t + h),
+            _ => rail.map_or(0.0, |r| voltages[r]),
+        });
         part.pend_now = part.t;
         part.pend_h = h;
         part.pend_method = method;
@@ -10508,6 +10517,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.replanning, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.plan_start, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_lin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_seg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_hist, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trail, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stress_probes, w); }

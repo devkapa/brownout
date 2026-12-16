@@ -277,3 +277,41 @@ describe.each([
     }
   });
 });
+
+/**
+ * L1 (BATRAIL16, ruling R124): on a capped cell the rail between rail solves is the R124 segment, and a stepped hub
+ * partition must step against the rail as that segment moves it, not against the rail held at its last solve. On 79
+ * the button's release at 250 ms lifts the pack's rail about 9.9 mV with a 44 us time constant; a forceStepped 555
+ * partition that integrates the threshold resistor's current against the held rail leaves the timing capacitor (net of
+ * `ct`) low by 9.1e-6 V at 252 ms even with 100 us stops across the rise (1.1e-4 V with 1 ms stops), and three
+ * thousand times that at the stop 1.9 tau after the next fall.
+ *
+ * The reference is the converged exact trapezoid (noSolutionCache, noRailShortcut; host steps of 1.25 us, 25 ns inside
+ * 0-1, 109-110 and 309-310 ms): 2.0160601577 V at 252 ms, the 2.5 us run within 8.5e-11 V of it. The bound, 2e-6 V,
+ * is a fiftieth of W0 there; it holds the partition to the segment and leaves aside the step control's allowance at
+ * a 1 ms stop that spans the rise (L2, an open item), so the stops run every 100 us from 250 to 251 ms.
+ */
+describe("79-battery-555-monostable-button forceStepped: the stepped 555 reads the cell's R124 rail segment", () => {
+  it("holds the timing capacitor at 252 ms within 2e-6 V of the converged reference", () => {
+    const ref252 = 2.0160601577491097;
+    const at252 = (extra: readonly number[]): number => {
+      const engine = new CoreEngine();
+      try {
+        engine.load(circuitOf("79-battery-555-monostable-button"), CORE_IMPLEMENTED_KINDS, { forceStepped: true });
+        const ct = engine.getNetIdForPin("ct", "a")!;
+        const stops = [...Array.from({ length: 252 }, (_, k) => (k + 1) * 1e-3), ...extra].sort((a, b) => a - b);
+        for (const t of stops) {
+          engine.advance(t);
+          if (Math.abs(t - 0.2) < 1e-12) expect(engine.setParams([{ componentId: "btn", params: { closed: 1 } }])).toBe(true);
+          if (Math.abs(t - 0.25) < 1e-12) expect(engine.setParams([{ componentId: "btn", params: { closed: 0 } }])).toBe(true);
+        }
+        return engine.getNetV()[ct]! - ref252;
+      } finally {
+        engine.dispose();
+      }
+    };
+    const fine = at252(Array.from({ length: 9 }, (_, k) => 0.25 + (k + 1) * 1e-4));
+    console.log(`79 forceStepped: ct at 252 ms ${fine.toExponential(3)} V off the reference (100 us stops over the release), ${at252([]).toExponential(3)} V at 1 ms stops (not gated)`);
+    expect(Math.abs(fine)).toBeLessThanOrEqual(2e-6);
+  });
+});
