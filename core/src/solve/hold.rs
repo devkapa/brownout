@@ -257,7 +257,7 @@ pub(crate) fn self_fed(program: &crate::program::Program, ics: &[(usize, digital
     for device in &program.devices {
         let passive = matches!(
             device.kind,
-            kinds::RESISTOR | kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH | kinds::POTENTIOMETER | kinds::TRIMMER | kinds::FUSE | kinds::LDR | kinds::THERMISTOR | kinds::PTC_FUSE | kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA | kinds::DIODE | kinds::SCHOTTKY_DIODE
+            kinds::RESISTOR | kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH | kinds::POTENTIOMETER | kinds::TRIMMER | kinds::FUSE | kinds::LDR | kinds::THERMISTOR | kinds::PTC_FUSE | kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED | kinds::SEG7_CC | kinds::SEG7_CA | kinds::DIODE | kinds::SCHOTTKY_DIODE | kinds::BUZZER | kinds::SPEAKER
         );
         if !passive {
             continue;

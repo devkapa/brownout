@@ -231,6 +231,127 @@ impl DeviceEvaluator for WithSources {
     }
 }
 
+/// W4A2 ruling 1: the per-committed-instant observer hook for the
+/// telemetry-only parts (a buzzer, a speaker). Installed around the evaluator
+/// only when the program holds one, so every other board runs exactly the
+/// evaluator it ran before, at no cost. `on_settled_into` is the kernel's
+/// once-per-completed-instant call (and once for the horizon clamp), never
+/// made for a rolled-back instant, so the bank changes outside every
+/// instant's snapshot window and needs no part in `snapshot`/`restore`; an
+/// engine snapshot clones it with the evaluator. Every other method forwards.
+#[derive(Clone)]
+struct WithTelemetry {
+    inner: Box<dyn DeviceEvaluator>,
+    audio: Box<crate::devices::audio::Bank>,
+}
+
+impl DeviceEvaluator for WithTelemetry {
+    fn evaluate(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64]) -> Vec<DriverRequest> {
+        self.inner.evaluate(reader, now, acting_on_edges, voltages)
+    }
+
+    fn evaluate_into(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64], holds: &[PowerHold], drivers: &[crate::drivers::Driver], out: &mut Vec<DriverRequest>) -> bool {
+        self.inner.evaluate_into(reader, now, acting_on_edges, voltages, holds, drivers, out)
+    }
+
+    fn evaluate_held(&mut self, reader: DeviceId, now: f64, acting_on_edges: bool, voltages: &[f64], holds: &[PowerHold]) -> Vec<DriverRequest> {
+        self.inner.evaluate_held(reader, now, acting_on_edges, voltages, holds)
+    }
+
+    fn begin_instant(&mut self) -> Box<dyn std::any::Any> {
+        self.inner.begin_instant()
+    }
+
+    fn end_instant(&mut self, checkpoint: Box<dyn std::any::Any>) {
+        self.inner.end_instant(checkpoint)
+    }
+
+    fn rollback_instant(&mut self, checkpoint: Box<dyn std::any::Any>) {
+        self.inner.rollback_instant(checkpoint)
+    }
+
+    fn zero_delay_loop(&self) -> bool {
+        self.inner.zero_delay_loop()
+    }
+
+    fn new_latch_baseline(&mut self) {
+        self.inner.new_latch_baseline()
+    }
+
+    fn snapshot(&self) -> Box<dyn std::any::Any> {
+        self.inner.snapshot()
+    }
+
+    fn restore(&mut self, snapshot: Box<dyn std::any::Any>) {
+        self.inner.restore(snapshot)
+    }
+
+    fn on_settled(&mut self, now: f64, drivers: &[crate::drivers::Driver], solver: &dyn PartitionSolver) -> Vec<(usize, f64)> {
+        let out = self.inner.on_settled(now, drivers, solver);
+        self.audio.commit(now, solver.voltages());
+        out
+    }
+
+    fn on_settled_into(&mut self, now: f64, drivers: &[crate::drivers::Driver], solver: &dyn PartitionSolver, holds: &[PowerHold], out: &mut Vec<(usize, f64)>) {
+        self.inner.on_settled_into(now, drivers, solver, holds, out);
+        self.audio.commit(now, solver.voltages());
+    }
+
+    fn driver_changed(&mut self, driver: crate::events::DriverId) {
+        self.inner.driver_changed(driver)
+    }
+
+    fn ic_evaluations(&self) -> f64 {
+        self.inner.ic_evaluations()
+    }
+
+    fn seed_memory(&mut self, device: usize, words: &[f64]) -> Result<(), String> {
+        self.inner.seed_memory(device, words)
+    }
+
+    fn take_eeprom_updates(&mut self) -> Vec<f64> {
+        self.inner.take_eeprom_updates()
+    }
+
+    fn take_ram_updates(&mut self) -> Vec<f64> {
+        self.inner.take_ram_updates()
+    }
+
+    fn ram_baselines(&self) -> Vec<[u8; 16]> {
+        self.inner.ram_baselines()
+    }
+
+    fn set_ram_baselines(&mut self, baselines: &[[u8; 16]]) {
+        self.inner.set_ram_baselines(baselines)
+    }
+
+    fn board_call(&mut self, device: usize, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
+        self.inner.board_call(device, now, op, args, out)
+    }
+
+    fn clone_box(&self) -> Box<dyn DeviceEvaluator> {
+        Box::new(self.clone())
+    }
+
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        crate::snapshot::HeapBytes::heap_bytes(self, w)
+    }
+
+    fn carry_take(&self, drivers: &[crate::drivers::Driver], out: &mut Vec<f64>) {
+        self.inner.carry_take(drivers, out);
+        self.audio.carry_take(out);
+    }
+
+    fn ic_state(&self, device: usize, out: &mut Vec<f64>) -> bool {
+        self.audio.state(device, out) || self.inner.ic_state(device, out)
+    }
+
+    #[cfg(test)]
+    fn debug_output_drivers(&self, device: usize) -> Vec<crate::events::DriverId> {
+        self.inner.debug_output_drivers(device)
+    }
+}
+
 /// Boxed rather than the concrete `Kernel<StaticPartitionSolver, NoDevices>`
 /// so `Engine`'s `#[cfg(test)]` harness can swap in a mock solver/evaluator
 /// pair through `Kernel::set_solver`/`set_evaluator` and prove
@@ -1150,10 +1271,19 @@ impl Engine {
         // slot at every completed instant (Readouts); every other program
         // keeps the evaluator exactly as it was.
         let has_waveform = program.devices.iter().any(|d| crate::partition::is_waveform(d.kind));
-        if has_waveform {
-            kernel.set_evaluator(Box::new(WithSources { inner: Box::new(ic_evaluator) }) as Box<dyn DeviceEvaluator>);
+        let evaluator: Box<dyn DeviceEvaluator> = if has_waveform {
+            Box::new(WithSources { inner: Box::new(ic_evaluator) })
         } else {
-            kernel.set_evaluator(Box::new(ic_evaluator) as Box<dyn DeviceEvaluator>);
+            Box::new(ic_evaluator)
+        };
+        // W4A2: a board with a buzzer or speaker observes it at every
+        // completed instant; any other keeps the evaluator above unwrapped.
+        match crate::devices::audio::Bank::of(program).map(|mut bank| {
+            bank.seed(&program.carry);
+            bank
+        }) {
+            Some(audio) => kernel.set_evaluator(Box::new(WithTelemetry { inner: evaluator, audio: Box::new(audio) }) as Box<dyn DeviceEvaluator>),
+            None => kernel.set_evaluator(evaluator),
         }
         kernel.settle(program.options.start_time, &all_partitions, &all_readers).map_err(map_kernel_error)?;
         // Move coalescing starts after the load instant (Rails point 3): the
@@ -2134,6 +2264,16 @@ impl crate::snapshot::HeapBytes for WithSources {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.inner, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for WithTelemetry {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.inner, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.audio, w); }
         n
     }
 }

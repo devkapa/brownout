@@ -23,6 +23,8 @@
  *   unknowns), by id only, onto the same kind: the core refuses a family it
  *   does not know (R164), so dropping one here would load a charged part
  *   cold on every reload (N5 item 2);
+ * - a buzzer's or speaker's detector by id, onto the same kind (classic's
+ *   `icState` by id, W4A2);
  * - a regime device's held regime (`[coreKind, regime]`, W3-G2) the same
  *   way: the core seeds it onto its own kind only, so a clamped part comes
  *   back clamped;
@@ -58,6 +60,7 @@ export const CARRY_FAMILY = {
   kernelCharge: 11,
   board: 12,
   kernelRegime: 13,
+  audio: 14,
 } as const;
 
 /** Every family's layout version this side reads. */
@@ -275,6 +278,9 @@ export function mapCarry(records: readonly CarryRecord[], from: CarrySource, to:
       case CARRY_FAMILY.sag:
       case CARRY_FAMILY.coupled:
       case CARRY_FAMILY.thermistor:
+      // W4A2: a buzzer's or speaker's detector (`[coreKind, last, words]`), by id onto the same kind, as classic keeps
+      // its `icState` by id; the core seeds it onto its own kind only.
+      case CARRY_FAMILY.audio:
       // A kernel's record is `[coreKind, T, terminal voltages]` (N6 item 4):
       // onto edited params the core holds the voltages and derives the
       // charge from the new law, as a capacitor's `vc`; onto another catalog

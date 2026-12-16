@@ -11525,18 +11525,14 @@
         {
           "describe": "structured physics telemetry",
           "name": "reports whether a buzzer or speaker is sounding, and a passive buzzer's tone",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "buzzer",
             "clock_gen",
             "speaker",
             "voltage_source"
           ],
-          "reason": "Builds buzzer, speaker, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
         },
         {
           "describe": "structured physics telemetry",
@@ -14879,6 +14875,239 @@
             "voltage_source"
           ],
           "reason": "Static reverse bias: the reported current is -Is, the GMIN shunt excluded."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/wave6-drivers-audio.test.ts",
+      "cases": [
+        {
+          "describe": "ULN2003 — single channel sinking",
+          "name": "sinks to GND when IN1 = 5 V (HIGH): V_out ≈ 0.4545 V",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "uln2003",
+            "voltage_source"
+          ],
+          "reason": "Builds uln2003, not on the core yet.",
+          "package": "W4-D",
+          "blockedBy": [
+            "W4-D"
+          ]
+        },
+        {
+          "describe": "ULN2003 — single channel sinking",
+          "name": "is hi-Z when IN1 = 0 V (LOW): output pulled to supply ≈ 5 V",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "uln2003",
+            "voltage_source"
+          ],
+          "reason": "Builds uln2003, not on the core yet.",
+          "package": "W4-D",
+          "blockedBy": [
+            "W4-D"
+          ]
+        },
+        {
+          "describe": "ULN2003 — single channel sinking",
+          "name": "does NOT sink when GND pin is unconnected (regardless of input level)",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "uln2003",
+            "voltage_source"
+          ],
+          "reason": "Builds uln2003, not on the core yet.",
+          "package": "W4-D",
+          "blockedBy": [
+            "W4-D"
+          ]
+        },
+        {
+          "describe": "ULN2003 — multi-channel independence",
+          "name": "ch1 sinks (HIGH) and ch2 is hi-Z (LOW) simultaneously",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "uln2003",
+            "voltage_source"
+          ],
+          "reason": "Builds uln2003, not on the core yet.",
+          "package": "W4-D",
+          "blockedBy": [
+            "W4-D"
+          ]
+        },
+        {
+          "describe": "ULN2803 — 8-channel sink (basic smoke test)",
+          "name": "ch1 sinks with 5V input; ch8 hi-Z with 0V input",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "uln2803",
+            "voltage_source"
+          ],
+          "reason": "Builds uln2803, not on the core yet.",
+          "package": "W4-D",
+          "blockedBy": [
+            "W4-D"
+          ]
+        },
+        {
+          "describe": "ULN2003/2803 — physical COM catch-diode transient",
+          "name": "ULN2003 clamps an inductive turn-off into COM",
+          "status": "not-yet",
+          "kinds": [
+            "inductor",
+            "uln2003",
+            "voltage_source"
+          ],
+          "reason": "Builds inductor, uln2003, not on the core yet.",
+          "package": "W4-D",
+          "blockedBy": [
+            "P0-MAG",
+            "W4-D"
+          ]
+        },
+        {
+          "describe": "ULN2003/2803 — physical COM catch-diode transient",
+          "name": "ULN2803 clamps an inductive turn-off into COM",
+          "status": "not-yet",
+          "kinds": [
+            "inductor",
+            "uln2803",
+            "voltage_source"
+          ],
+          "reason": "Builds inductor, uln2803, not on the core yet.",
+          "package": "W4-D",
+          "blockedBy": [
+            "P0-MAG",
+            "W4-D"
+          ]
+        },
+        {
+          "describe": "buzzer — active type",
+          "name": "reports sounding=true when |V| = 5 V >= 1.5 V threshold",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "voltage_source"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — active type",
+          "name": "reports sounding=false when |V| = 0.5 V < 1.5 V threshold",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "voltage_source"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type (zero-crossing frequency detection)",
+          "name": "detects Hz > 0 after a square wave drive for 30 steps at 1 kHz",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "voltage_source"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
+          "name": "detects 440 Hz from a 0-5 V square (clock_gen, the drive the part's help recommends)",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "clock_gen"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
+          "name": "detects 440 Hz from a 0-5 V square at 25% duty (an analogWrite-style PWM pin)",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "clock_gen"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
+          "name": "detects 440 Hz from a 0-5 V sine (signal_gen's default offset)",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "signal_gen"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
+          "name": "detects 440 Hz from a ±2 V sine",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "signal_gen"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
+          "name": "holds 440 Hz when edges are crossed by guard steps and by full steps in turn",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "clock_gen"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
+          "name": "stops sounding within two periods of the drive stopping",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "signal_gen",
+            "voltage_source"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
+          "name": "does not report a tone for one press of a button (0 → 5 V → 0)",
+          "status": "portable",
+          "kinds": [
+            "buzzer",
+            "voltage_source"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "speaker — resistive stamp",
+          "name": "stamps as 8 Ω resistor: I = V/R = 5/8 = 0.625 A",
+          "status": "portable",
+          "kinds": [
+            "speaker",
+            "voltage_source"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
+        },
+        {
+          "describe": "speaker — resistive stamp",
+          "name": "detects signal present when p2p >= 50 mV after 5 ms window",
+          "status": "portable",
+          "kinds": [
+            "speaker",
+            "voltage_source"
+          ],
+          "reason": "W4A2: runs on the core (buzzer 120, speaker 121; core/README.md kind table). Failed first on 43b6e309 with unsupported-kind (ship-logs w4a/w4a2/failfirst-base.log)."
         }
       ]
     }
@@ -24955,290 +25184,6 @@
           "package": "W3-O",
           "blockedBy": [
             "W3-O"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/wave6-drivers-audio.test.ts",
-      "cases": [
-        {
-          "describe": "ULN2003 — single channel sinking",
-          "name": "sinks to GND when IN1 = 5 V (HIGH): V_out ≈ 0.4545 V",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "uln2003",
-            "voltage_source"
-          ],
-          "reason": "Builds uln2003, not on the core yet.",
-          "package": "W4-D",
-          "blockedBy": [
-            "W4-D"
-          ]
-        },
-        {
-          "describe": "ULN2003 — single channel sinking",
-          "name": "is hi-Z when IN1 = 0 V (LOW): output pulled to supply ≈ 5 V",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "uln2003",
-            "voltage_source"
-          ],
-          "reason": "Builds uln2003, not on the core yet.",
-          "package": "W4-D",
-          "blockedBy": [
-            "W4-D"
-          ]
-        },
-        {
-          "describe": "ULN2003 — single channel sinking",
-          "name": "does NOT sink when GND pin is unconnected (regardless of input level)",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "uln2003",
-            "voltage_source"
-          ],
-          "reason": "Builds uln2003, not on the core yet.",
-          "package": "W4-D",
-          "blockedBy": [
-            "W4-D"
-          ]
-        },
-        {
-          "describe": "ULN2003 — multi-channel independence",
-          "name": "ch1 sinks (HIGH) and ch2 is hi-Z (LOW) simultaneously",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "uln2003",
-            "voltage_source"
-          ],
-          "reason": "Builds uln2003, not on the core yet.",
-          "package": "W4-D",
-          "blockedBy": [
-            "W4-D"
-          ]
-        },
-        {
-          "describe": "ULN2803 — 8-channel sink (basic smoke test)",
-          "name": "ch1 sinks with 5V input; ch8 hi-Z with 0V input",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "uln2803",
-            "voltage_source"
-          ],
-          "reason": "Builds uln2803, not on the core yet.",
-          "package": "W4-D",
-          "blockedBy": [
-            "W4-D"
-          ]
-        },
-        {
-          "describe": "ULN2003/2803 — physical COM catch-diode transient",
-          "name": "ULN2003 clamps an inductive turn-off into COM",
-          "status": "not-yet",
-          "kinds": [
-            "inductor",
-            "uln2003",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, uln2003, not on the core yet.",
-          "package": "W4-D",
-          "blockedBy": [
-            "P0-MAG",
-            "W4-D"
-          ]
-        },
-        {
-          "describe": "ULN2003/2803 — physical COM catch-diode transient",
-          "name": "ULN2803 clamps an inductive turn-off into COM",
-          "status": "not-yet",
-          "kinds": [
-            "inductor",
-            "uln2803",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, uln2803, not on the core yet.",
-          "package": "W4-D",
-          "blockedBy": [
-            "P0-MAG",
-            "W4-D"
-          ]
-        },
-        {
-          "describe": "buzzer — active type",
-          "name": "reports sounding=true when |V| = 5 V >= 1.5 V threshold",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "voltage_source"
-          ],
-          "reason": "Builds buzzer, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — active type",
-          "name": "reports sounding=false when |V| = 0.5 V < 1.5 V threshold",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "voltage_source"
-          ],
-          "reason": "Builds buzzer, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type (zero-crossing frequency detection) detects Hz",
-          "name": "0 after a square wave drive for 30 steps at 1 kHz",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "voltage_source"
-          ],
-          "reason": "Builds buzzer, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
-          "name": "detects 440 Hz from a 0-5 V square (clock_gen, the drive the part's help recommends)",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "clock_gen"
-          ],
-          "reason": "Builds buzzer, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
-          "name": "detects 440 Hz from a 0-5 V square at 25% duty (an analogWrite-style PWM pin)",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "clock_gen"
-          ],
-          "reason": "Builds buzzer, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
-          "name": "detects 440 Hz from a 0-5 V sine (signal_gen's default offset)",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "signal_gen"
-          ],
-          "reason": "Builds buzzer, signal_gen, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "P0-SG",
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
-          "name": "detects 440 Hz from a ±2 V sine",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "signal_gen"
-          ],
-          "reason": "Builds buzzer, signal_gen, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "P0-SG",
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
-          "name": "holds 440 Hz when edges are crossed by guard steps and by full steps in turn",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "clock_gen"
-          ],
-          "reason": "Builds buzzer, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
-          "name": "stops sounding within two periods of the drive stopping",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "signal_gen",
-            "voltage_source"
-          ],
-          "reason": "Builds buzzer, signal_gen, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "P0-SG",
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "buzzer — passive type, crossings relative to the drive's own midpoint",
-          "name": "does not report a tone for one press of a button (0 → 5 V → 0)",
-          "status": "not-yet",
-          "kinds": [
-            "buzzer",
-            "voltage_source"
-          ],
-          "reason": "Builds buzzer, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "speaker — resistive stamp",
-          "name": "stamps as 8 Ω resistor: I = V/R = 5/8 = 0.625 A",
-          "status": "not-yet",
-          "kinds": [
-            "speaker",
-            "voltage_source"
-          ],
-          "reason": "Builds speaker, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
-          ]
-        },
-        {
-          "describe": "speaker — resistive stamp",
-          "name": "detects signal present when p2p >= 50 mV after 5 ms window",
-          "status": "not-yet",
-          "kinds": [
-            "speaker",
-            "voltage_source"
-          ],
-          "reason": "Builds speaker, not on the core yet.",
-          "package": "W4-A",
-          "blockedBy": [
-            "W4-A"
           ]
         }
       ]

@@ -363,6 +363,30 @@ export function compileFuse(
 }
 
 /**
+ * `buzzer` and `speaker` (codes 120 and 121, W4A2): positional pins `p1, p2`, `[resistance, passive]` and
+ * `[resistance]` (core/README.md, "Buzzer and speaker records"), with classic's rule `max(1, resistance ?? 32)` (8 for
+ * a speaker; `buzzerModel`/`speakerModel`, electromech-audio.ts). `passive` is 1 for `type: "passive"`, else 0.
+ */
+export function compileAudio(
+  built: CoreNodeBuild,
+  openKeys: ReadonlySet<string>,
+  component: TwoTerminalComponent,
+): PassiveCompileResult {
+  if (component.pins.length < 2) {
+    return { ok: false, reason: `malformed:${component.id}:too-few-pins` };
+  }
+  const buzzer = component.kind === "buzzer";
+  const raw = Number(component.params.resistance ?? (buzzer ? 32 : 8));
+  const resistance = Number.isNaN(raw) ? (buzzer ? 32 : 8) : Math.max(1, raw);
+  if (!Number.isFinite(resistance)) {
+    return { ok: false, reason: `malformed:${component.id}:non-finite-resistance` };
+  }
+  const pins = twoTerminalPins(built, openKeys, component);
+  if (!buzzer) return { ok: true, pins, params: [resistance] };
+  return { ok: true, pins, params: [resistance, String(component.params.type ?? "active") === "passive" ? 1 : 0] };
+}
+
+/**
  * `ptc_fuse` (code 13): positional pins, `[rNormal, iHold]` (core/README.md,
  * "Fuse and PTC records"; `ptcFuseModel`, devices/passives.ts), with
  * classic's own floors (0.001 and 1e-6) and defaults (0.5 and 0.5).

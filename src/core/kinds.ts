@@ -98,6 +98,10 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // on its own (compile/thermal.ts); neither is ever a component kind.
   "fuse",
   "ptc_fuse",
+  // W4A2: the buzzer and speaker (codes 120, 121): a fixed resistance and a detector the core observes at every
+  // completed instant (compile/passives.ts `compileAudio`; core/src/devices/audio.rs `Bank`).
+  "buzzer",
+  "speaker",
   // W1h H1b: the LDR, push_dpdt and current source (codes 11, 18, 28) and the
   // ferrite bead (a `resistor` record), compile/variable.ts.
   "ldr",
@@ -345,6 +349,9 @@ export const CORE_KIND_CODES = {
   hd44780: 99,
   // W4AVR-39: core/src/kinds.rs `MAX7219` (94: the board parts stay one block, 94-99).
   max7219: 94,
+  // W4-A (block 120-122): core/src/kinds.rs `BUZZER`, `SPEAKER`.
+  buzzer: 120,
+  speaker: 121,
 } as const;
 
 export type CoreKindCodeName = keyof typeof CORE_KIND_CODES;
@@ -509,6 +516,14 @@ export const CORE_FUSE_PARAM_COUNT = 2;
 export const CORE_PTC_FUSE_PARAM = { rNormal: 0, iHold: 1 } as const;
 export const CORE_PTC_FUSE_PARAM_COUNT = 2;
 
+/** `buzzer` params (W4A2, core/src/kinds.rs `buzzer_param`): `passive` is 0 (active) or 1. */
+export const CORE_BUZZER_PARAM = { resistance: 0, passive: 1 } as const;
+export const CORE_BUZZER_PARAM_COUNT = 2;
+
+/** `speaker` params (W4A2, core/src/kinds.rs `speaker_param`). */
+export const CORE_SPEAKER_PARAM = { resistance: 0 } as const;
+export const CORE_SPEAKER_PARAM_COUNT = 1;
+
 /** The synthetic rating record's params (code 90; core/README.md, "Rating record"). `device` is the resistor's record index. */
 export const CORE_RATING_PARAM = { device: 0, pMax: 1, rPower: 2 } as const;
 export const CORE_RATING_PARAM_COUNT = 3;
@@ -653,6 +668,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   // W1g (core/README.md, "Fuse and PTC records"): positional pins, no slots, no live params.
   [CORE_KIND_CODES.fuse, { pins: 2, pinsMax: 2, params: CORE_FUSE_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ptc_fuse, { pins: 2, pinsMax: 2, params: CORE_PTC_FUSE_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.buzzer, { pins: 2, pinsMax: 2, params: CORE_BUZZER_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.speaker, { pins: 2, pinsMax: 2, params: CORE_SPEAKER_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],
   // W1f sources (core/README.md, "Source records"): positional pins except the battery's `pos`/`neg`; no live params.
   [CORE_KIND_CODES.battery_pack, { pins: 2, pinsMax: 2, params: CORE_BATTERY_PARAM_COUNT, blob: { table: true }, liveParams: [] }],
   [CORE_KIND_CODES.bench_psu, { pins: 2, pinsMax: 2, params: CORE_BENCH_PSU_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],

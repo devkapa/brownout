@@ -83,11 +83,24 @@ impl Buzzer {
     /// `step_start` its start time, `h` its length. The crossing of a step is
     /// timed at its START (classic's rule, kept for the sampled path).
     pub fn step(&mut self, v: f64, step_start: f64, h: f64) {
+        self.sample(v, step_start, step_start + h, h);
+    }
+
+    /// One committed instant of the core (W4A2 ruling 1): `v` the part's
+    /// voltage as the instant at `now` left it, `prev` the instant before
+    /// (`now` itself for the first). The core holds a node between its
+    /// instants and lands one on every source edge and MCU pin edge, so a
+    /// crossing seen here happened AT `now`: a logic drive's tone is timed at
+    /// its exact edges (W4A-D1), an analog one within its accepted step.
+    pub fn commit(&mut self, v: f64, prev: f64, now: f64) {
+        self.sample(v, now, now, (now - prev).max(0.0));
+    }
+
+    fn sample(&mut self, v: f64, cross_t: f64, now: f64, h: f64) {
         if !self.passive {
             self.sounding = v.abs() >= ACTIVE_THRESHOLD_V;
             return;
         }
-        let now = step_start + h;
         let prev = (self.env_hi.is_finite() && self.env_lo.is_finite()).then_some((self.env_hi, self.env_lo));
         let (hi, lo) = match prev {
             Some((ph, pl)) => {
@@ -113,7 +126,7 @@ impl Buzzer {
             let cur = band_side(v, mid, band);
             if cur != 0 {
                 if self.last_sign == -cur {
-                    self.cross(step_start);
+                    self.cross(cross_t);
                 }
                 self.last_sign = cur;
             }
@@ -213,6 +226,134 @@ impl Speaker {
             self.v_peak = if self.v_peak.is_nan() { v } else { self.v_peak.max(v) };
             self.v_trough = if self.v_trough.is_nan() { v } else { self.v_trough.min(v) };
         }
+    }
+}
+
+/// One telemetry-only part on the board: its device index, the nodes of its
+/// two pins, and its detector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unit {
+    pub device: usize,
+    pub p1: usize,
+    pub p2: usize,
+    pub detector: Detector,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Detector {
+    Buzzer(Buzzer),
+    Speaker(Speaker),
+}
+
+/// The words `bo_engine_device_state` gives a buzzer: `sounding` (0 or 1),
+/// `detectedHz` (classic `icState`'s two keys).
+pub const BUZZER_STATE_LEN: usize = 2;
+/// A speaker's: `sounding` (0 or 1), `peakToPeak` (V).
+pub const SPEAKER_STATE_LEN: usize = 2;
+
+/// The per-committed-instant observer of a board's buzzers and speakers
+/// (W4A2 ruling 1). It reads the solver's committed node voltages once per
+/// completed instant and loads nothing: a buzzer or speaker is only its
+/// resistance to the solver. A board without such a part has no bank, and
+/// pays nothing (`engine::WithTelemetry` is installed only with one).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bank {
+    units: Vec<Unit>,
+    last: f64,
+}
+
+impl Bank {
+    /// The bank of `program`'s buzzers and speakers, `None` for a board with none.
+    pub fn of(program: &crate::program::Program) -> Option<Bank> {
+        use crate::kinds;
+        let units: Vec<Unit> = program
+            .devices
+            .iter()
+            .enumerate()
+            .filter_map(|(device, d)| {
+                let detector = match d.kind {
+                    kinds::BUZZER => Detector::Buzzer(Buzzer::new(d.params[kinds::buzzer_param::PASSIVE] == 1.0)),
+                    kinds::SPEAKER => Detector::Speaker(Speaker::new(false)),
+                    _ => return None,
+                };
+                Some(Unit { device, p1: d.pins[0].node, p2: d.pins[1].node, detector })
+            })
+            .collect();
+        (!units.is_empty()).then_some(Bank { units, last: f64::NAN })
+    }
+
+    /// One completed instant at `now`, `voltages` the solver's committed node
+    /// voltages. Called once per instant the kernel completes (and once for
+    /// its horizon clamp), never for one rolled back.
+    pub fn commit(&mut self, now: f64, voltages: &[f64]) {
+        let prev = if self.last.is_nan() { now } else { self.last };
+        let at = |n: usize| voltages.get(n).copied().unwrap_or(0.0);
+        for u in &mut self.units {
+            let v = at(u.p1) - at(u.p2);
+            match &mut u.detector {
+                Detector::Buzzer(b) => b.commit(v, prev, now),
+                Detector::Speaker(s) => s.step(v, now),
+            }
+        }
+        self.last = now;
+    }
+
+    /// The bank's carry records (`carry::FAMILY_AUDIO`), one per part:
+    /// `[kind, last, detector words]`. Without a committed instant there is
+    /// nothing to carry.
+    pub fn carry_take(&self, out: &mut Vec<f64>) {
+        use crate::kinds;
+        if self.last.is_nan() {
+            return;
+        }
+        for u in &self.units {
+            let mut v = vec![0.0, self.last];
+            match &u.detector {
+                Detector::Buzzer(b) => {
+                    v[0] = kinds::BUZZER as f64;
+                    v.extend_from_slice(&[f64::from(b.last_sign), b.last_cross_t, b.prev_cross_t, b.env_hi, b.env_lo, b.detected_hz]);
+                }
+                Detector::Speaker(s) => {
+                    v[0] = kinds::SPEAKER as f64;
+                    v.extend_from_slice(&[s.v_peak, s.v_trough, s.window_start, s.peak_to_peak]);
+                }
+            }
+            crate::carry::push(out, u.device, crate::carry::FAMILY_AUDIO, &v);
+        }
+    }
+
+    /// Seeds the detectors from a load's carry block (validated by
+    /// `carry::validate`): each record of its own kind restores the words a
+    /// take wrote; the bank's time is the records' (one take, one time).
+    pub fn seed(&mut self, block: &[f64]) {
+        use crate::kinds;
+        let Ok(records) = crate::carry::records(block) else { return };
+        for r in records.iter().filter(|r| r.family == crate::carry::FAMILY_AUDIO && r.version == crate::carry::VERSION) {
+            let Some(u) = self.units.iter_mut().find(|u| u.device == r.device) else { continue };
+            let v = r.values;
+            match &mut u.detector {
+                Detector::Buzzer(b) if v[0] == kinds::BUZZER as f64 && v.len() >= 8 => {
+                    b.last_sign = v[2] as i8;
+                    (b.last_cross_t, b.prev_cross_t, b.env_hi, b.env_lo, b.detected_hz) = (v[3], v[4], v[5], v[6], v[7]);
+                    b.sounding = b.passive && b.detected_hz > 0.0;
+                }
+                Detector::Speaker(s) if v[0] == kinds::SPEAKER as f64 && v.len() >= 6 => {
+                    (s.v_peak, s.v_trough, s.window_start, s.peak_to_peak) = (v[2], v[3], v[4], v[5]);
+                }
+                _ => continue,
+            }
+            self.last = v[1];
+        }
+    }
+
+    /// `device`'s state words, `false` when it is not in this bank.
+    pub fn state(&self, device: usize, out: &mut Vec<f64>) -> bool {
+        let Some(u) = self.units.iter().find(|u| u.device == device) else { return false };
+        match &u.detector {
+            Detector::Buzzer(b) => out.extend_from_slice(&[f64::from(u8::from(b.sounding())), b.tone_hz()]),
+            Detector::Speaker(s) => out.extend_from_slice(&[f64::from(u8::from(s.sounding())), s.peak_to_peak()]),
+        }
+        true
     }
 }
 
@@ -356,6 +497,91 @@ mod tests {
     }
 }
 
+/// W4A2: the bank on a loaded engine (the per-committed-instant hook).
+#[cfg(test)]
+mod engine_tests {
+    use crate::engine::Engine;
+    use crate::kinds;
+    use crate::program::{Device, Options, PinRecord, Program};
+
+    fn pin(node: usize) -> PinRecord {
+        PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 }
+    }
+    fn program(node_count: usize, slots: usize, devices: Vec<Device>) -> Program {
+        Program { carry: Vec::new(), node_count, options: Options::default(), digital_slot_count: slots, channel_slot_count: 0, devices }
+    }
+    fn source(ci: usize, pos: usize, neg: usize, v: f64) -> Device {
+        Device { kind: kinds::VOLTAGE_SOURCE, component_index: ci, pins: vec![pin(pos), pin(neg)], params: vec![v], blob: vec![] }
+    }
+    fn clock(ci: usize, pos: usize, hz: f64, duty: f64) -> Device {
+        Device { kind: kinds::CLOCK_GEN, component_index: ci, pins: vec![pin(pos), pin(0)], params: vec![hz, duty, 5.0, 0.0, 0.0], blob: vec![0.0] }
+    }
+    fn buzzer(ci: usize, a: usize, b: usize, passive: bool) -> Device {
+        Device { kind: kinds::BUZZER, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![32.0, f64::from(u8::from(passive))], blob: vec![] }
+    }
+    fn speaker(ci: usize, a: usize, b: usize) -> Device {
+        Device { kind: kinds::SPEAKER, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![8.0], blob: vec![] }
+    }
+
+    #[test]
+    fn an_active_buzzer_is_a_32_ohm_load_that_sounds_from_one_and_a_half_volts() {
+        for (v, sounding) in [(5.0, 1.0), (0.5, 0.0), (-1.5, 1.0)] {
+            let mut e = Engine::load(&program(2, 0, vec![source(0, 1, 0, v), buzzer(1, 1, 0, false)])).unwrap();
+            assert!((e.currents()[1] - v / 32.0).abs() < 1e-12, "I = V/R, got {}", e.currents()[1]);
+            e.advance(1e-3).unwrap();
+            assert_eq!(e.device_state(1).unwrap(), &[sounding, 0.0], "at {v} V");
+        }
+    }
+
+    #[test]
+    fn a_passive_buzzer_reads_a_clock_tone_at_its_exact_edges_whatever_the_host_step() {
+        // W4A-D1: a logic drive's edges are instants of the core, so the
+        // period is exact (classic's 10 us step held it to 0.44 %).
+        for steps in [1usize, 7, 2000] {
+            let mut e = Engine::load(&program(2, 1, vec![clock(0, 1, 440.0, 0.25), buzzer(1, 1, 0, true), speaker(2, 1, 0)])).unwrap();
+            assert_eq!(e.device_state(1).unwrap(), &[0.0, 0.0], "silent at load");
+            for k in 1..=steps {
+                e.advance(20e-3 * k as f64 / steps as f64).unwrap();
+            }
+            let st = e.device_state(1).unwrap().to_vec();
+            assert_eq!(st[0], 1.0, "{steps} host steps");
+            assert!((st[1] - 440.0).abs() < 1e-6, "{steps} host steps: {}", st[1]);
+            let spk = e.device_state(2).unwrap().to_vec();
+            assert_eq!(spk, vec![1.0, 5.0], "{steps} host steps: the speaker's 5 ms window");
+        }
+    }
+
+    #[test]
+    fn a_reload_carries_the_detectors_by_their_records() {
+        let mut e = Engine::load(&program(2, 1, vec![clock(0, 1, 440.0, 0.5), buzzer(1, 1, 0, true), speaker(2, 1, 0)])).unwrap();
+        e.advance(20e-3).unwrap();
+        let carry = e.carry_take().unwrap().to_vec();
+        let before = (e.device_state(1).unwrap().to_vec(), e.device_state(2).unwrap().to_vec());
+        // The drive replaced by a flat 0 V source: a new topology, the
+        // detectors' state carried (classic's `icState` by id).
+        let mut p = program(2, 0, vec![source(0, 1, 0, 0.0), buzzer(1, 1, 0, true), speaker(2, 1, 0)]);
+        p.carry = carry;
+        p.options.start_time = 20e-3;
+        let mut e = Engine::load(&p).unwrap();
+        assert_eq!((e.device_state(1).unwrap().to_vec(), e.device_state(2).unwrap().to_vec()), before, "carried as it was");
+        e.advance(20e-3 + 5e-3).unwrap();
+        assert_eq!(e.device_state(1).unwrap(), &[0.0, 0.0], "two periods without an edge: silent");
+        e.advance(20e-3 + 11e-3).unwrap();
+        assert_eq!(e.device_state(2).unwrap(), &[0.0, 0.0], "a flat window");
+        // Without the carry the reload starts cold.
+        p.carry.clear();
+        let mut e = Engine::load(&p).unwrap();
+        assert_eq!(e.device_state(1).unwrap(), &[0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_board_without_an_audio_part_has_no_bank() {
+        let r = Device { kind: kinds::RESISTOR, component_index: 1, pins: vec![pin(1), pin(0)], params: vec![32.0], blob: vec![] };
+        assert!(super::Bank::of(&program(2, 0, vec![source(0, 1, 0, 5.0), r])).is_none(), "no WithTelemetry, nothing paid");
+        assert!(super::Bank::of(&program(2, 0, vec![source(0, 1, 0, 5.0), buzzer(1, 1, 0, false)])).is_some());
+    }
+}
+
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
 
 impl crate::snapshot::HeapBytes for Buzzer {
@@ -383,6 +609,38 @@ impl crate::snapshot::HeapBytes for Speaker {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v_trough, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window_start, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.peak_to_peak, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Unit {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.p1, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.p2, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.detector, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for Detector {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            Detector::Buzzer(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            Detector::Speaker(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+        }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Bank {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.units, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.last, w); }
         n
     }
 }

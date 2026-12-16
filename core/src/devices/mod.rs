@@ -96,6 +96,9 @@ pub enum Linear {
 pub fn linear(kind: u32) -> Option<Linear> {
     match kind {
         kinds::RESISTOR | kinds::FUSE | kinds::PTC_FUSE | kinds::RESISTOR_ARRAY => Some(Linear::Fixed),
+        // W4-A: a buzzer's or speaker's coil is a fixed resistance; its
+        // detector only observes (`audio::Bank`).
+        kinds::BUZZER | kinds::SPEAKER => Some(Linear::Fixed),
         kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH => Some(Linear::Live),
         kinds::POTENTIOMETER | kinds::TRIMMER | kinds::LDR | kinds::PUSH_DPDT | kinds::CURRENT_SOURCE => Some(Linear::Live),
         _ => None,
@@ -124,6 +127,7 @@ pub enum Union {
 pub fn union_rule(kind: u32) -> Option<Union> {
     match kind {
         kinds::RESISTOR | kinds::CAPACITOR | kinds::FUSE | kinds::PTC_FUSE | kinds::LDR | kinds::CURRENT_SOURCE | kinds::INDUCTOR | kinds::THERMISTOR => Some(Union::Pair(0, 1)),
+        kinds::BUZZER | kinds::SPEAKER => Some(Union::Pair(0, 1)),
         // W1h H3b: the Norton form's stamp joins its two pins; the ideal and
         // disabled forms stamp nothing (`partition::joins`).
         kinds::SIGNAL_GEN => Some(Union::Pair(0, 1)),
@@ -146,7 +150,7 @@ pub fn union_rule(kind: u32) -> Option<Union> {
 /// cw-wiper segment, a dpdt's is pole 1, a current source's carries `-I`, which
 /// no contact sum gives (H1aV note 1).
 pub fn current_is_contact_sum(kind: u32) -> bool {
-    matches!(kind, kinds::RESISTOR | kinds::FUSE | kinds::PTC_FUSE | kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH)
+    matches!(kind, kinds::RESISTOR | kinds::FUSE | kinds::PTC_FUSE | kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH | kinds::BUZZER | kinds::SPEAKER)
 }
 
 /// Whether contribution `k` of [`stamp`]`(kind, ..)` is part of `kind`'s
@@ -180,6 +184,8 @@ pub fn stamp(kind: u32, pin_count: usize, params: &[f64]) -> Vec<Contribution> {
         kinds::FUSE => open_if_failed(passives::fuse_stamp(params, slow_flag(kind, params))),
         kinds::PTC_FUSE => passives::ptc_stamp(params, slow_flag(kind, params)),
         kinds::CAPACITOR => passives::leakage_stamp(params),
+        // W4-A: `[resistance, ..]`, the compiler's floor of 1 ohm keeps `1/R` finite.
+        kinds::BUZZER | kinds::SPEAKER => passives::stamp(params),
         kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH => switches::stamp(kind, pin_count, params),
         // W1h H1a: the variable resistive kinds and the current source (a stub
         // until H1a lands; `variable::handles` owns the list).
@@ -205,6 +211,7 @@ pub fn current(kind: u32, pin_count: usize, params: &[f64], pin_voltages: &[f64]
         kinds::RESISTOR => passives::resistor_current(params, pin_voltages, slow_flag(kind, params)),
         kinds::FUSE => passives::fuse_current(params, pin_voltages, slow_flag(kind, params)),
         kinds::PTC_FUSE => passives::ptc_current(params, pin_voltages, slow_flag(kind, params)),
+        kinds::BUZZER | kinds::SPEAKER => passives::current(params, pin_voltages),
         kinds::SWITCH | kinds::PUSH_BUTTON | kinds::SPDT_SWITCH | kinds::DIP_SWITCH => switches::current(kind, pin_count, params, pin_voltages),
         _ if variable::handles(kind) => variable::current(kind, pin_count, params, pin_voltages),
         kinds::SIGNAL_GEN => sources::signal_gen_current(params, pin_voltages),
