@@ -308,6 +308,11 @@ where
 ///
 /// `rows` (W3-T2f): the rows `currents` raises, every one below `n`; no
 /// other row is cleared or tested.
+///
+/// W3-T5: after a failed check the solve about that iterate (the polish the
+/// unchecked solve returns) is checked in its turn and, when it passes, is
+/// the answer without a second polish; so wherever that polish satisfies KCL
+/// the result is [`solve_keeping_factors_on`]'s, bit for bit.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_checked_on<F, L, C>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, rows: &[u32], mut stamp: F, mut limit: L, mut currents: C) -> Result<(NewtonResult, lu::LuFactorization), String>
 where
@@ -339,6 +344,13 @@ where
     // The factors of the iteration whose voltage step passed, `x` its
     // iterate, and whether every node's step was within `NEWTON_ABS` alone.
     let mut passed: Option<(lu::LuFactorization, bool)> = None;
+    // W3-T5: whether a passing iterate has failed the KCL check. The solve
+    // about it that follows is the polish the unchecked solve would have
+    // returned, so from then on a point that passes is the answer as it
+    // stands, not polished again: a polish that satisfies KCL is returned
+    // bit for bit as `solve_keeping_factors_on` returns it (the SAP-1's LED
+    // partitions at load), and one that does not iterates on (fixture 128).
+    let mut failed = false;
     loop {
         let mut a = vec![0.0; size * size];
         let mut b = vec![0.0; size];
@@ -353,7 +365,7 @@ where
                 };
                 kcl_within(size, &a, &b, &x, rows, scale, &mut currents)
             } {
-                if polish {
+                if polish && !failed {
                     iterations += 1;
                     let (mut polished, polish_factors) = factor_solve(size, a, b, hub)?;
                     limit(&mut polished, Some(&x));
@@ -361,6 +373,7 @@ where
                 }
                 return Ok((NewtonResult { x, iterations, converged: true }, factors));
             }
+            failed = true;
             if iterations >= max_iterations {
                 return Ok((NewtonResult { x, iterations, converged: false }, factors));
             }
@@ -390,7 +403,9 @@ where
             // 1 uV, far inside `KCL_REL` i. Only a step the relative term
             // passed (0fe9f31's 10.6 mV at 11.3 V) is checked; the check run
             // on every passing step cost +0.2 % of the SAP-1's instructions.
-            if small && !polish {
+            // After a failed check (W3-T5, `failed`) a small step is the
+            // answer as it stands for the same reason, without the polish.
+            if small && (!polish || failed) {
                 return Ok((NewtonResult { x, iterations, converged: true }, factors));
             }
             passed = Some((factors, small));
@@ -694,6 +709,63 @@ mod tests {
             assert_eq!(r.iterations, 2 + u32::from(polish));
             assert_eq!(checks.get(), 0, "polish {polish}: a 0 V step was KCL checked");
         }
+    }
+
+    /// A diode from the node to a cathode held at `v_k`, fed from `v_s`
+    /// through `r` (the SAP-1's display LEDs sit a few volts up, where the
+    /// relative voltage test passes a millivolt step), and the diode's
+    /// current at `x` as the KCL check's scale.
+    fn lifted_diode(v_s: f64, r: f64, v_k: f64) -> (impl FnMut(&[f64], &mut [f64], &mut [f64]) + Copy, impl Fn(f64) -> f64 + Copy) {
+        let (is, vt) = (1e-14, 0.02585);
+        let id = move |v: f64| is * (((v - v_k) / vt).exp() - 1.0);
+        let stamp = move |x: &[f64], a: &mut [f64], b: &mut [f64]| {
+            let g_r = 1.0 / r;
+            a[0] += g_r;
+            b[0] += g_r * v_s;
+            let gd = is * ((x[0] - v_k) / vt).exp() / vt;
+            a[0] += gd;
+            b[0] -= id(x[0]) - gd * x[0];
+        };
+        (stamp, id)
+    }
+
+    /// W3-T5: a passing iterate that fails the KCL check is followed by one
+    /// solve about it, which is the polish the unchecked solve returns. When
+    /// that point satisfies KCL itself it is the answer, bit for bit the
+    /// unchecked solve's (the SAP-1's LED partitions at load moved 1e-8 V
+    /// under W3-T2d's extra iteration and polish); every answer satisfies
+    /// KCL at its own point.
+    #[test]
+    fn t5_a_polish_that_satisfies_kcl_is_the_answer_of_the_unchecked_solve() {
+        let mut exercised = 0;
+        for v_k in [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0] {
+            for r in [100.0, 330.0, 1000.0, 4700.0] {
+                let v_s = v_k + 5.0;
+                let (mut stamp, id) = lifted_diode(v_s, r, v_k);
+                let x0 = [v_k + 0.8];
+                let checks = std::cell::Cell::new(0u32);
+                let currents = |x: &[f64], scale: &mut [f64]| {
+                    checks.set(checks.get() + 1);
+                    scale[0] = id(x[0]).abs();
+                };
+                let (checked, _) = solve_checked_on(1, 1, &x0, false, true, None, &[0], stamp, |_, _| false, currents).unwrap();
+                let (plain, _) = solve_keeping_factors_on(1, 1, &x0, false, true, None, stamp).unwrap();
+                assert!(checked.converged && plain.converged);
+                let mut residual = |x: f64| {
+                    let (mut a, mut b) = ([0.0], [0.0]);
+                    stamp(&[x], &mut a, &mut b);
+                    (a[0] * x - b[0]).abs()
+                };
+                let tol = |x: f64| KCL_ABS + KCL_REL * id(x).abs();
+                assert!(residual(checked.x[0]) <= tol(checked.x[0]), "v_k {v_k} r {r}: the answer {} misses KCL", checked.x[0]);
+                if checks.get() > 1 && residual(plain.x[0]) <= tol(plain.x[0]) {
+                    exercised += 1;
+                    assert_eq!(checked.x[0].to_bits(), plain.x[0].to_bits(), "v_k {v_k} r {r}: checked {} unchecked {}", checked.x[0], plain.x[0]);
+                    assert_eq!(checked.iterations, plain.iterations, "v_k {v_k} r {r}");
+                }
+            }
+        }
+        assert!(exercised > 0, "no case failed the check at the passing iterate with a polish inside KCL");
     }
 
     #[test]
