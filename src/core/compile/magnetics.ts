@@ -33,7 +33,7 @@ import type { KindCompileContext, SimComponent } from "./seam.js";
 import { deadBandHashPrefix, openPinHashPrefix } from "./topology.js";
 
 /** Kinds this module compiles (inductor, coupled_inductor, crystal). */
-export const MAGNETICS_KINDS: ReadonlySet<string> = new Set(["inductor", "coupled_inductor", "crystal"]);
+export const MAGNETICS_KINDS: ReadonlySet<string> = new Set(["inductor", "coupled_inductor", "crystal", "relay"]);
 
 /** Pin ids of the coupled inductor's record, in order (by id). */
 export const COUPLED_INDUCTOR_PIN_IDS = ["a1", "b1", "a2", "b2"] as const;
@@ -164,6 +164,41 @@ function compileCrystal(ctx: KindCompileContext, component: SimComponent, compon
   }
 }
 
+/** The relay's pins by id (classic `electromech-audio.ts`): the coil `coil_a coil_b`, the contact `com no nc`. */
+const RELAY_PIN_IDS = ["coil_a", "coil_b", "com", "no", "nc"] as const;
+
+/**
+ * W4-E: the relay (spec w4 2), classic's params as `electromech-audio.ts` resolves them: `coilR = max(1, coilR ?? 70)`,
+ * `coilL = max(1e-6, coilL ?? 0.05)`, `vPull ?? 3.5` and `vDrop ?? 1.5` as authored. Three records sharing the
+ * relay's `componentIndex`, in this order (core/src/kinds.rs `RELAY_COIL_OFFSET` and readout.ts read it):
+ * - an `inductor` record `[coilL, 0, 0]` from `coil_a` to the relay's internal node `m` (rulings 1 and 2: the coil is
+ *   an inductor record, integrated by the core's own method, and always stepped: `m` is a free node, so its partition
+ *   steps even with both coil pins on a source);
+ * - a `resistor` record `coilR` from `m` to `coil_b`;
+ * - a `relay` record (the contact) `[com, nc, no]`, params `[sel, vPull / coilR, vDrop / coilR]`: `sel` 0 (released,
+ *   `com-nc`) at load as classic's `{ iCoil: 0, energized: false }`; the core's relay regime writes it when the coil
+ *   current crosses a threshold (ruling Q-W4-2: on the current, `v = i R` at DC).
+ */
+function compileRelay(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
+  const m = ctx.built.internalNodes.get(component.id);
+  if (m === undefined) {
+    throw new Error(`compileRelay: ${component.id} has no internal node`);
+  }
+  const coilR = Math.max(1, Number(component.params.coilR ?? 70));
+  const coilL = Math.max(1e-6, Number(component.params.coilL ?? 0.05));
+  const vPull = Number(component.params.vPull ?? 3.5);
+  const vDrop = Number(component.params.vDrop ?? 1.5);
+  if (![coilR, coilL, vPull, vDrop].every(Number.isFinite)) {
+    ctx.reasons.add(`malformed:${component.id}:non-finite-relay-params`);
+    return;
+  }
+  const [coilA, coilB, com, no, nc] = RELAY_PIN_IDS.map((id) => pinByIdOrGround(ctx.built, ctx.openKeys, component.kind, component.id, id));
+  const mPin = internalNodePin(m, component.id);
+  ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.inductor, componentIndex, pins: [coilA!, mPin], params: [coilL, 0, 0] });
+  ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [mPin, coilB!], params: [coilR] });
+  ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.relay, componentIndex, pins: [com!, nc!, no!], params: [0, vPull / coilR, vDrop / coilR] });
+}
+
 export function compileMagneticsKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
   switch (component.kind) {
     case "inductor":
@@ -174,6 +209,9 @@ export function compileMagneticsKind(ctx: KindCompileContext, component: SimComp
       return;
     case "crystal":
       compileCrystal(ctx, component, componentIndex);
+      return;
+    case "relay":
+      compileRelay(ctx, component, componentIndex);
       return;
     default:
       throw new Error(`compileMagneticsKind: unexpected kind ${component.kind}`);

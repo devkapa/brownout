@@ -212,7 +212,7 @@ export function checkSlowRecords(deviceKinds: readonly string[], records: readon
     if (kind === "section_anchor" || kind === "rating" || kind === "thermal") {
       fail(index, `device ${device} is a synthetic record (${kind})`);
     }
-    if (code === CORE_KIND_CODES.rating && !RATED_KINDS.has(kind) && kind !== "arduino_uno" && kind !== "arduino_nano" && kind !== "dht") {
+    if (code === CORE_KIND_CODES.rating && !RATED_KINDS.has(kind) && kind !== "arduino_uno" && kind !== "arduino_nano" && kind !== "dht" && kind !== "relay") {
       fail(index, `a rating record names device ${device}, a ${kind}, not a resistor`);
     }
     if (code === CORE_KIND_CODES.thermal && !CORE_THERMAL_KINDS.has(kind)) {

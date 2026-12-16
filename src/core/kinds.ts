@@ -127,6 +127,9 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   "inductor",
   "coupled_inductor",
   "crystal",
+  // W4-E, landed and not promoted: the relay (its coil an `inductor` and a `resistor` record around an internal node,
+  // its contact a `relay` record, code 103, whose position the core's relay regime writes).
+  "relay",
   // W1h H4c: the thermistor (code 12), its body temperature a stepped state (R56 5).
   "thermistor",
   // W3-D1, landed and not promoted: the diode and the Schottky (codes 35, 36), the `led` junction path with the
@@ -345,6 +348,8 @@ export const CORE_KIND_CODES = {
   hd44780: 99,
   // W4AVR-39: core/src/kinds.rs `MAX7219` (94: the board parts stay one block, 94-99).
   max7219: 94,
+  // W4-E: core/src/kinds.rs `RELAY`, the relay's contact record (`[com, nc, no]`, params `[sel, iPull, iDrop]`).
+  relay: 103,
 } as const;
 
 export type CoreKindCodeName = keyof typeof CORE_KIND_CODES;
@@ -649,6 +654,7 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.switch, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],
   [CORE_KIND_CODES.push_button, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [0] }],
   [CORE_KIND_CODES.spdt_switch, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [0] }],
+  [CORE_KIND_CODES.relay, { pins: 3, pinsMax: 3, params: 3, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.dip_switch, { pins: 4, pinsMax: 16, params: 9, blob: { exact: 0 }, liveParams: [1, 2, 3, 4, 5, 6, 7, 8] }],
   // W1g (core/README.md, "Fuse and PTC records"): positional pins, no slots, no live params.
   [CORE_KIND_CODES.fuse, { pins: 2, pinsMax: 2, params: CORE_FUSE_PARAM_COUNT, blob: { exact: 0 }, liveParams: [] }],

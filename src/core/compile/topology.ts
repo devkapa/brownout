@@ -54,9 +54,9 @@ export interface CoreNodeBuild {
 }
 
 /** The kinds that own an internal node (classic's `internalNodes` hook), in the same circuit order classic allocates them. */
-const INTERNAL_NODE_KINDS: ReadonlySet<string> = new Set(["crystal"]);
+const INTERNAL_NODE_KINDS: ReadonlySet<string> = new Set(["crystal", "relay"]);
 
-/** Whether `component` owns an internal node: a crystal, or a USB-powered board (compile/boards.ts). */
+/** Whether `component` owns an internal node: a crystal, a relay (its coil's L-R midpoint), or a USB-powered board (compile/boards.ts). */
 function hasInternalNode(component: SimCircuit["components"][number]): boolean {
   if (INTERNAL_NODE_KINDS.has(component.kind)) return true;
   return (component.kind === "arduino_uno" || component.kind === "arduino_nano") && Number(component.params.usb_power ?? 1) !== 0;

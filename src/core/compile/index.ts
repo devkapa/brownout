@@ -419,8 +419,9 @@ export function compileCircuit(
     writer.addDevice(input);
     const pinIds = pinIdsOfRecord(component, input);
     const board = BOARD_KINDS.has(component.kind);
-    // A DHT's DATA pull-up (W4AVR-30) is unrated on classic too: it takes the board resistors' unreachable rating.
-    const boardR = (board || component.kind === "dht") && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
+    // A DHT's DATA pull-up (W4AVR-30) is unrated on classic too: it takes the board resistors' unreachable rating, as
+    // a relay's coil resistance (W4-E: classic rates no coil) does.
+    const boardR = (board || component.kind === "dht" || component.kind === "relay") && input.kindCode === CORE_KIND_CODES.resistor ? input.params[0] : undefined;
     const boardNonUsb = board && input.kindCode !== CORE_KIND_CODES.voltage_source;
     const boardPtc = board && input.kindCode === CORE_KIND_CODES.ptc_fuse;
     devices.push({
@@ -882,6 +883,7 @@ export function compileCircuit(
       case "inductor":
       case "coupled_inductor":
       case "crystal":
+      case "relay":
         compileMagneticsKind(kindCtx, component, componentIndex);
         return;
 

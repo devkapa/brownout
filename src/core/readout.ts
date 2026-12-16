@@ -41,7 +41,8 @@ export function buildNetV(compiled: CompiledCircuit, nodeVoltages: ArrayLike<num
  * A component with several records (the crystal's Cs, Ls and C0, spec 7.15) takes the SUM of its records' currents
  * in record order, so the crystal reads `Cs + C0` exactly as classic's `capCurrents.cs + capCurrents.c0`. The `Ls`
  * record (the crystal's second) is left out: its current is the `Cs` current up to the internal node's shunt, and
- * classic does not add it. The first record seeds the sum as is, never `0 + x`, so a `-0` survives a one-record part.
+ * classic does not add it. A relay (W4-E) reads its first record alone, the coil inductor: classic's `elementI` is
+ * `iCoil`, and its coil resistor and contact records are not added. The first record seeds the sum as is, never `0 + x`, so a `-0` survives a one-record part.
  */
 export function buildElementI(compiled: CompiledCircuit, deviceCurrents: ArrayLike<number>): Record<string, number> {
   const plan = elementIPlanOf(compiled);
@@ -102,6 +103,7 @@ function elementIPlanOf(compiled: CompiledCircuit): ElementIPlan {
     // A DHT publishes its supply load alone (classic dht.ts `updateCurrent`), not its DATA pull-up's resistor record.
     const skip =
       (device.kind === "crystal" && seen === CRYSTAL_LS_RECORD) ||
+      (device.kind === "relay" && seen !== 0) ||
       device.boardNonUsbRecord === true ||
       (device.kind === "dht" && device.dhtPullUp === true);
     const slot = skip ? -1 : (slotOf.get(device.componentId) ?? -1);

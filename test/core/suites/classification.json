@@ -14881,6 +14881,107 @@
           "reason": "Static reverse bias: the reported current is -Is, the GMIN shunt excluded."
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/wave6-relay.test.ts",
+      "cases": [
+        {
+          "describe": "MOSFET body diode — NMOS body diode conducts when V_S",
+          "name": "V_D by more than ~0.7 V (gate off)",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "MOSFET body diode — NMOS",
+          "name": "normal channel forward operation unchanged within 1% (body diode reverse biased)",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "relay engine",
+          "name": "energizes when 5 V applied across coil: steady i_coil = 5/70 ≈ 71.4 mA",
+          "status": "portable",
+          "kinds": [
+            "relay",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W4-E: relay on the core (coil inductor record, relay regime on the coil current)."
+        },
+        {
+          "describe": "relay engine",
+          "name": "de-energizes when 0 V across coil: COM-NC closed",
+          "status": "portable",
+          "kinds": [
+            "relay",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W4-E: relay on the core (coil inductor record, relay regime on the coil current)."
+        },
+        {
+          "describe": "relay engine",
+          "name": "hysteresis — de-energized with 2V coil stays de-energized (between vDrop=1.5 and vPull=3.5)",
+          "status": "portable",
+          "kinds": [
+            "relay",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W4-E: relay on the core (coil inductor record, relay regime on the coil current)."
+        },
+        {
+          "describe": "relay engine",
+          "name": "RL time constant: current at 1×tau between 50% and 95% of steady state",
+          "status": "portable",
+          "kinds": [
+            "relay",
+            "voltage_source"
+          ],
+          "reason": "W4-E: relay on the core (coil inductor record, relay regime on the coil current)."
+        },
+        {
+          "describe": "missing-flyback diagnostic (Finding 8)",
+          "name": "fires when relay coil is switched by an NPN transistor with no flyback diode",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "missing-flyback diagnostic (Finding 8)",
+          "name": "does NOT fire when an anti-parallel diode is wired across the relay coil",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "missing-flyback diagnostic (Finding 8)",
+          "name": "does NOT fire when relay coil is across a fixed supply rail (no switch)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        }
+      ]
     }
   ],
   "unwired": [
@@ -25462,123 +25563,6 @@
         {
           "describe": "H-bridge flyback clamp — L293D",
           "name": "still fires for a transistor-switched relay (bare BJT, no H-bridge)",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/wave6-relay.test.ts",
-      "cases": [
-        {
-          "describe": "MOSFET body diode — NMOS body diode conducts when V_S",
-          "name": "V_D by more than ~0.7 V (gate off)",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "MOSFET body diode — NMOS",
-          "name": "normal channel forward operation unchanged within 1% (body diode reverse biased)",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "relay engine",
-          "name": "energizes when 5 V applied across coil: steady i_coil = 5/70 ≈ 71.4 mA",
-          "status": "not-yet",
-          "kinds": [
-            "relay",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds relay, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
-        },
-        {
-          "describe": "relay engine",
-          "name": "de-energizes when 0 V across coil: COM-NC closed",
-          "status": "not-yet",
-          "kinds": [
-            "relay",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds relay, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
-        },
-        {
-          "describe": "relay engine",
-          "name": "hysteresis — de-energized with 2V coil stays de-energized (between vDrop=1.5 and vPull=3.5)",
-          "status": "not-yet",
-          "kinds": [
-            "relay",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds relay, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
-        },
-        {
-          "describe": "relay engine",
-          "name": "RL time constant: current at 1×tau between 50% and 95% of steady state",
-          "status": "not-yet",
-          "kinds": [
-            "relay",
-            "voltage_source"
-          ],
-          "reason": "Builds relay, not on the core yet.",
-          "package": "W4-E",
-          "blockedBy": [
-            "W4-E"
-          ]
-        },
-        {
-          "describe": "missing-flyback diagnostic (Finding 8)",
-          "name": "fires when relay coil is switched by an NPN transistor with no flyback diode",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "missing-flyback diagnostic (Finding 8)",
-          "name": "does NOT fire when an anti-parallel diode is wired across the relay coil",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "missing-flyback diagnostic (Finding 8)",
-          "name": "does NOT fire when relay coil is across a fixed supply rail (no switch)",
           "status": "classic-only",
           "kinds": [],
           "reason": "Builds no circuit of a device kind through SimEngine.",

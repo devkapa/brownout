@@ -61,6 +61,14 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-D1 on the diode's path, its skeleton passing against classic (4.5e-15 V); it shares the diode's code and law, so it waits for the diode's R174 promotion.",
   },
+  // W4-E (W4E2). The relay's coil integrates on the core's own method and its contact flips at the located instant on
+  // the coil current (rulings Q-W4-2, Q-W4-3): each is an R174 divergence from classic, judged against the closed form.
+  {
+    kind: "relay",
+    ruling: "R174",
+    reason:
+      "Implemented by W4-E (W4E2), not promoted: the coil steps on the core's own integrator (classic: backward Euler), the contact moves at the located crossing (classic: one accepted step late), and pull-in and drop-out read the coil current (classic: the coil voltage, which holds the contact on a flyback tail); each divergence is judged against its closed form before promotion.",
+  },
 ];
 
 /** The kinds the unpromoted rows name, as a set. */
