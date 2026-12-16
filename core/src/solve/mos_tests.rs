@@ -288,7 +288,8 @@ fn t2_gate_charge_miller_transient_six_cadences() {
 /// floor was cut back), a crawl of ~190 steps and ~1750 Newton iterations
 /// (W3T7). An extrapolated floor step is judged by its own second-order
 /// estimate and leaves the floor (W3T9, K = 1.3204: 76 steps / 1275
-/// iterations with kernel charges, 69 / 1155 with plain capacitors).
+/// iterations with kernel charges, 69 / 1155 with plain capacitors; with
+/// the step after the load plain, W3T9b, 76 / 1287 and 69 / 1149).
 #[test]
 fn t2_miller_knee_leaves_the_floor() {
     let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);

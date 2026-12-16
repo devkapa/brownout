@@ -2140,6 +2140,13 @@ millivolt steps at digital commits, which move a series resistor by 2 to
      iterations before, 76 / 1275 (kernel charges) and 69 / 1155 (plain
      capacitors) after. Its worst sample against RK4 moves 0.110 -> 0.079 W0
      (kernel charges) and 0.110 -> 0.116 W0 (plain capacitors, accepted).
+     The step after a discontinuity (`be_next_step`, classic's one backward
+     Euler step of `POST_EVENT_H` after a load or an event) is never
+     extrapolated (W3T9b): a fast gate (1 k on 60 pF, six floor steps)
+     read 0.7650 V for classic's 0.7143 V there. With it the knee reads
+     0.115 W0 on both (inside the load kick, not judged, 18.9 W0 as
+     classic's own step), the crawl 76 / 1287 and 69 / 1149, and fineref's
+     skeleton tail + off diode 0.102 -> 0.148 W0 (0 samples over).
    - **A sub-floor step's capacitor currents** (CAPERR, R134 (2)). A host
      stop a few femtoseconds after the last commit is a step of `h` far
      below `H_MIN`, whose trapezoid companion reads each capacitor's

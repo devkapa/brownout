@@ -8530,9 +8530,18 @@ fn attempt_trbdf2_extrapolated(
 /// (`keep_lu`, or exact mode's hub source): a CC-capable rail's partition
 /// between its CC spells stays as it was (W3-D1c's notes: CC-rail
 /// partitions untouched).
+///
+/// W3T9: nor the step after a discontinuity (`be_next_step`: off a CC rail
+/// `TRB` is clear exactly there): after a load or an event classic takes one
+/// backward Euler step of `POST_EVENT_H`, the floor, and the core's step
+/// there is that step. W3T8's ratio gate meant to leave it plain (its ratio
+/// lets the next step double) but read it as held where the node is fast:
+/// a gate behind 1 k on 60 pF (tau = 6 floor steps) committed `2 fine -
+/// coarse`, 0.7650 V for classic's 5 h / (R C + h) = 0.7143 V
+/// (semiconductor-parasitics, catalog Cgs/Cgd on an older save).
 #[inline]
 fn junction_extrap_at_floor(junction_partition: bool, ic_ctx: &IcStampCtx) -> bool {
-    junction_partition && ic_ctx.cc.is_none() && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && junction_check_mode().0 & 4 != 0 && floor_extrap_on()
+    junction_partition && ic_ctx.cc.is_none() && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && junction_check_mode().0 & 4 != 0 && floor_extrap_on() && TRB.with(|f| f.get())
 }
 
 /// W3T8: the error of an extrapolated floor step ([`extrapolate_be`]), as
@@ -8576,7 +8585,8 @@ fn floor_second_order(
 /// difference reads the extrapolation's error short by `(1/6) / (1/6 -
 /// 0.04044) = 1.3204`. W3T9 measured the Miller knee (`t2_gate_charge_miller_
 /// transient_six_cadences`, event cadence): kernel charges 0.110 -> 0.079
-/// W0, plain capacitors 0.110 -> 0.116 W0 (accepted, orchestrator).
+/// W0, plain capacitors 0.110 -> 0.116 W0 (accepted, orchestrator); with
+/// the step after a discontinuity plain (W3T9b) 0.115 W0 on both.
 const FLOOR_LTE_K: f64 = 1.3204;
 
 /// W3T8: the floor pair's error ratio above which [`extrapolate_be`] is
