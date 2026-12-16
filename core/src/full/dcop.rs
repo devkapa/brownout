@@ -292,7 +292,8 @@ fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
 struct Counters {
     iterations: u32,
     regime_iterations: u32,
-    /// A direct-rung load declined as a delta livelock (W6A2d).
+    /// A direct-rung load declined as a delta livelock that is a latch's
+    /// own cycle (W6A2d, narrowed by W6A2e).
     cycling: bool,
 }
 
@@ -425,7 +426,12 @@ impl Rung {
                     true
                 }
                 Err(code) => {
-                    c.cycling |= code == crate::error::ERR_DELTA_LIVELOCK && g == 0.0 && scale == 1.0;
+                    // W6A2e: only a latch's own cycle (the load's livelock
+                    // ran through a part with latched or hysteretic state,
+                    // `kernel::take_latched_livelock`) is a regime still
+                    // cycling; any other livelock is a failed rung.
+                    let latched = crate::kernel::take_latched_livelock();
+                    c.cycling |= code == crate::error::ERR_DELTA_LIVELOCK && latched && g == 0.0 && scale == 1.0;
                     false
                 }
             },
@@ -1195,6 +1201,41 @@ mod tests {
             let again = dc_operating_point(&mut live, &p, None);
             assert_eq!(again.voltages, v, "at {at}: a second OP lands on the same point");
         }
+    }
+
+    /// W6A2e: only a latch's own cycle is a regime still cycling. A
+    /// livelock no part with latched or hysteretic state owns (a plain
+    /// 74LS04 chasing itself through R, a three-gate ring, and the ring on a
+    /// board whose 555 holds its state outside it) is a failed direct rung,
+    /// and the ladder goes on (to gmin here) as before W6A2d. The OP of the
+    /// program alone (its own carry, none): through `dc_operating_point` the
+    /// live carry seeds each gate's level and the direct rung settles.
+    #[test]
+    fn a_livelock_no_latch_owns_walks_the_ladder() {
+        use crate::solve::ic_tests::{ls04_oscillator_program, ls04_ring_program};
+        for (name, p) in [("74ls04 RC", ls04_oscillator_program()), ("ring", ls04_ring_program(false)), ("ring + idle 555", ls04_ring_program(true))] {
+            let dc = dc_program(&p, 1.0).expect("dc program");
+            assert_eq!(Engine::load(&dc).err().map(|e| e.code), Some(crate::error::ERR_DELTA_LIVELOCK), "{name}: the direct rung livelocks");
+            let op = operating_point(&p);
+            assert!(!op.cycling, "{name}: no latch owns the cycle");
+            assert!(op.converged, "{name}: the ladder goes on");
+            assert_eq!(op.method, Method::Gmin, "{name}: past stage a");
+        }
+    }
+
+    /// W6A2e: a Schmitt oscillator's cycle (a 74HC14 through R, C open) is
+    /// its hysteresis's own, as the 555's is its flip-flop's: no DC point,
+    /// so the ladder stops at stage a with the settle's cap.
+    #[test]
+    fn a_schmitt_oscillators_livelock_is_a_latchs_own_cycle() {
+        let mut p = crate::solve::ic_tests::hc14_oscillator_program(true).0;
+        p.digital_slot_count = 6;
+        let op = operating_point(&p);
+        assert!(op.cycling, "the Schmitt input owns the cycle");
+        assert_eq!(op.method, Method::Direct);
+        assert_eq!(op.regime_iterations, DEFAULT_OUTER_REGIME_ITERS as u32);
+        let op = operating_point(&crate::solve::observe_tests::astable());
+        assert!(op.cycling, "the 555's flip-flop owns the cycle");
     }
 
     /// W6A2c ruling 2: the point is of the circuit as it stands, with every

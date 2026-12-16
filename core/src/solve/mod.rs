@@ -57,7 +57,7 @@ mod rail_guard;
 #[cfg(test)]
 mod rail_guard_tests;
 #[cfg(test)]
-mod ic_tests;
+pub(crate) mod ic_tests;
 #[cfg(test)]
 mod cc_exit_tests;
 #[cfg(test)]

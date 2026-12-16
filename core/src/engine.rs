@@ -158,6 +158,10 @@ impl DeviceEvaluator for WithSources {
         self.inner.new_latch_baseline()
     }
 
+    fn holds_latch(&self, reader: DeviceId) -> bool {
+        self.inner.holds_latch(reader)
+    }
+
     fn snapshot(&self) -> Box<dyn std::any::Any> {
         self.inner.snapshot()
     }
