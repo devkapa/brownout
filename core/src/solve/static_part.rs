@@ -227,10 +227,25 @@ struct HubSolve {
     g: f64,
     u_p: f64,
     band: Option<f64>,
+    /// BATRAIL15: the band widened past `RAIL_RESOLVE_V` as far as the
+    /// curvature bound holds (`curvature::wide_band`), taken in place of
+    /// `band` under `BandRule::Wide`; solved only under that rule.
+    wide: Option<f64>,
     /// A partition beside a sliding chip (ruling R103 (b)): its solves with
     /// the chip powered and unpowered, of which this solve is the blend at
     /// the chip's duty.
     states: Option<Box<HubStates>>,
+}
+
+impl HubSolve {
+    /// The band this solve holds under `rule`: its wide band under
+    /// `BandRule::Wide` where it has one (BATRAIL15).
+    fn band_under(&self, rule: rails::BandRule) -> f64 {
+        match (rule, self.wide) {
+            (rails::BandRule::Wide { .. }, Some(w)) => w,
+            _ => rule.band(self.band),
+        }
+    }
 }
 
 /// Ruling R103 (b): a static hub partition beside a sliding chip, solved
@@ -2549,7 +2564,7 @@ impl StaticPartitionSolver {
             this.pin = Some(pin);
             let solved = match hub {
                 Some(u) => this.solve_once(p, now, drivers, &gated, None, Some(u)).and_then(|(x, factors)| this.hub_finish(p, now, drivers, x, &factors, u, None)),
-                None => this.solve_once(p, now, drivers, &gated, None, None).map(|(x, _)| HubSolve { s: vec![0.0; x.len()], x, i: 0.0, g: 0.0, u_p: 0.0, band: None, states: None }),
+                None => this.solve_once(p, now, drivers, &gated, None, None).map(|(x, _)| HubSolve { s: vec![0.0; x.len()], x, i: 0.0, g: 0.0, u_p: 0.0, band: None, wide: None, states: None }),
             };
             this.pin = None;
             let solved = solved?;
@@ -2587,7 +2602,7 @@ impl StaticPartitionSolver {
                 }
             }
             let solve = match hub {
-                None => HubSolve { s: vec![0.0; x_b.len()], x: x_b, i: 0.0, g: 0.0, u_p: 0.0, band: None, states: Some(Box::new(HubStates { w: x, on, off })) },
+                None => HubSolve { s: vec![0.0; x_b.len()], x: x_b, i: 0.0, g: 0.0, u_p: 0.0, band: None, wide: None, states: Some(Box::new(HubStates { w: x, on, off })) },
                 Some(u) => {
                     // The duty's slope in the rail, and the second-order
                     // term its linear publish leaves (each residual linear
@@ -2612,7 +2627,7 @@ impl StaticPartitionSolver {
                     let held = (1e-4 + 1e-3 * x) / dxdu.abs();
                     let own = [curved, exits, held, rails::RAIL_RESOLVE_V].into_iter().filter(|b| b.is_finite()).fold(rails::RAIL_RESOLVE_V, f64::min).max(0.0);
                     let band = [on.band, off.band, Some(own)].into_iter().flatten().reduce(f64::min);
-                    HubSolve { x: x_b, s, i, g, u_p: u, band, states: Some(Box::new(HubStates { w: x, on, off })) }
+                    HubSolve { x: x_b, s, i, g, u_p: u, band, wide: None, states: Some(Box::new(HubStates { w: x, on, off })) }
                 }
             };
             return Ok(OwnSolve::Slide(solve));
@@ -3243,7 +3258,7 @@ impl StaticPartitionSolver {
     pub(crate) fn hubs_past_band(&self, u: f64, rule: rails::BandRule, out: &mut Vec<PartitionId>) {
         for (p, hub) in self.hubs.iter().enumerate() {
             if let Some(hub) = hub {
-                if hub.nonlinear && hub.solve.as_ref().is_some_and(|s| (u - s.u_p).abs() > rule.band(s.band)) {
+                if hub.nonlinear && hub.solve.as_ref().is_some_and(|s| (u - s.u_p).abs() > s.band_under(rule)) {
                     out.push(PartitionId(p as u32));
                 }
             }
@@ -3303,7 +3318,7 @@ impl StaticPartitionSolver {
     pub(crate) fn each_nonlinear_hub_rail(&self, rule: rails::BandRule, mut f: impl FnMut(f64, f64)) {
         for h in self.hubs.iter().flatten().filter(|h| h.nonlinear) {
             if let Some(s) = h.solve.as_ref() {
-                f(s.u_p, rule.band(s.band));
+                f(s.u_p, s.band_under(rule));
             }
         }
     }
@@ -3895,6 +3910,7 @@ impl StaticPartitionSolver {
             g: mix(on.g, off.g),
             u_p: on.u_p,
             band,
+            wide: None,
             states: Some(Box::new(HubStates { w, on, off })),
         })
     }
@@ -3913,7 +3929,7 @@ impl StaticPartitionSolver {
             let hash = self.key_hash();
             key_hash = Some(hash);
             let rule = self.hub_cache_rule;
-            if let Some(e) = self.caches[p].find_hub(hash, &self.key_scratch, |h| (u - h.u_p).abs() <= rule.band(h.band)) {
+            if let Some(e) = self.caches[p].find_hub(hash, &self.key_scratch, |h| (u - h.u_p).abs() <= h.band_under(rule)) {
                 let solve = (**self.caches[p].entries[e].hub.as_ref().expect("a hub entry")).clone();
                 self.cache_hits += 1.0;
                 return Ok(solve);
@@ -3969,13 +3985,15 @@ impl StaticPartitionSolver {
             let hub = self.hubs[p].as_ref().expect("a hub partition");
             let bnd = Bnd::new(&self.voltages).with_holds(self.holds_slice()).with_ext(rail, hub.shape.n);
             let floors = floors.unwrap_or_default();
+            let wide = matches!(self.hub_cache_rule, rails::BandRule::Wide { .. });
             match ic {
-                HubIc::Linear => Some(rails::RAIL_RESOLVE_V),
-                HubIc::Rail(ic) => crate::solve::curvature::hub_band(&hub.shape, &self.switch_params, &bnd, &x, u, &sens, &ic, floors),
-                HubIc::Supply(ic) => crate::solve::curvature::supply_band(&hub.shape, &self.switch_params, &bnd, &x, u, &sens, &ic, floors),
+                HubIc::Linear => (Some(rails::RAIL_RESOLVE_V), None),
+                HubIc::Rail(ic) => crate::solve::curvature::hub_band(&hub.shape, &self.switch_params, &bnd, &x, u, &sens, &ic, floors, wide),
+                HubIc::Supply(ic) => crate::solve::curvature::supply_band(&hub.shape, &self.switch_params, &bnd, &x, u, &sens, &ic, floors, wide),
             }
         };
-        let solve = HubSolve { x, s: sens.s, i: sens.i, g: sens.g, u_p: u, band, states: None };
+        let (band, wide) = band;
+        let solve = HubSolve { x, s: sens.s, i: sens.i, g: sens.g, u_p: u, band, wide, states: None };
         if let Some(hash) = key_hash {
             self.caches[p].insert(hash, &self.key_scratch, &solve.x, Some(Box::new(solve.clone())));
         }
@@ -5157,6 +5175,7 @@ impl crate::snapshot::HeapBytes for HubSolve {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.g, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.u_p, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.band, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.wide, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.states, w); }
         n
     }

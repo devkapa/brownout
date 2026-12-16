@@ -59,6 +59,9 @@ pub(super) struct Hub {
     journaled: Vec<bool>,
     pub stats: RailStats,
     pub cf_hubs: Vec<usize>,
+    /// BATRAIL15: a stepped partition is on the rail (`BandRule::Wide` and
+    /// the segment's logic crossings are for a rail without one).
+    pub stepped_hubs: bool,
     /// Closed-form partitions holding a watched pin of an IC on the rail
     /// that do not read the rail themselves: re-aimed on a move.
     pub reaim_cf: Vec<usize>,
@@ -161,6 +164,12 @@ impl Hub {
         match (self.psu(), self.state.reg) {
             (Some(_), Regime::Cc) if self.c_rail > 0.0 => rails::BandRule::Curvature { fallback: rails::RAIL_CC_CAP_RESOLVE_V },
             (Some(_), Regime::Cc) => rails::BandRule::Flat(rails::RAIL_CC_RESOLVE_V),
+            // BATRAIL15: a cell's rail-capacitor segment (ruling R124) sweeps
+            // the rail by volts as it charges: its static partitions take
+            // the widest band their curvature bound holds. Not beside
+            // stepped hub partitions (forceStepped 77/78 read up to 1.3x
+            // further off with it, every reading still inside W0).
+            (None, _) if self.state.cap_seg.is_some() && !self.stepped_hubs => rails::BandRule::Wide { fallback: rails::RAIL_RESOLVE_V },
             _ => rails::BandRule::Curvature { fallback: rails::RAIL_RESOLVE_V },
         }
     }
@@ -728,6 +737,7 @@ impl PartitionedSolver {
             })
             .collect();
         let cf_hubs: Vec<usize> = (0..self.partition_kinds.len()).filter(|&p| hub_parts[p] && self.partition_kinds[p] == PartitionKind::ClosedForm).collect();
+        let stepped_hubs = (0..self.partition_kinds.len()).any(|p| hub_parts[p] && self.partition_kinds[p] == PartitionKind::Stepped);
         let mut reaim_cf = Vec::new();
         // An IC on a static hub partition's node is read against a supply
         // that moves with the rail on that node's published line, as one on
@@ -868,6 +878,7 @@ impl PartitionedSolver {
             journaled: vec![false; parts],
             stats: RailStats::default(),
             cf_hubs,
+            stepped_hubs,
             reaim_cf,
             rail_ics,
             ic_parts,
@@ -3331,8 +3342,22 @@ impl PartitionedSolver {
                     // solved, moving the rail by `(dE/dt / r) / G_all`.
                     let mut th = windows;
                     th.extend(self.rail_kinks());
-                    th.push(hub.state.u_scan + rails::RAIL_SCAN_V);
-                    th.push(hub.state.u_scan - rails::RAIL_SCAN_V);
+                    // BATRAIL15: no 20 mV scan band on the segment, whose
+                    // power-up sweeps the rail by volts: the scan readers'
+                    // reads flip only where a logic input meets one of its
+                    // levels, which R121's crossings put on the segment's own
+                    // motion (a scan still runs at each pass past the band,
+                    // `rail_scan`). Not with stepped hub partitions on the
+                    // rail: their nodes move on their own steps, on no line
+                    // of the rail the crossings can solve, and a level that
+                    // follows the rail met them only at the scans (without
+                    // it forceStepped 77/78 read 1.5x to 2x further off).
+                    if !hub.stepped_hubs {
+                        self.each_logic_crossing(u, |us| th.push(us));
+                    } else {
+                        th.push(hub.state.u_scan + rails::RAIL_SCAN_V);
+                        th.push(hub.state.u_scan - rails::RAIL_SCAN_V);
+                    }
                     let mut rails_p = Vec::new();
                     let rule = hub.resolve_band();
                     self.static_solver.nonlinear_hub_rails(rule, &mut rails_p);
@@ -5443,6 +5468,7 @@ impl crate::snapshot::HeapBytes for Hub {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stats, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cf_hubs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.stepped_hubs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.reaim_cf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_ics, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic_parts, w); }

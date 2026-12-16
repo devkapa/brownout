@@ -5505,8 +5505,8 @@ impl SteppedSolver {
         let floors = crate::solve::curvature::Floors::default();
         let band = match (ic, supply) {
             _ if !part.curved() => Some(rails::RAIL_RESOLVE_V),
-            (Some((ic, _)), _) => crate::solve::curvature::hub_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors),
-            (None, Some((ic, _))) => crate::solve::curvature::supply_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors),
+            (Some((ic, _)), _) => crate::solve::curvature::hub_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
+            (None, Some((ic, _))) => crate::solve::curvature::supply_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
             (None, None) => None,
         };
         Ok(StepSens { s: sens.s, i: sens.i, g: sens.g, u_p, band })

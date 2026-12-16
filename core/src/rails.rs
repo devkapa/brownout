@@ -22,6 +22,12 @@ pub const RAIL_DELTA: f64 = 1e-6;
 /// capped), and the band of a curved hub partition without one outside CC
 /// (Rails point 3).
 pub const RAIL_RESOLVE_V: f64 = 0.025;
+/// BATRAIL15 (ruling R124 cost): on a cell's rail-capacitor segment, how far
+/// a static hub partition's band may widen past `RAIL_RESOLVE_V`, doubling
+/// while its curvature bound still holds (`BandRule::Wide`): the segment's
+/// power-up sweeps the rail by volts, and a partition its bound shows
+/// straight there re-solved every 25 mV of it.
+pub const RAIL_WIDE_V: f64 = 1.6;
 /// The rail band in the static cache key.
 pub const RAIL_BUCKET_V: f64 = 0.05;
 /// Re-queue the readers of hub partitions once the rail has moved this far
@@ -120,6 +126,10 @@ pub enum BandRule {
     /// Each partition's own curvature band (`solve::curvature`), or
     /// `fallback` for one that has none.
     Curvature { fallback: f64 },
+    /// As `Curvature`, a static hub partition taking the widest band its
+    /// curvature bound holds, up to `RAIL_WIDE_V` (a cell's rail-capacitor
+    /// segment, BATRAIL15).
+    Wide { fallback: f64 },
 }
 
 impl BandRule {
@@ -127,7 +137,7 @@ impl BandRule {
     pub fn band(self, curvature: Option<f64>) -> f64 {
         match self {
             BandRule::Flat(b) => b,
-            BandRule::Curvature { fallback } => curvature.unwrap_or(fallback),
+            BandRule::Curvature { fallback } | BandRule::Wide { fallback } => curvature.unwrap_or(fallback),
         }
     }
 }
@@ -4053,6 +4063,7 @@ impl crate::snapshot::HeapBytes for BandRule {
         match self {
             BandRule::Flat(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             BandRule::Curvature { fallback } => crate::snapshot::HeapBytes::heap_bytes(fallback, w),
+            BandRule::Wide { fallback } => crate::snapshot::HeapBytes::heap_bytes(fallback, w),
         }
     }
 }

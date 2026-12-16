@@ -667,6 +667,11 @@ impl Bound {
         ok_v && ok_j && ok_b && ok_d
     }
 
+    /// BATRAIL15: the band widened past a valid cap (`wide_band`).
+    pub(crate) fn wide(&self) -> Option<f64> {
+        wide_band(|b| self.valid(b))
+    }
+
     /// The widest band, at most `RAIL_RESOLVE_V`, over which every published
     /// quantity's second-order bound stays inside W0's tolerance; where none
     /// does, the narrowest, which re-solves at every move of the rail.
@@ -1048,6 +1053,20 @@ fn branch_floors<'a>(shape: &DynShape, floors: &Floors, branches: impl Iterator<
     }
 }
 
+/// BATRAIL15 (ruling R124 cost): past a band `valid` at `RAIL_RESOLVE_V`,
+/// the widest doubling of it, up to `RAIL_WIDE_V`, still valid; `None`
+/// where the cap is not valid or no doubling is.
+fn wide_band(valid: impl Fn(f64) -> bool) -> Option<f64> {
+    let mut b = rails::RAIL_RESOLVE_V;
+    if !valid(b) {
+        return None;
+    }
+    while 2.0 * b <= rails::RAIL_WIDE_V && valid(2.0 * b) {
+        b *= 2.0;
+    }
+    (b > rails::RAIL_RESOLVE_V).then_some(b)
+}
+
 /// A curved hub partition's band at its solve (`x` at rail `u`, through
 /// `sens`, whose `jac` is the Jacobian the residual stamps gave at the
 /// solve, and its IC stamps that follow the rail `ic`): its junctions and
@@ -1057,7 +1076,7 @@ fn branch_floors<'a>(shape: &DynShape, floors: &Floors, branches: impl Iterator<
 /// the band is the narrowest, never the flat one.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn hub_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcRail, floors: Floors) -> Option<f64> {
+pub(crate) fn hub_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcRail, floors: Floors, wide: bool) -> (Option<f64>, Option<f64>) {
     let owned;
     let shape = match kernels_as_junctions(shape) {
         Ok(Some(s)) => {
@@ -1065,7 +1084,7 @@ pub(crate) fn hub_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>,
             &owned
         }
         Ok(None) => shape,
-        Err(()) => return Some(NARROWEST_BAND),
+        Err(()) => return (Some(NARROWEST_BAND), None),
     };
     let mut bound = hub_bound(shape, live_params, bnd, x, u, sens, ic);
     if let Some(b) = bound.as_mut() {
@@ -1074,7 +1093,7 @@ pub(crate) fn hub_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>,
     }
     #[cfg(test)]
     hook::record(&shape.nodes, u, bound.clone());
-    Some(bound.map_or(NARROWEST_BAND, |b| b.band()))
+    (Some(bound.as_ref().map_or(NARROWEST_BAND, |b| b.band())), bound.filter(|_| wide).and_then(|b| b.wide()))
 }
 
 /// One end of a closed-form segment's capacitor range for
@@ -1216,7 +1235,10 @@ fn hub_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd
     let single = shape.junctions.len() == 1;
     let mut ports = Vec::with_capacity(ends.len());
     let mut z_ports: Vec<Vec<f64>> = Vec::new();
-    let mut b_max = rails::RAIL_RESOLVE_V;
+    // BATRAIL15: without junctions, or with one, the bound is formed at the
+    // band it is asked at, so it may be asked as far as `RAIL_WIDE_V`
+    // (`Bound::wide`); `band` never asks past `RAIL_RESOLVE_V`.
+    let mut b_max = rails::RAIL_WIDE_V;
     if shape.junctions.is_empty() {
         // No port: the drivers alone curve it, through the rest, which is
         // the whole partition.
@@ -1747,7 +1769,7 @@ impl SupplyBound {
     }
 
     pub(crate) fn eval(&self, b: f64) -> Option<SupplyEval> {
-        if b > rails::RAIL_RESOLVE_V {
+        if b > rails::RAIL_WIDE_V {
             return None;
         }
         let owner = self.owner();
@@ -1856,6 +1878,11 @@ impl SupplyBound {
         ok_v && ok_j && ok_b && ok_d
     }
 
+    /// BATRAIL15: the band widened past a valid cap (`wide_band`).
+    pub(crate) fn wide(&self) -> Option<f64> {
+        wide_band(|b| self.valid(b))
+    }
+
     /// The widest band, at most `RAIL_RESOLVE_V`, inside W0's tolerance;
     /// where none is, the narrowest.
     pub(crate) fn band(&self) -> f64 {
@@ -1881,7 +1908,7 @@ impl SupplyBound {
 /// Jacobian, `ic` its IC stamps). Always `Some`: where the bound cannot be
 /// formed the band is the narrowest.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply, floors: Floors) -> Option<f64> {
+pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, x: &[f64], u: f64, sens: &RailSens, ic: &IcSupply, floors: Floors, wide: bool) -> (Option<f64>, Option<f64>) {
     let owned;
     let shape = match kernels_as_junctions(shape) {
         Ok(Some(s)) => {
@@ -1889,7 +1916,7 @@ pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64
             &owned
         }
         Ok(None) => shape,
-        Err(()) => return Some(NARROWEST_BAND),
+        Err(()) => return (Some(NARROWEST_BAND), None),
     };
     let mut bound = supply_bound(shape, live_params, bnd, x, u, sens, ic);
     if let Some(sb) = bound.as_mut() {
@@ -1898,7 +1925,7 @@ pub(crate) fn supply_band(shape: &DynShape, live_params: &HashMap<usize, Vec<f64
     }
     #[cfg(test)]
     hook::record_supply(&shape.nodes, u, bound.clone());
-    Some(bound.map_or(NARROWEST_BAND, |b| b.band()))
+    (Some(bound.as_ref().map_or(NARROWEST_BAND, |b| b.band())), bound.filter(|_| wide).and_then(|b| b.wide()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2224,7 +2251,7 @@ mod tests {
         let bnd = Bnd::new(&voltages).with_ext(1, 1);
         let g = slope(&law, u - m);
         let sens = RailSens { i: law.current(u - m), g, s: vec![1.0], jac: vec![g, -g, -g, g], res: Vec::new(), gross: Vec::new(), gross_s: Vec::new(), lu: None };
-        let band = hub_band(&shape, &HashMap::new(), &bnd, &[m], u, &sens, &IcRail::default(), Floors::default());
+        let band = hub_band(&shape, &HashMap::new(), &bnd, &[m], u, &sens, &IcRail::default(), Floors::default(), false).0;
         assert_eq!(band, Some(NARROWEST_BAND));
     }
 
