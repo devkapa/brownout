@@ -869,6 +869,12 @@ mod tests {
                 StressDrive::Segment(g) => out.extend([2, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.a.to_bits(), g.v.b.to_bits(), g.v.tau.to_bits(), g.v.t_seg.to_bits()]),
                 StressDrive::Sine(g) => out.extend([4, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.k.to_bits(), g.v.b.to_bits(), g.v.omega.to_bits(), g.v.d.to_bits(), g.v.phi.to_bits()]),
                 StressDrive::ExpLin(g) => out.extend([5, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.e.a.to_bits(), g.v.e.b.to_bits(), g.v.e.tau.to_bits(), g.v.e.t_seg.to_bits(), g.v.e.v0.to_bits(), g.v.m.to_bits()]),
+                StressDrive::MaxExpLin(m) => {
+                    out.push(6);
+                    for g in &m.segs {
+                        out.extend([g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.e.a.to_bits(), g.v.e.b.to_bits(), g.v.e.tau.to_bits(), g.v.e.t_seg.to_bits(), g.v.e.v0.to_bits(), g.v.m.to_bits()]);
+                    }
+                }
                 StressDrive::Max(m) => {
                     out.push(3);
                     for g in &m.segs {

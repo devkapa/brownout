@@ -927,6 +927,145 @@ fn a_fuse_over_its_rating_on_a_long_cc_ramp_blows_at_the_fine_reference_time() {
     }
 }
 
+/// RAMP23: a stress integrator's latch time from the published nets at stops
+/// `h` apart (readings within W0 of classic, R172), as
+/// [`fuse_blow_reference`]: `S' = q - zero` while positive, else
+/// `-recovery`, floored at 0, `q` linear over a stop, the crossing of
+/// `threshold` interpolated. Richardson over `h` and `h/2` by the caller.
+fn latch_reference(board: &Program, q: &dyn Fn(&[f64]) -> f64, zero: f64, recovery: f64, threshold: f64, h: f64) -> f64 {
+    let mut e = Engine::load(board).unwrap();
+    let rate = |e: &Engine| q(e.voltages()) - zero;
+    let (mut s, mut q0, mut k) = (0.0f64, rate(&e), 0u64);
+    loop {
+        k += 1;
+        assert!((k as f64) * h < 1.0, "no latch within 1 s");
+        e.advance(k as f64 * h).unwrap();
+        let q1 = rate(&e);
+        let ds = if q0 > 0.0 && q1 > 0.0 { 0.5 * (q0 + q1) * h } else { -recovery * h };
+        if s + ds >= threshold {
+            let (need, a) = (threshold - s, 0.5 * (q1 - q0) / h);
+            let x = if a.abs() < 1e-300 { need / q0 } else { 2.0 * need / (q0 + (q0 * q0 + 4.0 * a * need).sqrt()) };
+            return (k - 1) as f64 * h + x;
+        }
+        s = (s + ds).max(0.0);
+        q0 = q1;
+    }
+}
+
+/// RAMP23: [`long_ramp_board`] with a rated pot in the resistor's place: cw
+/// on the rail, the wiper on the pulse, ccw on ground, 20 + 20 ohm rated 15
+/// mW (each segment's share 7.5 mW). The ccw segment (the pulse's own line,
+/// 2.5 V) is the larger ratio until the pulse falls under the cw segment's
+/// ~2.1 V (the rail's exponential onto the pulse's line), ~8 ms into the
+/// fall; it latches (1.0) after that crossover, mid-segment.
+fn long_ramp_pot_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    let pot = Device { kind: kinds::POTENTIOMETER, component_index: 2, pins: vec![pin(1), pin(2), pin(0)], params: vec![20.0, 20.0, 0.015], blob: vec![] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), pot, pulse])
+}
+
+#[test]
+fn a_rated_pot_on_a_long_cc_ramp_latches_at_the_fine_reference_time() {
+    // RAMP23: the pot's larger ratio over a CC segment a running ramp moves,
+    // against its integrator run on the published nets (Richardson over 2
+    // and 1 us stops).
+    let q = |v: &[f64]| crate::slow::failures::pot_q(v[1] - v[2], v[2] - v[0], 20.0, 20.0, 0.015);
+    let board = long_ramp_pot_board();
+    let (coarse, fine) = (latch_reference(&board, &q, 1.0, 1.0, 1.0, 2e-6), latch_reference(&board, &q, 1.0, 1.0, 1.0, 1e-6));
+    let t_ref = 2.0 * fine - coarse;
+    eprintln!("pot latch: reference {t_ref:.9e} s (h 1 us {fine:.9e}, 2 us {coarse:.9e})");
+    assert!(t_ref > 2.0e-2 && t_ref < 6e-2, "it latches mid-segment, past the crossover: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let mut t = 0.0f64;
+        while t < 0.1 {
+            t = (t + stop).min(0.1);
+            e.advance(t).unwrap();
+        }
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 2.0).map(|c| c[3]).expect("the pot latches");
+        eprintln!("stops of {stop} s: latch {got:.9e} s ({:+.3e} s), {} re-anchors", got - t_ref, e.stat(22));
+        close(got, t_ref, 1e-6 * t_ref, &format!("latch time, stops of {stop} s"));
+        assert!(e.stat(22) <= 4.0, "{} re-anchors by 0.1 s, stops of {stop} s", e.stat(22));
+    }
+}
+
+/// RAMP23: a CC rail (5 V, 0.1 A, 100 uF) feeding a 20 ohm to a pulse that
+/// falls 2.5 -> 0 V over 1 s from 10 ms and holds 0 V for 5 s, and a PTC
+/// (20 ohm, iHold 25 mA) to ground. Untripped the PTC carries ~0.11 A
+/// (rail ~2.25 V) and trips (`3 iHold^2 0.1`) ~6 ms into the fall; tripped
+/// (4 kohm) the rail rides ~2 V over the pulse, and the PTC turns cool where
+/// the rail falls under `cool_current_limit * 4 kohm` (2.236 V), ~0.9 s in,
+/// on the same segment, and recovers 2 s later.
+fn long_ramp_ptc_board(ptc_dev: Device) -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 1.0, 1.0, 5.0, 20.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), ptc_dev, pulse, resistor(4, 1, 2, 20.0)])
+}
+
+/// Where the published rail of [`long_ramp_ptc_board`] with a fixed 4 kohm
+/// in the tripped PTC's place first falls under `level`, stops `h` apart,
+/// linear over the stop (the tripped stamp's own nets; the 20 ohm phase
+/// before the trip has decayed e^-450 by then).
+fn ptc_cool_reference(level: f64, h: f64) -> f64 {
+    let mut e = Engine::load(&long_ramp_ptc_board(resistor(2, 1, 0, 4000.0))).unwrap();
+    let (mut v0, mut k) = (e.voltages()[1], 0u64);
+    loop {
+        k += 1;
+        assert!((k as f64) * h < 1.5, "never cool");
+        e.advance(k as f64 * h).unwrap();
+        let v1 = e.voltages()[1];
+        if v1 < level && v0 >= level && (k as f64) * h > 0.1 {
+            return (k - 1) as f64 * h + h * (v0 - level) / (v0 - v1);
+        }
+        v0 = v1;
+    }
+}
+
+#[test]
+fn a_ptc_on_a_long_cc_ramp_trips_and_turns_cool_at_the_fine_reference_times() {
+    // RAMP23: the PTC's stress (untripped) and its cool window (tripped)
+    // over a CC segment a running ramp moves, against the published nets
+    // (Richardson over 2 and 1 us stops): the trip on the 20 ohm stamp, the
+    // recovery 2 s after the rail crosses the cool level on the 4 kohm one.
+    let params = crate::slow::stress::PtcParams { r_normal: 20.0, i_hold: 0.025 };
+    let q = |v: &[f64]| (v[1] / 20.0).powi(2);
+    let untripped = long_ramp_ptc_board(resistor(2, 1, 0, 20.0));
+    let ref_of = |h: f64| latch_reference(&untripped, &q, params.i_hold * params.i_hold, params.bleed_rate(), params.trip_threshold(), h);
+    let trip_ref = 2.0 * ref_of(1e-6) - ref_of(2e-6);
+    let level = params.cool_current_limit() * params.resistance(true);
+    let cool_ref = 2.0 * ptc_cool_reference(level, 1e-6) - ptc_cool_reference(level, 2e-6);
+    let recover_ref = cool_ref + crate::slow::stress::PTC_RECOVERY_TIME_S;
+    eprintln!("ptc: trip reference {trip_ref:.9e} s, cool from {cool_ref:.9e} s, recovery {recover_ref:.9e} s");
+    assert!(trip_ref > 1e-2 && trip_ref < 3e-2 && cool_ref > 0.5 && cool_ref < 1.0, "trip {trip_ref}, cool {cool_ref}");
+    let board = long_ramp_ptc_board(ptc(2, 1, 0, 20.0, 0.025));
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let (mut t, mut trip) = (0.0f64, None);
+        // Up to just before the recovery; the tripped entry's next event is
+        // then the recovery its cool window gives.
+        let end = recover_ref - 5e-3;
+        while t < end {
+            t = (t + stop).min(end);
+            e.advance(t).unwrap();
+            // The trip's record (channel 2) carries its instant (`since`).
+            let rec = e.records(2).unwrap().to_vec();
+            if rec.len() == 7 && trip.is_none() {
+                trip = Some(rec[3]);
+            }
+        }
+        let entry = e.debug_solver().slow.ptc(2).copied().expect("a PTC");
+        assert!(entry.tripped, "still tripped at {end} s");
+        let recover = match entry.next_event() {
+            Some((t, crate::slow::stress::PtcEvent::Recover)) => Some(t),
+            _ => None,
+        };
+        let (trip, recover) = (trip.expect("it trips"), recover.expect("it recovers"));
+        eprintln!("stops of {stop} s: trip {trip:.9e} s ({:+.3e} s), recovery {recover:.9e} s ({:+.3e} s), {} re-anchors", trip - trip_ref, recover - recover_ref, e.stat(22));
+        close(trip, trip_ref, 1e-6 * trip_ref, &format!("trip time, stops of {stop} s"));
+        close(recover, recover_ref, 1e-7 * recover_ref, &format!("recovery time, stops of {stop} s"));
+        assert!(e.stat(22) <= 4.0, "{} re-anchors by {end} s, stops of {stop} s", e.stat(22));
+    }
+}
+
 /// RAMP10 B: a CV rail (5 V, 1 A: at most 0.25 A is drawn) and a 20 ohm
 /// with a thermal record (100 C/W, 10 ms) from it to a pulse that falls 5 ->
 /// 0 V over 50 ms from 10 ms and rises back over 50 ms: the rail is fixed,

@@ -2562,6 +2562,13 @@ impl PartitionedSolver {
     /// or holds the drive for another reason (coupled modes, an inexact
     /// line), so the held drive and its re-anchors stand there.
     fn ramp_seg_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpLinVoltage, f64)> {
+        self.ramp_seg_pair(i, n0, n1, now).filter(|p| p.2).map(|(v, by, _)| (v, by))
+    }
+
+    /// RAMP23: [`Self::ramp_seg_volts`] for a pin pair that may be off the
+    /// rail altogether (`false`: its two pins' held values and their own
+    /// ramps, a line in the segment's frame), as a pot's other segment is.
+    fn ramp_seg_pair(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpLinVoltage, f64, bool)> {
         let hub = self.hub.as_ref()?;
         let seg = hub.state.cap_seg.as_ref().filter(|g| g.ramp != 0.0 && g.modes.is_none() && g.k > 0.0)?;
         if !matches!(self.slow_model.devs[i].class, Class::Static | Class::FixedPair) {
@@ -2590,12 +2597,9 @@ impl PartitionedSolver {
                 }
             }
         }
-        if sigma == 0.0 {
-            return None;
-        }
         let a = seg.slope - seg.alpha * seg.ramp;
         let e = ExpVoltage::ramp(c + sigma * seg.u0, -sigma * a / seg.k, 1.0 / seg.k, seg.t0);
-        Some((ExpLinVoltage { e, m: m + sigma * seg.ramp }, by))
+        Some((ExpLinVoltage { e, m: m + sigma * seg.ramp }, by, sigma != 0.0))
     }
 
     /// RAMP9 (R179): when device `i`'s drive between pins `(n0, n1)`, held
@@ -3174,7 +3178,7 @@ impl PartitionedSolver {
         };
         // RAMP22: a resistor or fuse on a ramping CC rail segment takes the
         // segment's exact path in place of the held drive and its re-anchors.
-        if seg.is_some() && matches!(sd.kind, kinds::RESISTOR | kinds::FUSE) {
+        if seg.is_some() && matches!(sd.kind, kinds::RESISTOR | kinds::FUSE | kinds::PTC_FUSE) {
             if let Some((v, by)) = self.ramp_seg_volts(i, sd.nodes[0], sd.nodes[1], now) {
                 out.redrive_by = by;
                 if sd.kind == kinds::RESISTOR {
@@ -3186,11 +3190,22 @@ impl PartitionedSolver {
                     if sd.thermal {
                         out.power = Some(if failed { PowerDrive::Constant(0.0) } else { PowerDrive::ExpLin { gain: 1.0 / r, v } });
                     }
-                } else {
+                } else if sd.kind == kinds::FUSE {
                     use kinds::fuse_param::*;
                     let (r_normal, i_rating) = (sd.record[R_NORMAL], sd.record[I_RATING]);
                     let k = if i_rating > 0.0 { 1.0 / ((r_normal * i_rating) * (r_normal * i_rating)) } else { 0.0 };
                     out.stress = Some(StressDrive::ExpLin(ExpLinRate { k, c: 1.0, recovery: failures::FUSE_RECOVERY, v }));
+                } else if let Some(entry) = self.slow.ptc(dev) {
+                    // RAMP23: a PTC's stamp is `rNormal` or `200 rNormal`, changed
+                    // only by its own trip or recovery (a stamp change, which ends
+                    // the segment), so its current is `|V|/R` exactly along it.
+                    out.ptc = Some(if entry.tripped {
+                        let (drive, until) = entry.params.tripped_explin(v, now);
+                        out.redrive_by = out.redrive_by.min(until);
+                        drive
+                    } else {
+                        PtcDrive::Stress(entry.params.untripped_explin(v))
+                    });
                 }
                 return out;
             }
@@ -3253,6 +3268,17 @@ impl PartitionedSolver {
                 let params = self.live_params.get(&sd.program_device).map_or(sd.record.as_slice(), |p| p.as_slice());
                 let (r_cw, r_ccw, p_max) = (params[R_CW], params[R_CCW], sd.record[P_MAX]);
                 let [cw, wiper, ccw] = [sd.nodes[0], sd.nodes[1], sd.nodes[2]];
+                // RAMP23: on a CC rail segment a running ramp moves, both
+                // segments' exact paths (one on the rail at least), the larger
+                // ratio taken exactly between its crossovers.
+                if let (Some((a, by_a, on_a)), Some((b, by_b, on_b))) = (self.ramp_seg_pair(i, cw, wiper, now), self.ramp_seg_pair(i, wiper, ccw, now)) {
+                    let k = |r: f64| 1.0 / (r * failures::pot_segment_limit(r, r_cw, r_ccw, p_max));
+                    if let Some(d) = (on_a || on_b).then(|| crate::slow::stress::MaxExpLinRate::drive([k(r_cw), k(r_ccw)], 1.0, failures::RESISTOR_RECOVERY, [a, b])).flatten() {
+                        out.redrive_by = by_a.min(by_b);
+                        out.stress = Some(d);
+                        return out;
+                    }
+                }
                 let segs = [self.pair_volts(i, cw, wiper, now), self.pair_volts(i, wiper, ccw, now)];
                 out.redrive_by = segs.iter().flatten().map(|&(_, by)| by).fold(f64::INFINITY, f64::min);
                 let held = |a: usize, b: usize| self.voltages[a] - self.voltages[b];

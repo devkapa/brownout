@@ -312,7 +312,13 @@ impl ExpLinRate {
     /// reaches `threshold`.
     fn walk(&self, s0: f64, t0: f64, t_end: f64, threshold: f64) -> Result<f64, f64> {
         let ts = self.v.e.t_seg;
-        let (s1, s2) = (t0 - ts, t_end - ts);
+        self.walk_s(s0, t0 - ts, t_end - ts, threshold)
+    }
+
+    /// [`Self::walk`] over `[s1, s2]` in segment time (the reach still in
+    /// absolute time).
+    fn walk_s(&self, s0: f64, s1: f64, s2: f64, threshold: f64) -> Result<f64, f64> {
+        let ts = self.v.e.t_seg;
         let mut cuts = Vec::new();
         self.cuts(s1, s2, &mut cuts);
         cuts.push(s2);
@@ -363,6 +369,96 @@ impl ExpLinRate {
     }
 }
 
+/// RAMP23: the larger of two [`ExpLinRate`]s over one CC rail segment a
+/// running ramp moves (a potentiometer's two segments, W1h H1c, ruling R56 2
+/// (a)): `max(k0 V0^2, k1 V1^2) - c`, both voltages in the segment's frame
+/// (one `tau`, one `t_seg`). As [`MaxRate`], `r0 - r1 = (q0 V0 - q1 V1)(q0
+/// V0 + q1 V1)` with `q_i = sqrt(k_i)`, and each factor is itself an
+/// exponential onto a line, monotone on at most two stretches, so it has at
+/// most two roots ([`ExpLinRate::cuts`] at level 0): between the (at most
+/// four) roots one segment is the larger throughout, and its own
+/// [`ExpLinRate`] walks that interval exactly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaxExpLinRate {
+    pub segs: [ExpLinRate; 2],
+}
+
+impl MaxExpLinRate {
+    /// The drive for `max(k0 V0^2, k1 V1^2) - c`: [`MaxRate::drive`] where
+    /// neither voltage has a line, else this; `None` when the two are not in
+    /// one frame (the caller holds the published values instead).
+    pub fn drive(k: [f64; 2], c: f64, recovery: f64, v: [ExpLinVoltage; 2]) -> Option<StressDrive> {
+        let [a, b] = v;
+        if a.e.tau != b.e.tau || a.e.t_seg != b.e.t_seg || a.e.ramp != b.e.ramp {
+            return None;
+        }
+        if a.m == 0.0 && b.m == 0.0 {
+            return MaxRate::drive(k, c, recovery, [a.e, b.e]);
+        }
+        let seg = |k: f64, v: ExpLinVoltage| ExpLinRate { k, c, recovery, v };
+        Some(StressDrive::MaxExpLin(MaxExpLinRate { segs: [seg(k[0], a), seg(k[1], b)] }))
+    }
+
+    /// `[s1, inf)` cut at the factors' roots, each interval with the segment
+    /// whose ratio is the larger inside it (classic's tie to cw, segment 0),
+    /// decided at an interior point; neighbours with the same segment merge.
+    fn chunks(&self, s1: f64, out: &mut Vec<(f64, f64, usize)>) {
+        let [g0, g1] = &self.segs;
+        let (q0, q1) = (g0.k.max(0.0).sqrt(), g1.k.max(0.0).sqrt());
+        let (e0, e1) = (&g0.v.e, &g1.v.e);
+        let mut bounds = vec![s1];
+        let mut cuts = Vec::new();
+        for sign in [1.0, -1.0] {
+            let e = ExpVoltage { a: q0 * e0.a - sign * q1 * e1.a, b: q0 * e0.b - sign * q1 * e1.b, tau: e0.tau, t_seg: e0.t_seg, v0: q0 * e0.v0 - sign * q1 * e1.v0, ramp: e0.ramp };
+            let f = ExpLinRate { k: 1.0, c: 0.0, recovery: 0.0, v: ExpLinVoltage { e, m: q0 * g0.v.m - sign * q1 * g1.v.m } };
+            f.cuts(s1, f64::INFINITY, &mut cuts);
+            bounds.extend(cuts.iter().copied().filter(|&s| s > s1 && s.is_finite()));
+        }
+        bounds[1..].sort_by(f64::total_cmp);
+        bounds.dedup();
+        bounds.push(f64::INFINITY);
+        out.clear();
+        for w in bounds.windows(2) {
+            let (lo, hi) = (w[0], w[1]);
+            let mid = if hi.is_finite() { lo + 0.5 * (hi - lo) } else { lo + 1.0 + lo.abs() };
+            let ratio = |g: &ExpLinRate| {
+                let v = g.v.at_offset(mid);
+                g.k * v * v
+            };
+            let which = usize::from(ratio(g0) < ratio(g1));
+            match out.last_mut() {
+                Some(last) if last.2 == which => last.1 = hi,
+                _ => out.push((lo, hi, which)),
+            }
+        }
+    }
+
+    fn accumulates(&self) -> bool {
+        self.segs.iter().any(|g| g.k > 0.0)
+    }
+
+    fn accumulates_after(&self, t: f64) -> bool {
+        self.segs.iter().any(|g| StressDrive::ExpLin(*g).accumulates_after(t))
+    }
+
+    /// `S` from `s0` at `t0` to `t_end`, or `Err` with the instant it first
+    /// reaches `threshold`: each interval walked by its larger segment.
+    fn walk(&self, s0: f64, t0: f64, t_end: f64, threshold: f64) -> Result<f64, f64> {
+        let ts = self.segs[0].v.e.t_seg;
+        let (s1, s2) = (t0 - ts, t_end - ts);
+        let mut chunks = Vec::new();
+        self.chunks(s1, &mut chunks);
+        let mut s = s0;
+        for &(lo, hi, w) in &chunks {
+            if !(lo < s2) {
+                break;
+            }
+            s = self.segs[w].walk_s(s, lo, hi.min(s2), threshold)?;
+        }
+        Ok(s)
+    }
+}
+
 /// What a stepped step holds over itself, in order ([`StressDrive::over_step`]):
 /// `first` over the first `split` of the step (a fraction of it), `then`
 /// over the rest.
@@ -409,6 +505,9 @@ pub enum StressDrive {
     /// RAMP22: a rate whose voltage an exponential onto a line moves
     /// ([`ExpLinRate`]).
     ExpLin(ExpLinRate),
+    /// RAMP23: the larger of two such rates (a potentiometer on a CC rail
+    /// segment a running ramp moves, [`MaxExpLinRate`]).
+    MaxExpLin(MaxExpLinRate),
 }
 
 /// Two drives are the same drive when they integrate the same: `q` only
@@ -423,6 +522,7 @@ impl PartialEq for StressDrive {
             (StressDrive::Max(a), StressDrive::Max(b)) => a == b,
             (StressDrive::Sine(a), StressDrive::Sine(b)) => a == b,
             (StressDrive::ExpLin(a), StressDrive::ExpLin(b)) => a == b,
+            (StressDrive::MaxExpLin(a), StressDrive::MaxExpLin(b)) => a == b,
             _ => false,
         }
     }
@@ -444,6 +544,7 @@ impl StressDrive {
             },
             StressDrive::Max(m) => m.accumulates(),
             StressDrive::Sine(g) => g.collapsed().map_or_else(|| g.accumulates(), |c| c.accumulates()),
+            StressDrive::MaxExpLin(m) => m.accumulates(),
             StressDrive::ExpLin(g) => match g.segment() {
                 Some(seg) => StressDrive::Segment(seg).accumulates(),
                 None => g.k > 0.0,
@@ -466,6 +567,7 @@ impl StressDrive {
             // Periodic: from any `t` on as from its start.
             StressDrive::Sine(g) => g.collapsed().map_or_else(|| g.accumulates(), |c| c.accumulates_after(t)),
             // A line takes `|V|` past any level in the end.
+            StressDrive::MaxExpLin(m) => m.accumulates_after(t),
             StressDrive::ExpLin(g) => match g.segment() {
                 Some(seg) => StressDrive::Segment(seg).accumulates_after(t),
                 None => g.k > 0.0,
@@ -490,6 +592,7 @@ impl StressDrive {
                 Some(constant) => constant.value_after(s0, t0, t),
                 None => g.walk(s0, t0, t, f64::INFINITY).unwrap_or(f64::INFINITY),
             },
+            StressDrive::MaxExpLin(m) => m.walk(s0, t0, t, f64::INFINITY).unwrap_or(f64::INFINITY),
             StressDrive::ExpLin(g) => match g.segment() {
                 Some(seg) => StressDrive::Segment(seg).value_after(s0, t0, t),
                 None => g.walk(s0, t0, t, f64::INFINITY).unwrap_or(f64::INFINITY),
@@ -516,6 +619,8 @@ impl StressDrive {
                 None if !g.accumulates() => None,
                 None => g.walk(s0, t0, f64::INFINITY, threshold).err(),
             },
+            StressDrive::MaxExpLin(m) if !m.accumulates() => None,
+            StressDrive::MaxExpLin(m) => m.walk(s0, t0, f64::INFINITY, threshold).err(),
             StressDrive::ExpLin(g) => match g.segment() {
                 Some(seg) => StressDrive::Segment(seg).time_to_reach(s0, t0, threshold),
                 None if !(g.k > 0.0) => None,
@@ -600,6 +705,8 @@ impl StressDrive {
             StressDrive::Max(_) => None,
             StressDrive::Sine(g) => g.collapsed().and_then(|constant| constant.zero_time(s0, t0)),
             StressDrive::ExpLin(g) => g.segment().and_then(|seg| StressDrive::Segment(seg).zero_time(s0, t0)),
+            // A line in one of the two (`MaxExpLinRate::drive`): dropped lazily.
+            StressDrive::MaxExpLin(_) => None,
         }
     }
 }
@@ -1267,6 +1374,47 @@ impl PtcParams {
             recovery: self.bleed_rate(),
             v,
         })
+    }
+
+    /// RAMP23: [`Self::untripped_segment`] on a CC rail segment a running
+    /// ramp moves, `V` an exponential onto a line ([`ExpLinRate`]). The
+    /// stamped resistance is `rNormal` until the trip, an event whose stamp
+    /// change ends the segment, so `I = |V|/rNormal` holds exactly on it.
+    pub fn untripped_explin(&self, v: ExpLinVoltage) -> StressDrive {
+        StressDrive::ExpLin(ExpLinRate { k: 1.0 / (self.r_normal * self.r_normal), c: self.i_hold * self.i_hold, recovery: self.bleed_rate(), v })
+    }
+
+    /// RAMP23: [`Self::tripped_segment`] for `V` an exponential onto a line:
+    /// monotone on at most two stretches, it crosses each of `±level` at most
+    /// twice ([`ExpLinRate::cuts`]), so `|V| < level` holds on at most two
+    /// intervals. The first from `now` on is the window, returned with its
+    /// end, where the caller re-drives (a second may follow). The stamp is
+    /// `200 rNormal` throughout the tripped state, so the level is exact.
+    pub fn tripped_explin(&self, v: ExpLinVoltage, now: f64) -> (PtcDrive, f64) {
+        if v.m == 0.0 {
+            return (self.tripped_segment(v.e, now), f64::INFINITY);
+        }
+        let level = self.cool_current_limit() * self.resistance(true);
+        let g = ExpLinRate { k: 1.0, c: level * level, recovery: 0.0, v };
+        let ts = v.e.t_seg;
+        let s1 = now - ts;
+        let mut cuts = Vec::new();
+        g.cuts(s1, f64::INFINITY, &mut cuts);
+        cuts.push(f64::INFINITY);
+        let mut a = s1;
+        for &b in &cuts {
+            let probe = if b.is_finite() { a + 0.5 * (b - a) } else { a + 1.0 + a.abs() };
+            if v.at_offset(probe).abs() < level {
+                // As `tripped_segment`: a window over `now` starts at `now`.
+                let from = if a <= s1 { now } else { ts + a };
+                let until = if b.is_finite() { ts + b } else { f64::INFINITY };
+                if from < until {
+                    return (PtcDrive::Cool { from, until }, until);
+                }
+            }
+            a = b;
+        }
+        (PtcDrive::HOT, f64::INFINITY)
     }
 
     /// A tripped PTC at a constant current from `now`: cool now and until the
@@ -2609,6 +2757,15 @@ impl crate::snapshot::HeapBytes for ExpLinRate {
     }
 }
 
+impl crate::snapshot::HeapBytes for MaxExpLinRate {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.segs, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for StepMean {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -2629,6 +2786,7 @@ impl crate::snapshot::HeapBytes for StressDrive {
             StressDrive::Max(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             StressDrive::Sine(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             StressDrive::ExpLin(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
+            StressDrive::MaxExpLin(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
         }
     }
 }
