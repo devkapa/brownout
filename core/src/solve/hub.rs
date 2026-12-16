@@ -5555,6 +5555,9 @@ impl crate::snapshot::HeapBytes for Hub {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_leaks, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.direct_kernels, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.charge_kernels, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.c_caps, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.esr_sq, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.w_dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scan_pre, w); }
