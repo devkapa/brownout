@@ -7165,7 +7165,7 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point."
+          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point. An R172 exception: classic's own OP lands on different phases at regime caps 7 and 8 (no DC point either), so the divergence row is test/core/dcop-555-no-dc-point.test.ts, which judges the core's OP against its own state at t (exactly, at 0 and 25 ms) and compares no 555 OP voltage between the engines (W6-A2e)."
         },
         {
           "name": "Wave A3 dcOperatingPoint — stamping controls fully reset rc-ladder: the step after an OP call matches a fresh engine restored to the same state",
@@ -7175,7 +7175,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: restoreState takes a twin's snapshot (W6-A2c)."
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the adapter's restoreState goes over CoreEngine.restoreTwinState (W6-A2d)."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — stamping controls fully reset",
@@ -7187,7 +7187,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: restoreState takes a twin's snapshot (W6-A2c)."
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the adapter's restoreState goes over CoreEngine.restoreTwinState (W6-A2d)."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — stamping controls fully reset",
@@ -7203,7 +7203,7 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point."
+          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point. An R172 exception: classic's own OP lands on different phases at regime caps 7 and 8 (no DC point either), so the divergence row is test/core/dcop-555-no-dc-point.test.ts, which judges the core's OP against its own state at t (exactly, at 0 and 25 ms) and compares no 555 OP voltage between the engines (W6-A2e)."
         }
       ]
     },
