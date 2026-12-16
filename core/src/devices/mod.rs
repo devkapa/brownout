@@ -38,6 +38,7 @@
 //!   junctions can land in several partitions, so the solver places and
 //!   stamps them by node.
 
+pub mod audio;
 pub mod battery;
 pub mod diode;
 pub mod ics;
