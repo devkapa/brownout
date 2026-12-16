@@ -1293,11 +1293,14 @@ pub(crate) struct Bnd<'a> {
     lin: Option<(usize, f64, f64, f64)>,
     /// `lin` evaluated at the instant [`Self::at_time`] last set.
     lin_v: Option<(usize, f64)>,
+    /// BATRAIL16: a hub rail read as its R124 segment in time.
+    seg: Option<(usize, &'a crate::rails::CapSeg)>,
+    seg_rate: f64,
 }
 
 impl<'a> Bnd<'a> {
     pub(crate) fn new(values: &'a [f64]) -> Self {
-        Bnd { values, ext: None, ramps: None, power_u: None, holds: &[], lin: None, lin_v: None }
+        Bnd { values, ext: None, ramps: None, power_u: None, holds: &[], lin: None, lin_v: None, seg: None, seg_rate: 0.0 }
     }
 
     /// Judges every IC's power under `holds` (the solver's table).
@@ -1339,6 +1342,21 @@ impl<'a> Bnd<'a> {
     pub(crate) fn at_time(mut self, ramps: Option<&'a live::RampEval>, t: f64) -> Self {
         self.ramps = ramps.filter(|r| r.any_ramping()).map(|r| (r, t));
         self.lin_v = self.lin.map(|(node, t0, u0, slope)| (node, u0 + slope * (t - t0)));
+        if let Some((node, s)) = self.seg {
+            self.lin_v = Some((node, s.at(t)));
+            self.seg_rate = s.slope_at(t);
+        }
+        self
+    }
+
+    /// BATRAIL16: reads `node` (a hub rail) as the segment `s` at the
+    /// instant [`Self::at_time`] names.
+    pub(crate) fn with_seg(mut self, seg: Option<(usize, &'a crate::rails::CapSeg)>) -> Self {
+        if let Some((node, s)) = seg {
+            self.seg = seg;
+            self.lin_v = Some((node, s.at(s.t0)));
+            self.seg_rate = s.slope_at(s.t0);
+        }
         self
     }
 
@@ -1361,6 +1379,11 @@ impl<'a> Bnd<'a> {
         if let Some((n, _, _, slope)) = self.lin {
             if n == node {
                 return slope;
+            }
+        }
+        if let Some((n, _)) = self.seg {
+            if n == node {
+                return self.seg_rate;
             }
         }
         self.ramps.map_or(0.0, |(ramps, t)| ramps.node_rate(node, t))
