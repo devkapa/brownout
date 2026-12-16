@@ -2555,6 +2555,29 @@ impl PartitionedSolver {
     /// ([`KernelSet::device_element_current`]); 0 when absent.
     ///
     /// [`KernelSet::device_element_current`]: crate::devices::kernel::KernelSet::device_element_current
+    /// A transistor's drives in [`Self::drives`] (W3-T2c), out of line and off
+    /// the LEDs' path (W3-T6): as an arm of `drives`' match, inlined, it
+    /// stopped LLVM inlining the LED arm's `if_max` and peak-current closures
+    /// and lengthened the match, +0.06 % of the battery SAP-1's ops on a
+    /// board that holds no transistor.
+    #[cold]
+    #[inline(never)]
+    fn transistor_drives(&self, i: usize, now: f64, failed: bool, out: &mut Drives) {
+        let sd = &self.slow_model.devs[i];
+        let limit = transistor_i_c_max(sd.kind, &sd.record);
+        if limit > 0.0 {
+            out.stress = Some(if self.slow.warnings().iter().any(|r| r.key() == overcurrent_key(sd.program_device)) {
+                StressDrive::IDLE
+            } else {
+                let over = self.kernel_element_current(sd.program_device, now).abs() > limit;
+                StressDrive::Constant { rate: if over { 1.0 } else { 0.0 }, recovery: warnings::TRANSISTOR_OVERCURRENT_RECOVERY, zero: 1.0, q: -1.0 }
+            });
+        }
+        if sd.thermal {
+            out.power = Some(PowerDrive::Constant(if failed { 0.0 } else { self.kernel_power(sd.program_device, now) }));
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn kernel_element_current(&self, device: usize, now: f64) -> f64 {
@@ -2664,29 +2687,20 @@ impl PartitionedSolver {
                     }
                 });
             }
-            kinds::BJT_NPN | kinds::BJT_PNP | kinds::NMOS | kinds::PMOS => {
-                // W3-T2c, classic's `commitTransistorOvercurrentWarning`
-                // (SC:706-731): `|elementI| > i_c_max` accrues at 1, else it
-                // bleeds at 0.25; once warned, nothing (`hasWarning`). `q`
-                // is the sentinel: the rate is a step in the ratio, not
-                // `q - zero`, so neither a stepped step's mean nor the
-                // planner's cut (R90 (a)) reads it, and a warning never moves
-                // a step.
-                let limit = transistor_i_c_max(sd.kind, &sd.record);
-                if limit > 0.0 {
-                    out.stress = Some(if self.slow.warnings().iter().any(|r| r.key() == overcurrent_key(sd.program_device)) {
-                        StressDrive::IDLE
-                    } else {
-                        let over = self.kernel_element_current(sd.program_device, now).abs() > limit;
-                        StressDrive::Constant { rate: if over { 1.0 } else { 0.0 }, recovery: warnings::TRANSISTOR_OVERCURRENT_RECOVERY, zero: 1.0, q: -1.0 }
-                    });
-                }
-                if sd.thermal {
-                    out.power = Some(PowerDrive::Constant(if failed { 0.0 } else { self.kernel_power(sd.program_device, now) }));
-                }
-            }
             _ => {
                 let Some(e) = sd.led.map(|e| &self.led_devices[e]) else {
+                    // W3-T2c, classic's `commitTransistorOvercurrentWarning`
+                    // (SC:706-731): `|elementI| > i_c_max` accrues at 1, else
+                    // it bleeds at 0.25; once warned, nothing (`hasWarning`).
+                    // `q` is the sentinel: the rate is a step in the ratio,
+                    // not `q - zero`, so neither a stepped step's mean nor the
+                    // planner's cut (R90 (a)) reads it, and a warning never
+                    // moves a step. W3-T6: tested here, off the LEDs' path,
+                    // not as an arm of its own.
+                    if is_transistor(sd.kind) {
+                        self.transistor_drives(i, now, failed, &mut out);
+                        return out;
+                    }
                     // N11 item 2 (D-K 1.3): a kernel's `sum v_k i_k` over
                     // its terminals, its committed charge current included,
                     // 0 once failed. Off the LEDs' path (the SAP-1's).
