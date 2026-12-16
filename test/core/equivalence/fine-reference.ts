@@ -259,3 +259,88 @@ export function judgeFineReference(
   }
   return { explained, remaining, coreOff };
 }
+
+/** A MOS switch skeleton's parts, by component id: an ideal gate source on the gate, a supply through a load resistor. */
+export interface MosSwitchParts {
+  readonly supply: string;
+  readonly gate: string;
+  readonly load: string;
+  readonly mos: string;
+  /** +1 nmos (source on the datum, the load from the supply to the drain), -1 pmos (source on the supply, the load from the drain to the datum). */
+  readonly polarity: 1 | -1;
+  /** The gate source's voltage in each phase (the phases' `set`s). */
+  readonly gateByPhase: readonly number[];
+}
+
+/**
+ * W3-T4 (R174): the MOS switch skeletons' reference. Every sample sits 1 ms or more after a phase edge, and the gate is an
+ * ideal source, so the drain's only time constant is Rd Cgd (nanoseconds): each sample is the phase's DC point, solved by
+ * Newton on the kernel's own law (level 1 with lambda, classic's three regions; the body diode, 1 A at its vf, past
+ * 40 Vt its tangent, plus GMIN_D) with the 1e-12 S node shunt on the drain and the gate. No charge current is left at a
+ * DC point; classic carries a settled gate-charge current there (14-166 W0, R177).
+ */
+export function mosSwitchReference(parts: MosSwitchParts): FineReferenceSpec["evaluate"] {
+  return (circuit, samples) => {
+    const comp = (id: string) => {
+      const c = circuit.components.find((x) => x.id === id);
+      if (!c) throw new Error(`fine reference: no component "${id}"`);
+      return (c.params ?? {}) as Record<string, unknown>;
+    };
+    const m = comp(parts.mos);
+    const [vto, k, lambda] = [num(m.vto, 0.7), num(m.k, 0.02), num(m.lambda, 0)];
+    const vdd = num(comp(parts.supply).voltage, NaN);
+    const rl = num(comp(parts.load).resistance, NaN);
+    const vt = BOLTZMANN_OVER_Q * ((circuit.environment?.temperatureC ?? 25) + 273.15);
+    const isBody = Math.exp(-num(m.bodyDiodeVf, 0.7) / vt);
+    const body = (v: number) => {
+      const c = Math.min(v, 40 * vt);
+      const e = Math.exp(c / vt);
+      return isBody * (e - 1) + ((isBody * e) / vt) * Math.max(0, v - 40 * vt) + GMIN * v;
+    };
+    const level1 = (vgs: number, vds: number) => {
+      const vov = vgs - vto;
+      if (vov <= 0) return 0;
+      return vds < vov ? k * (2 * vov * vds - vds * vds) * (1 + lambda * vds) : k * vov * vov * (1 + lambda * vds);
+    };
+    const pol = parts.polarity;
+    const vs = pol > 0 ? 0 : vdd;
+    // The current into the drain from the channel and the body diode (the body diode from source to drain in the device's frame).
+    const into = (vg: number, vd: number) => pol * level1(pol * (vg - vs), pol * (vd - vs)) + (pol > 0 ? -body(vs - vd) : body(vd - vs));
+    // The drain node's KCL: the load's current in, the device's out, the shunt.
+    const kcl = (vg: number, vd: number) => (pol > 0 ? (vdd - vd) / rl : -vd / rl) - NODE_SHUNT * vd - into(vg, vd);
+    const point = (vg: number) => {
+      let [lo, hi] = [Math.min(0, vdd) - 1, Math.max(0, vdd) + 1];
+      // KCL falls monotonically in vd: bisect to the last bit.
+      for (let it = 0; it < 200 && hi - lo > 1e-15 * Math.max(1, Math.abs(hi)); it++) {
+        const mid = 0.5 * (lo + hi);
+        if (kcl(vg, mid) > 0) lo = mid;
+        else hi = mid;
+      }
+      return 0.5 * (lo + hi);
+    };
+    const built = buildCoreNodes(circuit);
+    const netOf = (component: string, pin: string) => {
+      const node = built.pinNode.get(corePinKey(component, pin));
+      const net = node === undefined ? null : built.netIdOfNode[node];
+      if (!net) throw new Error(`fine reference: ${component}.${pin} does not resolve to a net`);
+      return net;
+    };
+    const rows = samples.map((s) => {
+      const vg = parts.gateByPhase[s.phaseIndex];
+      if (vg === undefined) throw new Error(`fine reference: no gate voltage for phase ${s.phaseIndex}`);
+      const vd = point(vg);
+      return { vg, vd, id: into(vg, vd), il: pol > 0 ? (vdd - vd) / rl : vd / rl };
+    });
+    const netV = new Map<string, number[]>([[netOf(parts.mos, "d"), rows.map((r) => r.vd)]]);
+    const elementI = new Map<string, number[]>([
+      [parts.load, rows.map((r) => r.il)],
+      // The device's current as the core reports it: into the drain (negative for a conducting pmos).
+      [parts.mos, rows.map((r) => r.id)],
+      // A source's current as the samples read it: minus what it delivers out of its positive pin. The supply feeds the
+      // load (nmos) or the device's source, the load plus the drain shunt (pmos); the gate source feeds the gate shunt.
+      [parts.supply, rows.map((r) => -(pol > 0 ? r.il : r.il + NODE_SHUNT * r.vd))],
+      [parts.gate, rows.map((r) => -NODE_SHUNT * r.vg)],
+    ]);
+    return { netV, elementI };
+  };
+}

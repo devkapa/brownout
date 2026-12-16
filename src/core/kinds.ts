@@ -269,6 +269,11 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // W3-T2g: the bipolar transistors; fixtures 127 and 128 and the six-cadence cases agree with classic within W0 (R172).
   "bjt_npn",
   "bjt_pnp",
+  // W3-T4 (R174): the MOSFETs. Their skeletons within W0 of each phase's DC point on the kernel's law where classic keeps
+  // a settled gate-charge current (R177; fine-reference.ts mosSwitchReference); the gate-capacitance steps within W0 of
+  // the closed form at every 1 ms sample to 12 ms and the Miller transient at six cadences (mos-equivalence.test.ts).
+  "nmos",
+  "pmos",
   // W3-C2 (R174): every sample within W0 of its references: the bisected closed forms at six cadences
   // (core/src/solve/w3c_tests.rs), an ngspice B-source deck of classic's law (test/core/tl431-ngspice.test.ts, worst
   // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted

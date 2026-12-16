@@ -24,7 +24,7 @@ import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import rawCatalog from "../../helpers/catalog.js";
 import { kindsOf } from "./kinds-of.js";
 import { detectOpenInput } from "./open-input.js";
-import { diodeRectifierReference, type FineReferenceSpec } from "./fine-reference.js";
+import { diodeRectifierReference, mosSwitchReference, type FineReferenceSpec } from "./fine-reference.js";
 import type { StimulusPhase } from "./stimuli.js";
 import type { CorpusEntry } from "./types.js";
 
@@ -318,12 +318,28 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     parts: [V("vdd", 5), V("vg", 3), R("rd", 1000), ["m1", "nmos", { vto: 0.7, k: 0.02, lambda: 0.02 }]],
     nets: [["vdd.pos", "rd.a"], ["rd.b", "m1.d"], ["vg.pos", "m1.g"], ["m1.s", "vdd.neg", "vg.neg", "gnd"]],
     phases: [settle(0.01), set("vg", { voltage: 0 }, 0.01), set("vg", { voltage: 5 }, 0.01)],
+    // R174 (W3-T4): classic keeps a settled gate-charge current at every DC sample (R177); the core is judged against the DC
+    // point of the kernel's own law.
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Every sample is 1 ms or more past a phase edge with the gate on an ideal source, so the reference is each phase's DC point on the level-1 law with the body diode and the node shunts (fine-reference.ts mosSwitchReference); classic carries a settled gate-charge current there (14 to 28 W0 on vg, vdd, rd and m1).",
+      evaluate: mosSwitchReference({ supply: "vdd", gate: "vg", load: "rd", mos: "m1", polarity: 1, gateByPhase: [3, 0, 5] }),
+    },
   },
   {
     kind: "pmos", pkg: "W3-T", cite: `${LS}extended-integration.test.ts and semiconductor-parasitics.test.ts: PMOS high-side switch, gate pulled to the rail`,
     parts: [V("vdd", 5), V("vg", 5), R("rl", 1000), ["m1", "pmos", { vto: 0.7, k: 0.02, lambda: 0.02 }]],
     nets: [["vdd.pos", "m1.s"], ["m1.d", "rl.a"], ["rl.b", "vdd.neg", "gnd"], ["vg.pos", "m1.g"], ["vg.neg", "gnd"]],
     phases: [settle(0.01), set("vg", { voltage: 0 }, 0.01), set("vg", { voltage: 5 }, 0.01)],
+    // R174 (W3-T4): classic keeps a settled gate-charge current at every DC sample (R177); the core is judged against the DC
+    // point of the kernel's own law.
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Every sample is 1 ms or more past a phase edge with the gate on an ideal source, so the reference is each phase's DC point on the level-1 law with the body diode and the node shunts (fine-reference.ts mosSwitchReference); classic carries a settled gate-charge current there (91 to 166 W0 on vg, rl and m1).",
+      evaluate: mosSwitchReference({ supply: "vdd", gate: "vg", load: "rl", mos: "m1", polarity: -1, gateByPhase: [5, 0, 5] }),
+    },
   },
 
   // ---- W3: amplifiers and comparators ---------------------------------------------------------
