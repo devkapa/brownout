@@ -280,6 +280,55 @@ fn t2_gate_charge_miller_transient_six_cadences() {
     assert!(failures.is_empty(), "outside W0 of RK4:\n{}", failures.join("\n"));
 }
 
+/// W3T8: the floor crawl. The Miller stage of
+/// [`t2_gate_charge_miller_transient_six_cadences`] (kernel charges and plain
+/// capacitors, NMOS and PMOS) through the load kick and onto the plateau, to
+/// 2.2 us at the event cadence: the floor pair's first-order estimate held
+/// the steps at 1-2 `H_MIN` (its ratio 0.5 to 1 there, so each try past the
+/// floor was cut back), a crawl of ~190 steps and ~1750 Newton iterations
+/// (W3T7). An extrapolated floor step is judged by its own second-order
+/// estimate and leaves the floor (W3T9, K = 1.3204: 76 steps / 1275
+/// iterations with kernel charges, 69 / 1155 with plain capacitors).
+#[test]
+fn t2_miller_knee_leaves_the_floor() {
+    let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);
+    let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+    let mut report: Vec<String> = Vec::new();
+    let mut over = false;
+    for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
+        for plain in [false, true] {
+            let mut d = vec![source(0, 1, 0, pol * vgg), source(1, 4, 0, pol * vdd), resistor(2, 1, 2, rg), cap(3, 2, 0, cext), resistor(4, 4, 3, rd)];
+            if plain {
+                d.push(mos(kind, 5, 3, 2, 0, Model { cgs: 0.0, cgd: 0.0, ..m }));
+                d.push(cap(6, 2, 0, m.cgs));
+                d.push(cap(7, 2, 3, m.cgd));
+            } else {
+                d.push(mos(kind, 5, 3, 2, 0, m));
+            }
+            crate::solve::stepped::ATTEMPTS.with(|c| c.set((0, 0)));
+            let mut e = Engine::load(&program(5, d)).expect("the program loads");
+            let mut t = e.time();
+            while t < MILLER_KNEE_END {
+                t = e.next_event_time().min(MILLER_KNEE_END).max(t + 1e-12);
+                e.advance(t).expect("the board advances");
+            }
+            let (steps, iterations) = (e.stat(10), e.stat(11));
+            let (attempts, floor) = crate::solve::stepped::ATTEMPTS.with(|c| c.get());
+            report.push(format!("kind {kind} plain caps {plain}: {steps} steps, {attempts} attempts ({floor} at the floor), {iterations} Newton iterations"));
+            over |= steps > MILLER_KNEE_STEPS || iterations > MILLER_KNEE_ITERATIONS;
+        }
+    }
+    println!("{}", report.join("\n"));
+    assert!(!over, "the knee crawls at the floor (over {MILLER_KNEE_STEPS} steps or {MILLER_KNEE_ITERATIONS} iterations to {MILLER_KNEE_END:e} s):\n{}", report.join("\n"));
+}
+
+/// [`t2_miller_knee_leaves_the_floor`]'s span and its bounds on each board's
+/// steps and Newton iterations.
+const MILLER_KNEE_END: f64 = 2.2e-6;
+const MILLER_KNEE_STEPS: f64 = 120.0;
+const MILLER_KNEE_ITERATIONS: f64 = 1300.0;
+
 /// W3-T3: Cgs/Cgd charge conservation over a switching cycle, through the
 /// whole solver. The gate is driven through Rg 10 k by a source stepped 0 ->
 /// 5 V -> 0 (the PMOS's mirror -5 V on a -5 V supply), each half held 500 us

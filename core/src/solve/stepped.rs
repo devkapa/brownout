@@ -8239,6 +8239,8 @@ fn attempt_step(
     mut coarse_x: Option<&mut Vec<f64>>,
 ) -> Result<(StepResult, f64, Option<StepResult>, f64, f64), StepError> {
     let at_floor = h <= H_MIN * 2.01;
+    #[cfg(test)]
+    ATTEMPTS.with(|c| c.set((c.get().0 + 1, c.get().1 + u64::from(at_floor))));
     if let Some(c) = coarse_x.as_deref_mut() {
         c.clear();
     }
@@ -8329,7 +8331,9 @@ fn attempt_step(
         // bill, a kernel diode against the LED, exact mode's rail block by
         // block against whole).
         if ratio > FLOOR_EXTRAP_RATIO && junction_extrap_at_floor(junction_partition, ic_ctx) && method == Method::Be && coarse.stage.is_none() {
-            return Ok((extrapolate_be(coarse, mid, fine, shape_n), ratio, None, ringing, rest));
+            let ex = extrapolate_be(coarse, mid, fine, shape_n);
+            let (ratio, rest) = floor_second_order(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, &ex).unwrap_or((ratio, rest));
+            return Ok((ex, ratio, None, ringing, rest));
         }
         return Ok((coarse, ratio, None, ringing, rest));
     }
@@ -8531,6 +8535,50 @@ fn junction_extrap_at_floor(junction_partition: bool, ic_ctx: &IcStampCtx) -> bo
     junction_partition && ic_ctx.cc.is_none() && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && junction_check_mode().0 & 4 != 0 && floor_extrap_on()
 }
 
+/// W3T8: the error of an extrapolated floor step ([`extrapolate_be`]), as
+/// the ratio the controller reads. The backward Euler pair's own ratio is
+/// the plain step's first-order error, which the committed extrapolation no
+/// longer carries: judged by it, the Miller knee's floor steps (ratio 0.5 to
+/// 1) grew at most 1.27 times a step and never left the floor (189 floor
+/// steps in its first 2.2 us). Here the extrapolation is held against a
+/// TR-BDF2 step over `h` from the same start (both second order), on nodes,
+/// charges and junction currents as `compare_pair` and
+/// `junction_partition_currents` judge a pair, and the difference `r` is
+/// returned as `(K r)^(2/3)` ([`FLOOR_LTE_K`]), so that backward Euler's
+/// `next_step_factor` (`0.9 r^(-1/2)`) grows the step by the second-order
+/// law `0.9 (K r)^(-1/3)`. `None`
+/// where the TR-BDF2 step does not converge (the first-order ratio stands).
+#[allow(clippy::too_many_arguments)]
+fn floor_second_order(
+    shape: &DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    h: f64,
+    vc0: &[f64],
+    x0: &[f64],
+    i_prev: &[f64],
+    shape_n: usize,
+    newton_iters: &mut u64,
+    ic_ctx: &IcStampCtx,
+    t0: f64,
+    ex: &StepResult,
+) -> Option<(f64, f64)> {
+    let tr = take_trbdf2(shape, live_params, h, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h).ok()?;
+    let (ratio, _, rest) = compare_pair(&tr, &tr, ex, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), false);
+    let r = junction_partition_currents(shape, &ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h), &tr, ex);
+    let law = |r: f64| (FLOOR_LTE_K * r).powf(2.0 / 3.0);
+    Some((law(ratio.max(r)), law(rest.max(r))))
+}
+
+/// W3T9: the extrapolated floor step's local error over its difference from
+/// the TR-BDF2 step [`floor_second_order`] measures, from the leading
+/// terms: the extrapolated backward Euler pair's local error is `-h^3 y'''
+/// / 6` and TR-BDF2's (gamma = 2 - sqrt 2) `-0.04044 h^3 y'''`, so their
+/// difference reads the extrapolation's error short by `(1/6) / (1/6 -
+/// 0.04044) = 1.3204`. W3T9 measured the Miller knee (`t2_gate_charge_miller_
+/// transient_six_cadences`, event cadence): kernel charges 0.110 -> 0.079
+/// W0, plain capacitors 0.110 -> 0.116 W0 (accepted, orchestrator).
+const FLOOR_LTE_K: f64 = 1.3204;
+
 /// W3T8: the floor pair's error ratio above which [`extrapolate_be`] is
 /// committed: `(0.9 / 2)^2`, where backward Euler's `next_step_factor` stops
 /// doubling the step.
@@ -8596,6 +8644,10 @@ fn extrapolate_trbdf2(coarse: StepResult, fine: StepResult, vc0: &[f64], shape_n
     }
     ex
 }
+
+/// Test counters (W3T8): `attempt_step`'s trials, and those at the floor.
+#[cfg(test)]
+thread_local! { pub(crate) static ATTEMPTS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
 
 /// Test log (CAPERR4): the end time of every accepted extrapolated step, and whether it was TR-BDF2.
 #[cfg(test)]

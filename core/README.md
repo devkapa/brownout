@@ -2128,6 +2128,18 @@ millivolt steps at digital commits, which move a series resistor by 2 to
      the next step at the floor instead of doubling it unchecked. Growth
      stays x2 (classic x1.5) and the floor restart at an edge (classic: a
      10 ns guard step, then its old step); a recorded divergence.
+     A junction partition's floor step (W3-T5b, R78 (a) as amended) commits
+     its backward Euler pair's Richardson extrapolation where the floor
+     holds the steps (W3T8: pair ratio above 0.2025, not the rail's own
+     partition), and (W3T9) is judged by a second-order estimate: its
+     difference from a TR-BDF2 step over the same `h`, times 1.3204 (the
+     extrapolation's local error `h^3 y''' / 6` over the difference of the
+     two methods' leading terms), read through the `r^(2/3)` law so the step
+     grows as a second-order step. The Miller stage's knee at event cadence
+     no longer crawls at 10 ns: to 2.2 us, 189 steps and 1749 Newton
+     iterations before, 76 / 1275 (kernel charges) and 69 / 1155 (plain
+     capacitors) after. Its worst sample against RK4 moves 0.110 -> 0.079 W0
+     (kernel charges) and 0.110 -> 0.116 W0 (plain capacitors, accepted).
    - **A sub-floor step's capacitor currents** (CAPERR, R134 (2)). A host
      stop a few femtoseconds after the last commit is a step of `h` far
      below `H_MIN`, whose trapezoid companion reads each capacitor's
