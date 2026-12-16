@@ -450,7 +450,10 @@ fn drift(name: &str, prog: &[f64], b: &Board, h: &Hand, truth: &[(f64, f64)], wa
     let (mut worst, mut at) = (0.0f64, 0);
     for i in 0..n {
         assert_eq!(got[i].1, truth[i].1, "{name}: edge {i} level {} against the truth's {}", got[i].1, truth[i].1);
-        if i == 0 && !warm {
+        // A cold truth's power-on rise (an edge to high first) is not
+        // judged itself (as `judge_run`'s): exact mode's, and since R124
+        // default mode's on a cell, whose rail capacitor starts discharged.
+        if i == 0 && truth[0].1 == 1.0 {
             continue;
         }
         let share = (got[i].0 - truth[i].0).abs() / tau_w0(b, h, got[i].1 == 0.0);
@@ -508,10 +511,13 @@ fn edge_fixture_78s_555_holds_every_edge_within_tau_w0_over_a_long_run() {
 
 /// EDGE, EDGE2: default mode under FORCE_STEPPED (the timing capacitor on
 /// a stepped partition beside the cell's hub) over the same second, against
-/// default's own model ([`truth_alg`]: the rail algebraic, warm start; the
-/// hand truth of the tests above integrates the rail as the cell and its
-/// capacitor, exact mode's model): every edge there, at its level, within
-/// tau_w0, at 1 ms and 1/60 s stops.
+/// default's own model: every edge there, at its level, within tau_w0, at
+/// 1 ms and 1/60 s stops. BATRAIL18 (ruling R124): default mode's model of
+/// a cell's rail is now the cell and its capacitor, starting discharged, so
+/// its truth is the cold hand truth ([`truth_from`], exact mode's), its
+/// power-on rise not judged; before R124 it was [`truth_alg`] (the rail
+/// algebraic, warm start), which has no power-on edge (R124 put one
+/// first: edge 0 level 1 against its 0).
 ///
 /// DEFEDGE measured it failing: 78 at 1 ms lost 2 edges of 816 (+2971 us),
 /// at 1/60 s 4 (+3877 us); +142 us even at 10 us stops. The lost edges were
@@ -534,7 +540,7 @@ fn edge_default_mode_long_run() {
     let mut bad = Vec::new();
     for (name, prog, b) in [("77", P77, &B77), ("78", P78, &B78)] {
         let h = hand(prog);
-        let truth = truth_alg(b, &h, [0.0; 2], 1.0);
+        let truth = truth_from(b, &h, 1.0, false);
         for stop in [1e-3, 1.0 / 60.0] {
             let (worst, at, _, _) = drift(&format!("{name} default+stepped vs alg"), prog, b, &h, &truth, true, stop, 1.0);
             if worst > 1.0 {
@@ -767,6 +773,11 @@ fn truth_psu_cold(b: &Board, h: &Hand, i_lim: f64, t_end: f64) -> Vec<(f64, f64)
 enum Truth {
     /// [`truth_alg`]: the rail algebraic, warm start.
     Alg,
+    /// [`truth_from`] cold: the cell and its rail capacitor from 0 V (ruling
+    /// R124, default mode's model of a cell's rail since BATRAIL15), the
+    /// 555 unpowered until the rail reaches 4.05 V, its power-on rise not
+    /// judged ([`judge_run`]). Before R124 a cell's rail was [`Truth::Alg`].
+    CellCold,
     /// [`truth_psu_cold`] at this CC limit, A.
     PsuCold(f64),
     /// [`truth_alg`] with the rest of the board's draw on the rail: the
@@ -796,7 +807,7 @@ struct Clocked {
 }
 
 const CLOCKED: [Clocked; 4] = [
-    Clocked { name: "78 cell", prog: P78, b: &B78, qa: 2, on_fall: false, truth: Truth::Alg },
+    Clocked { name: "78 cell", prog: P78, b: &B78, qa: 2, on_fall: false, truth: Truth::CellCold },
     Clocked { name: "78 psu", prog: P78_PSU, b: &B78, qa: 2, on_fall: false, truth: Truth::PsuCold(1.0) },
     Clocked { name: "sap1-clock cell", prog: SAPCLK_BAT, b: &BSAP, qa: 18, on_fall: true, truth: Truth::CellOther { rail: 1, ct: 2 } },
     Clocked { name: "sap1-clock psu", prog: SAPCLK_PSU, b: &BSAP, qa: 18, on_fall: true, truth: Truth::Alg },
@@ -806,7 +817,7 @@ const CLOCKED: [Clocked; 4] = [
 /// capacitors, so default mode steps the timing partition (the closed form
 /// takes one), beside the cell's hub rail and beside a bench supply's.
 const STEPPED_CLOCKED: [Clocked; 2] = [
-    Clocked { name: "78 split cell", prog: P78_SPLIT, b: &B78, qa: 2, on_fall: false, truth: Truth::Alg },
+    Clocked { name: "78 split cell", prog: P78_SPLIT, b: &B78, qa: 2, on_fall: false, truth: Truth::CellCold },
     Clocked { name: "78 split psu", prog: P78_SPLIT_PSU, b: &B78, qa: 2, on_fall: false, truth: Truth::PsuCold(1.0) },
 ];
 
@@ -814,6 +825,7 @@ fn truth_of(c: &Clocked, t_end: f64) -> Vec<(f64, f64)> {
     let h = hand_any(c.prog);
     match c.truth {
         Truth::Alg => truth_alg(c.b, &h, [0.0; 2], t_end),
+        Truth::CellCold => truth_from(c.b, &h, t_end, false),
         Truth::PsuCold(i_lim) => truth_psu_cold(c.b, &h, i_lim, t_end),
         Truth::CellOther { rail, ct } => truth_alg(c.b, &h, other_draw(c, &h, rail, ct), t_end),
     }
