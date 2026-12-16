@@ -205,17 +205,27 @@ export function frameTimes(spec: Pick<RunSpec, "frameS" | "seconds" | "phases">)
   }
   const end = Math.max(spec.seconds, at);
   boundaries.push(end);
-  const times: number[] = [];
-  const add = (t: number): void => {
-    // 1e-12 is far below any frame: it only merges a multiple of frameS that lands on a boundary through rounding.
-    if (times.some((known) => Math.abs(known - t) < 1e-12)) return;
-    times.push(t);
-  };
+  // 1e-12 is far below any frame: it only merges a multiple of frameS that lands on a boundary through rounding.
+  const near = (a: number, b: number): boolean => Math.abs(a - b) < 1e-12;
   // Boundaries first, so a phase end is exactly the phase's own value and not a rounded multiple of frameS.
-  for (const b of boundaries) add(b);
+  const kept: number[] = [];
+  for (const b of boundaries) if (!kept.some((known) => near(known, b))) kept.push(b);
+  kept.sort((a, b) => a - b);
+  // The multiples rise, so each can only meet the last multiple kept or the boundaries around it: one pass,
+  // merged with the boundaries in order (BATRAIL17; searching every time kept was quadratic in the frame count).
+  const times: number[] = [];
   const frames = Math.ceil(end / spec.frameS - 1e-9);
-  for (let k = 1; k <= frames; k += 1) add(Math.min(k * spec.frameS, end));
-  return times.sort((a, b) => a - b);
+  let i = 0;
+  let last = Number.NaN;
+  for (let k = 1; k <= frames; k += 1) {
+    const t = Math.min(k * spec.frameS, end);
+    while (i < kept.length && kept[i]! - t <= -1e-12) times.push(kept[i++]!);
+    if ((i < kept.length && near(kept[i]!, t)) || near(last, t)) continue;
+    times.push(t);
+    last = t;
+  }
+  while (i < kept.length) times.push(kept[i++]!);
+  return times;
 }
 
 /** Phase i (i >= 1) begins where phase i-1 ends: (start time, phase index) in order. */
