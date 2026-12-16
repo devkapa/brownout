@@ -7154,7 +7154,7 @@
         {
           "describe": "Wave A3 dcOperatingPoint — no simTime advance",
           "name": "555-chaser: simTime is bitwise unchanged at t=0 and mid-run",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74ls161",
             "bench_psu",
@@ -7165,12 +7165,7 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "W6-A2c: runs on the core and fails: the DC program (caps opened) of the 555 astable livelocks in delta cycles at load (-7) on every static rung, and stage d never settles an oscillator; classic caps its regime settle and accepts. Needs the DC rungs to accept a regime livelock at the outer cap.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point."
         },
         {
           "name": "Wave A3 dcOperatingPoint — stamping controls fully reset rc-ladder: the step after an OP call matches a fresh engine restored to the same state",
@@ -7197,7 +7192,7 @@
         {
           "describe": "Wave A3 dcOperatingPoint — stamping controls fully reset",
           "name": "555-chaser: the step after an OP call matches a fresh engine restored to the same state",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74ls161",
             "bench_psu",
@@ -7208,11 +7203,7 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "W6-A2c: runs on the core and fails: the DC program (caps opened) of the 555 astable livelocks in delta cycles at load (-7) on every static rung, and stage d never settles an oscillator; classic caps its regime settle and accepts. Needs the DC rungs to accept a regime livelock at the outer cap.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point."
         }
       ]
     },

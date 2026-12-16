@@ -81,6 +81,11 @@ pub struct OperatingPoint {
     /// A pseudo-transient point's own carry (its scratch engine's), else
     /// `None`.
     pub carry: Option<Vec<f64>>,
+    /// W6A2d: the direct rung's regime still cycles at the instant (the DC
+    /// program's load is a delta livelock), so there is no DC point; the
+    /// ladder stops there (classic's regime settle caps out at stage a) and
+    /// [`dc_operating_point`] takes the transient's own state at `t`.
+    pub cycling: bool,
 }
 
 /// The sanitised outer-iteration budget (classic: a non-finite request
@@ -194,6 +199,27 @@ fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
             return r.finish(program, Method::Direct, &c);
         }
     }
+    // A regime that still cycles at the instant (an astable's latch with its
+    // capacitor open) has no DC point on any rung: classic's regime settle
+    // caps out at stage a and accepts there (W6A2d).
+    if c.cycling {
+        // Classic's capped settle: `max_outer` regime solves, each counting
+        // at least one iteration.
+        c.regime_iterations += max_outer as u32;
+        c.iterations += max_outer as u32;
+        return OperatingPoint {
+            converged: false,
+            method: Method::Direct,
+            iterations: c.iterations,
+            regime_iterations: c.regime_iterations,
+            voltages: Vec::new(),
+            currents: Vec::new(),
+            capacitors: Vec::new(),
+            inductors: Vec::new(),
+            carry: None,
+            cycling: true,
+        };
+    }
     // b. gmin stepping (classic `_homotopyGminLadder`)
     let mut state = None;
     let mut ok = rank(from) <= rank(Method::Gmin);
@@ -243,7 +269,7 @@ fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
         }
     }
     // d. pseudo-transient on the program's own companions
-    if let Some(mut r) = Rung::load_with(program, false, 0.0, 1.0) {
+    if let Ok(mut r) = Rung::load_with(program, false, 0.0, 1.0) {
         if pseudo_transient(&mut r.engine, &mut c) && r.accept_stable_or_escape(max_outer, &mut c) {
             return finish_pta(&mut r.engine, program, &c);
         }
@@ -258,6 +284,7 @@ fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
         capacitors: Vec::new(),
         inductors: Vec::new(),
         carry: None,
+        cycling: false,
     }
 }
 
@@ -265,6 +292,8 @@ fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
 struct Counters {
     iterations: u32,
     regime_iterations: u32,
+    /// A direct-rung load declined as a delta livelock (W6A2d).
+    cycling: bool,
 }
 
 /// The carry a scratch load may take: a board record is dropped (a load
@@ -342,16 +371,18 @@ struct Rung {
 }
 
 impl Rung {
-    fn load(program: &Program, g: f64, scale: f64) -> Option<Rung> {
+    fn load(program: &Program, g: f64, scale: f64) -> Result<Rung, i32> {
         Rung::load_with(program, true, g, scale)
     }
 
     /// `dc`: the DC program at `scale`; else the program itself (stage d),
     /// with the overlay at its open value so a kick can be re-solved by a
     /// parameter event.
-    fn load_with(program: &Program, dc: bool, g: f64, scale: f64) -> Option<Rung> {
+    /// `Err` holds the load's error code (`-1` for a DC program that does
+    /// not build).
+    fn load_with(program: &Program, dc: bool, g: f64, scale: f64) -> Result<Rung, i32> {
         let pta = !dc;
-        let mut dc = if dc { dc_program(program, scale).ok()? } else { pinned_program(program) };
+        let mut dc = if dc { dc_program(program, scale).map_err(|_| -1)? } else { pinned_program(program) };
         dc.options.no_solution_cache = true;
         dc.carry = scratch_carry(program, &program.carry, !pta);
         let overlay = dc.devices.len();
@@ -374,8 +405,8 @@ impl Rung {
             .filter(|(_, d)| d.kind == kinds::VOLTAGE_SOURCE || d.kind == kinds::CURRENT_SOURCE)
             .map(|(i, d)| (i as u32, 0u32, d.params[0]))
             .collect();
-        let engine = Engine::load(&dc).ok()?;
-        Some(Rung { engine, overlay, sources, g, scale, pta })
+        let engine = Engine::load(&dc).map_err(|e| e.code)?;
+        Ok(Rung { engine, overlay, sources, g, scale, pta })
     }
 
     fn newton(&self) -> u32 {
@@ -388,12 +419,15 @@ impl Rung {
     fn attempt(state: &mut Option<Rung>, program: &Program, g: f64, scale: f64, c: &mut Counters) -> bool {
         match state {
             None => match Rung::load(program, g, scale) {
-                Some(r) => {
+                Ok(r) => {
                     c.iterations += r.newton().max(1);
                     *state = Some(r);
                     true
                 }
-                None => false,
+                Err(code) => {
+                    c.cycling |= code == crate::error::ERR_DELTA_LIVELOCK && g == 0.0 && scale == 1.0;
+                    false
+                }
             },
             Some(r) => r.set(g, scale, c),
         }
@@ -532,6 +566,7 @@ impl Rung {
             capacitors,
             inductors,
             carry: None,
+            cycling: false,
         }
     }
 }
@@ -595,6 +630,7 @@ fn finish_pta(engine: &mut Engine, program: &Program, c: &Counters) -> Operating
         capacitors,
         inductors,
         carry: Some(carry),
+        cycling: false,
     }
 }
 
@@ -861,6 +897,15 @@ pub fn dc_operating_point(live: &mut Engine, program: &Program, max_outer: Optio
         op.converged = false;
         op.voltages = live.voltages().to_vec();
     };
+    if op.cycling {
+        // No DC point (W6A2d): the OP is the transient's own state at `t`,
+        // which the live engine already holds (SPICE's UIC start), so it
+        // stays as it is and nothing is committed.
+        op.converged = true;
+        op.voltages = live.voltages().to_vec();
+        op.currents = live.currents()[..p.devices.len().min(live.currents().len())].to_vec();
+        return op;
+    }
     if !op.converged {
         unchanged(&mut op, live);
         return op;
@@ -1124,6 +1169,34 @@ mod tests {
         w0_v("cap node a step later", live.voltages()[2], 5.0);
     }
 
+    /// W6A2d: an astable (NE555) has no DC point: with its capacitor open
+    /// its latch chases itself at the instant (the DC program's load is a
+    /// delta livelock, -7), where classic's regime settle caps out and
+    /// accepts at stage a. The OP of a regime still cycling at `t` is the
+    /// transient's own state at `t` (SPICE's UIC start): accepted at stage
+    /// a, the live engine kept as it is, its clock and its voltages.
+    #[test]
+    fn a_still_cycling_regime_takes_the_present_state_at_t() {
+        let p = crate::solve::observe_tests::astable();
+        for at in [0.0, 3.3e-5] {
+            let mut live = Engine::load(&p).expect("load");
+            if at > 0.0 {
+                live.advance(at).expect("advance");
+            }
+            let (t, v) = (live.time(), live.voltages().to_vec());
+            let op = dc_operating_point(&mut live, &p, None);
+            assert!(op.converged, "at {at}: the astable's OP is accepted");
+            assert_eq!(op.method, Method::Direct, "at {at}: at stage a, as classic's capped regime settle");
+            assert_eq!(op.regime_iterations, DEFAULT_OUTER_REGIME_ITERS as u32, "at {at}: the settle's cap, as classic counts it");
+            assert!(op.iterations >= op.regime_iterations, "at {at}: every capped solve counts");
+            assert_eq!(live.time().to_bits(), t.to_bits(), "at {at}: the clock is kept");
+            assert_eq!(op.voltages, v, "at {at}: the point is the state at t");
+            assert_eq!(live.voltages(), &v[..], "at {at}: the live engine is as it was");
+            let again = dc_operating_point(&mut live, &p, None);
+            assert_eq!(again.voltages, v, "at {at}: a second OP lands on the same point");
+        }
+    }
+
     /// W6A2c ruling 2: the point is of the circuit as it stands, with every
     /// live param `set_params` moved since the load (the host passes the
     /// load-time program). 5 V set to 3 V before the OP: the cap takes 3 V,
@@ -1331,6 +1404,7 @@ impl crate::snapshot::HeapBytes for OperatingPoint {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.capacitors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.inductors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carry, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cycling, w); }
         n
     }
 }

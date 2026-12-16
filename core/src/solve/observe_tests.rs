@@ -395,7 +395,7 @@ pub(super) fn rc_ring() -> Program {
 /// An NE555 astable on 5 V: 1k to DIS (4), 10k to THR/TRIG (3), 10 nF there,
 /// OUT (5) into 1k, CV (6) with 10 nF; period about 0.146 ms. Stepped
 /// (`FORCE_STEPPED`: one capacitor per partition is a closed form).
-pub(super) fn astable() -> Program {
+pub(crate) fn astable() -> Program {
     let mut p = program(7, vec![
         dev(kinds::VOLTAGE_SOURCE, 0, 1, 0, vec![5.0]),
         dev(kinds::RESISTOR, 1, 1, 4, vec![1000.0]),

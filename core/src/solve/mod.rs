@@ -103,7 +103,7 @@ mod live_v_tests;
 #[cfg(test)]
 mod charge_tests;
 #[cfg(test)]
-mod observe_tests;
+pub(crate) mod observe_tests;
 #[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
