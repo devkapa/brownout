@@ -9,7 +9,7 @@
 // written `!(x > 0.0)` on purpose; `x <= 0.0` would let a NaN through.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use super::{ExpVoltage, SineVoltage};
+use super::{ExpLinVoltage, ExpVoltage, SineVoltage};
 
 /// The held junction temperature's band (W1g Q4, point 4). `T_hold` moves only
 /// when `T(t)` has drifted this far from it, which bounds the stale law's
@@ -167,6 +167,76 @@ pub fn sine_temperature(cfg: &ThermalConfig, temp0: f64, t0: f64, gain: f64, v: 
     steady(t) + (temp0 - steady(t0)) * (-u / cfg.tau_s).exp()
 }
 
+/// RAMP22: the one-pole's response to `P(t) = gain * V(t)^2` with `V` an
+/// exponential onto a line ([`ExpLinVoltage`], taken from `v.e.t_seg`),
+/// from `temp0` there. `V^2 = E^2 + 2 m s E + m^2 s^2`: the first term is
+/// [`forced_temperature`]'s, the line's are `Rtheta gain (2 m K(s E) + m^2
+/// u^2 M_2)`, `K` the one-pole's response at `u` and `M_n`
+/// ([`one_pole_moments`]) its response to `(s/u)^n`. `K(s E)` is `a u M_1 +
+/// b u J_1` ([`line_exp_moment`]) for `E = a + b e^(-s/tau)`, or, for a
+/// ramp short of [`RAMP_SERIES_MAX`], `v0 u M_1 + b u sum_n (-y)^n/n!
+/// M_(n+1)`, every term the size of the rise it adds. Exact, and
+/// independent of where it is closed.
+pub fn exp_line_temperature(cfg: &ThermalConfig, temp0: f64, gain: f64, v: &ExpLinVoltage, t: f64) -> f64 {
+    let base = forced_temperature(cfg, temp0, gain, &v.e, t);
+    let u = t - v.e.t_seg;
+    if !(u > 0.0) || v.m == 0.0 {
+        return base;
+    }
+    const TERMS: usize = 26;
+    let rg = cfg.r_theta * gain;
+    let x = u / cfg.tau_s;
+    let m = one_pole_moments(x, TERMS + 2);
+    let k1 = match v.e.constant_value() {
+        Some(c) => c * u * m[1],
+        None => {
+            let y = u / v.e.tau;
+            if v.e.ramp && y <= RAMP_SERIES_MAX {
+                let (mut sum, mut c) = (0.0f64, 1.0f64);
+                for n in 1..=TERMS {
+                    c *= -y / n as f64;
+                    sum += c * m[n + 1];
+                }
+                v.e.v0 * u * m[1] + v.e.b * u * sum
+            } else {
+                v.e.a * u * m[1] + v.e.b * u * line_exp_moment(x, y)
+            }
+        }
+    };
+    base + rg * (2.0 * v.m * k1 + v.m * v.m * u * u * m[2])
+}
+
+/// `J_1 = x ∫_0^1 t e^(-x (1 - t) - y t) dt` for `x, y >= 0`: the one-pole's
+/// response at `u` (`x = u/tauS`) to `(s/u) e^(-s/tau)` (`y = u/tau`). The
+/// slower exponential is factored out, so nothing overflows and the
+/// remaining integral is `g1(w)/w^2` (`w = x - y >= 0`) or `(-expm1(-w) - w
+/// e^(-w))/w^2` (`w = y - x`), each by its series below 1.
+fn line_exp_moment(x: f64, y: f64) -> f64 {
+    if x >= y {
+        let w = x - y;
+        let i1 = if w < 1.0 { line_exp_series(w, true) } else { crate::slow::stress::g1(w) / (w * w) };
+        x * (-y).exp() * i1
+    } else {
+        let w = y - x;
+        let h = if w < 1.0 { line_exp_series(w, false) } else { (-(-w).exp_m1() - w * (-w).exp()) / (w * w) };
+        x * (-x).exp() * h
+    }
+}
+
+/// The two integrals [`line_exp_moment`] reads below `w = 1`, as `sum_n
+/// (-w)^n / n! c_n`: `∫_0^1 t e^(-w(1-t)) dt` (`toward_end`, `c_n = 1/((n+1)
+/// (n+2))`, the beta integral of `t (1-t)^n`) or `∫_0^1 t e^(-w t) dt` (`c_n
+/// = 1/(n+2)`). 30 terms at `w < 1` reach an ulp.
+fn line_exp_series(w: f64, toward_end: bool) -> f64 {
+    let (mut sum, mut term) = (0.0f64, 1.0f64);
+    for n in 0..30 {
+        let n1 = n as f64 + 1.0;
+        sum += term / if toward_end { n1 * (n1 + 1.0) } else { n1 + 1.0 };
+        term *= -w / n1;
+    }
+    sum
+}
+
 /// A ramp's forced response ([`forced_temperature`]) is summed as a series in
 /// `y = u/tau` up to this: past it the ramp has moved by at least `0.39·|b|`,
 /// so `a` and `b` are the size of `V` and the exponential forms do not
@@ -306,6 +376,10 @@ pub enum PowerDrive {
     /// `P(t) = p + slope (t - t)`: the one-pole's exact response to a line
     /// (`T - target(P - slope tau)` decays). Set and closed within one visit.
     Line { p: f64, slope: f64, t: f64 },
+    /// RAMP22: a resistor on a CC rail segment a running ramp moves: `P(t)
+    /// = gain * V(t)^2`, `V` an exponential onto a line
+    /// ([`exp_line_temperature`]).
+    ExpLin { gain: f64, v: ExpLinVoltage },
 }
 
 /// A device's lazy thermal integrator: `T` at `t0` and what drives it from
@@ -341,6 +415,7 @@ impl ThermalEntry {
             PowerDrive::Constant(p) => one_pole(self.temp0, self.cfg.target_c(p), t - self.t0, self.cfg.tau_s),
             PowerDrive::Squared { gain, v } => forced_temperature(&self.cfg, self.temp0, gain, &v.rebased(self.t0), t),
             PowerDrive::Sine { gain, v } => sine_temperature(&self.cfg, self.temp0, self.t0, gain, &v, t),
+            PowerDrive::ExpLin { gain, v } => exp_line_temperature(&self.cfg, self.temp0, gain, &v.rebased(self.t0), t),
             PowerDrive::Line { p, slope, t: at } => {
                 let dt = t - self.t0;
                 if !(dt > 0.0) {
@@ -361,6 +436,10 @@ impl ThermalEntry {
                 gain * volts * volts
             }
             PowerDrive::Sine { gain, v } => {
+                let volts = v.at(t);
+                gain * volts * volts
+            }
+            PowerDrive::ExpLin { gain, v } => {
                 let volts = v.at(t);
                 gain * volts * volts
             }
@@ -403,6 +482,7 @@ impl ThermalEntry {
             PowerDrive::Squared { gain, v } => v.constant_value().map(|volts| gain * volts * volts),
             PowerDrive::Sine { gain, v } => (v.b == 0.0 || v.omega == 0.0).then(|| gain * v.at(self.t0) * v.at(self.t0)),
             PowerDrive::Line { p, slope, .. } => (slope == 0.0).then_some(p),
+            PowerDrive::ExpLin { gain, v } => v.e.constant_value().filter(|_| v.m == 0.0).map(|volts| gain * volts * volts),
         }
     }
 
@@ -843,6 +923,48 @@ mod tests {
     }
 
     #[test]
+    fn an_exp_line_drive_matches_rk4_and_does_not_depend_on_where_it_is_closed() {
+        // RAMP22: `PowerDrive::ExpLin` against RK4 on the same ODE: a ramp
+        // form far from its asymptote (the series), relaxations faster,
+        // equal to (resonant) and slower than the package, and a constant
+        // under a line.
+        let cases = [
+            (ExpVoltage::ramp(4.0, 2.0e3, 10.0, 0.0), 150.0, 1e-2),
+            (ExpVoltage::new(3.0, 2.0, 4e-3, 0.0), -40.0, 1e-2),
+            (ExpVoltage::new(1.0, 2.0, 1e-2, 0.0), 30.0, 1e-2),
+            (ExpVoltage::new(0.5, -2.0, 0.3, 0.0), 12.0, 1e-2),
+            (ExpVoltage::new(2.0, 0.0, 1.0, 0.0), 50.0, 1e-2),
+            (ExpVoltage::ramp(4.5, -1.0e5, 400.0, 0.0), -90.0, 3.0),
+        ];
+        for (k, &(e, m, tau)) in cases.iter().enumerate() {
+            let cfg = ThermalConfig { ambient_c: 25.0, r_theta: 100.0, tau_s: tau, shutdown: None, holds_junction: false };
+            let v = ExpLinVoltage { e, m };
+            let (gain, t0, temp0) = (1.0 / 20.0, 2e-3, 31.0);
+            let t1 = t0 + 3.0 * tau.min(1e-2);
+            let n = 400_000u64;
+            let h = (t1 - t0) / n as f64;
+            let rate = |t: f64, y: f64| (cfg.target_c(gain * v.at(t) * v.at(t)) - y) / tau;
+            let mut y = temp0;
+            for j in 0..n {
+                let t = t0 + j as f64 * h;
+                let k1 = rate(t, y);
+                let k2 = rate(t + h / 2.0, y + h / 2.0 * k1);
+                let k3 = rate(t + h / 2.0, y + h / 2.0 * k2);
+                let k4 = rate(t + h, y + h * k3);
+                y += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            }
+            let mut entry = ThermalEntry::new(cfg, t0);
+            entry.temp0 = temp0;
+            entry.drive = PowerDrive::ExpLin { gain, v };
+            let got = entry.temperature_at(t1);
+            assert!((got - y).abs() < 1e-9 * (1.0 + (y - 25.0).abs()), "case {k}: closed form {got}, rk4 {y}");
+            entry.close(t0 + 0.37 * (t1 - t0));
+            let split = entry.temperature_at(t1);
+            assert!((split - got).abs() < 1e-12 * got.abs(), "case {k}: split {split} vs {got}");
+        }
+    }
+
+    #[test]
     fn a_line_drive_matches_rk4_and_does_not_depend_on_where_it_is_closed() {
         // RAMP14 2: `PowerDrive::Line` against RK4 on the same ODE, rising
         // and falling, off and well inside the package's pole.
@@ -947,6 +1069,7 @@ impl crate::snapshot::HeapBytes for PowerDrive {
             PowerDrive::Squared { gain, v } => crate::snapshot::HeapBytes::heap_bytes(gain, w) + crate::snapshot::HeapBytes::heap_bytes(v, w),
             PowerDrive::Sine { gain, v } => crate::snapshot::HeapBytes::heap_bytes(gain, w) + crate::snapshot::HeapBytes::heap_bytes(v, w),
             PowerDrive::Line { p, slope, t } => crate::snapshot::HeapBytes::heap_bytes(p, w) + crate::snapshot::HeapBytes::heap_bytes(slope, w) + crate::snapshot::HeapBytes::heap_bytes(t, w),
+            PowerDrive::ExpLin { gain, v } => crate::snapshot::HeapBytes::heap_bytes(gain, w) + crate::snapshot::HeapBytes::heap_bytes(v, w),
         }
     }
 }

@@ -1882,7 +1882,7 @@ impl PartitionedSolver {
             if self.thermal_gate {
                 let (v, g) = match new {
                     PowerDrive::Constant(p) => self.thermal_gate_width(i, p, now),
-                    PowerDrive::Squared { .. } | PowerDrive::Sine { .. } | PowerDrive::Line { .. } => (0.0, 0.0),
+                    PowerDrive::Squared { .. } | PowerDrive::Sine { .. } | PowerDrive::Line { .. } | PowerDrive::ExpLin { .. } => (0.0, 0.0),
                 };
                 let th = self.slow.thermal(dev).expect("checked above");
                 if th.gate_v.to_bits() != v.to_bits() || th.gate_g.to_bits() != g.to_bits() {
