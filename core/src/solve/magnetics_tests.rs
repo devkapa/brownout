@@ -799,3 +799,43 @@ fn a_cc_rail_seed_counts_the_winding_on_its_capacitor_cluster() {
     }
 }
 
+
+#[test]
+fn a_relay_coil_on_the_winding_path_flies_back_and_drops_out_on_the_tail() {
+    // W4-E: the relay's coil placed as the winding it is (an inductor record
+    // with `dcr = coilR`, the crystal's decomposition), with classic's
+    // defaults through `devices::relay`. 5 V -> switch -> node 2 -> coil ->
+    // ground, 1 kohm node 2 -> ground as the only suppression. When the
+    // switch opens the coil current (5/70 A) is continuous through the 1 kohm:
+    // node 2 flies back to -71.4 V and decays with tau' = L/(1k + R). The
+    // contact, decided on |v_coil| (classic, Q-W4-2), stays energised through
+    // the tail and drops out at tau' ln(1000 i0 / vDrop), located by the
+    // switching distance between fine steps.
+    use crate::devices::relay::{crossing_fraction, Relay};
+    let relay = Relay::from_params(&[70.0, 0.05, 3.5, 1.5]);
+    let switch = dev(kinds::SWITCH, 3, &[1, 2], vec![1.0]);
+    let p = program(3, vec![source(0, 1, 0, 5.0), inductor(1, 2, 0, relay.l, relay.r, 0.0), resistor(2, 2, 0, 1000.0), switch], Options::default());
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(20e-3).unwrap();
+    let i0 = e.device_state(1).unwrap()[0];
+    w0_i("coil before the opening", i0, 5.0 / 70.0);
+    assert!(relay.next_energized(false, e.voltages()[2]), "pulled in at 5 V");
+    e.set_params(&[(3, 0, 0.0)]).unwrap();
+    let tau = relay.l / (1000.0 + relay.r);
+    let truth = tau * (1000.0 * i0 / relay.v_drop).ln();
+    let dt = tau / 4000.0;
+    let (mut t, mut d_prev) = (0.0, relay.switching(true, e.voltages()[2]));
+    w0_v("node 2 at the opening", e.voltages()[2], -1000.0 * i0);
+    let found = loop {
+        t += dt;
+        e.advance(20e-3 + t).unwrap();
+        let d = relay.switching(true, e.voltages()[2]);
+        if let Some(f) = crossing_fraction(d_prev, d) {
+            break t - dt + f * dt;
+        }
+        d_prev = d;
+        assert!(t < 20.0 * tau);
+    };
+    w0_i("coil at the drop-out", e.device_state(1).unwrap()[0], i0 * (-t / tau).exp());
+    assert!(((found - truth) / truth).abs() < 1e-3, "drop-out at {found} vs truth {truth}");
+}
