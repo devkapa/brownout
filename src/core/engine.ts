@@ -2172,18 +2172,13 @@ export class CoreEngine implements EngineReadout {
    * Puts `snapshot` back: every readout, the clock, the convergence flag and
    * the warnings are the snapshot's again, and the run from here is bit for
    * bit the one that followed {@link saveState}. Throws for a snapshot of
-   * another engine (but a twin's, W6A2c: one loaded from the same program,
-   * as classic allows), a disposed one, or one taken before the last
-   * `load()`.
+   * another engine (a twin's included: that takes {@link restoreTwinState}),
+   * a disposed one, or one taken before the last `load()`.
    */
   restoreState(snapshot: CoreSnapshot): void {
     this._requireLoaded();
     const state = snapshotState.get(snapshot);
-    if (state && state.engine !== this) {
-      this._restoreTwinState(state);
-      return;
-    }
-    if (!state) {
+    if (!state || state.engine !== this) {
       throw new Error("CoreEngine.restoreState: this snapshot was taken on another engine.");
     }
     if (state.disposed) {
@@ -2211,14 +2206,23 @@ export class CoreEngine implements EngineReadout {
   }
 
   /**
-   * W6A2c: classic's `restoreState` with a twin's snapshot: `state` was
-   * taken on another live engine of this core instance whose loaded
-   * program is this one's, value for value (a twin loaded from the same
-   * circuit). The core copies the snapshot across handles
-   * (`bo_engine_restore_from`); everything else is as {@link restoreState}.
-   * Any other engine's snapshot throws as before.
+   * Classic's `restoreState`, whose snapshot is plain data any engine
+   * loaded from the same circuit takes (the classic suites' "fresh engine
+   * restored to the same state", W6A2c): {@link restoreState} for this
+   * engine's own snapshot, else a twin's, taken on another live engine of
+   * this core instance whose loaded program is this one's, value for value.
+   * The core copies that snapshot across handles (`bo_engine_restore_from`);
+   * everything else is as {@link restoreState}. Any other engine's snapshot
+   * throws as {@link restoreState} does. Opt-in, so {@link restoreState}
+   * keeps refusing every other engine's snapshot (W2a, W6A2d).
    */
-  private _restoreTwinState(state: NonNullable<ReturnType<typeof snapshotState.get>>): void {
+  restoreTwinState(snapshot: CoreSnapshot): void {
+    this._requireLoaded();
+    const state = snapshotState.get(snapshot);
+    if (!state || state.engine === this) {
+      this.restoreState(snapshot);
+      return;
+    }
     const other = state.engine;
     const mine = this._compiled?.program;
     const theirs = other._compiled?.program;

@@ -544,9 +544,13 @@ export class SimEngine implements EngineReadout {
     return this._coreEngine("getServoState").getServoState(componentId);
   }
 
-  /** Classic `SimEngine.restoreState(snapshot)`, the pair of {@link saveState}. */
+  /**
+   * Classic `SimEngine.restoreState(snapshot)`, the pair of {@link saveState}.
+   * Classic's snapshot is data a twin engine takes too (W6A2c), so this is
+   * the core's opt-in `restoreTwinState` (W6A2d).
+   */
   restoreState(snapshot: CoreSuiteSnapshot): void {
-    this._coreEngine("restoreState").restoreState(snapshot.core);
+    this._coreEngine("restoreState").restoreTwinState(snapshot.core);
     this._delivered = structuredClone(snapshot.delivered);
   }
 
