@@ -184,11 +184,18 @@ fn t2_common_source_dc_point_nmos_and_pmos_mirror() {
 /// drain on 1 k to 5 V; through cut-off, the Miller plateau and triode, at
 /// six host cadences, gate and drain within W0 of RK4 (at 1/400000 of the
 /// run) on `(Cext + Cgs) vg' = Fg + Fd`, `vd' = vg' + Fd / Cgd`.
+///
+/// W3-T5: and with Cgs, Cgd as plain capacitors. The series-current terms
+/// (W3-D1c/D1d) ask for steps below the floor on the triode knee (the drain's
+/// `Cgd / gds` is about 1 ns), so the event cadence steps it at the floor;
+/// committed as plain backward Euler steps the drain read 2.75 W0 off RK4 at
+/// 6.19 us on both forms, as the floor pair's extrapolation 0.11 W0.
 #[test]
 fn t2_gate_charge_miller_transient_six_cadences() {
     let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);
     const KICK: f64 = 2e-6;
     let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    let mut failures: Vec<String> = Vec::new();
     for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
         let (sg, sd) = (pol * vgg, pol * vdd);
         let f = |vg: f64, vd: f64| {
@@ -224,13 +231,28 @@ fn t2_gate_charge_miller_transient_six_cadences() {
             let s = (t - t0) / (t1 - t0);
             (g0 + (g1 - g0) * s, d0 + (d1 - d0) * s)
         };
-        // Nodes: 1 gate drive, 2 gate, 3 drain, 4 drain supply.
-        let p = program(5, vec![source(0, 1, 0, sg), source(1, 4, 0, sd), resistor(2, 1, 2, rg), Device { kind: kinds::CAPACITOR, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![cext, 0.0, 0.0], blob: vec![] }, resistor(4, 4, 3, rd), mos(kind, 5, 3, 2, 0, m)]);
-        for host in HOST_CADENCES {
+        // Nodes: 1 gate drive, 2 gate, 3 drain, 4 drain supply. W3-T5: and
+        // the same stage with Cgs and Cgd as plain capacitors beside a
+        // charge-free MOS (the step control treats both alike).
+        let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+        let stage = |plain: bool| {
+            let mut d = vec![source(0, 1, 0, sg), source(1, 4, 0, sd), resistor(2, 1, 2, rg), cap(3, 2, 0, cext), resistor(4, 4, 3, rd)];
+            if plain {
+                d.push(mos(kind, 5, 3, 2, 0, Model { cgs: 0.0, cgd: 0.0, ..m }));
+                d.push(cap(6, 2, 0, m.cgs));
+                d.push(cap(7, 2, 3, m.cgd));
+            } else {
+                d.push(mos(kind, 5, 3, 2, 0, m));
+            }
+            program(5, d)
+        };
+        for (plain, host) in [false, true].into_iter().flat_map(|plain| HOST_CADENCES.into_iter().map(move |host| (plain, host))) {
+            let p = stage(plain);
             let mut e = Engine::load(&p).expect("the program loads");
             let mut t = e.time();
             let mut worst: f64 = 0.0;
             let mut kick: f64 = 0.0;
+            let mut first: Option<String> = None;
             while t < t_end {
                 t = if host > 0.0 { (t + host).min(t_end) } else { e.next_event_time().min(t_end).max(t + 1e-12) };
                 e.advance(t).expect("the board advances");
@@ -245,13 +267,17 @@ fn t2_gate_charge_miller_transient_six_cadences() {
                         kick = kick.max(off);
                         continue;
                     }
+                    if off > 1.0 && first.is_none() {
+                        first = Some(format!("kind {kind} plain caps {plain} host {host}: at {t:e} {name} {} V, RK4 {want} V ({off:.2} W0)", e.voltages()[node]));
+                    }
                     worst = worst.max(off);
-                    assert!(off <= 1.0, "kind {kind} host {host}: at {t:e} {name} {} V, RK4 {want} V ({off:.2} W0)", e.voltages()[node]);
                 }
             }
-            println!("kind {kind} host {host}: worst {worst:.3} W0 (inside the load kick {kick:.2} W0), end gate {} drain {} V", e.voltages()[2], e.voltages()[3]);
+            println!("kind {kind} plain caps {plain} host {host}: worst {worst:.3} W0 (inside the load kick {kick:.2} W0), end gate {} drain {} V", e.voltages()[2], e.voltages()[3]);
+            failures.extend(first);
         }
     }
+    assert!(failures.is_empty(), "outside W0 of RK4:\n{}", failures.join("\n"));
 }
 
 /// W3-T3: Cgs/Cgd charge conservation over a switching cycle, through the

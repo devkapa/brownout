@@ -8194,7 +8194,9 @@ fn junction_check_mode() -> (u8, f64, f64) {
 /// (a)): its halves fall below the floor, so the floor step itself is
 /// committed as the one plain step it always was, and the estimate decides
 /// whether the next step may grow from it; where a half does not converge
-/// the floor step stands unchecked.
+/// the floor step stands unchecked. W3-T5: a junction partition's floor
+/// step whose halves converged commits the pair's extrapolation instead
+/// ([`extrapolate_be`], second order), as its pairs above the floor do.
 #[allow(clippy::too_many_arguments)]
 fn attempt_step(
     shape: &DynShape,
@@ -8285,6 +8287,16 @@ fn attempt_step(
         c.extend_from_slice(&coarse.x);
     }
     if at_floor {
+        // W3-T5: a junction partition commits its floor pair's Richardson
+        // extrapolation, not the plain step (R78 (a) as amended). Above the
+        // floor it commits an extrapolated TR-BDF2 pair; at the floor the
+        // pair is backward Euler, and its first-order current estimate held
+        // the steps there (the series currents on a fast node ask for steps
+        // below the floor), so each plain floor step added backward Euler's
+        // error: the Miller knee 2.75 W0 off RK4 at 10 ns steps.
+        if junction_extrap_at_floor(junction_partition, ic_ctx) {
+            return Ok((extrapolate_be(coarse, fine, shape_n), ratio, None, ringing, rest));
+        }
         return Ok((coarse, ratio, None, ringing, rest));
     }
     // CAPERR2 (R136): a linear trapezoid step commits the Richardson
@@ -8473,6 +8485,45 @@ fn attempt_trbdf2_extrapolated(
 
 /// The Richardson extrapolation of a TR-BDF2 pair (CAPERR4), the fine end
 /// and the coarse step's gamma stage kept for the charge bill (CAPERR3).
+/// W3-T5: whether a floor step (`attempt_step`'s `at_floor`, its halves
+/// converged) commits [`extrapolate_be`]: a junction partition off a CC
+/// rail whose pairs above the floor commit their extrapolation (W3-D1c,
+/// `W3D1C_MODE` bit 2).
+#[inline]
+fn junction_extrap_at_floor(junction_partition: bool, ic_ctx: &IcStampCtx) -> bool {
+    junction_partition && ic_ctx.cc.is_none() && junction_check_mode().0 & 4 != 0 && floor_extrap_on()
+}
+
+#[cfg(not(test))]
+#[inline]
+fn floor_extrap_on() -> bool {
+    true
+}
+
+/// Test builds: `W3T5_FLOOR_PLAIN` set restores the plain floor commit, so
+/// one build measures both.
+#[cfg(test)]
+fn floor_extrap_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("W3T5_FLOOR_PLAIN").is_err())
+}
+
+/// W3-T5: the Richardson extrapolation of a backward Euler pair (the one
+/// step over `h` and the two halves), second order: `2 fine - coarse` on
+/// every node, charge and series current. Committed as one step (no half,
+/// no fine end), as the plain floor step was.
+fn extrapolate_be(coarse: StepResult, fine: StepResult, shape_n: usize) -> StepResult {
+    let mut ex = fine;
+    for k in 0..shape_n {
+        ex.x[k] += ex.x[k] - coarse.x[k];
+    }
+    for i in 0..ex.vc.len() {
+        ex.vc[i] += ex.vc[i] - coarse.vc[i];
+        ex.i[i] += ex.i[i] - coarse.i[i];
+    }
+    ex
+}
+
 fn extrapolate_trbdf2(coarse: StepResult, fine: StepResult, vc0: &[f64], shape_n: usize) -> StepResult {
     let g = TRBDF2_GAMMA;
     let k = 1.0 / (g * (2.0 - g));
