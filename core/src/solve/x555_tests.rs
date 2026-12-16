@@ -1512,3 +1512,36 @@ fn stepped_555_on_a_cell_rail_follows_its_draw_between_rail_solves() {
     assert!(high.abs() < 1.0 && low.abs() < 1.0, "the rail runs off the hand between rail solves: high {high:+.3} uV, low {low:+.3} uV");
 }
 
+
+/// BATRAIL20 (cause B): forceStepped 77's and 78's OUT-high intervals hold no
+/// error first order in the timing partition's step. The watching replan
+/// stepped against the chord of the last step's rail (EDGE4's line) in place
+/// of the R124 segment the rail loop had just solved, and the timing
+/// capacitor charged toward a rail off by `u'' h` through each step: per
+/// phase -2.36/-0.82/-0.15 ns on 78 at 20/10/4 us steps, +3.95/+1.92/+0.54
+/// on 77. With `e(h) = a h + b h^2`, `a h = (4 e(h) - e(2h)) / 2` at 10 us.
+#[test]
+fn stepped_555_on_a_cell_high_phase_error_is_not_first_order_in_the_step() {
+    use super::stepped::PLAN_H_CAP;
+    for (name, prog, b) in [("77", P77, &B77), ("78", P78, &B78)] {
+        let h = hand(prog);
+        let truth = truth_from(b, &h, 0.1, false);
+        let high = |cap: f64| {
+            PLAN_H_CAP.with(|c| c.set(cap));
+            let e = edges_with(prog, 1e-3, 0.1, |o| o.force_stepped = true);
+            PLAN_H_CAP.with(|c| c.set(0.0));
+            let (mut sum, mut n) = (0.0, 0);
+            for i in 2..e.len().min(truth.len()) {
+                if e[i].1 == 0.0 {
+                    sum += (e[i].0 - e[i - 1].0) - (truth[i].0 - truth[i - 1].0);
+                    n += 1;
+                }
+            }
+            sum / n as f64
+        };
+        let (e20, e10) = (high(20e-6), high(10e-6));
+        let first = (4.0 * e10 - e20) / 2.0;
+        eprintln!("{name}: OUT-high error {:+.3} ns at 20 us, {:+.3} ns at 10 us; first-order part at 10 us {:+.3} ns", e20 * 1e9, e10 * 1e9, first * 1e9);
+        assert!(first.abs() < 0.15e-9, "{name}: an OUT-high error first order in the step: {:+.3} ns at 10 us", first * 1e9);
+    }
+}

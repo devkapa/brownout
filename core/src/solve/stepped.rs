@@ -7144,10 +7144,18 @@ impl SteppedSolver {
         // plan under the table it took.
         let held_table: std::cell::OnceCell<Vec<digital::power::PowerHold>> = std::cell::OnceCell::new();
         let mut step_taken: Vec<(usize, digital::power::PowerHold)> = Vec::new();
-        // EDGE4: the rail as a line through the step, for the replan that set it.
-        let lin = self.rail_lin.filter(|l| l.0 == p_idx && l.1 .1 == part.t && voltages[l.1 .0].to_bits() == l.1 .2.to_bits() && cc.is_none()).map(|l| l.1);
         // BATRAIL16: on a cell's R124 segment the trial steps against the rail as the segment moves it.
-        let seg_c = self.rail_seg.clone().filter(|_| part.hub && lin.is_none() && cc.is_none() && exact.is_none());
+        let seg_c = self.rail_seg.clone().filter(|_| part.hub && cc.is_none() && exact.is_none());
+        // EDGE4: the rail as a line through the step, for the replan that
+        // set it, where no segment carries the rail. BATRAIL20: a segment
+        // the rail loop just solved at this commit is the rail's own path
+        // through the step; the line (the chord of the last step's rail,
+        // its slope half a step old) replaced it at every watching
+        // replan, and the timing capacitor charged toward a rail off by
+        // `u'' h` through each step: per phase an error first order in
+        // `h` (78's OUT-high -2.36/-0.82/-0.15 ns at 20/10/4 us steps,
+        // 77's +3.95/+1.92/+0.54).
+        let lin = self.rail_lin.filter(|l| l.0 == p_idx && l.1 .1 == part.t && voltages[l.1 .0].to_bits() == l.1 .2.to_bits() && cc.is_none() && seg_c.is_none()).map(|l| l.1);
         let mut ic_ctx = IcStampCtx { now: part.t, drivers, ics, node_owner, bnd: Bnd::new(voltages).with_holds(holds).with_lin(lin).with_seg(rail.zip(seg_c.as_ref())), ramps, keep_lu, exact, cc, p_idx, iterated: part.iterated_on(cc.is_some()), free_supply: part.holds_free_ic_supply, slides: slide_ok, rail, entry_floor: None };
 
         let supply_reach = traces.iter().filter(|tr| tr.t1 > part.t + 1e-15).map(|tr| tr.t1 - part.t).fold(f64::INFINITY, f64::min);
@@ -7156,6 +7164,13 @@ impl SteppedSolver {
         let start_state = (part.h, part.changing, part.cc_exited);
         self.plan_start.insert(p_idx, start_state);
         let mut h = part.h.min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        #[cfg(test)]
+        {
+            let c = PLAN_H_CAP.with(|c| c.get());
+            if c > 0.0 {
+                h = h.min(c);
+            }
+        }
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
         #[cfg(test)]
@@ -9013,6 +9028,9 @@ pub(crate) const EDGE_DRIFT_SPAN: f64 = 4.0;
 thread_local! { /// EDGE3 test counter: trials planned again because they read a replanned
     /// partition as a supply ([`SteppedSolver::replan_dependents`]).
     pub(crate) static DEPENDENT_REPLANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// Test switch (BATRAIL20): caps every planned step's `h` (0: off).
+#[cfg(test)]
+thread_local! { pub(crate) static PLAN_H_CAP: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) }; }
 #[cfg(test)]
 thread_local! { pub(crate) static EDGE_OFF: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
