@@ -304,6 +304,15 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   3.500000 V, input 0.288235 A = 3.5^2 / 10 / (0.85 x 5). Classic is 972 W0 off in volts and 1000 W0 in amps
   (ship-logs/w3x probe-lag.mts STEP=uvlo). No gate-1 case reaches the band. Behind a current-limited supply the band
   is what gives the part a static operating point (D3; `w3x_limited_psu_buck_reaches_its_dropout_operating_point`).
+- **W3X6, the legacy `dcdc_converter` behind a supply that cannot carry it, no input capacitance (D3).** No DROPOUT,
+  so no static point: on at the setpoint, the limit collapses the input to the turn-off, off, the rail back at the
+  setpoint at once, a lock-out cycle with no time scale. The core takes its Filippov average, the two-state slide
+  (R113, W3-G2's hold): exact mode's CC entry lands on the turn-off's jump and holds REG with OFF, the duty fitted
+  so the input sits on the turn-off. The hold's law is the kind's own average (`DeviceKernel::eval_held`): output
+  `a vout`, draw `vout |x| / (eta V_i)` at REG's share `a` (the generic blend of `V_o = vout` with OFF's `x = 0`
+  mixed volts with amps and had no duty on the turn-off). 12 V / 0.2 A into 10 ohm: input 2.000 V, supply
+  0.2000 A, `a` = 0.136, output 0.680 V, at every cadence
+  (`w3x_limited_psu_legacy_no_cin_slides_on_its_turn_off`). Classic has no static point there (D3).
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's

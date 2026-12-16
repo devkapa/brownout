@@ -140,6 +140,16 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn within_solve(&self, _first: bool, _seen: u32, _now: u8, to: u8) -> u8 {
         to
     }
+    /// W3X6: the law under a hold (W3-G2) between `regime` and `to`, `duty`
+    /// the share of `to`, added into `out`, where the kind's own Filippov
+    /// average is not the generic blend `(1 - duty) eval(regime) + duty
+    /// eval(to)`: a row that is one regime's constraint on an internal
+    /// unknown (a converter's `V_o = vout` against OFF's `x = 0`) blends
+    /// volts with amps. `false` (the default) takes the generic blend.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_held(&self, _v: &[f64], _st: &Self::State, _regime: u8, _to: u8, _duty: f64, _want: Want, _out: &mut Eval) -> bool {
+        false
+    }
     /// W3R5 item 3: the device's thermal drive at its terminal voltages `v`
     /// under `regime`, where classic's formula is not `sum v_k i_k` (the
     /// regulators: SE:8213); `None` takes that sum (N11 item 2, D-K 1.3).
@@ -250,6 +260,9 @@ impl<K: DeviceKernel> Placed<K> {
     /// it (W3-G2): a smooth kind is the plain `eval` (the test folds away).
     #[inline(always)]
     fn eval_k(&self, v: &[f64], st: &K::State, regime: u8, want: Want, out: &mut Eval) {
+        if K::REGIMES > 1 && self.duty > 0.0 && self.k.eval_held(v, st, regime, self.duty_to, self.duty, want, out) {
+            return;
+        }
         self.k.eval(v, st, regime, want, out);
         if K::REGIMES > 1 && self.duty > 0.0 {
             let mut o = Eval::ZERO;
@@ -607,6 +620,14 @@ impl<K: DeviceKernel> Placed<K> {
     /// hold's fit drives it to 0).
     pub(crate) fn distance_at(&self, x: &[f64], bnd: &Bnd) -> f64 {
         let v = self.voltages(x, bnd);
+        let mut out = [0.0; SWITCHING_MAX];
+        self.k.switching(&v[..K::T], &self.state, self.regime, &mut out);
+        out[0]
+    }
+
+    /// W3X6: [`Self::distance_at`] at the published `voltages`.
+    pub(crate) fn distance_global(&self, voltages: &[f64]) -> f64 {
+        let v = self.voltages_global(voltages);
         let mut out = [0.0; SWITCHING_MAX];
         self.k.switching(&v[..K::T], &self.state, self.regime, &mut out);
         out[0]
@@ -1853,6 +1874,19 @@ impl KernelSet {
                 p.set_held(h);
             }
         });
+    }
+
+    /// W3X6: regime device `device`'s first boundary distance at the
+    /// published `voltages` (a hub's slide fits its hold's duty on it).
+    pub(crate) fn distance_global(&self, device: u32, voltages: &[f64]) -> Option<f64> {
+        #[allow(unused_mut)]
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = Some(p.distance_global(voltages));
+            }
+        });
+        out
     }
 
     /// W3-G2: regime device `device`'s first boundary distance at `x` and

@@ -4707,6 +4707,25 @@ impl SteppedSolver {
         Some(out)
     }
 
+    /// W3X5: partition `p`'s regime devices as `(device, held regime)`.
+    pub(crate) fn kernel_devices(&self, p: usize) -> Option<Vec<(u32, crate::solve::regime::Held)>> {
+        Some(self.partitions.get(&p).filter(|part| part.regimes)?.shape.kernels.as_ref()?.regime_devices())
+    }
+
+    /// W3X5: holds `h` (a regime, the one it alternates with and the duty)
+    /// for regime device `device` of partition `p`.
+    pub(crate) fn hold_kernel(&mut self, p: usize, device: u32, h: crate::solve::regime::Held) {
+        if let Some(set) = self.partitions.get_mut(&p).and_then(|part| part.shape.kernels.as_mut()) {
+            set.set_held(device, h);
+        }
+    }
+
+    /// W3X6: regime device `device` of partition `p`: its first boundary
+    /// distance at the published `voltages`.
+    pub(crate) fn kernel_distance(&self, p: usize, device: u32, voltages: &[f64]) -> Option<f64> {
+        self.partitions.get(&p)?.shape.kernels.as_ref()?.distance_global(device, voltages)
+    }
+
     /// W3X5: puts back regimes [`Self::kernel_regimes`] took.
     pub(crate) fn restore_kernel_regimes(&mut self, p: usize, regimes: &[crate::solve::regime::Held]) {
         if let Some(set) = self.partitions.get_mut(&p).and_then(|part| part.shape.kernels.as_mut()) {

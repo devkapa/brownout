@@ -16,6 +16,8 @@
 //!    at its limit; with and without a 100 uF input capacitor.
 //! 7. The legacy converter behind the same supply (no DROPOUT, so no point):
 //!    a clean lockout cycle, the supply never past its limit, no stall.
+//! 8. The same with no input capacitance: the two-state slide on the 2 V
+//!    turn-off (W3X6).
 
 use crate::engine::Engine;
 use crate::kinds;
@@ -213,10 +215,38 @@ fn w3x_limited_psu_legacy_locks_out_cleanly() {
     legacy_cycle(Some(100e-6));
 }
 
+/// 8. W3X6: the legacy converter behind the 12 V / 0.2 A supply with no input
+///    capacitance. The lock-out cycle has no time scale (on at the setpoint,
+///    the limit collapses the input to the 2 V turn-off, off, back at 12 V at
+///    once), so the core takes its Filippov average, the two-state slide
+///    (R113, W3-G2's hold): REG held with OFF, the input on the turn-off, the
+///    supply at its limit and the on share `a` where the averaged draw
+///    `vout |x| / (eta V_i)` (OFF draws nothing, and `x = a x_on`) meets it:
+///    `a vout^2 / (10 eta 2) = 0.2`, a = 0.136, the output `a vout`.
 #[test]
-#[ignore = "open (W3X3): with no input capacitance the cycle has no time scale; the lock-out at 2 V puts the rail back at 12 V and the part on in the same instant, and the core settles CV at the 0.2456 A draw. Needs a two-state slide (R113 / W3-C5's rail_ic_power_chatter); NOTES"]
-fn w3x_limited_psu_legacy_no_cin_never_passes_the_limit() {
-    legacy_cycle(None);
+fn w3x_limited_psu_legacy_no_cin_slides_on_its_turn_off() {
+    let a = 0.2 * 10.0 * 0.85 * 2.0 / 25.0;
+    for host in HOST_CADENCES {
+        let mut e = Engine::load(&limited(LEGACY, None)).unwrap_or_else(|err| panic!("loads: {err:?}"));
+        let mut t = 0.0;
+        for n in 0..10_000 {
+            t = if host > 0.0 { t + host } else { e.next_event_time().min(0.01).max(t + 1e-6) };
+            let wall = std::time::Instant::now();
+            e.advance(t).unwrap_or_else(|err| panic!("host {host}: advances at {t:e}: {err:?}"));
+            if n == 0 {
+                eprintln!("host {host}: first advance (to {t:e}) {:.3} s wall", wall.elapsed().as_secs_f64());
+            }
+            let (is, v1, v2, r) = (supply_current(&e), e.voltages()[1], e.voltages()[2], reg_of(&mut e));
+            assert!(is <= 0.2 + w0_i(0.2), "host {host}: the supply delivers {is} A past its limit at {t:e}");
+            assert!((v1 - 2.0).abs() <= w0(2.0), "host {host}: input {v1} V at {t:e}, the 2 V turn-off");
+            assert!((is - 0.2).abs() <= w0_i(0.2), "host {host}: the supply at {is} A at {t:e}, its 0.2 A limit");
+            assert!((v2 - a * 5.0).abs() <= w0(a * 5.0), "host {host}: output {v2} V at {t:e}, the slide's {} V", a * 5.0);
+            assert_eq!(r, 0.0, "host {host}: REG held with OFF at {t:e}");
+            if t >= 0.02 || (n >= 20 && host >= 0.1) {
+                break;
+            }
+        }
+    }
 }
 
 fn legacy_cycle(cin: Option<f64>) {
