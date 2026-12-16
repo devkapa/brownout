@@ -3359,13 +3359,16 @@ fn static_window(
     let probe_ctx = IcStampCtx { bnd: ic_ctx.bnd.with_holds(&table), ..*ic_ctx };
     let mut solve = |tau: f64, x_from: &[f64], ctx: &IcStampCtx, iters: &mut u64| solve_step_noting(shape, live_params, tau, vc0, x_from, i_prev, Method::Be, iters, ctx, t0 + tau, false, None);
     // How far past its window's edge each free chip's held supply is,
-    // signed, less Newton's tolerance there: the farthest. Powered at the
-    // start, past either edge; off, inside the window. The tolerance keeps
-    // the verdict at the located instant clear of Newton's own stopping
-    // error: a powered supply landed within it of the floor stopped on
-    // either side of it by warm start (5.9e-6 V and 4.0e-5 V apart on the
-    // pulse-fed gate), and the free solve there read the chip powered on
-    // one side and starving on the other at the same instant.
+    // signed, less Newton's absolute tolerance: the farthest. Powered at
+    // the start, past either edge; off, inside the window. RAMP20 (c): the
+    // margin was Newton's whole tolerance there (NEWTON_REL of the supply,
+    // 4.3 mV at an LS floor), against a powered supply landed either side
+    // of the floor by warm start (5.9e-6 V and 4.0e-5 V apart on the
+    // pulse-fed gate) whose free solve read the chip powered on one side
+    // and starving on the other; it let a freed slide run powered up to
+    // 4.3 mV under its floor, 4.5 ns of the ramp. A free solve that stops
+    // powered past the edge now takes the chip as alternating
+    // (`hold_around`).
     let past = |x: &[f64]| {
         gated
             .iter()
@@ -3373,7 +3376,7 @@ fn static_window(
             .map(|(&(_, ic), &on)| {
                 let (lo, hi) = digital::levels::power_window(ic);
                 let s = supply(x, ic);
-                let tol = newton::NEWTON_ABS + newton::NEWTON_REL * s.abs();
+                let tol = newton::NEWTON_ABS;
                 if on {
                     (lo - s).max(s - hi) - tol
                 } else {
@@ -3425,16 +3428,6 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
     use crate::solve::hold;
     let local = |node: usize| ic_ctx.node_owner.get(&node).is_some_and(|&(p, _)| p == ic_ctx.p_idx);
     let gated: Vec<(usize, &digital::IcRecord)> = ic_ctx.ics.iter().filter(|(_, ic)| local(ic.vcc.node) || local(ic.gnd.node)).map(|(d, ic)| (*d, ic)).collect();
-    let mut flips = hold::Flips::new(gated.len());
-    match solve(ic_ctx, Some((&gated, &mut flips))) {
-        Ok(solved) => return Ok((solved, None)),
-        Err(StepError::NoConverge) => {}
-        Err(err) => return Err(err),
-    }
-    let a: Vec<usize> = flips.alternating();
-    if a.is_empty() {
-        return Err(StepError::NoConverge);
-    }
     let supply = |x: &[f64], ic: &digital::IcRecord| {
         let v = |node: usize| match ic_ctx.node_owner.get(&node) {
             Some(&(p, l)) if p == ic_ctx.p_idx => x[l],
@@ -3442,6 +3435,32 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
         };
         v(ic.vcc.node) - v(ic.gnd.node)
     };
+    let mut flips = hold::Flips::new(gated.len());
+    let mut stood: Option<StepResult> = None;
+    let a: Vec<usize> = match solve(ic_ctx, Some((&gated, &mut flips))) {
+        // RAMP20 (d): Newton stops once its update is inside its tolerance
+        // (NEWTON_REL of the supply, 4.3 mV at an LS floor), with each free
+        // chip's verdict read at the iterate before that update. A last
+        // update that carried a powered chip's supply out of its window
+        // stopped there as converged, powered: the ramped pulse-fed gate,
+        // unable to slide, was held 0.5 ns after its supply met the floor
+        // and freed 0.5 ns before (0.34 mV under it, powered). Such a chip
+        // starves itself at the solution: the procedure takes it as one
+        // whose verdict alternates.
+        Ok(solved) => {
+            let stale: Vec<usize> = (0..gated.len()).filter(|&k| ic_ctx.bnd.hold(gated[k].0).is_free() && flips.last(k) == Some(true) && !digital::power::powered(gated[k].1, supply(&solved.x, gated[k].1), 0.0)).collect();
+            if stale.is_empty() {
+                return Ok((solved, None));
+            }
+            stood = Some(solved);
+            stale
+        }
+        Err(StepError::NoConverge) => flips.alternating(),
+        Err(err) => return Err(err),
+    };
+    if a.is_empty() {
+        return Err(StepError::NoConverge);
+    }
     let mut table: Vec<digital::power::PowerHold> = ic_ctx.bnd.holds.to_vec();
     let top = gated.iter().map(|g| g.0).max().unwrap_or(0);
     if table.len() <= top {
@@ -3454,7 +3473,9 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
     for &k in &a {
         table[gated[k].0] = hold::probe(true);
     }
-    let Some(on) = under(&table, None) else { return Err(StepError::NoConverge) };
+    // A stale verdict the procedure does not confirm (held powered, the
+    // chip carries itself) leaves the solve as it stood.
+    let Some(on) = under(&table, None) else { return stood.map(|s| (s, None)).ok_or(StepError::NoConverge) };
     let starving: Vec<(usize, f64)> = a
         .iter()
         .map(|&k| gated[k])
@@ -3462,7 +3483,7 @@ fn hold_around(ic_ctx: &IcStampCtx, solve: &mut dyn FnMut(&IcStampCtx, Option<No
         .map(|(d, ic)| (d, supply(&on.x, ic)))
         .collect();
     if starving.is_empty() {
-        return Err(StepError::NoConverge);
+        return stood.map(|s| (s, None)).ok_or(StepError::NoConverge);
     }
     for &k in &a {
         table[gated[k].0] = ic_ctx.bnd.hold(gated[k].0);

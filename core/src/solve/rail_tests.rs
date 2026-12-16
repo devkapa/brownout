@@ -12000,8 +12000,13 @@ fn a_gate_fed_from_a_resolved_pulse_ramp_slides_and_holds_from_where_its_supply_
 /// 51 holds in one episode each shorter than a host step (W1c point 1a,
 /// R51, R54), where the midpoint waveform runs (ship-logs/ramp/NOTES.md,
 /// RAMP18).
+/// RAMP19 (a) and RAMP20 (b) take the counts to 101 and 100 at both host
+/// steps. RAMP20 (c), (d): the exit and the hold now land 4.627e-11 s
+/// before, 4.633e-11 s after and 4.627e-11 s before `p*`: the free solve's
+/// supply there sits 4.4e-5 V off the hand reference (the two-state solve,
+/// pinned at the floor, meets it: the entry is exact).
 #[test]
-#[ignore = "RAMP18 open: slide exit 4.5 ns early, hold +-0.5 ns, 13 holds a low phase, 20 ms steps fail at 0.34 s"]
+#[ignore = "RAMP20 open: slide exit and hold within 4.6e-11 s of p*, not 2e-12 (a 4.4e-5 V offset of the free solve)"]
 fn a_gate_fed_from_a_resolved_pulse_ramp_leaves_its_slide_and_hold_where_its_supply_meets_the_floor() {
     let i_on = 4.275 / (4.275 / 0.032 + 60.0);
     let p_star = 4.275 + 30.0 * i_on;
