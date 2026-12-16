@@ -296,9 +296,13 @@ describe("isOpenHighPin — classic's IC_OPEN_HIGH_PINS membership, imported dir
   it("matches the known open-high pins", () => {
     expect(isOpenHighPin("74ls47", "lt_n")).toBe(true);
     expect(isOpenHighPin("74ls47", "rbi_n")).toBe(true);
-    expect(isOpenHighPin("cd4511", "bl_n")).toBe(true);
-    expect(isOpenHighPin("74hc74", "pre1_n")).toBe(true);
-    expect(isOpenHighPin("74hc74", "clr2_n")).toBe(true);
+  });
+
+  it("is false for CMOS control pins, which have no on-chip pull-up", () => {
+    expect(isOpenHighPin("cd4511", "bl_n")).toBe(false);
+    expect(isOpenHighPin("74hc74", "pre1_n")).toBe(false);
+    expect(isOpenHighPin("74hc74", "clr2_n")).toBe(false);
+    expect(isOpenHighPin("cd4017", "reset")).toBe(false);
   });
 
   it("is false for every other kind/pin, including W1a's own kinds", () => {

@@ -28,9 +28,9 @@ const GLYPH: Record<number, string> = { 0: "abcdef", 1: "bc", 2: "abdeg", 3: "ab
 
 interface Controls {
   bcd: number;
-  /** false = LOW. `undefined` leaves the pin open (lt_n and bl_n read HIGH by themselves). */
-  lt?: boolean;
-  bl?: boolean;
+  /** false = LOW. Default HIGH (tied inactive); "open" leaves the pin open, where (CMOS, no pull-up) it floats. */
+  lt?: boolean | "open";
+  bl?: boolean | "open";
   le: boolean;
 }
 
@@ -47,8 +47,8 @@ function build(ctl: Controls): SimCircuit {
     wires.push(wire("vsrc", "neg", `sw_${pin}`, "b"), wire("vsrc", "pos", `sw_${pin}`, "c"), wire(`sw_${pin}`, "com", id, pin));
   };
   (["a", "b", "c", "d"] as const).forEach((pin, bit) => drive("u1", pin, (ctl.bcd >> bit & 1) === 1));
-  drive("u1", "lt_n", ctl.lt);
-  drive("u1", "bl_n", ctl.bl);
+  drive("u1", "lt_n", ctl.lt === "open" ? undefined : ctl.lt ?? true);
+  drive("u1", "bl_n", ctl.bl === "open" ? undefined : ctl.bl ?? true);
   drive("u1", "le", ctl.le);
   for (const seg of SEGMENTS) {
     components.push(part(`r_${seg}`, "resistor", ["a", "b"], { resistance: 100000 }));
@@ -61,8 +61,8 @@ function build(ctl: Controls): SimCircuit {
 function positions(ctl: Controls) {
   const out: { componentId: string; params: Record<string, number> }[] = [];
   (["a", "b", "c", "d"] as const).forEach((pin, bit) => out.push({ componentId: `sw_${pin}`, params: { position: ctl.bcd >> bit & 1 } }));
-  if (ctl.lt !== undefined) out.push({ componentId: "sw_lt_n", params: { position: ctl.lt ? 1 : 0 } });
-  if (ctl.bl !== undefined) out.push({ componentId: "sw_bl_n", params: { position: ctl.bl ? 1 : 0 } });
+  if (ctl.lt !== "open") out.push({ componentId: "sw_lt_n", params: { position: ctl.lt ?? true ? 1 : 0 } });
+  if (ctl.bl !== "open") out.push({ componentId: "sw_bl_n", params: { position: ctl.bl ?? true ? 1 : 0 } });
   out.push({ componentId: "sw_le", params: { position: ctl.le ? 1 : 0 } });
   return out;
 }
@@ -109,10 +109,16 @@ describe("cd4511 on the core: decode", () => {
     }
   });
 
-  it("an open lt_n and bl_n read HIGH, so the display is neither lamp-tested nor blanked", () => {
-    const core = loadCore({ bcd: 8, le: false });
-    core.advance(2 * T);
-    expect(SEGMENTS.every((s) => lit(core, s))).toBe(true);
+  it("an open lt_n and bl_n float (CMOS, no on-chip pull-up), and the core's first read of them is classic's", () => {
+    // Only the first read is compared: how the two engines follow a floating
+    // cd4511 control across later 10 ms buckets is reported separately.
+    const ctl: Controls = { bcd: 1, le: false, lt: "open", bl: "open" };
+    const core = loadCore(ctl);
+    const classic = new SimEngine();
+    classic.load(build(ctl));
+    core.advance(5e-3);
+    classic.step(5e-3);
+    for (const seg of SEGMENTS) expect(core.digitalState[`u1/${seg}`], seg).toBe(classic.digitalState[`u1/${seg}`]);
   });
 });
 

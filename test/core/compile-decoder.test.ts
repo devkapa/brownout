@@ -97,7 +97,7 @@ describe.each(cd4511Parts.map((p) => [p.uid, p] as const))("cd4511 %s", (_uid, p
     expect(dev.params.slice(13).map((s) => Math.round(s * 1e12) / 1e3)).toEqual([660, 520, 400, 350, 150, 250]);
   });
 
-  it("pins are by id in the fixed order, openHigh exactly for lt_n and bl_n (IC_OPEN_HIGH_PINS), open as classic says", () => {
+  it("pins are by id in the fixed order, none openHigh (CMOS: no on-chip pull-ups), open as classic says", () => {
     const { vccPin, gndPin } = supplyPinsForComponent(comp);
     const ids = [vccPin!, gndPin!, ...LOGIC_PINS];
     const isOpenPin = (id: string) => (engine as unknown as { _isOpenPin(c: string, p: string): boolean })._isOpenPin("u1", id);
@@ -105,7 +105,7 @@ describe.each(cd4511Parts.map((p) => [p.uid, p] as const))("cd4511 %s", (_uid, p
       expect(pin.openHigh, ids[i]).toBe(IC_OPEN_HIGH_PINS.cd4511?.has(ids[i]!) ?? false);
       expect(pin.open, ids[i]).toBe(isOpenPin(ids[i]!));
     });
-    expect(IC_OPEN_HIGH_PINS.cd4511).toEqual(new Set(["lt_n", "bl_n"]));
+    expect(IC_OPEN_HIGH_PINS.cd4511).toBeUndefined();
   });
 
   it("FLOATING_INPUT matches classic's open-pin rule on every logic pin, and OPEN_COLLECTOR is never set (push-pull)", () => {

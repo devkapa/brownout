@@ -497,8 +497,8 @@ export interface DeviceContext {
     power: IcPowerInfo,
   ): boolean;
   /**
-   * logicHigh, except pins listed in IC_OPEN_HIGH_PINS resolve
-   * deterministically HIGH when unconnected (on-chip pull-ups).
+   * The same read as logicHigh: an open pin reads HIGH on a bipolar-TTL part
+   * or with an on-chip pull-up (IC_OPEN_HIGH_PINS), and floats otherwise.
    */
   logicHighH(
     comp: DeviceComponent,

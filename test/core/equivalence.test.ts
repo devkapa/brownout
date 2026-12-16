@@ -501,10 +501,16 @@ function findUniqueAnchorIndex(a: readonly CycleSample[], b: readonly CycleSampl
  *   to this list without re-deriving these numbers and either fixing the
  *   underlying step-grid sensitivity or choosing a projection/anchor that
  *   sidesteps it.
+ * - 05-register-bus-adder: its 74LS173 loads a constant from tied D pins
+ *   and the adder sums constants, so every clock cycle has the same state.
+ *   Its only cycle-to-cycle differences came from the 74LS245's eight open
+ *   bus pins (a5-a8, b5-b8) reading the floating-noise hash; open TTL inputs
+ *   now read HIGH, as real TTL does, so no cycle is unique and there is no
+ *   anchor. Two classic runs of a constant state cannot disagree on cycle
+ *   alignment; add it back once the fixture clocks something that changes.
  */
 const DIGITAL_ALIGNMENT_FIXTURES: ReadonlyArray<{ name: string; durationS: number }> = [
   { name: "03-ne555-74ls161-counter-7seg", durationS: 1.2 },
-  { name: "05-register-bus-adder", durationS: 4.0 },
 ];
 
 const REFINED_FIXED_STEP_S = 5e-4;

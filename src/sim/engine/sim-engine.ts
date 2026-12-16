@@ -41,7 +41,7 @@ import {
 } from "./elements.js";
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
-import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, pulseVoltage } from "./digital.js";
+import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, openInputReadsHigh, pulseVoltage } from "./digital.js";
 import { ARDUINO_IO_PINS, type PinEvent } from "./arduino.js";
 import { type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, mcuFactory } from "./mcu.js";
 import { type I2cDevice, Ssd1306 } from "./i2c-devices.js";
@@ -6568,6 +6568,17 @@ export class SimEngine {
   }
 
   /**
+   * How an open (undriven) pin reads: HIGH on a bipolar-TTL part or a pin with
+   * an on-chip pull-up (openInputReadsHigh), otherwise the floating model on
+   * the pin's open key. Every open-pin read and the floating pull's target go
+   * through here, so a pin's voltage and its logic read agree.
+   */
+  private _openLogicHigh(comp: SimComponent, pinId: string, power: IcPowerInfo): boolean {
+    if (openInputReadsHigh(comp.kind, pinId, power.specs?.logic_family)) return true;
+    return this._floatingLogicHigh(comp, pinId, power);
+  }
+
+  /**
    * hash32(`${compId}:${pinId}:${bucket}`) normalised, memoised per pin: it
    * only changes with the 10 ms bucket, and rebuilding the string and hash on
    * every read of every open input was a top cost on logic boards.
@@ -6591,7 +6602,7 @@ export class SimEngine {
   }
 
   private _logicHigh(comp: SimComponent, pinId: string, x: Float64Array, power: IcPowerInfo): boolean {
-    if (this._isOpenPin(comp.id, pinId)) return this._floatingLogicHigh(comp, pinId, power);
+    if (this._isOpenPin(comp.id, pinId)) return this._openLogicHigh(comp, pinId, power);
     const v = this._vAt(x, this._pinNode(comp.id, pinId)) - power.gnd;
     if (v >= power.thresholds.vih) return true;
     if (v <= power.thresholds.vil) return false;
@@ -6599,13 +6610,11 @@ export class SimEngine {
   }
 
   /**
-   * Like _logicHigh but respects IC_OPEN_HIGH_PINS: pins listed there resolve
-   * deterministically HIGH when unconnected, instead of using the floating model.
-   * Use for direct pin reads on ICs whose control inputs have on-chip pull-ups.
+   * The same read as _logicHigh, which now reads every open pin by its family
+   * and IC_OPEN_HIGH_PINS. Kept as its own entry point for the device models
+   * that name it.
    */
   private _logicHighH(comp: SimComponent, pinId: string, x: Float64Array, power: IcPowerInfo): boolean {
-    const openHighPins = IC_OPEN_HIGH_PINS[comp.kind];
-    if (openHighPins?.has(pinId) && this._isOpenPin(comp.id, pinId)) return true;
     return this._logicHigh(comp, pinId, x, power);
   }
 
@@ -6634,7 +6643,7 @@ export class SimEngine {
     power: IcPowerInfo,
     commit: boolean,
   ): boolean {
-    if (this._isOpenPin(comp.id, pinId)) return this._floatingLogicHigh(comp, pinId, power);
+    if (this._isOpenPin(comp.id, pinId)) return this._openLogicHigh(comp, pinId, power);
 
     const v = this._vAt(x, this._pinNode(comp.id, pinId)) - power.gnd;
     const vi = power.specs?.v_input;
@@ -6678,15 +6687,13 @@ export class SimEngine {
     commit = false,
   ): Record<string, number> {
     const useSchmitt = power.specs?.v_input?.v_t_plus != null;
-    const openHighPins = IC_OPEN_HIGH_PINS[comp.kind];
     const pinV: Record<string, number> = {};
     for (const p of comp.pins) {
       let high: boolean;
-      if (openHighPins?.has(p.id) && this._isOpenPin(comp.id, p.id)) {
-        // Pin has an internal pull-up on the physical chip: resolve HIGH
-        // deterministically when left unconnected rather than using the
-        // seeded TTL floating model which can randomly assert active-low controls.
-        high = true;
+      if (this._isOpenPin(comp.id, p.id)) {
+        // An open pin reads by its family (and on-chip pull-ups), before the
+        // Schmitt branch, as classic always has for pull-up pins.
+        high = this._openLogicHigh(comp, p.id, power);
       } else if (useSchmitt) {
         high = this._schmittLogicHigh(comp, p.id, x, power, commit);
       } else {
@@ -6729,7 +6736,8 @@ export class SimEngine {
       if (openHighPins?.has(pin.id)) continue;
       const node = this._pinNode(comp.id, pin.id);
       if (node < 0) continue;
-      const high = this._floatingLogicHigh(comp, pin.id, power);
+      // A TTL input pulls its open pin up; a CMOS one drifts (floating model).
+      const high = this._openLogicHigh(comp, pin.id, power);
       const target = power.gnd + (high ? power.vSupply : 0);
       this.mna.add(node, node, g);
       this.mna.addB(node, target * g);

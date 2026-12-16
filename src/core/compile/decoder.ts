@@ -9,9 +9,8 @@
  * `PINS_CD4511`). The pins are looked up by id, so the order costs nothing at the record boundary.
  *
  * FLOATING_INPUT is `isFloatingInput` over classic's role table (`lt_n`/`bl_n`/`le` are controls and `a`-`d` inputs,
- * so a floating one gets the hashed pull; `lt_n` and `bl_n` additionally carry OPEN_HIGH from `IC_OPEN_HIGH_PINS`
- * through `buildPinRecord`, which makes an open one read HIGH). `le` is not in that set: an open `le` is hashed
- * 50/50 per 10 ms bucket exactly as classic reads it (Q-O12). OPEN_COLLECTOR is never set: the segments are
+ * so a floating one gets the hashed pull). None of them carries OPEN_HIGH: the CD4511 is CMOS with no on-chip
+ * pull-ups, so an open `lt_n`, `bl_n` or `le` is hashed 50/50 per 10 ms bucket exactly as classic reads it. OPEN_COLLECTOR is never set: the segments are
  * push-pull.
  *
  * DIGITAL SLOTS are the seven segment pins, `<id>/a_out` to `<id>/g_out`, which is classic's `setDigitalState` key

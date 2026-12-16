@@ -33,7 +33,7 @@ pub fn read(ic: &IcRecord, power: &IcPower, pin: &IcPin, v_pin: f64, t: f64, sch
 
     if let Some((vt_minus, vt_plus)) = power.schmitt {
         if pin.open {
-            return floating::floating_high(pin.open_hash, t, ic.ttl);
+            return floating::open_high(ic, pin, t);
         }
         let v = v_pin - power.v_gnd;
         let next = if v >= vt_plus {
@@ -50,7 +50,7 @@ pub fn read(ic: &IcRecord, power: &IcPower, pin: &IcPin, v_pin: f64, t: f64, sch
     }
 
     if pin.open {
-        return floating::floating_high(pin.open_hash, t, ic.ttl);
+        return floating::open_high(ic, pin, t);
     }
 
     let v = v_pin - power.v_gnd;
@@ -77,7 +77,7 @@ pub fn read_plain_into(ic: &IcRecord, power: &IcPower, voltages: &[f64], t: f64,
     out.extend(ic.logic.iter().map(|pin| {
         if pin.open {
             // `read`'s first branch, then its open branch.
-            pin.open_high || floating::floating_high(pin.open_hash, t, ic.ttl)
+            pin.open_high || floating::open_high(ic, pin, t)
         } else {
             let v = voltages[pin.node] - v_gnd;
             // Most levels are decided by one comparison each and are as
@@ -175,6 +175,32 @@ mod tests {
         let mut state = false;
         assert!(read(&ic, &power, &p, 0.0, 0.0, &mut state));
         assert!(!state, "open-high never touches schmitt state");
+    }
+
+    #[test]
+    fn a_ttl_open_pin_reads_high_in_every_bucket_and_a_cmos_one_floats() {
+        // Bipolar TTL sources current out of an open input, which reads HIGH;
+        // a CMOS open input floats (the 50/50 seeded model). Same key, both reads.
+        let prefix = "u1:1b:".bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        let power = power_plain(0.0, 5.0);
+        let mut p = pin(1, true, false);
+        p.open_hash = prefix;
+        let mut state = false;
+        let mut cmos_lows = 0;
+        for i in 0..100 {
+            let t = i as f64 * 0.01;
+            let ttl = ic_with(true, None);
+            assert!(read(&ttl, &power, &p, 0.0, t, &mut state), "TTL open reads HIGH at t={t}");
+            let mut ttl_one = ttl.clone();
+            ttl_one.logic = vec![p.clone()];
+            let mut out = Vec::new();
+            read_plain_into(&ttl_one, &power, &[0.0, 0.0], t, &mut out);
+            assert_eq!(out, vec![true], "read_plain_into agrees at t={t}");
+            if !read(&ic_with(false, None), &power, &p, 0.0, t, &mut state) {
+                cmos_lows += 1;
+            }
+        }
+        assert!(cmos_lows > 0, "a CMOS open pin is not pinned HIGH");
     }
 
     #[test]

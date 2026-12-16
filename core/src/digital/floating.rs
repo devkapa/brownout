@@ -162,6 +162,14 @@ pub fn floating_high(prefix: u32, t: f64, ttl: bool) -> bool {
     n < p_high
 }
 
+/// `_openLogicHigh` (sim-engine.ts): how an open pin reads. A bipolar-TTL
+/// input sources current out of the pin and reads HIGH; any other family's
+/// open input floats, the coin flip on the pin's open key. (`OPEN_HIGH`, an
+/// on-chip pull-up, is tested by the callers first.)
+pub fn open_high(ic: &IcRecord, pin: &IcPin, t: f64) -> bool {
+    ic.ttl || floating_high(pin.open_hash, t, ic.ttl)
+}
+
 /// `_stampFloatingDigitalInputs`, one pin (spec §1.6, sim-engine.ts:5182-5204):
 /// while powered, an `OPEN` `FLOATING_INPUT` pin that is not `OPEN_HIGH`
 /// (`IC_OPEN_HIGH_PINS` gets no pull at all, `:5196`) gets a Norton pull of
@@ -174,7 +182,8 @@ pub fn pull(ic: &IcRecord, power: &IcPower, pin: &IcPin, t: f64) -> Option<(f64,
         return None;
     }
     let r = if ic.ttl { 1e6 } else { 1e7 };
-    let high = floating_high(pin.open_hash, t, ic.ttl);
+    // The same verdict the read gives, so the pin's voltage and its read agree.
+    let high = open_high(ic, pin, t);
     let target = power.v_gnd + if high { power.vs } else { 0.0 };
     // A sliding chip pulls at its duty too (ruling R92); 1 otherwise.
     Some((power.weight / r, target))
@@ -339,6 +348,21 @@ mod tests {
         let (g, target) = pull(&ic, &power, &pin, 0.0).expect("pulls while powered, open, floating input");
         assert!((g - 1e-6).abs() < 1e-18, "TTL pull is 1/1MOhm");
         assert!((target - 5.0).abs() < 1e-12, "HIGH target is gnd + vS");
+    }
+
+    #[test]
+    fn a_ttl_open_input_is_pulled_high_in_every_bucket() {
+        // The pull's target follows the read: an open TTL input reads HIGH.
+        let ic = ic(true);
+        let power = powered(0.0, 5.0);
+        let mut pin = pin_at(1, true, false);
+        pin.floating_input = true;
+        pin.open_hash = fnv1a("u1:1b:");
+        for i in 0..100 {
+            let t = i as f64 * 0.01;
+            let (_, target) = pull(&ic, &power, &pin, t).expect("pulls");
+            assert!((target - 5.0).abs() < 1e-12, "TTL open input pulled HIGH at t={t}");
+        }
     }
 
     #[test]

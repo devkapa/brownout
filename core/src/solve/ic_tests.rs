@@ -108,6 +108,17 @@ fn ls04(ci: usize, vcc: usize, gnd: usize, pins: [usize; 12], open: [bool; 12], 
     Device { kind: kinds::IC_74LS04, component_index: ci, pins: device_pins, params: ls_ttl_params(io_max, delay), blob }
 }
 
+/// [`ls04`]'s inverter with the TTL family flag cleared: a CMOS input that
+/// floats when open (the 50/50 open-key verdict, flipping at bucket
+/// boundaries). An open TTL input always reads HIGH, so the bucket-boundary
+/// tests below need a CMOS one to see a verdict flip.
+#[allow(clippy::too_many_arguments)]
+fn cmos04(ci: usize, vcc: usize, gnd: usize, pins: [usize; 12], open: [bool; 12], open_hash: [u32; 12], io_max: f64, delay: f64) -> Device {
+    let mut d = ls04(ci, vcc, gnd, pins, open, open_hash, io_max, delay);
+    d.params[ic_param::FAM_FLAGS] = 0.0;
+    d
+}
+
 /// Like [`ls04`], but pin index 1 ("1y") ALSO carries `PIN_FLOATING_INPUT`
 /// in its blob, on top of whatever `open`/`open_hash` the caller gives it —
 /// a pin that is simultaneously output-capable (`combinational::
@@ -544,7 +555,7 @@ fn f_a_bucket_boundary_where_the_open_pin_verdict_flips_resolves_exactly_at_the_
     // Search for a bucket boundary where the golden verdict actually flips,
     // using the real hash (`digital::floating::floating_high`) rather than
     // assuming one.
-    let ttl = true;
+    let ttl = false; // a CMOS input: an open TTL one never flips
     let mut before_bucket = 0u64;
     let mut before_verdict = digital::floating::floating_high(prefix, 0.005, ttl);
     let mut found = None;
@@ -574,7 +585,7 @@ fn f_a_bucket_boundary_where_the_open_pin_verdict_flips_resolves_exactly_at_the_
     opts.start_time = start_time;
     let mut p = program(9, vec![
         source(0, 1, 0, 5.0),
-        ls04(1, 1, 0, [2, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8], [true, false, false, false, false, false, false, false, false, false, false, false], [prefix, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0.008, 0.0),
+        cmos04(1, 1, 0, [2, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8], [true, false, false, false, false, false, false, false, false, false, false, false], [prefix, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0.008, 0.0),
     ]);
     p.options = opts;
     let (mut kernel, all_partitions, all_readers) = build(&p);
@@ -1091,7 +1102,7 @@ fn l_bucket_boundary_reaim_in_a_closed_form_partition_with_an_open_floating_inpu
     // the partition's one capacitor, both on the SAME node), 3..8=the other
     // five gates' outputs (isolated dumps; their A's tie to gnd).
     let prefix = fnv1a("u1:2a:");
-    let ttl = true;
+    let ttl = false; // a CMOS input: an open TTL one never flips
     // Find a real bucket boundary where the golden verdict actually flips
     // (test (f)'s own search loop), so this exercises the real hash, not an
     // assumed one.
@@ -1117,10 +1128,10 @@ fn l_bucket_boundary_reaim_in_a_closed_form_partition_with_an_open_floating_inpu
     let boundary = digital::floating::next_bucket_boundary(start_time);
     assert_eq!(digital::floating::bucket(boundary), b_after);
 
-    // TTL pull: g = 1/1MOhm. tau = C/g = 1e-9/1e-6 = 1ms -- three time
+    // CMOS pull: g = 1/10MOhm. tau = C/g = 1e-10/1e-7 = 1ms -- three time
     // constants (3ms) comfortably fit within the 9ms of runway on each side
     // of the boundary this test uses.
-    let (c, pull_g): (f64, f64) = (1e-9, 1e-6);
+    let (c, pull_g): (f64, f64) = (1e-10, 1e-7);
     let tau: f64 = c / pull_g;
 
     let mut opts = Options::default();
@@ -1128,7 +1139,7 @@ fn l_bucket_boundary_reaim_in_a_closed_form_partition_with_an_open_floating_inpu
     let mut p = program(9, vec![
         source(0, 1, 0, 5.0),
         capacitor(1, 2, 0, c, 0.0, 0.0),
-        ls04(
+        cmos04(
             2,
             1,
             0,
@@ -1152,15 +1163,15 @@ fn l_bucket_boundary_reaim_in_a_closed_form_partition_with_an_open_floating_inpu
     let target_after = if verdict_after { 5.0 } else { 0.0 };
 
     // The universal node shunt (core/README.md's W0 point 2, 1e-12 S) sits
-    // in parallel with the pull itself here (1e-6 S, TTL): a THIRD path the
+    // in parallel with the pull itself here (1e-7 S, CMOS): a THIRD path the
     // naive target-only formula below does not include, deviating from it by
-    // about `NODE_RSHUNT_G / pull_g` ~ 1e-6 relative — `closed_form.rs`'s own
+    // about `NODE_RSHUNT_G / pull_g` ~ 1e-5 relative — `closed_form.rs`'s own
     // "exact against the shunt-inclusive model" test quantifies the identical
     // effect for a resistor-fed RC; a MUCH weaker pull conductance (1MOhm,
     // vs. a plain resistor's typical few kOhm) makes it proportionally
     // larger here, though still far below any value this fixture could
     // mistake for a real bug.
-    let shunt_tol = 1e-5;
+    let shunt_tol = 1e-4;
 
     // Three time constants into the "before" bucket: X has moved
     // meaningfully toward `target_before`, well before the boundary.

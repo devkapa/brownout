@@ -489,6 +489,18 @@
     },
     {
       "from_component": "vcc",
+      "from_pin": "pos",
+      "to_component": "u3",
+      "to_pin": "lt_n"
+    },
+    {
+      "from_component": "vcc",
+      "from_pin": "pos",
+      "to_component": "u3",
+      "to_pin": "bl_n"
+    },
+    {
+      "from_component": "vcc",
       "from_pin": "neg",
       "to_component": "u3",
       "to_pin": "gnd"

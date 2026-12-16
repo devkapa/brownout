@@ -1780,7 +1780,7 @@ impl StaticPartitionSolver {
         for &(ic_index, pin_index) in &self.part_pulls[p_idx] {
             let (_, ic) = &self.ics[ic_index as usize];
             let pin = &ic.logic[pin_index as usize];
-            key.push(digital::floating::floating_high(pin.open_hash, now, ic.ttl) as u8);
+            key.push(digital::floating::open_high(ic, pin, now) as u8);
         }
         key.extend_from_slice(&self.epoch.to_le_bytes());
         // W1f: a hub partition's rail band and the level of every waveform
@@ -2150,7 +2150,7 @@ impl StaticPartitionSolver {
                     if !free_supply {
                         continue;
                     }
-                    let target = if digital::floating::floating_high(pin.open_hash, now, ic.ttl) { ic.vcc.node } else { ic.gnd.node };
+                    let target = if digital::floating::open_high(ic, pin, now) { ic.vcc.node } else { ic.gnd.node };
                     if let Some((pt, lt)) = self.local_index.get(target).copied().flatten() {
                         if pt == p_idx {
                             let (_, lp) = self.local_index[pin.node].expect("checked in the partition above");

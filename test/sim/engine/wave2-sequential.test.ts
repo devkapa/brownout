@@ -669,7 +669,9 @@ function cd4511Circuit(bcd: number, probePin: string, leV = 0): SimCircuit {
       engineWire("vd",   "neg", "vcc", "neg"),
       engineWire("vle",  "pos", "u1", "le"),
       engineWire("vle",  "neg", "vcc", "neg"),
-      // /LT and /BL left open — IC_OPEN_HIGH_PINS resolves them HIGH (inactive)
+      // /LT and /BL tied HIGH (inactive). CMOS: left open they would float.
+      engineWire("vcc",  "pos", "u1", "lt_n"),
+      engineWire("vcc",  "pos", "u1", "bl_n"),
       // Probe output
       engineWire("vcc",     "pos", "r_probe", "a"),
       engineWire("r_probe", "b",   "u1", probePin),
@@ -822,7 +824,8 @@ describe("CD4511 — /LT and /BL priority", () => {
         engineWire("vcc",  "neg", "u1", "c"),
         engineWire("vcc",  "neg", "u1", "d"),
         engineWire("vcc",  "neg", "u1", "le"),
-        // /BL open (IC_OPEN_HIGH_PINS will pull it HIGH)
+        // /BL tied HIGH (inactive). CMOS: left open it would float.
+        engineWire("vcc",  "pos", "u1", "bl_n"),
         engineWire("vcc",  "pos", "r_a", "a"),
         engineWire("r_a",  "b",   "u1", "a_out"),
         engineWire("vcc",  "pos", "r_d", "a"),
@@ -856,7 +859,8 @@ describe("CD4511 — /LT and /BL priority", () => {
         engineWire("vcc",  "pos", "u1", "c"),
         engineWire("vcc",  "pos", "u1", "d"),
         engineWire("vcc",  "neg", "u1", "le"),
-        // /LT open (IC_OPEN_HIGH_PINS → HIGH, inactive)
+        // /LT tied HIGH (inactive). CMOS: left open it would float.
+        engineWire("vcc",  "pos", "u1", "lt_n"),
         engineWire("vcc",  "pos", "r_a", "a"),
         engineWire("r_a",  "b",   "u1", "a_out"),
         engineWire("vcc",  "pos", "r_g", "a"),

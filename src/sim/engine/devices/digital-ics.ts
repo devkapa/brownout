@@ -1253,8 +1253,8 @@ export const hc74Model: DeviceModel = {
     let q2n = (st.q2n ?? 1) >= 0.5;
 
     // --- FF1 ---
-    // Use _logicHighH for /PRE and /CLR: IC_OPEN_HIGH_PINS makes open
-    // pins deterministically HIGH (inactive) rather than using the seeded model.
+    // /PRE and /CLR have no on-chip pull-up (CMOS): an open one floats and
+    // reads through the seeded model, as it would drift on a real bench.
     const clr1Low = !highH("clr1_n");
     const pre1Low = !highH("pre1_n");
     const clk1Now = high("clk1");
@@ -1304,8 +1304,8 @@ export const hc74Model: DeviceModel = {
   },
   acStamp: (ctx, comp, ac, _omega) => {
     // Committed Q/Q_n stages with the same immediate async PRE/CLR override
-    // (over the held OP, IC_OPEN_HIGH_PINS aware) the transient stamp
-    // applies before stamping.
+    // (over the held OP, read as the transient stamp reads them) the transient
+    // stamp applies before stamping.
     const power = ctx.icPowerInfoAtOp(comp);
     if (!power.powered) return;
     const st = ctx.state.icState.get(comp.id) ?? defaultIcState("74hc74");
@@ -1446,8 +1446,8 @@ export const cd4511Model: DeviceModel = {
     ctx.stampFloatingDigitalInputs(comp, xGuess, power);
     const st = ctx.state.icState.get(comp.id) ?? defaultIcState("cd4511");
     const latchedBcd = st.latchedBcd ?? 0;
-    // Use _logicHighH for /LT and /BL so open pins resolve HIGH (inactive)
-    // via IC_OPEN_HIGH_PINS rather than the seeded floating model.
+    // /LT and /BL have no on-chip pull-up (CMOS): an open one floats and
+    // reads through the seeded model.
     const ltLow = !ctx.logicHighH(comp, "lt_n", xGuess, power);
     const blLow = !ctx.logicHighH(comp, "bl_n", xGuess, power);
     const segs = evalCD4511(latchedBcd, ltLow, blLow);
@@ -1494,8 +1494,8 @@ export const cd4511Model: DeviceModel = {
     }
   },
   acStamp: (ctx, comp, ac, _omega) => {
-    // Same latched-BCD decode and /LT and /BL reads (over the held OP,
-    // IC_OPEN_HIGH_PINS aware) the transient stamp used for its segment
+    // Same latched-BCD decode and /LT and /BL reads (over the held OP)
+    // the transient stamp used for its segment
     // output stages.
     const power = ctx.icPowerInfoAtOp(comp);
     if (!power.powered) return;

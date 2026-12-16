@@ -2918,6 +2918,8 @@ their own, and the source KCL does with W1a point 2's branch fold.
 4. **Reads** (§1.4), at each reader evaluation, from the solved voltages,
    relative to `V(gnd)`:
    - an `OPEN_HIGH` pin that is `OPEN` reads 1;
+   - otherwise an `OPEN` pin on a TTL part (the TTL family flag) reads 1, as
+     an open bipolar-TTL input does;
    - otherwise an `OPEN` pin reads the floating model with the open key;
    - a Schmitt part reads `v >= vtPlus*s` HIGH and `v <= vtMinus*s` LOW,
      with `s = nominal > 0 ? vS/nominal : 1`; in between it holds its
@@ -3001,8 +3003,8 @@ their own, and the source KCL does with W1a point 2's branch fold.
    would schedule a bucket event every 10 ms and wake the 555 for nothing.
 6. **Floating pulls** (§1.6): while powered, each `OPEN` pin with
    `FLOATING_INPUT` and not `OPEN_HIGH` gets `g = 1/(TTL ? 1e6 : 1e7)` toward
-   `V(gnd) + (high ? vS : 0)`, `high` from the open-key hash, so the pin
-   voltage and its read agree. It is stamped as classic stamps it, as a
+   `V(gnd) + (high ? vS : 0)`, `high` the open-pin read of point 4 (1 on a
+   TTL part, else the open-key hash), so the pin voltage and its read agree. It is stamped as classic stamps it, as a
    Norton branch to the datum: `g` from the pin to node 0 plus an injected
    `g * target`, with the target taken from the latest iterate. So the pull's
    current never passes through the IC's supply source. A conductance to the
@@ -3152,7 +3154,8 @@ References are to spec §4.1 and §4.2.1-4.2.3 and classic's
 
 1. **Shared machinery.** Codes 70-72 are ICs for W1c points 1-6, 8 and 9:
    power, partitions, power-dependent stamps, reads (no Schmitt branch; the
-   74hc74's `pre1_n clr1_n pre2_n clr2_n` are `OPEN_HIGH`), the floating model
+   74hc74's `pre1_n clr1_n pre2_n clr2_n` are not `OPEN_HIGH`: CMOS, they
+   float when open), the floating model
    and pulls (an open 173 `q` pin is pulled whether or not it is driven,
    because classic stamps pulls before outputs), the output stage and the
    power-loss hold. A general IC predicate replaces the combinational-only
