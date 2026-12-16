@@ -714,11 +714,11 @@ fn a_cc_rail_segment_under_a_load_ramp_re_drives_only_at_its_ends() {
     assert!(n <= 12.0, "{n} re-anchors in the 1 us window, under the rating");
     // RAMP11 (0a): rated 0.1 W (|V| 1.41 V, crossed on the fall) it is over
     // its rating for most of the window, where its stress integral is its
-    // time to failure and its rate is held to R29's tolerance: that part
-    // alone pays, about one re-anchor per floor step (357 measured; 8 on
-    // 1f33125, which held the rate within ~x2 there).
+    // time to failure. Held, its rate had to be re-anchored to R29's
+    // tolerance there, about one per floor step (357 on acafdd53). RAMP22:
+    // the segment's exact path (`StressDrive::ExpLin`) needs none.
     let n = window(0.1);
-    assert!(n > 100.0 && n <= 1.2 * 1e-6 / (2.0 * crate::kernel::NO_PROGRESS_DT), "{n} re-anchors in the 1 us window, over the rating");
+    assert!(n <= 12.0, "{n} re-anchors in the 1 us window, over the rating");
 }
 
 /// RAMP9: the long-ramp board: 5 V, 0.1 A into 100 uF, a 20 ohm with a
@@ -791,7 +791,12 @@ fn a_cc_rail_segment_under_a_long_load_ramp_re_drives_its_thermal_part_to_r130()
             }
             let got = e.device_state(2).unwrap()[0];
             let rise = reference[c] - ambient;
-            close(got, reference[c], 1e-3 + 1e-3 * rise.abs(), &format!("T at {check} s, stops of {stop} s (Richardson {}, h {})", reference[c], fine[c]));
+            eprintln!("stops of {stop} s, T at {check} s: {:+.3e} C, {} re-anchors so far", got - reference[c], e.stat(22));
+            // RAMP22: the segment's exact path (`PowerDrive::ExpLin`): within
+            // 4.8e-7 C at every stop size, with no re-anchor (acafdd53, held
+            // and re-anchored to R130: -1.98e-3 C, 851 re-anchors by 0.11 s).
+            close(got, reference[c], 1e-5 + 1e-6 * rise.abs(), &format!("T at {check} s, stops of {stop} s (Richardson {}, h {})", reference[c], fine[c]));
+            assert!(e.stat(22) <= 4.0, "{} re-anchors by {check} s", e.stat(22));
         }
     }
 }
@@ -913,12 +918,12 @@ fn a_fuse_over_its_rating_on_a_long_cc_ramp_blows_at_the_fine_reference_time() {
         }
         let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 2.0).map(|c| c[3]).expect("the fuse blows");
         eprintln!("stops of {stop} s: blow {got:.9e} s ({:+.3e} s)", got - t_ref);
-        // R29 holds the voltage to 1e-4 relative, the rate to ~2.3e-4 (`2 q /
-        // (q - 1)` of it), and the held drive is on either side of the true
-        // one, so the integral's error stays well under that: 1e-4 of the
-        // blow time (1f33125: +1.35e-3, here +2.8e-5; the reference's two
+        // RAMP22: the segment's exact path (`StressDrive::ExpLin`), no longer
+        // a drive held to R29's tolerance and re-anchored (1f33125: +1.35e-3
+        // of the blow time, acafdd53 +2.8e-5 under a 1e-4 bound): 1e-6 of
+        // it (-2.0e-7 measured at all three stop sizes; the reference's two
         // estimates differ by 9e-10 relative).
-        close(got, t_ref, 1e-4 * t_ref, &format!("blow time, stops of {stop} s"));
+        close(got, t_ref, 1e-6 * t_ref, &format!("blow time, stops of {stop} s"));
     }
 }
 

@@ -25,9 +25,9 @@ use crate::kinds;
 use crate::partition::{self, PartitionKind};
 use crate::program::Program;
 use crate::slow::failures::{self, FailureKind};
-use crate::slow::stress::{PtcDrive, PtcParams, SegmentRate, SineRate, StepMean, StressDrive};
+use crate::slow::stress::{ExpLinRate, PtcDrive, PtcParams, SegmentRate, SineRate, StepMean, StressDrive};
 use crate::slow::thermal::{PowerDrive, Shutdown, ThermalConfig};
-use crate::slow::{is_due, warnings, ExpVoltage, LatchKey, LatchRecord, SineVoltage, SlowEventKind};
+use crate::slow::{is_due, warnings, ExpLinVoltage, ExpVoltage, LatchKey, LatchRecord, SineVoltage, SlowEventKind};
 
 /// Where a slow device's drive comes from between two publishes (point 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2551,6 +2551,53 @@ impl PartitionedSolver {
         Some((ExpVoltage::new(v_at, 0.0, 1.0, now), by))
     }
 
+    /// RAMP22: device `i`'s voltage between pins `(n0, n1)` on a CC rail
+    /// segment a running ramp moves (`seg.ramp != 0`, one exponential, every
+    /// pin on the rail, on an exact hub line or held), as its exact path:
+    /// `c + σ u(t)` plus the held pins' own ramps, `u = u0 + A φ_k(s) + ramp
+    /// s` (`A = slope - α ramp`), an exponential onto a line. Re-driven by
+    /// the end of the first pin ramp that ends (the segment itself ends at a
+    /// regime change or its ramp's end, where `note_rail_segment`
+    /// re-drives). `None` wherever [`Self::rail_volts`] has no ramp segment
+    /// or holds the drive for another reason (coupled modes, an inexact
+    /// line), so the held drive and its re-anchors stand there.
+    fn ramp_seg_volts(&self, i: usize, n0: usize, n1: usize, now: f64) -> Option<(ExpLinVoltage, f64)> {
+        let hub = self.hub.as_ref()?;
+        let seg = hub.state.cap_seg.as_ref().filter(|g| g.ramp != 0.0 && g.modes.is_none() && g.k > 0.0)?;
+        if !matches!(self.slow_model.devs[i].class, Class::Static | Class::FixedPair) {
+            return None;
+        }
+        let rail = hub.node;
+        let (mut c, mut sigma, mut m, mut by) = (0.0, 0.0, 0.0, f64::INFINITY);
+        for (node, sign) in [(n0, 1.0), (n1, -1.0)] {
+            if node == rail {
+                sigma += sign;
+            } else if let Some((a, s)) = self.static_solver.hub_node_line(node) {
+                self.static_solver.hub_node_line_exact(node)?;
+                c += sign * a;
+                sigma += sign * s;
+            } else {
+                // As `rail_volts`: where the ramp has the pin now, moving on
+                // at its slope until it ends.
+                let v = self.wave.value(node, now, &self.voltages).unwrap_or(self.voltages[node]);
+                match self.wave.node_ramp_span(node) {
+                    Some((slope, from, until)) if from <= now && now < until => {
+                        c += sign * (v - slope * (now - seg.t0));
+                        m += sign * slope;
+                        by = by.min(until);
+                    }
+                    _ => c += sign * v,
+                }
+            }
+        }
+        if sigma == 0.0 {
+            return None;
+        }
+        let a = seg.slope - seg.alpha * seg.ramp;
+        let e = ExpVoltage::ramp(c + sigma * seg.u0, -sigma * a / seg.k, 1.0 / seg.k, seg.t0);
+        Some((ExpLinVoltage { e, m: m + sigma * seg.ramp }, by))
+    }
+
     /// RAMP9 (R179): when device `i`'s drive between pins `(n0, n1)`, held
     /// at `v` on a CC rail segment a running ramp moves (`seg.ramp != 0`, no
     /// exact form), must be re-driven ([`Self::moving_drive_by`]). The
@@ -2818,8 +2865,23 @@ impl PartitionedSolver {
             let base = v_now - c * seg.at(now);
             Some(ExpVoltage::ramp(base + c * seg.u0, -c * seg.slope / seg.k, 1.0 / seg.k, seg.t0))
         });
+        // RAMP22: the same rail on a segment a running ramp moves, `u0 + A
+        // φ_k + ramp s`, with the partition's own pin ramps (`rate`, from
+        // `start`) as one exponential onto a line; from where both hold.
+        let ramp_rail = self.hub.as_ref().and_then(|h| {
+            let c = terms.iter().find(|t| t.0 == h.node)?.1;
+            let seg = h.state.cap_seg.as_ref().filter(|g| g.modes.is_none() && g.k > 0.0 && (g.ramp != 0.0 || rate != 0.0))?;
+            let from = if rate != 0.0 { start } else { t0.max(step) };
+            if !(from >= seg.t0 && from < now) {
+                return None;
+            }
+            let base = v_now - c * seg.at(now) - rate * (now - seg.t0);
+            let e = ExpVoltage::ramp(base + c * seg.u0, -c * (seg.slope - seg.alpha * seg.ramp) / seg.k, 1.0 / seg.k, seg.t0);
+            Some((ExpLinVoltage { e, m: c * seg.ramp + rate }, from))
+        });
         match form {
             _ if !ok => None,
+            None if ramp_rail.is_some() && (rate != 0.0 || rail.is_none()) => ramp_rail.map(|(v, from)| (PowerDrive::ExpLin { gain: 1.0 / r, v }, from)),
             // The segment is re-anchored at each step: over the committed
             // step `[step, now]` only, which lies in one.
             None if rate == 0.0 => rail.filter(|_| t0.max(step) < now).map(|v| (PowerDrive::Squared { gain: 1.0 / r, v }, t0.max(step))),
@@ -3110,6 +3172,29 @@ impl PartitionedSolver {
             Some(v) => v.at(now),
             None => self.voltages[sd.nodes[0]] - self.voltages[sd.nodes[1]],
         };
+        // RAMP22: a resistor or fuse on a ramping CC rail segment takes the
+        // segment's exact path in place of the held drive and its re-anchors.
+        if seg.is_some() && matches!(sd.kind, kinds::RESISTOR | kinds::FUSE) {
+            if let Some((v, by)) = self.ramp_seg_volts(i, sd.nodes[0], sd.nodes[1], now) {
+                out.redrive_by = by;
+                if sd.kind == kinds::RESISTOR {
+                    let r = sd.record[0];
+                    if sd.p_max > 0.0 {
+                        let k = if sd.r_power > 0.0 { sd.r_power / (r * r * sd.p_max) } else { 0.0 };
+                        out.stress = Some(StressDrive::ExpLin(ExpLinRate { k, c: 1.0, recovery: failures::RESISTOR_RECOVERY, v }));
+                    }
+                    if sd.thermal {
+                        out.power = Some(if failed { PowerDrive::Constant(0.0) } else { PowerDrive::ExpLin { gain: 1.0 / r, v } });
+                    }
+                } else {
+                    use kinds::fuse_param::*;
+                    let (r_normal, i_rating) = (sd.record[R_NORMAL], sd.record[I_RATING]);
+                    let k = if i_rating > 0.0 { 1.0 / ((r_normal * i_rating) * (r_normal * i_rating)) } else { 0.0 };
+                    out.stress = Some(StressDrive::ExpLin(ExpLinRate { k, c: 1.0, recovery: failures::FUSE_RECOVERY, v }));
+                }
+                return out;
+            }
+        }
         match sd.kind {
             kinds::RESISTOR => {
                 let r = sd.record[0];
