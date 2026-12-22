@@ -59,6 +59,7 @@ const shiftCount = (timer: Channel["timer"], ticks: number) => {
   (timer as unknown as TimerFields).baseValue += ticks;
 };
 interface AlarmFields {
+  callback: () => void;
   handleAlarm(): void;
   clockAlarm: { readonly nanos: number; scheduled: boolean; callback: () => void; schedule(deltaNanos: number): void; cancel(): void };
 }
@@ -71,10 +72,11 @@ type Alarm = Channel["alarmA"];
 /**
  * @param levelOf a pin's input level as last fed. Reading `inputValue` instead brings the pin up to the present first
  *   (see StepPinSync.beforePinRead), and may feed it: right before a register access, wrong while a level is being fed.
+ * @param atOnce makes a change to several pins, which the circuit is to see as one.
  * @returns call it when the Pico has changed what a pin drives. The change can reach a slice's B pin, and the edge has to
  *   be counted now: the pin may be back where it was by the next read.
  */
-export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean): () => void {
+export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean, atOnce: (move: () => void) => void): () => void {
   const { pwm, gpio } = rp2040;
   // A slice hears those of its B pins that are given to the PWM, or-ed. Slice 7 has one (pinB2 is -1).
   const isHeard = (pin: number) => pin >= 0 && gpio[pin]!.functionSelect === FUNCTION_PWM;
@@ -117,8 +119,17 @@ export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean): 
 
     // The outputs fall at CC, and rise again as far from the other end of a phase-correct period.
     const PeriodicAlarm = alarmA.constructor as new (timer: Channel["timer"], callback: () => void) => Alarm;
-    const riseA = new PeriodicAlarm(timer, () => channel.setA(true));
-    const riseB = new PeriodicAlarm(timer, () => channel.setB(true));
+    /** Moves an output at its compare level, and the other with it if it has the same one. */
+    const cross = (isA: boolean, level: boolean) =>
+      atOnce(() => {
+        const both = alarmA.target === alarmB.target;
+        if (isA || both) channel.setA(level);
+        if (!isA || both) channel.setB(level);
+      });
+    (alarmA as unknown as AlarmFields).callback = () => cross(true, false);
+    (alarmB as unknown as AlarmFields).callback = () => cross(false, false);
+    const riseA = new PeriodicAlarm(timer, () => cross(true, true));
+    const riseB = new PeriodicAlarm(timer, () => cross(false, true));
     const setAlarms = (a = alarmA.target, b = alarmB.target) => {
       for (const [fall, rise, cc] of [[alarmA, riseA, a], [alarmB, riseB, b]] as const) {
         const crossed = cc > 0 && cc <= top;
@@ -139,10 +150,11 @@ export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean): 
     // rp2040js asks for its zigzag mode as it writes CSR.
     Object.defineProperty(timer, "mode", { configurable: true, get: () => COUNT_UP, set: () => {} });
 
-    const setOutputs = (count = countNow()) => {
-      channel.setA(count < alarmA.target);
-      channel.setB(count < alarmB.target); // a B pin that is an input does not show it
-    };
+    const setOutputs = (count = countNow()) =>
+      atOnce(() => {
+        channel.setA(count < alarmA.target);
+        channel.setB(count < alarmB.target); // a B pin that is an input does not show it
+      });
     const latch = (count: number) => {
       if (channel.topUpdated) setPeriod(channel.top, phaseCorrect, count <= channel.top ? count : 0);
       if (channel.ccUpdated) setAlarms(channel.cc & 0xffff, channel.cc >>> 16);

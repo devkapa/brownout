@@ -155,6 +155,29 @@ describe("a DMA pacing timer", () => {
     expect(rp.readUint32(TIMER0)).toBe((1 << 16) | 400);
   });
 
+  it("leaves alone what a program writes in the clock of a transfer to another register", () => {
+    const INTR = DMA_BASE + 0x400;
+    const INTS0 = DMA_BASE + 0x40c;
+    const acknowledged: number[] = [];
+    for (const y of [3, 5, 7, 11, 101, 997]) {
+      setTimer(0, 0, 0);
+      // Channel 3 is done at once and raises its interrupt.
+      [RAM, RAM + 0x100, 1, (0x3f << 15) | (3 << 11) | (2 << 2) | 1].forEach((value, i) => rp.writeUint32(DMA_BASE + 0xc0 + 4 * i, value));
+      waitClocks(4);
+      expect(rp.readUint32(INTR)).toBe(8);
+      // Channel 0 writes channel 5's READ_ADDR. Its fourth transfer is a rounding error away as the program acknowledges.
+      setTimer(0, 3, y);
+      [RAM, DMA_BASE + 0x140, 1000, (TREQ_TIMER0 << 15) | (2 << 2) | 1].forEach((value, i) => rp.writeUint32(DMA_BASE + 4 * i, value));
+      const due = 4 * Math.max(1, y / 3) * CLOCK_NANOS;
+      clock.tick(due - 0.01);
+      rp.writeUint32(INTS0, 8);
+      acknowledged.push(rp.readUint32(INTR) & 8);
+      expect(remaining()).toBe(996);
+      rp.writeUint32(CHAN_ABORT, 1);
+    }
+    expect(acknowledged).toEqual([0, 0, 0, 0, 0, 0]);
+  });
+
   it("keeps the rate of a program that takes a while to start each block", () => {
     setTimer(0, 1, 1000);
     for (let block = 0; block < 10; block++) {

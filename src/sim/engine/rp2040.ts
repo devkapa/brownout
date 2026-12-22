@@ -25,6 +25,7 @@ const CLOCK_HZ = 125_000_000;
 const CYCLE_NANOS = 1e9 / CLOCK_HZ;
 // Safety cap on instructions per step() so a wild firmware can't wedge the worker.
 const MAX_INSTRUCTIONS_PER_STEP = 8_000_000;
+const PWM_SLICES = 8;
 // Flash XIP base — where the UF2 boot2 lives and where the CPU jumps after boot.
 const FLASH_XIP_BASE = 0x10000000;
 // Full-scale result of the RP2040's 12-bit ADC.
@@ -132,8 +133,12 @@ export class RP2040Mcu implements MicrocontrollerCore {
   private _pinSync: StepPinSync | null = null;
   /** A pin is being given a level. A PIO program waiting for it looks at it there, and is to see that level. */
   private _givingLevel = false;
-  // Has the PWM slices that count a pin see what a drive change did to it (see connectPwm).
+  /** Several pins are being moved at once, or a level is being fed. Nothing may be read from the circuit until that is done. */
+  private _busy = false;
+  // Has the PWM slices that count a pin see what drive changes did to it (see connectPwm).
   private _followDrives: () => void = () => {};
+  /** The Pico drives something else since the slices were last shown. */
+  private _unfollowed = false;
   // REPL feed state machine (see pumpRepl). Progressed once per step().
   private _serialOut = "";
   private _connected = false;
@@ -292,6 +297,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
     const budgetNanos = seconds * 1e9;
     const startNanos = clock.nanos;
     this._pinSync?.stepBegins(startNanos * 1e-9);
+    this.followDrives(); // a level fed between steps can have made a slice drive a pin
     let executed = 0;
     while (clock.nanos - startNanos < budgetNanos) {
       if (core.waiting) {
@@ -381,6 +387,44 @@ export class RP2040Mcu implements MicrocontrollerCore {
     this._pendingSource = pending;
   }
 
+  /** Moves several pins at one moment: rp2040js moves them one by one, and the circuit is not to be asked in between. */
+  private atOnce(move: () => void): void {
+    const nested = this._busy;
+    this._busy = true;
+    try {
+      move();
+    } finally {
+      this._busy = nested;
+    }
+    this.followDrives();
+  }
+
+  /**
+   * Shows the slices that count a pin what the Pico drives now. A count can move the slice's A pin, which another slice
+   * may count, so this goes on until nothing moves: a chain of all eight takes eight rounds.
+   */
+  private followDrives(): void {
+    if (this._busy || this._givingLevel) return;
+    for (let rounds = 0; this._unfollowed && rounds < PWM_SLICES; rounds++) {
+      this._unfollowed = false;
+      this._busy = true;
+      try {
+        this._followDrives();
+      } finally {
+        this._busy = false;
+      }
+    }
+  }
+
+  /** Brings pins up to date before they are read. That can feed a slice an edge, which moves its A pin and what is on it. */
+  private bringUpToDate(pins: readonly string[]): void {
+    for (let rounds = 0; rounds < PWM_SLICES; rounds++) {
+      this.followDrives();
+      this._pinSync?.beforePinRead(pins, this.sim.clock.nanos * 1e-9);
+      if (!this._unfollowed || this._busy) return;
+    }
+  }
+
   private installListeners(): void {
     for (const [pin, def] of Object.entries(PIN_MAP)) {
       const gpio = this.rp2040.gpio[def.index];
@@ -418,7 +462,8 @@ export class RP2040Mcu implements MicrocontrollerCore {
           }
         }
         this._pinSync?.driveChanged(pin, driveStateOf(state), driveStateOf(previous), this.sim.clock.nanos * 1e-9);
-        if (!this._givingLevel) this._followDrives();
+        this._unfollowed = true;
+        this.followDrives();
       });
       this._removeListeners.push(remove);
     }
@@ -431,7 +476,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
       Object.defineProperty(gpio, "inputValue", {
         configurable: true,
         get: () => {
-          if (!inBank && !this._givingLevel) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+          if (!inBank && !this._givingLevel) this.bringUpToDate([pin]);
           return levelOf.call(gpio) as boolean;
         },
       });
@@ -440,7 +485,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
     Object.defineProperty(this.rp2040, "gpioValues", {
       configurable: true,
       get: () => {
-        this._pinSync?.beforePinRead(RP2040_IO_PINS, this.sim.clock.nanos * 1e-9);
+        this.bringUpToDate(RP2040_IO_PINS);
         inBank = true;
         try {
           return bank.call(this.rp2040) as number;
@@ -449,7 +494,10 @@ export class RP2040Mcu implements MicrocontrollerCore {
         }
       },
     });
-    this._followDrives = connectPwm(this.rp2040, (index) => levelOf.call(this.rp2040.gpio[index]) as boolean);
+    this._followDrives = connectPwm(this.rp2040, (index) => levelOf.call(this.rp2040.gpio[index]) as boolean, (move) => this.atOnce(move));
+    const { sio } = this.rp2040;
+    const writeSio = sio.writeUint32.bind(sio);
+    sio.writeUint32 = (offset, value) => this.atOnce(() => writeSio(offset, value));
     const { adc } = this.rp2040;
     const convert = adc.onADCRead;
     adc.onADCRead = (channel) => {
@@ -490,7 +538,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
     // line (a pull-up raising it) has to have happened by then, or it would arrive with the next step as an edge. A
     // handler clears the edge it was called for, which is no read of the line.
     gpio.updateIRQValue = (value) => {
-      if (value & IRQ_EDGES && !(gpio.irqEnableMask & IRQ_EDGES)) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+      if (value & IRQ_EDGES && !(gpio.irqEnableMask & IRQ_EDGES)) this.bringUpToDate([pin]);
       GPIOPin.prototype.updateIRQValue.call(gpio, value);
     };
   }

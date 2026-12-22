@@ -23636,6 +23636,168 @@
           "blockedBy": [
             "W7-R"
           ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "moves two pins at once when one write does, stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "74hc138",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "moves two pins at once when one write does, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "74hc138",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "moves a slice's two pins at once when they change on one count, at the compare level and the wrap (CSR 8), stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "diode",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds diode, raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W3-D1",
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "moves a slice's two pins at once when they change on one count, at the compare level and the wrap (CSR 8), stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "diode",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds diode, raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W3-D1",
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "moves a slice's two pins at once when they change on one count, on the way up and down (CSR 10), stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "diode",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds diode, raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W3-D1",
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "charges a capacitor from the moment of the write, stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "charges a capacitor from the moment of the write, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "follows an edge through two slices, numbered up (1 then 2), before a pin is read, stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "follows an edge through two slices, numbered down (2 then 1), before a pin is read, stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "follows an edge through two slices, numbered up (1 then 2), before a pin is read, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico whose slices count what its own pins do to its breadboard (real MicroPython)",
+          "name": "follows an edge through two slices, numbered down (2 then 1), before a pin is read, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
         }
       ]
     },
@@ -24495,6 +24657,17 @@
         {
           "describe": "a DMA pacing timer",
           "name": "makes no transfer too many for a channel that sets its own rate",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "leaves alone what a program writes in the clock of a transfer to another register",
           "status": "not-yet",
           "kinds": [],
           "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",

@@ -17,6 +17,11 @@ const TREQ_TIMER0 = 0x3b;
 /** A request this many clocks away is the one just served: the clock's time carries rounding. */
 const REQUEST_ROUNDING = 0.01;
 
+/** What rp2040js declares protected: the value as the program wrote it, which the registers it clears bits with read. */
+interface WrittenValue {
+  rawWriteValue: number;
+}
+
 export function connectDmaTimers(rp2040: RP2040): void {
   const { dma, clock } = rp2040;
   /** When each timer's beat began. */
@@ -57,6 +62,9 @@ export function connectDmaTimers(rp2040: RP2040): void {
   }
   /** Makes the transfers that are due now but for rounding: the write to come would put them off by a period. */
   const settleTransfers = () => {
+    // A transfer can write a register of the DMA itself, and the write to come is to find its own value here.
+    const written = dma as unknown as WrittenValue;
+    const { rawWriteValue } = written;
     for (const channel of dma.channels) {
       const alarm = alarmOf(channel);
       if (!alarm.scheduled || !isTimer(channel.treq - TREQ_TIMER0)) continue;
@@ -64,6 +72,7 @@ export function connectDmaTimers(rp2040: RP2040): void {
       alarm.cancel();
       alarm.callback();
     }
+    written.rawWriteValue = rawWriteValue;
   };
 
   const writeUint32 = dma.writeUint32.bind(dma);

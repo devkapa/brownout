@@ -474,6 +474,33 @@ describe("a PWM count and the circuit's look-ahead", () => {
   });
 });
 
+type Part = SimCircuit["components"][number];
+const resistor = (id: string, resistance = 1000): Part => ({ id, kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance } });
+
+/** Runs a MicroPython program on a Pico wired up by "part.pin part.pin" lines, and returns the numbers it prints. */
+function runOnPico(h: number, parts: Part[], wiring: string[], script: string): number[] {
+  const wires = wiring.map((line) => {
+    const [from, to] = line.split(" ").map((end) => end.split("."));
+    return { from_component: from![0]!, from_pin: from![1]!, to_component: to![0]!, to_pin: to![1]! };
+  });
+  const used = wires.flatMap(({ from_component, from_pin, to_component, to_pin }) => [[from_component, from_pin], [to_component, to_pin]]);
+  const pico: Part = {
+    id: "pico",
+    kind: "raspberry_pi_pico",
+    pins: [...new Set(["3v3", "gnd", ...used.filter(([part]) => part === "pico").map(([, pin]) => pin!)])].map((id) => ({ id })),
+    params: { vcc: 3.3, usb_power: 1, script: script.replace(/\n/g, "\r\n") },
+  };
+  const engine = new SimEngine();
+  engine.load({ components: [pico, ...parts], wires });
+  const mcu = (engine as unknown as { state: { arduinos: Map<string, { _serialOut: string }> } }).state.arduinos.get("pico")!;
+  for (let t = 0; t < 0.4; t += h) {
+    engine.step(h);
+    const printed = /=([\d ]+);/.exec(mcu._serialOut);
+    if (printed) return printed[1]!.split(" ").map(Number);
+  }
+  throw new Error(`no result: ${mcu._serialOut}`);
+}
+
 describe("a Pico measuring a signal on its breadboard (real MicroPython)", () => {
   /**
    * GP0 to GP3, slice 1's B pin, through 1 k, and GP2, its A pin, to GP4 the same way. 100 k joins the two.
@@ -498,35 +525,8 @@ def stop(mode):
     return mem32[CTR]
 ${body}
 `;
-    const circuit: SimCircuit = {
-      components: [
-        {
-          id: "pico",
-          kind: "raspberry_pi_pico",
-          pins: ["gp0", "gp2", "gp3", "gp4", "3v3", "gnd"].map((id) => ({ id })),
-          params: { vcc: 3.3, usb_power: 1, script: script.replace(/\n/g, "\r\n") },
-        },
-        ...["r", "r2"].map((id) => ({ id, kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } })),
-        { id: "r3", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100_000 } },
-      ],
-      wires: [
-        { from_component: "pico", from_pin: "gp0", to_component: "r", to_pin: "a" },
-        { from_component: "r", from_pin: "b", to_component: "pico", to_pin: "gp3" },
-        { from_component: "pico", from_pin: "gp2", to_component: "r2", to_pin: "a" },
-        { from_component: "r2", from_pin: "b", to_component: "pico", to_pin: "gp4" },
-        { from_component: "r3", from_pin: "a", to_component: "pico", to_pin: "gp3" },
-        { from_component: "r3", from_pin: "b", to_component: "pico", to_pin: "gp4" },
-      ],
-    };
-    const engine = new SimEngine();
-    engine.load(circuit);
-    const mcu = (engine as unknown as { state: { arduinos: Map<string, { _serialOut: string }> } }).state.arduinos.get("pico")!;
-    for (let t = 0; t < 0.4; t += h) {
-      engine.step(h);
-      const printed = /=([\d ]+);/.exec(mcu._serialOut);
-      if (printed) return printed[1]!.split(" ").map(Number);
-    }
-    throw new Error(`no result: ${mcu._serialOut}`);
+    const wiring = ["pico.gp0 r.a", "r.b pico.gp3", "pico.gp2 r2.a", "r2.b pico.gp4", "r3.a pico.gp3", "r3.b pico.gp4"];
+    return runOnPico(h, [resistor("r"), resistor("r2"), resistor("r3", 100_000)], wiring, script);
   }
 
   it.each([
@@ -596,5 +596,125 @@ for i in range(4):
     o.value(1); seen.append(mem32[CTR]); o.value(0); seen.append(mem32[CTR])
 print('=%s;' % ' '.join(map(str, seen)))`);
     expect(counts).toEqual([1, 1, 2, 2, 3, 3, 4, 4]);
+  }, 30_000);
+});
+
+describe("a Pico whose slices count what its own pins do to its breadboard (real MicroPython)", () => {
+  /** slice(s, top, cc) has slice s count the rising edges on its B pin, and show the count on its A pin if cc is given. */
+  const SLICES = `
+from machine import Pin, mem32
+import time
+def slice(s, top, cc=None):
+    S = 0x40050000 + 0x14 * s
+    Pin(2 * s + 1, Pin.IN)
+    mem32[S] = 0x20
+    mem32[S + 4] = 1 << 4
+    mem32[S + 8] = 0
+    mem32[S + 16] = top
+    mem32[S + 12] = cc or 0
+    mem32[0x40014004 + 8 * (2 * s + 1)] = 4
+    if cc is not None: mem32[0x40014004 + 8 * 2 * s] = 4
+    mem32[S] = 0x21
+def count(s): return mem32[0x40050000 + 0x14 * s + 8]
+a = Pin(10, Pin.OUT, value=0)
+b = Pin(11, Pin.OUT, value=1)
+time.sleep_ms(3)
+`;
+  const DECODER = "a0,a1,a2,e1n,e2n,e3,y7n,gnd,y6n,y5n,y4n,y3n,y2n,y1n,y0n,vcc".split(",");
+  const decoder: Part = { id: "u", kind: "74hc138", pins: DECODER.map((id) => ({ id })), params: {} };
+  const decoderWiring = [
+    "u.vcc pico.3v3", "u.gnd pico.gnd", "u.e3 pico.3v3", "u.e1n pico.gnd", "u.e2n pico.gnd", "u.a2 pico.gnd",
+    "pico.gp10 u.a0", "pico.gp11 u.a1", "u.y0n pico.gp3", "u.y3n pico.gp5", "u.y1n pico.gp7",
+  ];
+
+  it.each([1e-3, 1e-4])("moves two pins at once when one write does, stepping %s s", (h) => {
+    // The decoder's inputs go from 1 to 2 and back: outputs 0 and 3 would only pulse if one pin moved before the other.
+    const counts = runOnPico(h, [decoder], decoderWiring, `${SLICES}
+for s in (1, 2, 3): slice(s, 0xffff)
+for i in range(100):
+    mem32[0xd000001c] = 0xC00
+    time.sleep_us(50)
+print('=%d %d %d;' % (count(1), count(2), count(3)))
+`);
+    expect(counts).toEqual([0, 0, 50]);
+  }, 30_000);
+
+  it.each([
+    ["at the compare level and the wrap", 8, 1e-3],
+    ["at the compare level and the wrap", 8, 1e-4],
+    ["on the way up and down", 0xa, 1e-4],
+  ])("moves a slice's two pins at once when they change on one count, %s (CSR %i), stepping %s s", (_when, csr, h) => {
+    // Slice 5's A pin and its inverted B pin swap, and a diode from each holds GP3 high throughout.
+    const diode = (id: string): Part => ({ id, kind: "diode", pins: [{ id: "anode" }, { id: "cathode" }], params: {} });
+    const wiring = ["pico.gp10 d.anode", "pico.gp11 e.anode", "d.cathode pico.gp3", "e.cathode pico.gp3", "r.a pico.gp3", "r.b pico.gnd", "pico.gp10 q.a", "q.b pico.gp5"];
+    const [held, swaps] = runOnPico(h, [diode("d"), diode("e"), resistor("r", 10_000), resistor("q")], wiring, `${SLICES}
+S = 0x40050000 + 0x14 * 5
+mem32[S] = ${csr}
+mem32[S + 4] = 1 << 4
+mem32[S + 16] = 12499
+mem32[S + 12] = 6250 | 6250 << 16
+mem32[0x40014004 + 8 * 10] = 4
+mem32[0x40014004 + 8 * 11] = 4
+mem32[S] = ${csr} | 1
+time.sleep_ms(3)
+for s in (1, 2): slice(s, 0xffff)
+time.sleep_ms(10)
+print('=%d %d;' % (count(1), count(2)))
+`);
+    expect(held).toBe(0);
+    expect(swaps).toBeGreaterThan(40);
+  }, 30_000);
+
+  it.each([1e-3, 1e-4])("charges a capacitor from the moment of the write, stepping %s s", (h) => {
+    // GP11 charges 20 nF through 5 k, and one write moves it with GP10. The time to read high, with slice 1 on and off.
+    const parts = [resistor("r", 1e6), resistor("q", 5000), { id: "c", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 2e-8 } }];
+    const wiring = ["pico.gp10 r.a", "r.b pico.gp3", "pico.gp11 q.a", "q.b pico.gp3", "c.a pico.gp3", "c.b pico.gnd"];
+    const slowest = [0x20, 0x21].map((csr) => {
+      const times = runOnPico(h, parts, wiring, `${SLICES}
+b.value(0)
+time.sleep_ms(3)
+p = Pin(3, Pin.IN)
+slice(1, 0xffff)
+mem32[0x40050014] = ${csr}
+t = []
+for i in range(14):
+    start = time.ticks_us()
+    mem32[0xd0000014] = 0xC00
+    while not p.value(): pass
+    t.append(time.ticks_diff(time.ticks_us(), start))
+    mem32[0xd0000018] = 0xC00
+    time.sleep_us(1770)
+print('=%d %d;' % (min(t), max(t)))
+`);
+      expect(times[1]! - times[0]!).toBeLessThan(15);
+      return times[1]!;
+    });
+    expect(Math.abs(slowest[1]! - slowest[0]!)).toBeLessThan(15);
+  }, 30_000);
+
+  it.each([
+    ["up", 1, 2, 1e-3],
+    ["down", 2, 1, 1e-3],
+    ["up", 1, 2, 1e-4],
+    ["down", 2, 1, 1e-4],
+  ])("follows an edge through two slices, numbered %s (%i then %i), before a pin is read, stepping %s s", (_name, first, second, h) => {
+    const wiring = [
+      "pico.gp10 r.a", `r.b pico.gp${2 * first + 1}`, `pico.gp${2 * first} q.a`, `q.b pico.gp${2 * second + 1}`,
+      `pico.gp${2 * second} s.a`, "s.b pico.gp6",
+    ];
+    // Each divides by two, so the last pin is high for two pulses out of four.
+    const levels = runOnPico(h, [resistor("r"), resistor("q"), resistor("s")], wiring, `${SLICES}
+end = Pin(6, Pin.IN)
+slice(${first}, 1, 1)
+slice(${second}, 1, 1)
+levels = []
+for i in range(12):
+    a.value(1)
+    levels.append(end.value())
+    a.value(0)
+print('=%s;' % ' '.join(map(str, levels)))
+`);
+    expect(levels.slice(4)).toEqual(levels.slice(0, 8));
+    expect(levels.slice(0, 4).join("")).toBe("1001");
   }, 30_000);
 });
