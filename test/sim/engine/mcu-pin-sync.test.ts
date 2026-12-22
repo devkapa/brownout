@@ -9,7 +9,7 @@
  * shiftin_165_after_clock.hex, toggle_and_read.hex and toggle_bursts.hex are the .ino files beside them, built with
  * avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for the Uno.
  */
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HeadlessRunner } from "../../../src/host/headless.js";
@@ -420,9 +420,66 @@ describe("a 74HC165 read straight after its clock", () => {
 });
 
 describe("a Pico's pin read straight after a drive", () => {
-  it("reads a jumper, a button matrix and an ADC divider from MicroPython", () => {
+  beforeAll(() => {
     setMcuFirmware("raspberry_pi_pico", new Uint8Array(readFileSync(join(__dirname, "../../fixtures/firmware/pico-micropython.uf2"))));
     setRp2040Module(RP2040Mcu);
+  });
+
+  const pico = (script: string): Component => (
+    { id: "pico", kind: "raspberry_pi_pico", pins: [...new RP2040Mcu().ioPins, "3v3", "gnd"].map((id) => ({ id })), params: { vcc: 3.3, script: script.replaceAll("\n", "\r\n") } }
+  );
+
+  /** Runs until the program has printed what `got` looks for. */
+  function printed(circuit: SimCircuit, got: RegExp): RegExpExecArray {
+    const engine = new SimEngine();
+    engine.load(circuit);
+    const serial = () => (engine as unknown as { state: { arduinos: Map<string, { _serialOut: string }> } }).state.arduinos.get("pico")!._serialOut;
+    for (let i = 0; i < 1000 && !got.test(serial()); i++) engine.step(1e-3);
+    return got.exec(serial())!;
+  }
+
+  it("reads a two-bit counter, an inverter and a charging line from MicroPython", () => {
+    const [, counter, inverter, charge] = printed({
+      components: [
+        pico(`
+from machine import Pin
+import time
+ck = Pin(2, Pin.OUT, value=0); q1 = Pin(3, Pin.IN); q2 = Pin(4, Pin.IN); y = Pin(5, Pin.IN)
+clr = Pin(6, Pin.OUT, value=0); clr.value(1)
+counter = inverter = 0
+for k in range(1, 61):
+    ck.value(1)
+    inverter += y.value() != 0
+    ck.value(0)
+    inverter += y.value() != 1
+    # The second stage is clocked by the first one's output.
+    counter += (q1.value() | q2.value() << 1) != ((k & 1) | ((k + 1 >> 1 & 1) << 1))
+    if k % 7 == 0: time.sleep_us(130)
+o = Pin(12, Pin.OUT, value=0); i = Pin(13, Pin.IN)
+time.sleep_ms(2)
+t = time.ticks_us(); o.value(1)
+while not i.value(): pass
+print('GOT %d %d %d.' % (counter, inverter, time.ticks_diff(time.ticks_us(), t)))
+`),
+        part("f", "74hc74", "clr1_n,d1,clk1,pre1_n,q1,q1_n,gnd,q2_n,q2,pre2_n,clk2,d2,clr2_n,vcc".split(",")),
+        part("g", "74hc14", "1a,1y,2a,2y,3a,3y,gnd,4y,4a,5y,5a,6y,6a,vcc".split(",")),
+        part("r", "resistor", ["a", "b"], { resistance: 10_000 }), part("c", "capacitor", ["a", "b"], { capacitance: 1e-8 }),
+      ],
+      wires: [
+        ...["f", "g"].flatMap((chip) => [wire("pico", "3v3", chip, "vcc"), wire("pico", "gnd", chip, "gnd")]),
+        wire("pico", "gp2", "f", "clk1"), wire("f", "q1", "f", "clk2"), wire("f", "q1_n", "f", "d1"), wire("f", "q2_n", "f", "d2"),
+        ...["pre1_n", "pre2_n"].map((pin) => wire("pico", "3v3", "f", pin)), ...["clr1_n", "clr2_n"].map((pin) => wire("pico", "gp6", "f", pin)),
+        wire("f", "q1", "pico", "gp3"), wire("f", "q2", "pico", "gp4"), wire("pico", "gp2", "g", "1a"), wire("g", "1y", "pico", "gp5"),
+        wire("pico", "gp12", "r", "a"), wire("r", "b", "c", "a"), wire("c", "b", "pico", "gnd"), wire("c", "a", "pico", "gp13"),
+      ],
+    }, /GOT (\d+) (\d+) (\d+)\./);
+    expect([counter, inverter]).toEqual(["0", "0"]);
+    // 100 us to 63 % of 3.3 V; without the reads being followed it is the rest of a 1 ms step or a whole one.
+    expect(Number(charge)).toBeGreaterThan(80);
+    expect(Number(charge)).toBeLessThan(180);
+  }, 60_000);
+
+  it("reads a jumper, a button matrix and an ADC divider from MicroPython", () => {
     const script = `
 from machine import Pin, ADC
 o = Pin(2, Pin.OUT); i = Pin(3, Pin.IN)
@@ -444,11 +501,11 @@ high = a.read_u16()
 d.value(0)
 low = a.read_u16()
 print('GOT %02X [%s] %d %d.' % (v, held, high, low))
-`.replaceAll("\n", "\r\n");
+`;
     const button = (id: string, closed: number) => part(id, "push_button", ["a", "b"], { closed });
     const circuit: SimCircuit = {
       components: [
-        { id: "pico", kind: "raspberry_pi_pico", pins: [...new RP2040Mcu().ioPins, "3v3", "gnd"].map((id) => ({ id })), params: { vcc: 3.3, script } },
+        pico(script),
         button("b0", 0), button("b1", 0), button("b2", 1), button("b3", 0),
         part("ra", "resistor", ["a", "b"], { resistance: 10_000 }), part("rb", "resistor", ["a", "b"], { resistance: 10_000 }),
       ],
@@ -458,12 +515,7 @@ print('GOT %02X [%s] %d %d.' % (v, held, high, low))
         wire("pico", "gp8", "ra", "a"), wire("ra", "b", "pico", "gp26"), wire("rb", "a", "pico", "gp26"), wire("rb", "b", "pico", "gnd"),
       ],
     };
-    const engine = new SimEngine();
-    engine.load(circuit);
-    const serial = () => (engine as unknown as { state: { arduinos: Map<string, { _serialOut: string }> } }).state.arduinos.get("pico")!._serialOut;
-    const got = /GOT (\w+) (\[\d*\]) (\d+) (\d+)\./;
-    for (let i = 0; i < 1000 && !got.test(serial()); i++) engine.step(1e-3);
-    const [, wireByte, held, high, low] = got.exec(serial())!;
+    const [, wireByte, held, high, low] = printed(circuit, /GOT (\w+) (\[\d*\]) (\d+) (\d+)\./);
     expect(wireByte).toBe("B2");
     expect(held).toBe("[2]");
     expect(Number(high)).toBeGreaterThan(32_000);
@@ -513,6 +565,135 @@ describe("a waveform on wiring the program drives", () => {
     for (let i = 0; i < 20; i++) engine.step(1e-3);
     expect(edges).toBeGreaterThan(30);
     expect(edges).toBeLessThanOrEqual(41);
+  });
+});
+
+describe("drives and reads at set times", () => {
+  type Ops = ConstructorParameters<typeof ScriptedMcu>[0];
+  const drive = (t: number, pin: string, high: boolean): Ops[number] => ({ t, do: "drive", pin, state: high ? "out-high" : "out-low" });
+  const read = (t: number, pin: string): Ops[number] => ({ t, do: "read", pin, kind: "gate" });
+
+  function scripted(circuit: SimCircuit, ops: Ops): { engine: SimEngine; board: ScriptedMcu } {
+    const engine = new SimEngine();
+    engine.load(circuit);
+    const board = new ScriptedMcu([...ops].sort((a, b) => a.t - b.t), true);
+    (engine as unknown as { state: { arduinos: Map<string, MicrocontrollerCore> } }).state.arduinos.set("uno", board);
+    return { engine, board };
+  }
+  const levels = (board: ScriptedMcu) => board.reads.map(({ value }) => value);
+
+  /** D13 clocks a 74LS161 whose outputs are on D2-D5. */
+  const counting: SimCircuit = {
+    components: [uno(BLINK), part("u1", "74ls161", "/clr,clk,/load,enp,ent,a,b,c,d,qa,qb,qc,qd,rco,gnd,vcc".split(","))],
+    wires: [
+      ...["/clr", "/load", "enp", "ent", "vcc"].map((pin) => wire("uno", "5v", "u1", pin)),
+      ...["a", "b", "c", "d", "gnd"].map((pin) => wire("uno", "gnd", "u1", pin)),
+      wire("uno", "d13", "u1", "clk"), ...["qa", "qb", "qc", "qd"].map((pin, i) => wire("u1", pin, "uno", `d${2 + i}`)),
+    ],
+  };
+  const clock = (t: number) => [drive(t, "d13", true), drive(t + 2e-6, "d13", false)];
+
+  for (const failing of [1, 3]) {
+    it(`counts each clock once when ${failing} solve${failing > 1 ? "s" : ""} in a row fail`, () => {
+      const clocks = Array.from({ length: 12 }, (_, i) => 10.03e-3 + i * 3.1e-4);
+      const ops = [drive(0, "d13", false), ...clocks.flatMap((t) => [...clock(t), read(t + 4e-6, "d2")])];
+      ops.push(...[2, 3, 4, 5].map((pin) => read(17e-3 + pin * 1e-6, `d${pin}`)));
+      for (const h of [1e-3, 1e-4]) {
+        for (let failsAt = 1; failsAt < 60; failsAt += 4) {
+          const { engine, board } = scripted(counting, ops);
+          engine.step(h);
+          const { _pinSyncs } = engine as unknown as { _pinSyncs: Map<string, { host: { solve(h: number, afterChange: boolean): boolean } }> };
+          const { host } = _pinSyncs.get("uno")!;
+          const solve = host.solve;
+          let solves = 0;
+          host.solve = (span, afterChange) => solve(span, afterChange) && (++solves < failsAt || solves >= failsAt + failing);
+          while (engine.simTime < 18e-3) engine.step(h);
+          expect.soft([h, failsAt, ...levels(board).slice(-4)]).toEqual([h, failsAt, 0, 0, 1, 1]);
+        }
+      }
+    });
+  }
+
+  it("keeps a burst apart that short steps divide between them, on its way through an inverter to a counter", () => {
+    // 55 clocks that are the first the program does with the pin, 100 ms in, are placed in the steps after: here some
+    // 20 to a step.
+    const circuit: SimCircuit = {
+      components: [...counting.components, part("u2", "74ls04", LS04_PINS)],
+      wires: [
+        ...counting.wires.filter(({ from_pin }) => from_pin !== "d13"), wire("uno", "5v", "u2", "vcc"), wire("uno", "gnd", "u2", "gnd"),
+        wire("uno", "d13", "u2", "1a"), wire("u2", "1y", "u1", "clk"),
+      ],
+    };
+    // Each has an edge 5 ns before the first of them ends, less than the inverter takes.
+    for (const short of [9.005e-6, 9.205e-6, 9.405e-6, 9.605e-6]) {
+      const ops: Ops[number][] = [];
+      for (let i = 0; i < 55; i++) ops.push(drive(0.1105 + i * 2e-6, "d13", false), drive(0.1105 + i * 2e-6 + 1e-6, "d13", true));
+      ops.push(...[2, 3, 4, 5].map((pin) => read(0.113 + pin * 1e-6, `d${pin}`)));
+      const { engine, board } = scripted(circuit, ops);
+      while (engine.simTime < 0.111 - 1e-9) engine.step(1e-3);
+      for (let i = 0; i < 4; i++) engine.step(short);
+      while (engine.simTime < 0.114) engine.step(1e-3);
+      expect.soft([short, ...levels(board)]).toEqual([short, 1, 1, 1, 0]);
+    }
+  });
+
+  it("follows a line whose charge begins as a step does", () => {
+    // 5 V into 100 us passes the pin's 3 V after 92 us.
+    const { engine, board } = scripted({
+      components: [uno(BLINK), part("r", "resistor", ["a", "b"], { resistance: 10_000 }), part("c", "capacitor", ["a", "b"], { capacitance: 1e-8 })],
+      wires: [wire("uno", "d7", "r", "a"), wire("r", "b", "uno", "d8"), wire("c", "a", "uno", "d8"), wire("c", "b", "uno", "gnd")],
+    }, [2, 5, 8].flatMap((ms) => [drive(ms * 1e-3, "d7", true), read(ms * 1e-3 + 4e-5, "d8"), read(ms * 1e-3 + 1.1e-4, "d8"), drive(ms * 1e-3 + 1.5e-3, "d7", false)]));
+    for (let i = 0; i < 12; i++) engine.step(1e-3);
+    expect(levels(board)).toEqual([0, 1, 0, 1, 0, 1]);
+  });
+
+  it("starts a line's charge when the pin that held it lets go, after long doing so without a read", () => {
+    // 1 ms from 0 V passes 3 V after 0.92 ms. The pin lets go in the middle of a step.
+    const ops = Array.from({ length: 201 }, (_, i): Ops[number] => ({ t: 0.09 + i * 4e-4, do: "drive", pin: "d7", state: i % 2 === 0 ? "out-low" : "input" }));
+    const letGo = 0.1705;
+    ops.push({ t: letGo, do: "drive", pin: "d7", state: "input" }, read(letGo + 7e-4, "d7"), read(letGo + 1.2e-3, "d7"));
+    const { engine, board } = scripted({
+      components: [uno(BLINK), part("r", "resistor", ["a", "b"], { resistance: 10_000 }), part("c", "capacitor", ["a", "b"], { capacitance: 1e-7 })],
+      wires: [wire("uno", "5v", "r", "a"), wire("r", "b", "uno", "d7"), wire("c", "a", "uno", "d7"), wire("c", "b", "uno", "gnd")],
+    }, ops);
+    while (engine.simTime < 0.173) engine.step(1e-3);
+    expect(levels(board)).toEqual([0, 1]);
+  });
+
+  it("sees a comparator answer a slow line in the step after the drive", () => {
+    // The line passes the comparator's 2.5 V 69 us after the drive.
+    const circuit: SimCircuit = {
+      components: [
+        uno(BLINK), part("k", "lm393", "1,2,3,4,5,6,7,8".split(",")), part("c", "capacitor", ["a", "b"], { capacitance: 1e-8 }),
+        ...[["r", 10_000], ["upper", 10_000], ["lower", 10_000], ["pull", 4700]].map(([id, ohms]) => part(String(id), "resistor", ["a", "b"], { resistance: Number(ohms) })),
+      ],
+      wires: [
+        wire("uno", "5v", "k", "8"), wire("uno", "gnd", "k", "4"), wire("uno", "d2", "r", "a"), wire("r", "b", "k", "3"), wire("c", "a", "k", "3"), wire("c", "b", "uno", "gnd"),
+        wire("uno", "5v", "upper", "a"), wire("upper", "b", "k", "2"), wire("lower", "a", "k", "2"), wire("lower", "b", "uno", "gnd"),
+        wire("uno", "5v", "pull", "a"), wire("pull", "b", "k", "1"), wire("k", "1", "uno", "d3"),
+      ],
+    };
+    const starts = Array.from({ length: 10 }, (_, i) => 10e-3 + i * 1.337e-3);
+    const { engine, board } = scripted(circuit, starts.flatMap((t, i) => [drive(t, "d2", i % 2 === 0), read(t + 6e-5, "d3"), read(t + 8e-5, "d3")]));
+    while (engine.simTime < 0.024) engine.step(1e-4);
+    expect(levels(board)).toEqual(starts.flatMap((_, i) => [i % 2, 1 - (i % 2)]));
+  });
+
+  it("interrupts once for each edge of a clock that shares wiring with a pin the program drives", () => {
+    // 1 kHz on D2, gated with D7 to D3. It is D3 the program reads; D2 only interrupts.
+    const circuit: SimCircuit = {
+      components: [uno(BLINK), part("g", "74ls08", "1a,1b,1y,2a,2b,2y,gnd,3y,3a,3b,4y,4a,4b,vcc".split(",")), part("ck", "clock_gen", ["out", "gnd"], { frequency: 1000, duty: 0.5 })],
+      wires: [
+        wire("uno", "5v", "g", "vcc"), wire("uno", "gnd", "g", "gnd"), wire("ck", "gnd", "uno", "gnd"), wire("ck", "out", "g", "1a"),
+        wire("uno", "d7", "g", "1b"), wire("g", "1y", "uno", "d3"), wire("ck", "out", "uno", "d2"),
+      ],
+    };
+    for (const t of [20.481e-3, 21.481e-3, 23.481e-3]) {
+      const { engine, board } = scripted(circuit, [drive(0, "d7", false), drive(t, "d7", true), ...[1, 2, 3, 4, 5].map((k) => read(t + k * 2e-5 - 1.7e-5, "d3"))]);
+      const line = scripted(circuit, []);
+      for (let n = 0; n < 1200; n++) (engine.step(5e-5), line.engine.step(5e-5));
+      expect.soft([t, board.edges.get("d2")]).toEqual([t, line.board.edges.get("d2")]);
+    }
   });
 });
 

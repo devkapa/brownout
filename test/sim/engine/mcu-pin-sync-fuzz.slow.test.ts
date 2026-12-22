@@ -22,6 +22,10 @@ describe("many random programs on several groups of wiring", () => {
           add(total, score);
           add(unsynced, check.run(h, false));
         }
+        for (const every of [1, 7]) {
+          const score = check.run(1e-4, true, every);
+          expect.soft([`reloaded every ${every}`, seed, score.wrong, score.falseEdges]).toEqual([`reloaded every ${every}`, seed, NONE_WRONG, 0]);
+        }
       }
       expect(total.firstWrong).toBeLessThanOrEqual(unsynced.firstWrong);
       console.log(name, JSON.stringify({ synced: total, unsynced }));

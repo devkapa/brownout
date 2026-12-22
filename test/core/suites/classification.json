@@ -30652,6 +30652,23 @@
         },
         {
           "describe": "a Pico's pin read straight after a drive",
+          "name": "reads a two-bit counter, an inverter and a charging line from MicroPython",
+          "status": "not-yet",
+          "kinds": [
+            "74hc14",
+            "74hc74",
+            "capacitor",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico's pin read straight after a drive",
           "name": "reads a jumper, a button matrix and an ADC divider from MicroPython",
           "status": "not-yet",
           "kinds": [
@@ -30686,6 +30703,110 @@
             "arduino_uno",
             "resistor",
             "signal_gen"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "counts each clock once when 1 solve in a row fail",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Makes chosen solves of classic's own re-run intervals fail. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "counts each clock once when 3 solves in a row fail",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Makes chosen solves of classic's own re-run intervals fail. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "keeps a burst apart that short steps divide between them, on its way through an inverter to a counter",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "follows a line whose charge begins as a step does",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "starts a line's charge when the pin that held it lets go, after long doing so without a read",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "sees a comparator answer a slow line in the step after the drive",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "lm393",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, lm393, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W3-C",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "interrupts once for each edge of a clock that shares wiring with a pin the program drives",
+          "status": "not-yet",
+          "kinds": [
+            "74ls08",
+            "arduino_uno",
+            "clock_gen"
           ],
           "reason": "Builds arduino_uno, not on the core yet.",
           "package": "W4-AVR",
@@ -30787,10 +30908,12 @@
           "status": "classic-only",
           "kinds": [
             "74hc14",
+            "74ls00",
             "74ls04",
             "74ls161",
             "arduino_uno",
             "capacitor",
+            "lm393",
             "push_button",
             "resistor"
           ],
@@ -30803,10 +30926,12 @@
           "status": "classic-only",
           "kinds": [
             "74hc14",
+            "74ls00",
             "74ls04",
             "74ls161",
             "arduino_uno",
             "capacitor",
+            "lm393",
             "push_button",
             "resistor"
           ],

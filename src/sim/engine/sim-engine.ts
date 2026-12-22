@@ -1464,6 +1464,12 @@ const DIGITAL_UPDATE_KINDS = new Set<string>([
 /** Board pins its own supply holds, whatever its program does. */
 const BOARD_SUPPLY_PINS = new Set<string>(["5v", "3v3", "vin", "vbus", "vsys", "io_ref", "aref"]);
 
+/** Parts whose outputs follow what they latched in the solve before. Gates have a delay of their own instead. */
+const LATCHING_KINDS = new Set<string>([
+  "74ls161", "74ls173", "74ls189", "74hc595", "74hc165", "74hc74", "cd4017", "cd4511", "cd4060",
+  "lm393", "uln2003", "uln2803", "l293d", "tb6612", "analog_switch",
+]);
+
 /** What a step that no board can take back records. */
 const NO_EDGES = new Map<string, EdgeWindow>();
 const NO_DRIVES = new Map<string, ReadonlyMap<string, PinDriveState>>();
@@ -2436,11 +2442,16 @@ export class SimEngine {
   // synchroniser per board, made on its first step after a load(), and the
   // drives its solves stamp in place of the boards' present ones, by
   // component id. Null in the solve that begins every step.
-  private readonly _pinSyncs = new Map<string, PinSync<StateSnapshot>>();
+  private _pinSyncs = new Map<string, PinSync<StateSnapshot>>();
   private _placedDrives: ReadonlyMap<string, ReadonlyMap<string, PinDriveState>> | null = null;
   // The step edges still to replay, by component id, for a board that has
   // had some of its last step's replayed already; the others' are all owed.
   private _edgeWindows: ReadonlyMap<string, EdgeWindow> = new Map();
+  /** The synchronisers of the circuit before the last load(), until its boards' next step. */
+  private _pinSyncsBefore = new Map<string, PinSync<StateSnapshot>>();
+  /** The LATCHING_KINDS parts on wiring a board has a pin on, and what each held when last asked. */
+  private readonly _latchedParts = new Set<string>();
+  private readonly _latched: number[] = [];
   // Pass-scoped lazy channel-current readout for _updateFailureStates,
   // reached via ctx.elementChannelCurrents: the old pass computed
   // getElementChannelI() at most once and shared it across every
@@ -3544,6 +3555,9 @@ export class SimEngine {
       }
     }
 
+    // A core that was replaced takes the edges it had left to replay with it.
+    this._edgeWindows = new Map([...this._edgeWindows].filter(([id]) => prevArduinos.get(id) === this.state.arduinos.get(id)));
+
     this.digitalState = {};
     this.elementI = {};
     this.netV = { gnd: 0 };
@@ -3731,6 +3745,7 @@ export class SimEngine {
     this.digitalState = {};
     // The cores are rebuilt, so the old ones' edges belong to nothing.
     this._mcuStepStartLevels = new Map();
+    this._edgeWindows = NO_EDGES;
     this._mcuEdgesPending = false;
     this.load(circuit);
   }
@@ -4728,6 +4743,7 @@ export class SimEngine {
     const record = this._beginStepRecord(h);
     this._solveInterval(h);
     if (!this.lastConverged) return;
+    record.latched = record.before !== null && this._latchedPartsMoved();
     this._advanceMcusAfterAcceptedSolve(record);
     // One accepted step re-anchors the trap history; failed solves above
     // return with the flag intact so the retry stamps the same method.
@@ -4961,12 +4977,14 @@ export class SimEngine {
       wanted = sync.wantsStart() || wanted;
     }
     if (!wanted && this.state.arduinos.size === 1) {
-      return { h, before: null, owed: NO_EDGES, drives: NO_DRIVES, placed: [], followed: NOTHING_FOLLOWED, left: NO_EDGES };
+      return { h, before: null, latched: false, owed: NO_EDGES, drives: NO_DRIVES, placed: [], followed: NOTHING_FOLLOWED, left: NO_EDGES };
     }
     const owed = new Map<string, EdgeWindow>();
     if (wanted) {
       for (const [id, mcu] of this.state.arduinos) {
-        owed.set(id, { events: this._owedPinEvents(id), start: this._owedStartLevels(id) ?? mcuPinLevels(mcu) });
+        // None when load() has solved since the last step: its solve replayed them.
+        const start = this._mcuEdgesPending ? this._owedStartLevels(id) : undefined;
+        owed.set(id, { events: this._mcuEdgesPending ? this._owedPinEvents(id) : [], start: start ?? mcuPinLevels(mcu) });
       }
     }
     // Boards run one after another, so one that solves again must see the
@@ -4977,7 +4995,8 @@ export class SimEngine {
         drives.set(id, new Map(mcu.ioPins.map((pin) => [pin, mcu.pinDriveState(pin)])));
       }
     }
-    return { h, before: wanted ? this.saveState() : null, owed, drives, placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
+    if (wanted) this._latchedPartsMoved();
+    return { h, before: wanted ? this.saveState() : null, latched: false, owed, drives, placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
   }
 
   /** The edges of a board's last step the next solve is to replay, and the levels they begin from. */
@@ -5020,7 +5039,7 @@ export class SimEngine {
   }
 
   private _buildPinSync(board: SimComponent, mcu: MicrocontrollerCore): PinSync<StateSnapshot> {
-    return new PinSync<StateSnapshot>(board.id, mcu, this._compilePinIslands(board, mcu), {
+    const sync = new PinSync<StateSnapshot>(board.id, mcu, this._compilePinIslands(board, mcu), {
       save: () => this.saveState(),
       restore: (snapshot) => this.restoreState(snapshot),
       now: () => this.simTime,
@@ -5035,6 +5054,7 @@ export class SimEngine {
         const next = this.nextScheduledEventTime();
         return next === null ? null : next - this.simTime;
       },
+      chipsMoved: () => this._latchedPartsMoved(),
       setDrives: (drives) => {
         this._placedDrives = drives;
       },
@@ -5053,6 +5073,30 @@ export class SimEngine {
         }
       },
     });
+    const before = this._pinSyncsBefore.get(board.id);
+    if (before?.keeps(mcu)) sync.adopt(before);
+    this._pinSyncsBefore.delete(board.id);
+    return sync;
+  }
+
+  /** Whether a chip on a board's wiring has latched anything new since the last call (LATCHING_KINDS). */
+  private _latchedPartsMoved(): boolean {
+    let moved = false;
+    let i = 0;
+    for (const id of this._latchedParts) {
+      const slots = this.state.icState.get(id);
+      for (const key in slots) {
+        // Input levels kept to find the next edge, and a motor driver's rail, move no output.
+        if (key.startsWith("last") || key === "vm") continue;
+        const value = slots[key]!;
+        if (!Object.is(this._latched[i], value)) {
+          this._latched[i] = value;
+          moved = true;
+        }
+        i++;
+      }
+    }
+    return moved;
   }
 
   /**
@@ -5121,6 +5165,9 @@ export class SimEngine {
       if (mcu.ioPins.includes(pin)) island.pins.push(pin);
       if (mcu.analogPins.includes(pin)) island.analogPins.push(pin);
       byPin.set(pin, island);
+    }
+    for (const comp of parts) {
+      if (LATCHING_KINDS.has(comp.kind) && nodesOf(comp).some((node) => islands.has(find(node)))) this._latchedParts.add(comp.id);
     }
     return byPin;
   }
@@ -6430,8 +6477,10 @@ export class SimEngine {
     // scan (and its diagnostics counter) restart here.
     this._readbackCandidates = null;
     this._readbackShadowInstalls = 0;
-    this._pinSyncs.clear();
-    this._edgeWindows = new Map();
+    // Rebuilt for the new wiring at the next step, from what the old ones knew of a board that runs on.
+    if (this._pinSyncs.size > 0) this._pinSyncsBefore = this._pinSyncs;
+    this._pinSyncs = new Map();
+    this._latchedParts.clear();
     // EDGEIC: chains are a property of the nets, which only load() changes.
     this._replayLinks = undefined;
     // Wave A4: bucket membership is (engine const set) OR (registry hook

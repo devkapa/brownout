@@ -14,9 +14,12 @@ type Wire = SimCircuit["wires"][number];
 export type WiringKind = "rc" | "gate" | "counter" | "contacts";
 
 type Op =
-  /** `line`: a pin on the slow line this one drives, or follows, ahead of a gate. Its volts say how sure the gate's answer is. */
-  | { t: number; do: "drive"; pin: string; state: PinDriveState; line?: string; group?: Group }
-  | { t: number; do: "read" | "adc"; pin: string; kind: WiringKind; line?: string; group?: Group };
+  /**
+   * `line`: a pin on the slow line this one drives, or follows, ahead of a gate or a comparator that `trips` at these
+   * volts. The line's say how sure the answer is.
+   */
+  | { t: number; do: "drive"; pin: string; state: PinDriveState; line?: string; trips?: readonly number[]; group?: Group }
+  | { t: number; do: "read" | "adc"; pin: string; kind: WiringKind; line?: string; trips?: readonly number[]; group?: Group };
 
 interface BoardProgram {
   readonly board: string;
@@ -267,25 +270,34 @@ function boardProgram(
     };
   }
 
-  /** A slow line that a Schmitt gate squares up. */
+  /** A slow line that a Schmitt gate, or a comparator with half the supply on its other input, squares up. */
   function delay(): Group {
     const [out, input, middle, tau] = [pinFrom(free), pinFrom(free), pinFrom(freeAnalog.length > 0 ? freeAnalog : free), between(5e-6, 2e-3)];
     const r = resistor(10_000);
     const c = part("capacitor", "a,b", { capacitance: tau / 10_000 });
-    const u = supplied("74hc14", "1a,1y,2a,2y,3a,3y,gnd,4y,4a,5y,5a,6y,6a,vcc");
-    wire(board, out, r, "a"); wire(r, "b", u, "1a"); wire(c, "a", u, "1a"); wire(c, "b", board, "gnd");
-    wire(u, "1a", board, middle); wire(u, "1y", board, input);
+    wire(board, out, r, "a"); wire(r, "b", board, middle); wire(c, "a", board, middle); wire(c, "b", board, "gnd");
+    const compares = random() < 0.4;
+    if (compares) {
+      const [u, upper, lower, pull] = [part("lm393", "1,2,3,4,5,6,7,8"), resistor(10_000), resistor(10_000), resistor(4700)];
+      wire(board, "5v", u, "8"); wire(board, "gnd", u, "4");
+      wire(board, "5v", upper, "a"); wire(upper, "b", u, "2"); wire(lower, "a", u, "2"); wire(lower, "b", board, "gnd");
+      wire(board, middle, u, "3"); wire(u, "1", board, input); wire(pull, "a", board, input); wire(pull, "b", board, "5v");
+    } else {
+      const u = supplied("74hc14", "1a,1y,2a,2y,3a,3y,gnd,4y,4a,5y,5a,6y,6a,vcc");
+      wire(board, middle, u, "1a"); wire(u, "1y", board, input);
+    }
+    const trips = compares ? [2.5] : SCHMITT_V;
     let high = false;
     return {
       tau,
       act(at, reads) {
         high = !high;
-        ops.push({ t: cycles(at), do: "drive", pin: out, state: high ? "out-high" : "out-low", line: middle });
+        ops.push({ t: cycles(at), do: "drive", pin: out, state: high ? "out-high" : "out-low", line: middle, trips });
         if (!reads) return at;
         const every = pick([tau / 12, tau / 4, 5e-7]);
         let t = at + pick([2.5e-7, tau / 5]);
         for (let n = 3 + Math.floor(random() * 25); n > 0; n--, t += every) {
-          ops.push({ t: cycles(t), do: "read", pin: input, kind: "gate", line: middle });
+          ops.push({ t: cycles(t), do: "read", pin: input, kind: "gate", line: middle, trips });
         }
         return t;
       },
@@ -309,19 +321,26 @@ function boardProgram(
     };
   }
 
-  /** A counter clocked by a pin, or through an inverter. */
+  /** A counter clocked by a pin, or through an inverter; it may clear itself at ten, and be read through inverters. */
   function counter(): Group {
     const u = supplied("74ls161", "/clr,clk,/load,enp,ent,a,b,c,d,qa,qb,qc,qd,rco,gnd,vcc");
-    for (const pin of ["/clr", "/load", "enp", "ent"]) wire(board, "5v", u, pin);
+    for (const pin of ["/load", "enp", "ent"]) wire(board, "5v", u, pin);
     for (const pin of ["a", "b", "c", "d"]) wire(board, "gnd", u, pin);
+    if (random() < 0.4) {
+      const nand = supplied("74ls00", "1a,1b,1y,2a,2b,2y,gnd,3y,3a,3b,4y,4a,4b,vcc");
+      wire(u, "qb", nand, "1a"); wire(u, "qd", nand, "1b"); wire(nand, "1y", u, "/clr");
+    } else wire(board, "5v", u, "/clr");
     const clock = pinFrom(free);
     if (random() < 0.3) {
       const inverter = inverters();
       wire(board, clock, inverter, "1a"); wire(inverter, "1y", u, "clk");
     } else wire(board, clock, u, "clk");
-    const outputs = ["qa", "qb", "qc", "qd"].slice(0, 1 + Math.floor(random() * 4)).map((q) => {
+    const behind = random() < 0.4 ? inverters() : null;
+    const outputs = ["qa", "qb", "qc", "qd"].slice(0, 1 + Math.floor(random() * 4)).map((q, i) => {
       const pin = pinFrom(freeAnalog.length > 0 ? freeAnalog : free);
-      wire(u, q, board, pin);
+      if (behind !== null) {
+        wire(u, q, behind, `${i + 1}a`); wire(behind, `${i + 1}y`, board, pin);
+      } else wire(u, q, board, pin);
       sure.add(pin);
       return pin;
     });
@@ -420,7 +439,7 @@ function reference(program: PinProgram): Outcome {
   const { engine, mcus } = engineFor(program, false);
   const unsure = mcus.map((mcu, i) => {
     const reads = new Set<number>();
-    const near = (pin: string, thresholds: number[]) => {
+    const near = (pin: string, thresholds: readonly number[]) => {
       const volts = engine.getNetV()[engine.getNetIdForPin(program.boards[i]!.board, pin)!] ?? 0;
       return thresholds.some((threshold) => Math.abs(volts - threshold) < TOLERANCE_V);
     };
@@ -429,9 +448,9 @@ function reference(program: PinProgram): Outcome {
     mcu.onOp = (op) => {
       if (op.do === "drive") {
         if (op.line === undefined) return;
-        if (near(op.line, SCHMITT_V)) doubts.add(op.line);
+        if (near(op.line, op.trips!)) doubts.add(op.line);
         else doubts.delete(op.line);
-      } else if (op.line !== undefined ? doubts.has(op.line) || near(op.line, SCHMITT_V) : op.kind === "rc" && op.do === "read" && near(op.pin, [THRESHOLD_V])) {
+      } else if (op.line !== undefined ? doubts.has(op.line) || near(op.line, op.trips!) : op.kind === "rc" && op.do === "read" && near(op.pin, [THRESHOLD_V])) {
         reads.add(mcu.reads.length);
       }
     };
@@ -505,9 +524,14 @@ export class PinReadCheck {
     this.expected = reference(program);
   }
 
-  run(h: number | (() => number), synced = true): Score {
+  /**
+   * `reloadEvery`: after so many steps the circuit is loaded again, as an editor does when a part is touched. Not
+   * between a late program's first step on some wiring and the next, which places that one's drives: load() has a solve
+   * of its own, and it passes them all to the chips at once.
+   */
+  run(h: number | (() => number), synced = true, reloadEvery = Infinity): Score {
     const { engine, mcus } = engineFor(this.program, synced);
-    let [stepEnd, stepLength] = [0, 0];
+    let [stepEnd, stepLength, steps, placedBy] = [0, 0, 0, 0];
     const firsts = mcus.map((mcu) => {
       const reads = new Set<number>();
       /** Until when each group's reads count as its first. */
@@ -516,7 +540,9 @@ export class PinReadCheck {
         if (group === undefined) return;
         if (what === "drive") {
           // The board's step ends where the circuit's does, or a few cycles on.
-          if (t > LATE_S && !first.has(group)) first.set(group, stepEnd + (group.tau === undefined && typeof h === "number" ? 0 : stepLength) + (group.tau ?? 0) * SETTLED_TAUS);
+          if (t <= LATE_S || first.has(group)) return;
+          placedBy = stepEnd + stepLength;
+          first.set(group, stepEnd + (group.tau === undefined && typeof h === "number" ? 0 : stepLength) + (group.tau ?? 0) * SETTLED_TAUS);
         } else if (kind !== "contacts" && t < (first.get(group) ?? 0)) reads.add(mcu.reads.length);
       };
       return reads;
@@ -525,6 +551,7 @@ export class PinReadCheck {
       const step = typeof h === "number" ? h : h();
       [stepEnd, stepLength] = [engine.simTime + step + 3 * CYCLE_S, step];
       engine.step(step);
+      if (++steps % reloadEvery === 0 && engine.simTime >= placedBy) engine.load(this.program.circuit);
       if (engine.lastConverged) failed = 0;
       else if (++failed > 100) throw new Error("the circuit does not solve");
     }
