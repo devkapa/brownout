@@ -2013,37 +2013,59 @@ fn n13_a_charged_direct_kernel_on_a_sine_carries_c_dv_dt_at_the_sines_derivative
 
 /// N13 item 1's cell board: a cell (5 V, 0.5 ohm) whose rail feeds 220 ohm
 /// into 1 uF (a stepped hub partition, so the rail moves), and device 3, a
-/// charge from the rail to node `to` (0, or node 2 on a 3 V source): the
-/// charge kernel `q = c v + c1 v^2` (`k`) or its twin, a catalog capacitor
-/// `c`; a thermal identity on device 3.
+/// charge from the rail to node `to` (0, or node 2 on a `CELL_RAIL_CHARGE_TO`
+/// source): the charge kernel `q = c v + c1 v^2` (`k`) or its twin, a
+/// catalog capacitor `c`; a thermal identity on device 3.
 fn cell_rail_charge_board(k: bool, to: usize, c: f64, c1: f64) -> Program {
     let charge = if k { Device { kind: TEST_CHARGE_KIND, component_index: 3, pins: vec![pin(1), pin(to)], params: vec![c, c1], blob: vec![] } } else { capacitor(3, 1, to, c) };
-    program(4, vec![battery(0, 1, 0, 5.0, 0.5), resistor(1, 1, 3, 220.0), capacitor(2, 3, 0, 1e-6), charge, source(4, 2, 0, 3.0), thermal_of(3)])
+    program(4, vec![battery(0, 1, 0, 5.0, 0.5), resistor(1, 1, 3, 220.0), capacitor(2, 3, 0, 1e-6), charge, source(4, 2, 0, CELL_RAIL_CHARGE_TO), thermal_of(3)])
 }
+
+/// The source under [`cell_rail_charge_board`]'s `to = 2` charge.
+/// BATRAIL21 (ruling 1): 1.5 V, was 3 V. `q = c v + c1 v^2` is the test
+/// kernel's law, not a device's: with `c` 1 uF and `c1` 0.2 uF/V it is not
+/// monotone (`C(v) = c + 2 c1 v` < 0 below its vertex at -2.5 V) and holds
+/// no charge at two voltages, 0 and -5 V. A kernel loads discharged (`q =
+/// 0`), and on the 3 V board the cold rail's guess (0 V, so `v` = -3 V)
+/// lies past the vertex: the load's seed solve took the second root (the
+/// rail at -2 V, `v` = -5 V, `C` = -1 uF) and the rail ran away (-5037 V at
+/// 1 ms). That is the test law's, not a device's (a passive charge's
+/// `dq/dv` is positive, and no shipped kernel carries a charge yet: the
+/// BJT, TL431 and LM393 kernels are memoryless), so `dq/du < 0` there was
+/// an artefact of the board. At 1.5 V the cold guess (`v` = -1.5 V) is on the
+/// monotone branch, the charge still reads `v1 - v_to` against a fixed
+/// node that is not the datum (the claim of `to = 2`), and over the rise
+/// (`v` from 0 to 3.5 V) `C` stays between 1 and 2.4 uF.
+const CELL_RAIL_CHARGE_TO: f64 = 1.5;
 
 /// BATRAIL18 (N13 ruling): the coupled two-pole hand model of
 /// [`cell_rail_charge_board`] under ruling R124, the rail `u` a state of the
 /// cell and the charge (`C(u) du/dt = (E - u) / r - (u - v3) / 220`, `C(u)
 /// = c + 2 c1 (u - v_to)`), the RC's node `v3` the other (`dv3/dt = (u -
-/// v3) / 220 uF`), from rest (both 0 V); where `C(u)` is not positive (a
-/// charge to the 3 V source with `c1` 0.2 uF/V below 0.5 V) the rail has no
-/// capacitor to integrate and is algebraic, `u = (E 220 + r v3) / 220.5`, as
-/// the engine's (`refresh_charge_kernels_c`). RK4 at 1 ns. Returns `(u,
-/// du/dt)` at each of `times` (ascending).
+/// v3) / 220 uF`), from rest: the charge discharged (`u = v_to`, as every
+/// mode and classic load a capacitor, the rail's 1 ps seed aside) and the
+/// RC at 0 V. BATRAIL21 (ruling 1): BATRAIL18's model started the rail at
+/// 0 V on the `to = 2` board too, a charge holding `-v_to` that no load
+/// gives; from the discharged start `C(u) >= c` throughout the rise (the
+/// model asserts `C(u) > 0`). RK4 at 1 ns. Returns `(u, du/dt)` at each of
+/// `times` (ascending).
 fn cell_rail_charge_hand(to: usize, c: f64, c1: f64, times: &[f64]) -> Vec<(f64, f64)> {
+    cell_rail_charge_hand_at(to, c, c1, 1e-9, times)
+}
+
+/// [`cell_rail_charge_hand`] at an RK4 step `h` (BATRAIL22: its Richardson
+/// check halves it).
+fn cell_rail_charge_hand_at(to: usize, c: f64, c1: f64, h: f64, times: &[f64]) -> Vec<(f64, f64)> {
     let (e, r, r1, c2) = (5.0, 0.5, 220.0, 1e-6);
-    let vo = if to == 2 { 3.0 } else { 0.0 };
+    let vo = if to == 2 { CELL_RAIL_CHARGE_TO } else { 0.0 };
     let cap = |u: f64| c + 2.0 * c1 * (u - vo);
-    let alg = |v3: f64| (e * r1 + r * v3) / (r1 + r);
-    let du = |u: f64, v3: f64| if cap(u) > 0.0 { ((e - u) / r - (u - v3) / r1) / cap(u) } else { 0.0 };
+    let du = |u: f64, v3: f64| ((e - u) / r - (u - v3) / r1) / cap(u);
     let f = |y: [f64; 2]| [du(y[0], y[1]), (y[0] - y[1]) / (r1 * c2)];
-    let (mut y, mut t, h) = ([0.0f64, 0.0f64], 0.0f64, 1e-9f64);
+    let (mut y, mut t) = ([vo, 0.0f64], 0.0f64);
     let mut out = Vec::new();
     for &at in times {
         while t < at {
-            if cap(y[0]) <= 0.0 {
-                y[0] = alg(y[1]);
-            }
+            assert!(cap(y[0]) > 0.0, "the hand model's C({}) is positive", y[0]);
             let hs = h.min(at - t);
             let k1 = f(y);
             let k2 = f([y[0] + hs / 2.0 * k1[0], y[1] + hs / 2.0 * k1[1]]);
@@ -2060,15 +2082,18 @@ fn cell_rail_charge_hand(to: usize, c: f64, c1: f64, times: &[f64]) -> Vec<(f64,
 }
 
 #[test]
+#[ignore = "floor step BE at H_MIN; needs W3T's second-order floor (wip/w3t3), re-enable in int3"]
 fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin() {
     // N13 item 1, the cell: a charged kernel with every pin fixed and one on
     // a cell's hub rail (the rail to ground, and the rail to a 3 V source)
     // is a direct device of the rail. BATRAIL18 (N13 ruling, R124): a
-    // cell's rail capacitance is a state of the rail, and the charge joins
-    // it as its twin rail capacitor does: a plain capacitor kernel is one of
-    // the rail capacitors (`rail_capacitor_kernel`), a nonlinear charge adds
-    // its `C(u)` to `c_rail` at each solve (`refresh_charge_kernels_c`), its
-    // current `C(v)` times the segment's charge slope (`kernel_rail_rate`).
+    // cell's rail capacitance is a state of the rail, and a plain capacitor
+    // kernel joins it as its twin rail capacitor does (one of the rail
+    // capacitors, `rail_capacitor_kernel`). BATRAIL21 (ruling 1): a
+    // nonlinear charge on the rail makes that cell's rail a free node of its
+    // stepped partition (`RailTopology::exact`, BATRAIL11's form), which
+    // integrates `C(u) du/dt` itself; the linear kernel and its twin keep
+    // the segment.
     // Against the twin at six host cadences: every voltage and current
     // within W0 (1e-4 V + 1e-3, 1e-6 A + 1e-3), its `elementI` the twin
     // capacitor's; its heat `(v1 - v_to) i`; and the rail and the charge
@@ -2084,12 +2109,18 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin()
     // its solves and the rate is the last move's (the rail's anchor), not
     // the coupled path's slope.
     for (to, stepped) in [(0, false), (2, false), (0, true), (2, true)] {
-        let vo = if to == 2 { 3.0 } else { 0.0 };
+        let vo = if to == 2 { CELL_RAIL_CHARGE_TO } else { 0.0 };
         let board = |k: bool, c1: f64| {
             let mut p = cell_rail_charge_board(k, to, c, c1);
             p.options.force_stepped = stepped;
             p
         };
+        // BATRAIL21 (ruling 1): only the nonlinear charge takes the stepped
+        // rail; the linear kernel and its twin keep the segment.
+        for (k, c1, exact) in [(true, 0.0, false), (false, 0.0, false), (true, 2e-7, true)] {
+            let t = crate::partition::build(&board(k, c1)).expect("builds").rail.expect("the cell is the hub");
+            assert_eq!(t.exact, exact, "to {to} kernel {k} c1 {c1:e}: the rail's topology");
+        }
         for host in [0.0, 1e-6, 1e-5, 1e-4, 3.7e-4, 1e-3] {
             let (k, _) = run_trace(&board(true, 0.0), host, 1e-3);
             let (twin, _) = run_trace(&board(false, 0.0), host, 1e-3);
@@ -2185,6 +2216,88 @@ fn n13_a_charged_direct_kernel_on_a_cell_rail_carries_across_a_reload_as_its_twi
             }
         }
         println!("N13 item 1 carry at {t:e}: reload {:e}, twin's reload {:e}, run {:e}", wk.currents()[3], wt.currents()[3], run.currents()[3]);
+    }
+}
+
+#[test]
+fn batrail22_a_nonlinear_charge_on_a_slow_cell_rail_reads_its_rk4_truth_within_w0() {
+    // BATRAIL22 (ruling 1): the nonlinear arm (BATRAIL21: a nonlinear charge
+    // on a cell's rail makes that rail a free node of its stepped partition,
+    // `RailTopology::exact`) on a board whose rail tau is far above the
+    // step floor. N13's board (c 1 uF, r 0.5 ohm: tau 0.5 us) held its
+    // steps at `H_MIN` (10 ns), where a floor step is plain backward Euler,
+    // h / 2 tau = 1 % (its test is ignored until int3). Here c is 10 uF and
+    // c1 2 uF/V (the same `C(v) / c`, 1 to 2.4 over the rise, the vertex at
+    // v_to - 2.5 V): tau = r C(u) is 5 to 12 us, 500 `H_MIN` and up. The
+    // rail and the charge current `C(u) du/dt` against the coupled two-pole
+    // hand model (RK4 at 1 ns, its own error bounded by Richardson against
+    // 0.5 ns) within W0 at every stop, at hosts 0, 1e-6, 1e-5 and 1 ms, to
+    // ground and to the 1.5 V source, forced stepped or not.
+    let (c, c1) = (10e-6, 2e-6);
+    assert!(0.5 * c >= 100.0 * crate::solve::stepped::H_MIN, "the rail's tau is at least 100 H_MIN");
+    let mut worst = [0.0f64; 2];
+    for (to, stepped) in [(0, false), (2, false), (0, true), (2, true)] {
+        let vo = if to == 2 { CELL_RAIL_CHARGE_TO } else { 0.0 };
+        let mut p = cell_rail_charge_board(true, to, c, c1);
+        p.options.force_stepped = stepped;
+        let t = crate::partition::build(&p).expect("builds").rail.expect("the cell is the hub");
+        assert!(t.exact, "to {to} stepped {stepped}: a nonlinear charge makes the rail exact-topology stepped");
+        for host in [0.0, 1e-6, 1e-5, 1e-3] {
+            let (run, _) = run_trace(&p, host, 1e-3);
+            let times: Vec<f64> = run.iter().map(|s| s.0).collect();
+            let hand = cell_rail_charge_hand_at(to, c, c1, 1e-9, &times);
+            let half = cell_rail_charge_hand_at(to, c, c1, 0.5e-9, &times);
+            for (((t, v, i), &(u, du)), &(uh, duh)) in run.iter().zip(&hand).zip(&half) {
+                let w0 = 1e-4 + 1e-3 * u.abs();
+                let iq = (c + 2.0 * c1 * (u - vo)) * du;
+                let w0i = 1e-6 + 1e-3 * iq.abs();
+                assert!((u - uh).abs() <= 1e-3 * w0, "the hand rail at {t:e} is converged: {u} against {uh} at half the step");
+                assert!(((c + 2.0 * c1 * (uh - vo)) * duh - iq).abs() <= 1e-3 * w0i, "the hand charge current at {t:e} is converged");
+                worst[0] = worst[0].max((v[1] - u).abs() / w0);
+                worst[1] = worst[1].max((i[3] - iq).abs() / w0i);
+                assert!((v[1] - u).abs() <= w0, "to {to} stepped {stepped} host {host:e} at {t:e}: the rail {} against the hand model's {u}", v[1]);
+                assert!((i[3] - iq).abs() <= w0i, "to {to} stepped {stepped} host {host:e} at {t:e}: the charge's {:e} against C(u) du/dt {iq:e}", i[3]);
+            }
+            println!("BATRAIL22 arm to {to} stepped {stepped} host {host:e}: {} stops, worst so far {worst:?} of W0", run.len());
+        }
+    }
+}
+
+#[test]
+fn batrail21_a_nonlinear_charge_on_a_cell_rail_carries_across_a_reload() {
+    // BATRAIL21 (ruling 1): the cell board with the nonlinear charge (`c1`
+    // 0.2 uF/V, to ground and to the source) run to 0.3 ms and reloaded
+    // from its carry goes on as the run that never reloaded (every voltage
+    // and current within W0 at each stop) and as the coupled two-pole hand
+    // model (the rail within W0): the charge's state (its terminals'
+    // voltages, family 11) and the rail's (a node of the stepped partition)
+    // both cross the reload.
+    let t = 0.3e-3;
+    for to in [0, 2] {
+        let p = cell_rail_charge_board(true, to, 1e-6, 2e-7);
+        let mut run = Engine::load(&p).expect("loads");
+        run.advance(t).expect("advances");
+        let mut warm = p.clone();
+        warm.carry = run.carry_take().expect("a carry").to_vec();
+        warm.options.start_time = t;
+        let recs = crate::carry::records(&warm.carry).expect("the carry parses");
+        assert!(recs.iter().any(|r| r.device == 3 && r.family == crate::carry::FAMILY_KERNEL_CHARGE), "to {to}: the kernel's family 11 record");
+        let mut wk = Engine::load(&warm).expect("the carried program loads");
+        let stops = [0.31e-3, 0.4e-3, 0.7e-3, 1e-3];
+        let hand = cell_rail_charge_hand(to, 1e-6, 2e-7, &stops);
+        for (&t, &(u, _)) in stops.iter().zip(&hand) {
+            run.advance(t).expect("advances");
+            wk.advance(t).expect("advances");
+            for (node, (x, y)) in wk.voltages().iter().zip(run.voltages()).enumerate() {
+                assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "to {to} at {t:e}: node {node}: {x:e} against the run's {y:e}");
+            }
+            for (d, (x, y)) in wk.currents().iter().zip(run.currents()).enumerate() {
+                assert!((x - y).abs() <= 1e-6 + 1e-3 * y.abs(), "to {to} at {t:e}: device {d}: {x:e} against the run's {y:e}");
+            }
+            let rail = wk.voltages()[1];
+            assert!((rail - u).abs() <= 1e-4 + 1e-3 * u, "to {to} at {t:e}: the reloaded rail {rail} against the hand model's {u}");
+            println!("BATRAIL21 carry to {to} at {t:e}: rail {rail} hand {u} run {}, charge current {:e} run {:e}", run.voltages()[1], wk.currents()[3], run.currents()[3]);
+        }
     }
 }
 

@@ -51,6 +51,19 @@ fn battery(ci: usize, pos: usize, neg: usize, e: f64, r: f64) -> Device {
     Device { kind: kinds::BATTERY_PACK, component_index: ci, pins: vec![pin(pos), pin(neg)], params, blob: vec![1.0, 0.5, e] }
 }
 
+/// BATRAIL22 (ruling 2): a cell of r = 0 (`R_BASE` 0, as an identity-less
+/// source with no `rInternal` compiles), its OCV from `0.7 e` empty to `e`
+/// full, `cap_ah` its capacity. Since R124 a capped cell of r > 0 rides the
+/// rail segment and owes no R165 slope; r = 0 is the cell whose rail
+/// (algebraic, `u = E(soc)`) nothing models between its solves, the slope
+/// then the drain's `dE/dt`.
+fn battery_r0(ci: usize, pos: usize, neg: usize, e: f64, cap_ah: f64) -> Device {
+    let mut d = battery(ci, pos, neg, e, 0.0);
+    d.params[battery_param::CAPACITY_AH] = cap_ah;
+    d.blob = vec![2.0, 0.0, 0.7 * e, 1.0, e];
+    d
+}
+
 fn program(node_count: usize, devices: Vec<Device>) -> Program {
     Program { carry: Vec::new(), node_count, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
 }
@@ -280,14 +293,18 @@ fn a_rail_capacitor_on_a_rail_that_holds_between_its_solves_reads_zero_after_eac
     // at `5 Rl/(Rl + r)`, `Rl = 1000 || 100.001` (4.945599). The right-hand
     // rate at every instant, the step's included, is 0, so the capacitor
     // reads exactly 0 (it did before CAPI too: this pins that it still does).
-    let p = program(4, vec![battery(0, 1, 0, 5.0, 1.0), capacitor(1, 1, 0, 10e-6, 0.0), resistor(2, 1, 0, 1000.0), resistor(3, 2, 0, 100.0), switch(4, 1, 2, false)]);
+    // BATRAIL22 (ruling 2): on a cell of r = 0 (`r` below): R124 makes a
+    // capped cell of r > 0 a state of the rail (its segment), which relaxes
+    // through `r C` and holds nowhere.
+    let r = 0.0;
+    let p = program(4, vec![battery(0, 1, 0, 5.0, r), capacitor(1, 1, 0, 10e-6, 0.0), resistor(2, 1, 0, 1000.0), resistor(3, 2, 0, 100.0), switch(4, 1, 2, false)]);
     let mut eng = Engine::load(&p).unwrap();
     eng.advance(1e-3).unwrap();
-    assert!((eng.voltages()[1] - 5.0 * 1000.0 / 1001.0).abs() < 1e-9, "the rail before the step");
+    assert!((eng.voltages()[1] - 5.0 * 1000.0 / (1000.0 + r)).abs() < 1e-9, "the rail before the step");
     assert_eq!(eng.currents()[1], 0.0, "the held rail's capacitor");
     eng.set_params(&[(4, 0, 1.0)]).unwrap();
     let rl = 1000.0 * 100.001 / 1100.001;
-    assert!((eng.voltages()[1] - 5.0 * rl / (rl + 1.0)).abs() < 1e-9, "the rail after the step");
+    assert!((eng.voltages()[1] - 5.0 * rl / (rl + r)).abs() < 1e-9, "the rail after the step");
     assert_eq!(eng.currents()[1], 0.0, "the right-hand rate at the step");
     eng.advance(2e-3).unwrap();
     assert_eq!(eng.currents()[1], 0.0, "the held rail's capacitor after the step");
@@ -348,7 +365,10 @@ fn n15_the_end_of_step_slope_rolls_back_and_carries_across_a_reload() {
     // carry (which holds none of it: the reload's first rail solve finds
     // it again from the carried charges) reads within the bound of the run
     // that never reloaded at each stop after.
-    let p = n15_board(1e-6);
+    // BATRAIL22 (ruling 2): on a cell of r = 0 with a sloped OCV and 1 uAh
+    // (`battery_r0`), whose drain moves the rail between its solves.
+    let mut p = n15_board(1e-6);
+    p.devices[0] = battery_r0(0, 1, 0, 5.0, 1e-6);
     let mut e = Engine::load(&p).unwrap();
     e.advance(0.4e-3).unwrap();
     let snap = e.snapshot();
@@ -1870,4 +1890,21 @@ fn n16_census_of_r165_chord_fallbacks_on_the_corpus() {
         }
     }
     println!("N16 census: {boards} boards, {runs} runs loaded, {fell} runs with a chord fallback");
+}
+
+#[test]
+#[ignore]
+fn b21_probe_r165_reach() {
+    for (r, c_r) in [(0.5, 1e-6), (0.0, 1e-6), (0.0, 1e-4)] {
+        let mut p = n15_board(c_r);
+        p.devices[0] = battery(0, 1, 0, 5.0, r);
+        let mut e = Engine::load(&p).unwrap();
+        hub::RAIL_SLOPE_READS.with(|c| c.set([0; 5]));
+        let mut t = 0.0f64;
+        while t < 2e-4 {
+            t += 1e-6;
+            e.advance(t).unwrap();
+        }
+        println!("B21R r {r} c_r {c_r:e}: census {:?} rail {} i_cap {:e}", hub::RAIL_SLOPE_READS.with(|c| c.get()), e.voltages()[1], e.currents()[1]);
+    }
 }
