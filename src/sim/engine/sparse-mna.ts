@@ -453,6 +453,33 @@ export class SparseMNA implements LinearSystem {
   }
 
   /**
+   * Pivot signs times the parity of the permutation sending each pivot row to
+   * its column; the equilibration scales are all positive.
+   */
+  determinantSign(): 1 | 0 | -1 {
+    const n = this.size;
+    if (!this.hasFactorization || this.fRank < n) return 0;
+    let negative = false;
+    // rowOfCol[c] is the row pivoted for column c, then consumed cycle by
+    // cycle: a cycle of length L is L - 1 swaps.
+    const rowOfCol = new Int32Array(n);
+    for (let k = 0; k < n; k++) {
+      rowOfCol[this.colOrder[k]!] = this.prow[k]!;
+      if (this.uDiag[k]! < 0) negative = !negative;
+    }
+    for (let start = 0; start < n; start++) {
+      let at = rowOfCol[start]!;
+      while (at !== start) {
+        const next = rowOfCol[at]!;
+        rowOfCol[at] = at;
+        at = next;
+        negative = !negative;
+      }
+    }
+    return negative ? -1 : 1;
+  }
+
+  /**
    * Element-wise value comparison against the matrix that was factorized.
    * NaN is treated as matching NaN so a NaN-poisoned matrix does not force an
    * endless refactorization loop, exactly like the dense guard. Slots

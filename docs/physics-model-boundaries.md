@@ -132,6 +132,17 @@ Included:
 - Shockley diode/LED conduction, zener/TVS breakdown, Ebers-Moll BJT DC behavior
   with optional forward Early effect, level-1 MOSFET regions/body diodes, and
   lumped Cgs/Cgd Miller coupling within their disclosed envelopes.
+- Transistor pairs that switch each other over (a blinker, a monostable, a
+  latch). The switch itself is instantaneous for BJTs, which have no junction
+  capacitance; where it ends, and which side a mismatched pair falls to, is
+  found with an equal small capacitance on every node. An exactly matched pair
+  falls to a fixed side instead of resting on its balance point. Such pairs are
+  found in the wiring: loops of two to four transistors, each driving the next
+  through at most three passive parts in a row, with no more than four pins on a
+  net between two parts or on an emitter's net that carries the signal. A loop
+  outside those limits, one through an op-amp or another chip, or a ring of
+  three or more capacitor-coupled stages can rest on its balance point or flip
+  late, without an error.
 - JFET (Shichman-Hodges), SCR/triac latching regimes, optocoupler, crystal
   (motional-branch), analog switch, and K-coupled inductors/transformers.
 - Supply-aware regulators, converters, logic families, MCU GPIO, common drivers,
@@ -144,7 +155,9 @@ Not included:
 
 - Semiconductor layout effects, avalanche energy, MOSFET subthreshold detail,
   voltage-dependent capacitance and complete gate-charge curves, BJT junction
-  capacitance/charge storage/high-injection behavior, or every second-order
+  capacitance/charge storage/high-injection behavior, reverse base-emitter
+  breakdown (near 6 V on common small transistors: a real two-transistor blinker
+  on a higher supply runs faster than the engine's), or every second-order
   datasheet limit.
 - Op-amp input noise, full distortion spectra, input offset/bias-current
   distributions, common-mode phase reversal, or a vendor transistor-level

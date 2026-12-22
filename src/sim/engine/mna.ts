@@ -194,6 +194,18 @@ export class MNA {
     return x;
   }
 
+  /** Row swaps and pivot signs; the equilibration scales are all positive. */
+  determinantSign(): 1 | 0 | -1 {
+    const factor = this.factorization;
+    if (!factor || factor.rank < this.size) return 0;
+    let negative = false;
+    for (let k = 0; k < this.size; k++) {
+      if (factor.pivots[k] !== k) negative = !negative;
+      if (factor.lu[k * this.size + k]! < 0) negative = !negative;
+    }
+    return negative ? -1 : 1;
+  }
+
   private factor(): MnaFactorization {
     this.factorizationCount += 1;
     const n = this.size;

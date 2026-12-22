@@ -29,10 +29,12 @@
 
 import { buildNets, sourceReturnPinId, type Net } from "./graph.js";
 import { createLinearSystem, type LinearSystem } from "./linear-system.js";
+import { findRegenerativeLoops, TRANSISTOR_KINDS } from "./regenerative-loops.js";
 import {
   parallelLossCurrent,
   shockleyDiodeCurrent,
   shockleyIsFromVf,
+  stampConductance,
   stampCurrentSource,
   stampDiodeShockley,
   stampResistor,
@@ -868,6 +870,8 @@ export interface StateSnapshot {
    * snapshots.
    */
   mcuEdgesPending?: boolean;
+  /** Whether the transistors rest on a balance point no way off was found. Optional for older snapshots. */
+  stuckOnBalance?: boolean;
   simTime: number;
 }
 
@@ -894,6 +898,35 @@ const NE555_GUARD_STEP_S = 1e-8;
  * in both.
  */
 const HOST_MIN_STEP_S = 1e-8;
+// Both hosts give up on a failed step this close to their minimum: shortening
+// a step by a quarter at a time rarely lands on the minimum exactly.
+const HOST_MIN_STEP_SLACK = 1.01;
+
+// _settleSwitching's march, as the conductance (S) tying every node to its
+// last voltage. It starts well above any small transistor's transconductance,
+// where each step is a short hop, and the ties are dropped once they are far
+// weaker than the resistors on a board. At the maximum no transistor can move
+// a node.
+const SWITCHING_TIE_START_G = 100;
+const SWITCHING_TIE_END_G = 1e-9;
+const SWITCHING_TIE_MAX_G = 1e6;
+const SWITCHING_MARCH_BUDGET = 2_000;
+// How much the ties loosen after a march step. The side a nearly matched pair
+// falls to is decided within a few steps, and coarse ones get it wrong: of 400
+// random latches, halving the ties put 74 on another side than steps of 1.02
+// did, 1.25 put 21 there, and 1.1 put one.
+const SWITCHING_TIE_EASING = 1.1;
+// The same once the pair has fallen, with nothing left to decide.
+const SWITCHING_TIE_EASING_FALLEN = 4;
+// How far (V) the node on the first matrix row is pushed as the march starts,
+// to tip an exactly balanced pair: far above rounding, which would otherwise
+// choose the side, and far below what any real mismatch does.
+const SWITCHING_NUDGE_V = 1e-6;
+// A march step that takes longer than this is shortened instead.
+const SWITCHING_NEWTON_MAX_ITER = 15;
+// Below this forward base-emitter voltage a bipolar transistor passes
+// nanoamperes, and no resistor on a board gives it any gain.
+const BJT_NO_GAIN_VBE = 0.3;
 
 /**
  * Minimal immutable view used by the worker's coarse/refined error estimate.
@@ -1982,6 +2015,8 @@ export class SimEngine {
   // HOST_MIN_STEP_S, for every solve inside it (a 555's split sub-steps
   // included, whatever their own length).
   private _stepAtHostFloor = false;
+  // The same with the hosts' own slack (HOST_MIN_STEP_SLACK).
+  private _hostHasNoShorterStep = false;
   // The supply-gated parts whose power reading alternated through a solve at
   // the hosts' floor that the hold procedure could not settle, each with its
   // power-on level (V): a step that ends unconverged latches
@@ -1998,6 +2033,20 @@ export class SimEngine {
   private _dispDrivers: Map<number, { compId: string; pin: string }> | null = null;
   private mna!: LinearSystem;
   private _lastX: Float64Array | null = null;
+  private _hasTransistors = false;
+  // Transistors that can switch each other over; compiled by load().
+  private _regenerativeLoops: SimComponent[][] = [];
+  // The circuit is on an unstable balance point _settleSwitching found no way
+  // off, so later steps do not march again until it has left it.
+  private _stuckOnBalance = false;
+  // While _settleSwitching or _isUnstableBalance solves: a conductance tying
+  // every node (one value per node) to its voltage in x. Null otherwise.
+  private _nodeTie: { g: Float64Array; x: Float64Array } | null = null;
+  // What each node is tied to: ground (-1), or its emitter for a base or a
+  // collector in a regenerative loop, as a transistor's own capacitances are.
+  // Tied to ground, a PNP pair on the positive rail would be driven on, hard,
+  // whenever that rail comes up. Compiled by load().
+  private _tieReference: Int32Array = new Int32Array(0);
   // ─── Integration method (Wave A2) ────────────────────────────────────────
   // "be" (default) keeps the historical backward-Euler companions and must
   // remain byte-identical to the pre-A2 engine. "trap" opts capacitors and
@@ -2715,6 +2764,7 @@ export class SimEngine {
       },
       stepBreakpointCount: this._stepBreakpoints.length,
       mcuEdgesPending: this._mcuEdgesPending,
+      stuckOnBalance: this._stuckOnBalance,
       simTime: this.simTime,
     };
     // Trap-mode-only: the histories are read only by trap stamps, so copying
@@ -2833,6 +2883,7 @@ export class SimEngine {
     // The icState just restored predates the replay the trial ran, so the
     // edges are owed again.
     this._mcuEdgesPending = snap.mcuEdgesPending ?? this._mcuEdgesPending;
+    this._stuckOnBalance = snap.stuckOnBalance ?? false;
   }
 
   /** The breakpoints committed since the last call, oldest first. See StepBreakpoint. */
@@ -2973,6 +3024,7 @@ export class SimEngine {
     this.nets = buildNets(circuit);
     this._buildMatrix();
     this._compileRuntimeMetadata(circuit);
+    this._compileTieReferences();
     // Ideal voltage-source branches that share one node pair: a singular
     // system unless one of them has a series resistance (see bench_psu).
     this._parallelIdealSourceIds = new Set();
@@ -4114,6 +4166,7 @@ export class SimEngine {
       },
       factorizationCount: 0,
       factorizationReuseCount: 0,
+      determinantSign: () => 0,
       clear: () => { /* recording only */ },
       add: (row, col, val) => { matrix[row * n + col] += val; },
       addB: () => { /* the screen needs the matrix, not the RHS */ },
@@ -4688,6 +4741,7 @@ export class SimEngine {
     // Whether this step is at the hosts' floor is a question about the host's
     // h, not about the shorter sub-steps the 555 split solves within it.
     this._stepAtHostFloor = h <= HOST_MIN_STEP_S;
+    this._hostHasNoShorterStep = h <= HOST_MIN_STEP_S * HOST_MIN_STEP_SLACK;
     this._stepStart = { time: this.simTime, power: null };
     this._powerChatter = null;
     try {
@@ -4696,6 +4750,7 @@ export class SimEngine {
     } finally {
       this._powerChatter = null;
       this._stepAtHostFloor = false;
+      this._hostHasNoShorterStep = false;
       this._stepStart = null;
     }
   }
@@ -6214,6 +6269,11 @@ export class SimEngine {
     this._hasHcsr04 = circuit.components.some((component) => component.kind === "hcsr04");
     this._mcuComponents = circuit.components.filter((component) => isMcuBoardKind(component.kind));
     this._benchPsuComponents = circuit.components.filter((component) => component.kind === "bench_psu");
+    this._hasTransistors = circuit.components.some((component) => TRANSISTOR_KINDS.has(component.kind));
+    this._regenerativeLoops = findRegenerativeLoops(circuit.components, this.nets).map((loop) =>
+      loop.map((id) => this._componentById.get(id)!),
+    );
+    this._stuckOnBalance = false;
     this._supplyRatedComponents = circuit.components.filter((component) => component.kind in MCU_SUPPLY_ABS_MAX);
     // H11 readback: nets only change on load(), so the per-load candidate
     // scan (and its diagnostics counter) restart here.
@@ -7190,11 +7250,32 @@ export class SimEngine {
     this.lastConverged = result.converged && linearSolveHealthy;
 
     let x = result.x;
+    let heldOff = false;
     if (!this.lastConverged && readings !== null && [...readings.values()].some((reading) => reading.flips >= 2)) {
       const held = this._solveHoldingUnholdableOff(h, xInit, readings);
       if (held) {
         x = held;
         this.lastConverged = true;
+        heldOff = true;
+      }
+    }
+    // Operating-point solves have a stability screen of their own, and a step
+    // solved with a part held off left no factorization in this.mna to read.
+    if (this._hasTransistors && !this._dcPhysicalTimeHold && !heldOff) {
+      if (this.lastConverged) {
+        if (!this._isUnstableBalance(h, x)) this._stuckOnBalance = false;
+        else if (!this._stuckOnBalance) {
+          const settled = this._settleSwitching(h, xInit);
+          if (settled) x = settled;
+          else this._stuckOnBalance = true;
+        }
+      } else if (this._hostHasNoShorterStep && this._powerChatter === null) {
+        const settled = this._settleSwitching(h, xInit);
+        if (settled) {
+          x = settled;
+          this.lastConverged = true;
+          this._stuckOnBalance = false;
+        }
       }
     }
     // Includes the fallback's probes and held-off solve, accepted or not: the
@@ -7429,6 +7510,226 @@ export class SimEngine {
   }
 
   /**
+   * Whether the converged solution x is a balance point no real circuit can
+   * rest at: two cross-coupled transistors conducting equally, where the
+   * smallest difference between them grows until one is on and the other off.
+   * Newton finds such a point as readily as a stable one, and with identical
+   * parts nothing in the equations ever moves it off.
+   *
+   * The test is the determinant argument dcOperatingPoint() screens with (see
+   * DC_OP_STABILITY_MAX_SIZE), on the matrix of the step itself, capacitors
+   * included: a pair coupled through capacitors, as in the two-transistor
+   * blinker, has no loop at all with them open. Tying every node firmly
+   * enough to where it is stops every mode from growing, so a determinant of
+   * the other sign without the ties means an odd number of growing modes. A
+   * mode that grows slower than 1/h does not flip the sign: the steps are
+   * following that one, and it is theirs to follow.
+   *
+   * Only loops found in the wiring are looked at, and only while every
+   * transistor of one conducts, so a blinker or a latch between its flips
+   * costs nothing. Two growing modes would hide each other, so when several
+   * loops conduct each is looked at with the others tied down. That is one
+   * factorization with everything tied, and one per loop if there are several;
+   * a lone loop is judged by the factorization the solve already did.
+   */
+  private _isUnstableBalance(h: number, x: Float64Array): boolean {
+    const loops = this._conductingLoops(x);
+    if (loops.length === 0) return false;
+    const sign = this.mna.determinantSign();
+    return this._onScratchMatrix(() => this._hasGrowingMode(h, x, x, 0, sign, loops));
+  }
+
+  private _compileTieReferences(): void {
+    const reference = new Int32Array(this.nodeCount).fill(-1);
+    const claimed = new Set<number>();
+    const loops = this._regenerativeLoops.flat();
+    // Bases first: a collector that is another transistor's base goes with that one.
+    for (const pin of [1, 0]) {
+      for (const comp of loops) {
+        const node = this._pinNode(comp.id, comp.pins[pin]!.id);
+        if (node < 0 || claimed.has(node)) continue;
+        claimed.add(node);
+        reference[node] = this._pinNode(comp.id, comp.pins[2]!.id);
+      }
+    }
+    // An emitter is itself tied to ground, or nothing would hold the group.
+    for (const comp of loops) {
+      const emitter = this._pinNode(comp.id, comp.pins[2]!.id);
+      if (emitter >= 0) reference[emitter] = -1;
+    }
+    this._tieReference = reference;
+  }
+
+  /** The regenerative loops whose transistors all conduct at x. */
+  private _conductingLoops(x: Float64Array): SimComponent[][] {
+    if (this._regenerativeLoops.length === 0) return this._regenerativeLoops;
+    return this._regenerativeLoops.filter((loop) => loop.every((comp) => {
+      const control = this._vAt(x, this._pinNode(comp.id, comp.pins[1]!.id));
+      const drive = control - this._vAt(x, this._pinNode(comp.id, comp.pins[2]!.id));
+      switch (comp.kind) {
+        case "bjt_npn": return drive > BJT_NO_GAIN_VBE;
+        case "bjt_pnp": return -drive > BJT_NO_GAIN_VBE;
+        case "nmos": return drive > Number(comp.params.vto ?? 0.7);
+        default: return -drive > Number(comp.params.vto ?? 0.7);
+      }
+    }));
+  }
+
+  /**
+   * Whether a mode grows at x, with every node tied to tieX by g. `sign` is
+   * the determinant's there; the rest is read off this.mna, which is
+   * overwritten. Each matrix is stamped once at x, with every supply in the
+   * regime the solve of x left it in: solved again it could enter or leave its
+   * current limit, which flips the determinant by itself.
+   */
+  private _hasGrowingMode(
+    h: number,
+    x: Float64Array,
+    tieX: Float64Array,
+    g: number,
+    sign: 1 | 0 | -1,
+    loops: readonly SimComponent[][],
+  ): boolean {
+    const signWith = (ties: Float64Array): 1 | 0 | -1 => {
+      this._nodeTie = { g: ties, x: tieX };
+      this.mna.resetToBase();
+      this._stampAll(h, x);
+      this.mna.solve();
+      return this.mna.determinantSign();
+    };
+    const tiedSign = signWith(new Float64Array(this.nodeCount).fill(SWITCHING_TIE_MAX_G));
+    if (tiedSign === 0) return false;
+    if (loops.length <= 1) return sign !== 0 && sign !== tiedSign;
+    const nodesOf = (loop: readonly SimComponent[]): number[] =>
+      loop.flatMap((comp) => comp.pins.map((pin) => this._pinNode(comp.id, pin.id))).filter((node) => node >= 0);
+    return loops.some((loop) => {
+      const ties = new Float64Array(this.nodeCount).fill(g);
+      for (const other of loops) for (const node of nodesOf(other)) ties[node] = SWITCHING_TIE_MAX_G;
+      for (const node of nodesOf(loop)) ties[node] = g;
+      const loopSign = signWith(ties);
+      return loopSign !== 0 && loopSign !== tiedSign;
+    });
+  }
+
+  /**
+   * Runs solves on a matrix of their own, so this.mna keeps its pattern and
+   * pivot history. The regimes supplies chose in them are dropped, unless
+   * `accept` says the result is the step's: the commit reads them.
+   */
+  private _onScratchMatrix<T>(run: () => T, accept: (result: T) => boolean = () => false): T {
+    const realMna = this.mna;
+    const newtonMaxIter = this._newtonMaxIterOverride;
+    const complianceClamps = new Set(this._currentLimitComplianceClamps);
+    const branchTried = new Set(this._currentLimitCurrentBranchTried);
+    const entryClamps = new Set(this._currentLimitEntryClamps);
+    const headroomTried = new Set(this._regulatorHeadroomBranchTried);
+    const headroom = new Map(this._regulatorHeadroomSelections);
+    let accepted = false;
+    try {
+      this.mna = createLinearSystem(realMna.size);
+      this._rebuildStaticStampBase();
+      this._newtonMaxIterOverride = SWITCHING_NEWTON_MAX_ITER;
+      const result = run();
+      accepted = accept(result);
+      return result;
+    } finally {
+      this._nodeTie = null;
+      this._newtonMaxIterOverride = newtonMaxIter;
+      this.mna = realMna;
+      if (!accepted) {
+        this._currentLimitComplianceClamps = complianceClamps;
+        this._currentLimitCurrentBranchTried = branchTried;
+        this._currentLimitEntryClamps = entryClamps;
+        this._regulatorHeadroomBranchTried = headroomTried;
+        this._regulatorHeadroomSelections = headroom;
+      }
+    }
+  }
+
+  /**
+   * Solves a step in which transistors switch each other over.
+   *
+   * In a blinker the charge on the timing capacitors moves the transistor
+   * that is on, slowly, up to the point where the other begins to conduct.
+   * There each speeds the other up, and the pair snaps over in the time its
+   * stray capacitance allows. The engine's bipolar transistors have none, so
+   * in its equations the snap takes no time: at that instant the solution
+   * being followed ends, the next one is volts away, and Newton started from
+   * the old one wanders where there is nothing to find, however short the
+   * step.
+   *
+   * This gives every node a small capacitance to ground (a base or collector
+   * in such a loop, to its emitter), holds the time and
+   * every part's stored charge at the step's, and lets the circuit move from
+   * where it was until it stops. Those are the voltages the snap ends at. The
+   * march is backward Euler in a time of its own, so each of its steps is an
+   * ordinary solve with every node tied to its last voltage; the tie loosens
+   * after each success, tightens when Newton fails, and is gone for the last
+   * solve, which is the plain step. A march step longer than a growing mode's
+   * own time would stop it growing, and flips the determinant's sign (see
+   * _hasGrowingMode), so it is shortened too. Which way a pair falls is
+   * therefore decided by the circuit: the side its parts, however slightly
+   * mismatched, take it to.
+   *
+   * Exactly matched parts have nothing to choose a side with, so the march
+   * starts a microvolt off, always the same way round: each node goes up, the
+   * more the earlier its matrix row, which is the order the circuit's nets are
+   * built in. The growing difference between two halves then falls to the same
+   * side on every run and on both matrix backends.
+   *
+   * Returns null when no stable solution is found.
+   */
+  private _settleSwitching(h: number, xInit: Float64Array): Float64Array | null {
+    const march = (): Float64Array | null => {
+      let x: Float64Array = xInit.map((v, row) => (row < this.nodeCount ? v + SWITCHING_NUDGE_V / (row + 1) : v));
+      let g = SWITCHING_TIE_START_G;
+      let conducted = false;
+      let easing = SWITCHING_TIE_EASING;
+      // The first step may start from the all-zero voltages of a load, with the
+      // supplies already up, and takes more iterations than the rest.
+      this._newtonMaxIterOverride = null;
+      for (let i = 0; i < SWITCHING_MARCH_BUDGET; i++) {
+        const untied = g < SWITCHING_TIE_END_G;
+        this._nodeTie = untied ? null : { g: new Float64Array(this.nodeCount).fill(g), x };
+        const result = this._runNewton(h, x);
+        const info = this.mna.lastSolveInfo;
+        const solved = result.converged && !info.singular && !info.nonFinite && info.relativeResidual <= 1e-8;
+        const conducting = solved && this._conductingLoops(result.x).length > 0;
+        const unexpected = conducting && easing === SWITCHING_TIE_EASING_FALLEN;
+        if (unexpected) easing = SWITCHING_TIE_EASING;
+        if (!solved || unexpected || this._marchStepTooLong(h, result.x, x, untied ? 0 : g)) {
+          g = Math.max(g, SWITCHING_TIE_END_G) * 4;
+          if (g > SWITCHING_TIE_MAX_G) return null;
+          continue;
+        }
+        x = result.x;
+        if (untied) {
+          this.lastIters = result.iters;
+          this.lastMatrixSingular = info.singular;
+          this.lastMatrixIllConditioned = info.illConditioned;
+          this.lastRelativeResidual = info.relativeResidual;
+          return x;
+        }
+        this._newtonMaxIterOverride = SWITCHING_NEWTON_MAX_ITER;
+        if (conducting) conducted = true;
+        else if (conducted) easing = SWITCHING_TIE_EASING_FALLEN;
+        g /= easing;
+      }
+      return null;
+    };
+    return this._onScratchMatrix(march, (settled) => settled !== null);
+  }
+
+  /** Whether a march step from tieX to x, just solved in this.mna, held back a mode that grows there. */
+  private _marchStepTooLong(h: number, x: Float64Array, tieX: Float64Array, g: number): boolean {
+    const loops = this._conductingLoops(x);
+    // A lone transistor's loop, through a transformer or an op-amp, is not in
+    // the list, so a board without any is judged by its whole matrix.
+    if (loops.length === 0 && this._regenerativeLoops.length > 0) return false;
+    return this._hasGrowingMode(h, x, tieX, g, this.mna.determinantSign(), loops);
+  }
+
+  /**
    * Stamp every element into the (already-cleared + RSHUNT-seeded) MNA
    * using `xGuess` as the linearisation point for non-linear elements.
    * Linear elements ignore `xGuess` and stamp the same values every
@@ -7447,6 +7748,16 @@ export class SimEngine {
     if (this._homotopyGminG > 0 && components === this._dynamicStampComponents) {
       for (let row = 0; row < this.nodeCount; row++) {
         this.mna.add(row, row, this._homotopyGminG);
+      }
+    }
+    if (this._nodeTie !== null && components === this._dynamicStampComponents) {
+      const { g, x } = this._nodeTie;
+      for (let row = 0; row < this.nodeCount; row++) {
+        const emitter = this._tieReference[row]!;
+        stampConductance(this.mna, row, emitter, g[row]!);
+        const charge = g[row]! * (x[row]! - this._vAt(x, emitter));
+        this.mna.addB(row, charge);
+        if (emitter >= 0) this.mna.addB(emitter, -charge);
       }
     }
     // Only the two compiled bucket lists are ever passed here; their model

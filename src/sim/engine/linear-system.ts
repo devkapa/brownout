@@ -43,6 +43,11 @@ export interface LinearSystem {
   solve(): Float64Array;
   solveRhs(rhs: ArrayLike<number>): Float64Array;
   /**
+   * Sign of the last factorized matrix's determinant, read off the stored
+   * factors in O(n); 0 when that matrix was singular or none was factorized.
+   */
+  determinantSign(): 1 | 0 | -1;
+  /**
    * Optional pattern checkpointing. The sparse backend keeps its discovered
    * stamp pattern across `clear()`, so an exploratory solve sequence (the
    * dcOperatingPoint homotopy ladder walking regimes ordinary stepping never

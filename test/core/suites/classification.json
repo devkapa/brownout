@@ -29833,6 +29833,723 @@
           "disposition": "engine-independent"
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/transistor-blinker.test.ts",
+      "cases": [
+        {
+          "describe": "two-transistor blinker",
+          "name": "starts by itself with identical halves, keeps running, and does the same every time",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "has ngspice's period: 5 V",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "has ngspice's period: 3 V",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "has ngspice's period: 9 V",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "has ngspice's period: unequal base resistors",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "has ngspice's period: unequal capacitors",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "has ngspice's period: PNP",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_pnp",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "is close to the textbook 0.693 (R1C1 + R2C2) at 9 V, where the junction drops matter least",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "runs with 10 uF capacitors, whose failed steps end a hair above the host's minimum",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "lights LEDs in the collectors on 9 V, with the period of a fine-step run",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "led",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "lights LEDs in the collectors on a battery, with the period of a fine-step run",
+          "status": "not-yet",
+          "kinds": [
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "led",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "starts when its supply is switched on mid-run, from nothing",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "pulse_source",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "starts with a loose 1000 uF capacitor on the board",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "runs on MOSFETs whose threshold lets the gates swing below it",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "runs on a bench supply at its current limit: identical halves, 0.0095 A",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "runs on a bench supply at its current limit: identical halves, 0.0055 A",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "runs on a bench supply at its current limit: unequal halves, 0.012 A",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "starts both of two identical blinkers on one board",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "replays the same from a restored state",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "stops with both low-threshold MOSFETs on, as ngspice's does: nmos",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor blinker",
+          "name": "stops with both low-threshold MOSFETs on, as ngspice's does: pmos",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "pmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor monostable",
+          "name": "gives one pulse of ngspice's width per trigger: bjt_npn",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "pulse_source",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two-transistor monostable",
+          "name": "gives one pulse of ngspice's width per trigger: bjt_pnp",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_pnp",
+            "capacitor",
+            "pulse_source",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "comes to rest that way on a bench supply too: 0.05 A",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "bjt_npn",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "comes to rest that way on a bench supply too: 1 A",
+          "status": "not-yet",
+          "kinds": [
+            "bench_psu",
+            "bjt_npn",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "falls to the same side built with PNP transistors, upside down: 1010 and 1000 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "bjt_pnp",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "falls to the same side built with PNP transistors, upside down: 1000 and 1010 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "bjt_pnp",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "falls to the same side built with PNP transistors, upside down: 1100 and 1000 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "bjt_pnp",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "falls to the same side built with PNP transistors, upside down: 1000 and 1100 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "bjt_pnp",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "comes to rest with one on and one off: 1000 and 1000 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "comes to rest with one on and one off: 1010 and 1000 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "comes to rest with one on and one off: 1000 and 1010 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "comes to rest with one on and one off: 1100 and 1000 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors coupled by resistors",
+          "name": "comes to rest with one on and one off: 1500 and 1000 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/determinant-sign.test.ts",
+      "cases": [
+        {
+          "describe": "determinantSign: dense",
+          "name": "matches the determinant of random sparse matrices, refactorized values included",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins determinantSign() on classic's own dense and sparse backends, which has no core counterpart and is not part of the accuracy contract.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "determinantSign: dense",
+          "name": "is 0 before a solve and for a singular matrix",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins determinantSign() on classic's own dense and sparse backends, which has no core counterpart and is not part of the accuracy contract.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "determinantSign: sparse",
+          "name": "matches the determinant of random sparse matrices, refactorized values included",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins determinantSign() on classic's own dense and sparse backends, which has no core counterpart and is not part of the accuracy contract.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "determinantSign: sparse",
+          "name": "is 0 before a solve and for a singular matrix",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins determinantSign() on classic's own dense and sparse backends, which has no core counterpart and is not part of the accuracy contract.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/regenerative-loops.test.ts",
+      "cases": [
+        {
+          "describe": "finds transistors that can switch each other over",
+          "name": "a blinker",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds transistors that can switch each other over",
+          "name": "two blinkers, apart",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds transistors that can switch each other over",
+          "name": "a latch of an NPN and a PNP",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds transistors that can switch each other over",
+          "name": "a Schmitt trigger, through the shared emitter resistor",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds transistors that can switch each other over",
+          "name": "a latch of diode-and-resistor gates, two parts from output to input",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds transistors that can switch each other over",
+          "name": "a blinker with a resistor either side of each capacitor",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds transistors that can switch each other over",
+          "name": "a blinker listed after sixteen drivers on a sense resistor",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "LED drivers on one supply",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "PNP LED drivers behind a power switch",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "NPN drivers on one sense resistor",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "a Darlington pair",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "a push-pull follower",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "a current mirror",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "an H-bridge",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "a two-stage amplifier with feedback, which holds itself steady",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "finds none in",
+          "name": "a ring of three inverters, which has no balance to fall from",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls findRegenerativeLoops() directly on a parts list and its nets; no engine runs.",
+          "disposition": "engine-independent"
+        }
+      ]
     }
   ]
 }
