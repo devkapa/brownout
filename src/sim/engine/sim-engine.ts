@@ -2232,6 +2232,8 @@ export class SimEngine {
   // only after an ACCEPTED step so failed/rejected trials retry with the same
   // method, and snapshotted so worker rollback replays identically.
   private _beNextStep = true;
+  /** A board's drives were placed in this step (pin-sync.ts), maybe at its very end: the next starts with backward Euler. */
+  private _drivesInStep = false;
 
   /** Select the transient integration method for capacitors and inductors. */
   setIntegrationMethod(method: "be" | "trap"): void {
@@ -5003,13 +5005,14 @@ export class SimEngine {
   private _stepSolves(h: number): void {
     if (!this.circuit) return;
     const record = this._beginStepRecord(h);
+    this._drivesInStep = false;
     this._solveInterval(h);
     if (!this.lastConverged) return;
     record.latched = record.before !== null && this._latchedPartsMoved();
     this._advanceMcusAfterAcceptedSolve(record);
     // One accepted step re-anchors the trap history; failed solves above
     // return with the flag intact so the retry stamps the same method.
-    this._beNextStep = false;
+    this._beNextStep = this._drivesInStep;
   }
 
   /** Solves the next h seconds, split at a 555's crossing, without running the boards. */
@@ -5295,7 +5298,9 @@ export class SimEngine {
     } finally {
       mcu.setStepPinSync(null);
       // The solves of an interval placed again add up to its length but for rounding.
-      if (sync.end()) this.simTime = endsAt;
+      const placed = sync.end();
+      if (placed) this.simTime = endsAt;
+      this._drivesInStep ||= placed;
       this._edgeWindows = record.left;
     }
   }
@@ -5305,9 +5310,10 @@ export class SimEngine {
       save: () => this.saveState(),
       restore: (snapshot) => this.restoreState(snapshot),
       now: () => this.simTime,
-      solve: (h, afterChange) => {
-        // A drive change is a discontinuity: trapezoidal history restarts there.
-        if (afterChange) this._beNextStep = true;
+      solve: (h) => {
+        // A drive change is a discontinuity, and the solve after it can be 1 ns long. The trapezoidal rule would take the
+        // current that charges a wire in it on into the longer solves, and swing the wire from rail to rail.
+        this._beNextStep = true;
         return this._solvePlacedInterval(h);
       },
       untilNextEvent: () => {
@@ -5354,10 +5360,7 @@ export class SimEngine {
       return this.lastConverged;
     };
     try {
-      if (solve(h)) {
-        this._beNextStep = false;
-        return true;
-      }
+      if (solve(h)) return true;
       return divideFailedStep(h, (length) => {
         this._beNextStep = true;
         return solve(length);

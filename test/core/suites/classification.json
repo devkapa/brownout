@@ -36946,6 +36946,108 @@
           ]
         },
         {
+          "describe": "a chip clocked by a wire with a capacitor, in trapezoidal mode",
+          "name": "counts each pulse through 0.1 nF once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor, in trapezoidal mode",
+          "name": "counts each pulse through 1 nF once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor, in trapezoidal mode",
+          "name": "counts each pulse through 10 nF once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor, in trapezoidal mode",
+          "name": "counts each pulse through 100 nF once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor, in trapezoidal mode",
+          "name": "counts each pulse through 1k and 1 nF once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor, in trapezoidal mode",
+          "name": "counts pulses that begin or end where a step does once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
           "describe": "a chip with a capacitor on another of its inputs",
           "name": "shifts in the bit a data wire has reached by each clock",
           "status": "not-yet",

@@ -155,7 +155,7 @@ export interface PinSyncHost<Snapshot> {
   /** The circuit's time. */
   now(): number;
   /** Solves the next `h` seconds; false when it did not converge. */
-  solve(h: number, afterChange: boolean): boolean;
+  solve(h: number): boolean;
   /** Seconds until the next moment a part has scheduled (a gate's output), or null. */
   untilNextEvent(): number | null;
   /** Whether a chip took on a new state in the solve just made. Its outputs move in the solve after. */
@@ -667,7 +667,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     const drives = this.solvedTo === null ? this.committedDrives() : new Map(this.drives);
     this.host.setDrives(drives.set(this.board, this.presentDrives()));
     this.solves++;
-    if (this.host.solve(PROBE_S, true)) {
+    if (this.host.solve(PROBE_S)) {
       const answer = this.host.readPins(pins, analogPins);
       state.answers.set(pattern, answer);
       this.touched.push(state);
@@ -809,7 +809,7 @@ export class PinSync<Snapshot> implements StepPinSync {
       const lands = event !== null && event <= Math.min(step + LOGIC_SOLVE_S, left) && this.solves < this.cap;
       if (lands) step = Math.max(event, 1e-12);
       this.solves++;
-      if (!this.host.solve(step, afterChange)) {
+      if (!this.host.solve(step)) {
         this.giveUp();
         return false;
       }

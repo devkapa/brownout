@@ -106,6 +106,48 @@ describe("a chip clocked by a wire with a capacitor", () => {
   });
 });
 
+describe("a chip clocked by a wire with a capacitor, in trapezoidal mode", () => {
+  // The first solve after an edge is 1 ns long. The rule took the charging current in it on into the longer ones, and the
+  // wire swung between about 0 and 10 V until the next edge.
+  const trapezoidal = (chips: Chip[], edges: Edge[]): SimEngine => {
+    const engine = new SimEngine();
+    engine.load(unoCircuit(chips, edges));
+    engine.setIntegrationMethod("trap");
+    return engine;
+  };
+  const wirings: Array<[string, Chip[]]> = [
+    ...[100e-12, 1e-9, 10e-9, 100e-9].map((farads): [string, Chip[]] => [`${farads * 1e9} nF`, [counter("u", { "/load": "1" }), capacitor("p0", farads)]]),
+    ["1k and 1 nF", [
+      { id: "r", kind: "resistor", in: { a: "p0", b: "u.clk" }, params: { resistance: 1e3 } }, counter("u", { clk: "r.b", "/load": "1" }), capacitor("r.b", 1e-9),
+    ]],
+  ];
+  for (const [name, chips] of wirings) {
+    it(`counts each pulse through ${name} once`, () => {
+      for (const us of [5, 50, 300]) {
+        const edges = wide(0, 14, us);
+        for (const h of [1e-3, ...STEPS]) {
+          const engine = trapezoidal(chips, edges);
+          for (let i = 0, steps = Math.ceil(duration(edges) / h) + 12; i < steps; i++) engine.step(h);
+          expect.soft(engine.getIcState("u"), `${us} us pulses, stepping ${h * 1e6} us`).toMatchObject({ count: 14 });
+        }
+      }
+    });
+  }
+
+  it("counts pulses that begin or end where a step does once", () => {
+    const h = 100e-6;
+    for (const cycles of [-12, -6, 0]) {
+      const engine = trapezoidal(wirings.at(-1)![1], []);
+      const drive = (t: number, high: boolean) => ({ t: Math.round(t * 16e6) / 16e6, do: "drive", pin: "d8", state: high ? "out-high" : "out-low" }) as const;
+      const first = 5 * h + cycles / 16e6;
+      const ops = [drive(1e-7, false), ...Array.from({ length: 14 }, (_, i) => [drive(first + 2 * i * h, true), drive(first + (2 * i + 1) * h, false)]).flat()];
+      (engine as unknown as { state: { arduinos: Map<string, ScriptedMcu> } }).state.arduinos.set("uno", new ScriptedMcu(ops, true));
+      for (let i = 0; i < 40; i++) engine.step(h);
+      expect.soft(engine.getIcState("u"), `${cycles} cycles off a step`).toMatchObject({ count: 14 });
+    }
+  });
+});
+
 describe("a chip with a capacitor on another of its inputs", () => {
   const shift = (over: Record<string, string> = {}): Chip =>
     ({ id: "s", kind: "74hc595", in: { srclk: "p0", rclk: "p1", ser: "p2", "/srclr": "1", ...over } });
