@@ -35957,6 +35957,22 @@
         },
         {
           "describe": "drives and reads at set times",
+          "name": "counts a board's own clocks however many drives the board before it makes",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
           "name": "goes back to one solve a step for chips a program only writes to, however long it rests between bursts",
           "status": "classic-only",
           "kinds": [

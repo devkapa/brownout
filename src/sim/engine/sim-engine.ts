@@ -5239,7 +5239,7 @@ export class SimEngine {
       wanted = sync.wantsStart() || wanted;
     }
     if (!wanted && this.state.arduinos.size === 1) {
-      return { h, before: null, latched: false, owed: NO_EDGES, drives: NO_DRIVES, placed: [], followed: NOTHING_FOLLOWED, left: NO_EDGES };
+      return { h, before: null, latched: false, spent: 0, owed: NO_EDGES, drives: NO_DRIVES, placed: [], followed: NOTHING_FOLLOWED, left: NO_EDGES };
     }
     const owed = new Map<string, EdgeWindow>();
     if (wanted) {
@@ -5258,7 +5258,7 @@ export class SimEngine {
       }
     }
     if (wanted) this._noteLatchedParts();
-    return { h, before: wanted ? this.saveState() : null, latched: false, owed, drives, placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
+    return { h, before: wanted ? this.saveState() : null, latched: false, spent: 0, owed, drives, placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
   }
 
   /** The edges of a board's last step the next solve is to replay, and the levels they begin from. */

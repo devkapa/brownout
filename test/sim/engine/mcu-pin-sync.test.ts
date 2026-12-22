@@ -699,6 +699,33 @@ describe("drives and reads at set times", () => {
     expect(engine.electricalSolveCount).toBeLessThan(2 * 300);
   });
 
+  it("counts a board's own clocks however many drives the board before it makes", () => {
+    // Each board clocks a 74LS161 through an inverter: the first at 500 kHz, more than its solves allow, the second at 50 kHz.
+    const components: Component[] = [];
+    const wires = [wire("fast", "gnd", "slow", "gnd")];
+    for (const board of ["fast", "slow"]) {
+      components.push(uno(BLINK, board), part(`${board}_n`, "74ls161", "/clr,clk,/load,enp,ent,a,b,c,d,qa,qb,qc,qd,rco,gnd,vcc".split(",")), part(`${board}_g`, "74ls04", LS04_PINS));
+      wires.push(
+        ...["/clr", "/load", "enp", "ent", "vcc"].map((pin) => wire(board, "5v", `${board}_n`, pin)), ...["a", "b", "c", "d", "gnd"].map((pin) => wire(board, "gnd", `${board}_n`, pin)),
+        wire(board, "5v", `${board}_g`, "vcc"), wire(board, "gnd", `${board}_g`, "gnd"), wire(board, "d11", `${board}_g`, "1a"), wire(`${board}_g`, "1y", `${board}_n`, "clk"),
+        wire(`${board}_n`, "qa", board, "a5"),
+      );
+    }
+    const count = (clocks: Record<string, number>): number => {
+      const engine = new SimEngine();
+      engine.load({ components, wires });
+      for (const [board, hz] of [["fast", 5e5], ["slow", 5e4]] as const) {
+        const ops = [drive(1e-6, "d11", false)];
+        for (let k = 0; k < clocks[board]!; k++) ops.push(drive(2.013e-3 + k / hz, "d11", true), drive(2.013e-3 + (k + 0.5) / hz, "d11", false));
+        (engine as unknown as { state: { arduinos: Map<string, MicrocontrollerCore> } }).state.arduinos.set(board, new ScriptedMcu(ops, true));
+      }
+      for (let i = 0; i < 40; i++) engine.step(1e-4);
+      return (engine as unknown as { state: { icState: Map<string, { count: number }> } }).state.icState.get("slow_n")!.count;
+    };
+    const start = count({ fast: 0, slow: 0 });
+    for (const slow of [75, 76]) expect.soft([slow, (count({ fast: 750, slow }) - start + 16) % 16]).toEqual([slow, slow % 16]);
+  });
+
   it("goes back to one solve a step for chips a program only writes to, however long it rests between bursts", () => {
     // A byte into a 74HC595 and a latch, every so often, as a sketch with a delay() in its loop sends it.
     const circuit: SimCircuit = {

@@ -20,16 +20,20 @@
  *   its drives do to wiring that remembers, and for one that has just started, which may be about to. A program that
  *   first touches such wiring later has no start to go back to in that step: its drives wait for the next, which
  *   places them one by one before what the program does then.
- * - The solves are capped at SOLVES_PER_100US, saved up over steps that take fewer. Past the cap the drives left wait
- *   for the next interval, which replays each of their edges to the chips that count them, and reads take the last
- *   levels solved: what every read would without this.
+ * - The solves are capped at SOLVES_PER_100US, saved up over steps that take fewer, and a board that solves the drives of
+ *   those before it again has what they took as well. Past the cap the drives left wait for the next interval, which
+ *   replays each of their edges to the chips that count them, and reads take the last levels solved: what every read
+ *   would without this.
  * - A chip clocked by a wire with a capacitor has no replay to fall back on, so a board that drives one always keeps
  *   its start, and past the cap each drive that reaches such a wire still gets one solve.
  */
 import type { PinEvent } from "./arduino.js";
 import type { MicrocontrollerCore, PinDriveState, StepPinSync } from "./mcu.js";
 
-/** Synchronising solves one board may ask for in 100 us; what it leaves is saved, up to SAVED_SOLVES. */
+/**
+ * Synchronising solves one board may ask for in 100 us, besides those for the drives of the boards before it. What it
+ * leaves is saved, up to SAVED_SOLVES.
+ */
 export const SOLVES_PER_100US = 256;
 const SAVED_SOLVES = 4 * SOLVES_PER_100US;
 /**
@@ -123,6 +127,8 @@ export interface StepRecord<Snapshot> {
   readonly before: Snapshot | null;
   /** A chip on a board's wiring latched as the interval was solved, and its outputs are still to follow. */
   latched: boolean;
+  /** The most solves a board run so far has taken in it. Those after it solve its drives again among their own. */
+  spent: number;
   /** The edges the step before left for this one to replay, by board. */
   readonly owed: Map<string, EdgeWindow>;
   /** What each board's pins drove as the interval was solved, when there is more than one board. */
@@ -227,7 +233,7 @@ export class PinSync<Snapshot> implements StepPinSync {
   private served: ReadonlySet<string> | null = null;
   private beforeRead: (() => void) | null = null;
 
-  private step: StepRecord<Snapshot> = { h: 0, before: null, latched: false, owed: new Map(), drives: new Map(), placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
+  private step: StepRecord<Snapshot> = { h: 0, before: null, latched: false, spent: 0, owed: new Map(), drives: new Map(), placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
   /** Logic had an edge on its way through it as the step began, or as the interval ended. */
   private settling = false;
   /** Circuit time as the step began, and as the board was made. */
@@ -276,6 +282,8 @@ export class PinSync<Snapshot> implements StepPinSync {
   private carriedSteps = 0;
   private solves = 0;
   private cap = SOLVES_PER_100US;
+  /** How much of that is for the drives of the boards before it, and is not saved. */
+  private lent = 0;
   private failed = false;
 
   constructor(
@@ -314,6 +322,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.lastPlaced = last.lastPlaced;
     this.solves = last.solves;
     this.cap = last.cap;
+    this.lent = last.lent;
     for (const [pin, state] of this.states) {
       const was = last.states.get(pin);
       if (was === undefined || !state.remembers) continue;
@@ -389,8 +398,9 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.served = served;
     this.beforeRead = beforeRead;
     const allowance = SOLVES_PER_100US * (step.h / 1e-4);
-    const saved = Math.max(0, this.cap - this.solves);
-    this.cap = Math.max(allowance, Math.min(saved + allowance, SAVED_SOLVES));
+    const saved = Math.max(0, Math.min(this.cap - this.lent, this.cap - this.solves));
+    this.lent = step.spent;
+    this.cap = Math.max(allowance, Math.min(saved + allowance, SAVED_SOLVES)) + this.lent;
     this.solves = 0;
     this.failed = false;
     this.placeCarried();
@@ -452,6 +462,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.beforeRead = null;
     if (this.solvedTo !== null || this.remembering.some((state) => state.due)) this.finish();
     this.base += this.step.h;
+    this.step.spent = Math.max(this.step.spent, this.solves);
     const placed = this.solvedTo !== null;
     this.leave(placed ? this.applied : 0, placed);
     if (placed) this.record();
