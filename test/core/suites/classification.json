@@ -21240,6 +21240,23 @@
           ]
         },
         {
+          "describe": "an Arduino reading a 74HC165 mid-step",
+          "name": "reads what the wire has reached when Q7 has a capacitor, not what the register drives",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "arduino_uno",
+            "capacitor"
+          ],
+          "reason": "Builds 74hc165, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
           "describe": "circuits the readback must not touch",
           "name": "runs an MCU with a 74HC595 byte-identically (no 165 present)",
           "status": "not-yet",
@@ -21908,6 +21925,41 @@
           "status": "not-yet",
           "kinds": [
             "arduino_uno",
+            "hd44780"
+          ],
+          "reason": "Builds arduino_uno, hd44780, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-P",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a display with a capacitor on its clock",
+          "name": "counts each MAX7219 clock once, and none that a large capacitor swallows",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "max7219",
+            "voltage_source"
+          ],
+          "reason": "Builds arduino_uno, max7219, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-P",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a display with a capacitor on its clock",
+          "name": "latches each HD44780 nibble once",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
             "hd44780"
           ],
           "reason": "Builds arduino_uno, hd44780, not on the core yet.",
@@ -36013,6 +36065,25 @@
           ],
           "reason": "Runs a scripted board put in classic's own state, against classic stepped finely. The core stops at each edge and each read by itself.",
           "disposition": "classic-internal"
+        },
+        {
+          "describe": "random programs on several groups of wiring",
+          "name": "read what the circuit gives, on 1 board that clock counters through capacitors, whatever the step",
+          "status": "classic-only",
+          "kinds": [
+            "74hc14",
+            "74ls00",
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "bjt_npn",
+            "capacitor",
+            "lm393",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Runs a scripted board put in classic's own state, against classic stepped finely. The core stops at each edge and each read by itself.",
+          "disposition": "classic-internal"
         }
       ]
     },
@@ -36093,6 +36164,29 @@
         },
         {
           "describe": "what common sketches cost",
+          "name": "takes one solve a step for a clock pulse to a counter, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step and 14 a pulse for a clock pulse to a counter through a wire with a capacitor, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
           "name": "takes one solve a step and 4 a scan for a 4x4 keypad, however often its loop runs",
           "status": "classic-only",
           "kinds": [
@@ -36112,6 +36206,765 @@
             "push_button",
             "resistor",
             "seg7_cc"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-chain-clock-once.test.ts",
+      "cases": [
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161 parallel load that raises QA toggles a 74HC74 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161 parallel load that drops QA does not toggle a 74HC74",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a counting 74LS161 toggles a 74HC74 once for each rise of QA",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161's ripple carry clocks a 74HC74 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a ripple of three 74LS161s counts each stage once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a CD4017's carry clocks the next CD4017 once",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "cd4017"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS173 loading a clock level clocks a 74LS161 once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "74ls173",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC165's parallel load clocks a 74HC74 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC595 output clocks a 74HC595 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161 counts the clocks that follow the release of its /CLR by a 74HC74",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a CD4017 counts the clocks that follow the release of its RESET by a 74HC74",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "cd4017"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC165 keeps the bits it shifts after a 74HC74 ends its load",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a clock before the carry is enabled does not count, though the solve already shows the carry high",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "an output enabled in the step that then drops it still clocks a 74LS161 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "74ls161",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a count the solver clocked, cleared by the board before the next chip saw it, still clocks that chip once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC595 output that raises a 28C256's /WE writes once",
+          "status": "not-yet",
+          "kinds": [
+            "28c256",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "random chains hold what the same chips hold when each edge is solved on its own",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "74hc74",
+            "74ls161",
+            "74ls173",
+            "arduino_uno",
+            "cd4017"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "random chains hold the same with capacitors on some of their clock wires, which the solver then clocks",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "74hc74",
+            "74ls161",
+            "74ls173",
+            "arduino_uno",
+            "capacitor",
+            "cd4017"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-slow-clock-once.test.ts",
+      "cases": [
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each pulse through 10 pF",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each pulse through 100 pF",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each pulse through 1 nF",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each pulse through 10 nF",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each pulse through 100 nF",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each pulse through 1 uF",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "does not see pulses the capacitor swallows",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "counts pulses shorter than a step",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "counts every pulse of more than a step's share of solves places",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "counts through a resistor that charges the capacitor",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each rise of a 74LS161 output with 0.1 nF on it",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each rise of a 74LS161 output with 10 nF on it",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "toggles once for each rise of a 74LS161 output with 1000 nF on it",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "clocks the second half of a 74HC74 from the first once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "counts on a wire that also drives a transistor with a gate charge",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "nmos",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W3-T",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "counts beside a comparator in a feedback loop that the count sets and that clocks a chip of its own",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "bjt_npn",
+            "capacitor",
+            "lm393",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W3-T",
+            "W3-C",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a wire with a capacitor",
+          "name": "counts through a gate on to a wire with a capacitor",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip with a capacitor on another of its inputs",
+          "name": "shifts in the bit a data wire has reached by each clock",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip with a capacitor on another of its inputs",
+          "name": "takes the bit a data wire has reached when one port write moves the clock and another pin",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip with a capacitor on another of its inputs",
+          "name": "keeps the order of a clock with a capacitor and one without",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip with a capacitor on another of its inputs",
+          "name": "clears once a slow /CLR has fallen",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a clock wire with a capacitor beside a board that is out of solves",
+          "name": "counts every pulse",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a plain wire",
+          "name": "costs no more solves on a bench supply",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "bench_psu",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a chip clocked by a plain wire",
+          "name": "costs no more solves on a battery",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "battery_pack",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a chip clocked by a plain wire",
+          "name": "costs no more solves on a regulator",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "linear_reg",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a chip clocked by a plain wire",
+          "name": "costs no more solves on the board, with a decoupling capacitor",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a chip clocked by a plain wire",
+          "name": "costs no more solves with a power-on reset capacitor on /CLR",
+          "status": "classic-only",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
           ],
           "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
           "disposition": "classic-internal"

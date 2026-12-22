@@ -129,9 +129,19 @@ export interface McuInputEdges {
    * an MCU-replaying part n chips upstream moved to after that write (its
    * outputs move a propagation delay after the write that clocks it, so
    * they come after every group of the same cycle with a smaller depth).
-   * Groups are in key order. Absent on a handout built outside this engine.
+   * Groups are in key order. With pins fed by a replaying part, the first
+   * group (cycle -Infinity) has them at the level that part drove before its
+   * replay. Absent on a handout built outside this engine.
    */
   readonly keys?: ReadonlyArray<McuReplayKey>;
+  /**
+   * The pins an upstream part's replay moved and still drives (EDGEIC). The
+   * solve shows them as they were before that replay, so once the part has
+   * replayed `groups`, its step-end read takes the level its walk left them
+   * at. Read from the solve instead, the same edge counts twice: once here
+   * and once in the next solve. Absent when there are none.
+   */
+  readonly fedPins?: readonly string[];
 }
 
 /** The order of one McuInputEdges group within an MCU step (EDGEIC). */
@@ -583,11 +593,12 @@ export interface DeviceContext {
    * (first display in the pass builds it, later ones reuse it — exactly
    * the old `_dispDrivers ??=` behavior). Consumed once per MCU step: a
    * pass the driving advance does not owe events to gets an empty list.
-   * Empty events = sampled fallback.
+   * Empty events = sampled fallback, which is also what a display gets
+   * when the solver finds the edges of one of these pins (solvesPinEdges).
    */
   mergedDisplayEvents(
     comp: DeviceComponent,
-    pinNames: string[],
+    pinNames: readonly string[],
   ): {
     arduinoCompId: string | null;
     events: Array<{ displayPin: string; level: 0 | 1 | null; cycle: number }>;
@@ -670,7 +681,8 @@ export interface DeviceContext {
    * with an Arduino or Pico I/O pin, when they share nets with two
    * different MCUs, or when that MCU did not step or changed none of them.
    * The engine starts recording MCU steps the first time a model asks, so
-   * the steps before that ask are not available.
+   * the steps before that ask are not available. A pin whose edges the
+   * solver finds (solvesPinEdges) is left out, as if no MCU were on it.
    *
    * Optional so that a context built outside this engine still satisfies
    * the interface; callers treat an absent member as no edges.
@@ -687,6 +699,12 @@ export interface DeviceContext {
    * nothing. Optional like mcuInputEdges.
    */
   mcuReplaySink?(comp: DeviceComponent): McuReplaySink | null;
+  /**
+   * Whether this pin is on a wire with a part that remembers (a capacitor), in a circuit with an MCU. The wire then
+   * moves some time after what drives it, or not at all, so a replay leaves the pin alone and its edges are those the
+   * solved voltage makes. Optional like mcuInputEdges.
+   */
+  solvesPinEdges?(comp: DeviceComponent, pinId: string): boolean;
 
   // ── Element state ────────────────────────────────────────────────────────
   readonly state: DeviceStateMaps;
@@ -1010,6 +1028,8 @@ export interface DeviceModel {
    * sees each other's mid-step levels in time order.
    */
   mcuReplay?(comp: DeviceComponent): { readonly inputs: readonly string[]; readonly outputs: readonly string[] };
+  /** The protocol pins a display decodes from MCU edges, the list it hands DeviceContext.mergedDisplayEvents. */
+  mcuDisplayPins?: readonly string[];
   /**
    * Publish the component's element current via ctx.setElementCurrent.
    * `h` is the accepted step interval — the engine's element-current pass
