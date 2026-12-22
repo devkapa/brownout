@@ -35828,6 +35828,53 @@
         },
         {
           "describe": "drives and reads at set times",
+          "name": "goes back to one solve a step for chips a program only writes to, however long it rests between bursts",
+          "status": "classic-only",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "adds no solve to a line driven by hand to a ssd1306, and reads it as its drive leaves it",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "resistor",
+            "ssd1306"
+          ],
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "adds no solve to a line driven by hand to a bmp280, and reads it as its drive leaves it",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bmp280",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "adds no solve to a line driven by hand to a dht, and reads it as its drive leaves it",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "dht",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
           "name": "interrupts once for each edge of a clock that shares wiring with a pin the program drives",
           "status": "not-yet",
           "kinds": [
@@ -35965,6 +36012,108 @@
             "resistor"
           ],
           "reason": "Runs a scripted board put in classic's own state, against classic stepped finely. The core stops at each edge and each read by itself.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-pin-cost.test.ts",
+      "cases": [
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step for four 7-segment digits through a 74HC595, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "74hc595",
+            "arduino_uno",
+            "resistor",
+            "seg7_cc"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step for a clock pulse to a counter behind a gate, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step for pulses into an RC line, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step for an OLED on software I2C, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "resistor",
+            "ssd1306"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step for a BMP280 on software I2C, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bmp280",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step for a MAX7219 display on software SPI, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "max7219"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step and 4 a scan for a 4x4 keypad, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what common sketches cost",
+          "name": "takes one solve a step and 4 a scan for a 4x4 keypad beside four 7-segment digits, however often its loop runs",
+          "status": "classic-only",
+          "kinds": [
+            "74hc595",
+            "arduino_uno",
+            "push_button",
+            "resistor",
+            "seg7_cc"
+          ],
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
           "disposition": "classic-internal"
         }
       ]

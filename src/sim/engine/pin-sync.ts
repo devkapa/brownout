@@ -167,6 +167,11 @@ interface IslandState {
    * the interval though nothing in the step reads them.
    */
   followedUntil: number;
+  /**
+   * Until when a pin that was an input a moment ago keeps it active with nothing reading it. A drive after a rest does
+   * not move this on, or a chip the program only writes to, a burst at a time, would be followed for good.
+   */
+  heldUntil: number;
   /** A drive in it has changed since its inputs were last fed, or an edge is on its way through its logic. */
   dirty: boolean;
   /** A drive in it has changed in this step, and is to be placed in the interval even if nothing reads it. */
@@ -264,7 +269,7 @@ export class PinSync<Snapshot> implements StepPinSync {
       let state = byIsland.get(island);
       if (!state) {
         state = {
-          island, remembers: island.drifts || island.logic, read: false, driven: false, active: false, lastChange: -Infinity, followedUntil: -Infinity,
+          island, remembers: island.drifts || island.logic, read: false, driven: false, active: false, lastChange: -Infinity, followedUntil: -Infinity, heldUntil: -Infinity,
           dirty: false, due: false, moving: false, leftOver: false, coarse: false, answers: new Map(),
         };
         byIsland.set(island, state);
@@ -296,6 +301,7 @@ export class PinSync<Snapshot> implements StepPinSync {
       state.leftOver ||= was.leftOver;
       state.lastChange = Math.max(state.lastChange, was.lastChange);
       state.followedUntil = Math.max(state.followedUntil, was.followedUntil);
+      state.heldUntil = Math.max(state.heldUntil, was.heldUntil);
     }
   }
 
@@ -308,7 +314,7 @@ export class PinSync<Snapshot> implements StepPinSync {
   wantsStart(): boolean {
     let wanted = this.remembering.length > 0 && this.host.now() - this.madeAt < YOUNG_S;
     for (const state of this.remembering) {
-      state.active = this.isWatched(state) || (state.active && this.host.now() < state.followedUntil);
+      state.active = this.isWatched(state) || (state.active && this.host.now() < state.heldUntil);
       wanted ||= state.active;
     }
     if (wanted) this.settling = this.isSettling();
@@ -495,6 +501,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     // One pin can both fill a capacitor and watch it, so an input that is driven now may be let go to be read.
     own.active ||= own.remembers && (this.isWatched(own) || levelOf(previous) === null);
     const quiet = QUIET_STEPS * this.step.h;
+    if (levelOf(state) === null || levelOf(previous) === null) own.heldUntil = Math.max(own.heldUntil, now + quiet);
     // A pin that lets go of a line does so to look at it.
     const letsGo = levelOf(state) === null && levelOf(previous) !== null;
     if (letsGo || now - own.lastChange > Math.min(quiet, QUIET_S)) own.followedUntil = Math.max(own.followedUntil, now + quiet);
