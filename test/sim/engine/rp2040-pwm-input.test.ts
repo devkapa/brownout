@@ -1,0 +1,497 @@
+/**
+ * A Pico PWM slice counting what is on its B pin: edges (a frequency counter, a tachometer) or the time the pin is
+ * high (a pulse width or duty cycle meter). RP2040 datasheet 4.5.2.5 and the PWM register list, 4.5.3.
+ *
+ * The register tests write what the pico-sdk's pwm_init(), gpio_set_function() and pwm_set_enabled() write, in their
+ * order.
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { RP2040Mcu } from "../../../src/sim/engine/rp2040.js";
+import { setMcuFirmware, setRp2040Module, type StepPinSync } from "../../../src/sim/engine/mcu.js";
+import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+
+setMcuFirmware(
+  "raspberry_pi_pico",
+  new Uint8Array(readFileSync(fileURLToPath(new URL("../../fixtures/firmware/pico-micropython.uf2", import.meta.url)))),
+);
+setRp2040Module(RP2040Mcu);
+
+const PWM_BASE = 0x40050000;
+const CSR = 0x00;
+const DIV = 0x04;
+const CTR = 0x08;
+const CC = 0x0c;
+const TOP = 0x10;
+const PWM_EN = PWM_BASE + 0xa0;
+const PWM_INTR = PWM_BASE + 0xa4;
+const PWM_INTE = PWM_BASE + 0xa8;
+const XOR = 0x1000;
+const IO_BANK0_BASE = 0x40014000;
+const PADS_BANK0_BASE = 0x4001c000;
+const FUNC_SIO = 5;
+const FUNC_PWM = 4;
+const FUNC_NULL = 0x1f;
+
+const EN = 1;
+const PH_CORRECT = 1 << 1;
+const GATED = 1 << 4;
+const RISING = 2 << 4;
+const FALLING = 3 << 4;
+
+interface Registers {
+  readUint32(address: number): number;
+  writeUint32(address: number, value: number): void;
+  readonly clkSys: number;
+}
+const registers = (mcu: RP2040Mcu) => (mcu as unknown as { rp2040: Registers }).rp2040;
+const tick = (mcu: RP2040Mcu, nanos: number) =>
+  (mcu as unknown as { sim: { clock: { tick(nanos: number): void } } }).sim.clock.tick(nanos);
+
+/** One slice, driven through its registers. The emulated core never runs, so time moves only by wait(). */
+class Slice {
+  readonly rp: Registers;
+  constructor(readonly mcu: RP2040Mcu, readonly index: number) {
+    this.rp = registers(mcu);
+  }
+  at(register: number): number {
+    return PWM_BASE + 0x14 * this.index + register;
+  }
+  /** pwm_init(slice, &config, start): the pico-sdk's writes in the pico-sdk's order. */
+  init(csr: number, { div = 1, top = 0xffff, start = false } = {}): this {
+    this.rp.writeUint32(this.at(CSR), 0);
+    this.rp.writeUint32(this.at(CTR), 0);
+    this.rp.writeUint32(this.at(CC), 0);
+    this.rp.writeUint32(this.at(TOP), top);
+    this.rp.writeUint32(this.at(DIV), Math.round(div * 16));
+    this.wait(80);
+    this.rp.writeUint32(this.at(CSR), csr | (start ? EN : 0));
+    return this;
+  }
+  /** pwm_set_enabled(): an atomic XOR of the enable bit. */
+  enable(on: boolean): void {
+    const flip = (this.rp.readUint32(this.at(CSR)) & EN) !== (on ? EN : 0);
+    if (flip) this.rp.writeUint32(this.at(CSR) + XOR, EN);
+  }
+  wait(nanos: number): void {
+    tick(this.mcu, nanos);
+  }
+  get count(): number {
+    return this.rp.readUint32(this.at(CTR));
+  }
+}
+
+function selectFunction(mcu: RP2040Mcu, gpio: number, func: number): void {
+  // gpio_set_function(): input on, output not disabled, then the function.
+  registers(mcu).writeUint32(PADS_BANK0_BASE + 0x04 + 4 * gpio, 0b01010110);
+  registers(mcu).writeUint32(IO_BANK0_BASE + 0x04 + 8 * gpio, func);
+}
+
+function pulses(mcu: RP2040Mcu, pin: string, n: number, highNanos = 1000, lowNanos = 1000): void {
+  for (let i = 0; i < n; i++) {
+    mcu.setInputBit(pin, 1);
+    tick(mcu, highNanos);
+    mcu.setInputBit(pin, 0);
+    tick(mcu, lowNanos);
+  }
+}
+
+describe("a PWM slice counting edges on its B pin", () => {
+  it.each([
+    ["rising", RISING, 0, "gp1"],
+    ["rising", RISING, 1, "gp19"],
+    ["falling", FALLING, 1, "gp3"],
+    ["falling", FALLING, 7, "gp15"],
+    ["rising", RISING, 4, "gp25"],
+  ])("counts %s edges (mode %i, slice %i, %s)", (_name, mode, index, pin) => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, Number(pin.slice(2)), FUNC_PWM);
+    const slice = new Slice(mcu, index).init(mode, { start: true });
+    pulses(mcu, pin, 7);
+    expect(slice.count).toBe(7);
+    mcu.setInputBit(pin, 1);
+    expect(slice.count).toBe(mode === RISING ? 8 : 7);
+    mcu.setInputBit(pin, 0);
+    expect(slice.count).toBe(8);
+  });
+
+  it("counts one edge however often the same level is fed", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING, { start: true });
+    for (let i = 0; i < 20; i++) mcu.setInputBit("gp3", 1);
+    expect(slice.count).toBe(1);
+  });
+
+  it("counts only while it is enabled", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING);
+    pulses(mcu, "gp3", 3);
+    expect(slice.count).toBe(0);
+    slice.enable(true);
+    pulses(mcu, "gp3", 5);
+    slice.enable(false);
+    pulses(mcu, "gp3", 9);
+    expect(slice.count).toBe(5);
+    slice.rp.writeUint32(PWM_EN, 1 << 1);
+    pulses(mcu, "gp3", 2);
+    slice.rp.writeUint32(PWM_EN, 0);
+    pulses(mcu, "gp3", 2);
+    expect(slice.count).toBe(7);
+  });
+
+  it("does not take a pin that is already high for an edge", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    mcu.setInputBit("gp3", 1);
+    const slice = new Slice(mcu, 1).init(RISING, { start: true });
+    mcu.setInputBit("gp3", 1);
+    expect(slice.count).toBe(0);
+  });
+
+  it("divides the edges by DIV", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING, { div: 2.5, start: true });
+    pulses(mcu, "gp3", 100);
+    expect(slice.count).toBe(40);
+  });
+
+  it("does not count time, whichever order DIV and CSR are written in", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1);
+    slice.rp.writeUint32(slice.at(DIV), 1 << 4);
+    slice.wait(1e6);
+    slice.rp.writeUint32(slice.at(CSR), RISING | EN);
+    slice.wait(1e6);
+    expect(slice.count).toBe(0);
+    slice.rp.writeUint32(slice.at(DIV), 1 << 4);
+    slice.wait(1e6);
+    expect(slice.count).toBe(0);
+    pulses(mcu, "gp3", 4);
+    expect(slice.count).toBe(4);
+  });
+
+  it("wraps past TOP and raises the wrap interrupt, so a count can be longer than 16 bits", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING, { top: 9, start: true });
+    slice.rp.writeUint32(PWM_INTE, 1 << 1);
+    pulses(mcu, "gp3", 9);
+    expect([slice.count, slice.rp.readUint32(PWM_INTR)]).toEqual([9, 0]);
+    pulses(mcu, "gp3", 1);
+    expect([slice.count, slice.rp.readUint32(PWM_INTR)]).toEqual([0, 1 << 1]);
+    slice.rp.writeUint32(PWM_INTR, 1 << 1);
+    expect(slice.rp.readUint32(PWM_INTR)).toBe(0);
+    pulses(mcu, "gp3", 23);
+    expect([slice.count, slice.rp.readUint32(PWM_INTR)]).toEqual([3, 1 << 1]);
+  });
+
+  it("takes a new TOP at the wrap", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING, { top: 9, start: true });
+    slice.rp.writeUint32(slice.at(TOP), 4);
+    pulses(mcu, "gp3", 9);
+    expect(slice.count).toBe(9);
+    pulses(mcu, "gp3", 1 + 5 + 2);
+    expect(slice.count).toBe(2);
+  });
+
+  it("counts up and back down in phase-correct mode", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING | PH_CORRECT, { top: 3, start: true });
+    const seen: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      pulses(mcu, "gp3", 1);
+      seen.push(slice.count);
+    }
+    expect(seen).toEqual([1, 2, 3, 2, 1, 0, 1, 2]);
+  });
+
+  it("divides a clock down onto its A pin", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    selectFunction(mcu, 2, FUNC_PWM);
+    const slice = new Slice(mcu, 1);
+    slice.init(RISING, { top: 3 });
+    slice.rp.writeUint32(slice.at(CC), 1);
+    slice.enable(true);
+    const a: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      pulses(mcu, "gp3", 1);
+      a.push(mcu.pinDriveState("gp2"));
+    }
+    const [L, H] = ["out-low", "out-high"];
+    expect(a).toEqual([L, L, L, H, L, L, L, H]);
+  });
+});
+
+describe("a PWM slice gated by its B pin", () => {
+  it("measures a duty cycle, as the pico-examples' measure_duty_cycle does", () => {
+    const mcu = new RP2040Mcu();
+    const slice = new Slice(mcu, 2).init(GATED, { div: 100 });
+    selectFunction(mcu, 5, FUNC_PWM);
+    slice.enable(true);
+    pulses(mcu, "gp5", 10, 300_000, 700_000);
+    slice.enable(false);
+    pulses(mcu, "gp5", 10, 300_000, 700_000);
+    expect(slice.count).toBe(3750); // 10 pulses of 300 us at 1.25 MHz
+  });
+
+  it("keeps the part of a count each pulse ends on", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 5, FUNC_PWM);
+    const slice = new Slice(mcu, 2).init(GATED, { div: 100, start: true });
+    // A count is 800 ns, so each pulse is 0.4 of one.
+    pulses(mcu, "gp5", 1000, 320, 5000);
+    expect(slice.count).toBe(400);
+  });
+
+  it("wraps on time when pulses shorter than a count add up to TOP", () => {
+    for (const nanos of [100, 300, 400, 700, 1000, 1300]) {
+      const mcu = new RP2040Mcu();
+      selectFunction(mcu, 5, FUNC_PWM);
+      const slice = new Slice(mcu, 2).init(GATED, { div: 125, top: 9, start: true });
+      let high = 0;
+      for (let i = 0; i < 400; i++) {
+        pulses(mcu, "gp5", 1, nanos, 5000);
+        high += nanos;
+        const wrapped = Math.floor(high / 10_000) > Math.floor((high - nanos) / 10_000);
+        expect([nanos, i, slice.count, slice.rp.readUint32(PWM_INTR)]).toEqual([nanos, i, Math.floor(high / 1000) % 10, wrapped ? 1 << 2 : 0]);
+        slice.rp.writeUint32(PWM_INTR, 1 << 2);
+      }
+    }
+  });
+
+  it("never reads a count that goes back as the pin falls", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 5, FUNC_PWM);
+    const slice = new Slice(mcu, 2).init(GATED, { div: 125, start: true });
+    mcu.setInputBit("gp5", 1);
+    slice.wait(4600);
+    const before = slice.count;
+    mcu.setInputBit("gp5", 0);
+    expect([before, slice.count]).toEqual([4, 4]);
+  });
+
+  it("keeps its direction from pulse to pulse in phase-correct mode", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 5, FUNC_PWM);
+    const slice = new Slice(mcu, 2).init(GATED | PH_CORRECT, { div: 125, top: 3, start: true });
+    const seen: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      pulses(mcu, "gp5", 1, 1000);
+      seen.push(slice.count);
+    }
+    expect(seen).toEqual([1, 2, 3, 2, 1, 0, 1, 2]);
+  });
+
+  it("counts from the moment the pin is given to it, high already", () => {
+    const mcu = new RP2040Mcu();
+    mcu.setInputBit("gp5", 1);
+    const slice = new Slice(mcu, 2).init(GATED, { div: 100, start: true });
+    slice.wait(100_000);
+    expect(slice.count).toBe(0);
+    selectFunction(mcu, 5, FUNC_PWM);
+    slice.wait(80_000);
+    selectFunction(mcu, 5, FUNC_SIO);
+    slice.wait(80_000);
+    expect(slice.count).toBe(100);
+  });
+
+  it("wraps and interrupts while it runs", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 5, FUNC_PWM);
+    const slice = new Slice(mcu, 2).init(GATED, { div: 125, top: 9, start: true });
+    slice.wait(50_000);
+    expect(slice.rp.readUint32(PWM_INTR)).toBe(0);
+    pulses(mcu, "gp5", 1, 13_000);
+    expect([slice.count, slice.rp.readUint32(PWM_INTR)]).toEqual([3, 1 << 2]);
+  });
+});
+
+describe("which pins a PWM slice's B input hears", () => {
+  it("does not hear a pin given to another function", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 1, FUNC_SIO);
+    selectFunction(mcu, 17, FUNC_PWM);
+    mcu.setInputBit("gp1", 1);
+    const slice = new Slice(mcu, 0).init(RISING, { start: true });
+    pulses(mcu, "gp17", 3);
+    pulses(mcu, "gp1", 5);
+    expect(slice.count).toBe(3);
+    selectFunction(mcu, 17, FUNC_NULL);
+    pulses(mcu, "gp17", 3);
+    expect(slice.count).toBe(3);
+  });
+
+  it("hears both of its pins, or-ed", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 1, FUNC_PWM);
+    selectFunction(mcu, 17, FUNC_PWM);
+    const slice = new Slice(mcu, 0).init(RISING, { start: true });
+    mcu.setInputBit("gp1", 1);
+    pulses(mcu, "gp17", 3);
+    mcu.setInputBit("gp1", 0);
+    pulses(mcu, "gp17", 2);
+    expect(slice.count).toBe(3);
+  });
+
+  it("does not hear its A pin, or a slice's own free-running output", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 2, FUNC_PWM);
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING, { start: true });
+    pulses(mcu, "gp2", 3);
+    expect(slice.count).toBe(0);
+    slice.init(0, { div: 125, start: true });
+    pulses(mcu, "gp3", 5);
+    expect(slice.count).toBe(10);
+  });
+});
+
+describe("a PWM count and the circuit's look-ahead", () => {
+  /** Stands in for the engine: before a read, brings gp3 to `level`, as PinSync's feed does. */
+  function synced(mcu: RP2040Mcu, level: () => 0 | 1): () => number {
+    let reads = 0;
+    let feeding = false;
+    const sync: StepPinSync = {
+      driveChanged: () => {},
+      beforePinRead: (pins) => {
+        if (!pins.includes("gp3")) return;
+        if (feeding) throw new Error("read a pin while it was being fed");
+        reads++;
+        feeding = true;
+        mcu.setInputBit("gp3", level());
+        feeding = false;
+      },
+      beforeAdcSample: () => {},
+      stepBegins: () => {},
+    };
+    mcu.setStepPinSync(sync);
+    return () => reads;
+  }
+
+  it("brings the pin up to date before the count is read", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING, { start: true });
+    let level: 0 | 1 = 0;
+    synced(mcu, () => level);
+    expect(slice.count).toBe(0);
+    level = 1;
+    expect(slice.count).toBe(1);
+    expect(slice.count).toBe(1);
+  });
+
+  it("does not count an edge from before the slice was enabled", () => {
+    for (const enable of [(s: Slice) => s.enable(true), (s: Slice) => s.rp.writeUint32(PWM_EN, 1 << 1)]) {
+      const mcu = new RP2040Mcu();
+      selectFunction(mcu, 3, FUNC_PWM);
+      const slice = new Slice(mcu, 1).init(RISING);
+      synced(mcu, () => 1);
+      enable(slice);
+      expect(slice.count).toBe(0);
+    }
+  });
+
+  it("opens the gate for a level that arrives with the read", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(GATED, { div: 125 });
+    synced(mcu, () => 1);
+    slice.enable(true);
+    slice.wait(9000);
+    expect(slice.count).toBe(9);
+  });
+
+  it("asks nothing of the circuit for a slice that only drives", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const reads = synced(mcu, () => 1);
+    const slice = new Slice(mcu, 1).init(0, { start: true });
+    void slice.count;
+    slice.enable(false);
+    expect(reads()).toBe(0);
+  });
+});
+
+describe("a Pico measuring a signal on its breadboard (real MicroPython)", () => {
+  /** GP0 to GP3, slice 1's B pin, through 1 k. Runs `body` and returns the numbers it prints. */
+  function measure(h: number, body: string): number[] {
+    const script = `
+from machine import Pin, PWM, mem32
+import time
+SLICE = 0x40050000 + 0x14
+CTR = SLICE + 8
+def start(mode, div):
+    Pin(3, Pin.IN)
+    mem32[SLICE] = 0
+    mem32[SLICE + 4] = div << 4
+    mem32[CTR] = 0
+    mem32[SLICE + 16] = 0xffff
+    mem32[0x40014000 + 4 + 8 * 3] = 4
+    mem32[SLICE] = mode << 4 | 1
+def stop(mode):
+    mem32[SLICE] = mode << 4
+    return mem32[CTR]
+${body}
+`;
+    const circuit: SimCircuit = {
+      components: [
+        {
+          id: "pico",
+          kind: "raspberry_pi_pico",
+          pins: ["gp0", "gp3", "3v3", "gnd"].map((id) => ({ id })),
+          params: { vcc: 3.3, usb_power: 1, script: script.replace(/\n/g, "\r\n") },
+        },
+        { id: "r", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } },
+      ],
+      wires: [
+        { from_component: "pico", from_pin: "gp0", to_component: "r", to_pin: "a" },
+        { from_component: "r", from_pin: "b", to_component: "pico", to_pin: "gp3" },
+      ],
+    };
+    const engine = new SimEngine();
+    engine.load(circuit);
+    const mcu = (engine as unknown as { state: { arduinos: Map<string, { _serialOut: string }> } }).state.arduinos.get("pico")!;
+    for (let t = 0; t < 0.4; t += h) {
+      engine.step(h);
+      const printed = /=([\d ]+);/.exec(mcu._serialOut);
+      if (printed) return printed[1]!.split(" ").map(Number);
+    }
+    throw new Error(`no result: ${mcu._serialOut}`);
+  }
+
+  it.each([1000, 3000])("counts a %i Hz signal for 50 ms", (hertz) => {
+    const [count] = measure(1e-4, `
+out = PWM(Pin(0)); out.freq(${hertz}); out.duty_u16(32768)
+start(2, 1); time.sleep_ms(50); print('=%d;' % stop(2))`);
+    expect(Math.abs(count! - hertz * 0.05)).toBeLessThanOrEqual(1);
+  }, 30_000);
+
+  it("measures a 30% duty cycle", () => {
+    const [micros] = measure(1e-4, `
+out = PWM(Pin(0)); out.freq(1000); out.duty_u16(19661)
+start(1, 125); time.sleep_ms(50); print('=%d;' % stop(1))`);
+    // 15 ms high in 50, give or take the part of a period the window starts and ends in.
+    expect(Math.abs(micros! - 15_000)).toBeLessThan(300);
+  }, 30_000);
+
+  it.each([1e-3, 1e-4])("reads an edge it has just made, stepping %s s", (h) => {
+    const counts = measure(h, `
+o = Pin(0, Pin.OUT, value=0)
+time.sleep_ms(3)
+start(2, 1)
+seen = []
+for i in range(4):
+    o.value(1); seen.append(mem32[CTR]); o.value(0); seen.append(mem32[CTR])
+print('=%s;' % ' '.join(map(str, seen)))`);
+    expect(counts).toEqual([1, 1, 2, 2, 3, 3, 4, 4]);
+  }, 30_000);
+});

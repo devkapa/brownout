@@ -18,6 +18,7 @@
 import { RP2040, Simulator, USBCDC, GPIOPin, GPIOPinState, ConsoleLogger, LogLevel } from "rp2040js";
 import type { MicrocontrollerCore, PinDriveState, PinEvent, StepPinSync } from "./mcu.js";
 import { bootromB1 } from "./rp2040-bootrom.js";
+import { connectPwmInputs } from "./rp2040-pwm-input.js";
 
 const CLOCK_HZ = 125_000_000;
 const CYCLE_NANOS = 1e9 / CLOCK_HZ;
@@ -440,6 +441,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
         }
       },
     });
+    connectPwmInputs(this.rp2040, (index) => levelOf.call(this.rp2040.gpio[index]) as boolean);
     const { adc } = this.rp2040;
     const convert = adc.onADCRead;
     adc.onADCRead = (channel) => {

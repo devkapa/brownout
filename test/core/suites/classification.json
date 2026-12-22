@@ -23087,6 +23087,389 @@
       ]
     },
     {
+      "file": "test/sim/engine/rp2040-pwm-input.test.ts",
+      "cases": [
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts rising edges (mode 32, slice 0, gp1)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts rising edges (mode 32, slice 1, gp19)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts falling edges (mode 48, slice 1, gp3)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts falling edges (mode 48, slice 7, gp15)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts rising edges (mode 32, slice 4, gp25)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts one edge however often the same level is fed",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts only while it is enabled",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "does not take a pin that is already high for an edge",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "divides the edges by DIV",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "does not count time, whichever order DIV and CSR are written in",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "wraps past TOP and raises the wrap interrupt, so a count can be longer than 16 bits",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "takes a new TOP at the wrap",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "counts up and back down in phase-correct mode",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice counting edges on its B pin",
+          "name": "divides a clock down onto its A pin",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice gated by its B pin",
+          "name": "measures a duty cycle, as the pico-examples' measure_duty_cycle does",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice gated by its B pin",
+          "name": "keeps the part of a count each pulse ends on",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice gated by its B pin",
+          "name": "wraps on time when pulses shorter than a count add up to TOP",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice gated by its B pin",
+          "name": "never reads a count that goes back as the pin falls",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice gated by its B pin",
+          "name": "keeps its direction from pulse to pulse in phase-correct mode",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice gated by its B pin",
+          "name": "counts from the moment the pin is given to it, high already",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM slice gated by its B pin",
+          "name": "wraps and interrupts while it runs",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "which pins a PWM slice's B input hears",
+          "name": "does not hear a pin given to another function",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "which pins a PWM slice's B input hears",
+          "name": "hears both of its pins, or-ed",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "which pins a PWM slice's B input hears",
+          "name": "does not hear its A pin, or a slice's own free-running output",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM count and the circuit's look-ahead",
+          "name": "brings the pin up to date before the count is read",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM count and the circuit's look-ahead",
+          "name": "does not count an edge from before the slice was enabled",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM count and the circuit's look-ahead",
+          "name": "opens the gate for a level that arrives with the read",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a PWM count and the circuit's look-ahead",
+          "name": "asks nothing of the circuit for a slice that only drives",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts a 1000 Hz signal for 50 ms",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts a 3000 Hz signal for 50 ms",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "measures a 30% duty cycle",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "reads an edge it has just made, stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "reads an edge it has just made, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/rp2040.test.ts",
       "cases": [
         {
