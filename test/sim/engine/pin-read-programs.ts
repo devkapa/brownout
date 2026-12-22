@@ -565,8 +565,9 @@ export function anyStep(seed: number): () => number {
 export class PinReadCheck {
   private readonly expected: Outcome;
 
-  constructor(private readonly program: PinProgram) {
-    this.expected = reference(program);
+  /** `against`: the program on wiring that ought to give it the same reads, which the reference is taken from instead. */
+  constructor(private readonly program: PinProgram, against = program) {
+    this.expected = reference(against);
   }
 
   /**

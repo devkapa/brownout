@@ -10113,7 +10113,7 @@ export class SimEngine {
     return { digital, analog, vcc };
   }
 
-  /** Calls back with each wired pin's level or volts, and returns the board's supply. */
+  /** Calls back with each wired pin's level or volts, against the board's own GND, and returns its supply. */
   private _visitBoardPins(
     comp: SimComponent,
     digitalPins: readonly string[],
@@ -10123,18 +10123,19 @@ export class SimEngine {
   ): number {
     const isPico = isUsb3v3BoardKind(comp.kind);
     const supplyPin = isPico ? "3v3" : "5v";
-    const vcc = Math.max(0, this._netVoltageForPin(comp.id, supplyPin) - this._netVoltageForPin(comp.id, "gnd")) || Number(comp.params.vcc ?? (isPico ? 3.3 : 5));
+    const gnd = this._netVoltageForPin(comp.id, "gnd");
+    const vcc = Math.max(0, this._netVoltageForPin(comp.id, supplyPin) - gnd) || Number(comp.params.vcc ?? (isPico ? 3.3 : 5));
     const vth = vcc * 0.6; // ~0.6·Vcc logic threshold (3 V @ 5 V, 1.98 V @ 3.3 V)
     for (const pinId of digitalPins) {
       const netId = this._netIdForPin(comp.id, pinId);
-      if (netId) digital(pinId, (this.netV[netId] ?? 0) >= vth ? 1 : 0);
+      if (netId) digital(pinId, (this.netV[netId] ?? 0) - gnd >= vth ? 1 : 0);
     }
     // Uno-kind boards skip A6/A7 because PC6/PC7 aren't bonded out on that footprint.
     const isUno = comp.kind === "arduino_uno";
     for (const pinId of analogPins) {
       if (isUno && (pinId === "a6" || pinId === "a7")) continue;
       const netId = this._netIdForPin(comp.id, pinId);
-      if (netId) analog(pinId, this.netV[netId] ?? 0, vcc);
+      if (netId) analog(pinId, (this.netV[netId] ?? 0) - gnd, vcc);
     }
     return vcc;
   }

@@ -18490,6 +18490,191 @@
       ]
     },
     {
+      "file": "test/sim/engine/board-ground.test.ts",
+      "cases": [
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "takes levels and voltages against its own GND, at 3 V",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_nano",
+            "arduino_uno",
+            "battery_pack",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds arduino_nano, arduino_uno, raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR",
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "takes levels and voltages against its own GND, at -3 V",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_nano",
+            "arduino_uno",
+            "battery_pack",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds arduino_nano, arduino_uno, raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR",
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "reads a pull-up, a jumper, its ADC, a charging line and gates straight after a drive, at 3 V",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_nano",
+            "arduino_uno",
+            "battery_pack",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_nano, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "reads a pull-up, a jumper, its ADC, a charging line and gates straight after a drive, at -3 V",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_nano",
+            "arduino_uno",
+            "battery_pack",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_nano, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "reads what random programs do as the circuit gives it, whatever the step, at 3 V",
+          "status": "classic-only",
+          "kinds": [
+            "74hc14",
+            "74ls00",
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "battery_pack",
+            "capacitor",
+            "lm393",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Runs a scripted board put in classic's own state, against classic stepped finely. The core stops at each edge and each read by itself.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "reads what random programs do as the circuit gives it, whatever the step, at -3 V",
+          "status": "classic-only",
+          "kinds": [
+            "74hc14",
+            "74ls00",
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "battery_pack",
+            "capacitor",
+            "lm393",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Runs a scripted board put in classic's own state, against classic stepped finely. The core stops at each edge and each read by itself.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "counts a clock's edges on a Pico's PWM input, at 3 V",
+          "status": "not-yet",
+          "kinds": [
+            "battery_pack",
+            "clock",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "counts a clock's edges on a Pico's PWM input, at -3 V",
+          "status": "not-yet",
+          "kinds": [
+            "battery_pack",
+            "clock",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "hears another board with its own GND a volt away, and is heard by it",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "battery_pack",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a board whose GND is not the circuit's reference",
+          "name": "reads over a resistor in its ground wire",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "battery_pack",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/dc-homotopy-pathological.test.ts",
       "cases": [
         {
