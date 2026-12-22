@@ -243,6 +243,21 @@ print('=%s;' % seen)
     expect(result(h, counting(BOTH, toggles), wires, [resistor("r", 10_000), cap])).toBe("40");
   }, 30_000);
 
+  it.each([
+    ["and does not read", ""],
+    ["and reads", "    p.value()\n"],
+  ])("fires once for each rise of a flip-flop it clocks %s", (_, read) => {
+    const pins = ["clr1_n", "d1", "clk1", "pre1_n", "q1", "q1_n", "gnd", "q2_n", "q2", "pre2_n", "clk2", "d2", "clr2_n", "vcc"];
+    const flipFlop: SimComponent = { id: "f", kind: "74hc74", pins: pins.map((id) => ({ id })), params: {} };
+    const wires: Array<readonly [string, string]> = [
+      ["pico.gp2", "f.clk1"], ["f.q1", "pico.gp3"], ["f.q1_n", "f.d1"],
+      ...["vcc", "clr1_n", "pre1_n", "clr2_n", "pre2_n"].map((pin) => ["pico.3v3", `f.${pin}`] as const),
+      ...["gnd", "clk2", "d2"].map((pin) => ["pico.gnd", `f.${pin}`] as const),
+    ];
+    const clocks = `for i in range(60):\n    o.value(1)\n    o.value(0)\n${read}    time.sleep_us(1300)`;
+    expect(result(h, counting(RISING, clocks), wires, [flipFlop])).toBe("30");
+  }, 30_000);
+
   it("reads the rail a pin is wired to as soon as it stops driving against it", () => {
     const program = "p = Pin(3, Pin.OUT, value=1)\np = Pin(3, Pin.IN)\na = p.value()\nprint('=%d;' % a)\n";
     expect(result(h, program, [["pico.gp3", "pico.gnd"]])).toBe("0");

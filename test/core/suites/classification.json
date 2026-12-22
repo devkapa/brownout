@@ -22671,6 +22671,34 @@
         },
         {
           "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "fires once for each rise of a flip-flop it clocks and does not read",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "fires once for each rise of a flip-flop it clocks and reads",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
           "name": "reads the rail a pin is wired to as soon as it stops driving against it",
           "status": "not-yet",
           "kinds": [
@@ -22924,6 +22952,34 @@
             "capacitor",
             "raspberry_pi_pico",
             "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "fires once for each rise of a flip-flop it clocks and does not read",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "fires once for each rise of a flip-flop it clocks and reads",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "raspberry_pi_pico"
           ],
           "reason": "Builds raspberry_pi_pico, not on the core yet.",
           "package": "W7-R",
