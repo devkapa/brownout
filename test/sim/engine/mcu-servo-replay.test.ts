@@ -146,30 +146,21 @@ function unoCore(engine: SimEngine): { getStepPinEvents(): readonly { pin: strin
 }
 
 /**
- * Count, per distinct step list carrying a `pin` event, how many times the
- * list was read out of the core while the caller steps the engine. Once per
- * MCU step reads a list once (an unsplit step) or twice (a split step: the
- * committed pass plus the rolled-back trial) — never once per solve.
+ * Count, per event on `pin`, how many times the engine hands it to a decoder
+ * while the caller steps it. Once per MCU step hands it out once (an unsplit
+ * step) or twice (a split step: the committed pass plus the rolled-back
+ * trial), never once per solve.
  */
-function countListReads(engine: SimEngine, pin: string): { counts: number[] } {
-  const core = unoCore(engine);
-  const orig = core.getStepPinEvents.bind(core);
-  const counts: number[] = [];
-  let current: readonly { pin: string }[] | null = null;
-  let count = 0;
-  let relevant = false;
-  (core as unknown as Record<string, unknown>).getStepPinEvents = function () {
-    const list = orig();
-    if (list !== current) {
-      if (current && relevant) counts.push(count);
-      current = list;
-      count = 0;
-      relevant = list.some((e) => e.pin === pin);
-    }
-    if (relevant) count++;
-    return list;
+function countHandouts(engine: SimEngine, pin: string): Map<object, number> {
+  const host = engine as unknown as { _mcuStepPinEvents(compId: string): readonly { pin: string }[] };
+  const handOut = host._mcuStepPinEvents.bind(engine);
+  const counts = new Map<object, number>();
+  host._mcuStepPinEvents = (compId) => {
+    const events = handOut(compId);
+    for (const event of events) if (event.pin === pin) counts.set(event, (counts.get(event) ?? 0) + 1);
+    return events;
   };
-  return { counts };
+  return counts;
 }
 
 describe("HC-SR04 triggered by an Arduino", () => {
@@ -241,23 +232,24 @@ describe("a servo driven by an Arduino", () => {
   it("is fed each MCU step's events once, not once per solve, under the split", () => {
     // White-box consumption count (the decode itself is value-idempotent at
     // the parent commit, so consumption is the observable): servo_precision
-    // produces 4 non-empty D9 lists in 26 ms; at the parent commit every one
-    // was read 3 times under the split (once per solve). Once-per-step reads
-    // a list at most twice — the committed pass plus the rolled-back trial —
+    // moves D9 5 times in 26 ms; at the parent commit every edge was handed
+    // out 3 times under the split (once per solve). Once per step hands it
+    // out at most twice — the committed pass plus the rolled-back trial —
     // while the steps really do split into 3 solves.
     const engine = new SimEngine();
     engine.load(circuit(SERVO_HEX, true, true, false));
-    const { counts } = countListReads(engine, "d9");
+    const handouts = countHandouts(engine, "d9");
     let maxSolves = 0;
     for (let i = 0; i < 260; i++) {
       const before = engine.electricalSolveCount;
       engine.step(100e-6);
       maxSolves = Math.max(maxSolves, engine.electricalSolveCount - before);
     }
-    expect(counts.length).toBe(4);
+    const counts = [...handouts.values()];
+    expect(counts.length).toBe(5);
     expect(maxSolves).toBeGreaterThanOrEqual(3); // the steps split
-    expect(counts.every((c) => c === 1 || c === 2)).toBe(true); // ...yet no list is read once per solve
-    expect(Math.max(...counts)).toBe(2); // the event lists lived in split steps
+    expect(counts.every((c) => c === 1 || c === 2)).toBe(true); // ...yet no edge is handed out once per solve
+    expect(Math.max(...counts)).toBe(2); // the edges lived in split steps
   });
 
   it("decodes the pulse at cycle precision under the split and without a 555", () => {

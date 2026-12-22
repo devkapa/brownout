@@ -76,7 +76,7 @@ import type { I2cDevice } from "./i2c-devices.js";
 import type { PinTarget } from "./dht.js";
 import type { AcStampSurface } from "./ac-system.js";
 import type { MnaStampSurface } from "./linear-system.js";
-import type { MicrocontrollerCore, PinEvent } from "./mcu.js";
+import type { MicrocontrollerCore, PinDriveState, PinEvent } from "./mcu.js";
 import type { ElectricalSpecs, PartDefinition } from "../../circuit/types.js";
 import type {
   BatteryOperatingPoint,
@@ -632,6 +632,13 @@ export interface DeviceContext {
    * events (the pre-H15 sampled behaviour).
    */
   mcuStepPinEvents?(compId: string): readonly PinEvent[];
+  /**
+   * What this solve has an MCU pin drive, when that is not what its program
+   * drives now: an interval solved again up to an earlier moment of the
+   * board's step (pin-sync.ts). Undefined otherwise. Optional like
+   * mcuStepPinEvents.
+   */
+  mcuPinDrive?(compId: string, pin: string): PinDriveState | undefined;
   /** Whether an MCU board is powered enough to run (engine _mcuPowered). */
   mcuPowered(comp: DeviceComponent, x: Float64Array): boolean;
   /**

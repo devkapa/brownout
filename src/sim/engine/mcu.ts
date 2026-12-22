@@ -11,8 +11,8 @@
  * once. The resulting `pinDriveState()` and ordered `PinEvent`s are applied by
  * the next MNA interval. Rejected electrical trials therefore never advance
  * firmware, and each accepted endpoint is sampled once. The one addition is a
- * read that follows a drive change inside the same `step()`: it is fed again
- * from a look-ahead solve of that change (pin-sync.ts), which is then undone.
+ * read that follows a drive change: the core stops at it while the engine
+ * solves the interval again with the drives where they were made (pin-sync.ts).
  */
 
 import { ArduinoMcu, type PinDriveState, type PinEvent } from "./arduino.js";
@@ -117,14 +117,14 @@ export interface McuBusDrain {
  * on the core's own clock.
  */
 export interface StepPinSync {
-  /** A pin's drive changed, its pulls included. */
+  /** The core is about to run its first instruction of the step. */
+  stepBegins(at: number): void;
+  /** A pin's drive changed, its pulls included. getStepPinEvents() already has its edge. */
   driveChanged(pin: string, state: PinDriveState, previous: PinDriveState, at: number): void;
   /** The program is about to read the levels on `pins`; a setInputBit() made here reaches it. */
   beforePinRead(pins: readonly string[], at: number): void;
   /** The ADC is about to sample `pin`; a setAnalogVolts() made here reaches it. */
   beforeAdcSample(pin: string, at: number): void;
-  /** The step has run to its end. Not called when the core stopped short of it (a breakpoint). */
-  stepEnds(at: number): void;
 }
 
 export interface MicrocontrollerCore {

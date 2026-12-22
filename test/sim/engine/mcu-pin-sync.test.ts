@@ -5,7 +5,7 @@
  * The board samples its inputs once per engine step, so without this a scan of a button matrix with no wait in it
  * read every row as it stood before its column went low, and named the wrong button.
  *
- * echo_width.hex, matrix_scan_no_delay.hex, pin_edges.hex, pin_groups.hex, pin_loopback.hex, pin_timing.hex,
+ * echo_width.hex, matrix_scan_no_delay.hex, pin_counter_aside.hex, pin_edges.hex, pin_groups.hex, pin_loopback.hex, pin_timing.hex,
  * shiftin_165_after_clock.hex, toggle_and_read.hex and toggle_bursts.hex are the .ino files beside them, built with
  * avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for the Uno.
  */
@@ -14,10 +14,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
-import { setMcuFirmware, setRp2040Module } from "../../../src/sim/engine/mcu.js";
+import { type MicrocontrollerCore, setMcuFirmware, setRp2040Module } from "../../../src/sim/engine/mcu.js";
 import { SOLVES_PER_100US } from "../../../src/sim/engine/pin-sync.js";
 import { RP2040Mcu } from "../../../src/sim/engine/rp2040.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { ScriptedMcu } from "./pin-read-programs.js";
 
 type Component = SimCircuit["components"][number];
 
@@ -31,6 +32,7 @@ const BURSTS = fixture("toggle_bursts");
 const TIMING = fixture("pin_timing");
 const ECHO = fixture("echo_width");
 const GROUPS = fixture("pin_groups");
+const ASIDE = fixture("pin_counter_aside");
 const BLINK = fixture("blink");
 
 const LS04_PINS = "1a,1y,2a,2y,3a,3y,gnd,4y,4a,5y,5a,6y,6a,vcc".split(",");
@@ -328,7 +330,7 @@ describe("drives whose timing is read later", () => {
 
 describe("drives on several groups of wiring at once", () => {
   /** What pin_groups.ino describes. */
-  function groups(): SimCircuit {
+  function groups(hex = GROUPS): SimCircuit {
     const ohms = (id: string, resistance: number) => part(id, "resistor", ["a", "b"], { resistance });
     const farads = (id: string, capacitance: number) => part(id, "capacitor", ["a", "b"], { capacitance });
     /** D`from` to D`to` through `r`, with `c` from there to ground. */
@@ -337,7 +339,7 @@ describe("drives on several groups of wiring at once", () => {
     ];
     return {
       components: [
-        uno(GROUPS),
+        uno(hex),
         ohms("r2", 10_000), farads("c2", 2.86e-8),
         ohms("r3", 1000), farads("c3", 1e-7), ohms("rg", 100),
         ohms("r4", 10_000), farads("c4", 2e-8),
@@ -366,6 +368,19 @@ describe("drives on several groups of wiring at once", () => {
       }
       expect.soft(lineOf(serial, "jumper")).toBe("0");
       expect.soft(lineOf(serial, "burst")).toBe("13 10 7 4");
+      expect.soft(serial).toContain("done");
+    });
+  }
+
+  for (const h of [1e-3, 1e-4, 2e-5]) {
+    it(`reads a counter right while another line is toggled and read all the time, stepping ${h * 1e6} us`, () => {
+      const { serial } = run(groups(ASIDE), h, 0.46);
+      expect.soft(lineOf(serial, "aside")).toBe("0");
+      expect.soft(lineOf(serial, "rarely")).toBe("0");
+      expect.soft(lineOf(serial, "edges")).toBe("16");
+      const [least, most] = lineOf(serial, "charge")!.split(" ").map(Number);
+      expect.soft(least).toBeGreaterThan(262 * 16 * 0.95);
+      expect.soft(most).toBeLessThan(262 * 16 * 1.2);
       expect.soft(serial).toContain("done");
     });
   }
@@ -462,7 +477,7 @@ describe("a Pico core's single-pin reads", () => {
     const mcu = new RP2040Mcu();
     const reads: Array<readonly string[]> = [];
     mcu.setStepPinSync({
-      beforePinRead: (pins) => void reads.push(pins), beforeAdcSample: () => {}, driveChanged: () => {}, stepEnds: () => {},
+      beforePinRead: (pins) => void reads.push(pins), beforeAdcSample: () => {}, driveChanged: () => {}, stepBegins: () => {},
     });
     const chip = (mcu as unknown as { rp2040: { gpioValues: number; gpio: Array<{ inputValue: boolean }> } }).rp2040;
     void chip.gpio[3]!.inputValue;
@@ -503,10 +518,10 @@ describe("a waveform on wiring the program drives", () => {
 
 describe("what the synchronising solves leave alone", () => {
   /** D5 toggles into 1k and 100 nF, read on D6; `synced` off runs the board as it ran before. */
-  function toggling(synced: boolean, hex = TOGGLE, ...wires: SimCircuit["wires"]): SimEngine {
+  function toggling(synced: boolean, hex = TOGGLE, wires: SimCircuit["wires"] = [], load: "capacitor" | "resistor" = "capacitor"): SimEngine {
     const engine = new SimEngine();
     engine.load({
-      components: [uno(hex), part("r", "resistor", ["a", "b"], { resistance: 1000 }), part("c", "capacitor", ["a", "b"], { capacitance: 1e-7 })],
+      components: [uno(hex), part("r", "resistor", ["a", "b"], { resistance: 1000 }), part("c", load, ["a", "b"], { capacitance: 1e-7, resistance: 1000 })],
       wires: [wire("uno", "d5", "r", "a"), wire("r", "b", "uno", "d6"), wire("c", "a", "uno", "d6"), wire("c", "b", "uno", "gnd"), ...wires],
     });
     const mcu = (engine as unknown as { state: { arduinos: Map<string, { setStepPinSync?: unknown }> } }).state.arduinos.get("uno")!;
@@ -514,17 +529,35 @@ describe("what the synchronising solves leave alone", () => {
     return engine;
   }
 
-  it("leaves the committed circuit as the step solved it", () => {
-    const [ahead, plain] = [toggling(true), toggling(false)];
+  it("leaves a circuit with no memory as the step solved it", () => {
+    const [synced, plain] = [toggling(true, TOGGLE, [], "resistor"), toggling(false, TOGGLE, [], "resistor")];
     for (let i = 0; i < 50; i++) {
-      ahead.step(1e-4);
+      synced.step(1e-4);
       plain.step(1e-4);
-      const [state, expected] = [ahead.saveState(), plain.saveState()];
+      const [state, expected] = [synced.saveState(), plain.saveState()];
       // How long the solve took on this machine.
       state.solverDiagnostics!.lastSolveUs = expected.solverDiagnostics!.lastSolveUs;
       expect(state).toEqual(expected);
     }
-    expect(ahead.electricalSolveCount).toBeGreaterThan(plain.electricalSolveCount);
+    expect(synced.electricalSolveCount).toBeGreaterThan(plain.electricalSolveCount);
+  });
+
+  it("puts the drives on a capacitor in the committed circuit where the program made them", () => {
+    // 5 V into 1 ms from 300 us before the end of a 1 ms step on: 1.30 V there, where a drive that waits for the next
+    // step leaves 0 V.
+    const engine = new SimEngine();
+    engine.load({
+      components: [uno(BLINK), part("r", "resistor", ["a", "b"], { resistance: 10_000 }), part("c", "capacitor", ["a", "b"], { capacitance: 1e-7 })],
+      wires: [wire("uno", "d5", "r", "a"), wire("r", "b", "uno", "d6"), wire("c", "a", "uno", "d6"), wire("c", "b", "uno", "gnd")],
+    });
+    const { state } = engine as unknown as { state: { arduinos: Map<string, MicrocontrollerCore> } };
+    state.arduinos.set("uno", new ScriptedMcu([
+      { t: 7e-4, do: "drive", pin: "d5", state: "out-high" },
+      { t: 7e-4 + 1e-6, do: "read", pin: "d6", kind: "rc" },
+    ], true));
+    engine.step(1e-3);
+    expect(engine.simTime).toBe(1e-3);
+    expect(engine.getNetV()[engine.getNetIdForPin("uno", "d6")!]).toBeCloseTo(5 * (1 - Math.exp(-0.3)), 1);
   });
 
   it("caps the solves of a loop that toggles a pin and reads one behind a capacitor", () => {
@@ -540,7 +573,7 @@ describe("what the synchronising solves leave alone", () => {
   });
 
   it("caps the solves of a read after two thousand toggles", () => {
-    const engine = toggling(true, BURSTS, wire("uno", "d2", "uno", "gnd"));
+    const engine = toggling(true, BURSTS, [wire("uno", "d2", "uno", "gnd")]);
     for (let i = 0; i < 6; i++) {
       const before = engine.electricalSolveCount;
       engine.step(1e-3);
@@ -549,7 +582,7 @@ describe("what the synchronising solves leave alone", () => {
   });
 
   it("adds no solve to a program that toggles a pin through its PIN register and reads none", () => {
-    const engine = toggling(true, BURSTS, wire("uno", "d2", "uno", "5v"));
+    const engine = toggling(true, BURSTS, [wire("uno", "d2", "uno", "5v")]);
     // It reads its strap pin once at the start; 50 ms after that its reads are no longer expected.
     for (let i = 0; i < 60; i++) engine.step(1e-3);
     const before = engine.electricalSolveCount;

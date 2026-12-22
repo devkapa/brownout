@@ -110,9 +110,11 @@ function intelHex(words: number[]): string {
 }
 
 // The Uno drives the MAX7219 like the probe program: CS (D10) falls in the
-// MCU's first step, a 250 us delay loop (1000 passes, 4 cycles each) moves
-// the 16 CLK pulses (D13) into a later step with DIN (D11) low, then the
-// program halts with CS still low. Each clock rising edge shifts one bit, so
+// MCU's first step, a 2 ms delay loop (8000 passes, 4 cycles each) moves
+// the 16 CLK pulses (D13) into the 21st 100 us step with DIN (D11) low, then
+// the program halts with CS still low. (By then the engine no longer places a
+// new board's drives in the step that made them, so the clocks do wait for the
+// next one: see pin-sync.ts.) Each clock rising edge shifts one bit, so
 // a decoder that sees each edge once counts bits = 16.
 const MAX_FRAME = intelHex([
   avr.ldi(16, 0x2c), // DDRB: D10, D11, D13 outputs
@@ -120,8 +122,8 @@ const MAX_FRAME = intelHex([
   avr.ldi(16, 0x04), // CS high, DIN and CLK low
   avr.out(PORTB, 16),
   avr.cbi(PORTB, 2), // CS falls: frame opens
-  avr.ldi(24, 1000 & 0xff),
-  avr.ldi(25, 1000 >> 8),
+  avr.ldi(24, 8000 & 0xff),
+  avr.ldi(25, 8000 >> 8),
   avr.sbiw(24, 1),
   avr.brne(-2),
   ...Array.from({ length: 16 }, () => [avr.sbi(PORTB, 5), avr.cbi(PORTB, 5)]).flat(),
@@ -190,7 +192,7 @@ describe("MAX7219 driven by an Arduino", () => {
     engine.load(max7219Circuit(1, { timer: true }));
     let solvesAtFirstBits = 0;
     let bits = 0;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 24; i++) {
       const solvesBefore = engine.electricalSolveCount;
       engine.step(100e-6);
       const solves = engine.electricalSolveCount - solvesBefore;
@@ -205,7 +207,7 @@ describe("MAX7219 driven by an Arduino", () => {
   it("counts each clock edge once without a 555", () => {
     const engine = new SimEngine();
     engine.load(max7219Circuit(1));
-    for (let i = 0; i < 6; i++) engine.step(100e-6);
+    for (let i = 0; i < 24; i++) engine.step(100e-6);
     expect(maxBits(engine)).toBe(16);
   });
 });
@@ -221,8 +223,8 @@ const MAX_FRAME_PLUS_COUNTER = intelHex([
   avr.ldi(16, 0x04), // CS high, DIN, CLK and D9 low
   avr.out(PORTB, 16),
   avr.cbi(PORTB, 2), // CS falls: frame opens
-  avr.ldi(24, 1000 & 0xff),
-  avr.ldi(25, 1000 >> 8),
+  avr.ldi(24, 8000 & 0xff),
+  avr.ldi(25, 8000 >> 8),
   avr.sbiw(24, 1),
   avr.brne(-2),
   ...Array.from({ length: 16 }, () => [avr.sbi(PORTB, 5), avr.cbi(PORTB, 5)]).flat(),
@@ -271,7 +273,7 @@ describe("a display and a clocked IC on one microcontroller", () => {
     engine.load(maxAndCounterCircuit());
     let solvesAtFirstBits = 0;
     let bits = 0;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 24; i++) {
       const solvesBefore = engine.electricalSolveCount;
       engine.step(100e-6);
       const solves = engine.electricalSolveCount - solvesBefore;
@@ -317,7 +319,7 @@ describe("HD44780 driven by an Arduino", () => {
 
 describe("display events after the Arduino loses power", () => {
   it("counts the last powered step's clocks once, then stops, after a USB unplug", () => {
-    // Three powered steps run the program: the 16 clocks land in the LAST
+    // 21 powered steps run the program: the 16 clocks land in the LAST
     // advance, so they are still waiting to be replayed when the USB plug
     // comes out (reloading with usb_power 0 keeps the core but unpowers
     // it, and it never steps again). The waiting clocks are counted exactly
@@ -325,7 +327,7 @@ describe("display events after the Arduino loses power", () => {
     // (32 -> 48 -> 64 -> 80).
     const engine = new SimEngine();
     engine.load(max7219Circuit(1));
-    for (let i = 0; i < 3; i++) engine.step(100e-6);
+    for (let i = 0; i < 21; i++) engine.step(100e-6);
     expect(maxBits(engine)).toBe(0); // the clocks ran, but nobody replayed them yet
     engine.load(max7219Circuit(0));
     const seen: number[] = [];
@@ -342,7 +344,7 @@ describe("display events after the Arduino loses power", () => {
     // is cleared, its stale clocks re-merge on every one of those steps.
     const engine = new SimEngine();
     engine.load(max7219Circuit(1, { bystander: true }));
-    for (let i = 0; i < 3; i++) engine.step(100e-6);
+    for (let i = 0; i < 21; i++) engine.step(100e-6);
     expect(maxBits(engine)).toBe(0);
     engine.load(max7219Circuit(0, { bystander: true }));
     const seen: number[] = [];

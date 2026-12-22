@@ -4,51 +4,70 @@
  * The engine solves an interval, feeds each board the levels at its end, then runs the board's program over it. A
  * drive change inside that run reaches the circuit at the next solve, so a pin read a few instructions later would
  * see the circuit as it was before the change: a button matrix scanned with no wait names the wrong button. Here the
- * board's program stops at such a read, the engine's own solver carries the circuit from the change to that cycle,
- * and the read returns the result: pull-ups, diodes, gates and the charge on the line included. When the board's step
- * ends, the circuit goes back to the state its last interval committed, and the next interval solves the final drives
- * as it always has. Nothing solved here is ever published.
+ * board's program stops at such a read until the engine's own solver has the answer. Where that answer comes from
+ * depends on the wiring the pin is on (see PinIsland):
  *
- * That next interval starts the drives at its own beginning, not at the cycles they changed. So where the wiring
- * remembers (a charging line, a chain of gates), the look-ahead goes on from step to step beside the committed circuit
- * and feeds the pins it reaches, until the two agree. A pin then sees one edge for one edge of the circuit. A program
- * that has not lately read such wiring soon after driving it gets no look-ahead, only a copy of the circuit kept from its
- * last drives in case it does.
+ * - Contacts, resistors and diodes remember nothing. The present drives are solved once, the read takes the result,
+ *   and the circuit is put back as its last interval left it. One drive pattern has one answer for the whole step.
+ * - A capacitor, a gate or a counter remembers, and a copy of it that runs ahead can part from the circuit's own. So
+ *   nothing runs ahead: the interval is taken back to its start and solved again up to the read, in real steps that
+ *   begin at each drive change. When the board's step ends the rest of the interval is solved the same way, and that
+ *   is the committed circuit, with each drive at the moment the program made it.
  *
  * What it costs:
- * - A read with no change ahead of it costs a comparison, as does one of a pin no change can reach (see PinIsland).
- * - Where nothing on the wiring remembers (contacts, resistors, diodes), one drive pattern has one answer for the
- *   whole step, so it is solved once however often the program returns to it.
- * - Elsewhere the solves are capped at SOLVES_PER_100US, saved up over steps shorter than that. Past the cap a read
- *   takes the last answer solved for the same drives, changes no read has reached run together, and a pattern not
- *   solved yet still gets a solve, up to twice the cap. A clocked chip misses edges that run together, so the pins it
- *   feeds go back to the committed circuit, which replays every edge, as the step ends.
+ * - A read with no change ahead of it costs a comparison, as does one of a pin no change can reach.
+ * - Going back takes a copy of the circuit as the step begins. It is kept only for a board whose program can see what
+ *   its drives do to wiring that remembers, and for one that has just started, which may be about to. A program that
+ *   first touches such wiring later has no start to go back to in that step: its drives wait for the next, which
+ *   places them one by one before what the program does then.
+ * - The solves are capped at SOLVES_PER_100US, saved up over steps that take fewer. Past the cap the drives left wait
+ *   for the next interval, which replays each of their edges to the chips that count them, and reads take the last
+ *   levels solved: what every read would without this.
  */
+import type { PinEvent } from "./arduino.js";
 import type { MicrocontrollerCore, PinDriveState, StepPinSync } from "./mcu.js";
 
-/** Synchronising solves one board may ask for in 100 us before it reuses answers; what it leaves is saved, up to twice this. */
-export const SOLVES_PER_100US = 64;
+/** Synchronising solves one board may ask for in 100 us; what it leaves is saved, up to SAVED_SOLVES. */
+export const SOLVES_PER_100US = 256;
+const SAVED_SOLVES = 4 * SOLVES_PER_100US;
+/**
+ * Drives made in a step that could not be taken back are placed in the next, no closer together than this unless the
+ * program made them so (time for a chain of gates to answer), and in no more of it than CARRIED_FRACTION if that
+ * allows. Those past its end go on to the one after, for CARRIED_STEPS at most.
+ */
+const CARRIED_S = 2e-7;
+const CARRIED_FRACTION = 1 / 4;
+const CARRIED_STEPS = 64;
 /** The shortest synchronising solve, the hosts' own floor. */
 const MIN_SOLVE_S = 1e-8;
+/** The solve that finds what wiring with no memory does under the present drives. */
+const PROBE_S = 1e-6;
 /** The first solve after a level moves on logic: what the next gate's delay is late by, so well under one. */
 const LOGIC_SOLVE_S = 1e-9;
 /**
  * With no new change, wiring that remembers is still moving after the last one. It is brought up to date again once
- * the time since the last solve reaches this fraction of the time since the change: fine soon after an edge, coarse
- * once the line has had time to settle, and about 60 solves from 1 us to 1 ms.
+ * the time since the last solve reaches this fraction of the time since the change, or of the whole step: fine soon
+ * after an edge, coarse once the line has had time to settle.
  */
 const REFRESH_FRACTION = 1 / 8;
+const REFRESH_STEP_FRACTION = 1 / 32;
 /** The longest solve in a stretch with no new change, as a fraction of the time since the last one. */
 const COAST_FRACTION = 1 / 3;
-/**
- * Steps with no new drive after which wiring counts as settled, even where the committed circuit has not met the
- * look-ahead (an oscillator's).
- */
-const QUIET_STEPS = 16;
-/** How long after a program last read wiring it had driven its look-aheads there go on starting without a read. */
+/** The last solve of an interval with both a line that drifts and logic in it. */
+const LAST_SOLVE_S = 2e-7;
+/** An output due within this of an interval's end is an edge on its way through the logic there. */
+const SETTLING_S = 2e-6;
+/** How long after a program last read wiring it had driven it is taken to be still looking. */
 const FOLLOW_S = 0.05;
-/** How far a core's clock may fall behind the circuit's before it is asleep, not between two instructions. */
-const ASLEEP_S = 1e-6;
+/** A drive on wiring left alone for this many steps, or this long, may be the start of something: it is followed for as many. */
+const QUIET_STEPS = 16;
+const QUIET_S = 1e-3;
+/** How long a new board's steps can be taken back before its program has read anything it drives. */
+const YOUNG_S = 0.1;
+/** How far a core's clock may part from the circuit's before it has stopped, not only ended between two instructions. */
+const STOPPED_S = 1e-6;
+/** How far a net moves before its ADC reading does: one step at 5 V. */
+const ADC_STEP_V = 5e-3;
 
 /**
  * The board pins whose nets one part or a chain of parts joins. A drive can only reach a pin in its own island:
@@ -58,9 +77,8 @@ const ASLEEP_S = 1e-6;
 export interface PinIsland {
   readonly pins: readonly string[];
   readonly analogPins: readonly string[];
-  readonly nets: readonly string[];
-  /** A part in it has state (a capacitor, a clocked chip) or a waveform, so its answer depends on more than the drives. */
-  readonly remembers: boolean;
+  /** A part in it has an analogue state (a capacitor) or a waveform. */
+  readonly drifts: boolean;
   /** Logic is in it: an output moves a propagation delay after its input, in a solve of its own. */
   readonly logic: boolean;
 }
@@ -72,475 +90,634 @@ export interface PinReadings {
   readonly vcc: number;
 }
 
+/** Edges of one board that a solve replays to the chips on its pins, and the levels they begin from. */
+export interface EdgeWindow {
+  readonly events: readonly PinEvent[];
+  readonly start: ReadonlyMap<string, 0 | 1 | null>;
+}
+
+interface DriveChange {
+  readonly board: string;
+  readonly pin: string;
+  readonly state: PinDriveState;
+  readonly previous: PinDriveState;
+  /** Seconds from the start of the step. */
+  readonly at: number;
+  /** The edges this change recorded on the board. */
+  readonly edges: readonly PinEvent[];
+}
+
+/** One engine step, as the boards in it may take it back. They share it, as each runs after the one before. */
+export interface StepRecord<Snapshot> {
+  readonly h: number;
+  /** The circuit as the step began, or null when no board asked for it. */
+  readonly before: Snapshot | null;
+  /** The edges the step before left for this one to replay, by board. */
+  readonly owed: Map<string, EdgeWindow>;
+  /** What each board's pins drove as the interval was solved, when there is more than one board. */
+  readonly drives: Map<string, ReadonlyMap<string, PinDriveState>>;
+  /** Drives the boards run so far have placed in the interval, in time order. */
+  placed: readonly DriveChange[];
+  /** What the wiring they follow is, and the circuit time of the last change before this step in a line that drifts there. */
+  followed: Readonly<{ logic: boolean; drifts: boolean; lastDrift: number }>;
+  /** The edges of this step still to replay, for each board that placed drives. The others' are all still to come. */
+  readonly left: Map<string, EdgeWindow>;
+}
+
+export const NOTHING_FOLLOWED = { logic: false, drifts: false, lastDrift: -Infinity };
+
 /** The engine, as the synchroniser uses it. */
 export interface PinSyncHost<Snapshot> {
   save(): Snapshot;
   restore(snapshot: Snapshot): void;
-  /** Goes on from a look-ahead an earlier step saved; `committed` is the circuit now, whose failed parts stay failed. */
-  resume(ahead: Snapshot, committed: Snapshot): void;
-  /** Whether two states hold the same volts on `nets`. */
-  agree(a: Snapshot, b: Snapshot, nets: readonly string[]): boolean;
   /** The circuit's time. */
   now(): number;
   /** Solves the next `h` seconds; false when it did not converge. */
   solve(h: number, afterChange: boolean): boolean;
   /** Seconds until the next moment a part has scheduled (a gate's output), or null. */
   untilNextEvent(): number | null;
-  /** The drives the solves use for this board instead of the pins' present ones; null to stop. */
-  setDrives(drives: ReadonlyMap<string, PinDriveState> | null): void;
-  /** Levels and volts on these pins at the last solve. */
-  readPins(digital: readonly string[], analog: readonly string[]): PinReadings;
+  /** The drives the solves use in place of the boards' present ones, by board; null to stop. */
+  setDrives(drives: ReadonlyMap<string, ReadonlyMap<string, PinDriveState>> | null): void;
+  /** The edges the next solve replays, by board. */
+  setEdges(windows: ReadonlyMap<string, EdgeWindow>): void;
+  /** Levels and volts on these pins at the last solve, or as `snapshot` has them. */
+  readPins(digital: readonly string[], analog: readonly string[], snapshot?: Snapshot): PinReadings;
 }
 
-interface DriveChange {
-  readonly pin: string;
-  readonly state: PinDriveState;
-  readonly previous: PinDriveState;
-  readonly at: number;
-}
-
-/** One island with a drive change in the board step under way, or in an earlier one it is still settling from. */
-interface IslandStep {
+/** What is known of one island from step to step. */
+interface IslandState {
   readonly island: PinIsland;
-  /** A drive in it changed since its inputs were last fed. */
-  dirty: boolean;
+  readonly remembers: boolean;
+  /** The program has read it after driving it. */
+  read: boolean;
+  /** An output has been on it. */
+  driven: boolean;
+  /** It remembers and the program can see what it does: it has read it after driving it, or has an input on it now. */
+  active: boolean;
+  /** Circuit time of the last change in it. */
   lastChange: number;
-  /** The ADC has sampled a pin in it. */
-  sampled: boolean;
-  /** Board steps ended since the last change, and how many of the latest found the committed circuit in agreement. */
-  quietSteps: number;
-  agreedSteps: number;
+  /**
+   * Until when the program is expected to look at it: its inputs move as the program runs, and its drives are placed in
+   * the interval though nothing in the step reads them.
+   */
+  followedUntil: number;
+  /** A drive in it has changed since its inputs were last fed, or an edge is on its way through its logic. */
+  dirty: boolean;
+  /** A drive in it has changed in this step, and is to be placed in the interval even if nothing reads it. */
+  due: boolean;
+  /** Its inputs move during the step: they are fed as the program gets there, not as the interval ends. */
+  moving: boolean;
+  /** A drive in it was left for the next interval, which starts with it: the levels before that are the past's. */
+  leftOver: boolean;
+  /** The interval took a line in it further in one solve than its curve allows so soon after a change. */
+  coarse: boolean;
   /** Each drive pattern solved this step, and what the pins read. */
   readonly answers: Map<string, PinReadings>;
 }
 
+const NONE: readonly DriveChange[] = [];
+
+/** What has changed at the moment a stretch of solves begins: anything, logic, a line that drifts. */
+interface Moved {
+  any: boolean;
+  logic: boolean;
+  drifts: boolean;
+}
+
+const levelOf = (state: PinDriveState): 0 | 1 | null => (state === "out-high" ? 1 : state === "out-low" ? 0 : null);
+
+function levelsOf(drives: ReadonlyMap<string, PinDriveState>): Map<string, 0 | 1 | null> {
+  return new Map([...drives].map(([pin, state]) => [pin, levelOf(state)]));
+}
+
 export class PinSync<Snapshot> implements StepPinSync {
-  private islands: ReadonlyMap<string, PinIsland> = new Map();
+  private readonly states = new Map<string, IslandState>();
+  /** Those whose drives have changed in this step, or that were solved for. */
+  private readonly touched: IslandState[] = [];
+  private readonly remembering: IslandState[] = [];
   /** Pins another model already keeps up to date within the step (H11's readback shadows). */
   private served: ReadonlySet<string> | null = null;
   private beforeRead: (() => void) | null = null;
-  private h = 0;
-  /** Solves this step may take before it reuses answers, and before it takes no more at all. */
-  private solveCap = SOLVES_PER_100US;
-  private hardCap = 0;
 
-  private readonly touched = new Map<PinIsland, IslandStep>();
+  private step: StepRecord<Snapshot> = { h: 0, before: null, owed: new Map(), drives: new Map(), placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
+  /** Logic had an edge on its way through it as the step began, or as the interval ended. */
+  private settling = false;
+  /** Circuit time as the step began, and as the board was made. */
+  private startedAt = 0;
+  private readonly madeAt: number;
+  /** The core's clock as the step began. */
+  private base = 0;
+  /** This step began where the board's last one ended. */
+  private inStep = false;
+
+  /** A read may find something out of date. */
+  private alert = false;
+  /** This step's drive changes: this board's, among those earlier boards have placed. */
   private changes: DriveChange[] = [];
-  /** Changes already in the drives the last solve used. */
+  /** How many of `changes` are in `drives`, which are what the solves use once the interval is taken back. */
   private applied = 0;
-  /** The drives of the look-ahead, null when there is none. */
-  private drives: Map<string, PinDriveState> | null = null;
-  /** The committed circuit, while the engine holds the look-ahead. */
+  private drives = new Map<string, Map<string, PinDriveState>>();
+  /** Edges not yet replayed at the moment the interval is solved again to. */
+  private owed = new Map<string, { events: PinEvent[]; start: ReadonlyMap<string, 0 | 1 | null> }>();
+  /** How many of the board's edges in this step have been reported with a change. */
+  private recorded = 0;
+  /** The circuit as the interval was committed, once a solve here has moved the engine off it. */
   private committed: Snapshot | null = null;
-  /** Between board steps: the look-ahead, or the circuit `changes` begin from while no read has asked for one. */
-  private carried: Snapshot | null = null;
-  /** `carried` has been solved ahead, and feeds the pins in `held`. */
-  private ahead = false;
-  /** Board steps ended since `carried` was kept, and the changes made before the step under way. */
-  private keptSteps = 0;
-  private earlierChanges = 0;
-  /** Islands the program reads soon after driving them, whose look-ahead starts without a read, and its last read. */
-  private readonly followed = new Map<PinIsland, number>();
-  /** Input pins the carried look-ahead feeds, in place of the engine's sample at the start of a step. */
-  private readonly held = new Set<string>();
-  /** Circuit time at the end of the last board step. */
-  private endedAt = 0;
-  /** The board time the look-ahead is solved to. */
-  private solvedTo = 0;
-  /** When a drive whose timing can be read last changed in the look-ahead. */
-  private lastTimed = -Infinity;
-  private solves = 0;
-  /** Solves past the cap for drives on wiring with no memory, which has no earlier answer to reuse. */
-  private latePatterns = 0;
-  private failed = false;
-  /** The board ran to the end of its step, and the look-ahead was solved to there. */
-  private ran = false;
-  private finished = false;
-  /** Logic whose edges the look-ahead ran together in the step under way. */
-  private readonly missedEdges = new Set<PinIsland>();
+  /** How far into the step the interval has been solved again, or null while it stands as committed. */
+  private solvedTo: number | null = null;
+  /** Circuit time of the last change in a line that drifts and that the program follows. */
+  private lastDrift = -Infinity;
+  /** The same as the interval began. */
+  private driftBefore = -Infinity;
   /**
-   * Logic whose state in the look-ahead is not the circuit's: it missed edges there, or never met the committed one.
-   * The look-ahead goes on for the other islands; a read of one of these starts a new one.
+   * The last step's drives, when they reached wiring the program can see and there was no start to go back to. In the
+   * interval solved since they all come at once, which a gate does not pass on to the counter behind it; they are at
+   * the head of this step's changes, one by one, and what the program does now comes after them.
    */
-  private readonly strayed = new Set<PinIsland>();
-  /** The core's clock at the end of its last step, and how far it is behind the circuit's since the look-ahead began. */
-  private ranTo = 0;
-  private behind = 0;
-  /** The level each input was last fed, so an unchanged one is not fed again (a repeat is an edge to the RP2040). */
+  private carried: readonly DriveChange[] = NONE;
+  /** Those this step leaves. */
+  private next: readonly DriveChange[] = NONE;
+  /** What the board drove before them. */
+  private beforeCarried: ReadonlyMap<string, PinDriveState> = new Map();
+  private carriedUntil = 0;
+  private carriedSteps = 0;
+  /** The level each input was last fed this step, so an unchanged one is not fed again (a repeat is an edge to the RP2040). */
   private readonly fed = new Map<string, 0 | 1>();
+  private solves = 0;
+  private cap = SOLVES_PER_100US;
+  private failed = false;
 
   constructor(
+    private readonly board: string,
     private readonly mcu: MicrocontrollerCore,
-    private readonly host: PinSyncHost<Snapshot>,
-  ) {}
-
-  /**
-   * The engine has committed `h` more seconds and is about to sample the board's inputs. A look-ahead that did not end
-   * where those began (the board was off, or the host went back to an earlier state) no longer describes the circuit.
-   */
-  committedInterval(h: number): void {
-    if (this.carried !== null && Math.abs(this.host.now() - this.endedAt - h) > 1e-3 * h + 1e-12) this.drop();
-  }
-
-  /** Whether the look-ahead has already fed this pin the level it starts the step with. */
-  holds(pin: string): boolean {
-    return this.held.has(pin);
-  }
-
-  /**
-   * Readies the synchroniser for one board step of `h` seconds. `beforeRead` runs ahead of every read, for the owner
-   * of the `served` pins to bring them up to date.
-   */
-  begin(
     islands: ReadonlyMap<string, PinIsland>,
-    h: number,
-    served: ReadonlySet<string> | null = null,
-    beforeRead: (() => void) | null = null,
-  ): void {
-    this.islands = islands;
-    this.h = h;
+    private readonly host: PinSyncHost<Snapshot>,
+  ) {
+    const byIsland = new Map<PinIsland, IslandState>();
+    for (const [pin, island] of islands) {
+      let state = byIsland.get(island);
+      if (!state) {
+        state = {
+          island, remembers: island.drifts || island.logic, read: false, driven: false, active: false, lastChange: -Infinity, followedUntil: -Infinity,
+          dirty: false, due: false, moving: false, leftOver: false, coarse: false, answers: new Map(),
+        };
+        byIsland.set(island, state);
+        if (state.remembers) this.remembering.push(state);
+      }
+      this.states.set(pin, state);
+    }
+    this.madeAt = host.now();
+  }
+
+  /** Whether the step about to begin may have to be taken back. */
+  wantsStart(): boolean {
+    let wanted = this.remembering.length > 0 && this.host.now() - this.madeAt < YOUNG_S;
+    for (const state of this.remembering) {
+      state.active = this.isWatched(state) || (state.active && this.host.now() < state.followedUntil);
+      wanted ||= state.active;
+    }
+    if (wanted) this.settling = this.isSettling();
+    return wanted;
+  }
+
+  /**
+   * The engine has solved an interval of `h` seconds from `before`. Returns what the board is to be fed as it begins to
+   * run, in place of the interval's end: an input the program follows that moved in the interval moves for the program
+   * when it gets there.
+   */
+  intervalSolved(before: Snapshot | null, h: number): PinReadings | null {
+    const startsAt = this.host.now() - h;
+    // Not when the board was off, or the host went back to an earlier state.
+    this.inStep = Math.abs(this.startedAt + this.step.h - startsAt) <= 1e-3 * h + 1e-12;
+    this.startedAt = startsAt;
+    this.fed.clear();
+    for (const state of this.remembering) state.moving = state.coarse = false;
+    if (before === null) return null;
+    this.settling ||= this.isSettling();
+    const followed = this.remembering.filter((state) => state.active && startsAt < state.followedUntil);
+    if (followed.length === 0) return null;
+    // Without a line that drifts, drives left for this interval move the inputs as it begins, not in the course of it.
+    const past = new Set(followed.filter(({ leftOver, island }) => leftOver && !island.drifts));
+    const pins = followed.flatMap(({ island }) => island.pins.filter((pin) => !this.isDriven(pin)));
+    const analogPins = followed.flatMap(({ island }) => island.analogPins);
+    const start = this.host.readPins(pins, [...analogPins, ...pins], before);
+    const end = this.host.readPins(pins, [...analogPins, ...pins]);
+    start.digital.forEach(([pin, level], i) => {
+      const state = this.states.get(pin)!;
+      if (end.digital[i]![1] !== level && !past.has(state)) state.moving = true;
+    });
+    start.analog.forEach(([pin, volts], i) => {
+      if (Math.abs(end.analog[i]![1] - volts) < ADC_STEP_V) return;
+      const state = this.states.get(pin)!;
+      state.coarse ||= state.island.drifts && (startsAt - state.lastChange) * COAST_FRACTION < h;
+      if (state.coarse || state.island.analogPins.includes(pin)) state.moving = true;
+    });
+    const moving = ([pin]: readonly [string, number]) => this.states.get(pin)!.moving;
+    const analog = start.analog.filter(([pin]) => this.states.get(pin)!.island.analogPins.includes(pin));
+    return { digital: start.digital.filter(moving), analog: analog.filter(moving), vcc: start.vcc };
+  }
+
+  /** The board was fed this level as it begins to run. */
+  sampled(pin: string, level: 0 | 1): void {
+    this.fed.set(pin, level);
+  }
+
+  /**
+   * Readies the synchroniser for the board's part of a step. `beforeRead` runs ahead of every read, for the owner of
+   * the `served` pins to bring them up to date.
+   */
+  begin(step: StepRecord<Snapshot>, served: ReadonlySet<string> | null = null, beforeRead: (() => void) | null = null): void {
+    this.step = step;
     this.served = served;
     this.beforeRead = beforeRead;
-    const allowance = SOLVES_PER_100US * (h / 1e-4);
-    const saved = Math.max(0, this.solveCap - this.solves);
-    this.solveCap = Math.max(allowance, Math.min(saved + allowance, 2 * SOLVES_PER_100US));
-    this.hardCap = this.solveCap + Math.max(allowance, 4);
+    const allowance = SOLVES_PER_100US * (step.h / 1e-4);
+    const saved = Math.max(0, this.cap - this.solves);
+    this.cap = Math.max(allowance, Math.min(saved + allowance, SAVED_SOLVES));
     this.solves = 0;
     this.failed = false;
-    this.ran = false;
-    this.finished = false;
-    this.latePatterns = 0;
-    this.earlierChanges = this.changes.length;
-  }
-
-  /** Ends the board step: the circuit goes back to the state its last interval committed. */
-  end(): void {
-    this.beforeRead = null;
-    this.endedAt = this.host.now();
-    if (!this.ran && this.committed === null) {
-      // The board stopped short (a breakpoint), or slept, and the circuit goes on without it.
-      this.drop();
-      return;
-    }
-    if (this.committed === null) {
-      // A step too short for an instruction leaves the look-ahead where it was.
-      if (!this.ahead) this.keepChanges();
-      return;
-    }
-    const committed = this.committed;
-    const ahead = this.finished ? this.host.save() : null;
-    let due = ahead !== null && this.host.untilNextEvent() !== null;
-    this.host.setDrives(null);
-    this.host.restore(committed);
-    this.committed = null;
-    this.endedAt = this.host.now();
-    this.held.clear();
-    if (ahead !== null) {
-      due ||= this.host.untilNextEvent() !== null;
-      for (const [island, step] of this.touched) {
-        const verdict = this.verdict(step, ahead, committed, due);
-        if (verdict !== "follow") {
-          if (verdict === "give up" && island.logic) this.strayed.add(island);
-          this.touched.delete(island);
-          continue;
-        }
-        step.quietSteps++;
-        step.answers.clear();
-        for (const pin of [...island.pins, ...island.analogPins]) if (!this.served?.has(pin)) this.held.add(pin);
-      }
-    }
-    this.missedEdges.clear();
-    if (this.held.size === 0) {
-      this.drop();
-      return;
-    }
-    this.carried = ahead;
-    this.ahead = true;
-    this.changes = [];
+    this.placeCarried();
+    if (step.placed.length > 0 || this.carried.length > 0) this.changes = [...step.placed, ...this.carried].sort((a, b) => a.at - b.at);
+    else if (this.changes.length > 0) this.changes = [];
     this.applied = 0;
-    for (const pin of this.fed.keys()) if (!this.held.has(pin)) this.fed.delete(pin);
+    this.recorded = 0;
+    this.committed = null;
+    this.solvedTo = null;
+    this.alert = false;
+    for (const state of this.touched) {
+      state.dirty = false;
+      state.answers.clear();
+    }
+    this.touched.length = 0;
+    for (const state of this.remembering) {
+      // One solve takes an edge through one gate, so an interval that has one on its way is solved again.
+      state.dirty = this.settling && step.before !== null && state.active && state.island.logic;
+      state.due = state.coarse || state.dirty || (state.active && this.carried.some(({ pin }) => this.states.get(pin) === state));
+      if (state.leftOver && state.active && step.before !== null) state.dirty = true;
+      state.leftOver = false;
+      this.alert ||= state.moving || state.dirty;
+    }
   }
 
-  /** After a step that solved nothing ahead: keeps what a read in the next few would need to start from its drives. */
-  private keepChanges(): void {
-    for (const [island, step] of this.touched) {
-      if (!this.isLive(step) || step.quietSteps++ >= QUIET_STEPS) this.touched.delete(island);
-    }
-    if (this.touched.size === 0) {
-      this.drop();
+  /** Spaces the last step's drives out over the start of this one. */
+  private placeCarried(): void {
+    const carried = (this.carried = this.step.before === null || !this.inStep ? NONE : this.next);
+    this.carriedUntil = 0;
+    if (carried.length === 0) {
+      this.carriedSteps = 0;
       return;
     }
-    const changedNow = this.changes.length > this.earlierChanges;
-    if (this.carried === null || (changedNow && this.keptSteps >= QUIET_STEPS)) {
-      this.changes.splice(0, this.earlierChanges);
-      this.carried = this.host.save();
-      this.solvedTo = this.changes[0]!.at;
-      this.keptSteps = 0;
+    const closer = (this.step.h * CARRIED_FRACTION) / Math.max(carried.at(-1)!.at - carried[0]!.at, 1e-12);
+    let [at, last] = [0, carried[0]!.at];
+    this.carried = carried.map((change) => {
+      const gap = change.at - last;
+      last = change.at;
+      return { ...change, at: (at += Math.min(gap, Math.max(gap * closer, CARRIED_S))) };
+    });
+    this.carriedUntil = at + CARRIED_S;
+    this.carriedSteps++;
+  }
+
+  /**
+   * Ends the board's part of the step. The engine is left with the committed circuit: as it was, or with this board's
+   * drives in it. True when they are, and `left` in the step's record then has the edges still to replay.
+   */
+  end(): boolean {
+    this.beforeRead = null;
+    if (this.solvedTo !== null || this.remembering.some((state) => state.due)) this.finish();
+    this.base += this.step.h;
+    const placed = this.solvedTo !== null;
+    this.leave(placed ? this.applied : 0, placed);
+    if (placed) this.record();
+    else {
+      if (this.committed !== null) this.host.restore(this.committed);
+      for (const state of this.remembering) if (state.moving) this.feed(state);
     }
-    this.keptSteps++;
+    this.host.setDrives(null);
+    this.committed = null;
+    return placed;
+  }
+
+  /** Leaves the board's changes from `from` on to the next step. */
+  private leave(from: number, placed: boolean): void {
+    this.next = NONE;
+    if (from >= this.changes.length) return;
+    const own = this.changes.slice(from).filter(({ board }) => board === this.board);
+    let seen = false;
+    for (const { pin } of own) {
+      const state = this.states.get(pin);
+      if (state?.remembers) state.leftOver = true;
+      seen ||= state?.active ?? false;
+    }
+    const spare = this.carriedSteps < CARRIED_STEPS;
+    const carries = this.step.before === null || (this.failed && spare) || (placed && this.carried.length > 0 && spare && this.solves < this.cap);
+    if (seen && carries) this.next = own;
+  }
+
+  /** Tells the boards after this one, and the next interval, which drives are in the circuit now and which are not. */
+  private record(): void {
+    const { step } = this;
+    const later = this.changes.slice(this.applied);
+    for (const [board, drives] of this.drives) {
+      const before = step.left.get(board);
+      if (before === undefined && board !== this.board) continue;
+      const events = later.filter((change) => change.board === board).flatMap(({ edges }) => edges);
+      step.left.set(board, { events: before ? [...events, ...before.events] : events, start: levelsOf(drives) });
+    }
+    step.placed = this.changes.slice(0, this.applied);
+    if (this.carried.length > 0) {
+      // They are among the placed ones now, for a board that solves the interval again after this one.
+      const { start } = step.owed.get(this.board)!;
+      step.owed.set(this.board, { events: [], start });
+      step.drives.set(this.board, this.beforeCarried);
+    }
+    step.followed = this.followedNow();
   }
 
   driveChanged(pin: string, state: PinDriveState, previous: PinDriveState, at: number): void {
-    const island = this.islands.get(pin);
-    if (island === undefined) return;
-    this.changes.push({ pin, state, previous, at });
-    const step = this.touched.get(island);
-    if (step === undefined) {
-      this.touched.set(island, { island, dirty: true, lastChange: at, sampled: false, quietSteps: 0, agreedSteps: 0, answers: new Map() });
-    } else {
-      step.dirty = true;
-      step.lastChange = at;
-      step.quietSteps = 0;
-      step.agreedSteps = 0;
-    }
+    const events = this.mcu.getStepPinEvents();
+    const edges = events.length > this.recorded ? events.slice(this.recorded) : [];
+    this.recorded = events.length;
+    const change = { board: this.board, pin, state, previous, at: Math.max(this.sinceStart(at), this.carriedUntil), edges };
+    if (change.at === this.carriedUntil && this.carried.length > 0) this.carriedUntil += CARRIED_S;
+    // Earlier boards' drives at a later moment come after it.
+    let i = this.changes.length;
+    while (i > this.applied && this.changes[i - 1]!.at > change.at) i--;
+    if (i === this.changes.length) this.changes.push(change);
+    else this.changes.splice(i, 0, change);
+    const own = this.states.get(pin);
+    if (own === undefined) return;
+    const now = this.startedAt + change.at;
+    own.driven ||= levelOf(state) !== null;
+    // One pin can both fill a capacitor and watch it, so an input that is driven now may be let go to be read.
+    own.active ||= own.remembers && (this.isWatched(own) || levelOf(previous) === null);
+    const quiet = QUIET_STEPS * this.step.h;
+    if (now - own.lastChange > Math.min(quiet, QUIET_S)) own.followedUntil = Math.max(own.followedUntil, now + quiet);
+    own.due ||= own.active && this.step.before !== null && (own.island.logic || now < own.followedUntil);
+    if (!own.dirty) this.touched.push(own);
+    own.dirty = true;
+    own.lastChange = now;
+    this.alert = true;
   }
 
   beforePinRead(pins: readonly string[], at: number): void {
     this.beforeRead?.();
-    if (this.touched.size === 0 || this.failed) return;
-    let stale: IslandStep[] | null = null;
-    for (const step of this.touched.values()) {
-      if (!step.dirty && !this.movedOn(step, at)) continue;
-      if (pins.some((pin) => this.islands.get(pin) === step.island && this.isOpenInput(pin))) (stale ??= []).push(step);
+    if (!this.alert) return;
+    let stale: Set<IslandState> | null = null;
+    for (const pin of pins) {
+      const state = this.states.get(pin);
+      if (state !== undefined && this.isStale(state, at) && !this.isServed(pin) && !this.isDriven(pin)) (stale ??= new Set()).add(state);
     }
-    if (stale !== null) this.synchronise(stale, at);
+    if (stale !== null) this.bringUpToDate(stale, at);
   }
 
   /** The ADC converts whatever is on the pin, the board's own drive included. */
   beforeAdcSample(pin: string, at: number): void {
-    if (this.touched.size === 0 || this.failed || this.served?.has(pin)) return;
-    const island = this.islands.get(pin);
-    const step = island && this.touched.get(island);
-    if (!step) return;
-    step.sampled = true;
-    if (step.dirty || this.movedOn(step, at)) this.synchronise([step], at);
-  }
-
-  stepEnds(at: number): void {
-    // A core that sleeps with nothing to wake it stops its clock, but the circuit goes on.
-    this.behind = Math.max(-ASLEEP_S, this.behind + this.h - (at - this.ranTo));
-    this.ranTo = at;
-    if (this.touched.size === 0) this.behind = 0;
-    if (this.behind > ASLEEP_S) return;
-    this.ran = true;
-    if (this.touched.size === 0 || this.failed) return;
-    if (this.committed === null && this.ahead && at <= this.solvedTo) return;
-    for (const [island, readAt] of this.followed) if (at - readAt > FOLLOW_S) this.followed.delete(island);
-    const looking = this.committed !== null || this.ahead;
-    const live = [...this.touched.values()].some((step) => this.isLive(step) && (looking || this.followed.has(step.island)));
-    if (!live) {
-      // The program let go of every line the look-ahead was for.
-      if (this.committed === null && this.ahead) this.drop();
-    } else if (this.solveTo(at)) {
-      this.feedAll();
-      this.finished = true;
-    }
-  }
-
-  private drop(): void {
-    this.carried = null;
-    this.ahead = false;
-    this.drives = null;
-    this.held.clear();
-    this.fed.clear();
-    this.touched.clear();
-    this.changes = [];
-    this.applied = 0;
-    this.lastTimed = -Infinity;
-    this.behind = 0;
-    this.missedEdges.clear();
-    this.strayed.clear();
-  }
-
-  /** Goes back to the committed circuit and this step's first change. The inputs keep what they were last fed. */
-  private restart(): void {
-    if (this.committed !== null) {
-      this.host.setDrives(null);
-      this.host.restore(this.committed);
-      this.committed = null;
-    }
-    this.carried = null;
-    this.ahead = false;
-    this.applied = 0;
-    this.lastTimed = -Infinity;
-    this.missedEdges.clear();
-    this.strayed.clear();
-  }
-
-  /** The wiring remembers, the program can see it and the look-ahead has it right, so it is worth carrying on. */
-  private isLive({ island, sampled }: IslandStep): boolean {
-    if (!island.remembers || this.strayed.has(island)) return false;
-    return sampled || island.analogPins.some((pin) => !island.pins.includes(pin)) || island.pins.some((pin) => this.isOpenInput(pin));
+    const state = this.states.get(pin);
+    if (this.alert && state !== undefined && !this.isServed(pin) && this.isStale(state, at)) this.bringUpToDate([state], at);
   }
 
   /**
-   * What to do with an island as the step ends, asked of the committed circuit. "settled": the pins read the same from
-   * here on, as the two agree; an output that has just switched is not on its net until the next solve, so twice.
-   * "give up": the program does not read it, or the two will not meet, so the committed circuit is taken as it is, at a
-   * moment when the pins read the same if there is one.
+   * The last instruction can end past a step, and the next step begins there; a core that has stopped, or a circuit that
+   * went on without it, starts the two clocks together again.
    */
-  private verdict(step: IslandStep, ahead: Snapshot, committed: Snapshot, due: boolean): "follow" | "settled" | "give up" {
-    if (!this.isLive(step) || this.missedEdges.has(step.island)) return "give up";
-    const read = this.followed.has(step.island);
-    if (read && step.quietSteps === 0) return "follow";
-    const inputs = step.island.pins.filter((pin) => this.isOpenInput(pin));
-    if (this.host.readPins(inputs, []).digital.some(([pin, level]) => this.fed.get(pin) !== level)) {
-      return step.quietSteps >= 4 * QUIET_STEPS ? "give up" : "follow";
+  stepBegins(at: number): void {
+    if (!this.inStep || Math.abs(at - this.base) > STOPPED_S) this.base = at;
+  }
+
+  /** Seconds into the step at a time on the core's clock. */
+  private sinceStart(at: number): number {
+    return Math.min(Math.max(at - this.base, 0), this.step.h);
+  }
+
+  private isSettling(): boolean {
+    const next = this.host.untilNextEvent();
+    return next !== null && next < SETTLING_S;
+  }
+
+  private isServed(pin: string): boolean {
+    return this.served !== null && this.served.has(pin);
+  }
+
+  private isWatched({ read, driven, island: { pins, analogPins } }: IslandState): boolean {
+    if (read || !driven) return read;
+    return analogPins.some((pin) => !pins.includes(pin)) || pins.some((pin) => !this.isServed(pin) && !this.isDriven(pin));
+  }
+
+  private isDriven(pin: string): boolean {
+    return levelOf(this.mcu.pinDriveState(pin)) !== null;
+  }
+
+  /** A drive has changed since the island's inputs were fed, or they have had time to move. */
+  private isStale(state: IslandState, at: number): boolean {
+    if (state.dirty) return true;
+    if (!state.moving) return false;
+    const from = this.solvedTo ?? 0;
+    const refresh = Math.min((this.startedAt + from - state.lastChange) * REFRESH_FRACTION, this.step.h * REFRESH_STEP_FRACTION);
+    return this.sinceStart(at) - from >= Math.max(MIN_SOLVE_S, refresh);
+  }
+
+  private bringUpToDate(stale: Iterable<IslandState>, at: number): void {
+    const now = Math.min(Math.max(this.sinceStart(at), this.carriedUntil), this.step.h);
+    let again = false;
+    for (const state of stale) {
+      if (!state.remembers) {
+        this.probe(state);
+        continue;
+      }
+      state.read = state.active = true;
+      state.followedUntil = Math.max(state.followedUntil, this.startedAt + now + FOLLOW_S);
+      again = true;
     }
-    if (!read || step.quietSteps >= QUIET_STEPS) return "give up";
-    const agrees = !(step.island.logic && due) && this.host.agree(ahead, committed, step.island.nets);
-    step.agreedSteps = agrees ? step.agreedSteps + 1 : 0;
-    return step.agreedSteps === 2 ? "settled" : "follow";
+    if (again && this.step.before !== null && !this.failed && this.solves < this.cap) this.solveTo(now);
   }
 
-  /** Wiring that remembers has had time to move since it was last solved. */
-  private movedOn(step: IslandStep, at: number): boolean {
-    if (!step.island.remembers || this.solves >= this.solveCap) return false;
-    return at - this.solvedTo >= Math.max(MIN_SOLVE_S, (this.solvedTo - step.lastChange) * REFRESH_FRACTION);
-  }
-
-  /** Whether `pin` is an input that is this synchroniser's to feed. */
-  private isOpenInput(pin: string): boolean {
-    if (this.served?.has(pin)) return false;
-    const drive = this.mcu.pinDriveState(pin);
-    return drive !== "out-high" && drive !== "out-low";
-  }
-
-  private synchronise(stale: IslandStep[], at: number): void {
-    for (const { island } of stale) if (island.remembers) this.followed.set(island, at);
-    if (stale.some(({ island }) => this.strayed.has(island))) this.restart();
-    const keys = stale.map((step) => this.pattern(step.island));
-    const spent = this.solves >= this.solveCap;
-    const known = stale.map((step, i) => (step.island.remembers && !spent ? undefined : step.answers.get(keys[i]!)));
-    if (known.every((answer) => answer !== undefined)) {
-      stale.forEach((step, i) => this.feed(step, known[i]!));
+  /** Feeds the inputs of an island with no memory what the present drives put on them. */
+  private probe(state: IslandState): void {
+    const { pins, analogPins } = state.island;
+    const pattern = pins.map((pin) => this.mcu.pinDriveState(pin)).join();
+    const known = state.answers.get(pattern);
+    if (known !== undefined) {
+      this.deliver(state, known);
       return;
     }
-    if (this.solves >= this.hardCap) {
-      const fresh = stale.some((step, i) => !step.island.remembers && known[i] === undefined);
-      if (!fresh || this.latePatterns >= Math.max(SOLVES_PER_100US, this.solveCap)) return;
-      this.latePatterns++;
+    if (this.solves >= this.cap) return;
+    const here = this.host.save();
+    if (this.solvedTo === null) this.committed ??= here;
+    const drives = this.solvedTo === null ? this.committedDrives() : new Map(this.drives);
+    this.host.setDrives(drives.set(this.board, this.presentDrives()));
+    this.solves++;
+    if (this.host.solve(PROBE_S, true)) {
+      const answer = this.host.readPins(pins, analogPins);
+      state.answers.set(pattern, answer);
+      this.touched.push(state);
+      this.deliver(state, answer);
     }
-    if (this.solveTo(at)) this.feedAll();
+    this.host.restore(here);
+    this.host.setDrives(this.solvedTo === null ? null : this.drives);
   }
 
-  private pattern(island: PinIsland): string {
-    return island.pins.map((pin) => this.mcu.pinDriveState(pin)).join();
+  private presentDrives(): Map<string, PinDriveState> {
+    return new Map(this.mcu.ioPins.map((pin) => [pin, this.mcu.pinDriveState(pin)]));
   }
 
-  private feedAll(): void {
-    for (const step of this.touched.values()) {
-      const answer = this.host.readPins(step.island.pins, step.island.analogPins);
-      step.answers.set(this.pattern(step.island), answer);
-      this.feed(step, answer);
-    }
+  /** What the other boards drive at the end of the interval as it is committed. */
+  private committedDrives(): Map<string, Map<string, PinDriveState>> {
+    const drives = new Map([...this.step.drives].map(([board, own]) => [board, new Map(own)]));
+    for (const { board, pin, state } of this.step.placed) drives.get(board)?.set(pin, state);
+    return drives;
   }
 
-  private feed(step: IslandStep, answer: PinReadings): void {
-    for (const [pin, level] of answer.digital) {
-      if (!this.isOpenInput(pin) || this.fed.get(pin) === level) continue;
-      this.fed.set(pin, level);
-      this.mcu.setInputBit(pin, level);
-    }
-    for (const [pin, volts] of answer.analog) this.mcu.setAnalogVolts(pin, volts, answer.vcc);
-    step.dirty = false;
+  /** Takes the interval back to its start, with the drives and the owed edges it began with. */
+  private takeBack(): void {
+    this.committed ??= this.host.save();
+    const own = this.presentDrives();
+    // The carried changes bring their edges themselves.
+    const replayed = this.carried.length > 0;
+    this.beforeCarried = own;
+    for (const { board, pin, previous } of [...this.changes].reverse()) if (board === this.board) own.set(pin, previous);
+    this.drives = new Map([...this.step.drives].map(([board, drives]) => [board, new Map(drives)]));
+    this.drives.set(this.board, new Map(own));
+    this.owed = new Map([...this.drives].map(([board, drives]) => {
+      const { events, start } = this.step.owed.get(board) ?? { events: [], start: levelsOf(drives) };
+      return [board, { events: replayed && board === this.board ? [] : [...events], start }];
+    }));
+    this.host.restore(this.step.before!);
+    this.host.setDrives(this.drives);
+    this.lastDrift = this.driftBefore = Math.max(this.lastDrift, this.step.followed.lastDrift);
+    this.solvedTo = 0;
   }
 
   /**
-   * Carries the look-ahead to board time `at` through every drive change since its last solve. False when a solve does
-   * not converge: as when a step fails to, the inputs keep the levels they had and the next interval tries again.
+   * Solves the interval again up to `at`, with a solve beginning at each change in wiring the program follows, and feeds
+   * the inputs there. Stops short at such a change when the solves have run out.
    */
-  private solveTo(at: number): boolean {
-    // Before a first change with a time of its own, nothing has moved.
-    let changed = this.start(at);
-    const drives = this.drives!;
-    // A change is worth a solve of its own only where its timing can be read later: wiring that remembers, with a
-    // reader on it.
-    const timed = new Set<string>();
-    const edges = new Map<string, PinIsland>();
-    let logic = false;
-    for (const step of this.touched.values()) {
-      if (!this.isLive(step)) continue;
-      logic ||= step.island.logic;
-      for (const pin of step.island.pins) {
-        timed.add(pin);
-        if (step.island.logic) edges.set(pin, step.island);
-      }
+  private solveTo(at: number): void {
+    const moved: Moved = { any: false, logic: false, drifts: false };
+    if (this.solvedTo === null) {
+      this.takeBack();
+      // Edges the step before left owed move the circuit as this one begins.
+      for (const state of this.remembering) if (state.active) this.mark(moved, state.island);
     }
-    while (this.applied < this.changes.length) {
+    for (; this.applied < this.changes.length; this.applied++) {
       const change = this.changes[this.applied]!;
-      if (change.at > this.solvedTo && timed.has(change.pin)) {
-        // Past the cap no change gets its own solve, and the last drives stand for the whole stretch.
-        if (this.solves < (edges.has(change.pin) ? this.hardCap : this.solveCap)) {
-          // A burst nobody read inside takes one solve for each change, so that the cap reaches further into it.
-          const burst = (this.changes.length - this.applied) * 8 > this.solveCap - this.solves;
-          const coast = burst ? Infinity : this.solvedTo - this.lastTimed;
-          if (!this.advance(change.at - this.solvedTo, changed && !burst, changed, logic && !burst, coast)) return this.fail();
-          this.solvedTo = change.at;
-          changed = false;
-        } else if (edges.has(change.pin)) this.missedEdges.add(edges.get(change.pin)!);
+      // One made as the step ends, or in an instruction that runs past it, belongs to the next.
+      if (change.at > at || change.at >= this.step.h) break;
+      const own = change.board === this.board;
+      const state = this.states.get(change.pin);
+      const timed = !own || (state?.active ?? false);
+      if (timed && change.at > this.solvedTo!) {
+        if (this.solves >= this.cap || !this.advance(change.at - this.solvedTo!, moved)) return;
       }
-      drives.set(change.pin, change.state);
-      changed = true;
-      if (timed.has(change.pin)) this.lastTimed = change.at;
-      this.applied++;
+      this.drives.get(change.board)?.set(change.pin, change.state);
+      this.owed.get(change.board)?.events.push(...change.edges);
+      moved.any = true;
+      if (timed) this.mark(moved, own ? state!.island : this.step.followed);
+      if (moved.drifts) this.lastDrift = this.startedAt + change.at;
     }
-    const left = Math.max(at - this.solvedTo, MIN_SOLVE_S);
-    if (!this.advance(left, changed && timed.size > 0, changed, logic, this.solvedTo - this.lastTimed)) return this.fail();
-    this.solvedTo = Math.max(at, this.solvedTo);
-    return true;
+    const to = Math.min(this.step.h, moved.any ? Math.max(at, this.solvedTo! + MIN_SOLVE_S) : at);
+    if (to > this.solvedTo! && !this.advance(to - this.solvedTo!, moved)) return;
+    // An input that is not followed had the interval's end as the step began, and is not to go back from it.
+    const ends = this.solvedTo! >= this.step.h;
+    for (const state of this.remembering) if (state.active && (ends || state.moving || state.dirty)) this.feed(state);
   }
 
-  private fail(): false {
-    this.failed = true;
-    return false;
+  private mark(moved: Moved, { logic, drifts }: { logic: boolean; drifts: boolean }): void {
+    moved.any = true;
+    moved.logic ||= logic;
+    moved.drifts ||= drifts;
+  }
+
+  /** What is on the wiring this board and those before it follow. */
+  private followedNow(): StepRecord<Snapshot>["followed"] {
+    let { logic, drifts } = this.step.followed;
+    for (const { active, island } of this.remembering) {
+      if (!active) continue;
+      logic ||= island.logic;
+      drifts ||= island.drifts;
+    }
+    return { logic, drifts, lastDrift: this.driftBefore };
+  }
+
+  /** Solves what is left of the interval. Changes past the cap are left to the next. */
+  private finish(): void {
+    if (this.failed) return;
+    this.solveTo(this.step.h);
+    if (this.solvedTo !== null && this.solvedTo < this.step.h && this.advance(this.step.h - this.solvedTo, { any: true, logic: false, drifts: false })) {
+      for (const state of this.remembering) if (state.active) this.feed(state);
+    }
   }
 
   /**
-   * Puts the look-ahead in the engine, on the step's first solve: the one an earlier step carried here, or a new one
-   * from the circuit and drives as they were before the changes. True when it is new.
+   * Solves `span` seconds, which begin with what `moved`, and clears that. Logic takes a first solve of LOGIC_SOLVE_S,
+   * and another as each scheduled output moves, so an edge crosses a chain of gates one propagation delay at a time; a
+   * line that drifts takes growing ones, so that a charge follows its curve. False when a solve does not converge: the
+   * interval stands as it was committed, and the next takes this one's drives.
    */
-  private start(at: number): boolean {
-    if (this.committed !== null) return false;
-    this.committed = this.host.save();
-    const states = new Map(this.mcu.ioPins.map((pin) => [pin, this.mcu.pinDriveState(pin)]));
-    let i = this.changes.length - 1;
-    for (; i >= this.earlierChanges; i--) states.set(this.changes[i]!.pin, this.changes[i]!.previous);
-    // The engine sampled the pins that were inputs as this step began.
-    const sampled = [...states].filter(([pin, state]) => state !== "out-high" && state !== "out-low" && !this.fed.has(pin));
-    for (const [pin, level] of this.host.readPins(sampled.map(([pin]) => pin), []).digital) this.fed.set(pin, level);
-    if (this.carried !== null) this.host.resume(this.carried, this.committed);
-    else this.solvedTo = this.changes[0]?.at ?? at;
-    for (; i >= 0; i--) states.set(this.changes[i]!.pin, this.changes[i]!.previous);
-    this.drives = states;
-    this.host.setDrives(states);
-    return !this.ahead;
-  }
-
-  /**
-   * Solves `span` seconds. Straight after a change, wiring that remembers takes them in growing steps (`fine`), so a
-   * charging line follows its curve. Logic starts at LOGIC_SOLVE_S, and starts there again as each scheduled output
-   * moves, so an edge crosses a chain of gates one propagation delay at a time.
-   */
-  private advance(span: number, fine: boolean, changed: boolean, logic: boolean, sinceChange: number): boolean {
+  private advance(span: number, moved: Moved): boolean {
+    const { logic: events, drifts: coasts } = this.followedNow();
+    const { logic, drifts } = moved;
+    this.host.setEdges(this.owed);
+    const room = this.step.h - this.solvedTo!;
+    let total = span;
     let left = span;
-    let coasted = fine || logic ? Infinity : sinceChange;
-    let h = !fine ? span : logic ? LOGIC_SOLVE_S : span / 15;
-    const growth = logic ? 4 : 2;
-    let afterChange = changed;
+    let late = false;
+    let coasted = this.startedAt + this.solvedTo! - this.lastDrift;
+    let fine = drifts ? span / 15 : Infinity;
+    let h = logic ? LOGIC_SOLVE_S : Math.min(fine, span);
+    let afterChange = moved.any;
     while (left > 0) {
-      let step = Math.min(h, left, Math.max(coasted * COAST_FRACTION, MIN_SOLVE_S));
-      if (this.solves >= this.hardCap || left - step < MIN_SOLVE_S) step = left;
-      const event = logic ? this.host.untilNextEvent() : null;
-      const lands = event !== null && event <= Math.min(step + LOGIC_SOLVE_S, left);
-      if (lands && this.solves < this.hardCap) step = Math.max(event, 1e-12);
-      if (!this.host.solve(step, afterChange)) return false;
+      let step = Math.min(h, left);
+      if (coasts && !drifts) step = Math.min(step, Math.max(coasted * COAST_FRACTION, MIN_SOLVE_S));
+      if (this.solves >= this.cap || left - step < LOGIC_SOLVE_S) step = left;
+      // Room for a gate to answer a line that crosses its threshold before the interval ends.
+      if (coasts && events && step === left && total >= room && step > 2 * LAST_SOLVE_S) step -= LAST_SOLVE_S;
+      const event = events ? this.host.untilNextEvent() : null;
+      const lands = event !== null && event <= Math.min(step + LOGIC_SOLVE_S, left) && this.solves < this.cap;
+      if (lands) step = Math.max(event, 1e-12);
       this.solves++;
+      if (!this.host.solve(step, afterChange)) {
+        this.giveUp();
+        return false;
+      }
       left -= step;
       coasted += step;
       afterChange = lands;
-      h = lands ? LOGIC_SOLVE_S : h * growth;
+      if (left <= 0 && coasts && events && this.solves < this.cap) {
+        // A line that crossed a gate's threshold in this solve did so before its end, and the gate has answered by now.
+        const due = this.host.untilNextEvent();
+        late = due !== null && due < SETTLING_S && total + due + LOGIC_SOLVE_S < room && (late || (event === null && step > due));
+        if (late) total += left = due! + LOGIC_SOLVE_S;
+      }
+      h = lands ? LOGIC_SOLVE_S : Math.min(fine, left);
+      if (!lands) fine *= 1.5;
     }
+    this.solvedTo = this.solvedTo! + total;
+    moved.any = moved.logic = moved.drifts = false;
+    this.owed = new Map([...this.drives].map(([board, drives]) => [board, { events: [], start: levelsOf(drives) }]));
     return true;
+  }
+
+  private giveUp(): void {
+    this.host.restore(this.committed!);
+    this.host.setDrives(null);
+    this.solvedTo = null;
+    this.failed = true;
+  }
+
+  private feed(state: IslandState): void {
+    const { pins, analogPins } = state.island;
+    // From here on the island's inputs are at the moment the interval is solved to.
+    if (this.solvedTo !== null) state.moving ||= state.dirty;
+    this.deliver(state, this.host.readPins(pins, analogPins));
+  }
+
+  private deliver(state: IslandState, answer: PinReadings): void {
+    for (const [pin, level] of answer.digital) {
+      if (this.isServed(pin) || this.isDriven(pin) || this.fed.get(pin) === level) continue;
+      this.fed.set(pin, level);
+      this.mcu.setInputBit(pin, level);
+    }
+    for (const [pin, volts] of answer.analog) if (!this.isServed(pin)) this.mcu.setAnalogVolts(pin, volts, answer.vcc);
+    state.dirty = false;
   }
 }

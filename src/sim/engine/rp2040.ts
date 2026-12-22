@@ -280,6 +280,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
     const clock = this.sim.clock;
     const budgetNanos = seconds * 1e9;
     const startNanos = clock.nanos;
+    this._pinSync?.stepBegins(startNanos * 1e-9);
     let executed = 0;
     while (clock.nanos - startNanos < budgetNanos) {
       if (core.waiting) {
@@ -310,7 +311,6 @@ export class RP2040Mcu implements MicrocontrollerCore {
       clock.tick((cycles || 1) * CYCLE_NANOS);
       if (++executed >= MAX_INSTRUCTIONS_PER_STEP) break;
     }
-    this._pinSync?.stepEnds(clock.nanos * 1e-9);
     this.pumpRepl();
   }
 
@@ -370,7 +370,6 @@ export class RP2040Mcu implements MicrocontrollerCore {
   private installListeners(): void {
     for (const [pin, def] of Object.entries(PIN_MAP)) {
       const remove = this.rp2040.gpio[def.index].addListener((state, previous) => {
-        this._pinSync?.driveChanged(pin, driveStateOf(state), driveStateOf(previous), this.sim.clock.nanos * 1e-9);
         const level: 0 | 1 | null =
           state === GPIOPinState.High ? 1 : state === GPIOPinState.Low ? 0 : null;
         if (level !== this._lastLevel.get(pin)) {
@@ -400,6 +399,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
             this._writeObserver([this._pinEvents[this._pinEvents.length - 1]!]);
           }
         }
+        this._pinSync?.driveChanged(pin, driveStateOf(state), driveStateOf(previous), this.sim.clock.nanos * 1e-9);
       });
       this._removeListeners.push(remove);
     }

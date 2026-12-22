@@ -477,6 +477,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
     // per emulated second, so a per-iteration property lookup is real cost.
     const avrInstruction = this.avr.avrInstruction;
     const begin = cpu.cycles;
+    this._pinSync?.stepBegins(begin / CLOCK_HZ);
     const end = begin + Math.floor(this._cyclesOwed);
     // Only the first instruction after a resume runs unchecked; a step that merely begins on a breakpoint stops.
     const resuming = this._resuming;
@@ -489,8 +490,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
       // The last instruction can end a few cycles past `end`; those are taken off the next step, or the board's
       // clock would run ahead of the circuit's by a cycle or two every step.
       this._cyclesOwed -= cpu.cycles - begin;
-      this._pinSync?.stepEnds(cpu.cycles / CLOCK_HZ);
-      return;
+        return;
     }
     // The debugging loop checks before each instruction, so a pause leaves the PC on an instruction not yet run. The
     // first instruction after a resume runs unchecked, or the board would stop again where it just stopped.
@@ -514,7 +514,6 @@ export class ArduinoMcu implements MicrocontrollerCore {
       cpu.tick();
     }
     this._cyclesOwed -= cpu.cycles - begin;
-    this._pinSync?.stepEnds(cpu.cycles / CLOCK_HZ);
   }
 
   /** Program byte addresses to pause at, replacing any set before. Pausing happens before the instruction runs. */
@@ -670,9 +669,9 @@ export class ArduinoMcu implements MicrocontrollerCore {
     for (const [letter, port] of ports) {
       this._lastDdr[letter] = 0;
       port.addListener((value: number, oldValue: number) => {
+        this._capturePort(letter, port);
         if (this._pinSync !== null) this._reportDrives(letter, port, value, oldValue, this._pinSync);
         this._lastDdr[letter] = this.cpu.data[port.portConfig.DDR]!;
-        this._capturePort(letter, port);
       });
       this.cpu.readHooks[port.portConfig.PIN] = (addr: number) => {
         // SBI and CBI read the register here on their way to writing one bit of it; the program sees nothing.

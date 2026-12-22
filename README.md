@@ -196,18 +196,29 @@ sampled once.
 
 A program that drives a pin and reads one straight away reads what the drive
 did. At such a read on an Uno, Nano or Pico (GPIO, or a conversion starting on
-the ADC) the solver carries the circuit from the drive to that cycle, the read
-takes the result, and the circuit then returns to the interval it had
-committed (`src/sim/engine/pin-sync.ts`). So a button matrix scanned with no
-wait names the right button, and a pull-up reads high at once. Where the
-wiring holds state, the look-ahead goes on into the next steps until the
-committed circuit has caught up, so an RC line reads low until it has charged
-at any step size, and one edge interrupts once. A read that no pending drive
-can reach costs nothing extra. On wiring that holds state the solves are capped
-at 64 for each 100 us of simulated time (up to twice that for drives not solved
-yet, and at least a few in each shorter step). Past the cap a read reuses the
-last answer solved for the same drives, and a clocked chip read in the same
-step may show a count that missed clocks; the next step puts it right.
+the ADC) the board's program waits for the solver (`src/sim/engine/pin-sync.ts`).
+So a button matrix scanned with no wait names the right button, and a pull-up
+reads high at once.
+
+- Contacts, resistors and diodes remember nothing: the present drives are
+  solved once, the read takes the result, and the circuit then returns to the
+  interval it had committed.
+- Where the wiring remembers (a capacitor, a gate, a counter), nothing runs
+  ahead. The interval is taken back to its start and solved again up to the
+  read, in real steps that begin at each drive, and that becomes the committed
+  circuit. So an RC line reads low until it has charged at any step size, and a
+  counter behind a gate counts each clock once.
+
+A read that no pending drive can reach costs nothing extra. The solves are
+capped at 256 for each 100 us of simulated time, with up to 1024 saved over
+steps that take fewer. Past the cap a read takes the last levels solved, and
+the drives left reach the circuit in the next step.
+
+A step can be taken back only when the engine has kept its start, which it does
+for a board's first 100 ms and once its program has touched wiring that
+remembers. So a program that first drives and reads such wiring later than that
+sees the old levels for the rest of that one step; the next step starts with
+those drives, one by one, so no clock is lost.
 
 What still waits for the next read or step: a pin-change interrupt or timer
 input from a drive that no read follows, an HC-SR04's echo, a design on the

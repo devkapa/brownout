@@ -30568,6 +30568,57 @@
           ]
         },
         {
+          "describe": "drives on several groups of wiring at once",
+          "name": "reads a counter right while another line is toggled and read all the time, stepping 1000 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives on several groups of wiring at once",
+          "name": "reads a counter right while another line is toggled and read all the time, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives on several groups of wiring at once",
+          "name": "reads a counter right while another line is toggled and read all the time, stepping 20 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
           "describe": "an HC-SR04, which hears its TRIG only in the steps the engine commits",
           "name": "has its echo read as the committed circuit gives it, at the engine's longest step for it",
           "status": "not-yet",
@@ -30645,7 +30696,19 @@
         },
         {
           "describe": "what the synchronising solves leave alone",
-          "name": "leaves the committed circuit as the step solved it",
+          "name": "leaves a circuit with no memory as the step solved it",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what the synchronising solves leave alone",
+          "name": "puts the drives on a capacitor in the committed circuit where the program made them",
           "status": "classic-only",
           "kinds": [
             "arduino_uno",
@@ -30711,6 +30774,43 @@
             "push_button"
           ],
           "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mcu-pin-sync-fuzz.test.ts",
+      "cases": [
+        {
+          "describe": "random programs on several groups of wiring",
+          "name": "read what the circuit gives, on 1 board, whatever the step",
+          "status": "classic-only",
+          "kinds": [
+            "74hc14",
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Runs a scripted board put in classic's own state, against classic stepped finely. The core stops at each edge and each read by itself.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "random programs on several groups of wiring",
+          "name": "read what the circuit gives, on 2 boards, whatever the step",
+          "status": "classic-only",
+          "kinds": [
+            "74hc14",
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Runs a scripted board put in classic's own state, against classic stepped finely. The core stops at each edge and each read by itself.",
           "disposition": "classic-internal"
         }
       ]

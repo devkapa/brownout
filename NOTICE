@@ -206,9 +206,9 @@ only `dist`, `docs`, `LICENSE`, `README.md`, and this file).
 8. Pin-read sketches — repository test fixtures, NOT in the published
    package
    Files: test/sim/engine/__fixtures__/echo_width.hex,
-   matrix_scan_no_delay.hex, pin_edges.hex, pin_groups.hex,
-   pin_loopback.hex, pin_timing.hex, shiftin_165_after_clock.hex,
-   toggle_and_read.hex and toggle_bursts.hex
+   matrix_scan_no_delay.hex, pin_counter_aside.hex, pin_edges.hex,
+   pin_groups.hex, pin_loopback.hex, pin_timing.hex,
+   shiftin_165_after_clock.hex, toggle_and_read.hex and toggle_bursts.hex
 
    Each is built from the sketch beside it by gcc-avr 7.3.0+Atmel3.7.0 for
    the Arduino Uno and may contain object code of ArduinoCore-avr 1.8.6's
