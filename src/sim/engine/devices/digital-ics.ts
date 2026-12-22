@@ -301,19 +301,27 @@ function feedbackNetsFor(
   return wired;
 }
 
+/** The inputs a replay followed that the solve still shows from before it: own outputs, and upstream parts' (fedPins). */
+function walkedPins(edges: McuInputEdges, own: ReadonlyMap<string, string> = NO_OWN_OUTPUTS): WalkedPins {
+  return edges.fedPins ? new Set([...own.keys(), ...edges.fedPins]) : own;
+}
+
+type WalkedPins = Pick<ReadonlySet<string>, "size" | "has">;
+const NO_OWN_OUTPUTS: ReadonlyMap<string, string> = new Map();
+
 /**
  * A step-end pin reader for a part that just replayed MCU edges: an input
- * wired to its own outputs reads the level the walk ended on, because the
- * solve still shows the outputs from before the walk; every other pin reads
- * its solved level exactly as before.
+ * wired to its own outputs, or to those of an upstream part that replayed
+ * too, reads the level the walk ended on, because the solve still shows
+ * those outputs from before the walk; every other pin reads its solved
+ * level exactly as before.
  */
 function stepEndReader(
   read: (pin: string) => boolean,
-  feedbackPins: ReadonlyMap<string, string> | undefined,
-  walked: Readonly<Record<string, 0 | 1>> | undefined,
+  replay: Pick<McuReplay, "levels" | "walkedPins"> | null,
 ): (pin: string) => boolean {
-  if (!feedbackPins || !walked || feedbackPins.size === 0) return read;
-  return (pin) => (feedbackPins.has(pin) ? walked[pin] === 1 : read(pin));
+  if (!replay || replay.walkedPins.size === 0) return read;
+  return (pin) => (replay.walkedPins.has(pin) ? replay.levels[pin] === 1 : read(pin));
 }
 
 /** A part's state after an MCU's edges (replayMcuWrites), for its step-end read. */
@@ -321,8 +329,8 @@ interface McuReplay {
   readonly state: Record<string, number>;
   /** The input levels the edges left. */
   readonly levels: Readonly<Record<string, 0 | 1>>;
-  /** Inputs wired to the part's own outputs (see stepEndReader). */
-  readonly feedbackPins: ReadonlyMap<string, string>;
+  /** Inputs whose level after the edges is in `levels`, not in the solve (see stepEndReader). */
+  readonly walkedPins: WalkedPins;
 }
 
 /** Stamp a combinational IC (74LS00/04/08/32/86/157/245/283) using evalCombinationalIC. */
@@ -554,7 +562,7 @@ function replay161McuEdges(
     feedbackPins.size === 0 ? undefined : { pins: feedbackPins, outputs },
     replayReport(ctx, comp, outputs),
   );
-  return { state: { ...st, count, lastClk: levels.clk }, levels, feedbackPins };
+  return { state: { ...st, count, lastClk: levels.clk }, levels, walkedPins: walkedPins(edges, feedbackPins) };
 }
 
 const LS161_REPLAY = { inputs: LS161_EDGE_PINS, outputs: LS161_OUTPUT_PINS } as const;
@@ -584,7 +592,7 @@ export const ls161Model: DeviceModel = {
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay161McuEdges(ctx, comp, x, power, committed);
     const st = replay?.state ?? committed;
-    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay?.feedbackPins, replay?.levels);
+    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay);
     const clkNow  = high("clk");
     const clrLow  = !high("/clr");
     const loadLow = !high("/load");
@@ -670,7 +678,7 @@ function replay173McuEdges(
   return {
     state: { ...st, q1: q[0]!, q2: q[1]!, q3: q[2]!, q4: q[3]!, lastClk: levels.clk },
     levels,
-    feedbackPins,
+    walkedPins: walkedPins(edges, feedbackPins),
   };
 }
 
@@ -700,7 +708,7 @@ export const ls173Model: DeviceModel = {
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay173McuEdges(ctx, comp, x, power, committed);
     const st = replay?.state ?? committed;
-    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay?.feedbackPins, replay?.levels);
+    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay);
     const clkNow  = high("clk");
     const clrHigh = high("/clr");
     const g1Low   = !high("g1");
@@ -856,7 +864,7 @@ function replay595McuEdges(
   return {
     state: { ...st, shift, latch, lastSRCLK: levels.srclk, lastRCLK: levels.rclk },
     levels,
-    feedbackPins: new Map(),
+    walkedPins: walkedPins(edges),
   };
 }
 
@@ -889,16 +897,18 @@ export const hc595Model: DeviceModel = {
     // the clock levels where the MCU left them, so the step-end read below
     // finds an edge only on a clock the MCU does not drive.
     const committed = ctx.state.icState.get(comp.id) ?? defaultIcState("74hc595");
-    const st = replay595McuEdges(ctx, comp, x, power, committed)?.state ?? committed;
+    const replay = replay595McuEdges(ctx, comp, x, power, committed);
+    const st = replay?.state ?? committed;
+    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay);
     // SRCLK and RCLK on one net (common hobby wiring) are one clock, so the
     // net is read once: between VIL and VIH the seeded level is drawn per
     // pin, and two reads could split one slow edge across two steps. Row -1
     // is ground or an unmapped pin, and two unmapped pins float apart.
     const srclkNode = ctx.pinNode(comp.id, "srclk");
     const tiedClocks = srclkNode >= 0 && srclkNode === ctx.pinNode(comp.id, "rclk");
-    const srclkNow = ctx.logicHigh(comp, "srclk", x, power);
-    const rclkNow  = tiedClocks ? srclkNow : ctx.logicHigh(comp, "rclk", x, power);
-    const clrLow   = !ctx.logicHigh(comp, "/srclr", x, power);
+    const srclkNow = high("srclk");
+    const rclkNow  = tiedClocks ? srclkNow : high("rclk");
+    const clrLow   = !high("/srclr");
     const rising595 = srclkNow && !(st.lastSRCLK ?? 0);
     const latchRise = rclkNow  && !(st.lastRCLK  ?? 0);
     let shift = st.shift ?? 0;
@@ -912,7 +922,7 @@ export const hc595Model: DeviceModel = {
     // register, the order the separate-clock latch has always used.
     const beforeEdge = shift;
     if (!clrLow && rising595) {
-      const serBit = ctx.logicHigh(comp, "ser", x, power) ? 1 : 0;
+      const serBit = high("ser") ? 1 : 0;
       shift = ((shift << 1) | serBit) & 0xff;
     }
     // Separate clocks store the shifted value even when both rises land in
@@ -1014,7 +1024,7 @@ function replay165McuEdges(
     },
     replayReport(ctx, comp, () => clocking.outputs()),
   );
-  return { state: clocking.state(levels), levels, feedbackPins };
+  return { state: clocking.state(levels), levels, walkedPins: walkedPins(edges, feedbackPins) };
 }
 
 /**
@@ -1088,7 +1098,7 @@ export const hc165Model: DeviceModel = {
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay165McuEdges(ctx, comp, x, power, committed);
     const st = replay?.state ?? committed;
-    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay?.feedbackPins, replay?.levels);
+    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay);
     const plLow    = !high("/pl");
     const cpNow    = high("cp");
     const cpInhHigh = high("cp_inh");
@@ -1178,7 +1188,7 @@ function replay74McuEdges(
   return {
     state: { ...st, q1: q[1]!, q1n: qn[1]!, lastClk1: levels.clk1, q2: q[2]!, q2n: qn[2]!, lastClk2: levels.clk2 },
     levels,
-    feedbackPins,
+    walkedPins: walkedPins(edges, feedbackPins),
   };
 }
 
@@ -1244,8 +1254,8 @@ export const hc74Model: DeviceModel = {
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay74McuEdges(ctx, comp, x, power, committed);
     const st = replay?.state ?? committed;
-    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay?.feedbackPins, replay?.levels);
-    const highH = stepEndReader((pin) => ctx.logicHighH(comp, pin, x, power), replay?.feedbackPins, replay?.levels);
+    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay);
+    const highH = stepEndReader((pin) => ctx.logicHighH(comp, pin, x, power), replay);
 
     let q1  = (st.q1  ?? 0) >= 0.5;
     let q1n = (st.q1n ?? 1) >= 0.5;
@@ -1369,7 +1379,7 @@ function replay4017McuEdges(
     feedbackPins.size === 0 ? undefined : { pins: feedbackPins, outputs },
     replayReport(ctx, comp, outputs),
   );
-  return { state: { ...st, count, lastClk: levels.clk }, levels, feedbackPins };
+  return { state: { ...st, count, lastClk: levels.clk }, levels, walkedPins: walkedPins(edges, feedbackPins) };
 }
 
 const CD4017_REPLAY = { inputs: CD4017_EDGE_PINS, outputs: CD4017_OUTPUT_PINS } as const;
@@ -1402,7 +1412,7 @@ export const cd4017Model: DeviceModel = {
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay4017McuEdges(ctx, comp, x, power, committed);
     const st = replay?.state ?? committed;
-    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay?.feedbackPins, replay?.levels);
+    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay);
 
     const resetHigh = high("reset");
     const clkinhHigh = high("clkinh");
@@ -1702,13 +1712,13 @@ function replayEepromMcuEdges(
   x: Float64Array,
   power: IcPowerInfo,
   st: EepromState,
-): Record<string, 0 | 1> | null {
+): Pick<McuReplay, "levels" | "walkedPins"> | null {
   const kind = comp.kind as "28c16" | "28c256";
   const pins = EEPROM_EDGE_PINS[kind];
   const edges = ctx.mcuInputEdges?.(comp, pins);
   if (!edges) return null;
   const addrBits = kind === "28c16" ? 11 : 15;
-  return replayMcuWrites(
+  const levels = replayMcuWrites(
     edges,
     pins,
     { "/we": st.lastWeHigh ? 1 : 0, "/ce": st.lastCeHigh ? 1 : 0 },
@@ -1729,6 +1739,7 @@ function replayEepromMcuEdges(
       }
     },
   );
+  return { levels, walkedPins: walkedPins(edges) };
 }
 
 export const eepromModel: DeviceModel = {
@@ -1781,10 +1792,6 @@ export const eepromModel: DeviceModel = {
     const st = ctx.state.eeproms.get(comp.id);
     if (!st) return;
 
-    const oeLow = !ctx.logicHigh(comp, "/oe", x, power);
-    const ceLow = !ctx.logicHigh(comp, "/ce", x, power);
-    const weHigh = ctx.logicHigh(comp, "/we", x, power);
-    const ceHigh = !ceLow;
     const addrBits = comp.kind === "28c16" ? 11 : 15;
     const addrMask = (1 << addrBits) - 1;
 
@@ -1802,12 +1809,17 @@ export const eepromModel: DeviceModel = {
     // An MCU's pulses inside its last step come first (EDGEIC). They leave
     // /WE and /CE where the MCU left them, so the step-end read below finds
     // an edge only on a control the MCU does not drive.
-    const replayed = replayEepromMcuEdges(ctx, comp, x, power, st);
-    if (replayed) {
-      st.lastWeHigh = replayed["/we"] === 1;
-      st.lastCeHigh = replayed["/ce"] === 1;
+    const replay = replayEepromMcuEdges(ctx, comp, x, power, st);
+    if (replay) {
+      st.lastWeHigh = replay.levels["/we"] === 1;
+      st.lastCeHigh = replay.levels["/ce"] === 1;
     }
 
+    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay);
+    const oeLow = !high("/oe");
+    const ceLow = !high("/ce");
+    const weHigh = high("/we");
+    const ceHigh = !ceLow;
     const weRising = weHigh && !st.lastWeHigh;
     const ceRising = ceHigh && !st.lastCeHigh;
     const oeHigh = !oeLow;
@@ -1817,11 +1829,11 @@ export const eepromModel: DeviceModel = {
     if ((weLatch || ceLatch) && st.writeCompletesAt === null) {
       let addr = 0;
       for (let i = 0; i < addrBits; i++) {
-        if (ctx.logicHigh(comp, `a${i}`, x, power)) addr |= (1 << i);
+        if (high(`a${i}`)) addr |= (1 << i);
       }
       let data = 0;
       for (let b = 0; b < 8; b++) {
-        if (ctx.logicHigh(comp, `io${b}`, x, power)) data |= (1 << b);
+        if (high(`io${b}`)) data |= (1 << b);
       }
       const accepted = consumeEepromWrite(st, addr, data & 0xff);
       if (accepted) {
@@ -1847,7 +1859,7 @@ export const eepromModel: DeviceModel = {
 
     let addr = 0;
     for (let i = 0; i < addrBits; i++) {
-      if (ctx.logicHigh(comp, `a${i}`, x, power)) addr |= (1 << i);
+      if (high(`a${i}`)) addr |= (1 << i);
     }
     const byte = st.bytes[addr] ?? 0xff;
     for (let bit = 0; bit < 8; bit++) {

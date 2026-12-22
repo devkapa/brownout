@@ -1022,6 +1022,9 @@ interface ReplayTimeline {
   /** The MCU whose edges the walk followed (the only one whose cycles its keys count). */
   readonly mcuId: string;
   readonly pins: Map<string, Array<{ cycle: number; depth: number; level: 0 | 1 }>>;
+  /** What its outputs drove before the walk's first write and after its last; a pin it did not drive is left out. */
+  first: Readonly<Record<string, 0 | 1>>;
+  last: Readonly<Record<string, 0 | 1>>;
 }
 
 interface ReadbackCandidate {
@@ -5472,24 +5475,37 @@ export class SimEngine {
         u++;
       }
     }
-    return { start, groups: outGroups, keys };
+    return merged.fedPins.length === 0
+      ? { start, groups: outGroups, keys }
+      : { start, groups: outGroups, keys, fedPins: merged.fedPins };
   }
 
   /**
    * EDGEIC: the level changes the upstream parts of `fed` reported for this
    * pass, as groups in key order (one group per distinct cycle and depth),
    * running each upstream part's digital update first if the pass has not
-   * reached it yet. Null when none moved, when an upstream part is the one
+   * reached it yet. The first group has each
+   * changed pin at its level before the first change: the solve can show it
+   * later than that, and a clock's last read can be from an earlier solve,
+   * so an edge since then is still owed. `fedPins` are the changed pins
+   * still driven after the last change (McuInputEdges). Null when none moved, when an upstream part is the one
    * asking (a ring), or when its walk followed a different MCU than `mcuId`.
    */
   private _upstreamReplayChanges(
     upstream: ReadonlyMap<string, { compId: string; pin: string }>,
     fed: readonly string[],
     mcuId: string | null,
-  ): { mcuId: string; groups: Array<Array<{ pin: string; level: 0 | 1 }>>; keys: McuReplayKey[] } | null {
+  ): {
+    mcuId: string;
+    groups: Array<Array<{ pin: string; level: 0 | 1 }>>;
+    keys: McuReplayKey[];
+    fedPins: string[];
+  } | null {
     const links = this._replayLinks!;
     const runState = this._replayRunState!;
     const changes: Array<{ cycle: number; depth: number; pin: string; level: 0 | 1 }> = [];
+    const first: Array<{ pin: string; level: 0 | 1 }> = [];
+    const fedPins: string[] = [];
     let walkedMcu = mcuId;
     for (const pin of fed) {
       const link = upstream.get(pin)!;
@@ -5501,12 +5517,19 @@ export class SimEngine {
       if (!timeline || !moves || moves.length === 0) continue;
       if (walkedMcu !== null && timeline.mcuId !== walkedMcu) continue;
       walkedMcu = timeline.mcuId;
+      const from = timeline.first[link.pin];
+      if (from !== undefined) first.push({ pin, level: from });
+      if (timeline.last[link.pin] !== undefined) fedPins.push(pin);
       for (const move of moves) changes.push({ cycle: move.cycle, depth: move.depth, pin, level: move.level });
     }
     if (changes.length === 0 || walkedMcu === null) return null;
     changes.sort((a, b) => a.cycle - b.cycle || a.depth - b.depth);
     const groups: Array<Array<{ pin: string; level: 0 | 1 }>> = [];
     const keys: McuReplayKey[] = [];
+    if (first.length > 0) {
+      groups.push(first);
+      keys.push({ cycle: Number.NEGATIVE_INFINITY, depth: 0 });
+    }
     for (const change of changes) {
       const last = keys[keys.length - 1];
       if (!last || last.cycle !== change.cycle || last.depth !== change.depth) {
@@ -5515,7 +5538,7 @@ export class SimEngine {
       }
       groups[groups.length - 1]!.push({ pin: change.pin, level: change.level });
     }
-    return { mcuId: walkedMcu, groups, keys };
+    return { mcuId: walkedMcu, groups, keys, fedPins };
   }
 
   /** EDGEIC: run the digital update of chain part `index` ahead of its turn in this pass (an upstream part first). */
@@ -5538,11 +5561,14 @@ export class SimEngine {
     const mcuId = this._replayMcuOf.get(comp.id);
     if (mcuId === undefined) return null;
     const pins = new Map<string, Array<{ cycle: number; depth: number; level: 0 | 1 }>>();
-    this._replayTimelines.set(comp.id, { mcuId, pins });
+    const timeline: ReplayTimeline = { mcuId, pins, first: {}, last: {} };
+    this._replayTimelines.set(comp.id, timeline);
     let last: Record<string, 0 | 1> | null = null;
     return {
       record: (key, levels) => {
+        timeline.last = levels;
         if (last === null) {
+          timeline.first = levels;
           last = { ...levels };
           return;
         }

@@ -19636,6 +19636,288 @@
       ]
     },
     {
+      "file": "test/sim/engine/mcu-chain-clock-once.test.ts",
+      "cases": [
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161 parallel load that raises QA toggles a 74HC74 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161 parallel load that drops QA does not toggle a 74HC74",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a counting 74LS161 toggles a 74HC74 once for each rise of QA",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161's ripple carry clocks a 74HC74 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a ripple of three 74LS161s counts each stage once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a CD4017's carry clocks the next CD4017 once",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "cd4017"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS173 loading a clock level clocks a 74LS161 once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "74ls173",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC165's parallel load clocks a 74HC74 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC595 output clocks a 74HC595 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74LS161 counts the clocks that follow the release of its /CLR by a 74HC74",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a CD4017 counts the clocks that follow the release of its RESET by a 74HC74",
+          "status": "not-yet",
+          "kinds": [
+            "74hc74",
+            "arduino_uno",
+            "cd4017"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC165 keeps the bits it shifts after a 74HC74 ends its load",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc74",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a clock before the carry is enabled does not count, though the solve already shows the carry high",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "an output enabled in the step that then drops it still clocks a 74LS161 once",
+          "status": "not-yet",
+          "kinds": [
+            "74hc595",
+            "74ls161",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a count the solver clocked, cleared by the board before the next chip saw it, still clocks that chip once",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "a 74HC595 output that raises a 28C256's /WE writes once",
+          "status": "not-yet",
+          "kinds": [
+            "28c256",
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked by a chip an Uno clocks",
+          "name": "random chains hold what the same chips hold when each edge is solved on its own",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "74hc595",
+            "74hc74",
+            "74ls161",
+            "74ls173",
+            "arduino_uno",
+            "cd4017"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/mcu-clocked-ics.test.ts",
       "cases": [
         {

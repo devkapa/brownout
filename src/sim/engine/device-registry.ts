@@ -129,9 +129,19 @@ export interface McuInputEdges {
    * an MCU-replaying part n chips upstream moved to after that write (its
    * outputs move a propagation delay after the write that clocks it, so
    * they come after every group of the same cycle with a smaller depth).
-   * Groups are in key order. Absent on a handout built outside this engine.
+   * Groups are in key order. With pins fed by a replaying part, the first
+   * group (cycle -Infinity) has them at the level that part drove before its
+   * replay. Absent on a handout built outside this engine.
    */
   readonly keys?: ReadonlyArray<McuReplayKey>;
+  /**
+   * The pins an upstream part's replay moved and still drives (EDGEIC). The
+   * solve shows them as they were before that replay, so once the part has
+   * replayed `groups`, its step-end read takes the level its walk left them
+   * at. Read from the solve instead, the same edge counts twice: once here
+   * and once in the next solve. Absent when there are none.
+   */
+  readonly fedPins?: readonly string[];
 }
 
 /** The order of one McuInputEdges group within an MCU step (EDGEIC). */
