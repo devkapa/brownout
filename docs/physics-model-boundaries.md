@@ -104,6 +104,16 @@ Included:
   is a damage model — no SOA, no self-heating, no observed kickback; parts
   without a catalog rating stay silent, and driver ICs with internal clamps
   (ULN2003/2803, L293D, TB6612) are not treated as switches.
+- A logic chip whose supply falls below its working range (90 % of its catalog
+  minimum: 4.275 V for LS, 1.8 V for 74HC, 2.7 V for CD4000) stops driving but
+  still remembers. It forgets only once the supply is below 2.5 V for LS, 1.0 V
+  for 74HC and 1.5 V for CD4000; 2.5 V for the 555, 1.5 V for the HD44780 and
+  2.0 V for the MAX7219. These levels are assumptions: data sheets seldom give
+  one. Latches, flip-flops, counters, registers, the 555's flip-flop and RAM
+  then power up as in a new circuit: cleared, a 74LS189 at its preloaded
+  contents or all ones. Real parts power up at random. EEPROMs keep their
+  contents. The SSD1306 and BMP280 are set up again after any time spent below
+  their working range.
 - Loops of plain gates (`74ls00`, `74hc14` and the other combinational parts).
   A latch of like gates powers up on one fixed side, not a random one: the
   loop's gate outputs start low and move one at a time, a gate just upset by
@@ -113,8 +123,7 @@ Included:
   together) ends the same way. Where unlike thresholds or loads already favour
   one side, the latch may take that side instead. Either way it is the same at
   every step size. Real parts fall whichever way their mismatch and noise push
-  them. A latch that loses its supply and gets it back during a run returns as
-  it was, where a real one would power up afresh.
+  them.
 - A loop with no stable state (a ring of an odd number of inversions) whose
   only timing is its gates' own delays is not stepped cycle by cycle, which
   would take millions of steps per simulated millisecond. Its outputs sit at

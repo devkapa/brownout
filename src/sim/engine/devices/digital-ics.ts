@@ -79,7 +79,6 @@ import { evalCD4511 } from "../digital.js";
 import {
   defaultHd44780State,
   defaultIcState,
-  ramStateAfterPowerLoss,
   N_LED,
   type EepromState,
   type IcPowerInfo,
@@ -397,7 +396,10 @@ export const ne555Model: DeviceModel = {
   },
   updateDigital: (ctx, comp, x, _h) => {
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const pRst  = ctx.pinNode(comp.id, "4");
     const pThr  = ctx.pinNode(comp.id, "6");
     const pTrig = ctx.pinNode(comp.id, "2");
@@ -499,7 +501,10 @@ export const combinationalIcModel: DeviceModel = {
   // ── S4 combinational ICs — record output pin states ───────────
   updateDigital: (ctx, comp, x, h) => {
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     // commit = true: post-solve with converged x — safe to latch Schmitt state.
     const immediate = ctx.combinationalOutputs(comp, x, power, true);
     const visible = ctx.updateDelayedOutputs(comp, immediate, h, power);
@@ -579,7 +584,10 @@ export const ls161Model: DeviceModel = {
   // ── S4 sequential ICs — edge detection and state update ───────
   updateDigital: (ctx, comp, x, _h) => {
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const committed = ctx.state.icState.get(comp.id) ?? defaultIcState("74ls161");
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay161McuEdges(ctx, comp, x, power, committed);
@@ -695,7 +703,10 @@ export const ls173Model: DeviceModel = {
   },
   updateDigital: (ctx, comp, x, _h) => {
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const committed = ctx.state.icState.get(comp.id) ?? defaultIcState("74ls173");
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay173McuEdges(ctx, comp, x, power, committed);
@@ -757,13 +768,7 @@ export const ls189Model: DeviceModel = {
   updateDigital: (ctx, comp, x, _h) => {
     const power = ctx.icPowerInfo(comp, x);
     if (!power.powered) {
-      // Power loss. A chip with a preload (params.contents) loses what was
-      // written to it and holds the preload again from here, so it reads it
-      // at the next power-up. One with no contents keeps its words frozen,
-      // as every unpowered IC's state is.
-      const held = ctx.state.icState.get(comp.id);
-      const cleared = held ? ramStateAfterPowerLoss("74ls189", held) : null;
-      if (cleared) ctx.state.icState.set(comp.id, cleared);
+      ctx.losePower(comp, power);
       return;
     }
     const st = ctx.state.icState.get(comp.id) ?? defaultIcState("74ls189");
@@ -884,7 +889,10 @@ export const hc595Model: DeviceModel = {
   },
   updateDigital: (ctx, comp, x, _h) => {
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     // Pulses an MCU drove inside its last step are applied first. They leave
     // the clock levels where the MCU left them, so the step-end read below
     // finds an edge only on a clock the MCU does not drive.
@@ -1083,7 +1091,10 @@ export const hc165Model: DeviceModel = {
   },
   updateDigital: (ctx, comp, x, _h) => {
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const committed = ctx.state.icState.get(comp.id) ?? defaultIcState("74hc165");
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay165McuEdges(ctx, comp, x, power, committed);
@@ -1239,7 +1250,10 @@ export const hc74Model: DeviceModel = {
     // FIX 6: q1n/q2n are stored explicitly in icState rather than computed as !q.
     // In the both-asserted case Q and Q_n are both HIGH per datasheet.
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const committed = ctx.state.icState.get(comp.id) ?? defaultIcState("74hc74");
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay74McuEdges(ctx, comp, x, power, committed);
@@ -1397,7 +1411,10 @@ export const cd4017Model: DeviceModel = {
     // RESET HIGH: asynchronous clear to count 0.
     // CLK rising edge with CLKINH LOW: advance count.
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const committed = ctx.state.icState.get(comp.id) ?? defaultIcState("cd4017");
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay4017McuEdges(ctx, comp, x, power, committed);
@@ -1461,7 +1478,10 @@ export const cd4511Model: DeviceModel = {
     // LE LOW: transparent (outputs follow BCD inputs).
     // LE HIGH: latch — outputs hold value present at LE rising edge.
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const st = ctx.state.icState.get(comp.id) ?? defaultIcState("cd4511");
 
     const leNow = ctx.logicHigh(comp, "le", x, power);
@@ -1585,7 +1605,10 @@ export const cd4060Model: DeviceModel = {
     //   (v_t_plus/v_t_minus in electrical_specs.v_input) as a solver-honesty
     //   substitute for the real chip's regenerative snap.
     const power = ctx.icPowerInfo(comp, x);
-    if (!power.powered) return;
+    if (!power.powered) {
+      ctx.losePower(comp, power);
+      return;
+    }
     const st = ctx.state.icState.get(comp.id) ?? defaultIcState("cd4060");
 
     const resetHigh = ctx.logicHigh(comp, "reset", x, power);
@@ -2034,9 +2057,10 @@ export const hd44780Model: DeviceModel = {
     const blank16 = "                ";
 
     if (!power.powered) {
-      // Chip off: emit dark display, carry LCD state unchanged.
+      // Chip off: emit dark display.
       ctx.setDisplayInfo(comp.id, { kind: "hd44780", lines: [blank16, blank16], on: false, cols: 16, rows: 2 });
       ctx.state.lcds.set(comp.id, st);
+      ctx.losePower(comp, power);
       return;
     }
 
@@ -2235,7 +2259,7 @@ export const max7219Model: DeviceModel = {
     const st = ctx.state.icState.get(comp.id) ?? defaultIcState("max7219");
 
     if (!power.powered) {
-      // Chip is off: emit dark display state, carry registers unchanged.
+      // Chip is off: emit dark display state.
       ctx.setDisplayInfo(comp.id, {
         kind: "max7219",
         rows: [st.dig0, st.dig1, st.dig2, st.dig3, st.dig4, st.dig5, st.dig6, st.dig7],
@@ -2243,6 +2267,7 @@ export const max7219Model: DeviceModel = {
         on: false,
       });
       ctx.state.icState.set(comp.id, st);
+      ctx.losePower(comp, power);
       return;
     }
 

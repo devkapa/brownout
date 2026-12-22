@@ -457,6 +457,8 @@ export interface DeviceContext {
    * the accepted x when committing), exactly as the old cases did.
    */
   icPowerInfo(comp: DeviceComponent, x: Float64Array): IcPowerInfo;
+  /** From updateDigital, for a chip found unpowered: once its supply is too low to hold its volatile state, that goes back to its power-up values. */
+  losePower(comp: DeviceComponent, power: IcPowerInfo): void;
   /**
    * Stamp one finite-strength digital/open-collector output stage referenced
    * to the package rails (falls back to a local Norton target only for

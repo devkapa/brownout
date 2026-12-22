@@ -1702,24 +1702,39 @@ function ramStateHoldsPreload(st: Readonly<Record<string, number>>, preload: rea
 }
 
 /**
- * A RAM losing power: the state with its live words back at the preload, or
- * null when there is nothing to change (no preload, or the words already
- * match). Called from the committed pass that finds the chip unpowered, so
- * the words are already the preload when the solve that powers the chip up
- * stamps its outputs. Everything else in the state (the /WE history, the
- * output delay slots) is left frozen, as an unpowered chip's always was.
- * Exported for the RAM models (devices/digital-ics.ts).
+ * Supply voltage below which a digital chip forgets its state, by the start
+ * of its kind. Assumptions: the catalog's data sheets give an operating
+ * minimum, not the level at which a latch lets go, which is well below it.
+ * From there up to the operating minimum the chip drives nothing but still
+ * remembers, so a 5 V rail that a motor pulls to 4 V wipes no registers.
  */
-export function ramStateAfterPowerLoss(kind: RamKind, st: Readonly<Record<string, number>>): Record<string, number> | null {
-  if (st[`${RAM_PRELOAD_SLOT}0`] === undefined) return null;
-  let next: Record<string, number> | null = null;
-  for (let i = 0; i < RAM_CONTENTS_SHAPE[kind].words; i++) {
-    const word = st[`${RAM_PRELOAD_SLOT}${i}`];
-    if (word === undefined || st[`mem${i}`] === word) continue;
-    next ??= { ...st };
-    next[`mem${i}`] = word;
+const FORGET_LEVELS_V: readonly (readonly [kindPrefix: string, volts: number])[] = [
+  ["74ls", 2.5],
+  ["74hc", 1.0],
+  ["cd4", 1.5],
+  ["ne555", 2.5],
+  ["hd44780", 1.5],
+  ["max7219", 2.0],
+];
+
+/**
+ * What a digital chip's state becomes when it loses power: what it powers up
+ * with (for a RAM, its preload), or null when it already holds that. The
+ * input levels it last saw (`last...`) stay, so a clock that is high when
+ * power returns is not taken for a rising edge.
+ */
+function icStateAfterPowerLoss(kind: string, st: Readonly<Record<string, number>>): Record<string, number> | null {
+  const next = defaultIcState(kind);
+  for (const [key, value] of Object.entries(st)) {
+    if (key.startsWith("last")) next[key] = value;
+    if (key.startsWith(RAM_PRELOAD_SLOT)) {
+      next[key] = value;
+      next[`mem${key.slice(RAM_PRELOAD_SLOT.length)}`] = value;
+    }
   }
-  return next;
+  const same = Object.keys(st).length === Object.keys(next).length
+    && Object.entries(next).every(([key, value]) => Object.is(st[key], value));
+  return same ? null : next;
 }
 
 // Exported for migrated device modules that fall back to per-kind defaults
@@ -2643,6 +2658,7 @@ export class SimEngine {
         return cache.value ??= engine.getElementChannelI();
       },
       icPowerInfo: (comp, x) => engine._icPowerInfo(comp, x),
+      losePower: (comp, power) => engine._losePower(comp, power),
       stampDigitalOutput: (comp, pinId, high, power) =>
         engine._stampDigitalOutput(comp, pinId, high, power),
       regulatorHeadroomRegime: (key, acceptedRegime, headroomGuess, regulatedVoltage, dropoutVoltage) =>
@@ -6728,6 +6744,30 @@ export class SimEngine {
       outputResistance,
       propagationDelay: propagationDelayForComponent(comp),
     };
+  }
+
+  /**
+   * A committed solve found this digital chip unpowered. Once its supply is
+   * below its FORGET_LEVELS_V, or has no way back to the chip, its latches,
+   * counters, registers and memory forget what they held.
+   */
+  private _losePower(comp: SimComponent, power: IcPowerInfo): void {
+    const forgetLevel = FORGET_LEVELS_V.find(([prefix]) => comp.kind.startsWith(prefix))?.[1] ?? 0;
+    if (power.vSupply >= forgetLevel && !this._noSupplyReturnIds.has(comp.id)) return;
+    if (comp.kind === "ne555") {
+      if (this.state.ne555s.get(comp.id)?.outHigh === false) this.state.ne555s.set(comp.id, { outHigh: true });
+      return;
+    }
+    if (comp.kind === "hd44780") {
+      const lcd = this.state.lcds.get(comp.id);
+      if (lcd) this.state.lcds.set(comp.id, { ...defaultHd44780State(), lastE: lcd.lastE });
+      return;
+    }
+    const held = this.state.icState.get(comp.id);
+    const cleared = held ? icStateAfterPowerLoss(comp.kind, held) : null;
+    if (cleared === null) return;
+    this.state.icState.set(comp.id, cleared);
+    this._digitalDueCacheDirty = true;
   }
 
   private _floatingLogicHigh(comp: SimComponent, pinId: string, power: IcPowerInfo): boolean {
