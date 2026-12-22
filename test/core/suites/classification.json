@@ -31202,6 +31202,193 @@
           "blockedBy": [
             "W3-T"
           ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "blinks as it does alone, the grounds joined by 1 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "blinks as it does alone, the grounds joined by 1 kohm",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "blinks as it does alone, the grounds joined by 1 Mohm",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "blinks as it does alone, the grounds joined by nothing",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "rests with one on and one off, on the side it takes alone, the grounds joined by 1 ohm",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "rests with one on and one off, on the side it takes alone, the grounds joined by 1 kohm",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "rests with one on and one off, on the side it takes alone, the grounds joined by 1 Mohm",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "rests with one on and one off, on the side it takes alone, the grounds joined by nothing",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "blinks beside a battery too weak to run its chip, the grounds joined by 1 kohm",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "blinks beside a battery too weak to run its chip, the grounds joined by nothing",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "two transistors beside a chip on a second battery",
+          "name": "rests on one side with a collector wired to a bus buffer's enable pin, which turns its outputs on and off",
+          "status": "not-yet",
+          "kinds": [
+            "74ls245",
+            "battery_pack",
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). It needs classic's two remedies when it gets them: a step that lands on an unstable balance point, and the instant a pair snaps over.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
         }
       ]
     },

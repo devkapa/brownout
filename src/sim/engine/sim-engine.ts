@@ -2155,6 +2155,9 @@ export class SimEngine {
   // While _settleSwitching or _isUnstableBalance solves: a conductance tying
   // every node (one value per node) to its voltage in x. Null otherwise.
   private _nodeTie: { g: Float64Array; x: Float64Array } | null = null;
+  // During a tied step of _settleSwitching: what _combinationalOutputs gives
+  // for each powered chip, by component id (see _holdChipsAt). Null otherwise.
+  private _heldOutputs: ReadonlyMap<string, Record<string, boolean>> | null = null;
   // During load()'s first solves of a circuit with regenerative loops: the
   // voltage each net's pins had before the load, by net id. Null otherwise.
   private _netVBeforeLoad: Map<string, number> | null = null;
@@ -7012,6 +7015,8 @@ export class SimEngine {
     power: IcPowerInfo,
     commit = false,
   ): Record<string, boolean> {
+    const held = this._heldOutputs?.get(comp.id);
+    if (held !== undefined) return held;
     const pinValues = this._logicPinMap(comp, xGuess, power, commit);
     let signature = "";
     for (const pin of comp.pins) signature += pinValues[pin.id] >= 0.5 ? "1" : "0";
@@ -7466,6 +7471,8 @@ export class SimEngine {
       }
     }
 
+    // Only set here if the solve before this one threw.
+    this._heldPower = null;
     this._powerReadings = holdUnholdableOff ? new Map() : null;
     let result: NewtonResult;
     let readings: Map<string, PowerReadings> | null;
@@ -7510,8 +7517,16 @@ export class SimEngine {
         if (this._hasTransistors) x = this._runNewton(h, x).x;
       }
     }
-    // Operating-point solves have a stability screen of their own, and a step
-    // solved with a part held off left no factorization in this.mna to read.
+    if (heldOff && (this._netVBeforeLoad !== null || this._conductingLoops(x).length > 0)) {
+      // Solved again in this.mna, whose factorization the balance check reads.
+      const again = this._runNewton(h, x);
+      const info = this.mna.lastSolveInfo;
+      if (again.converged && !info.singular && !info.nonFinite && info.relativeResidual <= 1e-8) {
+        x = again.x;
+        heldOff = false;
+      }
+    }
+    // Operating-point solves have a stability screen of their own.
     if (this._hasTransistors && !this._dcPhysicalTimeHold && !heldOff) {
       if (this._netVBeforeLoad !== null) {
         x = this._keepTransistorSides(h, x, xInit, this._netVBeforeLoad);
@@ -7769,18 +7784,23 @@ export class SimEngine {
       }
       this._heldPower = new Map(unholdable.map((comp) => [comp.id, false]));
       const result = this._runNewton(h, xInit);
-      if (!converged(result)) {
+      if (converged(result)) {
+        const info = this.mna.lastSolveInfo;
+        this.lastIters = result.iters;
+        this.lastMatrixSingular = info.singular;
+        this.lastMatrixIllConditioned = info.illConditioned;
+        this.lastRelativeResidual = info.relativeResidual;
+        held = result.x;
+      } else if (this._stepAtHostFloor && this._hasTransistors && !this._dcPhysicalTimeHold) {
+        // Transistors may switch each other over in this step, as in _solve.
+        held = this._settleSwitching(h, xInit);
+      }
+      if (held === null) {
         this._holdOffCounts.heldOffFailed += 1;
         return null;
       }
-      const info = this.mna.lastSolveInfo;
-      this.lastIters = result.iters;
-      this.lastMatrixSingular = info.singular;
-      this.lastMatrixIllConditioned = info.illConditioned;
-      this.lastRelativeResidual = info.relativeResidual;
       this._holdOffCounts.accepted += 1;
       if (this._stepAtHostFloor && supplyLow.length > 0) this._holdOffCounts.heldAtFloor += 1;
-      held = result.x;
       return held;
     } finally {
       this.mna = realMna;
@@ -7959,6 +7979,7 @@ export class SimEngine {
   private _onScratchMatrix<T>(run: () => T, accept: (result: T) => boolean = () => false): T {
     const realMna = this.mna;
     const newtonMaxIter = this._newtonMaxIterOverride;
+    const heldPower = this._heldPower;
     const complianceClamps = new Set(this._currentLimitComplianceClamps);
     const branchTried = new Set(this._currentLimitCurrentBranchTried);
     const entryClamps = new Set(this._currentLimitEntryClamps);
@@ -7974,6 +7995,8 @@ export class SimEngine {
       return result;
     } finally {
       this._nodeTie = null;
+      this._heldOutputs = null;
+      this._heldPower = heldPower;
       this._newtonMaxIterOverride = newtonMaxIter;
       this.mna = realMna;
       if (!accepted) {
@@ -8004,7 +8027,8 @@ export class SimEngine {
    * every part's stored charge at the step's, and lets the circuit move from
    * where it was until it stops. Those are the voltages the snap ends at. The
    * march is backward Euler in a time of its own, so each of its steps is an
-   * ordinary solve with every node tied to its last voltage; the tie loosens
+   * ordinary solve with every node tied to its last voltage and the chips held
+   * as they were at its start (_holdChipsAt); the tie loosens
    * after each success, tightens when Newton fails, and is gone for the last
    * solve, which is the plain step. A march step longer than a growing mode's
    * own time would stop it growing, and flips the determinant's sign (see
@@ -8030,12 +8054,16 @@ export class SimEngine {
       let g = SWITCHING_TIE_START_G;
       let conducted = false;
       let easing = SWITCHING_TIE_EASING;
+      const heldPower = this._heldPower;
       // The first step may start from the all-zero voltages of a load, with the
       // supplies already up, and takes more iterations than the rest.
       this._newtonMaxIterOverride = null;
       for (let i = 0; i < SWITCHING_MARCH_BUDGET; i++) {
         const untied = g < SWITCHING_TIE_END_G;
         this._nodeTie = untied ? null : { g: new Float64Array(this.nodeCount).fill(g), x };
+        this._heldPower = heldPower;
+        this._heldOutputs = null;
+        if (!untied) this._holdChipsAt(x);
         const result = this._runNewton(h, x);
         const info = this.mna.lastSolveInfo;
         const solved = result.converged && !info.singular && !info.nonFinite && info.relativeResidual <= 1e-8;
@@ -8064,6 +8092,27 @@ export class SimEngine {
       return null;
     };
     return this._onScratchMatrix(march, (settled) => settled !== null);
+  }
+
+  /**
+   * Hold the chips for one step of _settleSwitching's march: which are
+   * powered, and what their gates' inputs ask of the outputs, stay as the
+   * voltages in x have them. Read from the iterate instead, a chip on a supply
+   * of its own can leave a step without any solution. An output that switches
+   * charges the tied nodes through the chip's ground, which moves that ground
+   * and the thresholds with it; a chip that powers up can pull a weak supply
+   * back under its power-on level.
+   */
+  private _holdChipsAt(x: Float64Array): void {
+    const power = new Map<string, boolean>();
+    for (const { comp } of this._gatedSupplies) power.set(comp.id, this._icPowerInfo(comp, x).powered);
+    const outputs = new Map<string, Record<string, boolean>>();
+    for (const comp of this._combinationalComponents) {
+      const info = this._icPowerInfo(comp, x);
+      if (info.powered) outputs.set(comp.id, this._combinationalOutputs(comp, x, info));
+    }
+    this._heldPower = power;
+    this._heldOutputs = outputs;
   }
 
   /** Whether a march step from tieX to x, just solved in this.mna, held back a mode that grows there. */

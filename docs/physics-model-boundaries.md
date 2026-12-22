@@ -176,7 +176,8 @@ Included:
   net between two parts or on an emitter's net that carries the signal. A loop
   outside those limits, one through an op-amp or another chip, or a ring of
   three or more capacitor-coupled stages can rest on its balance point or flip
-  late, without an error.
+  late, without an error. So can a pair beside an op-amp that has a supply of
+  its own, unless a wire joins the two grounds.
 - JFET (Shichman-Hodges), SCR/triac latching regimes, optocoupler, crystal
   (motional-branch), analog switch, and K-coupled inductors/transformers.
 - Supply-aware regulators, converters, logic families, MCU GPIO, common drivers,

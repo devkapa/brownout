@@ -349,31 +349,31 @@ describe("two-transistor monostable", () => {
   });
 });
 
-describe("two transistors coupled by resistors", () => {
-  const latch = (rc1: number, rc2: number, kind: "bjt_npn" | "bjt_pnp" = "bjt_npn"): SimCircuit => ({
-    components: [
-      part("v", "voltage_source", ["pos", "neg"], { voltage: 5 }),
-      resistor("rc1", rc1),
-      resistor("rc2", rc2),
-      resistor("rx1", 10e3),
-      resistor("rx2", 10e3),
-      part("q1", kind, ["c", "b", "e"], TRANSISTORS.bjt_npn.params),
-      part("q2", kind, ["c", "b", "e"], TRANSISTORS.bjt_npn.params),
-    ],
-    wires: [
-      wire(kind === "bjt_npn" ? "v.pos" : "v.neg", "rc1.a"),
-      wire(kind === "bjt_npn" ? "v.pos" : "v.neg", "rc2.a"),
-      wire("rc1.b", "q1.c"),
-      wire("rc2.b", "q2.c"),
-      wire("q1.c", "rx1.a"),
-      wire("rx1.b", "q2.b"),
-      wire("q2.c", "rx2.a"),
-      wire("rx2.b", "q1.b"),
-      wire("q1.e", kind === "bjt_npn" ? "v.neg" : "v.pos"),
-      wire("q2.e", kind === "bjt_npn" ? "v.neg" : "v.pos"),
-    ],
-  });
+const latch = (rc1: number, rc2: number, kind: "bjt_npn" | "bjt_pnp" = "bjt_npn"): SimCircuit => ({
+  components: [
+    part("v", "voltage_source", ["pos", "neg"], { voltage: 5 }),
+    resistor("rc1", rc1),
+    resistor("rc2", rc2),
+    resistor("rx1", 10e3),
+    resistor("rx2", 10e3),
+    part("q1", kind, ["c", "b", "e"], TRANSISTORS.bjt_npn.params),
+    part("q2", kind, ["c", "b", "e"], TRANSISTORS.bjt_npn.params),
+  ],
+  wires: [
+    wire(kind === "bjt_npn" ? "v.pos" : "v.neg", "rc1.a"),
+    wire(kind === "bjt_npn" ? "v.pos" : "v.neg", "rc2.a"),
+    wire("rc1.b", "q1.c"),
+    wire("rc2.b", "q2.c"),
+    wire("q1.c", "rx1.a"),
+    wire("rx1.b", "q2.b"),
+    wire("q2.c", "rx2.a"),
+    wire("rx2.b", "q1.b"),
+    wire("q1.e", kind === "bjt_npn" ? "v.neg" : "v.pos"),
+    wire("q2.e", kind === "bjt_npn" ? "v.neg" : "v.pos"),
+  ],
+});
 
+describe("two transistors coupled by resistors", () => {
   it.each([0.05, 1])("comes to rest that way on a bench supply too: %f A", (iLimit) => {
     const circuit = latch(1_000, 1_000);
     circuit.components[0] = part("v", "bench_psu", ["pos", "neg"], { voltage: 5, iLimit });
@@ -416,5 +416,110 @@ describe("two transistors coupled by resistors", () => {
     const on = off === "q1" ? "q2" : "q1";
     expect(output(engine, off)(engine.getNetV())).toBeGreaterThan(4);
     expect(output(engine, on)(engine.getNetV())).toBeLessThan(0.2);
+  });
+});
+
+// A chip on a battery of its own. Its supply is tied to the pair's only through
+// `join`, so while the pair is let fall from the balance point the chip's
+// ground is still moving, and its gates pass their thresholds on the way.
+describe("two transistors beside a chip on a second battery", () => {
+  const battery = (id: string, rInternal = 0.5) =>
+    part(id, "battery_pack", ["pos", "neg"], { voltage: 5, rInternal, capacityAh: 2, charge: 1 });
+
+  /** Six inverters in a row on battery `second`; its negative end meets v.neg through `join`, or nothing if null. */
+  function withInverters(circuit: SimCircuit, join: number | null, rInternal?: number): SimCircuit {
+    const pins = ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"];
+    return {
+      components: [
+        battery("v"),
+        battery("second", rInternal),
+        part("ic", "74ls04", pins),
+        ...circuit.components.filter((c) => c.id !== "v"),
+        ...(join === null ? [] : [resistor("join", join)]),
+      ],
+      wires: [
+        wire("second.pos", "ic.vcc"),
+        wire("second.neg", "ic.gnd"),
+        ...[1, 2, 3, 4, 5].map((n) => wire(`ic.${n}y`, `ic.${n + 1}a`)),
+        ...circuit.wires,
+        ...(join === null ? [] : [wire("join.a", "v.neg"), wire("join.b", "second.neg")]),
+      ],
+    };
+  }
+
+  const JOINS: [string, number | null][] = [
+    ["1 ohm", 1],
+    ["1 kohm", 1e3],
+    ["1 Mohm", 1e6],
+    ["nothing", null],
+  ];
+
+  it.each(JOINS)("blinks as it does alone, the grounds joined by %s", (_, join) => {
+    const circuit = blinker({ c: [1e-7, 1e-7] });
+    const alone = { ...circuit, components: circuit.components.map((c) => (c.id === "v" ? battery("v") : c)) };
+    const expected = run(alone, 0.06, 1.75).turnOns.period();
+    const { result, turnOns } = run(withInverters(circuit, join), 0.06, 1.75);
+    expect(result.hitMinStep).toBe(false);
+    expect(Math.abs(turnOns.period() / expected - 1)).toBeLessThan(0.006);
+  });
+
+  it.each(JOINS)("rests with one on and one off, on the side it takes alone, the grounds joined by %s", (_, join) => {
+    for (const [rc1, rc2] of [[1_000, 1_000], [1_010, 1_000], [1_000, 1_010]] as const) {
+      const outputs = (circuit: SimCircuit) => {
+        const engine = new SimEngine();
+        engine.load(circuit);
+        engine.step(1e-3);
+        expect(engine.lastConverged).toBe(true);
+        return ["q1", "q2"].map((id) => output(engine, id)(engine.getNetV()));
+      };
+      const alone = outputs(latch(rc1, rc2));
+      const beside = outputs(withInverters(latch(rc1, rc2), join));
+      expect(Math.max(...beside)).toBeGreaterThan(4);
+      expect(Math.min(...beside)).toBeLessThan(0.2);
+      expect(beside[0]! > beside[1]!).toBe(alone[0]! > alone[1]!);
+    }
+  });
+
+  // A flat battery: an output that drives its load pulls it below the chip's
+  // power-on level, so the engine holds the chip off. It has to in the steps
+  // the pair switches in too.
+  it.each([JOINS[1]!, JOINS[3]!])("blinks beside a battery too weak to run its chip, the grounds joined by %s", (_, join) => {
+    const circuit = withInverters(blinker({ c: [1e-7, 1e-7] }), join, 300);
+    circuit.components.push(resistor("load", 330));
+    circuit.wires.push(wire("ic.1y", "load.a"), wire("load.b", "ic.gnd"));
+    const { runner, result, turnOns } = run(circuit, 0.024, 1.75);
+    expect(result.hitMinStep).toBe(false);
+    const { engine } = runner;
+    const above = (pin: string) => engine.getNetV()[engine.getNetIdForPin("ic", pin)!]! - engine.getNetV()[engine.getNetIdForPin("ic", "gnd")!]!;
+    expect(above("vcc")).toBeGreaterThan(4.9);
+    expect(above("1y")).toBeLessThan(0.1);
+    // The period it has alone, once the start-up cycle is over.
+    const [second, third] = turnOns.times.slice(-2) as [number, number];
+    expect(turnOns.times.length).toBeGreaterThanOrEqual(3);
+    expect(Math.abs((third - second) / 6.805e-3 - 1)).toBeLessThan(0.01);
+  });
+
+  it("rests on one side with a collector wired to a bus buffer's enable pin, which turns its outputs on and off", () => {
+    const circuit = latch(1_000, 1_005);
+    circuit.components.push(
+      battery("second"),
+      part("bus", "74ls245", ["vcc", "gnd", "/oe", "dir", "a1", "b1"]),
+      resistor("join", 1e3),
+    );
+    circuit.wires.push(
+      wire("second.pos", "bus.vcc"),
+      wire("second.neg", "bus.gnd"),
+      wire("bus.dir", "second.pos"),
+      wire("bus.a1", "second.pos"),
+      wire("bus./oe", "q2.c"),
+      wire("join.a", "v.neg"),
+      wire("join.b", "second.neg"),
+    );
+    const engine = new SimEngine();
+    engine.load(circuit);
+    engine.step(1e-3);
+    const outputs = ["q1", "q2"].map((id) => output(engine, id)(engine.getNetV()));
+    expect(Math.max(...outputs)).toBeGreaterThan(4);
+    expect(Math.min(...outputs)).toBeLessThan(0.2);
   });
 });
