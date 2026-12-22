@@ -57,6 +57,13 @@ export interface NewtonOpts {
    * converging solve.
    */
   limitedThisIteration?: () => boolean;
+  /**
+   * Give up as soon as the iterates are seen to repeat, bit for bit, with no
+   * device limited in between: the next iterate depends on this one alone, so
+   * the rest of the budget would walk the same circle. For solves with a
+   * large budget, where gates chasing each other would otherwise use it all.
+   */
+  stopWhenRepeating?: boolean;
 }
 
 export interface NewtonResult {
@@ -81,6 +88,7 @@ export function solveNonlinear(opts: NewtonOpts): NewtonResult {
     vAbsTol = 1e-6,
     vRelTol = 1e-3,
     limitedThisIteration,
+    stopWhenRepeating = false,
   } = opts;
 
   if (size === 0) {
@@ -94,6 +102,10 @@ export function solveNonlinear(opts: NewtonOpts): NewtonResult {
   let x: Float64Array = new Float64Array(xInit);
   let lastDelta = Infinity;
   let iter = 0;
+  // Brent's cycle search: an iterate to compare with, renewed at powers of two.
+  let anchor = x;
+  let anchorIter = 0;
+  let repeats = 0;
 
   for (iter = 1; iter <= maxIter; iter++) {
     clear();
@@ -124,9 +136,29 @@ export function solveNonlinear(opts: NewtonOpts): NewtonResult {
     if (converged && !limitedThisIteration?.()) {
       return { x, iters: iter, converged: true, lastDelta };
     }
+
+    if (stopWhenRepeating) {
+      if (limitedThisIteration?.()) {
+        anchor = x;
+        anchorIter = iter;
+        repeats = 0;
+      } else if (sameBits(x, anchor)) {
+        // More than once, in case a device model kept something of the way in.
+        repeats += 1;
+        if (repeats === 3) return { x, iters: iter, converged: false, lastDelta };
+      } else if (iter >= 2 * anchorIter && repeats === 0) {
+        anchor = x;
+        anchorIter = Math.max(1, iter);
+      }
+    }
   }
 
   return { x, iters: iter - 1, converged: false, lastDelta };
+}
+
+function sameBits(a: Float64Array, b: Float64Array): boolean {
+  for (let k = 0; k < a.length; k++) if (!Object.is(a[k], b[k])) return false;
+  return true;
 }
 
 /**

@@ -104,6 +104,29 @@ Included:
   is a damage model — no SOA, no self-heating, no observed kickback; parts
   without a catalog rating stay silent, and driver ICs with internal clamps
   (ULN2003/2803, L293D, TB6612) are not treated as switches.
+- Loops of plain gates (`74ls00`, `74hc14` and the other combinational parts).
+  A latch of like gates powers up on one fixed side, not a random one: the
+  loop's gate outputs start low and move one at a time, a gate just upset by
+  the last move first, otherwise the earliest in the circuit's part order (then
+  pin order). So the first gate of a cross-coupled NAND or inverter pair comes
+  up high. A race between two gates (both inputs of an SR latch released
+  together) ends the same way. Where unlike thresholds or loads already favour
+  one side, the latch may take that side instead. Either way it is the same at
+  every step size. Real parts fall whichever way their mismatch and noise push
+  them. A latch that loses its supply and gets it back during a run returns as
+  it was, where a real one would power up afresh.
+- A loop with no stable state (a ring of an odd number of inversions) whose
+  only timing is its gates' own delays is not stepped cycle by cycle, which
+  would take millions of steps per simulated millisecond. Its outputs sit at
+  the average of their family's high and low levels, behind the usual output
+  resistance, and `gate_loop_oscillation` warns once for each chip on the loop,
+  with the frequency the delays give where the loop can be traced. Combinational
+  gates fed by the ring average too; a flip-flop or counter clocked by it holds
+  its state. The loop is judged again when an input around it changes or
+  something else moves its nets. A few contrived loops that would find a stable
+  state only by a lucky order of moves are shown as averages too. A loop timed
+  by a capacitor, such as a Schmitt-trigger RC oscillator, is simulated in
+  full.
 - A true DC operating point (`dcOperatingPoint()`) with a gmin-stepping,
   source-stepping, and pseudo-transient rescue ladder for hard nonlinear
   startups.

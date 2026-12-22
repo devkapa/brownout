@@ -46,6 +46,347 @@
   ],
   "suites": [
     {
+      "file": "test/sim/engine/gate-loops.test.ts",
+      "cases": [
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "74LS00 SR latch: complementary, held, and the same side at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "74LS04 inverter pair: complementary, held, and the same side at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "74HC14 inverter pair: complementary, held, and the same side at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "74LS04 and 74HC14 pair: complementary, held, and the same side at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "NOR latch, 74LS04: complementary, held, and the same side at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "NOR latch, 74HC14: complementary, held, and the same side at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "inverter pair through 1 kΩ: complementary, held, and the same side at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "the first gate in the circuit's order comes up HIGH",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "a longer even ring settles whatever order its gates are wired in",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches settle on a side at power-up",
+          "name": "settles when its power is switched on mid-run, by an edit or by a stepped source",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "NAND latch, from power-up, over buttons",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "NAND latch with both buttons released together falls to one side, the same at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "NOR, 74LS04 latch, from power-up, over buttons",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "NOR, 74LS04 latch with both buttons released together falls to one side, the same at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "NOR, 74HC14 latch, from power-up, over buttons",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "NOR, 74HC14 latch with both buttons released together falls to one side, the same at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "holds what an Uno wrote to it",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "latches set, reset and hold",
+          "name": "a D flip-flop built from six NAND gates stores D on the rising clock edge",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "74LS04 wired to itself: the clock runs, at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "ring of three 74LS04 gates: the clock runs, at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "ring of five 74LS04 gates: the clock runs, at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "ring of three 74HC14 gates: the clock runs, at every step size",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "warns once per chip, with the frequency its gate delays give",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "leaves a latch and a plain gate on the same chips alone",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "a gate fed by the ring averages too, and what the ring clocks holds still",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "draws its load current from both rails, in proportion",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "a gated ring starts and stops, and stops on the right levels every time",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "follows an enable that changes while it runs, not only an edit",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "a rolled-back step replays identically, in and out of the ring",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state shows its average",
+          "name": "a Schmitt oscillator timed by a resistor and a capacitor still oscillates",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state, when something else touches it",
+          "name": "stops when a transistor clamps it, however slowly, and starts again when that lets go",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state, when something else touches it",
+          "name": "does not tick what it clocks when a latch elsewhere gets its power",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state, when something else touches it",
+          "name": "settles gates of unlike speed closed into a loop by an edit, alone or beside a ring",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state, when something else touches it",
+          "name": "handles several rings of different lengths at once",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state, when something else touches it",
+          "name": "gives the frequency of the whole loop, and names only the chips on it",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop with no stable state, when something else touches it",
+          "name": "warns again after the warnings are cleared, while it still runs",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "The core has no rule for a loop of gates yet: it declines most of these circuits (\"delta-cycle livelock\") and the host falls back to this engine.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "relaxGateLoops",
+          "name": "moves gates with no loop to the levels their inputs give, and reports none",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Tests the settling rule on its own; builds no circuit.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "relaxGateLoops",
+          "name": "settles a latch on its first gate, from either of the levels its gates chase between",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Tests the settling rule on its own; builds no circuit.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "relaxGateLoops",
+          "name": "settles a latch beside a ring, and names the ring and the gate it feeds",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Tests the settling rule on its own; builds no circuit.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "relaxGateLoops",
+          "name": "gives up when a solve does not converge",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Tests the settling rule on its own; builds no circuit.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "relaxGateLoops",
+          "name": "measures the delay round the shortest loop through each output",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Tests the settling rule on its own; builds no circuit.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "relaxGateLoops",
+          "name": "puts a free-running output midway between its family's levels",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Tests the settling rule on its own; builds no circuit.",
+          "disposition": "engine-independent"
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/physics-reference-benchmarks.test.ts",
       "cases": [
         {
