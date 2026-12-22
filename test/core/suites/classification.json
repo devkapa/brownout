@@ -23640,6 +23640,468 @@
       ]
     },
     {
+      "file": "test/sim/engine/rp2040-pwm-output.test.ts",
+      "cases": [
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 0, CC 0 and 1)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 1, CC 1 and 2)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 3, CC 2 and 0)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 3, CC 1 and 4)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 4, CC 4 and 5)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 4, CC 3 and 9)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 0)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 1)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 2)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 7)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "takes a new CC and TOP at the wrap",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "inverts its outputs",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "holds its pins and its count while it is off, and goes on from there",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "reads the count it is on until the next one is due",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "has its pins follow a count that is written",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a wrapping PWM slice",
+          "name": "does not miss a compare or a wrap when DIV is written just before it",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 0, CC 0 and 1)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 1, CC 1 and 2)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 3, CC 2 and 0)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 3, CC 1 and 4)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 4, CC 4 and 5)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "is high while its count is below CC, from the start (TOP 4, CC 3 and 9)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 0)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 1)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 2)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "wraps once a period, at the end of it (TOP 7)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "takes a new CC and TOP at the wrap",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "inverts its outputs",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "holds its pins and its count while it is off, and goes on from there",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "reads the count it is on until the next one is due",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "has its pins follow a count that is written",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice",
+          "name": "does not miss a compare or a wrap when DIV is written just before it",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "changing a running PWM slice between modes",
+          "name": "wraps from TOP to 0 once phase-correct mode is off, as MicroPython counts on to stop a slice",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "changing a running PWM slice between modes",
+          "name": "turns at TOP once phase-correct mode is on",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice that is not running freely",
+          "name": "reads back a count above TOP while it is off, as the pico-sdk's hardware_pwm_test expects",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice that is not running freely",
+          "name": "wraps on the last edge of a period when it counts edges (TOP 0)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice that is not running freely",
+          "name": "wraps on the last edge of a period when it counts edges (TOP 2)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "the PWM's EN register",
+          "name": "reads the enable bit of every slice",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "the PWM's EN register",
+          "name": "starts, stops and flips some slices without touching the others",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a MicroPython program",
+          "name": "goes on running with a phase-correct slice whose TOP is 0",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a MicroPython program",
+          "name": "reads the duty of its phase-correct output back from the pin",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/rp2040.test.ts",
       "cases": [
         {

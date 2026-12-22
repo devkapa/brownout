@@ -18,7 +18,7 @@
 import { RP2040, Simulator, USBCDC, GPIOPin, GPIOPinState, ConsoleLogger, LogLevel } from "rp2040js";
 import type { MicrocontrollerCore, PinDriveState, PinEvent, StepPinSync } from "./mcu.js";
 import { bootromB1 } from "./rp2040-bootrom.js";
-import { connectPwmInputs } from "./rp2040-pwm-input.js";
+import { connectPwm } from "./rp2040-pwm-input.js";
 
 const CLOCK_HZ = 125_000_000;
 const CYCLE_NANOS = 1e9 / CLOCK_HZ;
@@ -131,7 +131,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
   private _pinSync: StepPinSync | null = null;
   /** A pin is being given a level. A PIO program waiting for it looks at it there, and is to see that level. */
   private _givingLevel = false;
-  // Has the PWM slices that count a pin see what a drive change did to it (see connectPwmInputs).
+  // Has the PWM slices that count a pin see what a drive change did to it (see connectPwm).
   private _followDrives: () => void = () => {};
   // REPL feed state machine (see pumpRepl). Progressed once per step().
   private _serialOut = "";
@@ -444,7 +444,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
         }
       },
     });
-    this._followDrives = connectPwmInputs(this.rp2040, (index) => levelOf.call(this.rp2040.gpio[index]) as boolean);
+    this._followDrives = connectPwm(this.rp2040, (index) => levelOf.call(this.rp2040.gpio[index]) as boolean);
     const { adc } = this.rp2040;
     const convert = adc.onADCRead;
     adc.onADCRead = (channel) => {

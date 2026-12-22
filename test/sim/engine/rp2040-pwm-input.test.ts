@@ -202,6 +202,7 @@ describe("a PWM slice counting edges on its B pin", () => {
   });
 
   it("counts up and back down in phase-correct mode", () => {
+    // Datasheet 4.5.2.1 and 4.5.2.3: half the output frequency, so 2 x (TOP + 1) counts, with a "0 to 0 count transition".
     const mcu = new RP2040Mcu();
     selectFunction(mcu, 3, FUNC_PWM);
     const slice = new Slice(mcu, 1).init(RISING | PH_CORRECT, { top: 3, start: true });
@@ -210,7 +211,7 @@ describe("a PWM slice counting edges on its B pin", () => {
       pulses(mcu, "gp3", 1);
       seen.push(slice.count);
     }
-    expect(seen).toEqual([1, 2, 3, 2, 1, 0, 1, 2]);
+    expect(seen).toEqual([1, 2, 3, 3, 2, 1, 0, 0]);
   });
 
   it("divides a clock down onto its A pin", () => {
@@ -236,7 +237,8 @@ describe("the A output of a PWM slice counting edges", () => {
 
   it.each([
     ["up", 0, [H, H, L, L, H, H, L, L, H]],
-    ["up and down", PH_CORRECT, [H, H, L, L, L, H, H, H, L]],
+    // Datasheet 4.5.2.1 and 4.5.2.3: 0 1 2 3 3 2 1 0 0.
+    ["up and down", PH_CORRECT, [H, H, L, L, L, L, H, H, H]],
   ])("is high while the count is below CC, from the start, counting %s", (_name, mode, levels) => {
     const mcu = new RP2040Mcu();
     selectFunction(mcu, 3, FUNC_PWM);
@@ -272,7 +274,8 @@ describe("writing DIV while a PWM slice counts its B pin", () => {
     const mcu = new RP2040Mcu();
     selectFunction(mcu, 3, FUNC_PWM);
     const slice = new Slice(mcu, 1).init(RISING | PH_CORRECT, { top: 4, start: true });
-    pulses(mcu, "gp3", 5);
+    // Datasheet 4.5.2.1 and 4.5.2.3: 1 2 3 4 4 3 2.
+    pulses(mcu, "gp3", 6);
     expect(slice.count).toBe(3);
     slice.rp.writeUint32(slice.at(DIV), 1 << 4);
     pulses(mcu, "gp3", 1);
@@ -329,6 +332,7 @@ describe("a PWM slice gated by its B pin", () => {
   });
 
   it("keeps its direction from pulse to pulse in phase-correct mode", () => {
+    // Datasheet 4.5.2.1 and 4.5.2.3: 2 x (TOP + 1) counts, two of them at TOP and two at 0.
     const mcu = new RP2040Mcu();
     selectFunction(mcu, 5, FUNC_PWM);
     const slice = new Slice(mcu, 2).init(GATED | PH_CORRECT, { div: 125, top: 3, start: true });
@@ -337,7 +341,7 @@ describe("a PWM slice gated by its B pin", () => {
       pulses(mcu, "gp5", 1, 1000);
       seen.push(slice.count);
     }
-    expect(seen).toEqual([1, 2, 3, 2, 1, 0, 1, 2]);
+    expect(seen).toEqual([1, 2, 3, 3, 2, 1, 0, 0]);
   });
 
   it("counts from the moment the pin is given to it, high already", () => {
