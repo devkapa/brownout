@@ -5047,7 +5047,10 @@ export class SimEngine {
     const clocked = new Set(this._digitalUpdateComponents);
     const nodesOf = (comp: SimComponent): number[] =>
       [...new Set(comp.pins.map(({ id }) => this._pinNode(comp.id, id)))].filter((node) => !held.has(node));
-    const parts = this.circuit!.components.filter((comp) => comp.kind !== "breadboard" && !isMcuBoardKind(comp.kind));
+    // An HC-SR04 hears its TRIG from the board's recorded edges, which only committed solves are given: no look-ahead
+    // can carry it, so it joins nothing, and wiring it is on is not carried either.
+    const parts = this.circuit!.components.filter((comp) =>
+      comp.kind !== "breadboard" && comp.kind !== "hcsr04" && !isMcuBoardKind(comp.kind));
     for (const comp of parts) {
       const [first, ...rest] = nodesOf(comp);
       for (const node of rest) if (find(node) !== find(first!)) parent.set(find(node), find(first!));
@@ -5057,6 +5060,13 @@ export class SimEngine {
       if (node === undefined) continue;
       if (stateful.has(comp) || clocked.has(comp) || comp.kind === "signal_gen") remembers.add(find(node));
       if (clocked.has(comp)) logic.add(find(node));
+    }
+    for (const comp of this.circuit!.components) {
+      if (comp.kind !== "hcsr04") continue;
+      for (const node of nodesOf(comp)) {
+        remembers.delete(find(node));
+        logic.delete(find(node));
+      }
     }
     const nets = new Map<number, Set<string>>();
     for (const comp of this.circuit!.components) {
@@ -5784,6 +5794,7 @@ export class SimEngine {
       // (both ArduinoMcu and RP2040Mcu), so the boot baseline moves too.
       this._mcuBootSimTime.set(componentId, this.simTime);
       this._mcuClocks.delete(componentId);
+      this._pinSyncs.delete(componentId);
     }
   }
 

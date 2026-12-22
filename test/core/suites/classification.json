@@ -30382,6 +30382,23 @@
         },
         {
           "describe": "a line read straight after a drive, over many steps",
+          "name": "keeps its time through a host's shortest steps, which run no instruction",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps",
           "name": "interrupts once for each edge through one to six gates",
           "status": "not-yet",
           "kinds": [
@@ -30393,6 +30410,124 @@
           "reason": "Builds arduino_uno, not on the core yet.",
           "package": "W4-AVR",
           "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives whose timing is read later",
+          "name": "times a line through a pin that charged it and let go, and counts a burst of clocks, stepping 1000 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives whose timing is read later",
+          "name": "times a line through a pin that charged it and let go, and counts a burst of clocks, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives whose timing is read later",
+          "name": "times a line through a pin that charged it and let go, and counts a burst of clocks, stepping 10 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives whose timing is read later",
+          "name": "does so in a host run, with a clock on wiring of its own",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives whose timing is read later",
+          "name": "starts again with a board that is reset",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives whose timing is read later",
+          "name": "lets the line charge while the board is stopped at a breakpoint",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "an HC-SR04, which hears its TRIG only in the steps the engine commits",
+          "name": "has its echo read as the committed circuit gives it, at the engine's longest step for it",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "hcsr04"
+          ],
+          "reason": "Builds arduino_uno, hcsr04, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-A",
             "W4-S",
             "W4-AVR"
           ]

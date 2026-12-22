@@ -204,12 +204,14 @@ wiring holds state, the look-ahead goes on into the next steps until the
 committed circuit has caught up, so an RC line reads low until it has charged
 at any step size, and one edge interrupts once. A read that no pending drive
 can reach costs nothing extra. On wiring that holds state the solves are capped
-at 64 for each 100 us of step (up to twice that for drives not solved yet);
-past the cap a read reuses the last answer solved for the same drives.
+at 64 for each 100 us of simulated time (up to twice that for drives not solved
+yet, and at least a few in each shorter step); past the cap a read reuses the
+last answer solved for the same drives, and a clocked chip's outputs are read
+as of the last step.
 
 What still waits for the next read or step: a pin-change interrupt or timer
-input from a drive that no read follows, a design on the UPduino, and one
-board's drives on another board's pins.
+input from a drive that no read follows, an HC-SR04's echo, a design on the
+UPduino, and one board's drives on another board's pins.
 
 | Board kind | Core | Emulator | Clock | Program | I/O surface |
 | --- | --- | --- | --- | --- | --- |

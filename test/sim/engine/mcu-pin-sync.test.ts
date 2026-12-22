@@ -5,8 +5,8 @@
  * The board samples its inputs once per engine step, so without this a scan of a button matrix with no wait in it
  * read every row as it stood before its column went low, and named the wrong button.
  *
- * matrix_scan_no_delay.hex, pin_edges.hex, pin_loopback.hex, shiftin_165_after_clock.hex, toggle_and_read.hex and
- * toggle_bursts.hex are the .ino files beside them, built with avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for
+ * echo_width.hex, matrix_scan_no_delay.hex, pin_edges.hex, pin_loopback.hex, shiftin_165_after_clock.hex, pin_timing.hex,
+ * toggle_and_read.hex and toggle_bursts.hex are the .ino files beside them, built with avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for
  * the Uno.
  */
 import { describe, expect, it } from "vitest";
@@ -28,6 +28,8 @@ const AFTER_CLOCK = fixture("shiftin_165_after_clock");
 const TOGGLE = fixture("toggle_and_read");
 const EDGES = fixture("pin_edges");
 const BURSTS = fixture("toggle_bursts");
+const TIMING = fixture("pin_timing");
+const ECHO = fixture("echo_width");
 const BLINK = fixture("blink");
 
 const LS04_PINS = "1a,1y,2a,2y,3a,3y,gnd,4y,4a,5y,5a,6y,6a,vcc".split(",");
@@ -213,10 +215,129 @@ describe("a line read straight after a drive, over many steps", () => {
     });
   }
 
+  it("keeps its time through a host's shortest steps, which run no instruction", () => {
+    // The runner crosses each edge of a clock in a 10 ns step, and a 20 kHz one has an edge in most charges.
+    const circuit = edges(2);
+    circuit.components.push(part("clk", "clock", ["out", "gnd"], { frequency: 20_000 }), part("rl", "resistor", ["a", "b"], { resistance: 1000 }));
+    circuit.wires.push(wire("clk", "out", "rl", "a"), wire("rl", "b", "uno", "gnd"), wire("clk", "gnd", "uno", "gnd"));
+    const runner = new HeadlessRunner();
+    runner.load(circuit);
+    let serial = "";
+    runner.run({ durationS: 0.075, onSample: () => void (serial += runner.engine.drainSerialOutput().uno ?? "") });
+    expect(lineOf(serial, "edges")).toBe("10 20 10");
+    const [least, most, fell] = lineOf(serial, "charge")!.split(" ").map(Number);
+    expect(least).toBeGreaterThan(293 * 0.85);
+    expect(most).toBeLessThan(293 * 1.2);
+    expect(fell).toBe(0);
+  });
+
   it("interrupts once for each edge through one to six gates", () => {
     for (const gates of [1, 3, 4, 5]) expect(lineOf(run(edges(gates), 1e-4, 0.05).serial, "edges")).toBe("10 20 10");
     // Six take 120 ns, and the read comes 125 ns after a falling edge: too close to say which level it takes.
     expect(lineOf(run(edges(6), 1e-4, 0.05).serial, "edges")).toMatch(/^10 20 /);
+  });
+});
+
+describe("drives whose timing is read later", () => {
+  const COUNTER_PINS = "/clr,clk,/load,enp,ent,a,b,c,d,qa,qb,qc,qd,rco,gnd,vcc".split(",");
+  /** What pin_timing.ino describes. D7 listens to D6's line through 10k, and a clock runs a resistor of its own. */
+  function timing(clockHz = 0): SimCircuit {
+    const circuit: SimCircuit = {
+      components: [
+        uno(TIMING),
+        part("r", "resistor", ["a", "b"], { resistance: 100_000 }), part("tap", "resistor", ["a", "b"], { resistance: 10_000 }),
+        part("c", "capacitor", ["a", "b"], { capacitance: 1e-8 }),
+        part("u1", "74ls161", COUNTER_PINS),
+      ],
+      wires: [
+        wire("uno", "d12", "r", "a"), wire("r", "b", "uno", "d6"), wire("c", "a", "uno", "d6"), wire("c", "b", "uno", "gnd"),
+        wire("tap", "a", "uno", "d6"), wire("tap", "b", "uno", "d7"),
+        ...["/clr", "/load", "enp", "ent", "vcc"].map((pin) => wire("uno", "5v", "u1", pin)),
+        ...["a", "b", "c", "d", "gnd"].map((pin) => wire("uno", "gnd", "u1", pin)),
+        wire("uno", "d5", "u1", "clk"), ...["qa", "qb", "qc", "qd"].map((pin, i) => wire("u1", pin, "uno", `d${8 + i}`)),
+      ],
+    };
+    if (clockHz > 0) {
+      circuit.components.push(part("clk", "clock", ["out", "gnd"], { frequency: clockHz }), part("rl", "resistor", ["a", "b"], { resistance: 1000 }));
+      circuit.wires.push(wire("clk", "out", "rl", "a"), wire("rl", "b", "uno", "gnd"), wire("clk", "gnd", "uno", "gnd"));
+    }
+    return circuit;
+  }
+  // 1 ms: up through 0.6 VCC in 916 us, 616 us after the first look, and down through it in 511 us.
+  const WAIT = 616 * 16;
+  const FALL = 511 * 16;
+
+  function expectFalls(serial: string): void {
+    const [least, most] = lineOf(serial, "fall")!.split(" ").map(Number);
+    expect(least).toBeGreaterThan(FALL * 0.9);
+    expect(most).toBeLessThan(FALL * 1.15);
+  }
+
+  for (const h of [1e-3, 1e-4, 1e-5]) {
+    it(`times a line through a pin that charged it and let go, and counts a burst of clocks, stepping ${h * 1e6} us`, () => {
+      const { serial } = run(timing(), h, 0.345);
+      const wait = Number(lineOf(serial, "wait"));
+      expect(wait).toBeGreaterThan(WAIT * 0.9);
+      expect(wait).toBeLessThan(WAIT * 1.2);
+      expectFalls(serial);
+      expect(lineOf(serial, "count")).toBe("8 8 0 0 8 8 0 0 8 8 0 0");
+      expect(serial).toContain("done");
+    });
+  }
+
+  it("does so in a host run, with a clock on wiring of its own", () => {
+    const runner = new HeadlessRunner();
+    runner.load(timing(2000));
+    let serial = "";
+    runner.run({ durationS: 0.345, onSample: () => void (serial += runner.engine.drainSerialOutput().uno ?? "") });
+    expectFalls(serial);
+    expect(lineOf(serial, "count")).toBe("8 8 0 0 8 8 0 0 8 8 0 0");
+  });
+
+  it("starts again with a board that is reset", () => {
+    const { engine } = run(timing(), 1e-4, 0.0022);
+    engine.resetArduino("uno");
+    let serial = "";
+    for (let i = 0; i < 3450; i++) {
+      engine.step(1e-4);
+      serial += engine.drainSerialOutput().uno ?? "";
+    }
+    expect(Number(lineOf(serial, "wait"))).toBeLessThan(WAIT * 1.2);
+    expectFalls(serial);
+  });
+
+  it("lets the line charge while the board is stopped at a breakpoint", () => {
+    const engine = new SimEngine();
+    engine.load(timing());
+    const mcu = (engine as unknown as { state: { arduinos: Map<string, { pinDriveState(pin: string): string; cpu: { pc: number } }> } }).state.arduinos.get("uno")!;
+    while (mcu.pinDriveState("d12") !== "out-high") engine.step(1e-5);
+    engine.setMcuBreakpoints("uno", [mcu.cpu.pc * 2]);
+    for (let i = 0; i < 12; i++) engine.step(1e-4);
+    expect(engine.pausedMcus().uno).toBeDefined();
+    engine.setMcuBreakpoints("uno", []);
+    engine.resumeMcu("uno");
+    let serial = "";
+    for (let i = 0; i < 100; i++) {
+      engine.step(1e-4);
+      serial += engine.drainSerialOutput().uno ?? "";
+    }
+    expect(Number(lineOf(serial, "wait"))).toBeLessThan(200);
+  });
+});
+
+describe("an HC-SR04, which hears its TRIG only in the steps the engine commits", () => {
+  it("has its echo read as the committed circuit gives it, at the engine's longest step for it", () => {
+    const circuit: SimCircuit = {
+      components: [uno(ECHO), part("s1", "hcsr04", ["vcc", "trig", "echo", "gnd"], { distanceCm: 10 })],
+      wires: [
+        wire("uno", "5v", "s1", "vcc"), wire("uno", "gnd", "s1", "gnd"), wire("uno", "d3", "s1", "trig"), wire("s1", "echo", "uno", "d4"),
+      ],
+    };
+    const widths = run(circuit, 2.4e-4, 0.16).serial.trim().split("\r\n");
+    expect(widths.pop()).toBe("done");
+    expect(widths).toHaveLength(5);
+    // 10 cm and back is 583 us, seen here in whole steps.
+    for (const width of widths.slice(1)) expect(Math.abs(Number(width) - 583)).toBeLessThan(240);
   });
 });
 
@@ -307,16 +428,16 @@ describe("a Pico core's single-pin reads", () => {
 
 describe("a waveform on wiring the program drives", () => {
   it("is followed inside a step, not read once", () => {
-    // D5 and a 5 kHz sine both reach D6 through resistors, and D6 takes the sine's level: ten edges a step. Read once
-    // a step it would show one or two; this loop spends its solves before the step is out, so it shows some of the ten.
+    // The scan drives D2, a resistor from D8, and reads D8, which a 1 kHz sine through less resistance swings: two
+    // edges a step. Read once a step, D8 would always show the same level.
     const engine = new SimEngine();
     engine.load({
       components: [
-        uno(TOGGLE), part("r", "resistor", ["a", "b"], { resistance: 100_000 }), part("rg", "resistor", ["a", "b"], { resistance: 1000 }),
-        part("gen", "signal_gen", ["pos", "neg"], { frequency: 5000, amplitude: 2.5, offset: 2.5 }),
+        uno(MATRIX), part("r", "resistor", ["a", "b"], { resistance: 100_000 }), part("rg", "resistor", ["a", "b"], { resistance: 1000 }),
+        part("gen", "signal_gen", ["pos", "neg"], { frequency: 1000, amplitude: 2.5, offset: 2.5 }),
       ],
       wires: [
-        wire("uno", "d5", "r", "a"), wire("r", "b", "uno", "d6"), wire("gen", "pos", "rg", "a"), wire("rg", "b", "uno", "d6"),
+        wire("uno", "d2", "r", "a"), wire("r", "b", "uno", "d8"), wire("gen", "pos", "rg", "a"), wire("rg", "b", "uno", "d8"),
         wire("gen", "neg", "uno", "gnd"),
       ],
     });
@@ -325,12 +446,12 @@ describe("a waveform on wiring the program drives", () => {
     let level = -1;
     let edges = 0;
     mcu.setInputBit = (pin, next) => {
-      if (pin === "d6" && next !== level) (level = next), edges++;
+      if (pin === "d8" && next !== level) (level = next), edges++;
       feed(pin, next);
     };
-    for (let i = 0; i < 10; i++) engine.step(1e-3);
+    for (let i = 0; i < 20; i++) engine.step(1e-3);
     expect(edges).toBeGreaterThan(30);
-    expect(edges).toBeLessThanOrEqual(101);
+    expect(edges).toBeLessThanOrEqual(41);
   });
 });
 
@@ -362,11 +483,14 @@ describe("what the synchronising solves leave alone", () => {
 
   it("caps the solves of a loop that toggles a pin and reads one behind a capacitor", () => {
     const engine = toggling(true);
-    for (let i = 0; i < 10; i++) {
-      const before = engine.electricalSolveCount;
+    const before = engine.electricalSolveCount;
+    for (let i = 0; i < 20; i++) {
+      const start = engine.electricalSolveCount;
       engine.step(1e-4);
-      expect(engine.electricalSolveCount - before).toBeLessThanOrEqual(1 + 2 * SOLVES_PER_100US);
+      // A step may add what earlier ones saved, up to one step's worth; the first has that much to begin with.
+      expect(engine.electricalSolveCount - start).toBeLessThanOrEqual(2 + 3 * SOLVES_PER_100US);
     }
+    expect(engine.electricalSolveCount - before).toBeLessThanOrEqual(20 * 1.2 * SOLVES_PER_100US);
   });
 
   it("caps the solves of a read after two thousand toggles", () => {
