@@ -3109,7 +3109,7 @@ impl StaticPartitionSolver {
     fn newton_in_m<M: KernelMode, const CHECKED: bool>(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], mut flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
         let size = self.partitions[p_idx].len();
         let cold = std::mem::take(&mut self.cold_start[p_idx]);
-        let x0: Vec<f64> = self.partitions[p_idx].iter().map(|&n| if cold { 0.0 } else { self.voltages[n] }).collect();
+        let mut x0: Vec<f64> = self.partitions[p_idx].iter().map(|&n| if cold { 0.0 } else { self.voltages[n] }).collect();
         let polish = M::ON || !self.junctions[p_idx].is_empty();
         // Classic's loop restamps each IC stamp at the iterate's supply, its
         // slope in that supply left out. Where that does not converge, the
@@ -3160,6 +3160,9 @@ impl StaticPartitionSolver {
             // (`CHECKED`, constant per entry, so the IC-only body is as before).
             debug_assert!(CHECKED || (!M::ON && self.junctions[p_idx].is_empty()));
             let result = if CHECKED {
+                // W3T10: the checked solve iterates in the start it is given;
+                // only a first try that a second may follow keeps `x0`.
+                let start = if !slopes && slopes_too { x0.clone() } else { std::mem::take(&mut x0) };
                 let voltages = &self.voltages;
                 // W3-T6: each junction's current at `x` (`I(v) + GMIN_D v`,
                 // the `I(v)` its companion about `x` is built from), on its
@@ -3194,9 +3197,9 @@ impl StaticPartitionSolver {
                             }
                         });
                     };
-                    newton::solve_checked_on(size, size, &x0, false, polish, hub, rows, stamp, |new, old| set.limit(new, old, &bnd), currents)
+                    newton::solve_checked_on(size, size, start, false, polish, hub, rows, stamp, |new, old| set.limit(new, old, &bnd), currents)
                 } else {
-                    newton::solve_checked_on(size, size, &x0, false, polish, hub, rows, stamp, |_, _| false, junction_currents)
+                    newton::solve_checked_on(size, size, start, false, polish, hub, rows, stamp, |_, _| false, junction_currents)
                 }
             } else {
                 newton::solve_keeping_factors_on(size, size, &x0, false, polish, hub, stamp)

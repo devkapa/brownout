@@ -355,7 +355,7 @@ where
 /// the answer without a second polish; so wherever that polish satisfies KCL
 /// the result is [`solve_keeping_factors_on`]'s, bit for bit.
 #[allow(clippy::too_many_arguments)]
-pub fn solve_checked_on<F, L, C>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, rows: &[u32], mut stamp: F, mut limit: L, mut currents: C) -> Result<(NewtonResult, lu::LuFactorization), String>
+pub fn solve_checked_on<F, L, C>(size: usize, n: usize, x_init: Vec<f64>, linear: bool, polish: bool, hub: Option<usize>, rows: &[u32], mut stamp: F, mut limit: L, mut currents: C) -> Result<(NewtonResult, lu::LuFactorization), String>
 where
     F: FnMut(&[f64], &mut [f64], &mut [f64]),
     L: FnMut(&mut [f64], Option<&[f64]>) -> bool,
@@ -366,10 +366,10 @@ where
     let (forced_unconverged, polish) = test_overrides(linear, polish);
     #[cfg(test)]
     if !linear {
-        hooks::record_initial_guess(x_init);
+        hooks::record_initial_guess(&x_init);
     }
     let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { NEWTON_MAX };
-    let mut x = x_init.to_vec();
+    let mut x = x_init;
     if !linear {
         limit(&mut x, None);
     }
@@ -898,7 +898,7 @@ mod tests {
                 scale[0] = 0.0;
             };
             // Nonlinear in name: iteration 1 steps 10 V, iteration 2 steps 0.
-            let (r, _) = solve_checked_on(1, 1, &[0.0], false, polish, None, &[0], stamp, |_, _| false, currents).unwrap();
+            let (r, _) = solve_checked_on(1, 1, vec![0.0], false, polish, None, &[0], stamp, |_, _| false, currents).unwrap();
             assert!(r.converged && (r.x[0] - 10.0).abs() < 1e-12);
             assert_eq!(r.iterations, 2 + u32::from(polish));
             assert_eq!(checks.get(), 0, "polish {polish}: a 0 V step was KCL checked");
@@ -942,7 +942,7 @@ mod tests {
                     checks.set(checks.get() + 1);
                     scale[0] = id(x[0]).abs();
                 };
-                let (checked, _) = solve_checked_on(1, 1, &x0, false, true, None, &[0], stamp, |_, _| false, currents).unwrap();
+                let (checked, _) = solve_checked_on(1, 1, x0.to_vec(), false, true, None, &[0], stamp, |_, _| false, currents).unwrap();
                 let (plain, _) = solve_keeping_factors_on(1, 1, &x0, false, true, None, stamp).unwrap();
                 assert!(checked.converged && plain.converged);
                 let mut residual = |x: f64| {
