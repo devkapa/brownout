@@ -164,6 +164,34 @@ describe("a transistor latch set by buttons", () => {
     }
   });
 
+  it("remembers through a load that is hard to solve, or cannot be", () => {
+    // A NAND latch getting its first power keeps the load's plain first solve from converging.
+    const nands = part("u", "74ls00", "1a 1b 1y 2a 2b 2y gnd 3y 3a 3b 4y 4a 4b vcc".split(" "));
+    const beside = (pressed: LatchOptions["pressed"], powered: boolean, clash = false): SimCircuit => {
+      const extra = [nands, part("power", "push_button", ["a", "b"], { closed: powered ? 1 : 0 })];
+      // Two ideal sources of different voltage across each other have no solution.
+      if (clash) extra.push(part("clash", "voltage_source", ["pos", "neg"], { voltage: 3 }));
+      const circuit = latch({ pressed, extra });
+      circuit.wires.push(
+        wire("v.pos", "power.a"), wire("power.b", "u.vcc"), wire("v.neg", "u.gnd"), wire("v.pos", "u.1a"), wire("v.pos", "u.2a"),
+        wire("u.1y", "u.2b"), wire("u.2y", "u.1b"), ...(clash ? [wire("clash.pos", "v.pos"), wire("clash.neg", "v.neg")] : []),
+      );
+      return circuit;
+    };
+    for (const [pressed, side] of [["off1", "q2"], ["off2", "q1"]] as const) {
+      const runs = through("bjt_npn", [beside(pressed, false), beside(null, false), beside(null, true), beside(null, false), beside(null, true)]);
+      expect(runs).toEqual(runs.map(() => [side]));
+
+      const runner = new HeadlessRunner();
+      runner.load(beside(pressed, false));
+      runner.load(beside(null, false));
+      runner.load(beside(null, false, true));
+      expect(runner.engine.lastConverged).toBe(false);
+      runner.load(beside(null, false));
+      expect(on(runner, "bjt_npn")).toEqual([side]);
+    }
+  });
+
   it("forgets when its supply goes away, and powers up on the side it always does", () => {
     for (const pair of [[1_000, 1_000], [1_500, 1_000], [1_000, 1_500]] as [number, number][]) {
       const fresh = new HeadlessRunner();

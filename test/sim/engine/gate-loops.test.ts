@@ -462,6 +462,31 @@ describe("a loop with no stable state shows its average", () => {
   });
 });
 
+describe("a loop its capacitor slows by no more than its gates do", () => {
+  it.each([10e-12, 20e-12, 30e-12])("is still simulated: two inverters, 1 kohm and %f F", (capacitance) => {
+    const runner = new HeadlessRunner();
+    runner.load(board(
+      [part("u", "74hc14"), ohms("r", 1e3), part("c", "capacitor", { capacitance }), ohms("rs", 10e3)],
+      [["u.1y", "u.2a"], ["u.1y", "r.a"], ["r.b", "c.a"], ["u.2y", "c.b"], ["c.a", "rs.a"], ["rs.b", "u.1a"]],
+    ));
+    const rises: number[] = [];
+    let last = "";
+    runner.run({
+      durationS: 4e-6,
+      onSample: ({ simTime }) => {
+        const now = bits(runner.engine, "u.1y");
+        if (last === "0" && now === "1") rises.push(simTime);
+        last = now;
+      },
+    });
+    // 60 ns of gate delay a cycle, 15 ns at each of four moves, and the capacitor's share on top.
+    const period = (rises.at(-1)! - rises[0]!) / (rises.length - 1);
+    expect(period).toBeGreaterThan(60e-9);
+    expect(period).toBeLessThan(75e-9);
+    expect(runner.engine.getWarnings()).toEqual({});
+  });
+});
+
 describe("a loop with no stable state, when something else touches it", () => {
   const clamped = (base: Component): SimCircuit => ring(3, "74ls04", [base, ohms("rb", 1e3), part("q", "bjt_npn")], [
     ["base.neg", "vcc.neg"], ["base.pos", "rb.a"], ["rb.b", "q.b"], ["q.e", "vcc.neg"], ["q.c", "u.1a"],

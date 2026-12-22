@@ -135,7 +135,7 @@ Included:
   something else moves its nets. A few contrived loops that would find a stable
   state only by a lucky order of moves are shown as averages too. A loop timed
   by a capacitor, such as a Schmitt-trigger RC oscillator, is simulated in
-  full.
+  full, unless its capacitors add less than about a tenth of the gates' delay.
 - A true DC operating point (`dcOperatingPoint()`) with a gmin-stepping,
   source-stepping, and pseudo-transient rescue ladder for hard nonlinear
   startups.

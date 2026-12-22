@@ -383,6 +383,30 @@
           "kinds": [],
           "reason": "Tests the settling rule on its own; builds no circuit.",
           "disposition": "engine-independent"
+        },
+        {
+          "describe": "a loop its capacitor slows by no more than its gates do",
+          "name": "is still simulated: two inverters, 1 kohm and 1e-11 F",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins where this engine's average for free-running gate loops stops applying.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop its capacitor slows by no more than its gates do",
+          "name": "is still simulated: two inverters, 1 kohm and 2e-11 F",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins where this engine's average for free-running gate loops stops applying.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a loop its capacitor slows by no more than its gates do",
+          "name": "is still simulated: two inverters, 1 kohm and 3e-11 F",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins where this engine's average for free-running gate loops stops applying.",
+          "disposition": "classic-internal"
         }
       ]
     },
@@ -759,6 +783,30 @@
           "status": "classic-only",
           "kinds": [],
           "reason": "The core still freezes an unpowered chip and brings it back as it was (core/README.md, sequential point 3); this engine clears it.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a chip whose supply does not really go away",
+          "name": "keeps its count when a button hands the rail from a battery to a bench supply",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins when this engine clears a chip's state; the core still freezes an unpowered chip and brings it back as it was (core/README.md, sequential point 3).",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a chip whose supply does not really go away",
+          "name": "keeps a flip-flop set when a Pico's regulator takes the rail over from another supply",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins when this engine clears a chip's state; the core still freezes an unpowered chip and brings it back as it was (core/README.md, sequential point 3).",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a chip whose supply does not really go away",
+          "name": "wakes from a sag as it was, however slowly the supply comes back",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Pins when this engine clears a chip's state; the core still freezes an unpowered chip and brings it back as it was (core/README.md, sequential point 3).",
           "disposition": "classic-internal"
         }
       ]
@@ -1305,6 +1353,23 @@
           "name": "solves exactly as a new circuit does when only one side is possible",
           "status": "not-yet",
           "kinds": [
+            "bjt_npn",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers through a load that is hard to solve, or cannot be",
+          "status": "not-yet",
+          "kinds": [
+            "74ls00",
             "bjt_npn",
             "push_button",
             "resistor",

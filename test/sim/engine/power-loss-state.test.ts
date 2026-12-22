@@ -181,3 +181,88 @@ describe("a 555 that loses its supply", () => {
     }
   });
 });
+
+describe("a chip whose supply does not really go away", () => {
+  const generic = (id: string, kind: string, pins: string, params: Record<string, number>): Component =>
+    ({ id, kind, pins: pins.split(" ").map((pin) => ({ id: pin })), params });
+  const wires = (links: string[]) => links.map((link) => {
+    const [from, to] = link.split(" ") as [string, string];
+    const [a, ap] = from.split("."), [b, bp] = to.split(".");
+    return { from_component: a!, from_pin: ap!, to_component: b!, to_pin: bp! };
+  });
+  const clock = part("clk", "pulse_gen", { v1: 0, v2: 3.3, td: 1e-4, tr: 1e-7, tf: 1e-7, pw: 1e-4, per: 10 });
+
+  it("keeps its count when a button hands the rail from a battery to a bench supply", () => {
+    // The supply had let go of the rail, and switches back on only after the load's first solve, which reads 0 V.
+    const circuit = (closed: number): SimCircuit => ({
+      components: [
+        generic("psu", "bench_psu", "pos neg", { voltage: 5, iLimit: 1 }),
+        part("battery", "voltage_source", { voltage: 5.4 }),
+        generic("button", "push_button", "a b", { closed }),
+        part("c", "74ls161"),
+        clock,
+      ],
+      wires: wires([
+        "psu.neg battery.neg", "battery.pos button.a", "button.b psu.pos", "psu.pos c.vcc", "psu.neg c.gnd", "clk.pos c.clk",
+        "clk.neg psu.neg", ...["/clr", "/load", "enp", "ent"].map((pin) => `psu.pos c.${pin}`), ...["a", "b", "c", "d"].map((pin) => `psu.neg c.${pin}`),
+      ]),
+    });
+    const runner = new HeadlessRunner();
+    runner.load(circuit(1));
+    runner.run({ durationS: 1e-3 });
+    expect(runner.engine.getIcState("c")!.count).toBe(1);
+    runner.load(circuit(0));
+    expect(runner.engine.getIcState("c")!.count).toBe(1);
+    runner.run({ durationS: 1e-3 });
+    expect(runner.engine.getIcState("c")!.count).toBe(1);
+  });
+
+  it("keeps a flip-flop set when a Pico's regulator takes the rail over from another supply", () => {
+    // The regulator switches on after the step in which the other supply has gone, and that step reads 0 V.
+    const circuit: SimCircuit = {
+      components: [
+        generic("pico", "raspberry_pi_pico", "3v3 gnd vbus vsys gp0", { vcc: 3.3 }),
+        part("other", "pulse_gen", { v1: 4.4, v2: 0, td: 1e-3, tr: 1e-5, tf: 1e-5, pw: 1e-3, per: 10 }),
+        generic("diode", "diode", "a k", { Is: 1e-9, n: 1 }),
+        generic("load", "resistor", "a b", { resistance: 1e3 }),
+        part("c", "74hc74"),
+        clock,
+      ],
+      wires: wires([
+        "pico.gnd other.neg", "other.pos diode.a", "diode.k pico.3v3", "pico.3v3 load.a", "load.b pico.gnd", "clk.pos c.clk1", "clk.neg pico.gnd",
+        "pico.gnd c.gnd", "pico.gnd c.d2", "pico.gnd c.clk2", ...["vcc", "clr1_n", "pre1_n", "clr2_n", "pre2_n", "d1"].map((pin) => `pico.3v3 c.${pin}`),
+      ]),
+    };
+    const runner = new HeadlessRunner();
+    runner.load(circuit);
+    for (const until of [0.9e-3, 1.5e-3, 2.9e-3]) {
+      runner.run({ durationS: until - runner.engine.simTime });
+      expect(runner.engine.getIcState("c")!.q1).toBe(1);
+    }
+  });
+
+  it("wakes from a sag as it was, however slowly the supply comes back", () => {
+    // A reset NAND latch clocking a flip-flop from the output that is LOW, and one from the output that is HIGH.
+    for (const [clockedBy, rises] of [["1y", 0], ["2y", 1]] as const) {
+      for (const [ramp, h] of [[20e-3, 1e-5], [20e-3, 1e-4], [1e-3, 1e-6], [1e-3, 1e-5]] as const) {
+        const circuit = board(part("c", "74ls00"), 3.5, "1a 2a", "", [
+          ["c.1y", "c.2b"], ["c.2y", "c.1b"], [`c.${clockedBy}`, "ff.clk1"], ["ff.q1_n", "ff.d1"], ["on.pos", "ff.vcc"], ["on.neg", "ff.gnd"],
+          ["on.pos", "ff.clr1_n"], ["on.pos", "ff.pre1_n"], ["on.pos", "ff.clr2_n"], ["on.pos", "ff.pre2_n"], ["on.neg", "ff.d2"], ["on.neg", "ff.clk2"],
+        ]);
+        circuit.components = circuit.components.map((comp) => (comp.id === "supply" ? sagging(3.5, ramp) : comp));
+        circuit.components.push(part("ff", "74hc74"));
+        const engine = new SimEngine();
+        engine.load(circuit);
+        const { icState } = (engine as unknown as { state: { icState: Map<string, Record<string, number>> } }).state;
+        const reset = { "delay:1y": 0, "delay:2y": 1 };
+        icState.set("c", { ...icState.get("c"), ...reset });
+        engine.step(1e-6);
+        const before = engine.getIcState("ff")!.q1!;
+        while (engine.simTime < 2e-3 + 2 * ramp + 1e-4) engine.step(h);
+        expect(engine.getIcState("c")).toMatchObject(reset);
+        // Its outputs go off and come on again, which is one rise of the HIGH one and none of the LOW one.
+        expect(Math.abs(engine.getIcState("ff")!.q1! - before)).toBe(rises);
+      }
+    }
+  });
+});

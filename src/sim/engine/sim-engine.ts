@@ -941,6 +941,9 @@ const GATE_RACE_FLIPS = 4;
 /** Flips to sit out after a check that found no such loop, for a gate clocked at its own speed limit. */
 const GATE_RACE_BACKOFF = 64;
 
+/** Part of a gate delay within which a loop's capacitors must follow for the gates alone to time it. */
+const GATE_LOOP_STORAGE_SHARE = 0.1;
+
 interface GateLoopGuard {
   readonly levels: string;
   readonly volts: readonly number[];
@@ -2097,6 +2100,12 @@ export class SimEngine {
   private _powerReadings: Map<string, PowerReadings> | null = null;
   // Power that _solveHoldingUnholdableOff holds parts at, in place of their readings.
   private _heldPower: Map<string, boolean> | null = null;
+  // Chips below their FORGET_LEVELS_V in the commit under way (see _losePower).
+  private _lostPower: SimComponent[] = [];
+  // The iterate the last Newton solve was stamped at.
+  private _stampedX: Float64Array | null = null;
+  // The supply-gated parts and their supply nodes; compiled by load().
+  private _gatedSupplies: { comp: SimComponent; vcc: number; gnd: number }[] = [];
   private _combinationalComponents: SimComponent[] = [];
   // outputKey -> flips of a gate output since the gates were last at rest.
   // Empty most of the time.
@@ -2149,6 +2158,8 @@ export class SimEngine {
   // During load()'s first solves of a circuit with regenerative loops: the
   // voltage each net's pins had before the load, by net id. Null otherwise.
   private _netVBeforeLoad: Map<string, number> | null = null;
+  // The pins' voltages before the last load, if that load found no solution. Null otherwise.
+  private _pinVBeforeFailedLoad: Map<string, number> | null = null;
   // What each node is tied to: ground (-1), or its emitter for a base or a
   // collector in a regenerative loop, as a transistor's own capacitances are.
   // Tied to ground, a PNP pair on the positive rail would be driven on, hard,
@@ -3136,13 +3147,20 @@ export class SimEngine {
     // we can build the old net-pair → state index below.
     const oldCircuit = this.circuit;
     const oldNets = this.nets;
-    const oldNetV = this.netV;
+    // A load that failed left no voltages of its own, so the ones from before it still stand.
+    const failedBefore = this._pinVBeforeFailedLoad !== null && Object.keys(this.netV).length <= 1;
+    const pinVBefore = failedBefore ? this._pinVBeforeFailedLoad! : this._pinVoltages(oldNets, this.netV);
 
     this.circuit = circuit;
     this.nets = buildNets(circuit);
     this._buildMatrix();
     this._compileRuntimeMetadata(circuit);
     this._compileTieReferences();
+    this._stampedX = null;
+    this._gatedSupplies = circuit.components.filter((component) => SUPPLY_GATED_KINDS.has(component.kind)).flatMap((comp) => {
+      const { vccPin, gndPin } = supplyPinsForComponent(comp);
+      return vccPin && gndPin ? [{ comp, vcc: this._pinNode(comp.id, vccPin), gnd: this._pinNode(comp.id, gndPin) }] : [];
+    });
     // Ideal voltage-source branches that share one node pair: a singular
     // system unless one of them has a series resistance (see bench_psu).
     this._parallelIdealSourceIds = new Set();
@@ -3711,6 +3729,24 @@ export class SimEngine {
     // missing_flyback whose diode has since been added drops here, and a
     // newly switched winding latches (and is announced) here.
     this._evaluateStaticWarnings();
+    this._netVBeforeLoad = this._regenerativeLoops.length > 0 && oldCircuit ? this._carryNetV(pinVBefore) : null;
+    try {
+      this._solveLoadSeed(hadFreeRunningGates);
+    } finally {
+      this._netVBeforeLoad = null;
+      this._pinVBeforeFailedLoad = this.lastConverged ? null : pinVBefore;
+    }
+    // Sparse-backend pattern watermark at the load boundary. Any engine that
+    // loads this circuit walks the identical seed/rescue code path and
+    // discovers the identical slot sequence, so this watermark is the one
+    // pattern state a snapshot-restored twin is guaranteed to share. The
+    // dcOperatingPoint ladder truncates back to it (see there for why).
+    this._mnaLoadPatternWatermark = this.mna.patternCheckpoint?.();
+    this._routeI2cBuses(circuit);
+  }
+
+  /** load()'s first solve, with its second tries, leaving the capacitors and inductors as they were authored. */
+  private _solveLoadSeed(hadFreeRunningGates: boolean): void {
     const initializedCaps = new Map(this.state.caps);
     const initializedInds = new Map(this.state.inds);
     // The 1 ps seed's post-solve update would replace the carried trap
@@ -3719,8 +3755,6 @@ export class SimEngine {
     // _beNextStep anyway, and its accepted update refreshes both maps.
     const initializedCapsI = new Map(this.state.capsI);
     const initializedIndsV = new Map(this.state.indsV);
-    this._picoRegimeFlipped = false;
-    this._netVBeforeLoad = this._regenerativeLoops.length > 0 && oldCircuit ? this._carryNetV(oldNets, oldNetV) : null;
     this._solve(1e-12);
     // A Pico regulator's or a bench supply's let-go regime is decided on a
     // converged solve, so a supply back-feeding it is only seen after the
@@ -3731,14 +3765,12 @@ export class SimEngine {
       const psuSwitches = this._lastX ? this._benchPsuSwitches(this._lastX) : [];
       if (!this._picoRegimeFlipped && psuSwitches.length === 0) break;
       for (const { comp, want } of psuSwitches) setBenchPsuSinkRegime(this._deviceCtx, comp, want);
-      this._picoRegimeFlipped = false;
       this.state.caps = new Map(initializedCaps);
       this.state.inds = new Map(initializedInds);
       this.state.capsI = new Map(initializedCapsI);
       this.state.indsV = new Map(initializedIndsV);
       this._solve(1e-12);
     }
-    this._netVBeforeLoad = null;
     // Wave A3 rescue, gated on the single lastConverged check. Limiter-free
     // circuits take a bit-identical path through this seed; the one
     // deliberate exception is the pnjlim acceptance guard inside the Newton
@@ -3761,17 +3793,12 @@ export class SimEngine {
       this.state.indsV = new Map(initializedIndsV);
       this._solve(DC_OP_COMPANION_H);
     }
+    // Not after each solve: the first can read 0 V until the next pass switches a supply on.
+    if (this.lastConverged) this._forgetLostPower();
     this.state.caps = initializedCaps;
     this.state.inds = initializedInds;
     this.state.capsI = initializedCapsI;
     this.state.indsV = initializedIndsV;
-    // Sparse-backend pattern watermark at the load boundary. Any engine that
-    // loads this circuit walks the identical seed/rescue code path and
-    // discovers the identical slot sequence, so this watermark is the one
-    // pattern state a snapshot-restored twin is guaranteed to share. The
-    // dcOperatingPoint ladder truncates back to it (see there for why).
-    this._mnaLoadPatternWatermark = this.mna.patternCheckpoint?.();
-    this._routeI2cBuses(circuit);
   }
 
   /**
@@ -6757,13 +6784,27 @@ export class SimEngine {
   }
 
   /**
-   * A committed solve found this digital chip unpowered. Once its supply is
-   * below its FORGET_LEVELS_V, or has no way back to the chip, its latches,
-   * counters, registers and memory forget what they held.
+   * A committed solve found this digital chip unpowered. If its supply is
+   * below its FORGET_LEVELS_V, or has no way back to the chip, _forgetLostPower
+   * follows.
    */
   private _losePower(comp: SimComponent, power: IcPowerInfo): void {
     const forgetLevel = FORGET_LEVELS_V.find(([prefix]) => comp.kind.startsWith(prefix))?.[1] ?? 0;
-    if (power.vSupply >= forgetLevel && !this._noSupplyReturnIds.has(comp.id)) return;
+    if (power.vSupply < forgetLevel || this._noSupplyReturnIds.has(comp.id)) this._lostPower.push(comp);
+  }
+
+  /**
+   * Clear the chips the last solve found without power, unless a Pico's
+   * regulator takes over from another supply after it: that one solve can
+   * read 0 V on a rail that never really drops.
+   */
+  private _forgetLostPower(): void {
+    if (this._picoRegimeFlipped) return;
+    for (const comp of this._lostPower) this._forgetState(comp);
+  }
+
+  /** The latches, counters, registers and memory of a chip that lost its power go back to their power-up values. */
+  private _forgetState(comp: SimComponent): void {
     if (comp.kind === "ne555") {
       if (this.state.ne555s.get(comp.id)?.outHigh === false) this.state.ne555s.set(comp.id, { outHigh: true });
       return;
@@ -7387,6 +7428,8 @@ export class SimEngine {
   private _solve(h: number, holdUnholdableOff = false): void {
     this._refreshStaticStampBaseIfNeeded();
     this.electricalSolveCount += 1;
+    this._lostPower.length = 0;
+    this._picoRegimeFlipped = false;
     const started = nowMs();
     if (this.mna.size === 0) {
       this.netV = { gnd: 0 };
@@ -7458,6 +7501,15 @@ export class SimEngine {
         heldOff = true;
       }
     }
+    if (!this.lastConverged && holdUnholdableOff) {
+      const started = this._startGateLoops(h, xInit);
+      if (started) {
+        x = started;
+        this.lastConverged = true;
+        // The balance check below reads the factorization in this.mna.
+        if (this._hasTransistors) x = this._runNewton(h, x).x;
+      }
+    }
     // Operating-point solves have a stability screen of their own, and a step
     // solved with a part held off left no factorization in this.mna to read.
     if (this._hasTransistors && !this._dcPhysicalTimeHold && !heldOff) {
@@ -7479,13 +7531,6 @@ export class SimEngine {
         }
       }
     }
-    if (!this.lastConverged && holdUnholdableOff) {
-      const started = this._startGateLoops(h, xInit);
-      if (started) {
-        x = started;
-        this.lastConverged = true;
-      }
-    }
     // Includes the fallback's probes and held-off solve, accepted or not: the
     // host paid for them as part of this attempt.
     this.lastSolveUs = Math.max(0, (nowMs() - started) * 1000);
@@ -7496,6 +7541,7 @@ export class SimEngine {
     if (!this.lastConverged) return;
 
     try {
+      this._holdLateStarters(x);
       // Extract net voltages from solution
       const netV: Record<string, number> = { gnd: 0 };
       for (const [netId, row] of this.nodeIdx) {
@@ -7533,10 +7579,30 @@ export class SimEngine {
       for (const comp of this._mcuComponents) {
         if (isUsb3v3BoardKind(comp.kind)) this._commitPicoRegulatorRegime(comp, x);
       }
+      // A load decides once its last solve is in (_solveLoadSeed).
+      if (this._stepStart !== null) this._forgetLostPower();
     } finally {
       // A part held unpowered stays held through its own step's commit, so
       // its digital state, currents and heat agree with the stamps solved.
       this._heldPower = null;
+    }
+  }
+
+  /**
+   * A supply that creeps up to a chip's power-on level moves less in a step
+   * than Newton's tolerance, so the solution can read the chip powered while
+   * its last stamps, a hair below, left its outputs undriven. Its commit would
+   * take those outputs, and whatever they feed, for LOW. Such a chip stays
+   * unpowered through this commit and starts with the next step.
+   */
+  private _holdLateStarters(x: Float64Array): void {
+    const stamped = this._stampedX;
+    if (stamped === null || stamped.length !== x.length) return;
+    for (const { comp, vcc, gnd } of this._gatedSupplies) {
+      if (this._vAt(x, vcc) - this._vAt(x, gnd) <= this._vAt(stamped, vcc) - this._vAt(stamped, gnd)) continue;
+      if (this._icPowerInfo(comp, stamped).powered || !this._icPowerInfo(comp, x).powered) continue;
+      this._heldPower ??= new Map();
+      this._heldPower.set(comp.id, false);
     }
   }
 
@@ -7566,6 +7632,7 @@ export class SimEngine {
       clear: () => this.mna.resetToBase(),
       stamp: (xGuess) => {
         this._junctionLimitedThisIteration = false;
+        this._stampedX = xGuess;
         this._stampAll(h, xGuess);
       },
       solve: () => this.mna.solve(),
@@ -7751,16 +7818,18 @@ export class SimEngine {
     return this._onScratchMatrix(() => this._hasGrowingMode(h, x, x, 0, sign, loops));
   }
 
+  /** The voltage at every connected pin, by `component\0pin`. */
+  private _pinVoltages(nets: readonly Net[], netV: Readonly<Record<string, number>>): Map<string, number> {
+    return new Map(nets.flatMap((net) => net.pins.map(([comp, pin]) => [`${comp}\0${pin}`, netV[net.id] ?? 0] as const)));
+  }
+
   /**
    * The voltage each net of the circuit being loaded had before the load: the
    * mean over its pins that were on a net then, so a net two nets were joined
    * into starts between them. Nets of new pins alone are left out. Null when
    * nothing was up around the regenerative loops: they start as on a new board.
    */
-  private _carryNetV(oldNets: readonly Net[], oldNetV: Readonly<Record<string, number>>): Map<string, number> | null {
-    const pinV = new Map(
-      oldNets.flatMap((net) => net.pins.map(([comp, pin]) => [`${comp}\0${pin}`, oldNetV[net.id] ?? 0] as const)),
-    );
+  private _carryNetV(pinV: ReadonlyMap<string, number>): Map<string, number> | null {
     const carried = new Map<string, number>();
     for (const net of this.nets) {
       const known = net.pins.flatMap(([comp, pin]) => pinV.get(`${comp}\0${pin}`) ?? []);
@@ -7778,7 +7847,9 @@ export class SimEngine {
    * holds its side in nothing but its voltages. So the circuit is also let
    * move from the voltages before the load (_settleSwitching), and where that
    * ends elsewhere, it is where the real one goes. Where it ends at x, x
-   * itself is returned, the same to the last bit as on a new board.
+   * itself is returned, the same to the last bit as on a new board. The gates'
+   * own nets start at x: a chip has just come up with its power there, and its
+   * gates may have found their levels only in the solve of x.
    */
   private _keepTransistorSides(
     h: number,
@@ -7789,6 +7860,14 @@ export class SimEngine {
     const start = xInit.slice();
     for (const [netId, row] of this.nodeIdx) {
       if (row >= 0 && row < this.nodeCount) start[row] = before.get(netId) ?? 0;
+    }
+    if (this.lastConverged) {
+      for (const comp of this._combinationalComponents) {
+        for (const pin of comp.pins) {
+          const node = this._pinNode(comp.id, pin.id);
+          if (node >= 0) start[node] = x[node]!;
+        }
+      }
     }
     const settled = this._settleSwitching(h, start, (end) =>
       !this.lastConverged || this._regenerativeLoops.flat().some((comp) => comp.pins.some((pin) => {
@@ -7874,7 +7953,7 @@ export class SimEngine {
 
   /**
    * Runs solves on a matrix of their own, so this.mna keeps its pattern and
-   * pivot history. The regimes supplies chose in them are dropped, unless
+   * pivot history. What they noted about their stamps is dropped, unless
    * `accept` says the result is the step's: the commit reads them.
    */
   private _onScratchMatrix<T>(run: () => T, accept: (result: T) => boolean = () => false): T {
@@ -7885,6 +7964,7 @@ export class SimEngine {
     const entryClamps = new Set(this._currentLimitEntryClamps);
     const headroomTried = new Set(this._regulatorHeadroomBranchTried);
     const headroom = new Map(this._regulatorHeadroomSelections);
+    const stampedX = this._stampedX;
     let accepted = false;
     try {
       this.mna = createLinearSystem(realMna.size);
@@ -7902,6 +7982,7 @@ export class SimEngine {
         this._currentLimitEntryClamps = entryClamps;
         this._regulatorHeadroomBranchTried = headroomTried;
         this._regulatorHeadroomSelections = headroom;
+        this._stampedX = stampedX;
       }
     }
   }
@@ -8076,8 +8157,8 @@ export class SimEngine {
    * arrives at once. With no such loop, all keep their levels and pending
    * changes.
    *
-   * Capacitors move over one gate delay from their present charge, so a loop
-   * they slow down to more than its gates' own delay is left to run as it is.
+   * Capacitors move over a small part of one gate delay from their present
+   * charge, so a loop they slow down by more than that is left to run as it is.
    *
    * With a loop free-running already, and nothing changed around it, only the
    * other gates are judged, with that loop standing still as it does in the
@@ -8091,7 +8172,7 @@ export class SimEngine {
     if (!keepRunning) this._freeRunningGates = null;
     const comps = this._combinationalComponents;
     const delay = Math.max(DC_OP_COMPANION_H, ...comps.map(propagationDelayForComponent));
-    const relaxed = this._onScratchMatrix(() => this._relaxGateLoops(comps, delay, h, x, true));
+    const relaxed = this._onScratchMatrix(() => this._relaxGateLoops(comps, delay * GATE_LOOP_STORAGE_SHARE, h, x, true));
     if (relaxed === null) return true;
     if (relaxed.freeRunning.size > 0) {
       if (keepRunning) return false;
@@ -8104,7 +8185,7 @@ export class SimEngine {
     if (relaxed.loop.size === 0 && (keepRunning || running === null)) return true;
     for (const comp of comps) {
       const st = this.state.icState.get(comp.id);
-      if (!st) continue;
+      if (!st || !this._icPowerInfo(comp, x).powered) continue;
       const next = { ...st };
       for (const { id: pinId } of icPinMap(comp.kind)) {
         const key = outputKey(comp.id, pinId);
