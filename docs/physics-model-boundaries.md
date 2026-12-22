@@ -168,7 +168,9 @@ Included:
   latch). The switch itself is instantaneous for BJTs, which have no junction
   capacitance; where it ends, and which side a mismatched pair falls to, is
   found with an equal small capacitance on every node. An exactly matched pair
-  falls to a fixed side instead of resting on its balance point. Such pairs are
+  falls to a fixed side instead of resting on its balance point. After an edit
+  or a button press the pair goes on from the voltages it had, so a latch keeps
+  the side it was set to until its supply goes away. Such pairs are
   found in the wiring: loops of two to four transistors, each driving the next
   through at most three passive parts in a row, with no more than four pins on a
   net between two parts or on an emitter's net that carries the signal. A loop

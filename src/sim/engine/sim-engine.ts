@@ -927,6 +927,10 @@ const SWITCHING_NEWTON_MAX_ITER = 15;
 // nanoamperes, and no resistor on a board gives it any gain.
 const BJT_NO_GAIN_VBE = 0.3;
 
+// Two solutions of a loop's voltages this close (V) are the same one: far
+// above what two Newton paths to it differ by, far below a transistor's swing.
+const SAME_SIDE_V = 0.01;
+
 /**
  * Once an output has flipped this many times without the gates coming to rest
  * in between (_noteGateFlip), they are checked for a loop in which every gate
@@ -2142,6 +2146,9 @@ export class SimEngine {
   // While _settleSwitching or _isUnstableBalance solves: a conductance tying
   // every node (one value per node) to its voltage in x. Null otherwise.
   private _nodeTie: { g: Float64Array; x: Float64Array } | null = null;
+  // During load()'s first solves of a circuit with regenerative loops: the
+  // voltage each net's pins had before the load, by net id. Null otherwise.
+  private _netVBeforeLoad: Map<string, number> | null = null;
   // What each node is tied to: ground (-1), or its emitter for a base or a
   // collector in a regenerative loop, as a transistor's own capacitances are.
   // Tied to ground, a PNP pair on the positive rail would be driven on, hard,
@@ -3129,6 +3136,7 @@ export class SimEngine {
     // we can build the old net-pair → state index below.
     const oldCircuit = this.circuit;
     const oldNets = this.nets;
+    const oldNetV = this.netV;
 
     this.circuit = circuit;
     this.nets = buildNets(circuit);
@@ -3712,6 +3720,7 @@ export class SimEngine {
     const initializedCapsI = new Map(this.state.capsI);
     const initializedIndsV = new Map(this.state.indsV);
     this._picoRegimeFlipped = false;
+    this._netVBeforeLoad = this._regenerativeLoops.length > 0 && oldCircuit ? this._carryNetV(oldNets, oldNetV) : null;
     this._solve(1e-12);
     // A Pico regulator's or a bench supply's let-go regime is decided on a
     // converged solve, so a supply back-feeding it is only seen after the
@@ -3729,6 +3738,7 @@ export class SimEngine {
       this.state.indsV = new Map(initializedIndsV);
       this._solve(1e-12);
     }
+    this._netVBeforeLoad = null;
     // Wave A3 rescue, gated on the single lastConverged check. Limiter-free
     // circuits take a bit-identical path through this seed; the one
     // deliberate exception is the pnjlim acceptance guard inside the Newton
@@ -7451,7 +7461,9 @@ export class SimEngine {
     // Operating-point solves have a stability screen of their own, and a step
     // solved with a part held off left no factorization in this.mna to read.
     if (this._hasTransistors && !this._dcPhysicalTimeHold && !heldOff) {
-      if (this.lastConverged) {
+      if (this._netVBeforeLoad !== null) {
+        x = this._keepTransistorSides(h, x, xInit, this._netVBeforeLoad);
+      } else if (this.lastConverged) {
         if (!this._isUnstableBalance(h, x)) this._stuckOnBalance = false;
         else if (!this._stuckOnBalance) {
           const settled = this._settleSwitching(h, xInit);
@@ -7739,6 +7751,55 @@ export class SimEngine {
     return this._onScratchMatrix(() => this._hasGrowingMode(h, x, x, 0, sign, loops));
   }
 
+  /**
+   * The voltage each net of the circuit being loaded had before the load: the
+   * mean over its pins that were on a net then, so a net two nets were joined
+   * into starts between them. Nets of new pins alone are left out. Null when
+   * nothing was up around the regenerative loops: they start as on a new board.
+   */
+  private _carryNetV(oldNets: readonly Net[], oldNetV: Readonly<Record<string, number>>): Map<string, number> | null {
+    const pinV = new Map(
+      oldNets.flatMap((net) => net.pins.map(([comp, pin]) => [`${comp}\0${pin}`, oldNetV[net.id] ?? 0] as const)),
+    );
+    const carried = new Map<string, number>();
+    for (const net of this.nets) {
+      const known = net.pins.flatMap(([comp, pin]) => pinV.get(`${comp}\0${pin}`) ?? []);
+      if (known.length > 0) carried.set(net.id, known.reduce((sum, v) => sum + v, 0) / known.length);
+    }
+    const up = this._regenerativeLoops.flat().some((comp) =>
+      comp.pins.some((pin) => Math.abs(pinV.get(`${comp.id}\0${pin.id}`) ?? 0) > SAME_SIDE_V),
+    );
+    return up ? carried : null;
+  }
+
+  /**
+   * load()'s first solve x, when the board had transistors in a loop. Every
+   * button press is a load, solved from zero volts, and a transistor latch
+   * holds its side in nothing but its voltages. So the circuit is also let
+   * move from the voltages before the load (_settleSwitching), and where that
+   * ends elsewhere, it is where the real one goes. Where it ends at x, x
+   * itself is returned, the same to the last bit as on a new board.
+   */
+  private _keepTransistorSides(
+    h: number,
+    x: Float64Array,
+    xInit: Float64Array,
+    before: ReadonlyMap<string, number>,
+  ): Float64Array {
+    const start = xInit.slice();
+    for (const [netId, row] of this.nodeIdx) {
+      if (row >= 0 && row < this.nodeCount) start[row] = before.get(netId) ?? 0;
+    }
+    const settled = this._settleSwitching(h, start, (end) =>
+      !this.lastConverged || this._regenerativeLoops.flat().some((comp) => comp.pins.some((pin) => {
+        const node = this._pinNode(comp.id, pin.id);
+        return Math.abs(this._vAt(end, node) - this._vAt(x, node)) > SAME_SIDE_V;
+      })));
+    if (!settled) return x;
+    this.lastConverged = true;
+    return settled;
+  }
+
   private _compileTieReferences(): void {
     const reference = new Int32Array(this.nodeCount).fill(-1);
     const claimed = new Set<number>();
@@ -7876,9 +7937,13 @@ export class SimEngine {
    * built in. The growing difference between two halves then falls to the same
    * side on every run and on both matrix backends.
    *
-   * Returns null when no stable solution is found.
+   * Returns null when no stable solution is found, or `wanted` turns it down.
    */
-  private _settleSwitching(h: number, xInit: Float64Array): Float64Array | null {
+  private _settleSwitching(
+    h: number,
+    xInit: Float64Array,
+    wanted: (x: Float64Array) => boolean = () => true,
+  ): Float64Array | null {
     const march = (): Float64Array | null => {
       let x: Float64Array = xInit.map((v, row) => (row < this.nodeCount ? v + SWITCHING_NUDGE_V / (row + 1) : v));
       let g = SWITCHING_TIE_START_G;
@@ -7903,6 +7968,7 @@ export class SimEngine {
         }
         x = result.x;
         if (untied) {
+          if (!wanted(x)) return null;
           this.lastIters = result.iters;
           this.lastMatrixSingular = info.singular;
           this.lastMatrixIllConditioned = info.illConditioned;

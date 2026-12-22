@@ -1057,6 +1057,268 @@
       ]
     },
     {
+      "file": "test/sim/engine/transistor-latch-reload.test.ts",
+      "cases": [
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: bjt_npn, loads [1000,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: bjt_npn, loads [1500,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: bjt_npn, loads [1000,1500]",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: bjt_pnp, loads [1000,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_pnp",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: bjt_pnp, loads [1500,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_pnp",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: bjt_pnp, loads [1000,1500]",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_pnp",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: nmos, loads [1000,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: nmos, loads [1500,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: nmos, loads [1000,1500]",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: pmos, loads [1000,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "pmos",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: pmos, loads [1500,1000]",
+          "status": "not-yet",
+          "kinds": [
+            "pmos",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers which was pressed last: pmos, loads [1000,1500]",
+          "status": "not-yet",
+          "kinds": [
+            "pmos",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "remembers through an edit elsewhere on the board",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "forgets when its supply goes away, and powers up on the side it always does",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "keeps a blinker's beat while an unrelated button is pressed",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "a transistor latch set by buttons",
+          "name": "solves exactly as a new circuit does when only one side is possible",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "push_button",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "The core has no transistors yet (W3-T). When it gets them, a reload must start such a pair from the voltages it had, as classic does.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/wave3-passives.test.ts",
       "cases": [
         {
