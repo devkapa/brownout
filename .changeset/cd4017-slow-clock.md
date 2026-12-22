@@ -1,0 +1,5 @@
+---
+"brownout": patch
+---
+
+On the classic engine, a CD4017 counts a slow clock edge that the circuit makes once. Its CLOCK input has a Schmitt trigger on the real chip (TI SCHS027: unlimited clock rise and fall times), but the engine read it as a plain input, whose level between VIL and VIH is redrawn every 10 ms, so a clock slowed by an RC or a slow ramp could count one pulse two or more times. CLOCK now rises at 0.58 and re-arms at 0.38 of the supply and holds its level in between. TI publishes no thresholds for the CD4017; these are the typical ones of its CD40106B Schmitt inverter, in the catalog as `v_t_plus` and `v_t_minus`. A host with its own part catalog should add the same two values (2.9 and 1.9); without them the engine uses 2.7 and 1.6 at the nominal supply. Fast clocks that swing past VIL and VIH (0.3 and 0.7 of the supply) count exactly as before; a clock that stops between them, such as 3.3 V logic into a 5 V CD4017, is now read by these thresholds instead of at random. Not changed: a board pin wired straight to CLOCK with a capacitor on the same wire can still count more than once, and the Rust/WASM core still reads CLOCK as a plain input.

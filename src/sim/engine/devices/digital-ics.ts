@@ -1402,7 +1402,17 @@ export const cd4017Model: DeviceModel = {
     // An MCU's pulses inside its last step come first (see hc595Model).
     const replay = replay4017McuEdges(ctx, comp, x, power, committed);
     const st = replay?.state ?? committed;
-    const high = stepEndReader((pin) => ctx.logicHigh(comp, pin, x, power), replay?.feedbackPins, replay?.levels);
+    // CLK alone has a Schmitt trigger (SCHS027: "unlimited clock input pulse
+    // rise and fall times"): between its thresholds it holds its last level,
+    // so a slow solved edge counts once. That level is lastClk, which an MCU's
+    // edges may just have moved, so the trigger's state is seeded from it, not
+    // kept as a second copy; commit is false because lastClk is stored below.
+    ctx.state.icState.set(comp.id, { ...st, schmitt_clk: st.lastClk ?? 0 });
+    const high = stepEndReader(
+      (pin) => (pin === "clk" ? ctx.schmittLogicHigh(comp, pin, x, power, false) : ctx.logicHigh(comp, pin, x, power)),
+      replay?.feedbackPins,
+      replay?.levels,
+    );
 
     const resetHigh = high("reset");
     const clkinhHigh = high("clkinh");
