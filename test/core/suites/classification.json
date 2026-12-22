@@ -24222,6 +24222,17 @@
         },
         {
           "describe": "a MicroPython program",
+          "name": "sleeps on while DMA stamps the edges its slice counts",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a MicroPython program",
           "name": "reads the duty of its phase-correct output back from the pin",
           "status": "not-yet",
           "kinds": [
@@ -24406,7 +24417,84 @@
         },
         {
           "describe": "a DMA pacing timer",
-          "name": "runs on its own, so a channel that is started late joins its beat",
+          "name": "runs on its own from when it is set, so a channel that is started late joins its beat",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "serves a channel that is started, or set up again, a clock before a request (Y 1000)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "serves a channel that is started, or set up again, a clock before a request (Y 12500)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "serves a channel that is started, or set up again, a clock before a request (Y 65535)",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "loses no request to a write to the timer in the very clock it is due",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "loses no request to a write to the channel in the very clock it is due",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "keeps its beat when it is set again, to the same rate or another",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a DMA pacing timer",
+          "name": "makes no transfer too many for a channel that sets its own rate",
           "status": "not-yet",
           "kinds": [],
           "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",

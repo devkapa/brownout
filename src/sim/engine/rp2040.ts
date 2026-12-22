@@ -295,6 +295,9 @@ export class RP2040Mcu implements MicrocontrollerCore {
     let executed = 0;
     while (clock.nanos - startNanos < budgetNanos) {
       if (core.waiting) {
+        // An alarm can be due already: a pin fed between steps can wrap a PWM slice, which starts a DMA transfer.
+        clock.tick(0);
+        if (!core.waiting) continue;
         const dn = clock.nanosToNextAlarm;
         if (!Number.isFinite(dn) || dn <= 0) break; // no pending work — idle out the budget
         const remaining = budgetNanos - (clock.nanos - startNanos);

@@ -82,7 +82,8 @@ describe("a DMA pacing timer", () => {
     expect(sample(5, 1)).toEqual([3, 2, 1, 0, 0]);
   });
 
-  it("runs on its own, so a channel that is started late joins its beat", () => {
+  it("runs on its own from when it is set, so a channel that is started late joins its beat", () => {
+    waitClocks(137);
     setTimer(0, 1, 1000);
     waitClocks(5700);
     start(0, 4);
@@ -90,6 +91,68 @@ describe("a DMA pacing timer", () => {
     expect(remaining()).toBe(4);
     waitClocks(2);
     expect(remaining()).toBe(3);
+  });
+
+  it.each([1000, 12500, 65535])("serves a channel that is started, or set up again, a clock before a request (Y %i)", (y) => {
+    setTimer(0, 1, y);
+    waitClocks(y - 1);
+    start(0, 4);
+    waitClocks(2);
+    expect(remaining()).toBe(3);
+    waitClocks(y - 2);
+    rp.writeUint32(DMA_BASE + 0x10, rp.readUint32(DMA_BASE + 0x10));
+    waitClocks(2);
+    expect(remaining()).toBe(2);
+  });
+
+  it.each([
+    ["the timer", () => setTimer(0, 11, 997)],
+    ["the channel", () => rp.writeUint32(DMA_BASE + 0x10, rp.readUint32(DMA_BASE + 0x10))],
+  ])("loses no request to a write to %s in the very clock it is due", (_name, write) => {
+    setTimer(0, 11, 997);
+    start(0, 1000);
+    // The 55th request is due now, but 90 7/11 clocks added up 55 times come a rounding error later.
+    for (let i = 0; i < 5 * 997; i++) waitClocks(1);
+    write();
+    waitClocks(0.5);
+    expect(remaining()).toBe(1000 - 55);
+  });
+
+  it("keeps its beat when it is set again, to the same rate or another", () => {
+    setTimer(0, 1, 1000);
+    start(0, 100);
+    waitClocks(1);
+    for (let i = 0; i < 10; i++) {
+      waitClocks(900);
+      setTimer(0, 1, 1000);
+    }
+    expect(remaining()).toBe(91);
+    // A tenth of a period in from here, where the last of those writes left it at 9000.
+    setTimer(0, 1, 2000);
+    waitClocks(1997);
+    expect(remaining()).toBe(91);
+    waitClocks(3);
+    expect(remaining()).toBe(90);
+  });
+
+  it("makes no transfer too many for a channel that sets its own rate", () => {
+    // Four rates, written by the channel they pace.
+    [100, 200, 300, 400].forEach((y, i) => rp.writeUint32(RAM + 4 * i, (1 << 16) | y));
+    rp.writeUint32(RAM + 16, (1 << 16) | 500);
+    setTimer(0, 1, 50);
+    rp.writeUint32(DMA_BASE + 0x00, RAM);
+    rp.writeUint32(DMA_BASE + 0x04, TIMER0);
+    rp.writeUint32(DMA_BASE + 0x08, 4);
+    rp.writeUint32(DMA_BASE + 0x0c, (TREQ_TIMER0 << 15) | (1 << 4) | (2 << 2) | 1);
+    const at: number[] = [];
+    for (let clocks = 1, left = 4; clocks <= 2000; clocks++) {
+      waitClocks(1);
+      if (remaining() !== left) at.push(clocks);
+      left = remaining();
+    }
+    expect(at).toEqual([50, 150, 350, 650]);
+    expect(remaining()).toBe(0);
+    expect(rp.readUint32(TIMER0)).toBe((1 << 16) | 400);
   });
 
   it("keeps the rate of a program that takes a while to start each block", () => {

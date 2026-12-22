@@ -441,6 +441,38 @@ print('=%d %d;' % (t, mem32[S + 12]))`);
     expect(micros).toBeLessThan(2150);
   }, 30_000);
 
+  it("sleeps on while DMA stamps the edges its slice counts", () => {
+    // Each rising edge on GP3 wraps slice 1, whose request copies the microsecond timer. The edges come between steps.
+    const mcu = new RP2040Mcu(
+      new Uint8Array(readFileSync(fileURLToPath(new URL("../../fixtures/firmware/pico-micropython.uf2", import.meta.url)))),
+    );
+    mcu.runScript(
+      `
+from machine import Pin, mem32
+import rp2, array, time
+Pin(3, Pin.IN)
+mem32[0x40014000 + 4 + 8 * 3] = 4
+stamps = array.array('I', [0] * 5)
+mem32[0x40050014 + 4] = 1 << 4
+mem32[0x40050014 + 16] = 0
+mem32[0x40050014] = 2 << 4 | 1
+dma = rp2.DMA()
+dma.config(read=0x40054028, write=stamps, count=5, ctrl=dma.pack_ctrl(inc_read=False, treq_sel=25), trigger=True)
+time.sleep_ms(20)
+print('=%d %d %d %d;' % tuple(stamps[i + 1] - stamps[i] for i in range(4)))
+`.replace(/\n/g, "\r\n"),
+    );
+    let printed: RegExpExecArray | null = null;
+    for (let i = 0; i < 400 && !printed; i++) {
+      mcu.setInputBit("gp3", i & 1 ? 1 : 0);
+      mcu.step(1e-3);
+      printed = /=([\d ]+);/.exec((mcu as unknown as { _serialOut: string })._serialOut);
+    }
+    const gaps = printed?.[1]!.split(" ").map(Number) ?? [];
+    expect(gaps).toHaveLength(4);
+    for (const gap of gaps) expect(Math.abs(gap - 2000)).toBeLessThan(5);
+  }, 30_000);
+
   it("reads the duty of its phase-correct output back from the pin", () => {
     // 100 counts of 1 us up and as many down, high for 30 of each.
     const [high] = run(`start(2, 125, 99, 30)
