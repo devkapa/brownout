@@ -5261,7 +5261,9 @@ export class SimEngine {
       }
     }
     if (wanted) this._noteLatchedParts();
-    return { h, before: wanted ? this.saveState() : null, latched: false, spent: 0, owed, drives, placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
+    // The board that solves the interval again need not be the one whose drive is still to be answered.
+    const answering = wanted && [...this._pinSyncs.values()].some((sync) => sync.isAnswering(h));
+    return { h, before: wanted ? this.saveState() : null, latched: false, spent: 0, owed, drives, placed: [], followed: { ...NOTHING_FOLLOWED, answering }, left: new Map() };
   }
 
   /** The edges of a board's last step the next solve is to replay, and the levels they begin from. */

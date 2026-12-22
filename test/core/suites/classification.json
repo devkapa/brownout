@@ -22095,6 +22095,40 @@
         },
         {
           "describe": "a chip clocked through a gate",
+          "name": "counts a low of little more than a step on such a wire with a capacitor when its steps are solved again",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "counts levels shorter than a step on such a wire with a capacitor when a pulse on one it reads follows each",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
           "name": "counts both when the step's last solve fails and its drives go to the next",
           "status": "not-yet",
           "kinds": [

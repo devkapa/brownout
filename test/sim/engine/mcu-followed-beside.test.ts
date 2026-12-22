@@ -167,6 +167,62 @@ describe("a chip clocked through a gate", () => {
     }
   });
 
+  it("counts a low of little more than a step on such a wire with a capacitor when its steps are solved again", () => {
+    for (const [farads, h] of [[100e-12, 100e-6], [100e-12, 20e-6], [10e-9, 100e-6]] as const) {
+      const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" }), capacitor("c", "p0", farads)];
+      const { components, wires } = unoCircuit(chips, []);
+      const boards = ["a", "b"].map((board) => ({
+        components: components.map((part) => ({ ...part, id: `${board}.${part.id}` })),
+        wires: [...wires, wire("v", "qa", "uno", "a5")].map((w) => ({ ...w, from_component: `${board}.${w.from_component}`, to_component: `${board}.${w.to_component}` })),
+      }));
+      const circuit = { components: boards.flatMap((c) => c.components), wires: [...boards.flatMap((c) => c.wires), wire("a.uno", "gnd", "b.uno", "gnd")] };
+      const starts = Array.from({ length: 13 }, (_, i) => (100 + i * 4) * h);
+      const counts = (slow: Op[], quick: Op[], [first, second]: readonly [string, string]): number[] => {
+        const engine = new SimEngine();
+        engine.load(circuit);
+        const ops = new Map<string, Op[]>([["a", []], ["b", []]]);
+        for (const board of ["a", "b"]) ops.get(board)!.push(drive(1e-7, "d8", false), drive(1e-7, "d10", false));
+        ops.get(first)!.push(...slow);
+        ops.get(second)!.push(...quick);
+        for (const [board, list] of ops) insideOf(engine).state.arduinos.set(`${board}.uno`, new ScriptedMcu(list.sort((x, y) => x.t - y.t), true));
+        for (let i = 0; i < 160; i++) engine.step(h);
+        return [`${first}.u`, `${second}.v`].map((id) => engine.getIcState(id)!.count!);
+      };
+      // The low outlasts what the script's board runs over a step, so it is there as one ends. `who` is the board that
+      // makes it, and the one that makes the pulses its steps are solved again for.
+      for (const who of [["a", "a"], ["a", "b"], ["b", "a"]] as const) {
+        const before = counts([], [], who);
+        // The shortest pulse is one cycle, which a drive made a little late would swallow.
+        for (const [after, into, steps] of [[1e-9, 250e-9, [0, 1]], [100e-9, 0.6 * h, [0, 1]], [100e-9, 0.6 * h, [1]]] as const) {
+          const slow = starts.flatMap((at) => [drive(at - 1.5 * h, "d8", true), drive(at + after, "d8", false), drive(at + after + h + 150e-9, "d8", true)]);
+          const quick = starts.flatMap((at) => steps.flatMap((n) => [drive(at + n * h + into, "d10", true), drive(at + n * h + into + 62.5e-9, "d10", false)]));
+          const name = `${farads * 1e12} pF, steps of ${h * 1e6} us, low from ${after * 1e9} ns into one on board ${who[0]}, pulses from ${into * 1e9} ns into ${steps.length === 2 ? "both steps" : "the second"} on board ${who[1]}`;
+          expect.soft(counts(slow, quick, who).map((count, i) => (count - before[i]! + 16) % 16), name).toEqual([13, (13 * steps.length) % 16]);
+        }
+      }
+    }
+  });
+
+  it("counts levels shorter than a step on such a wire with a capacitor when a pulse on one it reads follows each", () => {
+    const h = 100e-6;
+    const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" }), capacitor("c", "p0", 100e-12)];
+    const { components, wires } = unoCircuit(chips, []);
+    const counts = (ops: Op[]): number[] => {
+      const engine = new SimEngine();
+      const low = [drive(1e-7, "d8", false), drive(1e-7, "d10", false)];
+      scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...ops]);
+      for (let i = 0; i < 142; i++) engine.step(h);
+      return ["u", "v"].map((id) => engine.getIcState(id)!.count!);
+    };
+    const before = counts([]);
+    // The levels last 68 us, so in the course of the 29 the changes come at every part of a step.
+    const ops = Array.from({ length: 29 }, (_, i) => {
+      const at = 100 * h + i * 68e-6;
+      return [drive(at, "d8", i % 2 === 0), drive(at + 3e-6, "d10", true), drive(at + 8e-6, "d10", false)];
+    }).flat();
+    expect(counts(ops).map((count, i) => (count - before[i]! + 16) % 16)).toEqual([14, 29 % 16]);
+  });
+
   it("counts both when the step's last solve fails and its drives go to the next", () => {
     const h = 20e-6;
     const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
