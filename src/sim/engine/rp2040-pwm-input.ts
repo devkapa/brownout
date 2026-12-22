@@ -24,7 +24,7 @@
 import type { RP2040 } from "rp2040js";
 
 const FUNCTION_PWM = 4;
-/** DREQ_PWM_WRAP0, the first of the slices' eight DMA requests (2.5.3.1). */
+/** DREQ_PWM_WRAP0, the first of the slices' eight DMA requests. */
 const DREQ_PWM_WRAP = 24;
 const CHANNEL_STRIDE = 0x14;
 const CHN_CSR = 0x00;

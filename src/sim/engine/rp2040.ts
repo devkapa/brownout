@@ -18,6 +18,7 @@
 import { RP2040, Simulator, USBCDC, GPIOPin, GPIOPinState, ConsoleLogger, LogLevel } from "rp2040js";
 import type { MicrocontrollerCore, PinDriveState, PinEvent, StepPinSync } from "./mcu.js";
 import { bootromB1 } from "./rp2040-bootrom.js";
+import { connectDmaTimers } from "./rp2040-dma-timers.js";
 import { connectPwm } from "./rp2040-pwm-input.js";
 
 const CLOCK_HZ = 125_000_000;
@@ -174,6 +175,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
     // rp2040js starts it at 0 counts (437 °C by the datasheet formula), so hold
     // it at room temperature. Set here so reset() re-seeds it too.
     this.rp2040.adc.channelValues[4] = ADC_TEMP_SENSOR_COUNTS_27C;
+    connectDmaTimers(this.rp2040);
     // USB CDC exposes the MicroPython REPL (stdin/stdout) so runScript() can push
     // the student's program at runtime — no on-disk filesystem image needed.
     this.cdc = new USBCDC(this.rp2040.usbCtrl);
