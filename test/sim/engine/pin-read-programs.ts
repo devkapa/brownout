@@ -19,7 +19,8 @@ type Op =
    * volts. The line's say how sure the answer is.
    */
   | { t: number; do: "drive"; pin: string; state: PinDriveState; line?: string; trips?: readonly number[]; group?: Group }
-  | { t: number; do: "read" | "adc"; pin: string; kind: WiringKind; line?: string; trips?: readonly number[]; group?: Group };
+  /** `loose`: a read whose answer depends on where in its chatter a loop is caught. */
+  | { t: number; do: "read" | "adc"; pin: string; kind: WiringKind; line?: string; trips?: readonly number[]; loose?: boolean; group?: Group };
 
 interface BoardProgram {
   readonly board: string;
@@ -98,6 +99,11 @@ export class ScriptedMcu implements MicrocontrollerCore {
     this.end += seconds;
     const clock = this.ranTo = this.end + (this.synced ? (this.steps++ % 3) * CYCLE_S : 1e-10);
     for (let op = this.ops[this.next]; op !== undefined && op.t < clock; op = this.ops[++this.next]) this.run(op);
+  }
+
+  /** How long the board has run for. */
+  get ranForS(): number {
+    return this.end;
   }
 
   private run(op: Op): void {
@@ -362,6 +368,33 @@ function boardProgram(
     };
   }
 
+  /**
+   * A comparator where an op-amp belongs, with a follower in its feedback: it changes its mind at every solve. What it
+   * gives is not checked, but it is not to disturb the groups beside it.
+   */
+  function chatterer(): Group {
+    const [out, sense] = [pinFrom(free), pinFrom(freeAnalog.length > 0 ? freeAnalog : free)];
+    const [u, follower] = [part("lm393", "1,2,3,4,5,6,7,8"), part("bjt_npn", "c,b,e", { Is: 1e-14, betaF: 100, betaR: 1, nF: 1, nR: 1 })];
+    // The follower's current is limited, or charging its capacitor would pull the board's supply down.
+    const [upper, lower, pull, load, limit] = [resistor(10_000), resistor(10_000), resistor(4700), resistor(470), resistor(100)];
+    wire(board, "5v", u, "8"); wire(board, "gnd", u, "4");
+    wire(board, out, upper, "a"); wire(upper, "b", u, "3"); wire(u, "3", lower, "a"); wire(lower, "b", board, "gnd");
+    wire(board, "5v", pull, "a"); wire(pull, "b", u, "1"); wire(u, "1", follower, "b"); wire(board, "5v", limit, "a"); wire(limit, "b", follower, "c");
+    wire(follower, "e", u, "2"); wire(follower, "e", load, "a"); wire(load, "b", board, "gnd"); wire(follower, "e", board, sense);
+    if (random() < 0.5) {
+      const c = part("capacitor", "a,b", { capacitance: between(1e-7, 1e-5) });
+      wire(follower, "e", c, "a"); wire(c, "b", board, "gnd");
+    }
+    return {
+      act(at, reads) {
+        drive(at, out, "out-low");
+        drive(at + 2e-6, out, "out-high");
+        if (reads) ops.push({ t: cycles(at + 5e-6), do: sense.startsWith("a") ? "adc" : "read", pin: sense, kind: "rc", loose: true });
+        return at + 5e-6;
+      },
+    };
+  }
+
   /** Two columns scanned over two rows of buttons with the rows pulled up, or a jumper. */
   function contacts(): Group {
     if (random() < 0.3) {
@@ -401,8 +434,14 @@ function boardProgram(
   }
 
   const groups: Array<{ group: Group; readsOf: number }> = [];
+  let chatters = false;
   for (let n = 1 + Math.floor(random() * 5); n > 0 && free.length >= 4; n--) {
     // Some are read each time and some hardly ever.
+    if (!chatters && random() < 0.12) {
+      chatters = true;
+      groups.push({ group: chatterer(), readsOf: 0.5 });
+      continue;
+    }
     groups.push({ group: pick([line, line, sensor, gates, delay, bus, counter, counter, contacts])(), readsOf: pick([1, 1, 0.5, 0.08]) });
   }
   // Long enough after power comes on for every line to have settled, or for the board's steps to be kept no longer.
@@ -450,7 +489,7 @@ function reference(program: PinProgram): Outcome {
         if (op.line === undefined) return;
         if (near(op.line, op.trips!)) doubts.add(op.line);
         else doubts.delete(op.line);
-      } else if (op.line !== undefined ? doubts.has(op.line) || near(op.line, op.trips!) : op.kind === "rc" && op.do === "read" && near(op.pin, [THRESHOLD_V])) {
+      } else if (op.loose || (op.line !== undefined ? doubts.has(op.line) || near(op.line, op.trips!) : op.kind === "rc" && op.do === "read" && near(op.pin, [THRESHOLD_V]))) {
         reads.add(mcu.reads.length);
       }
     };
@@ -470,6 +509,7 @@ function reference(program: PinProgram): Outcome {
       engine.step(step);
       if (!engine.lastConverged) throw new Unsolvable("the circuit does not solve");
       now += step;
+      if (mcus.some(({ ranForS }) => Math.abs(ranForS - now) > 1e-9)) throw new Unsolvable("a board lost its power");
       h = lands ? 1e-9 : Math.min(h * 1.5, 1e-3);
     }
   }
@@ -487,13 +527,16 @@ export interface Score {
    */
   first: number;
   firstWrong: number;
+  /** Also left out of those: reads in a step whose drives took all the solves a board may ask for, and how many differ. */
+  capped: number;
+  cappedWrong: number;
   /** Edges fed to the sure inputs beyond those the reference has. */
   falseEdges: number;
   solves: number;
 }
 
 export const emptyScore = (): Score => ({
-  reads: { rc: 0, gate: 0, counter: 0, contacts: 0 }, wrong: { rc: 0, gate: 0, counter: 0, contacts: 0 }, first: 0, firstWrong: 0, falseEdges: 0, solves: 0,
+  reads: { rc: 0, gate: 0, counter: 0, contacts: 0 }, wrong: { rc: 0, gate: 0, counter: 0, contacts: 0 }, first: 0, firstWrong: 0, capped: 0, cappedWrong: 0, falseEdges: 0, solves: 0,
 });
 
 export function add(total: Score, score: Score): void {
@@ -503,6 +546,8 @@ export function add(total: Score, score: Score): void {
   }
   total.first += score.first;
   total.firstWrong += score.firstWrong;
+  total.capped += score.capped;
+  total.cappedWrong += score.cappedWrong;
   total.falseEdges += score.falseEdges;
   total.solves += score.solves;
 }
@@ -547,10 +592,18 @@ export class PinReadCheck {
       };
       return reads;
     });
+    const inside = engine as unknown as { _pinSyncs: ReadonlyMap<string, { solves: number; cap: number }> };
+    const capped = mcus.map(() => new Set<number>());
     for (let failed = 0; engine.simTime < this.program.durationS;) {
       const step = typeof h === "number" ? h : h();
       [stepEnd, stepLength] = [engine.simTime + step + 3 * CYCLE_S, step];
+      const readBefore = mcus.map(({ reads }) => reads.length);
       engine.step(step);
+      this.program.boards.forEach(({ board }, i) => {
+        const sync = inside._pinSyncs.get(board);
+        if (sync === undefined || sync.solves < sync.cap) return;
+        for (let read = readBefore[i]!; read < mcus[i]!.reads.length; read++) capped[i]!.add(read);
+      });
       if (++steps % reloadEvery === 0 && engine.simTime >= placedBy) engine.load(this.program.circuit);
       if (engine.lastConverged) failed = 0;
       else if (++failed > 100) throw new Error("the circuit does not solve");
@@ -566,6 +619,11 @@ export class PinReadCheck {
         if (firsts[board]!.has(i)) {
           score.first++;
           if (wrong) score.firstWrong++;
+          return;
+        }
+        if (capped[board]!.has(i)) {
+          score.capped++;
+          if (wrong) score.cappedWrong++;
           return;
         }
         score.reads[kind]++;

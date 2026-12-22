@@ -30801,6 +30801,20 @@
         },
         {
           "describe": "drives and reads at set times",
+          "name": "adds next to nothing to a comparator in a feedback loop, which changes its mind at every solve",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bjt_npn",
+            "capacitor",
+            "lm393",
+            "resistor"
+          ],
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
           "name": "interrupts once for each edge of a clock that shares wiring with a pin the program drives",
           "status": "not-yet",
           "kinds": [
@@ -30912,6 +30926,7 @@
             "74ls04",
             "74ls161",
             "arduino_uno",
+            "bjt_npn",
             "capacitor",
             "lm393",
             "push_button",
@@ -30930,6 +30945,7 @@
             "74ls04",
             "74ls161",
             "arduino_uno",
+            "bjt_npn",
             "capacitor",
             "lm393",
             "push_button",

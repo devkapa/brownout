@@ -679,6 +679,26 @@ describe("drives and reads at set times", () => {
     expect(levels(board)).toEqual(starts.flatMap((_, i) => [i % 2, 1 - (i % 2)]));
   });
 
+  it("adds next to nothing to a comparator in a feedback loop, which changes its mind at every solve", () => {
+    // A comparator where an op-amp belongs: it holds a follower's output at a setpoint from D3, and A0 watches it.
+    const ohms = { r1: 10_000, r2: 10_000, pull: 4700, load: 470 };
+    const circuit: SimCircuit = {
+      components: [
+        uno(BLINK), part("k", "lm393", "1,2,3,4,5,6,7,8".split(",")), part("c", "capacitor", ["a", "b"], { capacitance: 1e-5 }),
+        part("q", "bjt_npn", ["c", "b", "e"], { Is: 1e-14, betaF: 100, betaR: 1, nF: 1, nR: 1 }),
+        ...Object.entries(ohms).map(([id, resistance]) => part(id, "resistor", ["a", "b"], { resistance })),
+      ],
+      wires: [
+        wire("uno", "5v", "k", "8"), wire("uno", "gnd", "k", "4"), wire("uno", "d3", "r1", "a"), wire("r1", "b", "k", "3"), wire("r2", "a", "k", "3"), wire("r2", "b", "uno", "gnd"),
+        wire("uno", "5v", "pull", "a"), wire("pull", "b", "k", "1"), wire("k", "1", "q", "b"), wire("uno", "5v", "q", "c"), wire("q", "e", "k", "2"),
+        wire("q", "e", "load", "a"), wire("load", "b", "uno", "gnd"), wire("q", "e", "c", "a"), wire("c", "b", "uno", "gnd"), wire("q", "e", "uno", "a0"),
+      ],
+    };
+    const { engine } = scripted(circuit, [drive(2e-3, "d3", true)]);
+    while (engine.simTime < 0.03) engine.step(1e-4);
+    expect(engine.electricalSolveCount).toBeLessThan(2 * 300);
+  });
+
   it("interrupts once for each edge of a clock that shares wiring with a pin the program drives", () => {
     // 1 kHz on D2, gated with D7 to D3. It is D3 the program reads; D2 only interrupts.
     const circuit: SimCircuit = {

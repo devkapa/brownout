@@ -138,8 +138,10 @@ export interface PinSyncHost<Snapshot> {
   solve(h: number, afterChange: boolean): boolean;
   /** Seconds until the next moment a part has scheduled (a gate's output), or null. */
   untilNextEvent(): number | null;
-  /** Whether a chip took on a new state since the last call. Its outputs move in the solve after. */
+  /** Whether a chip took on a new state in the solve just made. Its outputs move in the solve after. */
   chipsMoved(): boolean;
+  /** Takes the state the chips have now as the one the next solve starts from. */
+  noteChips(): void;
   /** The drives the solves use in place of the boards' present ones, by board; null to stop. */
   setDrives(drives: ReadonlyMap<string, ReadonlyMap<string, PinDriveState>> | null): void;
   /** The edges the next solve replays, by board. */
@@ -386,7 +388,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     let drifting = false;
     for (const state of this.remembering) {
       // One solve takes an edge through one gate or into one latch, so an interval that has one on its way is solved again.
-      state.dirty = (this.settling || step.latched) && step.before !== null && state.active && state.island.logic;
+      state.dirty = (this.settling || (step.latched && this.startedAt < state.followedUntil)) && step.before !== null && state.active && state.island.logic;
       state.due = state.coarse || state.dirty || (state.active && this.carried.some(({ pin }) => this.states.get(pin) === state));
       if (state.leftOver && state.active && step.before !== null) {
         state.dirty = true;
@@ -713,7 +715,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     let fine = drifts ? span / 15 : Infinity;
     let h = logic ? LOGIC_SOLVE_S : Math.min(fine, span);
     let afterChange = moved.any;
-    if (events) this.host.chipsMoved();
+    if (events) this.host.noteChips();
     while (left > 0) {
       let step = Math.min(h, left);
       if (coasts && !drifts) step = Math.min(step, Math.max(coasted * COAST_FRACTION, MIN_SOLVE_S));

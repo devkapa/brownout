@@ -1470,6 +1470,12 @@ const LATCHING_KINDS = new Set<string>([
   "lm393", "uln2003", "uln2803", "l293d", "tb6612", "analog_switch",
 ]);
 
+/**
+ * A chip passes an edge on in one solve, or two if its own output clears it. One that latches in more than this many
+ * running is in a loop with itself, as a comparator with feedback is, and shorter solves would not settle it.
+ */
+const LATCHES_RUNNING = 3;
+
 /** What a step that no board can take back records. */
 const NO_EDGES = new Map<string, EdgeWindow>();
 const NO_DRIVES = new Map<string, ReadonlyMap<string, PinDriveState>>();
@@ -2449,9 +2455,8 @@ export class SimEngine {
   private _edgeWindows: ReadonlyMap<string, EdgeWindow> = new Map();
   /** The synchronisers of the circuit before the last load(), until its boards' next step. */
   private _pinSyncsBefore = new Map<string, PinSync<StateSnapshot>>();
-  /** The LATCHING_KINDS parts on wiring a board has a pin on, and what each held when last asked. */
-  private readonly _latchedParts = new Set<string>();
-  private readonly _latched: number[] = [];
+  /** The LATCHING_KINDS parts on wiring a board has a pin on: what each held when last asked, and in how many solves running it changed. */
+  private readonly _latchedParts = new Map<string, { readonly held: number[]; running: number }>();
   // Pass-scoped lazy channel-current readout for _updateFailureStates,
   // reached via ctx.elementChannelCurrents: the old pass computed
   // getElementChannelI() at most once and shared it across every
@@ -4995,7 +5000,7 @@ export class SimEngine {
         drives.set(id, new Map(mcu.ioPins.map((pin) => [pin, mcu.pinDriveState(pin)])));
       }
     }
-    if (wanted) this._latchedPartsMoved();
+    if (wanted) this._noteLatchedParts();
     return { h, before: wanted ? this.saveState() : null, latched: false, owed, drives, placed: [], followed: NOTHING_FOLLOWED, left: new Map() };
   }
 
@@ -5054,6 +5059,7 @@ export class SimEngine {
         const next = this.nextScheduledEventTime();
         return next === null ? null : next - this.simTime;
       },
+      noteChips: () => this._noteLatchedParts(),
       chipsMoved: () => this._latchedPartsMoved(),
       setDrives: (drives) => {
         this._placedDrives = drives;
@@ -5079,22 +5085,34 @@ export class SimEngine {
     return sync;
   }
 
-  /** Whether a chip on a board's wiring has latched anything new since the last call (LATCHING_KINDS). */
+  /** Whether a chip on a board's wiring latched in the solve since the last call or note (LATCHING_KINDS). */
   private _latchedPartsMoved(): boolean {
     let moved = false;
+    for (const [id, part] of this._latchedParts) {
+      part.running = this._noteLatched(id, part.held) ? part.running + 1 : 0;
+      moved ||= part.running > 0 && part.running <= LATCHES_RUNNING;
+    }
+    return moved;
+  }
+
+  /** Takes what the chips hold now as known: the circuit was put back, or a step begins. */
+  private _noteLatchedParts(): void {
+    for (const [id, part] of this._latchedParts) this._noteLatched(id, part.held);
+  }
+
+  private _noteLatched(id: string, held: number[]): boolean {
+    let moved = false;
     let i = 0;
-    for (const id of this._latchedParts) {
-      const slots = this.state.icState.get(id);
-      for (const key in slots) {
-        // Input levels kept to find the next edge, and a motor driver's rail, move no output.
-        if (key.startsWith("last") || key === "vm") continue;
-        const value = slots[key]!;
-        if (!Object.is(this._latched[i], value)) {
-          this._latched[i] = value;
-          moved = true;
-        }
-        i++;
+    const slots = this.state.icState.get(id);
+    for (const key in slots) {
+      // Input levels kept to find the next edge, and a motor driver's rail, move no output.
+      if (key.startsWith("last") || key === "vm") continue;
+      const value = slots[key]!;
+      if (!Object.is(held[i], value)) {
+        held[i] = value;
+        moved = true;
       }
+      i++;
     }
     return moved;
   }
@@ -5167,7 +5185,7 @@ export class SimEngine {
       byPin.set(pin, island);
     }
     for (const comp of parts) {
-      if (LATCHING_KINDS.has(comp.kind) && nodesOf(comp).some((node) => islands.has(find(node)))) this._latchedParts.add(comp.id);
+      if (LATCHING_KINDS.has(comp.kind) && nodesOf(comp).some((node) => islands.has(find(node)))) this._latchedParts.set(comp.id, { held: [], running: 0 });
     }
     return byPin;
   }
