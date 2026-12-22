@@ -194,6 +194,36 @@ are pushed into the core and the core advances exactly once — so a rejected
 electrical trial never advances firmware, and each accepted endpoint is
 sampled once.
 
+A program that drives a pin and reads one straight away reads what the drive
+did. At such a read on an Uno, Nano or Pico (GPIO, or a conversion starting on
+the ADC) the board's program waits for the solver (`src/sim/engine/pin-sync.ts`).
+So a button matrix scanned with no wait names the right button, and a pull-up
+reads high at once.
+
+- Contacts, resistors and diodes remember nothing: the present drives are
+  solved once, the read takes the result, and the circuit then returns to the
+  interval it had committed.
+- Where the wiring remembers (a capacitor, a gate, a counter), nothing runs
+  ahead. The interval is taken back to its start and solved again up to the
+  read, in real steps that begin at each drive, and that becomes the committed
+  circuit. So an RC line reads low until it has charged at any step size, and a
+  counter behind a gate counts each clock once.
+
+A read that no pending drive can reach costs nothing extra. The solves are
+capped at 256 for each 100 us of simulated time, with up to 1024 saved over
+steps that take fewer. Past the cap a read takes the last levels solved, and
+the drives left reach the circuit in the next step.
+
+A step can be taken back only when the engine has kept its start, which it does
+for a board's first 100 ms and once its program has touched wiring that
+remembers. So a program that first drives and reads such wiring later than that
+sees the old levels for the rest of that one step; the next step starts with
+those drives, one by one, so no clock is lost.
+
+What still waits for the next read or step: a pin-change interrupt or timer
+input from a drive that no read follows, an HC-SR04's echo, a design on the
+UPduino, and one board's drives on another board's pins.
+
 | Board kind | Core | Emulator | Clock | Program | I/O surface |
 | --- | --- | --- | --- | --- | --- |
 | `arduino_uno`, `arduino_nano` | ATmega328P | avr8js (optional peer) | 16 MHz | Intel HEX | Digital ports B/C/D, ADC on A0-A7 (A6/A7 Nano-only), 35 kΩ internal pullups |

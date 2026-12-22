@@ -1,0 +1,34 @@
+/**
+ * The random programs of mcu-pin-sync-fuzz.test.ts, more of them and longer. PIN_FUZZ_SEED moves on to others than the
+ * gate's, and PIN_FUZZ_PROGRAMS sets how many of each kind.
+ */
+import { describe, expect, it } from "vitest";
+import { add, anyStep, emptyScore, PinReadCheck, randomProgram } from "./pin-read-programs.js";
+
+const NONE_WRONG = { rc: 0, gate: 0, counter: 0, contacts: 0 };
+const FIRST = Number(process.env.PIN_FUZZ_SEED ?? 1000);
+const PROGRAMS = Number(process.env.PIN_FUZZ_PROGRAMS ?? 40);
+
+describe("many random programs on several groups of wiring", () => {
+  // Half of them start past 100 ms, when a board's steps can be taken back only once it has touched wiring that remembers.
+  for (const [name, boards, durationS] of [["short", 1, 0.04], ["long", 1, 0.15], ["two-board", 2, 0.03]] as const) {
+    it(`read what the circuit gives, ${PROGRAMS} ${name} ones`, () => {
+      const [total, unsynced] = [emptyScore(), emptyScore()];
+      for (let seed = FIRST; seed < FIRST + PROGRAMS; seed++) {
+        const check = new PinReadCheck(randomProgram(seed, durationS, boards));
+        for (const h of [1e-3, 1e-4, 2e-5, anyStep(seed)]) {
+          const score = check.run(h);
+          expect.soft([seed, score.wrong, score.falseEdges]).toEqual([seed, NONE_WRONG, 0]);
+          add(total, score);
+          add(unsynced, check.run(h, false));
+        }
+        for (const every of [1, 7]) {
+          const score = check.run(1e-4, true, every);
+          expect.soft([`reloaded every ${every}`, seed, score.wrong, score.falseEdges]).toEqual([`reloaded every ${every}`, seed, NONE_WRONG, 0]);
+        }
+      }
+      expect(total.firstWrong).toBeLessThanOrEqual(unsynced.firstWrong);
+      console.log(name, JSON.stringify({ synced: total, unsynced }));
+    });
+  }
+});
