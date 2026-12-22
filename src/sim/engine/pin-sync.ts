@@ -729,14 +729,15 @@ export class PinSync<Snapshot> implements StepPinSync {
       const state = this.states.get(change.pin);
       const active = state?.active ?? false;
       // Wiring that is not followed keeps the levels the interval begins with, which only the solve taken back may have
-      // shown it. They have been there since the step before, so a chain of gates has the time to answer them.
+      // shown it. They have been there since the step before, so a chain of gates has the time to answer them,
+      // or as much of it as the next drive that is followed leaves.
       const begins = own && !active && (state?.remembers ?? false) && this.solvedTo === 0;
       const timed = !own || active || begins;
       if (timed && (begins || change.at > this.solvedTo! + NO_TIME_S)) {
         const spent = this.solves >= this.cap;
         if (spent && !this.counts && !this.step.followed.counts) return;
         // The next solve replays an edge no wire with a capacitor waits for.
-        const until = begins ? Math.max(change.at, Math.min(CARRIED_S, this.step.h * CARRIED_FRACTION)) : change.at;
+        const until = begins ? Math.max(change.at, Math.min(this.nextTimed(), CARRIED_S, this.step.h * CARRIED_FRACTION)) : change.at;
         if ((!spent || !own || begins || state!.island.counts) && !this.advance(until - this.solvedTo!, moved)) return;
       }
       this.drives.get(change.board)?.set(change.pin, change.state);
@@ -750,6 +751,15 @@ export class PinSync<Snapshot> implements StepPinSync {
     // An input that is not followed had the interval's end as the step began, and is not to go back from it.
     const ends = this.solvedTo! >= this.step.h - NO_TIME_S;
     this.feed(this.remembering.filter((state) => state.active && (ends || state.moving || state.dirty)));
+  }
+
+  /** When the next change after the one being applied is to have a solve of its own, in seconds from the step's start. */
+  private nextTimed(): number {
+    for (let i = this.applied + 1; i < this.changes.length; i++) {
+      const { board, pin, at } = this.changes[i]!;
+      if (board !== this.board || this.states.get(pin)?.active) return at;
+    }
+    return Infinity;
   }
 
   private mark(moved: Moved, { logic, drifts }: { logic: boolean; drifts: boolean }): void {

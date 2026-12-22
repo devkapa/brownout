@@ -22046,6 +22046,22 @@
         },
         {
           "describe": "a chip clocked through a gate",
+          "name": "counts a pulse of two instructions made just after a step begins and a wire nothing reads moves",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
           "name": "takes no solves from a clock the program reads back, however fast it is",
           "status": "not-yet",
           "kinds": [

@@ -84,6 +84,28 @@ describe("a chip clocked through a gate", () => {
     }
   });
 
+  it("counts a pulse of two instructions made just after a step begins and a wire nothing reads moves", () => {
+    const [h, cycle] = [20e-6, 62.5e-9];
+    const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
+    const { components, wires } = unoCircuit(chips, []);
+    for (const intoStep of [5e-9, 40e-9, 100e-9, 180e-9, 300e-9]) {
+      // D8 clocks the counter nothing reads, and D10 the one the program reads back.
+      const ops: Op[] = [drive(1e-7, "d8", false), drive(1e-7, "d10", false), ...Array.from({ length: 13 }, (_, i) => {
+        const at = 2e-3 + i * 3 * h + intoStep;
+        return [
+          drive(at, "d8", i % 2 === 0), drive(at + cycle, "d10", true), drive(at + 3 * cycle, "d10", false),
+          { t: at + 0.4 * h, do: "read", pin: "a5", kind: "counter" } as const,
+        ];
+      }).flat()];
+      const engine = new SimEngine();
+      scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), ops);
+      while (engine.simTime < 1.9e-3) engine.step(h);
+      const before = engine.getIcState("v")!.count!;
+      while (engine.simTime < 2e-3 + 45 * h) engine.step(h);
+      expect.soft((engine.getIcState("v")!.count! - before + 16) % 16, `${intoStep * 1e9} ns into the step`).toBe(13);
+    }
+  });
+
   it("takes no solves from a clock the program reads back, however fast it is", () => {
     const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
     const { components, wires } = unoCircuit(chips, []);
