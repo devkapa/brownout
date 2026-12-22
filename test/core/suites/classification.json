@@ -20075,6 +20075,97 @@
       ]
     },
     {
+      "file": "test/sim/engine/floating-supply-transistors.test.ts",
+      "cases": [
+        {
+          "describe": "a transistor pair in a circuit with a floating supply",
+          "name": "blinks on bat1 as with the grounds joined",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic settles a switching transistor pair while it holds a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a transistor pair in a circuit with a floating supply",
+          "name": "blinks on bat2 as with the grounds joined",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic settles a switching transistor pair while it holds a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a transistor pair in a circuit with a floating supply",
+          "name": "falls to the same side as with the grounds joined, on bat1 with collector resistors [1000,1000]",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic settles a switching transistor pair while it holds a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a transistor pair in a circuit with a floating supply",
+          "name": "falls to the same side as with the grounds joined, on bat2 with collector resistors [1000,1000]",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic settles a switching transistor pair while it holds a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a transistor pair in a circuit with a floating supply",
+          "name": "falls to the same side as with the grounds joined, on bat2 with collector resistors [470,1012]",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic settles a switching transistor pair while it holds a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a transistor pair in a circuit with a floating supply",
+          "name": "falls to the same side as with the grounds joined, on bat2 with collector resistors [1012,470]",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "bjt_npn",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic settles a switching transistor pair while it holds a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/hc595-qh2-daisy-chain.test.ts",
       "cases": [
         {

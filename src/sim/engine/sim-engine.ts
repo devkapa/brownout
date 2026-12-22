@@ -7606,7 +7606,10 @@ export class SimEngine {
           else this._stuckOnBalance = true;
         }
       } else if (this._stepAtHostFloor && this._powerChatter === null) {
-        const settled = this._settleSwitching(h, xInit);
+        // The floating supplies' holds first: without them their rails would
+        // jump with the transistors, or leave the march nowhere to stop.
+        const settled = (this._looseReturnRows.length > 0 ? this._solveHoldingFloatingSupplies(h, xInit, true) : null)
+          ?? this._settleSwitching(h, xInit);
         if (settled) {
           x = settled;
           this.lastConverged = true;
@@ -7938,8 +7941,11 @@ export class SimEngine {
    * current, so it is the step's, and each hold stays until it carries more
    * (_solve). Otherwise the step is rejected exactly as before: the trials run
    * on a scratch matrix, so this.mna keeps its pattern and pivot history.
+   *
+   * With `settle`, for a step in which transistors also switch each other
+   * over, each trial starts from where _settleSwitching takes them.
    */
-  private _solveHoldingFloatingSupplies(h: number, xInit: Float64Array): Float64Array | null {
+  private _solveHoldingFloatingSupplies(h: number, xInit: Float64Array, settle = false): Float64Array | null {
     this._holdReturns(new Map());
     const volts = new Map(this._looseReturnRows.map((row) => [row, xInit[row]!]));
     let x: Float64Array | null = null;
@@ -7947,7 +7953,9 @@ export class SimEngine {
       x = this._onScratchMatrix(() => {
         while (volts.size > 0) {
           this._holdReturns(new Map(volts));
-          const result = this._runNewton(h, xInit);
+          const start = settle ? this._settleSwitching(h, xInit) : xInit;
+          if (start === null) return null;
+          const result = this._runNewton(h, start);
           const info = this.mna.lastSolveInfo;
           if (!result.converged || info.singular || info.nonFinite || info.relativeResidual > 1e-8) return null;
           const conducting = this._conductingReturn(result.x);
