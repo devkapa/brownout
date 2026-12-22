@@ -194,6 +194,19 @@ are pushed into the core and the core advances exactly once — so a rejected
 electrical trial never advances firmware, and each accepted endpoint is
 sampled once.
 
+A program that drives a pin and reads one straight away reads what the drive
+did. At such a read on an Uno, Nano or Pico (GPIO, or a conversion starting on
+the ADC) the solver carries the circuit from the drive to that cycle, the read
+takes the result, and the circuit then returns to the interval it had
+committed (`src/sim/engine/pin-sync.ts`). So a button matrix scanned with no
+wait names the right button, a pull-up reads high at once, and an RC line reads
+low until it has charged. A read that no pending drive can reach costs nothing
+extra. The solves are capped at 64 for each 100 us of step on wiring that holds
+state; past that a read reuses the last answer solved for the same drives. A
+pin-change interrupt or timer input still sees a level change at the next read
+or step, a design on the UPduino at the next step, and one board's drives reach
+another board at the next step.
+
 | Board kind | Core | Emulator | Clock | Program | I/O surface |
 | --- | --- | --- | --- | --- | --- |
 | `arduino_uno`, `arduino_nano` | ATmega328P | avr8js (optional peer) | 16 MHz | Intel HEX | Digital ports B/C/D, ADC on A0-A7 (A6/A7 Nano-only), 35 kΩ internal pullups |

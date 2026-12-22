@@ -29833,6 +29833,427 @@
           "disposition": "engine-independent"
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/mcu-pin-sync.test.ts",
+      "cases": [
+        {
+          "describe": "a push-button matrix scanned with no wait",
+          "name": "names each button, stepping 1000 us",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a push-button matrix scanned with no wait",
+          "name": "names none, several, and the ghost of three corners, stepping 1000 us",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a push-button matrix scanned with no wait",
+          "name": "names each button, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a push-button matrix scanned with no wait",
+          "name": "names none, several, and the ghost of three corners, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a push-button matrix scanned with no wait",
+          "name": "names each button, stepping 17 us",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a push-button matrix scanned with no wait",
+          "name": "names none, several, and the ghost of three corners, stepping 17 us",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a push-button matrix scanned with no wait",
+          "name": "names the button in a host run",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 1000 us",
+          "name": "reads a pull-up it has just turned on",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 1000 us",
+          "name": "reads what a jumper carries, by digitalWrite and one instruction after a port write",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 1000 us",
+          "name": "reads a divider's voltage with analogRead",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 1000 us",
+          "name": "reads through logic gates",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 100 us",
+          "name": "reads a pull-up it has just turned on",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 100 us",
+          "name": "reads what a jumper carries, by digitalWrite and one instruction after a port write",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 100 us",
+          "name": "reads a divider's voltage with analogRead",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 100 us",
+          "name": "reads through logic gates",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 17 us",
+          "name": "reads a pull-up it has just turned on",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 17 us",
+          "name": "reads what a jumper carries, by digitalWrite and one instruction after a port write",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 17 us",
+          "name": "reads a divider's voltage with analogRead",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive > stepping 17 us",
+          "name": "reads through logic gates",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a pin read straight after a drive",
+          "name": "reads an RC line high when it has charged, not at once and not a step later",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a 74HC165 read straight after its clock",
+          "name": "gives the bit that clock shifted out",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "arduino_uno"
+          ],
+          "reason": "Builds 74hc165, arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "P0-IC",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a Pico's pin read straight after a drive",
+          "name": "reads a jumper, a button matrix and an ADC divider from MicroPython",
+          "status": "not-yet",
+          "kinds": [
+            "push_button",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "what the synchronising solves leave alone",
+          "name": "leaves the committed circuit as the step solved it",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what the synchronising solves leave alone",
+          "name": "caps the solves of a loop that toggles a pin and reads one behind a capacitor",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what the synchronising solves leave alone",
+          "name": "adds no solve to a program that reads nothing it drives",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what the synchronising solves leave alone",
+          "name": "bounds the solves a scan with no wait adds to a step",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        }
+      ]
     }
   ]
 }

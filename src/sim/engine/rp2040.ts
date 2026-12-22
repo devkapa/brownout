@@ -16,7 +16,7 @@
  */
 
 import { RP2040, Simulator, USBCDC, GPIOPinState, ConsoleLogger, LogLevel } from "rp2040js";
-import type { MicrocontrollerCore, PinDriveState, PinEvent } from "./mcu.js";
+import type { MicrocontrollerCore, PinDriveState, PinEvent, StepPinSync } from "./mcu.js";
 import { bootromB1 } from "./rp2040-bootrom.js";
 
 const CLOCK_HZ = 125_000_000;
@@ -62,6 +62,18 @@ export const RP2040_IO_PINS: readonly string[] = Object.keys(PIN_MAP);
 export const RP2040_ANALOG_PINS: readonly string[] = Object.keys(PIN_MAP).filter(
   (id) => PIN_MAP[id].adcChannel != null,
 );
+
+function driveStateOf(state: GPIOPinState): PinDriveState {
+  switch (state) {
+    case GPIOPinState.High: return "out-high";
+    case GPIOPinState.Low: return "out-low";
+    case GPIOPinState.InputPullUp: return "input-pullup";
+    case GPIOPinState.InputPullDown: return "input-pulldown";
+    // A bus keeper depends on retained pad history that the circuit solver does
+    // not yet expose. Leaving it high-Z is more honest than inventing a rail.
+    default: return "input";
+  }
+}
 
 // ── UF2 parsing (firmware image → flash) ──────────────────────────────────
 
@@ -110,6 +122,8 @@ export class RP2040Mcu implements MicrocontrollerCore {
   // H11 readback observer (see MicrocontrollerCore.setStepWriteObserver);
   // null unless the engine is shadowing a clocked part this core reads.
   private _writeObserver: ((events: readonly PinEvent[]) => void) | null = null;
+  // Told of drive changes and pin reads inside a step (see MicrocontrollerCore.setStepPinSync).
+  private _pinSync: StepPinSync | null = null;
   // REPL feed state machine (see pumpRepl). Progressed once per step().
   private _serialOut = "";
   private _connected = false;
@@ -302,14 +316,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
   pinDriveState(pin: string): PinDriveState {
     const def = PIN_MAP[pin];
     if (!def) return "input";
-    const state = this.rp2040.gpio[def.index].value;
-    if (state === GPIOPinState.High) return "out-high";
-    if (state === GPIOPinState.Low) return "out-low";
-    if (state === GPIOPinState.InputPullUp) return "input-pullup";
-    if (state === GPIOPinState.InputPullDown) return "input-pulldown";
-    // A bus keeper depends on retained pad history that the circuit solver does
-    // not yet expose. Leaving it high-Z is more honest than inventing a rail.
-    return "input";
+    return driveStateOf(this.rp2040.gpio[def.index].value);
   }
 
   setInputBit(pin: string, level: 0 | 1): void {
@@ -341,6 +348,11 @@ export class RP2040Mcu implements MicrocontrollerCore {
     this._writeObserver = observer;
   }
 
+  /** See MicrocontrollerCore.setStepPinSync. */
+  setStepPinSync(sync: StepPinSync | null): void {
+    this._pinSync = sync;
+  }
+
   /** Drop the captured edges without advancing (see MicrocontrollerCore). */
   clearStepPinEvents(): void {
     this._pinEvents = [];
@@ -356,7 +368,8 @@ export class RP2040Mcu implements MicrocontrollerCore {
 
   private installListeners(): void {
     for (const [pin, def] of Object.entries(PIN_MAP)) {
-      const remove = this.rp2040.gpio[def.index].addListener((state) => {
+      const remove = this.rp2040.gpio[def.index].addListener((state, previous) => {
+        this._pinSync?.driveChanged(pin, driveStateOf(state), driveStateOf(previous), this.sim.clock.nanos * 1e-9);
         const level: 0 | 1 | null =
           state === GPIOPinState.High ? 1 : state === GPIOPinState.Low ? 0 : null;
         if (level !== this._lastLevel.get(pin)) {
@@ -389,6 +402,22 @@ export class RP2040Mcu implements MicrocontrollerCore {
       });
       this._removeListeners.push(remove);
     }
+    // SIO's GPIO_IN and the PIO's IN pins both read the whole bank through this getter.
+    const bank = Object.getOwnPropertyDescriptor(RP2040.prototype, "gpioValues")!.get!;
+    Object.defineProperty(this.rp2040, "gpioValues", {
+      configurable: true,
+      get: () => {
+        this._pinSync?.beforePinRead(RP2040_IO_PINS, this.sim.clock.nanos * 1e-9);
+        return bank.call(this.rp2040) as number;
+      },
+    });
+    const { adc } = this.rp2040;
+    const convert = adc.onADCRead;
+    adc.onADCRead = (channel) => {
+      const pin = RP2040_ANALOG_PINS.find((id) => PIN_MAP[id].adcChannel === channel);
+      if (pin !== undefined) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+      convert(channel);
+    };
   }
 
   private removeListeners(): void {

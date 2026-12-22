@@ -10,7 +10,9 @@
  * through `setInputBit`/`setAnalogVolts` and `step()` advances the core exactly
  * once. The resulting `pinDriveState()` and ordered `PinEvent`s are applied by
  * the next MNA interval. Rejected electrical trials therefore never advance
- * firmware, and each accepted endpoint is sampled once.
+ * firmware, and each accepted endpoint is sampled once. The one addition is a
+ * read that follows a drive change inside the same `step()`: it is fed again
+ * from a look-ahead solve of that change (pin-sync.ts), which is then undone.
  */
 
 import { ArduinoMcu, type PinDriveState, type PinEvent } from "./arduino.js";
@@ -110,6 +112,17 @@ export interface McuBusDrain {
   dropped: number;
 }
 
+/**
+ * Told of a core's pin drives and reads as its program makes them, inside step() (see pin-sync.ts). Times are seconds
+ * on the core's own clock.
+ */
+export interface StepPinSync {
+  /** A pin's drive changed, its pulls included. */
+  driveChanged(pin: string, state: PinDriveState, previous: PinDriveState, at: number): void;
+  /** The program is about to read `pins`, or to sample them with its ADC: setInputBit()/setAnalogVolts() reach it. */
+  beforePinRead(pins: readonly string[], at: number): void;
+}
+
 export interface MicrocontrollerCore {
   /** Digital-capable I/O pin ids this core exposes (engine iterates these). */
   readonly ioPins: readonly string[];
@@ -184,6 +197,12 @@ export interface MicrocontrollerCore {
    * no shadow against it.
    */
   setStepWriteObserver?(observer: ((events: readonly PinEvent[]) => void) | null): void;
+  /**
+   * Report every pin drive change and pin read of the next step() to `sync`, which may feed new input levels before
+   * the read takes its value. Paired with one step(), as setStepWriteObserver is. Optional: a core without it reads
+   * the levels sampled before the step.
+   */
+  setStepPinSync?(sync: StepPinSync | null): void;
 }
 
 // An UPduino with nothing configured: no ports, no cells.
