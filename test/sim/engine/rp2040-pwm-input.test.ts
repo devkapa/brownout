@@ -231,6 +231,55 @@ describe("a PWM slice counting edges on its B pin", () => {
   });
 });
 
+describe("the A output of a PWM slice counting edges", () => {
+  const [L, H] = ["out-low", "out-high"];
+
+  it.each([
+    ["up", 0, [H, H, L, L, H, H, L, L, H]],
+    ["up and down", PH_CORRECT, [H, H, L, L, L, H, H, H, L]],
+  ])("is high while the count is below CC, from the start, counting %s", (_name, mode, levels) => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    selectFunction(mcu, 2, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING | mode, { top: 3 });
+    slice.rp.writeUint32(slice.at(CC), 2);
+    slice.enable(true);
+    const a = [mcu.pinDriveState("gp2")];
+    for (let i = 0; i < 8; i++) {
+      pulses(mcu, "gp3", 1);
+      a.push(mcu.pinDriveState("gp2"));
+    }
+    expect(a).toEqual(levels);
+  });
+});
+
+describe("writing DIV while a PWM slice counts its B pin", () => {
+  it("leaves a gated count where it is", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 5, FUNC_PWM);
+    const slice = new Slice(mcu, 2).init(GATED, { div: 125, start: true });
+    mcu.setInputBit("gp5", 1);
+    slice.wait(4600);
+    slice.rp.writeUint32(slice.at(DIV), 250 << 4);
+    expect(slice.count).toBe(4);
+    slice.wait(700);
+    expect(slice.count).toBe(4);
+    slice.wait(200);
+    expect(slice.count).toBe(5);
+  });
+
+  it("leaves a phase-correct count going down", () => {
+    const mcu = new RP2040Mcu();
+    selectFunction(mcu, 3, FUNC_PWM);
+    const slice = new Slice(mcu, 1).init(RISING | PH_CORRECT, { top: 4, start: true });
+    pulses(mcu, "gp3", 5);
+    expect(slice.count).toBe(3);
+    slice.rp.writeUint32(slice.at(DIV), 1 << 4);
+    pulses(mcu, "gp3", 1);
+    expect(slice.count).toBe(2);
+  });
+});
+
 describe("a PWM slice gated by its B pin", () => {
   it("measures a duty cycle, as the pico-examples' measure_duty_cycle does", () => {
     const mcu = new RP2040Mcu();
@@ -422,7 +471,10 @@ describe("a PWM count and the circuit's look-ahead", () => {
 });
 
 describe("a Pico measuring a signal on its breadboard (real MicroPython)", () => {
-  /** GP0 to GP3, slice 1's B pin, through 1 k. Runs `body` and returns the numbers it prints. */
+  /**
+   * GP0 to GP3, slice 1's B pin, through 1 k, and GP2, its A pin, to GP4 the same way. 100 k joins the two.
+   * Runs `body` and returns the numbers it prints.
+   */
   function measure(h: number, body: string): number[] {
     const script = `
 from machine import Pin, PWM, mem32
@@ -447,14 +499,19 @@ ${body}
         {
           id: "pico",
           kind: "raspberry_pi_pico",
-          pins: ["gp0", "gp3", "3v3", "gnd"].map((id) => ({ id })),
+          pins: ["gp0", "gp2", "gp3", "gp4", "3v3", "gnd"].map((id) => ({ id })),
           params: { vcc: 3.3, usb_power: 1, script: script.replace(/\n/g, "\r\n") },
         },
-        { id: "r", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } },
+        ...["r", "r2"].map((id) => ({ id, kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } })),
+        { id: "r3", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100_000 } },
       ],
       wires: [
         { from_component: "pico", from_pin: "gp0", to_component: "r", to_pin: "a" },
         { from_component: "r", from_pin: "b", to_component: "pico", to_pin: "gp3" },
+        { from_component: "pico", from_pin: "gp2", to_component: "r2", to_pin: "a" },
+        { from_component: "r2", from_pin: "b", to_component: "pico", to_pin: "gp4" },
+        { from_component: "r3", from_pin: "a", to_component: "pico", to_pin: "gp3" },
+        { from_component: "r3", from_pin: "b", to_component: "pico", to_pin: "gp4" },
       ],
     };
     const engine = new SimEngine();
@@ -468,11 +525,20 @@ ${body}
     throw new Error(`no result: ${mcu._serialOut}`);
   }
 
-  it.each([1000, 3000])("counts a %i Hz signal for 50 ms", (hertz) => {
-    const [count] = measure(1e-4, `
+  it.each([
+    [1000, 1e-3],
+    [1000, 1e-4],
+    [6000, 1e-4],
+    [20_000, 1e-4],
+    [100_000, 1e-4],
+    [20_000, 1e-5],
+  ])("counts a %i Hz signal of its own for 50 ms, stepping %s s", (hertz, h) => {
+    const [count] = measure(h, `
 out = PWM(Pin(0)); out.freq(${hertz}); out.duty_u16(32768)
 start(2, 1); time.sleep_ms(50); print('=%d;' % stop(2))`);
-    expect(Math.abs(count! - hertz * 0.05)).toBeLessThanOrEqual(1);
+    // The window is a little over 50 ms: MicroPython takes tens of microseconds to come back from the sleep and stop.
+    expect(count! - hertz * 0.05).toBeGreaterThanOrEqual(-1);
+    expect(count! - hertz * 0.0502).toBeLessThanOrEqual(1);
   }, 30_000);
 
   it("measures a 30% duty cycle", () => {
@@ -481,6 +547,39 @@ out = PWM(Pin(0)); out.freq(1000); out.duty_u16(19661)
 start(1, 125); time.sleep_ms(50); print('=%d;' % stop(1))`);
     // 15 ms high in 50, give or take the part of a period the window starts and ends in.
     expect(Math.abs(micros! - 15_000)).toBeLessThan(300);
+  }, 30_000);
+
+  it.each([1e-3, 1e-4])("counts every pulse of a burst before it reads, stepping %s s", (h) => {
+    const counts = measure(h, `
+o = Pin(0, Pin.OUT, value=0)
+time.sleep_ms(3)
+start(2, 1)
+for i in range(50):
+    o.value(1); o.value(0)
+print('=%d;' % stop(2))`);
+    expect(counts).toEqual([50]);
+  }, 30_000);
+
+  it.each([1e-3, 1e-4, 1e-5])("reads what its A pin has just done to the circuit, stepping %s s", (h) => {
+    // Slice 1 halves the edges onto GP2, wired to GP4: an edge fed to GP3 drives GP2 in the middle of the feed.
+    const [wrong] = measure(h, `
+o = Pin(0, Pin.OUT, value=0)
+time.sleep_ms(3)
+back = Pin(4, Pin.IN)
+start(2, 1)
+mem32[SLICE] = 0
+mem32[SLICE + 16] = 1
+mem32[SLICE + 12] = 1
+mem32[0x40014000 + 4 + 8 * 2] = 4
+mem32[SLICE] = 0x21
+wrong = 0
+for i in range(60):
+    o.value(1)
+    count = mem32[CTR]
+    if back.value() != (count < 1): wrong += 1
+    o.value(0)
+print('=%d;' % wrong)`);
+    expect(wrong).toBe(0);
   }, 30_000);
 
   it.each([1e-3, 1e-4])("reads an edge it has just made, stepping %s s", (h) => {

@@ -131,6 +131,8 @@ export class RP2040Mcu implements MicrocontrollerCore {
   private _pinSync: StepPinSync | null = null;
   /** A pin is being given a level. A PIO program waiting for it looks at it there, and is to see that level. */
   private _givingLevel = false;
+  // Has the PWM slices that count a pin see what a drive change did to it (see connectPwmInputs).
+  private _followDrives: () => void = () => {};
   // REPL feed state machine (see pumpRepl). Progressed once per step().
   private _serialOut = "";
   private _connected = false;
@@ -411,6 +413,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
           }
         }
         this._pinSync?.driveChanged(pin, driveStateOf(state), driveStateOf(previous), this.sim.clock.nanos * 1e-9);
+        if (!this._givingLevel) this._followDrives();
       });
       this._removeListeners.push(remove);
     }
@@ -441,7 +444,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
         }
       },
     });
-    connectPwmInputs(this.rp2040, (index) => levelOf.call(this.rp2040.gpio[index]) as boolean);
+    this._followDrives = connectPwmInputs(this.rp2040, (index) => levelOf.call(this.rp2040.gpio[index]) as boolean);
     const { adc } = this.rp2040;
     const convert = adc.onADCRead;
     adc.onADCRead = (channel) => {
@@ -465,11 +468,13 @@ export class RP2040Mcu implements MicrocontrollerCore {
       last = level;
       // The pad's own level is still to be recorded (it can move with the input buffer off), so mask the interrupt.
       if (!changed) gpio.irqEnableMask = 0;
+      // The level can make the chip drive another pin (a PWM slice counts it), which is given that level in turn.
+      const nested = this._givingLevel;
       this._givingLevel = true;
       try {
         GPIOPin.prototype.setInputValue.call(gpio, value);
       } finally {
-        this._givingLevel = false;
+        this._givingLevel = nested;
       }
       if (!changed) {
         gpio.irqStatus = irqStatus;

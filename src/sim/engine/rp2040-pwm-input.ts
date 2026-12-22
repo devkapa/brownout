@@ -4,8 +4,9 @@
  *
  * rp2040js 1.3.3 has the modes but no pin change reaches them: gpioOnInput() gives up when any slice's direction bit is
  * set (`gpioDirection && 1 << index`), and they all are after reset. Behind that, an edge count runs past TOP with no
- * wrap or interrupt and goes on while the slice is off, writing DIV starts a stopped counter, a closing gate rounds the
- * count, and a B pin given to another function is still heard. connectPwmInputs() replaces that path on one emulator.
+ * wrap or interrupt and goes on while the slice is off, its A output does not follow it, writing DIV starts a stopped
+ * counter, a closing gate rounds the count, and a B pin given to another function is still heard. connectPwmInputs()
+ * replaces that path on one emulator.
  */
 import type { RP2040 } from "rp2040js";
 
@@ -33,6 +34,13 @@ interface TimerFields {
   baseValue: number;
   baseNanos: number;
 }
+/**
+ * Moves a count without disturbing the alarms. Timer32.advance() is no use for that: from rp2040js 1.4.4 it schedules them
+ * again.
+ */
+const shiftCount = (timer: Channel["timer"], ticks: number) => {
+  (timer as unknown as TimerFields).baseValue += ticks;
+};
 interface AlarmFields {
   handleAlarm(): void;
   clockAlarm: { readonly nanos: number; readonly scheduled: boolean; schedule(deltaNanos: number): void };
@@ -44,12 +52,13 @@ interface ChannelMethods {
 /**
  * @param levelOf a pin's input level as last fed. Reading `inputValue` instead brings the pin up to the present first
  *   (see StepPinSync.beforePinRead), and may feed it: right before a register access, wrong while a level is being fed.
+ * @returns call it when the Pico has changed what a pin drives. The change can reach a slice's B pin, and the edge has to
+ *   be counted now: the pin may be back where it was by the next read.
  */
-export function connectPwmInputs(rp2040: RP2040, levelOf: (gpio: number) => boolean): void {
+export function connectPwmInputs(rp2040: RP2040, levelOf: (gpio: number) => boolean): () => void {
   const { pwm, gpio } = rp2040;
-  const pinsOf = (channel: Channel) => [channel.pinB1, channel.pinB2].filter((pin) => pin >= 0);
-  /** The B pins given to the PWM; the slice hears them or-ed. */
-  const heard = (channel: Channel) => pinsOf(channel).filter((pin) => gpio[pin]!.functionSelect === FUNCTION_PWM);
+  // A slice hears those of its B pins that are given to the PWM, or-ed. Slice 7 has one (pinB2 is -1).
+  const isHeard = (pin: number) => pin >= 0 && gpio[pin]!.functionSelect === FUNCTION_PWM;
 
   const inputChanged = (channel: Channel) => {
     const level = channel.gpioBValue;
@@ -63,11 +72,16 @@ export function connectPwmInputs(rp2040: RP2040, levelOf: (gpio: number) => bool
   /** Brings a slice's B pins up to date, unless it does not listen to them before or after this access. */
   const syncInput = (channel: Channel, nextMode = FREE_RUNNING) => {
     if (channel.divMode === FREE_RUNNING && nextMode === FREE_RUNNING) return;
-    for (const pin of heard(channel)) void gpio[pin]!.inputValue;
+    if (isHeard(channel.pinB1)) void gpio[channel.pinB1]!.inputValue;
+    if (isHeard(channel.pinB2)) void gpio[channel.pinB2]!.inputValue;
   };
 
   for (const channel of pwm.channels) {
-    Object.defineProperty(channel, "gpioBValue", { configurable: true, get: () => heard(channel).some(levelOf) });
+    const { pinB1, pinB2 } = channel;
+    Object.defineProperty(channel, "gpioBValue", {
+      configurable: true,
+      get: () => (isHeard(pinB1) && levelOf(pinB1)) || (isHeard(pinB2) && levelOf(pinB2)),
+    });
 
     const { timer } = channel;
     const period = () => (channel.csr & CSR_PH_CORRECT ? Math.max(1, 2 * timer.top) : timer.top + 1);
@@ -96,12 +110,13 @@ export function connectPwmInputs(rp2040: RP2040, levelOf: (gpio: number) => bool
           if (scheduled && left > 0 && left < TICK_ROUNDING * tickNanos()) alarm.handleAlarm();
         }
       }
-      if (!wasRunning) timer.advance(-part);
+      if (!wasRunning) shiftCount(timer, -part);
       updateEnable();
+      if (channel.divMode >= RISING && channel.csr & CSR_EN) setOutputA(channel);
       if (channel.divMode !== GATED) return;
-      if (!timer.enable) timer.advance(count - timer.rawCounter);
+      if (!timer.enable) shiftCount(timer, count - timer.rawCounter);
       else if (!wasRunning) {
-        timer.advance(part);
+        shiftCount(timer, part);
         for (const { clockAlarm } of alarms) {
           if (clockAlarm.scheduled) clockAlarm.schedule(clockAlarm.nanos - channel.clock.nanos - part * tickNanos());
         }
@@ -117,12 +132,19 @@ export function connectPwmInputs(rp2040: RP2040, levelOf: (gpio: number) => bool
 
     const writeRegister = channel.writeRegister.bind(channel);
     channel.writeRegister = (offset, value) => {
+      const count = exactCount();
       writeRegister(offset, value);
-      // Setting Timer32's prescaler starts it.
-      if (offset === CHN_DIV) channel.updateEnable();
+      if (offset !== CHN_DIV) return;
+      // Setting Timer32's prescaler starts it, from a rounded count.
+      if (channel.divMode !== FREE_RUNNING) {
+        timer.enable = false;
+        shiftCount(timer, count - timer.rawCounter);
+      }
+      channel.updateEnable();
     };
 
-    for (const pin of pinsOf(channel)) {
+    for (const pin of [pinB1, pinB2]) {
+      if (pin < 0) continue;
       // Called when the pin's function, overrides or pad change, any of which can change what the slice hears.
       const checkForUpdates = gpio[pin]!.checkForUpdates.bind(gpio[pin]);
       gpio[pin]!.checkForUpdates = () => {
@@ -133,7 +155,7 @@ export function connectPwmInputs(rp2040: RP2040, levelOf: (gpio: number) => bool
   }
 
   pwm.gpioOnInput = (index) => {
-    for (const channel of pwm.channels) if (channel.pinB1 === index || channel.pinB2 === index) inputChanged(channel);
+    if (index & 1) inputChanged(pwm.channels[(index >> 1) & 7]!); // B pins are the odd ones: 1 and 17 are slice 0's
   };
 
   // An access that reads the count, or changes when it counts, sees the edges up to now.
@@ -151,6 +173,10 @@ export function connectPwmInputs(rp2040: RP2040, levelOf: (gpio: number) => bool
     } else if (offset === EN) for (const channel of pwm.channels) syncInput(channel);
     writeUint32(offset, value);
   };
+
+  return () => {
+    for (const channel of pwm.channels) if (channel.csr & CSR_EN) syncInput(channel);
+  };
 }
 
 /** One edge, on a slice whose Timer32 is stopped: it neither wraps nor raises its alarms, so both happen here. */
@@ -161,7 +187,12 @@ function countEdge(channel: Channel): void {
   const period = channel.csr & CSR_PH_CORRECT ? Math.max(1, 2 * timer.top) : timer.top + 1;
   const from = timer.rawCounter;
   const to = (from + 1) % period;
-  timer.advance(to - from);
+  shiftCount(timer, to - from);
   if (to === 0) (channel as unknown as ChannelMethods).wrap();
-  if (timer.counter === channel.alarmA.target) channel.setA(false);
+  setOutputA(channel);
+}
+
+/** A is high while the count is below its compare level. */
+function setOutputA(channel: Channel): void {
+  channel.setA(channel.timer.counter < channel.alarmA.target);
 }

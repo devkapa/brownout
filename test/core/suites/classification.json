@@ -23244,6 +23244,50 @@
           ]
         },
         {
+          "describe": "the A output of a PWM slice counting edges",
+          "name": "is high while the count is below CC, from the start, counting up",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "the A output of a PWM slice counting edges",
+          "name": "is high while the count is below CC, from the start, counting up and down",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "writing DIV while a PWM slice counts its B pin",
+          "name": "leaves a gated count where it is",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "writing DIV while a PWM slice counts its B pin",
+          "name": "leaves a phase-correct count going down",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
           "describe": "a PWM slice gated by its B pin",
           "name": "measures a duty cycle, as the pico-examples' measure_duty_cycle does",
           "status": "not-yet",
@@ -23399,7 +23443,7 @@
         },
         {
           "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
-          "name": "counts a 1000 Hz signal for 50 ms",
+          "name": "counts a 1000 Hz signal of its own for 50 ms, stepping 0.001 s",
           "status": "not-yet",
           "kinds": [
             "raspberry_pi_pico",
@@ -23413,7 +23457,63 @@
         },
         {
           "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
-          "name": "counts a 3000 Hz signal for 50 ms",
+          "name": "counts a 1000 Hz signal of its own for 50 ms, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts a 6000 Hz signal of its own for 50 ms, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts a 20000 Hz signal of its own for 50 ms, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts a 100000 Hz signal of its own for 50 ms, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts a 20000 Hz signal of its own for 50 ms, stepping 0.00001 s",
           "status": "not-yet",
           "kinds": [
             "raspberry_pi_pico",
@@ -23428,6 +23528,76 @@
         {
           "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
           "name": "measures a 30% duty cycle",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts every pulse of a burst before it reads, stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "counts every pulse of a burst before it reads, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "reads what its A pin has just done to the circuit, stepping 0.001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "reads what its A pin has just done to the circuit, stepping 0.0001 s",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a Pico measuring a signal on its breadboard (real MicroPython)",
+          "name": "reads what its A pin has just done to the circuit, stepping 0.00001 s",
           "status": "not-yet",
           "kinds": [
             "raspberry_pi_pico",
