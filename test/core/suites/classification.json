@@ -30815,6 +30815,54 @@
         },
         {
           "describe": "drives and reads at set times",
+          "name": "adds no solve to a line driven by hand to a ssd1306, and reads it as its drive leaves it",
+          "status": "not-yet",
+          "kinds": [
+            "74ls08",
+            "arduino_uno",
+            "clock_gen"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "adds no solve to a line driven by hand to a bmp280, and reads it as its drive leaves it",
+          "status": "not-yet",
+          "kinds": [
+            "74ls08",
+            "arduino_uno",
+            "clock_gen"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
+          "name": "adds no solve to a line driven by hand to a dht, and reads it as its drive leaves it",
+          "status": "not-yet",
+          "kinds": [
+            "74ls08",
+            "arduino_uno",
+            "clock_gen"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives and reads at set times",
           "name": "interrupts once for each edge of a clock that shares wiring with a pin the program drives",
           "status": "not-yet",
           "kinds": [

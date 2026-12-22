@@ -699,6 +699,42 @@ describe("drives and reads at set times", () => {
     expect(engine.electricalSolveCount).toBeLessThan(2 * 300);
   });
 
+  // Their models talk to the board's own bus, or to its pin, and put nothing on the lines but a DHT's pull-up.
+  const TALKERS: Array<[kind: string, clock: string | null, data: string, params: Record<string, number>]> = [
+    ["ssd1306", "scl", "sda", { address: 0x3c, height: 64 }], ["bmp280", "scl", "sda", { address: 0x77 }], ["dht", null, "data", { variant: 22 }],
+  ];
+  for (const [kind, clock, data, params] of TALKERS) {
+    const circuit: SimCircuit = {
+      components: [
+        uno(BLINK), part("m", kind, ["gnd", "vcc", ...(clock ? [clock] : []), data], params),
+        ...["r1", "r2"].map((id) => part(id, "resistor", ["a", "b"], { resistance: 4700 })),
+      ],
+      wires: [
+        wire("uno", "5v", "m", "vcc"), wire("uno", "gnd", "m", "gnd"), wire("uno", "d2", "m", data), ...(clock ? [wire("uno", "d3", "m", clock)] : []),
+        wire("uno", "5v", "r1", "a"), wire("r1", "b", "uno", "d2"), wire("uno", "5v", "r2", "a"), wire("r2", "b", "uno", "d3"),
+      ],
+    };
+    /** The program pulls each line low and lets it go, as software I2C does, at 100 kHz. */
+    const bus = (acknowledge: boolean): Ops => Array.from({ length: 2000 }, (_, k): Ops => {
+      const t = 5e-3 + k * 1e-5;
+      return [
+        { t, do: "drive", pin: "d2", state: k % 3 ? "input" : "out-low" }, { t: t + 3e-6, do: "drive", pin: "d3", state: "input" },
+        ...(acknowledge && k % 9 < 2 ? [read(t + 5e-6, "d2")] : []), { t: t + 7e-6, do: "drive", pin: "d3", state: "out-low" },
+      ];
+    }).flat();
+
+    it(`adds no solve to a line driven by hand to a ${kind}, and reads it as its drive leaves it`, () => {
+      const written = scripted(circuit, bus(false)).engine;
+      for (let i = 0; i < 300; i++) written.step(1e-4);
+      expect(written.electricalSolveCount).toBeLessThanOrEqual(1 + 300);
+      const { engine, board } = scripted(circuit, bus(true));
+      for (let i = 0; i < 300; i++) engine.step(1e-4);
+      expect(levels(board)).toEqual(Array.from({ length: 446 }, (_, i) => i % 2));
+      // Each of the four patterns the two lines take has one answer in a step.
+      expect(engine.electricalSolveCount).toBeLessThanOrEqual(1 + 300 * 5);
+    });
+  }
+
   it("interrupts once for each edge of a clock that shares wiring with a pin the program drives", () => {
     // 1 kHz on D2, gated with D7 to D3. It is D3 the program reads; D2 only interrupts.
     const circuit: SimCircuit = {

@@ -1476,6 +1476,9 @@ const LATCHING_KINDS = new Set<string>([
  */
 const LATCHES_RUNNING = 3;
 
+/** Parts whose model answers a board's own I2C bus, and puts nothing on the wires of it. */
+const BUS_TARGET_KINDS = new Set<string>(["ssd1306", "bmp280"]);
+
 /** What a step that no board can take back records. */
 const NO_EDGES = new Map<string, EdgeWindow>();
 const NO_DRIVES = new Map<string, ReadonlyMap<string, PinDriveState>>();
@@ -5148,9 +5151,9 @@ export class SimEngine {
     const nodesOf = (comp: SimComponent): number[] =>
       [...new Set(comp.pins.map(({ id }) => this._pinNode(comp.id, id)))].filter((node) => !held.has(node));
     // An HC-SR04 times its echo from the board's recorded edges, to the cycle, however the interval is solved: it
-    // joins nothing, and wiring it is on is not solved again for it.
+    // joins nothing, and wiring it is on is not solved again for it. A bus target is not on its wires at all.
     const parts = this.circuit!.components.filter((comp) =>
-      comp.kind !== "breadboard" && comp.kind !== "hcsr04" && !isMcuBoardKind(comp.kind));
+      comp.kind !== "breadboard" && comp.kind !== "hcsr04" && !BUS_TARGET_KINDS.has(comp.kind) && !isMcuBoardKind(comp.kind));
     for (const comp of parts) {
       const [first, ...rest] = nodesOf(comp);
       for (const node of rest) if (find(node) !== find(first!)) parent.set(find(node), find(first!));
@@ -5159,7 +5162,8 @@ export class SimEngine {
       const [node] = nodesOf(comp);
       if (node === undefined) continue;
       if (stateful.has(comp) || WAVEFORM_KINDS.has(comp.kind)) drifts.add(find(node));
-      if (clocked.has(comp)) logic.add(find(node));
+      // A DHT hears and holds the board's pin itself; to the circuit it is its pull-up.
+      if (clocked.has(comp) && comp.kind !== "dht") logic.add(find(node));
     }
     for (const comp of this.circuit!.components) {
       if (comp.kind !== "hcsr04") continue;
