@@ -19141,7 +19141,24 @@
         },
         {
           "describe": "a held supply whose path to ground begins to conduct",
-          "name": "is let go by a slow capacitor's current, however large the rest of the circuit is",
+          "name": "is let go by a slow capacitor's current, however large the rest of the circuit is, as the voltage rises",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "relay",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is let go by a slow capacitor's current, however large the rest of the circuit is, as the voltage falls",
           "status": "classic-only",
           "kinds": [
             "74ls04",
@@ -19169,6 +19186,31 @@
             "relay",
             "resistor",
             "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "stays held through the rounding of a large capacitor's currents at the hosts' shortest step",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "stays held after a step that fails",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "push_button"
           ],
           "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
           "disposition": "classic-internal"

@@ -108,6 +108,7 @@ export class SparseMNA implements LinearSystem {
     illConditioned: false,
     rank: 0,
     minScaledPivot: 0,
+    maxResidual: 0,
     relativeResidual: 0,
     nonFinite: false,
   };
@@ -437,6 +438,7 @@ export class SparseMNA implements LinearSystem {
       illConditioned: this.fMinScaledPivot > 0 && this.fMinScaledPivot < 1e-12,
       rank: this.fRank,
       minScaledPivot: this.fMinScaledPivot,
+      maxResidual,
       relativeResidual,
       nonFinite,
     };
@@ -695,6 +697,7 @@ export class SparseMNA implements LinearSystem {
       illConditioned: this.fMinScaledPivot > 0 && this.fMinScaledPivot < 1e-12,
       rank: this.fRank,
       minScaledPivot: this.fMinScaledPivot,
+      maxResidual: 0,
       relativeResidual: 0,
       nonFinite: false,
     };

@@ -42,8 +42,8 @@ const inverter = (id: string): Component =>
   part(id, "74ls04", ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"]);
 /** A 0 to 5 V square wave. */
 const clock = (id: string, frequency = 1000, delay = 0): Component => part(id, "clock", ["pos", "neg"], { frequency, delay });
-const sine = (id: string, frequency = 700, amplitude = 3): Component =>
-  part(id, "signal_gen", ["pos", "neg"], { waveform: "sine", amplitude, offset: 0, frequency, rSource: 50, enabled: 1 });
+const sine = (id: string, frequency = 700, amplitude = 3, phaseDeg = 0): Component =>
+  part(id, "signal_gen", ["pos", "neg"], { waveform: "sine", amplitude, offset: 0, frequency, phaseDeg, rSource: 50, enabled: 1 });
 const relay = (id: string): Component =>
   part(id, "relay", ["coil_a", "coil_b", "com", "no", "nc"], { coilR: 100, coilL: 0.01 });
 
@@ -320,14 +320,14 @@ describe("a held supply whose path to ground begins to conduct", () => {
     expect(volts(engine, "bat3.neg")).toBeCloseTo(5, 5);
   });
 
-  it("is let go by a slow capacitor's current, however large the rest of the circuit is", () => {
+  it.each([["rises", 0, 1], ["falls", 180, -1]] as const)("is let go by a slow capacitor's current, however large the rest of the circuit is, as the voltage %s", (_name, phase, sign) => {
     // A relay joins bat2's return to the middle of a 1 nF / 1 nF divider on a
     // 0.02 Hz sine, which moves it by 2.5 V at some 0.3 nA. The spare parts
     // hang their node shunts, 1 nA in all, on bat1.
     const spare = Array.from({ length: 200 }, (_, i) => resistor(`spare${i}`, 1000));
     const divided = (gates: boolean): SimCircuit => circuit(
       [
-        battery("bat1"), battery("bat2"), sine("gen", 0.02, 5), capacitor("c1", 1e-9), capacitor("c2", 1e-9),
+        battery("bat1"), battery("bat2"), sine("gen", 0.02, 5, phase), capacitor("c1", 1e-9), capacitor("c2", 1e-9),
         clock("clk", 0.01, 0.015), relay("relay"), ...spare, ...(gates ? [button("input", 0), inverter("ic")] : []),
       ],
       "gen.neg bat1.neg", "gen.pos c1.a", "c1.b c2.a", "c2.b bat1.neg", "c1.b relay.com", "relay.no bat2.neg",
@@ -344,7 +344,7 @@ describe("a held supply whose path to ground begins to conduct", () => {
       expect(engine.lastConverged).toBe(true);
     }
     // The gates' own nodes add their shunts to bat2's, hence the tolerance.
-    expect(volts(linear, "bat2.neg")).toBeGreaterThan(2);
+    expect(volts(linear, "bat2.neg") * sign).toBeGreaterThan(2);
     expect(Math.abs(volts(engine, "bat2.neg") - volts(linear, "bat2.neg"))).toBeLessThan(0.4);
   });
 
@@ -370,6 +370,33 @@ describe("a held supply whose path to ground begins to conduct", () => {
     const again = trace();
     // The sparse solver's pivot history is not part of a snapshot, so its last bits may differ.
     again.forEach((nets, i) => nets.forEach((v, k) => expect(v).toBeCloseTo(once[i]![k]!, 9)));
+  });
+
+  it("stays held through the rounding of a large capacitor's currents at the hosts' shortest step", () => {
+    const { parts, wires } = FLOATING["two batteries and an inverter chain behind an open button"]!;
+    const engine = load(circuit([...parts, capacitor("bulk", 1e-3)], ...wires, "bulk.a bat2.pos", "bulk.b bat2.neg"));
+    expect(engine.lastConverged).toBe(true);
+    stepAll(engine, 20, 1e-8);
+    stepAll(engine, 40, 1e-3);
+    stepAll(engine, 40, 1e-8);
+    expect(volts(engine, "bat2.neg")).toBeCloseTo(0, 9);
+  });
+
+  it("stays held after a step that fails", () => {
+    const { parts, wires } = FLOATING["two batteries and an inverter chain behind an open button"]!;
+    const engine = load(circuit(parts, ...wires));
+    const before = heldReturns(engine);
+    expect(before.size).toBe(1);
+    const inner = engine as unknown as { _runNewton: (h: number, x: Float64Array) => { converged: boolean } };
+    const runNewton = inner._runNewton;
+    inner._runNewton = function (h, x) {
+      return { ...runNewton.call(this, h, x), converged: false };
+    };
+    engine.step(1e-4);
+    inner._runNewton = runNewton;
+    expect(engine.lastConverged).toBe(false);
+    expect(heldReturns(engine)).toBe(before);
+    stepAll(engine, 5);
   });
 
   it("does not outlive the voltages it was held at", () => {

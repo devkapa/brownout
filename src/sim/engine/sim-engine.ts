@@ -4128,6 +4128,7 @@ export class SimEngine {
         illConditioned: false,
         rank: n,
         minScaledPivot: 0,
+        maxResidual: 0,
         relativeResidual: 0,
         nonFinite: false,
       },
@@ -7208,6 +7209,7 @@ export class SimEngine {
       }
     }
 
+    const entryHeldReturns = this._heldReturns;
     this._powerReadings = lastResorts ? new Map() : null;
     let result: NewtonResult;
     let readings: Map<string, PowerReadings> | null;
@@ -7267,7 +7269,10 @@ export class SimEngine {
     // A Newton or linear failure is a rejected trial, not a physical interval.
     // Keep the last trusted electrical, dynamic, thermal, failure, and display
     // state intact for direct callers as well as the worker's retry path.
-    if (!this.lastConverged) return;
+    if (!this.lastConverged) {
+      this._holdReturns(entryHeldReturns);
+      return;
+    }
 
     try {
       // Extract net voltages from solution
@@ -7506,7 +7511,9 @@ export class SimEngine {
    * shunts draw, so holding it is no larger an error than the shunts are. The
    * section is every row that follows the return when current is pushed into
    * it: the rest of the circuit's shunts must not count, since in a large
-   * circuit they would excuse a current that charges a capacitor.
+   * circuit they would excuse a current that charges a capacitor. The
+   * linear solve's own rounding in the section's rows does count: a large
+   * capacitor at a short step has currents whose last bits exceed the shunts.
    */
   private _conductingReturn(x: Float64Array): number | undefined {
     const solveInfo = this.mna.lastSolveInfo;
@@ -7516,13 +7523,13 @@ export class SimEngine {
       push[row] = 1;
       const response = this.mna.solveRhs(push);
       let carried = (x[row]! - volts) * ISOLATED_SECTION_ANCHOR_G;
-      let shunts = 0;
+      let allowed = 0;
       for (let k = 0; k < this.nodeCount; k++) {
         if (response[k]! < 0.5 * response[row]!) continue;
         carried += NODE_RSHUNT_G * x[k]!;
-        shunts += NODE_RSHUNT_G * Math.abs(x[k]!);
+        allowed += NODE_RSHUNT_G * Math.abs(x[k]!) + 2 * solveInfo.maxResidual;
       }
-      if (Math.abs(carried) > shunts) conducting = row;
+      if (Math.abs(carried) > allowed) conducting = row;
     }
     this.mna.lastSolveInfo = solveInfo;
     return conducting;
