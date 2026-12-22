@@ -55,7 +55,7 @@ const shiftCount = (timer: Channel["timer"], ticks: number) => {
 };
 interface AlarmFields {
   handleAlarm(): void;
-  clockAlarm: { readonly nanos: number; readonly scheduled: boolean; schedule(deltaNanos: number): void };
+  clockAlarm: { readonly nanos: number; scheduled: boolean; callback: () => void; schedule(deltaNanos: number): void; cancel(): void };
 }
 interface ChannelMethods {
   wrap(): void;
@@ -171,12 +171,22 @@ export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean): 
     };
 
     const alarms = [alarmA, alarmB, riseA, riseB, channel.alarmBottom] as unknown as AlarmFields[];
-    /** Before the timer stops: raises an alarm that is a rounding error away, as phase() is past it already. */
+    for (const alarm of alarms) {
+      alarm.clockAlarm.callback = () => {
+        alarm.clockAlarm.scheduled = false; // rp2040js leaves it set
+        alarm.handleAlarm();
+      };
+    }
+    /**
+     * Before the timer is stopped or moved: raises the alarms phase() is past already. They are due a rounding error from
+     * now, or now, behind the alarm of another slice that got here first.
+     */
     const settleAlarms = () => {
-      for (const alarm of alarms) {
-        const { nanos, scheduled } = alarm.clockAlarm;
-        const left = nanos - channel.clock.nanos;
-        if (scheduled && left > 0 && left < TICK_ROUNDING * tickNanos()) alarm.handleAlarm();
+      if (!timer.enable) return;
+      for (const { clockAlarm } of alarms) {
+        if (!clockAlarm.scheduled || clockAlarm.nanos - channel.clock.nanos >= TICK_ROUNDING * tickNanos()) continue;
+        clockAlarm.cancel();
+        clockAlarm.callback();
       }
     };
 
@@ -184,7 +194,7 @@ export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean): 
     // Timer32 rounds the count when it stops, so the part is put back, and its alarms are moved for it when it starts.
     const updateEnable = channel.updateEnable.bind(channel);
     channel.updateEnable = () => {
-      if (timer.enable) settleAlarms();
+      settleAlarms();
       const wasRunning = timer.enable;
       const from = phase();
       const part = from - Math.floor(from);
@@ -204,24 +214,26 @@ export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean): 
     channel.readRegister = (offset) => (offset === CHN_CTR ? countNow() : readRegister(offset));
 
     const writeRegister = channel.writeRegister.bind(channel);
+    /** Goes on from `at`, if the slice is on: setting Timer32's prescaler or count starts it, and from a whole count. */
+    const resumeFrom = (at: number) => {
+      timer.enable = false;
+      shiftCount(timer, at - timer.rawCounter);
+      channel.updateEnable();
+    };
     channel.writeRegister = (offset, value) => {
-      if (offset === CHN_CTR) countFrom(value & 0xffff);
-      else if (offset === CHN_DIV) {
-        // Setting Timer32's prescaler starts it, from a rounded count.
-        if (timer.enable) settleAlarms();
-        const from = phase();
-        writeRegister(offset, value);
-        timer.enable = false;
-        shiftCount(timer, from - timer.rawCounter);
-        channel.updateEnable();
-        return;
-      } else {
-        writeRegister(offset, value);
-        if (offset !== CHN_CSR) return;
-        const isPhaseCorrect = !!(value & CSR_PH_CORRECT);
-        if (isPhaseCorrect !== phaseCorrect) setPeriod(top, isPhaseCorrect, countNow());
+      if (offset <= CHN_CTR) settleAlarms();
+      const from = phase();
+      const isPhaseCorrect = !!(value & CSR_PH_CORRECT);
+      // Before the write, which may start the slice.
+      if (offset === CHN_CSR && isPhaseCorrect !== phaseCorrect) {
+        setPeriod(top, isPhaseCorrect, countNow());
+        resumeFrom(timer.rawCounter + (from % 1));
       }
-      if (channel.csr & CSR_EN) setOutputs();
+      if (offset === CHN_CTR) {
+        countFrom(value & 0xffff);
+        if (channel.csr & CSR_EN) setOutputs();
+      } else writeRegister(offset, value);
+      if (offset === CHN_DIV) resumeFrom(from);
     };
 
     for (const pin of [pinB1, pinB2]) {

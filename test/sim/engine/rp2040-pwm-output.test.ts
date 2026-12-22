@@ -220,7 +220,61 @@ describe("changing a running PWM slice between modes", () => {
   });
 });
 
+it("a PWM slice keeps the part of a count it is into when it changes mode", () => {
+  for (const [from, to] of [[0, PH_CORRECT], [PH_CORRECT, 0]] as const) {
+    slice = new Slice().start(from, { top: 9 });
+    slice.wait(2900);
+    slice.write(CSR, to | EN);
+    expect(slice.read(CTR)).toBe(2);
+    slice.wait(200);
+    expect(slice.read(CTR)).toBe(3);
+  }
+});
+
+it("a gated PWM slice wraps when its gate closes on the very count it is due", () => {
+  // Slice 1 divides slice 0's 10 us clock by ten, and its A output gates slice 2 through a wire: 50 us open, 50 us shut.
+  const at = (index: number, register: number, value: number) => slice.rp.writeUint32(PWM_BASE + 0x14 * index + register, value);
+  const wire = { gp0: "gp3", gp2: "gp5" };
+  for (const gpio of [0, 5]) {
+    slice.rp.writeUint32(PADS_BANK0_BASE + 0x04 + 4 * gpio, 0b01010110);
+    slice.rp.writeUint32(IO_BANK0_BASE + 0x04 + 8 * gpio, FUNC_PWM);
+  }
+  slice.mcu.setStepPinSync({
+    driveChanged: (pin, state) => {
+      const to = wire[pin as keyof typeof wire];
+      if (to) slice.mcu.setInputBit(to, state === "out-high" ? 1 : 0);
+    },
+    beforePinRead: () => {},
+    beforeAdcSample: () => {},
+    stepBegins: () => {},
+  });
+  const wraps = [0, 0, 0];
+  const { pwm } = slice.rp;
+  pwm.channelInterrupt = (index) => void wraps[index]!++;
+  for (const [index, csr, top, cc, div] of [[2, 1 << 4, 9, 5, 125], [1, RISING, 9, 5, 1], [0, 0, 9, 5, 125]] as const) {
+    at(index, TOP, top);
+    at(index, CC, cc);
+    at(index, DIV, div << 4);
+    at(index, CSR, csr | EN);
+  }
+  slice.wait(1_000_500);
+  expect(wraps).toEqual([100, 10, 50]);
+});
+
 describe("a phase-correct PWM slice that is not running freely", () => {
+  it("does not wrap on the edge it makes on its own B pin as it starts", () => {
+    slice.mcu.setStepPinSync({
+      driveChanged: (pin, state) => {
+        if (pin === "gp2") slice.mcu.setInputBit("gp3", state === "out-high" ? 1 : 0);
+      },
+      beforePinRead: () => {},
+      beforeAdcSample: () => {},
+      stepBegins: () => {},
+    });
+    slice.start(PH_CORRECT | RISING, { top: 0, a: 1, div: 1 });
+    expect([slice.pins[0], slice.wraps.length]).toEqual(["H", 0]);
+  });
+
   it("reads back a count above TOP while it is off, as the pico-sdk's hardware_pwm_test expects", () => {
     slice.start(PH_CORRECT, { top: 100 });
     slice.write(CSR, PH_CORRECT);

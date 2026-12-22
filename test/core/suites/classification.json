@@ -24017,6 +24017,39 @@
           ]
         },
         {
+          "describe": "",
+          "name": "a PWM slice keeps the part of a count it is into when it changes mode",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "",
+          "name": "a gated PWM slice wraps when its gate closes on the very count it is due",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a phase-correct PWM slice that is not running freely",
+          "name": "does not wrap on the edge it makes on its own B pin as it starts",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
           "describe": "a phase-correct PWM slice that is not running freely",
           "name": "reads back a count above TOP while it is off, as the pico-sdk's hardware_pwm_test expects",
           "status": "not-yet",
