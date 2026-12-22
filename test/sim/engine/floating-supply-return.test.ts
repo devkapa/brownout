@@ -42,8 +42,10 @@ const inverter = (id: string): Component =>
   part(id, "74ls04", ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"]);
 /** A 0 to 5 V square wave. */
 const clock = (id: string, frequency = 1000, delay = 0): Component => part(id, "clock", ["pos", "neg"], { frequency, delay });
-const sine = (id: string): Component =>
-  part(id, "signal_gen", ["pos", "neg"], { waveform: "sine", amplitude: 3, offset: 0, frequency: 700, rSource: 50, enabled: 1 });
+const sine = (id: string, frequency = 700, amplitude = 3): Component =>
+  part(id, "signal_gen", ["pos", "neg"], { waveform: "sine", amplitude, offset: 0, frequency, rSource: 50, enabled: 1 });
+const relay = (id: string): Component =>
+  part(id, "relay", ["coil_a", "coil_b", "com", "no", "nc"], { coilR: 100, coilL: 0.01 });
 
 /** Wires as "part.pin part.pin". */
 const circuit = (components: Component[], ...wires: string[]): SimCircuit => ({
@@ -143,6 +145,12 @@ const FLOATING: Record<string, { parts: Component[]; wires: string[]; returns: [
     returns: ["uno1.gnd", "uno2.gnd"],
     inside: [["uno2.5v", "ic.1y", "ic.2y"]],
   },
+  "two boards that share a signal wire, neither wired to the first": {
+    parts: [board("uno1"), board("uno3"), board("uno2"), inverter("ic")],
+    wires: ["uno3.d2 uno2.d2", ...inverterWires("uno2", "5v", "gnd", "uno2.d7")],
+    returns: ["uno3.gnd", "uno2.gnd"],
+    inside: [["uno2.5v", "ic.1y", "ic.2y"]],
+  },
   "two batteries and an inverter chain behind an open button": {
     parts: [battery("bat1"), battery("bat2"), button("input", 0), inverter("ic")],
     wires: [...inverterWires("bat2", "pos", "neg", "input.b"), "bat1.pos input.a", "ic.2y ic.3a", "ic.3y ic.4a"],
@@ -157,11 +165,11 @@ const FLOATING: Record<string, { parts: Component[]; wires: string[]; returns: [
     ],
     wires: [
       ...inverterWires("bat2", "pos", "neg", "input.b"), "ic.2y ic.3a", "ic.3y ic.4a", "bat1.pos input.a",
-      "bat1.neg b12.a", "b12.b bat2.neg", "clk.neg bat2.neg", "clk.pos ic.5a", "ic.5y load.a", "load.b c.a", "c.b bat2.neg",
+      "bat1.neg b12.a", "b12.b bat2.neg", "clk.neg bat2.neg", "clk.pos load.a", "load.b c.a", "c.b bat2.neg",
       "bat1.neg b13.a", "b13.b bat3.neg", "bat3.pos r4.a", "r4.b c3.a", "gen.neg bat3.neg", "gen.pos r3.a", "r3.b c3.a", "c3.b bat3.neg",
     ],
     returns: ["bat1.neg", "bat2.neg", "bat3.neg"],
-    inside: [["bat2.pos", "clk.pos", "ic.1y", "ic.4y", "ic.5y", "load.b"], ["bat3.pos", "gen.pos", "c3.a"]],
+    inside: [["bat2.pos", "clk.pos", "ic.1y", "ic.4y", "load.b"], ["bat3.pos", "gen.pos", "c3.a"]],
   },
 };
 
@@ -233,7 +241,7 @@ describe("a held supply whose path to ground begins to conduct", () => {
     const relayed = circuit(
       [
         battery("bat1"), battery("bat2"), button("input", 0), inverter("ic"), clock("clk", 20, 0.01), resistor("rs", 1000),
-        part("relay", "relay", ["coil_a", "coil_b", "com", "no", "nc"], { coilR: 100, coilL: 0.01 }),
+        relay("relay"),
       ],
       ...inverterWires("bat2", "pos", "neg", "input.b"), "ic.2y ic.3a", "ic.3y ic.4a", "bat1.pos input.a",
       "clk.neg bat1.neg", "clk.pos relay.coil_a", "relay.coil_b bat1.neg", "bat1.pos rs.a", "rs.b relay.com", "relay.no bat2.neg",
@@ -293,16 +301,100 @@ describe("a held supply whose path to ground begins to conduct", () => {
     expect(swing).toBeGreaterThan(1);
   });
 
-  it("replays exactly from a snapshot, held or not", () => {
+  it("is let go alone: another supply that still floats stays where it was held", () => {
+    const chain = (supply: string, ic: string, input: string): string[] => [
+      `${supply}.pos ${ic}.vcc`, `${supply}.neg ${ic}.gnd`, `bat1.pos ${input}.a`, `${input}.b ${ic}.1a`,
+      `${ic}.1y ${ic}.2a`, `${ic}.2y ${ic}.3a`, `${ic}.3y ${ic}.4a`,
+    ];
+    const engine = load(circuit(
+      [
+        battery("bat1"), battery("bat2"), battery("bat3"), button("in2", 0), button("in3", 0), inverter("ic2"), inverter("ic3"),
+        resistor("rs", 1000), clock("clk", 20, 0.002), relay("relay"),
+      ],
+      ...chain("bat2", "ic2", "in2"), ...chain("bat3", "ic3", "in3"), "clk.neg bat1.neg", "clk.pos relay.coil_a",
+      "relay.coil_b bat1.neg", "bat1.pos rs.a", "rs.b relay.com", "relay.no bat3.neg",
+    ));
+    expect(heldReturns(engine).size).toBe(2);
+    stepAll(engine, 100, 1e-4, () => expect(volts(engine, "bat2.neg")).toBeCloseTo(0, 9));
+    expect(heldReturns(engine).size).toBe(1);
+    expect(volts(engine, "bat3.neg")).toBeCloseTo(5, 5);
+  });
+
+  it("is let go by a slow capacitor's current, however large the rest of the circuit is", () => {
+    // A relay joins bat2's return to the middle of a 1 nF / 1 nF divider on a
+    // 0.02 Hz sine, which moves it by 2.5 V at some 0.3 nA. The spare parts
+    // hang their node shunts, 1 nA in all, on bat1.
+    const spare = Array.from({ length: 200 }, (_, i) => resistor(`spare${i}`, 1000));
+    const divided = (gates: boolean): SimCircuit => circuit(
+      [
+        battery("bat1"), battery("bat2"), sine("gen", 0.02, 5), capacitor("c1", 1e-9), capacitor("c2", 1e-9),
+        clock("clk", 0.01, 0.015), relay("relay"), ...spare, ...(gates ? [button("input", 0), inverter("ic")] : []),
+      ],
+      "gen.neg bat1.neg", "gen.pos c1.a", "c1.b c2.a", "c2.b bat1.neg", "c1.b relay.com", "relay.no bat2.neg",
+      "clk.neg bat1.neg", "clk.pos relay.coil_a", "relay.coil_b bat1.neg", ...spare.map(({ id }) => `bat1.pos ${id}.a`),
+      ...(gates ? [...inverterWires("bat2", "pos", "neg", "input.b"), "bat1.pos input.a", "ic.2y ic.3a", "ic.3y ic.4a"] : []),
+    );
+    const engine = load(divided(true));
+    // Without the gates the circuit is linear and nothing is ever held.
+    const linear = load(divided(false));
+    expect(heldReturns(engine).size).toBe(1);
+    for (let i = 0; i < 313; i++) {
+      engine.step(4e-2);
+      linear.step(4e-2);
+      expect(engine.lastConverged).toBe(true);
+    }
+    // The gates' own nodes add their shunts to bat2's, hence the tolerance.
+    expect(volts(linear, "bat2.neg")).toBeGreaterThan(2);
+    expect(Math.abs(volts(engine, "bat2.neg") - volts(linear, "bat2.neg"))).toBeLessThan(0.4);
+  });
+
+  it("replays exactly from a snapshot taken before it was let go", () => {
     const { parts, wires } = FLOATING["two floating supplies, one with a clock and one with a sine source"]!;
-    const engine = load(circuit(parts, ...wires));
+    // Loose until 1 ms, then on bat1's positive through a relay.
+    const engine = load(circuit(
+      [...parts, relay("relay"), clock("coil", 20, 0.001), resistor("rs", 1000)],
+      ...wires, "coil.neg bat1.neg", "coil.pos relay.coil_a", "relay.coil_b bat1.neg", "bat1.pos rs.a", "rs.b relay.com", "relay.no bat2.neg",
+    ));
     stepAll(engine, 7);
-    expect(heldReturns(engine).size).toBeGreaterThan(0);
+    expect(heldReturns(engine).size).toBe(2);
     const snapshot = engine.saveState();
-    stepAll(engine, 15);
-    const once = { ...engine.getNetV() };
+    const trace = (): number[][] => {
+      const seen: number[][] = [];
+      stepAll(engine, 25, 1e-4, () => seen.push(Object.values(engine.getNetV())));
+      return seen;
+    };
+    const once = trace();
+    expect(heldReturns(engine).size).toBe(1);
     engine.restoreState(snapshot);
-    stepAll(engine, 15);
-    expect(engine.getNetV()).toEqual(once);
+    expect(heldReturns(engine).size).toBe(2);
+    const again = trace();
+    // The sparse solver's pivot history is not part of a snapshot, so its last bits may differ.
+    again.forEach((nets, i) => nets.forEach((v, k) => expect(v).toBeCloseTo(once[i]![k]!, 9)));
+  });
+
+  it("does not outlive the voltages it was held at", () => {
+    const { parts, wires } = FLOATING["two boards that share a signal wire and no ground"]!;
+    const loaded = circuit(parts, ...wires);
+    const engine = load(loaded);
+    const at0V = engine.saveState();
+    const row = engine.netRow(engine.getNetIdForPin("uno2", "gnd")!)!;
+    const holdAt3V = (): void => {
+      engine.restoreState({ ...at0V, heldReturns: new Map([[row, 3]]) });
+      stepAll(engine, 3);
+      expect(volts(engine, "uno2.gnd")).toBeCloseTo(3, 9);
+    };
+    // A snapshot from before holds existed, or of a circuit with other rows.
+    const { heldReturns: _, ...older } = at0V;
+    for (const snapshot of [older, { ...at0V, heldReturns: new Map([[row + 1, 1]]) }]) {
+      holdAt3V();
+      engine.restoreState(snapshot);
+      expect(heldReturns(engine).size).toBe(0);
+      stepAll(engine, 3);
+      expect(volts(engine, "uno2.gnd")).toBeLessThan(1);
+    }
+    holdAt3V();
+    engine.load(loaded);
+    stepAll(engine, 3);
+    expect(volts(engine, "uno2.gnd")).toBeLessThan(1);
   });
 });

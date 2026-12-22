@@ -1966,11 +1966,11 @@ export class SimEngine {
   // whose nets all share a path to ground, which keeps those solves
   // bit-identical.
   private _isolatedSectionAnchorRows: readonly number[] = [];
-  // Net rows of the supply returns that some part joins to ground, though
-  // perhaps by a path that does not conduct (see
-  // _solveHoldingFloatingSupplies). Recomputed every load; empty when every
-  // supply is on the circuit's ground or anchored, which keeps those solves
-  // bit-identical.
+  // Net rows of the supply returns that are neither the circuit's ground nor
+  // an anchor: some part joins each to one of those, though perhaps by a path
+  // that does not conduct (see _solveHoldingFloatingSupplies). Recomputed
+  // every load; empty for a circuit whose supplies share one ground, which
+  // keeps those solves bit-identical.
   private _looseReturnRows: readonly number[] = [];
   // The loose returns held through ISOLATED_SECTION_ANCHOR_G, each at the
   // voltage it had when its supply was found floating. Replaced, never
@@ -2846,9 +2846,12 @@ export class SimEngine {
     // The icState just restored predates the replay the trial ran, so the
     // edges are owed again.
     this._mcuEdgesPending = snap.mcuEdgesPending ?? this._mcuEdgesPending;
-    // A snapshot of another load's circuit numbers its rows differently.
-    const heldReturns = snap.heldReturns ?? this._heldReturns;
-    if ([...heldReturns.keys()].every((row) => this._looseReturnRows.includes(row))) this._holdReturns(heldReturns);
+    // Without holds in the snapshot, or with those of another load's circuit
+    // (whose rows are numbered differently), none is kept: a live one belongs
+    // to the voltages just replaced.
+    const heldReturns = snap.heldReturns ?? new Map<number, number>();
+    const known = [...heldReturns.keys()].every((row) => this._looseReturnRows.includes(row));
+    this._holdReturns(known ? heldReturns : new Map());
   }
 
   /** The breakpoints committed since the last call, oldest first. See StepBreakpoint. */
@@ -6154,7 +6157,7 @@ export class SimEngine {
     for (const comp of circuit.components) {
       const pinId = sourceReturnPinId(comp) ?? boardGroundPinId(comp);
       const row = pinId === undefined ? undefined : this._pinNodeByComp.get(comp.id)?.get(pinId);
-      if (row !== undefined && row >= 0 && find(row) === groundRoot) looseReturns.add(row);
+      if (row !== undefined && row >= 0 && !this._isolatedSectionAnchorRows.includes(row)) looseReturns.add(row);
     }
     this._looseReturnRows = [...looseReturns];
     this._heldReturns = new Map();
@@ -7210,10 +7213,15 @@ export class SimEngine {
     let readings: Map<string, PowerReadings> | null;
     try {
       result = this._runNewton(h, xInit);
-      if (this._heldReturns.size > 0 && !(result.converged && this._lastConductingReturn(result.x) === undefined)) {
-        // A path to ground has begun to conduct: the supplies go free, and
-        // any that still float are found again below.
-        this._holdReturns(new Map());
+      while (this._heldReturns.size > 0) {
+        const conducting = result.converged ? this._conductingReturn(result.x) : undefined;
+        if (result.converged && conducting === undefined) break;
+        // A path has begun to conduct at that return, which goes free while
+        // the others stay held. If the holds do not solve at all they all go
+        // free, and any that still float are found again below.
+        const heldReturns = new Map(result.converged ? this._heldReturns : []);
+        if (conducting !== undefined) heldReturns.delete(conducting);
+        this._holdReturns(heldReturns);
         this._powerReadings?.clear();
         result = this._runNewton(h, xInit);
       }
@@ -7491,23 +7499,40 @@ export class SimEngine {
   }
 
   /**
-   * The last held return, in circuit order, whose supply does not float at x.
-   * The hold of one that floats carries only its own section's node shunts,
-   * at most what all of them draw together (the factor 2 is room for
-   * rounding); more than that is a real path to ground.
+   * The last held return, in circuit order, whose supply does not float at x,
+   * the solution of the system this.mna last factorized. What a hold carries
+   * is its section's node shunts plus whatever a path out of the section
+   * conducts; the supply floats while that path carries no more than the
+   * shunts draw, so holding it is no larger an error than the shunts are. The
+   * section is every row that follows the return when current is pushed into
+   * it: the rest of the circuit's shunts must not count, since in a large
+   * circuit they would excuse a current that charges a capacitor.
    */
-  private _lastConductingReturn(x: Float64Array): number | undefined {
-    let shunts = 0;
-    for (let row = 0; row < this.nodeCount; row++) shunts += NODE_RSHUNT_G * Math.abs(x[row]!);
-    return [...this._heldReturns].filter(([row, volts]) =>
-      Math.abs(x[row]! - volts) * ISOLATED_SECTION_ANCHOR_G > 2 * shunts).pop()?.[0];
+  private _conductingReturn(x: Float64Array): number | undefined {
+    const solveInfo = this.mna.lastSolveInfo;
+    let conducting: number | undefined;
+    for (const [row, volts] of this._heldReturns) {
+      const push = new Float64Array(this.mna.size);
+      push[row] = 1;
+      const response = this.mna.solveRhs(push);
+      let carried = (x[row]! - volts) * ISOLATED_SECTION_ANCHOR_G;
+      let shunts = 0;
+      for (let k = 0; k < this.nodeCount; k++) {
+        if (response[k]! < 0.5 * response[row]!) continue;
+        carried += NODE_RSHUNT_G * x[k]!;
+        shunts += NODE_RSHUNT_G * Math.abs(x[k]!);
+      }
+      if (Math.abs(carried) > shunts) conducting = row;
+    }
+    this.mna.lastSolveInfo = solveInfo;
+    return conducting;
   }
 
   /**
    * Last resort for a solve that failed while a second supply floats: some
-   * part joins its return to the circuit's ground, so its section is not an
-   * isolated one, but nothing on that path conducts (two boards that share a
-   * signal wire and no ground, a ground wired through an open button). Its
+   * part joins its return to the circuit's ground or to an isolated section's
+   * anchor, but nothing on that path conducts (two boards that share a signal
+   * wire and no ground, a ground wired through an open button). Its
    * rails rest on the node shunts alone, as an isolated section's would
    * without its anchor, and Newton can alternate at every step size: logic
    * outputs switching between the rails move the shunts' balance, and with it
@@ -7520,7 +7545,7 @@ export class SimEngine {
    * solved once more, last in circuit order first, since of two supplies on
    * one floating section only one can be held. A solution whose holds carry
    * nothing but shunt current solves the circuit without them to within that
-   * current, so it is the step's, and the holds stay until one carries more
+   * current, so it is the step's, and each hold stays until it carries more
    * (_solve). Otherwise the step is rejected exactly as before: the trials run
    * on a scratch matrix, so this.mna keeps its pattern and pivot history.
    */
@@ -7536,7 +7561,7 @@ export class SimEngine {
         const result = this._runNewton(h, xInit);
         const info = this.mna.lastSolveInfo;
         if (!result.converged || info.singular || info.nonFinite || info.relativeResidual > 1e-8) break;
-        const conducting = this._lastConductingReturn(result.x);
+        const conducting = this._conductingReturn(result.x);
         if (conducting === undefined) {
           this.lastIters = result.iters;
           this.lastMatrixSingular = info.singular;
