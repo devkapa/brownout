@@ -249,8 +249,6 @@ export class PinSync<Snapshot> implements StepPinSync {
   private beforeCarried: ReadonlyMap<string, PinDriveState> = new Map();
   private carriedUntil = 0;
   private carriedSteps = 0;
-  /** The level each input was last fed this step, so an unchanged one is not fed again (a repeat is an edge to the RP2040). */
-  private readonly fed = new Map<string, 0 | 1>();
   private solves = 0;
   private cap = SOLVES_PER_100US;
   private failed = false;
@@ -327,7 +325,6 @@ export class PinSync<Snapshot> implements StepPinSync {
     // Not when the board was off, or the host went back to an earlier state.
     this.inStep = Math.abs(this.startedAt + this.step.h - startsAt) <= 1e-3 * h + 1e-12;
     this.startedAt = startsAt;
-    this.fed.clear();
     for (const state of this.remembering) state.moving = state.coarse = false;
     if (before === null) return null;
     this.settling ||= this.isSettling();
@@ -352,11 +349,6 @@ export class PinSync<Snapshot> implements StepPinSync {
     const moving = ([pin]: readonly [string, number]) => this.states.get(pin)!.moving;
     const analog = start.analog.filter(([pin]) => this.states.get(pin)!.island.analogPins.includes(pin));
     return { digital: start.digital.filter(moving), analog: analog.filter(moving), vcc: start.vcc };
-  }
-
-  /** The board was fed this level as it begins to run. */
-  sampled(pin: string, level: 0 | 1): void {
-    this.fed.set(pin, level);
   }
 
   /**
@@ -435,7 +427,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     if (placed) this.record();
     else {
       if (this.committed !== null) this.host.restore(this.committed);
-      for (const state of this.remembering) if (state.moving) this.feed(state);
+      this.feed(this.remembering.filter((state) => state.moving));
     }
     this.host.setDrives(null);
     this.committed = null;
@@ -493,7 +485,11 @@ export class PinSync<Snapshot> implements StepPinSync {
     if (i === this.changes.length) this.changes.push(change);
     else this.changes.splice(i, 0, change);
     const own = this.states.get(pin);
-    if (own === undefined) return;
+    if (own === undefined) {
+      // No pin moves this net (a rail, say), so a pin that lets go of it is back at the net's level at once.
+      if (levelOf(state) === null) for (const [, level] of this.host.readPins([pin], []).digital) this.mcu.setInputBit(pin, level);
+      return;
+    }
     const now = this.startedAt + change.at;
     own.driven ||= levelOf(state) !== null;
     // One pin can both fill a capacitor and watch it, so an input that is driven now may be let go to be read.
@@ -587,6 +583,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     const pattern = pins.map((pin) => this.mcu.pinDriveState(pin)).join();
     const known = state.answers.get(pattern);
     if (known !== undefined) {
+      state.dirty = false;
       this.deliver(state, known);
       return;
     }
@@ -600,6 +597,7 @@ export class PinSync<Snapshot> implements StepPinSync {
       const answer = this.host.readPins(pins, analogPins);
       state.answers.set(pattern, answer);
       this.touched.push(state);
+      state.dirty = false;
       this.deliver(state, answer);
     }
     this.host.restore(here);
@@ -668,7 +666,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     if (to > this.solvedTo! && !this.advance(to - this.solvedTo!, moved)) return;
     // An input that is not followed had the interval's end as the step began, and is not to go back from it.
     const ends = this.solvedTo! >= this.step.h;
-    for (const state of this.remembering) if (state.active && (ends || state.moving || state.dirty)) this.feed(state);
+    this.feed(this.remembering.filter((state) => state.active && (ends || state.moving || state.dirty)));
   }
 
   private mark(moved: Moved, { logic, drifts }: { logic: boolean; drifts: boolean }): void {
@@ -693,7 +691,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     if (this.failed) return;
     this.solveTo(this.step.h);
     if (this.solvedTo !== null && this.solvedTo < this.step.h && this.advance(this.step.h - this.solvedTo, { any: true, logic: false, drifts: false })) {
-      for (const state of this.remembering) if (state.active) this.feed(state);
+      this.feed(this.remembering.filter((state) => state.active));
     }
   }
 
@@ -757,20 +755,25 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.failed = true;
   }
 
-  private feed(state: IslandState): void {
-    const { pins, analogPins } = state.island;
-    // From here on the island's inputs are at the moment the interval is solved to.
-    if (this.solvedTo !== null) state.moving ||= state.dirty;
-    this.deliver(state, this.host.readPins(pins, analogPins));
+  private feed(states: readonly IslandState[]): void {
+    const solved = states.map((state) => {
+      // From here on the island's inputs are at the moment the interval is solved to.
+      if (this.solvedTo !== null) state.moving ||= state.dirty;
+      state.dirty = false;
+      return this.host.readPins(state.island.pins, state.island.analogPins);
+    });
+    states.forEach((state, i) => this.deliver(state, solved[i]!));
   }
 
+  /**
+   * A level can make the board drive a pin at once (a Pico PWM slice that counts it), on this island or another. That
+   * drive is still to be solved, so the islands to be fed are marked up to date before any of them is, not after.
+   */
   private deliver(state: IslandState, answer: PinReadings): void {
     for (const [pin, level] of answer.digital) {
-      if (this.isServed(pin) || this.isDriven(pin) || this.fed.get(pin) === level) continue;
-      this.fed.set(pin, level);
+      if (this.isServed(pin) || this.isDriven(pin)) continue;
       this.mcu.setInputBit(pin, level);
     }
     for (const [pin, volts] of answer.analog) if (!this.isServed(pin)) this.mcu.setAnalogVolts(pin, volts, answer.vcc);
-    state.dirty = false;
   }
 }
