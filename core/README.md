@@ -257,6 +257,19 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   whatever its size. The core commits at the located crossing (zero delay). Datasheet (TI SLCS005AH, rev. April 2025,
   p10): section 5.11 Switching Characteristics (LM393, VCC 5 V, RL 5.1 kohm to 5 V, CL 15 pF), response time 1.3 us typ
   for a 100 mV step with 5 mV overdrive, 0.3 us typ for a TTL-level step; neither engine models it.
+- **W3-T11, post-load backward Euler step shared with classic (the Miller stage of
+  `t2_gate_charge_miller_transient_six_cadences`, that step only).** The first step after a load is a backward
+  Euler step of `POST_EVENT_H` = 10 ns, classic's too. On the gate-charge board (gate driven through 10 k from
+  5 V with 1 nF beside it, drain on 1 k to 5 V, Cgs 1 nF, Cgd 0.2 nF, NMOS and its PMOS mirror, kernel charges and
+  plain capacitors alike) the drain at 10 ns reads 0.26302 V against the RK4 truth 0.2700001 V (classic's fine
+  Richardson 0.2699988 V): 18.86 W0, the core bit-equal to classic. Then 10.7 W0 at 20 ns (classic 21.0), 2.0 W0 by
+  133 ns, and at most 0.115 W0 from 2 us on. It is not visible at host stops of 10 us or longer, and the end state
+  is the same at every cadence. A registered divergence from the truth, not from classic (R172: classic is the
+  reference), and only for this board and this step; no other post-load reading is covered. Guard:
+  `t11_post_load_step_divergence_is_the_registered_one` (`core/src/solve/mos_tests.rs`) holds every reading from
+  2 us on, and the 100 us and 1 ms states at three cadences, within W0 of RK4, and keeps the 10 ns reading inside
+  15-23 W0 so that a better first step removes this row instead of leaving it stale. A smaller first step after a
+  load change in both engines is the later accuracy candidate (Known follow-ups (W1g), W3T11).
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
@@ -7885,6 +7898,12 @@ Recorded at the W1g integration. None changes a rule above until it lands.
 - **Cold devices on current-limited rails** (W1gV4, G2e): none until a
   bound is proved that holds even when the rail solve is wrong; FXH fixes
   the rail solves themselves.
+- **A smaller first step after a load change** (W3T11, accuracy candidate, both
+  engines): the 10 ns backward Euler step after a load leaves the Miller stage's
+  drain 18.86 W0 off RK4 at 10 ns (registered divergence W3-T11, Registered
+  divergences, W3-C). A finer first step, taken in the core and in classic
+  together so the two stay within W0 of each other, would remove it; not
+  scheduled. Its guard test then fails on purpose, and the row goes.
 
 ## Kernel semantics: events (W1a)
 

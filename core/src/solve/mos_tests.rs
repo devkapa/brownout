@@ -333,6 +333,131 @@ const MILLER_KNEE_END: f64 = 2.2e-6;
 const MILLER_KNEE_STEPS: f64 = 120.0;
 const MILLER_KNEE_ITERATIONS: f64 = 1500.0;
 
+/// W3T11: the registered divergence "post-load BE step shared with classic"
+/// (README, Registered divergences, W3-T11) on the Miller stage of
+/// [`t2_gate_charge_miller_transient_six_cadences`], and the guard that keeps
+/// it that narrow. The first step after a load is a backward Euler step of
+/// `POST_EVENT_H` = 10 ns (classic's too): the drain reads 0.26302 V at 10 ns
+/// against the RK4 truth 0.27000 V (about 19 W0), decays to 2 W0 by 133 ns,
+/// and is at most 0.115 W0 off from 2 us. Held here against RK4:
+///  (a) every reading from 2 us on (event cadence and the 10 us host cadence)
+///      is within W0, and the 10 ns reading stays inside the registered 15-23
+///      W0 band (a better first step must drop the row, not leave it stale);
+///  (b) the state at 100 us and at a later host stop (1 ms) is within W0 of
+///      the truth (RK4 at 0.25 ns, then 0.5 ns), and equal within W0 across
+///      the event cadence, 10 us hosts and a single 100 us host stop: the kick
+///      leaves no later state change.
+#[test]
+fn t11_post_load_step_divergence_is_the_registered_one() {
+    let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);
+    let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+    let (t_mid, t_end) = (100e-6, 1e-3);
+    let mut failures: Vec<String> = Vec::new();
+    for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
+        let (sg, sd) = (pol * vgg, pol * vdd);
+        let f = |vg: f64, vd: f64| {
+            let fg = (sg - vg) / rg - G_SHUNT * vg;
+            let fd = (sd - vd) / rd - G_SHUNT * vd - drain_current(m, pol, vd, vg, 0.0);
+            let u = (fg + fd) / (cext + m.cgs);
+            (u, u + fd / m.cgd)
+        };
+        let rk4 = |vg: &mut f64, vd: &mut f64, h: f64| {
+            let k1 = f(*vg, *vd);
+            let k2 = f(*vg + 0.5 * h * k1.0, *vd + 0.5 * h * k1.1);
+            let k3 = f(*vg + 0.5 * h * k2.0, *vd + 0.5 * h * k2.1);
+            let k4 = f(*vg + h * k3.0, *vd + h * k3.1);
+            *vg += h / 6.0 * (k1.0 + 2.0 * k2.0 + 2.0 * k3.0 + k4.0);
+            *vd += h / 6.0 * (k1.1 + 2.0 * k2.1 + 2.0 * k3.1 + k4.1);
+        };
+        // The discharged Cgd holds the drain at the 0 V gate at the load.
+        let n = 400_000;
+        let h = t_mid / n as f64;
+        let mut truth = vec![(0.0, 0.0, 0.0)];
+        let (mut vg, mut vd) = (0.0, 0.0);
+        for k in 0..n {
+            rk4(&mut vg, &mut vd, h);
+            truth.push(((k + 1) as f64 * h, vg, vd));
+        }
+        let at = |t: f64| {
+            let i = ((t / h).floor() as usize).min(n - 1);
+            let (t0, g0, d0) = truth[i];
+            let (t1, g1, d1) = truth[i + 1];
+            let s = (t - t0) / (t1 - t0);
+            (g0 + (g1 - g0) * s, d0 + (d1 - d0) * s)
+        };
+        let late = {
+            let (mut vg, mut vd) = (vg, vd);
+            let steps = 1_800_000;
+            for _ in 0..steps {
+                rk4(&mut vg, &mut vd, (t_end - t_mid) / steps as f64);
+            }
+            (vg, vd)
+        };
+        for plain in [false, true] {
+            let mut d = vec![source(0, 1, 0, sg), source(1, 4, 0, sd), resistor(2, 1, 2, rg), cap(3, 2, 0, cext), resistor(4, 4, 3, rd)];
+            if plain {
+                d.push(mos(kind, 5, 3, 2, 0, Model { cgs: 0.0, cgd: 0.0, ..m }));
+                d.push(cap(6, 2, 0, m.cgs));
+                d.push(cap(7, 2, 3, m.cgd));
+            } else {
+                d.push(mos(kind, 5, 3, 2, 0, m));
+            }
+            let p = program(5, d);
+            let mut ends: Vec<(String, [f64; 2], [f64; 2])> = Vec::new();
+            for host in [0.0, 1e-5, t_mid] {
+                let mut e = Engine::load(&p).expect("the program loads");
+                let mut t = e.time();
+                let mut first_read: Option<f64> = None;
+                let mut mid = [0.0; 2];
+                let mut worst: f64 = 0.0;
+                for stop in [t_mid, t_end] {
+                    while t < stop {
+                        t = if host > 0.0 { (t + host).min(stop) } else { e.next_event_time().min(stop).max(t + 1e-12) };
+                        e.advance(t).expect("the board advances");
+                        let (wg, wd) = at(t.min(t_mid));
+                        if first_read.is_none() && host == 0.0 {
+                            first_read = Some((e.voltages()[3] - wd).abs() / w0v(wd));
+                        }
+                        if t >= 2e-6 && t <= t_mid {
+                            for (name, node, want) in [("gate", 2, wg), ("drain", 3, wd)] {
+                                let off = (e.voltages()[node] - want).abs() / w0v(want);
+                                worst = worst.max(off);
+                                if off > 1.0 {
+                                    failures.push(format!("kind {kind} plain {plain} host {host}: at {t:e} {name} {} V, RK4 {want} V ({off:.2} W0)", e.voltages()[node]));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if stop == t_mid {
+                        mid = [e.voltages()[2], e.voltages()[3]];
+                    }
+                }
+                if let Some(k) = first_read {
+                    println!("kind {kind} plain {plain}: drain at the first event stop {k:.2} W0 off RK4");
+                    if !(15.0..=23.0).contains(&k) {
+                        failures.push(format!("kind {kind} plain {plain}: the post-load reading is {k:.2} W0, outside the registered 15-23 W0"));
+                    }
+                }
+                println!("kind {kind} plain {plain} host {host}: worst {worst:.3} W0 from 2 us, gate/drain at 100 us {:?}, at 1 ms {} {}", mid, e.voltages()[2], e.voltages()[3]);
+                ends.push((format!("host {host}"), mid, [e.voltages()[2], e.voltages()[3]]));
+            }
+            let (_, m0, l0) = &ends[0];
+            for (name, mid, end) in &ends {
+                for (what, got, want, truth_v) in [("100 us", mid, m0, at(t_mid)), ("1 ms", end, l0, late)] {
+                    for (i, (g, w, tv)) in [(got[0], want[0], truth_v.0), (got[1], want[1], truth_v.1)].into_iter().enumerate() {
+                        if (g - tv).abs() > w0v(tv) || (g - w).abs() > w0v(w) {
+                            failures.push(format!("kind {kind} plain {plain} {name} at {what} node {}: {g} V, event cadence {w} V, RK4 {tv} V", i + 2));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the post-load step left the registered divergence:\n{}", failures.join("\n"));
+}
+
 /// W3-T3: Cgs/Cgd charge conservation over a switching cycle, through the
 /// whole solver. The gate is driven through Rg 10 k by a source stepped 0 ->
 /// 5 V -> 0 (the PMOS's mirror -5 V on a -5 V supply), each half held 500 us
