@@ -25,6 +25,8 @@ const CTR = 0x08;
 const CC = 0x0c;
 const TOP = 0x10;
 const PWM_EN = PWM_BASE + 0xa0;
+const DMA_BASE = 0x50000000;
+const RAM = 0x20000000;
 const IO_BANK0_BASE = 0x40014000;
 const PADS_BANK0_BASE = 0x4001c000;
 const FUNC_PWM = 4;
@@ -317,6 +319,62 @@ describe("the PWM's EN register", () => {
   });
 });
 
+// "The same pulse which sets the interrupt flag in INTR is also available as a one-cycle data request to the RP2040 system
+// DMA. For each cycle the DMA sees a DREQ asserted, it will make one data transfer", so "one transfer per counter period"
+// (4.5.2.7). This is how a Pico plays sampled audio.
+describe.each([["wrapping", 0], ["phase-correct", PH_CORRECT]])("DMA paced by the wraps of a %s PWM slice", (_name, mode) => {
+  const SAMPLES = [1, 3, 0, 2];
+  const length = period(mode, 3).length;
+  /** Has a DMA channel write `count` of the samples to slice 1's CC, one a wrap, and then start `chainTo`. */
+  const play = (channel: number, { first = 0, count = 4, chainTo = channel, trigger = true } = {}) => {
+    SAMPLES.forEach((cc, i) => slice.rp.writeUint32(RAM + 4 * i, cc));
+    const at = DMA_BASE + 0x40 * channel;
+    slice.rp.writeUint32(at + 0x00, RAM + 4 * first);
+    slice.rp.writeUint32(at + 0x04, PWM_BASE + 0x14 + CC);
+    slice.rp.writeUint32(at + 0x08, count);
+    // TREQ_SEL is slice 1's wrap (25); INCR_READ, 32 bits a transfer, EN. CTRL_TRIG starts the channel, AL1_CTRL does not.
+    slice.rp.writeUint32(at + (trigger ? 0x0c : 0x10), (25 << 15) | (chainTo << 11) | (1 << 4) | (2 << 2) | 1);
+  };
+  const remaining = (channel: number) => slice.rp.readUint32(DMA_BASE + 0x40 * channel + 0x08);
+  /** How many counts GP2 is high for in each of the next `n` periods. */
+  const highs = (n: number) =>
+    Array.from({ length: n }, () => slice.sample(length).filter(([, pins]) => pins[0] === "H").length / (mode ? 2 : 1));
+
+  it("plays each sample for one period", () => {
+    play(0);
+    slice.start(mode, { top: 3, a: 4 });
+    // A sample is written just after a wrap, so it is latched at the next.
+    expect(highs(7)).toEqual([4, 4, ...SAMPLES, 2]);
+  });
+
+  it("makes one transfer at each wrap and none between", () => {
+    play(0);
+    slice.start(mode, { top: 3 });
+    const left = Array.from({ length: 5 * length }, () => {
+      slice.wait(1000);
+      return remaining(0);
+    });
+    expect(left).toEqual(left.map((_, i) => Math.max(0, 4 - Math.floor((i + 1) / length))));
+  });
+
+  it("waits for the next wrap when it starts between two", () => {
+    slice.start(mode, { top: 3 });
+    slice.wait(1000 * (3 * length + 1));
+    play(0);
+    slice.wait(1000 * (length - 1) - 1);
+    expect(remaining(0)).toBe(4);
+    slice.wait(2);
+    expect(remaining(0)).toBe(3);
+  });
+
+  it("keeps the rate from one channel to the one it is chained to", () => {
+    play(1, { first: 2, count: 2, trigger: false });
+    play(0, { count: 2, chainTo: 1 });
+    slice.start(mode, { top: 3, a: 4 });
+    expect(highs(7)).toEqual([4, 4, ...SAMPLES, 2]);
+  });
+});
+
 describe("a MicroPython program", () => {
   /** Runs `code`, with GP2 loaded by a resistor to ground, and returns the numbers it prints between = and ;. */
   function run(code: string): number[] {
@@ -364,6 +422,23 @@ ${code}
   // Without the fix this one never returns: the clock stops at the first wrap.
   it("goes on running with a phase-correct slice whose TOP is 0", () => {
     expect(run("start(2, 255, 0, 1)\ntime.sleep_ms(1)\nprint('=%d;' % mem32[0x40050000 + 0xa4])")).toEqual([2]);
+  }, 30_000);
+
+  it("plays samples by DMA, one a wrap", () => {
+    // A wrap every 100 us. The DMA has 20 samples to write, so it is busy for 20 wraps, less the part of one before it starts.
+    const [micros, last] = run(`import rp2, array
+samples = array.array('I', range(1, 21))
+start(0, 125, 99, 0)
+dma = rp2.DMA()
+t = time.ticks_us()
+dma.config(read=samples, write=S + 12, count=20, ctrl=dma.pack_ctrl(inc_write=False, treq_sel=25), trigger=True)
+while dma.active():
+    pass
+t = time.ticks_diff(time.ticks_us(), t)
+print('=%d %d;' % (t, mem32[S + 12]))`);
+    expect(last).toBe(20);
+    expect(micros).toBeGreaterThan(1900);
+    expect(micros).toBeLessThan(2150);
   }, 30_000);
 
   it("reads the duty of its phase-correct output back from the pin", () => {

@@ -17,10 +17,15 @@
  * reset. Behind that, an edge count runs past TOP with no wrap or interrupt and goes on while the slice is off, its A
  * output does not follow it, writing DIV starts a stopped counter, a closing gate rounds the count, and a B pin given to
  * another function is still heard.
+ *
+ * The DMA request (4.5.2.7). A wrap asks the DMA for one transfer, "a one-cycle data request". rp2040js raises the request
+ * and never drops it, so everything after the first wrap goes at once.
  */
 import type { RP2040 } from "rp2040js";
 
 const FUNCTION_PWM = 4;
+/** DREQ_PWM_WRAP0, the first of the slices' eight DMA requests (2.5.3.1). */
+const DREQ_PWM_WRAP = 24;
 const CHANNEL_STRIDE = 0x14;
 const CHN_CSR = 0x00;
 const CHN_DIV = 0x04;
@@ -246,6 +251,12 @@ export function connectPwm(rp2040: RP2040, levelOf: (gpio: number) => boolean): 
       };
     }
   }
+
+  const channelInterrupt = pwm.channelInterrupt.bind(pwm);
+  pwm.channelInterrupt = (index) => {
+    channelInterrupt(index); // raises the request, which the channels that are waiting for it take there and then
+    rp2040.dma.clearDREQ(DREQ_PWM_WRAP + index);
+  };
 
   pwm.gpioOnInput = (index) => {
     if (index & 1) pwm.channels[(index >> 1) & 7]!.gpioBChanged(); // B pins are the odd ones: 1 and 17 are slice 0's

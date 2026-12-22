@@ -24105,8 +24105,110 @@
           ]
         },
         {
+          "describe": "DMA paced by the wraps of a wrapping PWM slice",
+          "name": "plays each sample for one period",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "DMA paced by the wraps of a wrapping PWM slice",
+          "name": "makes one transfer at each wrap and none between",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "DMA paced by the wraps of a wrapping PWM slice",
+          "name": "waits for the next wrap when it starts between two",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "DMA paced by the wraps of a wrapping PWM slice",
+          "name": "keeps the rate from one channel to the one it is chained to",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "DMA paced by the wraps of a phase-correct PWM slice",
+          "name": "plays each sample for one period",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "DMA paced by the wraps of a phase-correct PWM slice",
+          "name": "makes one transfer at each wrap and none between",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "DMA paced by the wraps of a phase-correct PWM slice",
+          "name": "waits for the next wrap when it starts between two",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "DMA paced by the wraps of a phase-correct PWM slice",
+          "name": "keeps the rate from one channel to the one it is chained to",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
           "describe": "a MicroPython program",
           "name": "goes on running with a phase-correct slice whose TOP is 0",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a MicroPython program",
+          "name": "plays samples by DMA, one a wrap",
           "status": "not-yet",
           "kinds": [
             "raspberry_pi_pico",
