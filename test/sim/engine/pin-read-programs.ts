@@ -18,9 +18,14 @@ type Op =
    * `line`: a pin on the slow line this one drives, or follows, ahead of a gate or a comparator that `trips` at these
    * volts. The line's say how sure the answer is.
    */
-  | { t: number; do: "drive"; pin: string; state: PinDriveState; line?: string; trips?: readonly number[]; group?: Group }
+  | { t: number; do: "drive"; pin: string; state: PinDriveState; line?: string; trips?: readonly number[]; clocks?: Counter; group?: Group }
   /** `loose`: a read whose answer depends on where in its chatter a loop is caught. */
   | { t: number; do: "read" | "adc"; pin: string; kind: WiringKind; line?: string; trips?: readonly number[]; loose?: boolean; group?: Group };
+
+/** A 74LS161 on a wire with a capacitor, which the drives that name it clock. */
+interface Counter {
+  readonly id: string;
+}
 
 interface BoardProgram {
   readonly board: string;
@@ -33,6 +38,7 @@ interface BoardProgram {
 export interface PinProgram {
   readonly circuit: SimCircuit;
   readonly boards: readonly BoardProgram[];
+  readonly counters: readonly Counter[];
   readonly durationS: number;
 }
 
@@ -56,6 +62,8 @@ const TOLERANCE_V = 0.4;
 const LATE_S = 0.1;
 /** How many time constants a line takes to forget that it moved late. */
 const SETTLED_TAUS = 4;
+/** Between these a 74LS161 may take its clock for high or low. */
+const CLOCK_V = [0.8, 2];
 /** Where a 74HC14's input goes high and low at 5 V. */
 const SCHMITT_V = [2.7, 1.6];
 
@@ -88,8 +96,11 @@ export class ScriptedMcu implements MicrocontrollerCore {
   private ranTo = 0;
   private steps = 0;
 
-  /** `synced`: it stops at its reads, and its last instruction can end past the step, as a real core's does. */
-  constructor(private readonly ops: readonly Op[], private readonly synced: boolean) {
+  /**
+   * `synced`: it stops at its reads, and its last instruction can end past the step, as a real core's does. Without
+   * `records` it keeps no edges for the engine to replay to the chips on its pins.
+   */
+  constructor(private readonly ops: readonly Op[], private readonly synced: boolean, private readonly records = true) {
     if (synced) this.setStepPinSync = (sync) => void (this.sync = sync);
   }
 
@@ -113,7 +124,7 @@ export class ScriptedMcu implements MicrocontrollerCore {
       if (previous === op.state) return;
       this.drives.set(op.pin, op.state);
       const [before, level] = [levelOf(previous), levelOf(op.state)];
-      if (level !== before) this.events.push({ pin: op.pin, level, cycle: Math.round(op.t * CLOCK_HZ) });
+      if (level !== before && this.records) this.events.push({ pin: op.pin, level, cycle: Math.round(op.t * CLOCK_HZ) });
       this.sync?.driveChanged(op.pin, op.state, previous, op.t);
       return;
     }
@@ -167,18 +178,22 @@ interface Group {
   act(at: number, reads: boolean): number;
 }
 
-/** Programs of about `durationS` for some boards, each on one to five groups of wiring of its own. */
-export function randomProgram(seed: number, durationS: number, boards = 1): PinProgram {
+/**
+ * Programs of about `durationS` for some boards, each on one to five groups of wiring of its own, and with `clocks` on a
+ * counter or two clocked by wires with a capacitor.
+ */
+export function randomProgram(seed: number, durationS: number, boards = 1, clocks = false): PinProgram {
   const random = randomOf(seed);
   const circuit = { components: [] as Component[], wires: [] as Wire[] };
-  const programs = Array.from({ length: boards }, (_, i) => boardProgram(random, durationS, circuit, `uno${i + 1}`));
+  const programs = Array.from({ length: boards }, (_, i) => boardProgram(random, durationS, circuit, `uno${i + 1}`, clocks));
   for (let i = 2; i <= boards; i++) circuit.wires.push({ from_component: "uno1", from_pin: "gnd", to_component: `uno${i}`, to_pin: "gnd" });
   const end = Math.max(...programs.map(({ ops }) => ops.at(-1)!.t));
-  return { circuit, boards: programs, durationS: end + 1e-3 };
+  const counters = new Set(programs.flatMap(({ ops }) => ops.flatMap((op) => (op.do === "drive" && op.clocks) || [])));
+  return { circuit, boards: programs, counters: [...counters], durationS: end + 1e-3 };
 }
 
 function boardProgram(
-  random: () => number, durationS: number, { components, wires }: { components: Component[]; wires: Wire[] }, board: string,
+  random: () => number, durationS: number, { components, wires }: { components: Component[]; wires: Wire[] }, board: string, clocks: boolean,
 ): BoardProgram {
   const pick = <T>(from: readonly T[]): T => from[Math.floor(random() * from.length)]!;
   const between = (low: number, high: number) => low * (high / low) ** random();
@@ -433,7 +448,49 @@ function boardProgram(
     };
   }
 
+  /**
+   * A counter clocked by a pin with a capacitor on it, by a resistor that charges one, or by another counter whose
+   * output has one. The pulses are long enough to get through, or so short that the capacitor swallows them.
+   */
+  function slowClock(): Group {
+    const counting = (): string => {
+      const u = supplied("74ls161", "/clr,clk,/load,enp,ent,a,b,c,d,qa,qb,qc,qd,rco,gnd,vcc");
+      for (const pin of ["/clr", "/load", "enp", "ent"]) wire(board, "5v", u, pin);
+      for (const pin of ["a", "b", "c", "d"]) wire(board, "gnd", u, pin);
+      return u;
+    };
+    const [clock, id, c] = [pinFrom(free), counting(), between(1e-11, 1e-6)];
+    const through = pick(["pin", "resistor", "counter"]);
+    let ohms = 40;
+    if (through === "resistor") {
+      ohms = 1000;
+      const r = resistor(ohms);
+      wire(board, clock, r, "a"); wire(r, "b", id, "clk");
+    } else if (through === "counter") {
+      const first = counting();
+      wire(board, clock, first, "clk"); wire(first, "qa", id, "clk");
+    } else wire(board, clock, id, "clk");
+    const [cap, tau] = [part("capacitor", "a,b", { capacitance: c }), ohms * c];
+    wire(cap, "a", id, "clk"); wire(cap, "b", board, "gnd");
+    const clocks = { id };
+    return {
+      act(at) {
+        const settled = Math.max(12 * tau, 1.25e-7);
+        const swallowed = through !== "counter" && tau > 5e-6 && random() < 0.5;
+        const [high, low] = swallowed ? [tau / 40, settled] : [settled * pick([1, 1, 3]), settled * pick([1, 1, 3])];
+        let t = at;
+        for (let k = pick([1, 1, 2, 5, 17]); k > 0; k--) {
+          ops.push({ t: cycles(t), do: "drive", pin: clock, state: "out-high", clocks });
+          ops.push({ t: cycles((t += high)), do: "drive", pin: clock, state: "out-low", clocks });
+          t += low;
+        }
+        return t;
+      },
+    };
+  }
+
   const groups: Array<{ group: Group; readsOf: number }> = [];
+  if (clocks) for (let n = pick([1, 1, 2]); n > 0; n--) groups.push({ group: slowClock(), readsOf: 0 });
   let chatters = false;
   for (let n = 1 + Math.floor(random() * 5); n > 0 && free.length >= 4; n--) {
     // Some are read each time and some hardly ever.
@@ -458,12 +515,12 @@ function boardProgram(
   return { board, ops, sure };
 }
 
-function engineFor({ circuit, boards }: PinProgram, synced: boolean): { engine: SimEngine; mcus: ScriptedMcu[] } {
+function engineFor({ circuit, boards }: PinProgram, synced: boolean, records = true): { engine: SimEngine; mcus: ScriptedMcu[] } {
   const engine = new SimEngine();
   engine.load(circuit);
   const { arduinos } = (engine as unknown as { state: { arduinos: Map<string, MicrocontrollerCore> } }).state;
   const mcus = boards.map(({ board, ops }) => {
-    const mcu = new ScriptedMcu(ops, synced);
+    const mcu = new ScriptedMcu(ops, synced, records);
     arduinos.set(board, mcu);
     return mcu;
   });
@@ -473,9 +530,12 @@ function engineFor({ circuit, boards }: PinProgram, synced: boolean): { engine: 
 /** What each board reads, which reads are too close to call, and the edges it is fed. */
 type Outcome = ReadonlyArray<{ reads: Read[]; unsure: ReadonlySet<number>; edges: Map<string, number> }>;
 
+const countOf = (engine: SimEngine, { id }: Counter): number => engine.getIcState(id)?.count ?? 0;
+
 /** The program with a step ending at each drive and read, and finer ones as parts settle after it. */
-function reference(program: PinProgram): Outcome {
-  const { engine, mcus } = engineFor(program, false);
+function reference(program: PinProgram): { outcome: Outcome; counts: Map<Counter, number> } {
+  const { engine, mcus } = engineFor(program, false, false);
+  const unsureCounts = new Set<Counter>();
   const unsure = mcus.map((mcu, i) => {
     const reads = new Set<number>();
     const near = (pin: string, thresholds: readonly number[]) => {
@@ -486,6 +546,10 @@ function reference(program: PinProgram): Outcome {
     const doubts = new Set<string>();
     mcu.onOp = (op) => {
       if (op.do === "drive") {
+        if (op.clocks !== undefined) {
+          const volts = engine.getNetV()[engine.getNetIdForPin(op.clocks.id, "clk")!] ?? 0;
+          if (volts > CLOCK_V[0]! - TOLERANCE_V && volts < CLOCK_V[1]! + TOLERANCE_V) unsureCounts.add(op.clocks);
+        }
         if (op.line === undefined) return;
         if (near(op.line, op.trips!)) doubts.add(op.line);
         else doubts.delete(op.line);
@@ -513,7 +577,10 @@ function reference(program: PinProgram): Outcome {
       h = lands ? 1e-9 : Math.min(h * 1.5, 1e-3);
     }
   }
-  return mcus.map(({ reads, edges }, i) => ({ reads, unsure: unsure[i]!, edges }));
+  return {
+    outcome: mcus.map(({ reads, edges }, i) => ({ reads, unsure: unsure[i]!, edges })),
+    counts: new Map(program.counters.filter((counter) => !unsureCounts.has(counter)).map((counter) => [counter, countOf(engine, counter)])),
+  };
 }
 
 export interface Score {
@@ -532,11 +599,15 @@ export interface Score {
   cappedWrong: number;
   /** Edges fed to the sure inputs beyond those the reference has. */
   falseEdges: number;
+  /** Counters clocked by a wire with a capacitor that the reference is clear about, and those that hold another count. */
+  counters: number;
+  miscounted: number;
   solves: number;
 }
 
 export const emptyScore = (): Score => ({
-  reads: { rc: 0, gate: 0, counter: 0, contacts: 0 }, wrong: { rc: 0, gate: 0, counter: 0, contacts: 0 }, first: 0, firstWrong: 0, capped: 0, cappedWrong: 0, falseEdges: 0, solves: 0,
+  reads: { rc: 0, gate: 0, counter: 0, contacts: 0 }, wrong: { rc: 0, gate: 0, counter: 0, contacts: 0 }, first: 0, firstWrong: 0,
+  capped: 0, cappedWrong: 0, falseEdges: 0, counters: 0, miscounted: 0, solves: 0,
 });
 
 export function add(total: Score, score: Score): void {
@@ -549,6 +620,8 @@ export function add(total: Score, score: Score): void {
   total.capped += score.capped;
   total.cappedWrong += score.cappedWrong;
   total.falseEdges += score.falseEdges;
+  total.counters += score.counters;
+  total.miscounted += score.miscounted;
   total.solves += score.solves;
 }
 
@@ -564,9 +637,10 @@ export function anyStep(seed: number): () => number {
  */
 export class PinReadCheck {
   private readonly expected: Outcome;
+  private readonly counts: ReadonlyMap<Counter, number>;
 
   constructor(private readonly program: PinProgram) {
-    this.expected = reference(program);
+    ({ outcome: this.expected, counts: this.counts } = reference(program));
   }
 
   /**
@@ -610,6 +684,10 @@ export class PinReadCheck {
     }
     const score = emptyScore();
     score.solves = engine.electricalSolveCount;
+    for (const [counter, count] of this.counts) {
+      score.counters++;
+      if (countOf(engine, counter) !== count) score.miscounted++;
+    }
     mcus.forEach((mcu, board) => {
       const { reads, unsure, edges } = this.expected[board]!;
       reads.forEach(({ kind, analog, value }, i) => {

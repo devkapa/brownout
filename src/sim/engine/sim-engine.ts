@@ -1486,6 +1486,12 @@ const BUS_TARGET_KINDS = new Set<string>(["ssd1306", "bmp280"]);
 const NO_EDGES = new Map<string, EdgeWindow>();
 const NO_DRIVES = new Map<string, ReadonlyMap<string, PinDriveState>>();
 
+/** Catalog pin functions of a supply rail, and of what a part drives. */
+const SUPPLY_FUNCTIONS = new Set<string>(["vcc", "gnd", "supply_pos", "supply_neg"]);
+const DRIVING_FUNCTIONS = new Set<string>(["output", "open_collector", "tri_state", "io", "analog_out"]);
+/** Parts whose output is a rail. */
+const REGULATOR_KINDS = new Set<string>(["linear_reg", "lm317", "dcdc_converter"]);
+
 /** Components whose output follows a waveform of its own. */
 const WAVEFORM_KINDS = new Set<string>(["signal_gen", "clock", "clock_gen", "pulse_gen", "pulse_source"]);
 
@@ -2187,6 +2193,8 @@ export class SimEngine {
   private _staticStampSignature = "";
   // Nodes ideal voltage sources pin to ground (_fixedNodes), rebuilt per load.
   private _fixedNodeSet: Set<number> | null = null;
+  // Nodes whose edges the solver finds for the chips on them (_solvedEdgeNodes).
+  private _solvedEdgeNodeSet: ReadonlySet<number> | null = null;
   private _combinationalEvalCache = new Map<string, {
     signature: string;
     outputs: Record<string, boolean>;
@@ -2616,6 +2624,7 @@ export class SimEngine {
       hcsr04MicrobitBridge: (comp) => engine._hcsr04MicrobitBridge(comp),
       mcuInputEdges: (comp, pinIds) => engine._mcuInputEdges(comp, pinIds),
       mcuReplaySink: (comp) => engine._mcuReplaySink(comp),
+      solvesPinEdges: (comp, pinId) => engine._solvedEdgeNodes().has(engine._pinNode(comp.id, pinId)),
       state: {
         get caps() {
           return engine.state.caps;
@@ -5136,20 +5145,11 @@ export class SimEngine {
       for (let up = parent.get(root); up !== undefined; up = parent.get(root)) root = up;
       return root;
     };
-    const held = new Set(this._fixedNodes());
-    const driven = new Set(
-      [...this.state.arduinos].flatMap(([id, core]) => core.ioPins.map((pin) => this._pinNode(id, pin))),
-    );
-    for (const comp of this._mcuComponents) {
-      const unpowered = Number(comp.params.usb_power ?? 1) === 0;
-      for (const { id } of comp.pins) {
-        const node = this._pinNode(comp.id, id);
-        if (id.startsWith("gnd") || (BOARD_SUPPLY_PINS.has(id) && !(unpowered && driven.has(node)))) held.add(node);
-      }
-    }
+    const held = this._heldNodes();
     const drifts = new Set<number>();
     const logic = new Set<number>();
-    const stateful = new Set(this._stateUpdateComponents);
+    const counts = new Set<number>();
+    const drifting = new Set(this._driftingParts());
     const clocked = new Set(this._digitalUpdateComponents);
     const nodesOf = (comp: SimComponent): number[] =>
       [...new Set(comp.pins.map(({ id }) => this._pinNode(comp.id, id)))].filter((node) => !held.has(node));
@@ -5164,14 +5164,25 @@ export class SimEngine {
     for (const comp of parts) {
       const [node] = nodesOf(comp);
       if (node === undefined) continue;
-      if (stateful.has(comp) || WAVEFORM_KINDS.has(comp.kind)) drifts.add(find(node));
+      if (drifting.has(comp)) drifts.add(find(node));
       // A DHT hears and holds the board's pin itself; to the circuit it is its pull-up.
       if (clocked.has(comp) && comp.kind !== "dht") logic.add(find(node));
+    }
+    const solved = this._solvedEdgeNodes();
+    if (solved.size > 0) {
+      this._digitalUpdateComponents.forEach((comp, i) => {
+        const model = this._digitalUpdateModels[i];
+        for (const pin of model?.mcuReplay?.(comp).inputs ?? model?.mcuDisplayPins ?? []) {
+          const node = this._pinNode(comp.id, pin);
+          if (solved.has(node)) counts.add(find(node));
+        }
+      });
     }
     for (const comp of this.circuit!.components) {
       if (comp.kind !== "hcsr04") continue;
       for (const pin of ["trig", "echo"]) {
         const root = find(this._pinNode(comp.id, pin));
+        if (counts.has(root)) continue;
         drifts.delete(root);
         logic.delete(root);
       }
@@ -5184,7 +5195,7 @@ export class SimEngine {
       const root = find(node);
       let island = islands.get(root);
       if (!island) {
-        island = { pins: [], analogPins: [], drifts: drifts.has(root), logic: logic.has(root) };
+        island = { pins: [], analogPins: [], drifts: drifts.has(root), logic: logic.has(root), counts: counts.has(root) };
         islands.set(root, island);
       }
       if (mcu.ioPins.includes(pin)) island.pins.push(pin);
@@ -5195,6 +5206,81 @@ export class SimEngine {
       if (LATCHING_KINDS.has(comp.kind) && nodesOf(comp).some((node) => islands.has(find(node)))) this._latchedParts.set(comp.id, { held: [], running: 0 });
     }
     return byPin;
+  }
+
+  /** Nodes no drive moves (see _compilePinIslands). */
+  private _heldNodes(): Set<number> {
+    const held = new Set(this._fixedNodes());
+    const driven = new Set(
+      [...this.state.arduinos].flatMap(([id, core]) => core.ioPins.map((pin) => this._pinNode(id, pin))),
+    );
+    for (const comp of this._mcuComponents) {
+      const unpowered = Number(comp.params.usb_power ?? 1) === 0;
+      for (const { id } of comp.pins) {
+        const node = this._pinNode(comp.id, id);
+        if (id.startsWith("gnd") || (BOARD_SUPPLY_PINS.has(id) && !(unpowered && driven.has(node)))) held.add(node);
+      }
+    }
+    return held;
+  }
+
+  /** The parts with an analogue state (a capacitor) or a waveform of their own: what is on their wires drifts. */
+  private _driftingParts(): SimComponent[] {
+    const stateful = new Set(this._stateUpdateComponents);
+    return this.circuit!.components.filter((comp) =>
+      comp.kind !== "hcsr04" && !isMcuBoardKind(comp.kind) && (stateful.has(comp) || WAVEFORM_KINDS.has(comp.kind)));
+  }
+
+  /**
+   * The nodes whose edges the solver finds: those with a drifting part on them that a board's pin or a chip's output
+   * can move. A supply rail is none, nor is a capacitor that only the supply charges (a power-on reset). A replay gives
+   * a chip its edge when the board or the chip before it drives the wire; a wire with a capacitor gets there later, and
+   * the solves that show it on its way made the same edge a second one. So no replay touches these nodes, and the
+   * board's drives are placed in the interval for every chip on them (PinIsland.counts). None where a board records
+   * edges but cannot be stopped to have them placed (the UPduino's oscillator): without the replay they would be lost.
+   */
+  private _solvedEdgeNodes(): ReadonlySet<number> {
+    if (this._solvedEdgeNodeSet !== null) return this._solvedEdgeNodeSet;
+    const nodes = new Set<number>();
+    this._solvedEdgeNodeSet = nodes;
+    if (this._mcuComponents.length === 0) return nodes;
+    this._mcuEventDrivers ??= this._buildArduinoPinDrivers(true);
+    for (const { compId } of this._mcuEventDrivers.values()) {
+      if (this.state.arduinos.get(compId)?.setStepPinSync === undefined) return nodes;
+    }
+    const still = this._heldNodes();
+    const parts = this.circuit!.components.filter((comp) => comp.kind !== "breadboard" && !isMcuBoardKind(comp.kind));
+    const pinsOf = (comp: SimComponent, functions: ReadonlySet<string>): number[] =>
+      (partFor(comp)?.pin_layout ?? []).filter((pin) => functions.has(pin.function ?? "")).map((pin) => this._pinNode(comp.id, pin.id));
+    for (const comp of parts) {
+      for (const node of pinsOf(comp, SUPPLY_FUNCTIONS)) still.add(node);
+      if (REGULATOR_KINDS.has(comp.kind)) for (const node of pinsOf(comp, DRIVING_FUNCTIONS)) still.add(node);
+    }
+    // From what drives a wire, through every part that is not a chip: a chip's inputs move only its outputs.
+    const moved = new Set<number>();
+    const reach = (node: number): void => {
+      if (node >= 0 && !still.has(node)) moved.add(node);
+    };
+    for (const board of this._mcuComponents) for (const { id } of board.pins) reach(this._pinNode(board.id, id));
+    const chips = new Set(this._digitalUpdateComponents);
+    const between: number[][] = [];
+    for (const comp of parts) {
+      const outputs = pinsOf(comp, DRIVING_FUNCTIONS);
+      if (chips.has(comp) && (outputs.length > 0 || getDeviceModel(comp.kind)?.mcuDisplayPins)) outputs.forEach(reach);
+      else if (!WAVEFORM_KINDS.has(comp.kind)) between.push(comp.pins.map(({ id }) => this._pinNode(comp.id, id)).filter((node) => !still.has(node)));
+    }
+    for (let grew = true; grew;) {
+      const { size } = moved;
+      for (const part of between) if (part.some((node) => moved.has(node))) part.forEach(reach);
+      grew = moved.size > size;
+    }
+    for (const comp of this._driftingParts()) {
+      for (const { id } of comp.pins) {
+        const node = this._pinNode(comp.id, id);
+        if (moved.has(node)) nodes.add(node);
+      }
+    }
+    return nodes;
   }
 
   /** This MCU's readback candidates, or null when it has none (H11). */
@@ -5212,11 +5298,15 @@ export class SimEngine {
    * part): two MCUs on any of those nets means no shadow, matching the
    * null rule the committed replay (mcuInputEdges) applies to two drivers.
    * Every other circuit — including an MCU with no clocked part — collects
-   * nothing, and its stepping stays byte-identical.
+   * nothing, and its stepping stays byte-identical. A part on a wire with a
+   * capacitor has none either: it does not follow the writes at once, or
+   * what is read is not yet what it drives, so the reads wait for a solve
+   * (pin-sync.ts).
    */
   private _buildReadbackCandidates(): Map<string, ReadbackCandidate[]> {
     const byMcu = new Map<string, ReadbackCandidate[]>();
     if (!this.circuit || this._mcuComponents.length === 0) return byMcu;
+    const solved = this._solvedEdgeNodes();
     // Every MCU I/O pin on each net, uncollapsed: the driver map below in
     // this file collapses two MCUs on one net to the last, which is fine
     // for replay but cannot enforce the readback's one-MCU rule.
@@ -5235,7 +5325,7 @@ export class SimEngine {
     }
     for (const comp of this.circuit.components) {
       const spec = getDeviceModel(comp.kind)?.mcuStepShadow;
-      if (!spec) continue;
+      if (!spec || [...spec.inputs, ...spec.outputs].some((pinId) => solved.has(this._pinNode(comp.id, pinId)))) continue;
       let owner: string | null = null;
       const pinsByMcuPin = new Map<string, string[]>();
       let conflicted = false;
@@ -5396,12 +5486,13 @@ export class SimEngine {
     // walk moved those inputs to, in time order with the MCU's own edges.
     const links = this._replayRunState !== null ? this._replayLinks ?? null : null;
     const upstream = links?.upstream.get(comp.id);
+    const solved = this._solvedEdgeNodes();
     let fed: string[] | null = null;
     let mcuId: string | null = null;
     const pinsByMcuPin = new Map<string, string[]>();
     for (const pinId of pinIds) {
       const node = this._pinNode(comp.id, pinId);
-      if (node < 0) continue;
+      if (node < 0 || solved.has(node)) continue;
       const driver = this._mcuEventDrivers.get(node);
       if (!driver) {
         if (upstream?.has(pinId)) (fed ??= []).push(pinId);
@@ -5590,12 +5681,14 @@ export class SimEngine {
    * EDGEIC: link MCU-replaying parts (DeviceModel.mcuReplay) whose inputs
    * share a net with another such part's outputs. A net an MCU drives, or
    * that two parts' outputs share, is not a link: the MCU's own edges
-   * already reach it, and two drivers have no one level to replay. Null
+   * already reach it, and two drivers have no one level to replay. Nor is
+   * one whose edges the solver finds (_solvedEdgeNodes). Null
    * when nothing links, so every other circuit's digital pass is unchanged.
    */
   private _buildReplayLinks(): ReplayLinks | null {
     if (this._mcuComponents.length === 0) return null;
     this._mcuEventDrivers ??= this._buildArduinoPinDrivers(true);
+    const solved = this._solvedEdgeNodes();
     const parts: Array<{ comp: SimComponent; index: number; inputs: readonly string[] }> = [];
     const outputByNode = new Map<number, { compId: string; pin: string } | null>();
     for (let index = 0; index < this._digitalUpdateComponents.length; index++) {
@@ -5614,7 +5707,7 @@ export class SimEngine {
       links.index.set(comp.id, index);
       for (const pin of inputs) {
         const node = this._pinNode(comp.id, pin);
-        if (node < 0 || this._mcuEventDrivers.has(node)) continue;
+        if (node < 0 || this._mcuEventDrivers.has(node) || solved.has(node)) continue;
         const source = outputByNode.get(node);
         if (!source || source.compId === comp.id) continue;
         let fed = links.upstream.get(comp.id);
@@ -6512,6 +6605,7 @@ export class SimEngine {
     this._batteryModelCache.clear();
     this._combinationalEvalCache.clear();
     this._fixedNodeSet = null;
+    this._solvedEdgeNodeSet = null;
     this._nextDigitalDueTimeCache = null;
     this._digitalDueCacheDirty = true;
     this._stepBreakpoints = [];
@@ -8177,9 +8271,13 @@ export class SimEngine {
   // driving advance's replay is still owed (see the flags' comments above).
   private _mergedDisplayEvents(
     comp: SimComponent,
-    pinNames: string[],
+    pinNames: readonly string[],
     drivers: Map<number, { compId: string; pin: string }>,
   ): { arduinoCompId: string | null; events: Array<{ displayPin: string; level: 0 | 1 | null; cycle: number }> } {
+    const solved = this._solvedEdgeNodes();
+    if (solved.size > 0 && pinNames.some((pin) => solved.has(this._pinNode(comp.id, pin)))) {
+      return { arduinoCompId: null, events: [] };
+    }
     const arduinoPinToDisplayPin: Record<string, string> = {};
     const driverCompIds = new Set<string>();
 

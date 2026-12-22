@@ -317,6 +317,34 @@ describe("HD44780 driven by an Arduino", () => {
   });
 });
 
+describe("a display with a capacitor on its clock", () => {
+  // The decoder took each edge from the board's events, whether or not the wire had time to follow.
+  const withCapacitor = (circuit: SimCircuit, pin: string, capacitance: number): SimCircuit => ({
+    components: [...circuit.components, part("cc", "capacitor", ["a", "b"], { capacitance })],
+    wires: [...circuit.wires, wire("uno", pin, "cc", "a"), wire("cc", "b", "uno", "gnd")],
+  });
+
+  it("counts each MAX7219 clock once, and none that a large capacitor swallows", () => {
+    for (const [capacitance, bits] of [[10e-12, 16], [100e-12, 16], [1e-6, 0]] as const) {
+      for (const h of [100e-6, 7e-6, 1e-6]) {
+        const engine = new SimEngine();
+        engine.load(withCapacitor(max7219Circuit(1), "d13", capacitance));
+        for (let t = 0; t < 2.4e-3; t += h) engine.step(h);
+        expect.soft(maxBits(engine), `${capacitance} F, ${h} s`).toBe(bits);
+      }
+    }
+  });
+
+  it("latches each HD44780 nibble once", () => {
+    for (const h of [1e-3, 1e-4]) {
+      const engine = new SimEngine();
+      engine.load(withCapacitor(hd44780Circuit(), "d9", 1e-9));
+      for (let t = 0; t < 0.15; t += h) engine.step(h);
+      expect.soft(engine.getDisplayState()["lcd"], `${h} s`).toMatchObject({ lines: ["Hello, World!   ", "                "], on: true });
+    }
+  });
+});
+
 describe("display events after the Arduino loses power", () => {
   it("counts the last powered step's clocks once, then stops, after a USB unplug", () => {
     // 21 powered steps run the program: the 16 clocks land in the LAST

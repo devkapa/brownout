@@ -267,14 +267,16 @@ interface OwnOutputFeedback {
   readonly outputs: (levels: Readonly<Record<string, 0 | 1>>) => Record<string, 0 | 1>;
 }
 
-/** Map each of `inputs` that shares a net with one of `outputs` to that output. */
+/** Map each of `inputs` that shares a net with one of `outputs`, and follows it at once, to that output. */
 function ownOutputNets(
   ctx: DeviceContext,
   comp: DeviceComponent,
   inputs: readonly string[],
   outputs: readonly string[],
 ): Map<string, string> {
-  return feedbackNetsFor((pin) => ctx.pinNode(comp.id, pin), inputs, outputs);
+  const pins = feedbackNetsFor((pin) => ctx.pinNode(comp.id, pin), inputs, outputs);
+  for (const pin of pins.keys()) if (ctx.solvesPinEdges?.(comp, pin)) pins.delete(pin);
+  return pins;
 }
 
 /**
@@ -2015,12 +2017,15 @@ export const seg7Model: DeviceModel = {
   },
 };
 
+const HD44780_PINS = ["e", "rs", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"] as const;
+
 // W8.2 — HD44780: 10 high-impedance logic inputs + supply load. Driven
 // inputs are not burdened by invented pull-downs; genuinely open pins
 // use the engine's disclosed floating-input decision model.
 // Behavioural supply load: ~25 mA at 5 V represents logic + backlight draw.
 export const hd44780Model: DeviceModel = {
   kinds: ["hd44780"],
+  mcuDisplayPins: HD44780_PINS,
   stamp: (ctx, comp, xGuess, _h) => {
     const powerLcd = ctx.icPowerInfo(comp, xGuess);
     // Behavioural supply load (~25 mA at 5 V for a typical LCD + backlight draw).
@@ -2053,10 +2058,7 @@ export const hd44780Model: DeviceModel = {
     }
 
     // Build (or reuse) the Arduino-pin-driver map for this step.
-    const mergedLcd = ctx.mergedDisplayEvents(
-      comp,
-      ["e", "rs", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"],
-    );
+    const mergedLcd = ctx.mergedDisplayEvents(comp, HD44780_PINS);
 
     // Working copies seeded from committed state so partial-step events accumulate correctly.
     let lcdE: 0 | 1 = st.lastE;
@@ -2224,9 +2226,12 @@ export const hd44780Model: DeviceModel = {
   },
 };
 
+const MAX7219_PINS = ["din", "clk", "cs"] as const;
+
 // W8.1 — MAX7219: high-impedance DIN/CLK/CS inputs + supply load.
 export const max7219Model: DeviceModel = {
   kinds: ["max7219"],
+  mcuDisplayPins: MAX7219_PINS,
   stamp: (ctx, comp, xGuess, _h) => {
     const powerMx = ctx.icPowerInfo(comp, xGuess);
     // Behavioural supply load (~33 mA at 5 V for a lit matrix).
@@ -2259,7 +2264,7 @@ export const max7219Model: DeviceModel = {
     }
 
     // Build (or reuse) the Arduino-pin-driver map for this step.
-    const merged = ctx.mergedDisplayEvents(comp, ["din", "clk", "cs"]);
+    const merged = ctx.mergedDisplayEvents(comp, MAX7219_PINS);
 
     // Working copies of register state seeded from last committed values.
     let din   = st.lastDIN;

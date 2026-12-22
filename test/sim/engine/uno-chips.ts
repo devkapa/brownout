@@ -20,6 +20,9 @@ const PINS: Record<string, string[]> = {
   "74ls04": ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"],
   "resistor": ["a", "b"],
   "capacitor": ["a", "b"],
+  "nmos": ["d", "g", "s"],
+  "bjt_npn": ["c", "b", "e"],
+  "lm393": ["1", "2", "3", "4", "5", "6", "7", "8"],
   "28c16": ["a7", "a6", "a5", "a4", "a3", "a2", "a1", "a0", "io0", "io1", "io2", "gnd", "io3", "io4", "io5", "io6", "io7", "/ce", "a10", "/oe", "/we", "a9", "a8", "vcc"],
   "28c256": ["a14", "a12", "a7", "a6", "a5", "a4", "a3", "a2", "a1", "a0", "io0", "io1", "io2", "gnd", "io3", "io4", "io5", "io6", "io7", "/ce", "a10", "/oe", "a11", "a9", "a8", "a13", "/we", "vcc"],
 };
@@ -38,11 +41,11 @@ export const OUTPUTS: Record<string, string[]> = {
   "74hc595": ["qa", "qb", "qc", "qd", "qe", "qf", "qg", "qh", "qh2"],
   "cd4017": ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "co"],
   "74ls04": ["1y", "2y", "3y", "4y", "5y", "6y"],
-  "resistor": [], "capacitor": [], "28c16": [], "28c256": [],
+  "resistor": [], "capacitor": [], "nmos": ["d"], "bjt_npn": [], "lm393": ["1", "7"], "28c16": [], "28c256": [],
 };
 
-/** One edge: the board pin moved, its level, and how long the program waits after it. */
-export interface Edge { pin: number; level: 0 | 1; waitUs: number }
+/** One edge: the board pin moved, its level, and how long the program waits after it. `also` moves in the same port write. */
+export interface Edge { pin: number; level: 0 | 1; waitUs: number; also?: { pin: number; level: 0 | 1 } }
 export const edge = (pin: number, level: 0 | 1, waitUs = 0): Edge => ({ pin, level, waitUs });
 export const pulses = (pin: number, n: number, waitUs = 0): Edge[] =>
   Array.from({ length: n }, () => [edge(pin, 1), edge(pin, 0, waitUs)]).flat();
@@ -71,8 +74,14 @@ export function chipParts(chips: Chip[], source: (name: string) => [string, stri
 /** Intel HEX of a program that makes `edges` on port B, all low at first, and then halts. */
 function hex(edges: Edge[]): string {
   const words = [0xe30f, 0xb904]; // ldi r16, 0x3f; out DDRB, r16
-  for (const { pin, level, waitUs } of edges) {
-    words.push((level ? 0x9a28 : 0x9828) | pin); // sbi / cbi PORTB, pin
+  let port = 0;
+  const set = (pin: number, level: 0 | 1): void => void (port = level ? port | (1 << pin) : port & ~(1 << pin));
+  for (const { pin, level, waitUs, also } of edges) {
+    set(pin, level);
+    if (also) {
+      set(also.pin, also.level);
+      words.push(0xe010 | ((port & 0xf0) << 4) | (port & 0xf), 0xb915); // ldi r17, port; out PORTB, r17
+    } else words.push((level ? 0x9a28 : 0x9828) | pin); // sbi / cbi PORTB, pin
     if (waitUs > 0) {
       const loops = waitUs * 4; // four cycles each at 16 MHz
       words.push(0xe000 | ((loops & 0xf0) << 4) | 0x80 | (loops & 0xf), 0xe000 | ((loops >> 4) & 0xf00) | 0x90 | ((loops >> 8) & 0xf));

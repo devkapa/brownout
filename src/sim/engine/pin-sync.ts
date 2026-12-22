@@ -23,6 +23,8 @@
  * - The solves are capped at SOLVES_PER_100US, saved up over steps that take fewer. Past the cap the drives left wait
  *   for the next interval, which replays each of their edges to the chips that count them, and reads take the last
  *   levels solved: what every read would without this.
+ * - A chip clocked by a wire with a capacitor has no replay to fall back on, so a board that drives one always keeps
+ *   its start, and past the cap each drive that reaches such a wire still gets one solve.
  */
 import type { PinEvent } from "./arduino.js";
 import type { MicrocontrollerCore, PinDriveState, StepPinSync } from "./mcu.js";
@@ -38,6 +40,8 @@ const SAVED_SOLVES = 4 * SOLVES_PER_100US;
 const CARRIED_S = 2e-7;
 const CARRIED_FRACTION = 1 / 4;
 const CARRIED_STEPS = 64;
+/** Changes the program made closer together than this stay as far apart (see placeOf). */
+const KEPT_S = 2e-7;
 /** The shortest synchronising solve, the hosts' own floor. */
 const MIN_SOLVE_S = 1e-8;
 /** The solve that finds what wiring with no memory does under the present drives. */
@@ -81,6 +85,11 @@ export interface PinIsland {
   readonly drifts: boolean;
   /** Logic is in it: an output moves a propagation delay after its input, in a solve of its own. */
   readonly logic: boolean;
+  /**
+   * A chip in it counts edges the solver has to find: they are on a wire that drifts, and no replay has them
+   * (SimEngine._solvedEdgeNodes). Its drives are placed in the interval whether or not the program looks at it.
+   */
+  readonly counts: boolean;
 }
 
 /** What a board's pins read at one solved point. */
@@ -120,13 +129,16 @@ export interface StepRecord<Snapshot> {
   readonly drives: Map<string, ReadonlyMap<string, PinDriveState>>;
   /** Drives the boards run so far have placed in the interval, in time order. */
   placed: readonly DriveChange[];
-  /** What the wiring they follow is, and the circuit time of the last change before this step in a line that drifts there. */
-  followed: Readonly<{ logic: boolean; drifts: boolean; lastDrift: number }>;
+  /**
+   * What the wiring they follow is, whether a chip on it counts edges only a solve can find, and the circuit time of
+   * the last change before this step in a line that drifts there.
+   */
+  followed: Readonly<{ logic: boolean; drifts: boolean; counts: boolean; lastDrift: number }>;
   /** The edges of this step still to replay, for each board that placed drives. The others' are all still to come. */
   readonly left: Map<string, EdgeWindow>;
 }
 
-export const NOTHING_FOLLOWED = { logic: false, drifts: false, lastDrift: -Infinity };
+export const NOTHING_FOLLOWED = { logic: false, drifts: false, counts: false, lastDrift: -Infinity };
 
 /** The engine, as the synchroniser uses it. */
 export interface PinSyncHost<Snapshot> {
@@ -158,7 +170,10 @@ interface IslandState {
   read: boolean;
   /** An output has been on it. */
   driven: boolean;
-  /** It remembers and the program can see what it does: it has read it after driving it, or has an input on it now. */
+  /**
+   * It remembers, and either the program can see what it does (it has read it after driving it, or has an input on it
+   * now) or a chip in it counts edges only a solve can find.
+   */
   active: boolean;
   /** Circuit time of the last change in it. */
   lastChange: number;
@@ -206,6 +221,8 @@ export class PinSync<Snapshot> implements StepPinSync {
   /** Those whose drives have changed in this step, or that were solved for. */
   private readonly touched: IslandState[] = [];
   private readonly remembering: IslandState[] = [];
+  /** One of them has a chip whose edges only a solve can find (PinIsland.counts). */
+  private readonly counts: boolean;
   /** Pins another model already keeps up to date within the step (H11's readback shadows). */
   private served: ReadonlySet<string> | null = null;
   private beforeRead: (() => void) | null = null;
@@ -218,6 +235,8 @@ export class PinSync<Snapshot> implements StepPinSync {
   private madeAt: number;
   /** The core's clock as the step began. */
   private base = 0;
+  /** When the last change was made, on the core's clock, and where it was placed, on the circuit's (placeOf). */
+  private lastPlaced = { made: -Infinity, placed: -Infinity };
   /** This step began where the board's last one ended. */
   private inStep = false;
 
@@ -230,8 +249,9 @@ export class PinSync<Snapshot> implements StepPinSync {
   private drives = new Map<string, Map<string, PinDriveState>>();
   /** Edges not yet replayed at the moment the interval is solved again to. */
   private owed = new Map<string, { events: PinEvent[]; start: ReadonlyMap<string, 0 | 1 | null> }>();
-  /** How many of the board's edges in this step have been reported with a change. */
+  /** How many of the board's edges in this step have been seen, and those of them not yet placed with a change. */
   private recorded = 0;
+  private unplaced: PinEvent[] = [];
   /** The circuit as the interval was committed, once a solve here has moved the engine off it. */
   private committed: Snapshot | null = null;
   /** How far into the step the interval has been solved again, or null while it stands as committed. */
@@ -279,6 +299,7 @@ export class PinSync<Snapshot> implements StepPinSync {
       }
       this.states.set(pin, state);
     }
+    this.counts = this.remembering.some(({ island }) => island.counts);
     this.madeAt = host.now();
   }
 
@@ -292,6 +313,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.startedAt = last.startedAt;
     this.base = last.base;
     this.lastDrift = last.lastDrift;
+    this.lastPlaced = last.lastPlaced;
     this.solves = last.solves;
     this.cap = last.cap;
     for (const [pin, state] of this.states) {
@@ -332,6 +354,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     const startsAt = this.host.now() - h;
     // Not when the board was off, or the host went back to an earlier state.
     this.inStep = Math.abs(this.startedAt + this.step.h - startsAt) <= 1e-3 * h + 1e-12;
+    if (!this.inStep) this.lastPlaced = { made: -Infinity, placed: -Infinity };
     this.startedAt = startsAt;
     this.fed.clear();
     for (const state of this.remembering) state.moving = state.coarse = false;
@@ -383,6 +406,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     else if (this.changes.length > 0) this.changes = [];
     this.applied = 0;
     this.recorded = 0;
+    this.unplaced = [];
     this.committed = null;
     this.solvedTo = null;
     this.alert = false;
@@ -488,10 +512,7 @@ export class PinSync<Snapshot> implements StepPinSync {
   }
 
   driveChanged(pin: string, state: PinDriveState, previous: PinDriveState, at: number): void {
-    const events = this.mcu.getStepPinEvents();
-    const edges = events.length > this.recorded ? events.slice(this.recorded) : [];
-    this.recorded = events.length;
-    const change = { board: this.board, pin, state, previous, at: Math.max(this.sinceStart(at), this.carriedUntil), edges };
+    const change = { board: this.board, pin, state, previous, at: this.placeOf(at), edges: this.edgesOf(pin) };
     if (change.at === this.carriedUntil && this.carried.length > 0) this.carriedUntil += CARRIED_S;
     // Earlier boards' drives at a later moment come after it.
     let i = this.changes.length;
@@ -514,6 +535,20 @@ export class PinSync<Snapshot> implements StepPinSync {
     own.dirty = true;
     own.lastChange = now;
     this.alert = true;
+  }
+
+  /**
+   * The edges recorded with this pin's change. One write can move several pins: all its edges are recorded before the
+   * first of them is reported, and each is to be placed with its own pin, as another's wiring may not be followed.
+   */
+  private edgesOf(pin: string): PinEvent[] {
+    const events = this.mcu.getStepPinEvents();
+    for (; this.recorded < events.length; this.recorded++) this.unplaced.push(events[this.recorded]!);
+    if (this.unplaced.length === 0) return [];
+    const now = events.at(-1)!.cycle;
+    const mine = this.unplaced.filter((event) => event.pin === pin || event.cycle !== now);
+    this.unplaced = mine.length === this.unplaced.length ? [] : this.unplaced.filter((event) => !mine.includes(event));
+    return mine;
   }
 
   beforePinRead(pins: readonly string[], at: number): void {
@@ -546,6 +581,20 @@ export class PinSync<Snapshot> implements StepPinSync {
     return Math.min(Math.max(at - this.base, 0), this.step.h);
   }
 
+  /**
+   * Seconds into the step at which a change made then goes in the interval. A core runs whole instructions, so it can
+   * make one up to a cycle before the interval begins. Put at the start, it would leave a pulse of one instruction too
+   * short to charge anything, so for edges only a solve can find the changes after it keep their distance.
+   */
+  private placeOf(at: number): number {
+    const placed = Math.max(this.sinceStart(at), this.carriedUntil);
+    if (!this.counts) return placed;
+    const { made, placed: before } = this.lastPlaced;
+    const kept = Math.min(this.step.h, Math.max(placed, before - this.startedAt + Math.min(at - made, KEPT_S)));
+    this.lastPlaced = { made: at, placed: this.startedAt + kept };
+    return kept;
+  }
+
   private isSettling(): boolean {
     const next = this.host.untilNextEvent();
     return next !== null && next < SETTLING_S;
@@ -555,7 +604,12 @@ export class PinSync<Snapshot> implements StepPinSync {
     return this.served !== null && this.served.has(pin);
   }
 
-  private isWatched({ read, driven, island: { pins, analogPins } }: IslandState): boolean {
+  private isWatched(state: IslandState): boolean {
+    return state.island.counts || this.isSeen(state);
+  }
+
+  /** The program can see what its drives do there. */
+  private isSeen({ read, driven, island: { pins, analogPins } }: IslandState): boolean {
     if (read || !driven) return read;
     return analogPins.some((pin) => !pins.includes(pin)) || pins.some((pin) => !this.isServed(pin) && !this.isDriven(pin));
   }
@@ -574,7 +628,7 @@ export class PinSync<Snapshot> implements StepPinSync {
   }
 
   private bringUpToDate(stale: Iterable<IslandState>, at: number): void {
-    const now = Math.min(Math.max(this.sinceStart(at), this.carriedUntil), this.step.h);
+    const now = Math.min(Math.max(this.sinceStart(at), this.carriedUntil, this.lastPlaced.placed - this.startedAt), this.step.h);
     let again = false;
     for (const state of stale) {
       if (!state.remembers) {
@@ -663,7 +717,10 @@ export class PinSync<Snapshot> implements StepPinSync {
       const state = this.states.get(change.pin);
       const timed = !own || (state?.active ?? false);
       if (timed && change.at > this.solvedTo!) {
-        if (this.solves >= this.cap || !this.advance(change.at - this.solvedTo!, moved)) return;
+        const spent = this.solves >= this.cap;
+        if (spent && !this.counts && !this.step.followed.counts) return;
+        // The next solve replays an edge no wire with a capacitor waits for.
+        if ((!spent || !own || state!.island.counts) && !this.advance(change.at - this.solvedTo!, moved)) return;
       }
       this.drives.get(change.board)?.set(change.pin, change.state);
       this.owed.get(change.board)?.events.push(...change.edges);
@@ -692,7 +749,7 @@ export class PinSync<Snapshot> implements StepPinSync {
       logic ||= island.logic;
       drifts ||= island.drifts;
     }
-    return { logic, drifts, lastDrift: this.driftBefore };
+    return { logic, drifts, counts: this.counts || this.step.followed.counts, lastDrift: this.driftBefore };
   }
 
   /** Solves what is left of the interval. Changes past the cap are left to the next. */
@@ -719,7 +776,9 @@ export class PinSync<Snapshot> implements StepPinSync {
     let left = span;
     let late = false;
     let coasted = this.startedAt + this.solvedTo! - this.lastDrift;
-    let fine = drifts ? span / 15 : Infinity;
+    // A chip that only counts needs where the line gets to by the next change. A program may look at any point of it.
+    const [first, growth] = this.remembering.some((state) => state.active && this.isSeen(state)) ? [1 / 15, 1.5] : [1 / 7, 3];
+    let fine = drifts ? span * first : Infinity;
     let h = logic ? LOGIC_SOLVE_S : Math.min(fine, span);
     let afterChange = moved.any;
     if (events) this.host.noteChips();
@@ -749,7 +808,7 @@ export class PinSync<Snapshot> implements StepPinSync {
         if (late) total += left = due! + LOGIC_SOLVE_S;
       }
       h = afterChange ? LOGIC_SOLVE_S : Math.min(fine, left);
-      if (!afterChange) fine *= 1.5;
+      if (!afterChange) fine *= growth;
     }
     this.solvedTo = this.solvedTo! + total;
     moved.any = moved.logic = moved.drifts = false;

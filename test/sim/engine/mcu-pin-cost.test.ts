@@ -106,9 +106,18 @@ interface Sketch {
   pass: Pass;
   /** The most solves one pass of the loop may add to one a step, once the sketch has run for a while. */
   perPass: number;
+  /** What one pass is, where that is not a scan. */
+  passIs?: string;
   /** The most it may add while it starts, in its first 50 ms. */
   starting: number;
 }
+
+const COUNTER = part("n", "74ls161", "/clr,clk,/load,enp,ent,a,b,c,d,qa,qb,qc,qd,rco,gnd,vcc");
+const COUNTER_WIRES: Pair[] = [
+  ["n:vcc", "uno:5v"], ["n:gnd", "uno:gnd"], ["n:clk", "uno:d13"],
+  ...["/clr", "/load", "enp", "ent"].map((pin): Pair => [`n:${pin}`, "uno:5v"]), ...["a", "b", "c", "d"].map((pin): Pair => [`n:${pin}`, "uno:gnd"]),
+];
+const clocks: Pass = (at) => { at.drive(4, "d13", "out-high"); at.drive(4, "d13", "out-low"); };
 
 const SKETCHES: readonly Sketch[] = [
   { name: "four 7-segment digits through a 74HC595", circuit: board(DIGIT_PARTS, DIGIT_WIRES), pass: showsDigit, perPass: 0, starting: 1300 },
@@ -137,6 +146,13 @@ const SKETCHES: readonly Sketch[] = [
       at.drive(4, "d10", "out-high");
     },
     perPass: 0, starting: 1600,
+  },
+  { name: "a clock pulse to a counter", circuit: board([COUNTER], COUNTER_WIRES), pass: clocks, perPass: 0, starting: 120 },
+  {
+    // The solver finds these edges, as no replay knows when the wire crosses the counter's threshold.
+    name: "a clock pulse to a counter through a wire with a capacitor",
+    circuit: board([COUNTER, part("c", "capacitor", "a,b", { capacitance: 1e-10 })], [...COUNTER_WIRES, ["c:a", "uno:d13"], ["c:b", "uno:gnd"]]),
+    pass: clocks, perPass: 14, passIs: "pulse", starting: 700,
   },
   { name: "a 4x4 keypad", circuit: board(KEY_PARTS, KEY_WIRES), pass: scansKeys, perPass: 4, starting: 230 },
   {
@@ -174,7 +190,7 @@ function solves({ circuit, pass }: Sketch, h: number, periodS: number): { starti
 
 describe("what common sketches cost", () => {
   for (const sketch of SKETCHES) {
-    it(`takes one solve a step${sketch.perPass > 0 ? ` and ${sketch.perPass} a scan` : ""} for ${sketch.name}, however often its loop runs`, () => {
+    it(`takes one solve a step${sketch.perPass > 0 ? ` and ${sketch.perPass} a ${sketch.passIs ?? "scan"}` : ""} for ${sketch.name}, however often its loop runs`, () => {
       for (const [h, periods] of [[1e-3, [1, 1.2, 1.5, 2, 5, 10, 20]], [1e-4, [1, 1.2, 1.5, 2, 5, 10, 20]], [2e-5, [1.2, 5]]] as const) {
         for (const period of periods) {
           const { starting, perPass } = solves(sketch, h, period * 1e-3);

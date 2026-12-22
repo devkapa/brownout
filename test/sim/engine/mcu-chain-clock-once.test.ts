@@ -257,4 +257,27 @@ describe("a chip clocked by a chip an Uno clocks", () => {
     }
     expect(wrong).toEqual([]);
   });
+
+  it("random chains hold the same with capacitors on some of their clock wires, which the solver then clocks", () => {
+    const seeds = Number(process.env.CHAIN_SEEDS ?? 15);
+    const wrong: string[] = [];
+    for (let seed = 1; seed <= seeds; seed++) {
+      const { chips, edges } = randomChips(seed);
+      const { int, pick } = random(seed + 7e6);
+      const clocks = new Set(chips.flatMap(({ kind, in: inputs }) => RANDOM_KINDS[kind]!.clocks.map((pin) => inputs[pin]!)));
+      // Small enough for the shortest pulse, two instructions, to charge.
+      const capacitance = pick([10e-12, 47e-12, 100e-12]);
+      const capacitors = [...clocks, `p${2 + int(4)}`].filter((net) => net !== "0" && int(3) > 0)
+        .map((net, i): Chip => ({ id: `cap${i}`, kind: "capacitor", in: { a: net }, params: { capacitance } }));
+      const all = [...chips, ...capacitors];
+      const want = JSON.stringify(held(onSources(all, edges), chips));
+      const check = (engine: SimEngine, how: string): void => {
+        const got = JSON.stringify(held(engine, chips));
+        if (got !== want) wrong.push(`seed ${seed}, ${how}: ${got}, want ${want}`);
+      };
+      for (const h of [100e-6, 13e-6]) check(onUno(all, edges, h), `${h * 1e6} us`);
+      check(onAdaptiveSteps(unoCircuit(all, edges), duration(edges) + 1e-3), "adaptive steps");
+    }
+    expect(wrong).toEqual([]);
+  });
 });
