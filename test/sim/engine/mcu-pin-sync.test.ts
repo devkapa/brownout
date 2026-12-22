@@ -699,6 +699,30 @@ describe("drives and reads at set times", () => {
     expect(engine.electricalSolveCount).toBeLessThan(2 * 300);
   });
 
+  it("goes back to one solve a step for chips a program only writes to, however long it rests between bursts", () => {
+    // A byte into a 74HC595 and a latch, every so often, as a sketch with a delay() in its loop sends it.
+    const circuit: SimCircuit = {
+      components: [uno(BLINK), part("s", "74hc595", "qb,qc,qd,qe,qf,qg,qh,gnd,qh2,/srclr,srclk,rclk,/oe,ser,qa,vcc".split(","))],
+      wires: [
+        ...["vcc", "/srclr"].map((pin) => wire("uno", "5v", "s", pin)), ...["gnd", "/oe"].map((pin) => wire("uno", "gnd", "s", pin)),
+        wire("uno", "d11", "s", "ser"), wire("uno", "d12", "s", "srclk"), wire("uno", "d8", "s", "rclk"),
+      ],
+    };
+    for (const [h, rest] of [[1e-3, 5e-4], [1e-3, 1.5e-3], [1e-3, 5e-3], [1e-3, 2e-2], [1e-4, 1.3e-3], [1e-4, 5e-3]] as const) {
+      const ops: Array<Ops[number]> = [];
+      for (let t = 5e-3; t < 0.2; t += rest + 1e-4) {
+        for (let k = 0; k < 8; k++) ops.push(drive(t + k * 8e-6, "d11", k % 3 === 0), drive(t + k * 8e-6 + 2e-6, "d12", true), drive(t + k * 8e-6 + 4e-6, "d12", false));
+        ops.push(drive(t + 7e-5, "d8", true), drive(t + 7.4e-5, "d8", false));
+      }
+      const { engine } = scripted(circuit, ops);
+      const steps = Math.round(0.1 / h);
+      for (let i = 0; i < steps; i++) engine.step(h);
+      const before = engine.electricalSolveCount;
+      for (let i = 0; i < steps; i++) engine.step(h);
+      expect.soft([h, rest, engine.electricalSolveCount - before]).toEqual([h, rest, steps]);
+    }
+  });
+
   // Their models talk to the board's own bus, or to its pin, and put nothing on the lines but a DHT's pull-up.
   const TALKERS: Array<[kind: string, clock: string | null, data: string, params: Record<string, number>]> = [
     ["ssd1306", "scl", "sda", { address: 0x3c, height: 64 }], ["bmp280", "scl", "sda", { address: 0x77 }], ["dht", null, "data", { variant: 22 }],

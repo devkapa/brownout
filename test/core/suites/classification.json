@@ -30815,6 +30815,17 @@
         },
         {
           "describe": "drives and reads at set times",
+          "name": "goes back to one solve a step for chips a program only writes to, however long it rests between bursts",
+          "status": "classic-only",
+          "kinds": [
+            "74hc595",
+            "arduino_uno"
+          ],
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "drives and reads at set times",
           "name": "adds no solve to a line driven by hand to a ssd1306, and reads it as its drive leaves it",
           "status": "classic-only",
           "kinds": [
