@@ -29,6 +29,7 @@
 
 import { boardGroundPinId, buildNets, sourceReturnPinId, type Net } from "./graph.js";
 import { createLinearSystem, type LinearSystem } from "./linear-system.js";
+import { divideFailedStep } from "../fixed-step.js";
 import { isAtHostFloor } from "../step-floor.js";
 import { findRegenerativeLoops, TRANSISTOR_KINDS } from "./regenerative-loops.js";
 import {
@@ -2177,7 +2178,8 @@ export class SimEngine {
   private _holdOffCounts = { accepted: 0, probeFailed: 0, partsHold: 0, supplyLow: 0, heldOffFailed: 0, heldAtFloor: 0 };
   // Set for the whole of a step() whose own h is at the hosts' floor
   // (isAtHostFloor), for every solve inside it (a 555's split sub-steps
-  // included, whatever their own length).
+  // included, whatever their own length), and for a solve that short of an
+  // interval taken back for a board (_solvePlacedInterval).
   private _stepAtHostFloor = false;
   // The supply-gated parts whose power reading alternated through a solve at
   // the hosts' floor that the hold procedure could not settle, each with its
@@ -5306,9 +5308,7 @@ export class SimEngine {
       solve: (h, afterChange) => {
         // A drive change is a discontinuity: trapezoidal history restarts there.
         if (afterChange) this._beNextStep = true;
-        this._solveInterval(h);
-        if (this.lastConverged) this._beNextStep = false;
-        return this.lastConverged;
+        return this._solvePlacedInterval(h);
       },
       untilNextEvent: () => {
         const next = this.nextScheduledEventTime();
@@ -5338,6 +5338,34 @@ export class SimEngine {
     if (before?.keeps(mcu)) sync.adopt(before);
     this._pinSyncsBefore.delete(board.id);
     return sync;
+  }
+
+  /**
+   * Solves h seconds of an interval taken back for a board. No host can shorten this solve when it fails, so it is
+   * divided here as a host would (fixed-step.ts): the interval has been solved once, and two transistors that switched
+   * over in it do so again. False when no division gets through.
+   */
+  private _solvePlacedInterval(h: number): boolean {
+    const atFloor = this._stepAtHostFloor;
+    const solve = (length: number): boolean => {
+      this._stepAtHostFloor = isAtHostFloor(length);
+      this._solveInterval(length);
+      return this.lastConverged;
+    };
+    try {
+      if (solve(h)) {
+        this._beNextStep = false;
+        return true;
+      }
+      return divideFailedStep(h, (length) => {
+        this._beNextStep = true;
+        return solve(length);
+      }).converged;
+    } finally {
+      this._stepAtHostFloor = atFloor;
+      // Supplies that alternate concern a step that fails, and the interval this one replaces did not.
+      this._powerChatter = null;
+    }
   }
 
   /** Whether a chip on a board's wiring latched in the solve since the last call or note (LATCHING_KINDS). */
@@ -7977,7 +8005,10 @@ export class SimEngine {
         x = held;
         this.lastConverged = true;
         // The balance check below reads the factorization in this.mna.
-        if (this._hasTransistors) x = this._runNewton(h, x).x;
+        if (this._hasTransistors) {
+          const again = this._runNewton(h, x);
+          if (again.converged) x = again.x;
+        }
       }
     }
     if (!this.lastConverged && lastResorts) {
@@ -7986,7 +8017,10 @@ export class SimEngine {
         x = started;
         this.lastConverged = true;
         // The balance check below reads the factorization in this.mna.
-        if (this._hasTransistors) x = this._runNewton(h, x).x;
+        if (this._hasTransistors) {
+          const again = this._runNewton(h, x);
+          if (again.converged) x = again.x;
+        }
       }
     }
     if (heldOff && (this._netVBeforeLoad !== null || this._conductingLoops(x).length > 0)) {

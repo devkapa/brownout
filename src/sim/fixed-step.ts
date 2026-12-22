@@ -1,6 +1,8 @@
 /**
- * Stepping for hosts whose step size the caller fixed: HeadlessRunner with
- * `adaptive: false`, the analysis runners and SPICE `.tran`.
+ * Stepping where the step size is given: for the hosts whose caller fixed it
+ * (HeadlessRunner with `adaptive: false`, the analysis runners and SPICE
+ * `.tran`), and for an interval the engine solves again for a board that reads
+ * what it drives (pin-sync.ts).
  *
  * A step the engine cannot solve is not always a circuit it cannot simulate.
  * A blinker's transistors snap over at an instant, and the engine only solves
@@ -35,29 +37,41 @@ export function advanceFixedStep(engine: SimEngine, h: number): FixedStepResult 
   engine.step(h);
   if (engine.lastConverged) return { converged: true, failures: 0 };
 
-  let failures = 1;
+  const { converged, failures } = divideFailedStep(h, (attempt) => {
+    engine.markDiscontinuity();
+    engine.step(attempt);
+    return engine.lastConverged;
+  });
+  if (converged) {
+    engine.simTime = end;
+    engine.markDiscontinuity();
+  }
+  return { converged, failures: failures + 1 };
+}
+
+/**
+ * Covers exactly `h`, which failed as one step, in shorter ones: `attempt`
+ * makes each and says whether it converged. What made the whole step fail is a
+ * jump, and trapezoidal history must not carry across one, so each attempt
+ * marks a discontinuity first (inert under backward Euler), and the step after
+ * the last does too. `failures` leaves the whole step out.
+ */
+export function divideFailedStep(h: number, attempt: (h: number) => boolean): FixedStepResult {
+  let failures = 0;
   let remaining = h;
   let subStep = h / 4;
   for (let i = 0; i < MAX_SUB_STEPS; i++) {
-    const attempt = Math.min(remaining, Math.max(HOST_MIN_STEP_S, subStep));
-    // What made the whole step fail is a jump, and trapezoidal history must
-    // not carry across one. Inert under backward Euler.
-    engine.markDiscontinuity();
-    engine.step(attempt);
-    if (!engine.lastConverged) {
+    const length = Math.min(remaining, Math.max(HOST_MIN_STEP_S, subStep));
+    if (!attempt(length)) {
       failures += 1;
-      if (isAtHostFloor(attempt)) break;
-      subStep = attempt / 4;
+      if (isAtHostFloor(length)) break;
+      subStep = length / 4;
       continue;
     }
-    remaining -= attempt;
+    remaining -= length;
     // Rounding dust from the subtractions, not an interval to solve.
-    if (remaining <= h * 1e-12) {
-      engine.simTime = end;
-      engine.markDiscontinuity();
-      return { converged: true, failures };
-    }
-    subStep = attempt * 2;
+    if (remaining <= h * 1e-12) return { converged: true, failures };
+    subStep = length * 2;
   }
   return { converged: false, failures };
 }

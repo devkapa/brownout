@@ -13,7 +13,7 @@ type Wire = SimCircuit["wires"][number];
 /** What a group of wiring is, for the count of wrong reads. */
 export type WiringKind = "rc" | "gate" | "counter" | "contacts";
 
-type Op =
+export type Op =
   /**
    * `line`: a pin on the slow line this one drives, or follows, ahead of a gate or a comparator that `trips` at these
    * volts. The line's say how sure the answer is.

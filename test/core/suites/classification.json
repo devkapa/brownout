@@ -22007,6 +22007,83 @@
       ]
     },
     {
+      "file": "test/sim/engine/mcu-followed-beside.test.ts",
+      "cases": [
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "counts each pulse longer than a step beside a counter with a capacitor on its clock",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "counts each pulse longer than a step while the program reads a slow line",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a board beside two transistors that switch each other over",
+          "name": "clocks a counter through a wire with a capacitor once for each pulse",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W3-T",
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a board beside two transistors that switch each other over",
+          "name": "reads what it has just driven, through a resistor and through a slow line",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "bjt_npn",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W3-T",
+            "W4-S",
+            "W4-AVR"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/mcu-rail-overvoltage.test.ts",
       "cases": [
         {

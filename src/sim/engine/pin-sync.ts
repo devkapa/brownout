@@ -713,7 +713,8 @@ export class PinSync<Snapshot> implements StepPinSync {
       if (change.at > at || change.at >= this.step.h) break;
       const own = change.board === this.board;
       const state = this.states.get(change.pin);
-      const timed = !own || (state?.active ?? false);
+      // Even on wiring that is not followed: a level the last solve showed a gate may have been in this interval alone.
+      const timed = !own || (state?.remembers ?? false);
       if (timed && change.at > this.solvedTo!) {
         const spent = this.solves >= this.cap;
         if (spent && !this.counts && !this.step.followed.counts) return;
