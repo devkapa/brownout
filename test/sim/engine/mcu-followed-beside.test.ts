@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { HeadlessRunner } from "../../../src/host/headless.js";
+import { advanceFixedStep } from "../../../src/sim/fixed-step.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { ScriptedMcu, type Op } from "./pin-read-programs.js";
 import { counter, duration, edge, held, onAdaptiveSteps, onUno, unoCircuit, wire, type Chip, type Edge } from "./uno-chips.js";
@@ -63,8 +64,9 @@ describe("a chip clocked through a gate", () => {
     const chips = [INVERTER, gated, resistor("r", "p2", "r.b", 10e3), capacitor("c", "r.b", 100e-12)];
     const { components, wires } = unoCircuit(chips, []);
     const circuit = { components, wires: [...wires, wire("uno", "d3", "r", "b")] };
-    for (let phase = 0; phase < 10; phase++) {
-      const from = 1e-3 + (phase * h) / 10;
+    // In the first two D8 falls just as the step of the read begins, which leaves a gate less than its delay to answer in.
+    for (const phaseS of [-h / 2 + 5e-9, -h / 2 + 50e-9, ...Array.from({ length: 10 }, (_, i) => (i * h) / 10)]) {
+      const from = 1e-3 + phaseS;
       const ops: Op[] = Array.from({ length: 12 }, (_, i) => [
         drive(from + i * 4 * h, "d8", true),
         drive(from + (i * 4 + 1.5) * h, "d8", false),
@@ -78,7 +80,35 @@ describe("a chip clocked through a gate", () => {
       while (engine.simTime < 0.9e-3) engine.step(h);
       const before = engine.getIcState("u")!.count!;
       while (engine.simTime < ops.at(-1)!.t + 5 * h) engine.step(h);
-      expect.soft((engine.getIcState("u")!.count! - before + 16) % 16, `begun ${phase * 10} us later`).toBe(12);
+      expect.soft((engine.getIcState("u")!.count! - before + 16) % 16, `begun ${phaseS * 1e6} us later`).toBe(12);
+    }
+  });
+
+  it("takes no solves from a clock the program reads back, however fast it is", () => {
+    const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
+    const { components, wires } = unoCircuit(chips, []);
+    const run = (fastHz: number) => {
+      const from = 2.013e-3;
+      const slow: Op[] = Array.from({ length: 203 }, (_, i) => {
+        const at = from + i * 20e-6;
+        return [drive(at, "d8", true), drive(at + 10e-6, "d8", false), { t: at + 16e-6, do: "read", pin: "a5", kind: "counter" } as const];
+      }).flat();
+      const fast = Array.from({ length: Math.round(203 * 20e-6 * fastHz) }, (_, i) => {
+        const at = from + 0.1e-6 + i / fastHz;
+        return [drive(at, "d10", true), drive(at + 0.5 / fastHz, "d10", false)];
+      }).flat();
+      const ops = [drive(1e-7, "d8", false), drive(1e-7, "d10", false), ...slow, ...fast].sort((a, b) => a.t - b.t);
+      const engine = new SimEngine();
+      const board = scripted({ components, wires: [...wires, wire("u", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), ops);
+      while (engine.simTime < 7e-3) engine.step(100e-6);
+      return { count: engine.getIcState("u")!.count, reads: board.reads.map(({ value }) => value), solves: engine.electricalSolveCount };
+    };
+    const alone = run(0);
+    expect(alone.reads.every((value, i) => i === 0 || value !== alone.reads[i - 1])).toBe(true);
+    for (const fastHz of [100e3, 500e3, 1e6]) {
+      const beside = run(fastHz);
+      expect.soft({ count: beside.count, reads: beside.reads }, `${fastHz / 1e3} kHz`).toEqual({ count: alone.count, reads: alone.reads });
+      expect.soft(beside.solves, `${fastHz / 1e3} kHz`).toBeLessThan(alone.solves * 1.2);
     }
   });
 });
@@ -107,6 +137,29 @@ describe("a board beside two transistors that switch each other over", () => {
       expect(runner.run({ durationS: 0.021 }).hitMinStep).toBe(false);
       expect(board.reads).toHaveLength(800);
       expect.soft(board.reads.filter(({ value }, i) => value !== (i % 2 === 0 ? 1 : 0)), name).toEqual([]);
+    }
+  });
+
+  it("does both at once in fixed steps, whose parts do not add up to the step exactly", () => {
+    const chips = [
+      counter("u", { "/load": "1" }), capacitor("c", "p0", 1e-9), resistor("r", "p2", "r.b", 10e3), capacitor("cr", "r.b", 100e-12), ...BLINKER,
+    ];
+    const { components, wires } = unoCircuit(chips, []);
+    for (const [h, periodS] of [[1e-3, 31e-6], [100e-6, 38e-6], [100e-6, 31e-6]] as const) {
+      const pulseCount = Math.round(8e-3 / periodS);
+      const ops: Op[] = [drive(1e-7, "d8", false), drive(1e-7, "d10", false), ...Array.from({ length: pulseCount }, (_, i) => {
+        const at = 1.5e-3 + i * periodS;
+        return [
+          drive(at, "d8", true), drive(at + 1e-6, "d10", i % 2 === 0), drive(at + 8e-6, "d8", false),
+          { t: at + 0.6 * periodS, do: "read", pin: "d3", kind: "rc" } as const,
+        ];
+      }).flat()];
+      const engine = new SimEngine();
+      const board = scripted({ components, wires: [...wires, wire("uno", "d3", "r", "b")] }, insideOf(engine), (c) => engine.load(c), ops);
+      while (engine.simTime < 12e-3) expect(advanceFixedStep(engine, h).converged).toBe(true);
+      const label = `stepping ${h * 1e6} us, a pulse every ${periodS * 1e6} us`;
+      expect.soft(engine.getIcState("u"), label).toMatchObject({ count: pulseCount % 16 });
+      expect.soft(board.reads.filter(({ value }, i) => value !== (i % 2 === 0 ? 1 : 0)), label).toEqual([]);
     }
   });
 });

@@ -32,7 +32,7 @@ import type { MicrocontrollerCore, PinDriveState, StepPinSync } from "./mcu.js";
 
 /**
  * Synchronising solves one board may ask for in 100 us, besides those for the drives of the boards before it. What it
- * leaves is saved, up to SAVED_SOLVES.
+ * leaves is saved, up to SAVED_SOLVES. One the engine has to divide (two transistors switch over in it) counts once.
  */
 export const SOLVES_PER_100US = 256;
 const SAVED_SOLVES = 4 * SOLVES_PER_100US;
@@ -44,6 +44,8 @@ const SAVED_SOLVES = 4 * SOLVES_PER_100US;
 const CARRIED_S = 2e-7;
 const CARRIED_FRACTION = 1 / 4;
 const CARRIED_STEPS = 64;
+/** Lengths an interval's parts add up to are out by rounding. Less than this is none, and no solve converges on it. */
+const NO_TIME_S = 1e-15;
 /** Changes the program made closer together than this stay as far apart (see placeOf). */
 const KEPT_S = 2e-7;
 /** The shortest synchronising solve, the hosts' own floor. */
@@ -709,7 +711,8 @@ export class PinSync<Snapshot> implements StepPinSync {
 
   /**
    * Solves the interval again up to `at`, with a solve beginning at each change in wiring the program follows, and feeds
-   * the inputs there. Stops short at such a change when the solves have run out.
+   * the inputs there. Stops short at such a change when the solves have run out. Of the other wiring it shows the
+   * circuit what the interval begins with and what it ends with, as one solve a step does.
    */
   private solveTo(at: number): void {
     const moved: Moved = { any: false, logic: false, drifts: false };
@@ -724,13 +727,17 @@ export class PinSync<Snapshot> implements StepPinSync {
       if (change.at > at || change.at >= this.step.h) break;
       const own = change.board === this.board;
       const state = this.states.get(change.pin);
-      // Even on wiring that is not followed: a level the last solve showed a gate may have been in this interval alone.
-      const timed = !own || (state?.remembers ?? false);
-      if (timed && change.at > this.solvedTo!) {
+      const active = state?.active ?? false;
+      // Wiring that is not followed keeps the levels the interval begins with, which only the solve taken back may have
+      // shown it. They have been there since the step before, so a chain of gates has the time to answer them.
+      const begins = own && !active && (state?.remembers ?? false) && this.solvedTo === 0;
+      const timed = !own || active || begins;
+      if (timed && (begins || change.at > this.solvedTo! + NO_TIME_S)) {
         const spent = this.solves >= this.cap;
         if (spent && !this.counts && !this.step.followed.counts) return;
         // The next solve replays an edge no wire with a capacitor waits for.
-        if ((!spent || !own || state!.island.counts) && !this.advance(change.at - this.solvedTo!, moved)) return;
+        const until = begins ? Math.max(change.at, Math.min(CARRIED_S, this.step.h * CARRIED_FRACTION)) : change.at;
+        if ((!spent || !own || begins || state!.island.counts) && !this.advance(until - this.solvedTo!, moved)) return;
       }
       this.drives.get(change.board)?.set(change.pin, change.state);
       this.owed.get(change.board)?.events.push(...change.edges);
@@ -739,9 +746,9 @@ export class PinSync<Snapshot> implements StepPinSync {
       if (moved.drifts) this.lastDrift = this.startedAt + change.at;
     }
     const to = Math.min(this.step.h, moved.any ? Math.max(at, this.solvedTo! + MIN_SOLVE_S) : at);
-    if (to > this.solvedTo! && !this.advance(to - this.solvedTo!, moved)) return;
+    if (to > this.solvedTo! + NO_TIME_S && !this.advance(to - this.solvedTo!, moved)) return;
     // An input that is not followed had the interval's end as the step began, and is not to go back from it.
-    const ends = this.solvedTo! >= this.step.h;
+    const ends = this.solvedTo! >= this.step.h - NO_TIME_S;
     this.feed(this.remembering.filter((state) => state.active && (ends || state.moving || state.dirty)));
   }
 
@@ -766,7 +773,7 @@ export class PinSync<Snapshot> implements StepPinSync {
   private finish(): void {
     if (this.failed) return;
     this.solveTo(this.step.h);
-    if (this.solvedTo !== null && this.solvedTo < this.step.h && this.advance(this.step.h - this.solvedTo, { any: true, logic: false, drifts: false })) {
+    if (this.solvedTo !== null && this.solvedTo < this.step.h - NO_TIME_S && this.advance(this.step.h - this.solvedTo, { any: true, logic: false, drifts: false })) {
       this.feed(this.remembering.filter((state) => state.active));
     }
   }

@@ -5349,6 +5349,7 @@ export class SimEngine {
     const atFloor = this._stepAtHostFloor;
     const solve = (length: number): boolean => {
       this._stepAtHostFloor = isAtHostFloor(length);
+      this._powerChatter = null;
       this._solveInterval(length);
       return this.lastConverged;
     };
