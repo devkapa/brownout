@@ -15,7 +15,7 @@
  * outputs-valid-after-step / inputs-consumed-next-step phasing as ArduinoMcu.
  */
 
-import { RP2040, Simulator, USBCDC, GPIOPinState, ConsoleLogger, LogLevel } from "rp2040js";
+import { RP2040, Simulator, USBCDC, GPIOPin, GPIOPinState, ConsoleLogger, LogLevel } from "rp2040js";
 import type { MicrocontrollerCore, PinDriveState, PinEvent, StepPinSync } from "./mcu.js";
 import { bootromB1 } from "./rp2040-bootrom.js";
 
@@ -310,6 +310,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
       clock.tick((cycles || 1) * CYCLE_NANOS);
       if (++executed >= MAX_INSTRUCTIONS_PER_STEP) break;
     }
+    this._pinSync?.stepEnds(clock.nanos * 1e-9);
     this.pumpRepl();
   }
 
@@ -402,20 +403,38 @@ export class RP2040Mcu implements MicrocontrollerCore {
       });
       this._removeListeners.push(remove);
     }
-    // SIO's GPIO_IN and the PIO's IN pins both read the whole bank through this getter.
+    // SIO's GPIO_IN and the PIO's IN pins read the whole bank through gpioValues, which reads each pin in turn; the
+    // PIO's WAIT and JMP PIN, the PWM's B input and the STATUS registers read one pin's inputValue.
+    const levelOf = Object.getOwnPropertyDescriptor(GPIOPin.prototype, "inputValue")!.get!;
+    let inBank = false;
+    for (const [pin, { index }] of Object.entries(PIN_MAP)) {
+      const gpio = this.rp2040.gpio[index];
+      Object.defineProperty(gpio, "inputValue", {
+        configurable: true,
+        get: () => {
+          if (!inBank) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+          return levelOf.call(gpio) as boolean;
+        },
+      });
+    }
     const bank = Object.getOwnPropertyDescriptor(RP2040.prototype, "gpioValues")!.get!;
     Object.defineProperty(this.rp2040, "gpioValues", {
       configurable: true,
       get: () => {
         this._pinSync?.beforePinRead(RP2040_IO_PINS, this.sim.clock.nanos * 1e-9);
-        return bank.call(this.rp2040) as number;
+        inBank = true;
+        try {
+          return bank.call(this.rp2040) as number;
+        } finally {
+          inBank = false;
+        }
       },
     });
     const { adc } = this.rp2040;
     const convert = adc.onADCRead;
     adc.onADCRead = (channel) => {
       const pin = RP2040_ANALOG_PINS.find((id) => PIN_MAP[id].adcChannel === channel);
-      if (pin !== undefined) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+      if (pin !== undefined) this._pinSync?.beforeAdcSample(pin, this.sim.clock.nanos * 1e-9);
       convert(channel);
     };
   }

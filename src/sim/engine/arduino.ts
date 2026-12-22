@@ -489,6 +489,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
       // The last instruction can end a few cycles past `end`; those are taken off the next step, or the board's
       // clock would run ahead of the circuit's by a cycle or two every step.
       this._cyclesOwed -= cpu.cycles - begin;
+      this._pinSync?.stepEnds(cpu.cycles / CLOCK_HZ);
       return;
     }
     // The debugging loop checks before each instruction, so a pause leaves the PC on an instruction not yet run. The
@@ -513,6 +514,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
       cpu.tick();
     }
     this._cyclesOwed -= cpu.cycles - begin;
+    this._pinSync?.stepEnds(cpu.cycles / CLOCK_HZ);
   }
 
   /** Program byte addresses to pause at, replacing any set before. Pausing happens before the instruction runs. */
@@ -673,7 +675,9 @@ export class ArduinoMcu implements MicrocontrollerCore {
         this._capturePort(letter, port);
       });
       this.cpu.readHooks[port.portConfig.PIN] = (addr: number) => {
-        this._pinSync?.beforePinRead(PORT_PINS[letter], this.cpu.cycles / CLOCK_HZ);
+        // SBI and CBI read the register here on their way to writing one bit of it; the program sees nothing.
+        const setsBit = (this.cpu.progMem[this.cpu.pc]! & 0xfd00) === 0x9800;
+        if (!setsBit) this._pinSync?.beforePinRead(PORT_PINS[letter], this.cpu.cycles / CLOCK_HZ);
         return this.cpu.data[addr]!;
       };
     }
@@ -681,7 +685,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
     const convert = this.adc.onADCRead;
     this.adc.onADCRead = (input) => {
       if (this._pinSync !== null && "channel" in input) {
-        this._pinSync.beforePinRead([`a${input.channel}`], this.cpu.cycles / CLOCK_HZ);
+        this._pinSync.beforeAdcSample(`a${input.channel}`, this.cpu.cycles / CLOCK_HZ);
       }
       convert(input);
     };

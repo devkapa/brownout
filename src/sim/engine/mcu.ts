@@ -119,8 +119,12 @@ export interface McuBusDrain {
 export interface StepPinSync {
   /** A pin's drive changed, its pulls included. */
   driveChanged(pin: string, state: PinDriveState, previous: PinDriveState, at: number): void;
-  /** The program is about to read `pins`, or to sample them with its ADC: setInputBit()/setAnalogVolts() reach it. */
+  /** The program is about to read the levels on `pins`; a setInputBit() made here reaches it. */
   beforePinRead(pins: readonly string[], at: number): void;
+  /** The ADC is about to sample `pin`; a setAnalogVolts() made here reaches it. */
+  beforeAdcSample(pin: string, at: number): void;
+  /** The step has run to its end. Not called when the core stopped short of it (a breakpoint). */
+  stepEnds(at: number): void;
 }
 
 export interface MicrocontrollerCore {

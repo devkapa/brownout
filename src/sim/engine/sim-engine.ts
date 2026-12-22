@@ -1461,6 +1461,12 @@ const DIGITAL_UPDATE_KINDS = new Set<string>([
   "ne555", "pulse_gen", "pulse_source", "tb6612", "uln2003", "uln2803",
 ]);
 
+/** Board pins its own supply holds, whatever its program does. */
+const BOARD_SUPPLY_PINS = new Set<string>(["5v", "3v3", "vin", "vbus", "vsys", "io_ref", "aref"]);
+
+/** A board's look-ahead has met the committed circuit once their nets are this close: one ADC step at 5 V. */
+const PIN_SYNC_AGREE_V = 5e-3;
+
 /** Components that participate in the latched failure/damage pass. */
 const PASSIVE_FAILURE_UPDATE_KINDS = new Set<string>([
   "28c16", "bicolor_led", "fuse", "led", "potentiometer", "ptc_fuse",
@@ -2428,8 +2434,7 @@ export class SimEngine {
   // by component id. Null in every solve the engine commits.
   private _pinIslands: Map<string, ReadonlyMap<string, PinIsland>> | null = null;
   private _aheadDrives: Map<string, ReadonlyMap<string, PinDriveState>> | null = null;
-  private _pinSync: PinSync<StateSnapshot> | null = null;
-  private _pinSyncBoard: SimComponent | null = null;
+  private readonly _pinSyncs = new Map<string, PinSync<StateSnapshot>>();
   private _pinSyncOthers: ReadonlyMap<string, ReadonlyMap<string, PinDriveState>> | null = null;
   // Pass-scoped lazy channel-current readout for _updateFailureStates,
   // reached via ctx.elementChannelCurrents: the old pass computed
@@ -4893,6 +4898,7 @@ export class SimEngine {
    * recorded before it steps and its edges wait for the next digital pass.
    */
   private _advanceMcusAfterAcceptedSolve(h: number): void {
+    for (const sync of this._pinSyncs.values()) sync.committedInterval(h);
     this._sampleArduinoInputs();
     const recordStarts = this._mcuInputEdgesWanted;
     if (recordStarts) this._mcuStepStartLevels = new Map();
@@ -4958,10 +4964,10 @@ export class SimEngine {
     this._pinIslands ??= new Map();
     let islands = this._pinIslands.get(comp.id);
     if (!islands) this._pinIslands.set(comp.id, (islands = this._compilePinIslands(comp, mcu)));
-    this._pinSyncBoard = comp;
     this._pinSyncOthers = others;
-    const sync = (this._pinSync ??= this._buildPinSync());
-    sync.begin(mcu, islands, h, served, beforeRead);
+    let sync = this._pinSyncs.get(comp.id);
+    if (!sync) this._pinSyncs.set(comp.id, (sync = this._buildPinSync(comp, mcu)));
+    sync.begin(islands, h, served, beforeRead);
     mcu.setStepPinSync(sync);
     try {
       mcu.step(h);
@@ -4971,10 +4977,25 @@ export class SimEngine {
     }
   }
 
-  private _buildPinSync(): PinSync<StateSnapshot> {
-    return new PinSync<StateSnapshot>({
+  private _buildPinSync(board: SimComponent, mcu: MicrocontrollerCore): PinSync<StateSnapshot> {
+    return new PinSync<StateSnapshot>(mcu, {
       save: () => this.saveState(),
       restore: (snapshot) => this.restoreState(snapshot),
+      resume: (ahead, committed) => this.restoreState({
+        ...ahead,
+        // Heat, wear and failures are the committed circuit's: no look-ahead accrues them, and a part that has burnt
+        // out is burnt out in both. The queues restoreState trims are the committed circuit's too.
+        failures: committed.failures,
+        failureStress: committed.failureStress,
+        warnings: committed.warnings,
+        ptcs: committed.ptcs,
+        thermalTemps: committed.thermalTemps,
+        thermalDevices: committed.thermalDevices,
+        batteries: committed.batteries,
+        stepBreakpointCount: committed.stepBreakpointCount,
+      }),
+      agree: (a, b, nets) => nets.every((net) => Math.abs((a.netV[net] ?? 0) - (b.netV[net] ?? 0)) < PIN_SYNC_AGREE_V),
+      now: () => this.simTime,
       solve: (h, afterChange) => {
         // A drive change is a discontinuity: trapezoidal history restarts there.
         if (afterChange) this._beNextStep = true;
@@ -4990,16 +5011,17 @@ export class SimEngine {
       },
       setDrives: (drives) => {
         if (drives === null) this._aheadDrives = null;
-        else this._aheadDrives = new Map(this._pinSyncOthers ?? []).set(this._pinSyncBoard!.id, drives);
+        else this._aheadDrives = new Map(this._pinSyncOthers ?? []).set(board.id, drives);
       },
-      readPins: (digital, analog) => this._readBoardPins(this._pinSyncBoard!, digital, analog),
+      readPins: (digital, analog) => this._readBoardPins(board, digital, analog),
     });
   }
 
   /**
    * Which of a board's pins a drive on another can reach (see PinIsland): the
    * pins of one part join, but not across ground, a node an ideal source
-   * holds, or a board's own supply pins.
+   * holds, or a board's own supply pins (unless the board has no supply of
+   * its own there and an I/O pin is wired straight to it).
    */
   private _compilePinIslands(board: SimComponent, mcu: MicrocontrollerCore): Map<string, PinIsland> {
     const parent = new Map<number, number>();
@@ -5009,10 +5031,14 @@ export class SimEngine {
       return root;
     };
     const held = new Set(this._fixedNodes());
+    const driven = new Set(
+      [...this.state.arduinos].flatMap(([id, core]) => core.ioPins.map((pin) => this._pinNode(id, pin))),
+    );
     for (const comp of this._mcuComponents) {
-      const core = this.state.arduinos.get(comp.id);
+      const unpowered = Number(comp.params.usb_power ?? 1) === 0;
       for (const { id } of comp.pins) {
-        if (!core?.ioPins.includes(id) && !core?.analogPins.includes(id)) held.add(this._pinNode(comp.id, id));
+        const node = this._pinNode(comp.id, id);
+        if (id.startsWith("gnd") || (BOARD_SUPPLY_PINS.has(id) && !(unpowered && driven.has(node)))) held.add(node);
       }
     }
     const remembers = new Set<number>();
@@ -5029,10 +5055,22 @@ export class SimEngine {
     for (const comp of parts) {
       const [node] = nodesOf(comp);
       if (node === undefined) continue;
-      if (stateful.has(comp) || clocked.has(comp)) remembers.add(find(node));
+      if (stateful.has(comp) || clocked.has(comp) || comp.kind === "signal_gen") remembers.add(find(node));
       if (clocked.has(comp)) logic.add(find(node));
     }
-    const islands = new Map<number, { pins: string[]; analogPins: string[]; remembers: boolean; logic: boolean }>();
+    const nets = new Map<number, Set<string>>();
+    for (const comp of this.circuit!.components) {
+      for (const { id } of comp.pins) {
+        const node = this._pinNode(comp.id, id);
+        const net = this._netIdForPin(comp.id, id);
+        if (held.has(node) || !net) continue;
+        const root = find(node);
+        const own = nets.get(root);
+        if (own) own.add(net);
+        else nets.set(root, new Set([net]));
+      }
+    }
+    const islands = new Map<number, PinIsland & { pins: string[]; analogPins: string[] }>();
     const byPin = new Map<string, PinIsland>();
     for (const pin of new Set([...mcu.ioPins, ...mcu.analogPins])) {
       const node = this._pinNode(board.id, pin);
@@ -5040,7 +5078,9 @@ export class SimEngine {
       const root = find(node);
       let island = islands.get(root);
       if (!island) {
-        island = { pins: [], analogPins: [], remembers: remembers.has(root), logic: logic.has(root) };
+        island = {
+          pins: [], analogPins: [], nets: [...(nets.get(root) ?? [])], remembers: remembers.has(root), logic: logic.has(root),
+        };
         islands.set(root, island);
       }
       if (mcu.ioPins.includes(pin)) island.pins.push(pin);
@@ -6357,7 +6397,7 @@ export class SimEngine {
     this._readbackCandidates = null;
     this._readbackShadowInstalls = 0;
     this._pinIslands = null;
-    this._pinSync = null;
+    this._pinSyncs.clear();
     // EDGEIC: chains are a property of the nets, which only load() changes.
     this._replayLinks = undefined;
     // Wave A4: bucket membership is (engine const set) OR (registry hook
@@ -8670,10 +8710,12 @@ export class SimEngine {
         return drive !== "out-high" && drive !== "out-low";
       });
       const { digital, analog, vcc } = this._readBoardPins(comp, inputs, mcu.analogPins);
-      for (const [pinId, level] of digital) mcu.setInputBit(pinId, level);
+      // A look-ahead still settling has fed the pins it reaches: the committed circuit runs up to a step apart from it.
+      const ahead = this._pinSyncs.get(comp.id);
+      for (const [pinId, level] of digital) if (!ahead?.holds(pinId)) mcu.setInputBit(pinId, level);
       // ADC sampling: push real net voltages into the AVRADC channels so analogRead()
       // returns a true 10-bit value, not the binary threshold from the digital path above.
-      for (const [pinId, volts] of analog) mcu.setAnalogVolts(pinId, volts, vcc);
+      for (const [pinId, volts] of analog) if (!ahead?.holds(pinId)) mcu.setAnalogVolts(pinId, volts, vcc);
     }
   }
 

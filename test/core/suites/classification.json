@@ -30160,13 +30160,234 @@
         },
         {
           "describe": "a pin read straight after a drive",
-          "name": "reads an RC line high when it has charged, not at once and not a step later",
+          "name": "reads a jumper that also goes to another board: one with no sketch, one's RESET, and one with no power",
           "status": "not-yet",
           "kinds": [
             "74ls04",
             "arduino_uno",
             "capacitor",
             "push_button",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 1000 us",
+          "name": "interrupts once for each edge",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 1000 us",
+          "name": "reads an RC line high when it has charged, wherever in a step the charge begins",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 1000 us",
+          "name": "converts the level the board itself puts on an ADC pin",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 100 us",
+          "name": "interrupts once for each edge",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 100 us",
+          "name": "reads an RC line high when it has charged, wherever in a step the charge begins",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 100 us",
+          "name": "converts the level the board itself puts on an ADC pin",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 20 us",
+          "name": "interrupts once for each edge",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 20 us",
+          "name": "reads an RC line high when it has charged, wherever in a step the charge begins",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 20 us",
+          "name": "converts the level the board itself puts on an ADC pin",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 10 us",
+          "name": "interrupts once for each edge",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 10 us",
+          "name": "reads an RC line high when it has charged, wherever in a step the charge begins",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps > stepping 10 us",
+          "name": "converts the level the board itself puts on an ADC pin",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a line read straight after a drive, over many steps",
+          "name": "interrupts once for each edge through one to six gates",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "capacitor",
             "resistor"
           ],
           "reason": "Builds arduino_uno, not on the core yet.",
@@ -30208,6 +30429,35 @@
           ]
         },
         {
+          "describe": "a Pico core's single-pin reads",
+          "name": "asks for the pin alone where a PIO's WAIT and JMP PIN read it, and once for the whole bank",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "a waveform on wiring the program drives",
+          "name": "is followed inside a step, not read once",
+          "status": "not-yet",
+          "kinds": [
+            "arduino_uno",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
           "describe": "what the synchronising solves leave alone",
           "name": "leaves the committed circuit as the step solved it",
           "status": "classic-only",
@@ -30222,6 +30472,30 @@
         {
           "describe": "what the synchronising solves leave alone",
           "name": "caps the solves of a loop that toggles a pin and reads one behind a capacitor",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what the synchronising solves leave alone",
+          "name": "caps the solves of a read after two thousand toggles",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Counts classic's look-ahead solves, or compares its committed steps with them off. The core has no such solve: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "what the synchronising solves leave alone",
+          "name": "adds no solve to a program that toggles a pin through its PIN register and reads none",
           "status": "classic-only",
           "kinds": [
             "arduino_uno",
