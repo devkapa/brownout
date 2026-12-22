@@ -8810,9 +8810,10 @@ export class SimEngine {
       // An input of wiring the program follows starts the step where the interval did, not where it ends.
       const levels = moving === null ? null : new Map(moving.digital);
       const volts = moving === null ? null : new Map(moving.analog);
+      const shadowed = this._shadowedPins(comp.id, mcu);
       this._visitBoardPins(comp, mcu.ioPins, mcu.analogPins, (pinId, end) => {
         const drive = mcu.pinDriveState(pinId);
-        if (drive === "out-high" || drive === "out-low") return;
+        if (drive === "out-high" || drive === "out-low" || shadowed?.has(pinId)) return;
         mcu.setInputBit(pinId, levels?.get(pinId) ?? end);
       }, (pinId, v, vcc) => {
         // ADC sampling: push real net voltages into the AVRADC channels so analogRead()
@@ -8820,6 +8821,18 @@ export class SimEngine {
         mcu.setAnalogVolts(pinId, volts?.get(pinId) ?? v, vcc);
       });
     }
+  }
+
+  /**
+   * The pins whose level a readback shadow gives the core as its step begins (H11). The net is one replay behind it, so
+   * sampling that as well would put two edges on the pin that the part never made.
+   */
+  private _shadowedPins(mcuId: string, mcu: MicrocontrollerCore): ReadonlySet<string> | null {
+    const candidates = this._readbackCandidatesFor(mcuId);
+    if (candidates === null || mcu.setStepWriteObserver === undefined) return null;
+    const x = this._lastX ?? new Float64Array(this.mna?.size ?? 0);
+    const powered = candidates.filter(({ comp }) => this._icPowerInfo(comp, x).powered);
+    return new Set(powered.flatMap(({ outputs }) => outputs.map(({ mcuPin }) => mcuPin)));
   }
 
   /** What a board's wired pins read at the last solve: logic levels, and volts for its ADC. */

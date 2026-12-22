@@ -22655,6 +22655,118 @@
           ]
         },
         {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "fires once for each edge of a line that charges through a resistor",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "reads the rail a pin is wired to as soon as it stops driving against it",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "goes on past a PIO program waiting for the pin",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "keeps the edge that comes as the input buffer is turned on, with a PIO program waiting for the pin",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "fires once for each change: Pin.IRQ_RISING | Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "fires once for each change: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "fires once for each change: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "goes on past a PIO program waiting for it",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
           "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
           "name": "never fires on a pin held at 3v3: Pin.IRQ_RISING",
           "status": "not-yet",
@@ -22797,6 +22909,118 @@
           "kinds": [
             "raspberry_pi_pico",
             "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "fires once for each edge of a line that charges through a resistor",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "reads the rail a pin is wired to as soon as it stops driving against it",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "goes on past a PIO program waiting for the pin",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "keeps the edge that comes as the input buffer is turned on, with a PIO program waiting for the pin",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "fires once for each change: Pin.IRQ_RISING | Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "fires once for each change: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "fires once for each change: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython) > on the output of a 74HC165 it clocks",
+          "name": "goes on past a PIO program waiting for it",
+          "status": "not-yet",
+          "kinds": [
+            "74hc165",
+            "raspberry_pi_pico"
           ],
           "reason": "Builds raspberry_pi_pico, not on the core yet.",
           "package": "W7-R",

@@ -147,7 +147,7 @@ function result(h: number, program: string, wires: ReadonlyArray<readonly [strin
       {
         id: "pico",
         kind: "raspberry_pi_pico",
-        pins: ["gp2", "gp3", "3v3", "gnd"].map((id) => ({ id })),
+        pins: ["gp2", "gp3", "gp4", "3v3", "gnd"].map((id) => ({ id })),
         params: { vcc: 3.3, usb_power: 1, script },
       },
       ...parts,
@@ -235,4 +235,85 @@ print('=%s;' % seen)
     const wires = [["pico.gp3", "r.a"], ["r.b", "pico.3v3"]] as const;
     expect(result(h, counting(BOTH, pulses, "Pin(3, Pin.OPEN_DRAIN, value=1)"), wires, [resistor("r", 1000)])).toBe("10");
   }, 30_000);
+
+  it("fires once for each edge of a line that charges through a resistor", () => {
+    const toggles = "for i in range(40):\n    o.value(not i & 1)\n    time.sleep_us(4000 + 79 * i)";
+    const wires = [["pico.gp2", "r.a"], ["r.b", "pico.gp3"], ["pico.gp3", "c.a"], ["c.b", "pico.gnd"]] as const;
+    const cap: SimComponent = { id: "c", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 50e-9 } };
+    expect(result(h, counting(BOTH, toggles), wires, [resistor("r", 10_000), cap])).toBe("40");
+  }, 30_000);
+
+  it("reads the rail a pin is wired to as soon as it stops driving against it", () => {
+    const program = "p = Pin(3, Pin.OUT, value=1)\np = Pin(3, Pin.IN)\na = p.value()\nprint('=%d;' % a)\n";
+    expect(result(h, program, [["pico.gp3", "pico.gnd"]])).toBe("0");
+  }, 30_000);
+
+  const WAIT = `
+import rp2
+@rp2.asm_pio()
+def waits():
+    wait(1, gpio, 3)
+sm = rp2.StateMachine(0, waits)
+`;
+
+  it("goes on past a PIO program waiting for the pin", () => {
+    const program = `${WAIT}
+o = Pin(2, Pin.OUT, value=0)
+p = Pin(3, Pin.IN)
+sm.active(1)
+o.value(1)
+a = p.value()
+o.value(0)
+print('=%d%d;' % (a, p.value()))
+`;
+    expect(result(h, program, [["pico.gp2", "r.a"], ["r.b", "pico.gp3"]], [resistor("r", 1000)])).toBe("10");
+  }, 30_000);
+
+  it("keeps the edge that comes as the input buffer is turned on, with a PIO program waiting for the pin", () => {
+    const pad = "0x4001C010"; // PADS_BANK0 GPIO3
+    const body = `${WAIT}
+from machine import mem32
+sm.active(1)
+mem32[${pad}] &= ~0x40
+o.value(1)
+mem32[${pad}] |= 0x40
+time.sleep_ms(5)`;
+    expect(result(h, counting(BOTH, body), [["pico.gp2", "r.a"], ["r.b", "pico.gp3"]], [resistor("r", 1000)])).toBe("1");
+  }, 30_000);
+
+  describe("on the output of a 74HC165 it clocks", () => {
+    // D7..D0 hold 10101010: Q7 starts high and changes with each of the first seven clocks on GP2. GP4 is /PL.
+    const register: SimComponent = {
+      id: "u",
+      kind: "74hc165",
+      pins: ["/pl", "cp", "d4", "d5", "d6", "d7", "/q7", "gnd", "ds", "d0", "d1", "d2", "d3", "q7", "cp_inh", "vcc"].map((id) => ({ id })),
+      params: {},
+    };
+    const wires: Array<readonly [string, string]> = [
+      ["pico.gp4", "u./pl"], ["pico.gp2", "u.cp"], ["u.q7", "pico.gp3"], ["pico.3v3", "u.vcc"],
+      ...["gnd", "cp_inh", "ds", "d0", "d2", "d4", "d6"].map((pin) => ["pico.gnd", `u.${pin}`] as const),
+      ...["d1", "d3", "d5", "d7"].map((pin) => ["pico.3v3", `u.${pin}`] as const),
+    ];
+    const load = "load = Pin(4, Pin.OUT, value=0)\ntime.sleep_ms(3)\nload.value(1)\ntime.sleep_ms(3)\n";
+    const clocks = "for i in range(7):\n    o.value(1)\n    o.value(0)\n    time.sleep_ms(3)";
+
+    it.each([[BOTH, "7"], [RISING, "3"], [FALLING, "4"]])("fires once for each change: %s", (events, count) => {
+      expect(result(h, load + counting(events, clocks), wires, [register])).toBe(count);
+    }, 30_000);
+
+    it("goes on past a PIO program waiting for it", () => {
+      const program = `${load}${WAIT}
+o = Pin(2, Pin.OUT, value=0)
+p = Pin(3, Pin.IN)
+o.value(1)
+o.value(0)
+a = p.value()
+sm.active(1)
+o.value(1)
+o.value(0)
+print('=%d%d;' % (a, p.value()))
+`;
+      expect(result(h, program, wires, [register])).toBe("01");
+    }, 30_000);
+  });
 });

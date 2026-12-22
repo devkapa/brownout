@@ -485,7 +485,11 @@ export class PinSync<Snapshot> implements StepPinSync {
     if (i === this.changes.length) this.changes.push(change);
     else this.changes.splice(i, 0, change);
     const own = this.states.get(pin);
-    if (own === undefined) return;
+    if (own === undefined) {
+      // No pin moves this net (a rail, say), so a pin that lets go of it is back at the net's level at once.
+      if (levelOf(state) === null) for (const [, level] of this.host.readPins([pin], []).digital) this.mcu.setInputBit(pin, level);
+      return;
+    }
     const now = this.startedAt + change.at;
     own.driven ||= levelOf(state) !== null;
     // One pin can both fill a capacitor and watch it, so an input that is driven now may be let go to be read.

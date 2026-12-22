@@ -128,6 +128,8 @@ export class RP2040Mcu implements MicrocontrollerCore {
   private _writeObserver: ((events: readonly PinEvent[]) => void) | null = null;
   // Told of drive changes and pin reads inside a step (see MicrocontrollerCore.setStepPinSync).
   private _pinSync: StepPinSync | null = null;
+  /** A pin is being given a level. A PIO program waiting for it looks at it there, and is to see that level. */
+  private _givingLevel = false;
   // REPL feed state machine (see pumpRepl). Progressed once per step().
   private _serialOut = "";
   private _connected = false;
@@ -420,7 +422,7 @@ export class RP2040Mcu implements MicrocontrollerCore {
       Object.defineProperty(gpio, "inputValue", {
         configurable: true,
         get: () => {
-          if (!inBank) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+          if (!inBank && !this._givingLevel) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
           return levelOf.call(gpio) as boolean;
         },
       });
@@ -461,16 +463,22 @@ export class RP2040Mcu implements MicrocontrollerCore {
       last = level;
       // The pad's own level is still to be recorded (it can move with the input buffer off), so mask the interrupt.
       if (!changed) gpio.irqEnableMask = 0;
-      GPIOPin.prototype.setInputValue.call(gpio, value);
+      this._givingLevel = true;
+      try {
+        GPIOPin.prototype.setInputValue.call(gpio, value);
+      } finally {
+        this._givingLevel = false;
+      }
       if (!changed) {
         gpio.irqStatus = irqStatus;
         gpio.irqEnableMask = irqEnableMask;
       }
     };
-    // A program clears old edges as it turns an interrupt on, just after setting the pin up. What that did to the line
-    // (a pull-up raising it) has to have happened by then, or it would arrive with the next step as an edge.
+    // A program clears old edges before it turns an interrupt on, just after setting the pin up. What that did to the
+    // line (a pull-up raising it) has to have happened by then, or it would arrive with the next step as an edge. A
+    // handler clears the edge it was called for, which is no read of the line.
     gpio.updateIRQValue = (value) => {
-      if (value & IRQ_EDGES) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+      if (value & IRQ_EDGES && !(gpio.irqEnableMask & IRQ_EDGES)) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
       GPIOPin.prototype.updateIRQValue.call(gpio, value);
     };
   }
