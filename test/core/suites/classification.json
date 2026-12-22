@@ -22046,6 +22046,105 @@
         },
         {
           "describe": "a chip clocked through a gate",
+          "name": "counts both when a wire the program does not read falls as a step begins and a short pulse on one it reads follows",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "counts a fall on such a wire with a capacitor when a pulse on one the program reads comes soon after",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "counts a fall on such a wire when a second board solves the step again",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "counts both when the step's last solve fails and its drives go to the next",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "counts a short pulse the program reads after it has begun to follow a line that fell just before",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
+          "name": "charges a line the program has not looked at finely enough for its first sample of it",
+          "status": "not-yet",
+          "kinds": [
+            "74ls04",
+            "74ls161",
+            "arduino_uno",
+            "capacitor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "a chip clocked through a gate",
           "name": "counts a pulse of two instructions made just after a step begins and a wire nothing reads moves",
           "status": "not-yet",
           "kinds": [

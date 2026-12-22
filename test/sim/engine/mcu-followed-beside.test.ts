@@ -84,6 +84,173 @@ describe("a chip clocked through a gate", () => {
     }
   });
 
+  it("counts both when a wire the program does not read falls as a step begins and a short pulse on one it reads follows", () => {
+    const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
+    const { components, wires } = unoCircuit(chips, []);
+    const circuit = { components, wires: [...wires, wire("v", "qa", "uno", "a5")] };
+    const cycle = 1 / 16e6;
+    for (const h of [100e-6, 20e-6]) {
+      const counts = (ops: Op[]): number[] => {
+        const engine = new SimEngine();
+        scripted(circuit, insideOf(engine), (c) => engine.load(c), [drive(1e-7, "d8", false), drive(1e-7, "d10", false), ...ops]);
+        for (let i = 0; i < 142; i++) engine.step(h);
+        return ["u", "v"].map((id) => engine.getIcState(id)!.count!);
+      };
+      const before = counts([]);
+      // In the same port write, or in the instruction after it.
+      for (const gap of [0, cycle]) {
+        for (const width of [cycle, 2 * cycle]) {
+          for (const after of [0.01 * cycle, 0.6 * cycle]) {
+            // Every third step from the 100th: the script's board runs over the end of the others.
+            const ops = Array.from({ length: 13 }, (_, i) => {
+              const at = (100 + i * 3) * h + after;
+              return [drive(at - h / 2, "d8", true), drive(at, "d8", false), drive(at + gap, "d10", true), drive(at + gap + width, "d10", false)];
+            }).flat();
+            const name = `D8 falls ${after * 1e9} ns into a step of ${h * 1e6} us, D10 rises ${gap * 1e9} ns later for ${width * 1e9} ns`;
+            expect.soft(counts(ops).map((count, i) => (count - before[i]! + 16) % 16), name).toEqual([13, 13]);
+          }
+        }
+      }
+    }
+  });
+
+  it("counts a fall on such a wire with a capacitor when a pulse on one the program reads comes soon after", () => {
+    const chips = [
+      INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" }),
+      counter("w", { clk: "p1", "/load": "1" }), capacitor("c", "p0", 100e-12),
+    ];
+    const { components, wires } = unoCircuit(chips, []);
+    const h = 20e-6;
+    const counts = (ops: Op[]): number[] => {
+      const engine = new SimEngine();
+      const low = ["d8", "d9", "d10"].map((pin) => drive(1e-7, pin, false));
+      scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...ops]);
+      for (let i = 0; i < 142; i++) engine.step(h);
+      return ["u", "v"].map((id) => engine.getIcState(id)!.count!);
+    };
+    const before = counts([]);
+    for (const after of [10e-9, 60e-9, 170e-9]) {
+      for (const gap of [62.5e-9, 125e-9, 187.5e-9]) {
+        const ops = Array.from({ length: 13 }, (_, i) => {
+          const at = (100 + i * 3) * h + after;
+          return [drive(at - h / 2, "d8", true), drive(at, "d9", i % 2 === 0), drive(at, "d8", false), drive(at + gap, "d10", true), drive(at + gap + 62.5e-9, "d10", false)];
+        }).flat();
+        expect.soft(counts(ops).map((count, i) => (count - before[i]! + 16) % 16), `${after * 1e9} ns into a step, the pulse ${gap * 1e9} ns later`).toEqual([13, 13]);
+      }
+    }
+  });
+
+  it("counts a fall on such a wire when a second board solves the step again", () => {
+    const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
+    const { components, wires } = unoCircuit(chips, []);
+    const both = ["a", "b"].map((board) => ({
+      components: components.map((part) => ({ ...part, id: `${board}.${part.id}` })),
+      wires: [...wires, wire("v", "qa", "uno", "a5")].map((w) => ({ ...w, from_component: `${board}.${w.from_component}`, to_component: `${board}.${w.to_component}` })),
+    }));
+    const circuit = { components: both.flatMap((c) => c.components), wires: [...both.flatMap((c) => c.wires), wire("a.uno", "gnd", "b.uno", "gnd")] };
+    const h = 100e-6;
+    const counts = (a: Op[], b: Op[]): number[] => {
+      const engine = new SimEngine();
+      engine.load(circuit);
+      const low = [drive(1e-7, "d8", false), drive(1e-7, "d10", false)];
+      insideOf(engine).state.arduinos.set("a.uno", new ScriptedMcu([...low, ...a], true));
+      insideOf(engine).state.arduinos.set("b.uno", new ScriptedMcu([...low, ...b], true));
+      for (let i = 0; i < 142; i++) engine.step(h);
+      return ["a.u", "a.v", "b.v"].map((id) => engine.getIcState(id)!.count!);
+    };
+    const before = counts([], []);
+    for (const gap of [0, 40e-9, 62.5e-9]) {
+      const starts = Array.from({ length: 13 }, (_, i) => (100 + i * 3) * h);
+      const a = starts.flatMap((at) => [drive(at - h / 2, "d8", true), drive(at + 5e-9, "d8", false), drive(at + 5e-9 + gap, "d10", true), drive(at + 5e-9 + gap + 62.5e-9, "d10", false)]);
+      const b = starts.flatMap((at) => [drive(at + 0.5 * h, "d10", true), drive(at + 0.6 * h, "d10", false)]);
+      expect.soft(counts(a, b).map((count, i) => (count - before[i]! + 16) % 16), `${gap * 1e9} ns apart`).toEqual([13, 13, 13]);
+    }
+  });
+
+  it("counts both when the step's last solve fails and its drives go to the next", () => {
+    const h = 20e-6;
+    const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
+    const { components, wires } = unoCircuit(chips, []);
+    const starts = Array.from({ length: 13 }, (_, i) => 100 + i * 3);
+    const counts = (ops: Op[], failsIn: number[]): number[] => {
+      const engine = new SimEngine();
+      const low = [drive(1e-7, "d8", false), drive(1e-7, "d10", false)];
+      scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...ops]);
+      engine.step(h);
+      const { host } = (engine as unknown as { _pinSyncs: Map<string, { host: { solve(span: number, afterChange: boolean): boolean } }> })._pinSyncs.get("uno")!;
+      const solve = host.solve;
+      let fails = false;
+      let failed = 0;
+      host.solve = (span, afterChange) => {
+        if (!fails || span < h / 2) return solve(span, afterChange);
+        fails = false;
+        failed++;
+        return false;
+      };
+      for (let i = 1; i < 145; i++) {
+        fails = failsIn.includes(i);
+        engine.step(h);
+      }
+      expect.soft(failed).toBe(failsIn.length);
+      return ["u", "v"].map((id) => engine.getIcState(id)!.count!);
+    };
+    const before = counts([], []);
+    const ops = starts.flatMap((i) => [
+      drive((i - 0.5) * h, "d8", true), drive(i * h + 5e-9, "d8", false), drive(i * h + 67.5e-9, "d10", true), drive(i * h + 130e-9, "d10", false),
+    ]);
+    expect(counts(ops, starts).map((count, i) => (count - before[i]! + 16) % 16)).toEqual([13, 13]);
+  });
+
+  it("counts a short pulse the program reads after it has begun to follow a line that fell just before", () => {
+    const h = 20e-6;
+    // D9 is on D8's wiring through a resistor, and is let go later in the step.
+    const chips = [
+      INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" }), resistor("r", "p0", "p1", 10e3),
+    ];
+    const { components, wires } = unoCircuit(chips, []);
+    const counts = (pulses: Op[]): number[] => {
+      const engine = new SimEngine();
+      const low = ["d8", "d9", "d10"].map((pin) => drive(1e-7, pin, false));
+      scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...pulses]);
+      for (let i = 0; i < 145 + 4 * 63; i++) engine.step(h);
+      return ["u", "v"].map((id) => engine.getIcState(id)!.count!);
+    };
+    const before = counts([]);
+    // Far enough apart for the program to have stopped following D8 each time.
+    const ops = Array.from({ length: 5 }, (_, i) => (121 + i * 63) * h).flatMap((at): Op[] => [
+      drive(at - 0.5 * h, "d8", true), drive(at - 0.4 * h, "d9", false), drive(at + 5e-9, "d8", false),
+      { t: at + 67e-9, do: "read", pin: "a5", kind: "counter" }, drive(at + 130e-9, "d10", true), drive(at + 192.6e-9, "d10", false),
+      { t: at + 255e-9, do: "drive", pin: "d9", state: "input" },
+    ]);
+    expect(counts(ops).map((count, i) => (count - before[i]! + 16) % 16)).toEqual([5, 5]);
+  });
+
+  it("charges a line the program has not looked at finely enough for its first sample of it", () => {
+    const h = 100e-6;
+    const begins = 40 * h;
+    const chips = [{ ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
+    const { components, wires } = unoCircuit(chips, []);
+    const line = { id: "k", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-6 } };
+    const circuit = {
+      components: [...components, line],
+      wires: [...wires, wire("v", "qa", "uno", "a5"), wire("uno", "a0", "k", "a"), wire("uno", "gnd", "k", "b")],
+    } as SimCircuit;
+    const sampled = (after: number, step: number): number => {
+      const engine = new SimEngine();
+      const board = scripted(circuit, insideOf(engine), (c) => engine.load(c), [
+        drive(1e-7, "a0", false), drive(1e-7, "d10", false), drive(begins - 3 * h, "d10", true), drive(begins - 2.5 * h, "d10", false),
+        { t: begins - 2 * h, do: "read", pin: "a5", kind: "counter" }, drive(begins + 5e-9, "a0", true), drive(begins + 280e-9, "d10", true),
+        { t: begins + 300e-9, do: "read", pin: "a5", kind: "counter" }, { t: begins + after, do: "adc", pin: "a0", kind: "rc" },
+      ]);
+      while (engine.simTime < begins + 2 * h) engine.step(step);
+      return board.reads.at(-1)!.value;
+    };
+    for (const after of [20e-6, 60e-6]) {
+      const exact = sampled(after, 1e-6);
+      expect.soft(Math.abs(sampled(after, h) / exact - 1), `${after * 1e6} us after the line begins to charge`).toBeLessThan(0.05);
+    }
+  });
+
   it("counts a pulse of two instructions made just after a step begins and a wire nothing reads moves", () => {
     const [h, cycle] = [20e-6, 62.5e-9];
     const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" })];
