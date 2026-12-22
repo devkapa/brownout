@@ -62,6 +62,7 @@
 
 import { estimateStepError, nextStepFactor } from "../sim/adaptive-step.js";
 import { advanceFixedStep } from "../sim/fixed-step.js";
+import { HOST_MIN_STEP_S, isAtHostFloor } from "../sim/step-floor.js";
 import { parseSpiceNetlist } from "../sim/engine/spice/netlist.js";
 import { SIGNAL_GEN_NOISE_UPDATE_RATE_HZ, parseSignalGenParams } from "../sim/engine/waveform.js";
 import { SimEngine } from "../sim/engine/sim-engine.js";
@@ -79,7 +80,7 @@ import { coreReady, coreStatus } from "../core/wasm.js";
 import type { EngineReadout } from "../core/surface.js";
 
 // Adaptive step-size bounds (seconds) — sim.worker.ts values verbatim.
-const H_MIN = 1e-8;
+const H_MIN = HOST_MIN_STEP_S;
 const H_MAX = 1e-2;
 const H_INITIAL = 1e-8;
 const MCU_H_MAX = 1e-4;
@@ -1167,7 +1168,7 @@ export class HeadlessRunner {
 
         // At the floor there is no smaller step to retry with. Stop and keep
         // the last trusted solution rather than accepting a bad state.
-        if (h <= H_MIN * 1.01) {
+        if (isAtHostFloor(h)) {
           hitMinStep = true;
           break;
         }

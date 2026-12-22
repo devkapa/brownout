@@ -22,7 +22,8 @@
  * dependency surface; nothing in `@brownout/*` is published yet.
  *
  * WHAT THE CONTRACT IS
- * estimateStepError/nextStepFactor are exported here, not from the barrel,
+ * estimateStepError/nextStepFactor and HOST_MIN_STEP_S/isAtHostFloor (the
+ * step to give up at) are exported here, not from the barrel,
  * because they are exactly what an out-of-tree adapter needs to reimplement
  * the loop and nothing a plain SimEngine consumer needs. HeadlessRunner is
  * their reference implementation: read src/host/headless.ts attemptStep() for
@@ -46,4 +47,5 @@ export type {
 // The step-controller contract. See the header: the seam for out-of-tree
 // adapters, not general-purpose engine API.
 export { estimateStepError, nextStepFactor } from "./sim/adaptive-step.js";
+export { HOST_MIN_STEP_S, isAtHostFloor } from "./sim/step-floor.js";
 export type { StepErrorEstimate } from "./sim/adaptive-step.js";

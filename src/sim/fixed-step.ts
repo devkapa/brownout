@@ -10,9 +10,8 @@
  * divided, and its last sub-step ends exactly on the grid point.
  */
 import type { SimEngine } from "./engine/sim-engine.js";
+import { HOST_MIN_STEP_S, isAtHostFloor } from "./step-floor.js";
 
-/** The shortest sub-step: H_MIN of the adaptive hosts (src/host/headless.ts). */
-const MIN_SUB_STEP_S = 1e-8;
 /** Attempts per grid step. A flip takes about 60, most of them closing in on its instant. */
 const MAX_SUB_STEPS = 1_000;
 
@@ -40,14 +39,14 @@ export function advanceFixedStep(engine: SimEngine, h: number): FixedStepResult 
   let remaining = h;
   let subStep = h / 4;
   for (let i = 0; i < MAX_SUB_STEPS; i++) {
-    const attempt = Math.min(remaining, Math.max(MIN_SUB_STEP_S, subStep));
+    const attempt = Math.min(remaining, Math.max(HOST_MIN_STEP_S, subStep));
     // What made the whole step fail is a jump, and trapezoidal history must
     // not carry across one. Inert under backward Euler.
     engine.markDiscontinuity();
     engine.step(attempt);
     if (!engine.lastConverged) {
       failures += 1;
-      if (attempt <= MIN_SUB_STEP_S) break;
+      if (isAtHostFloor(attempt)) break;
       subStep = attempt / 4;
       continue;
     }

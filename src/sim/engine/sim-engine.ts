@@ -29,6 +29,7 @@
 
 import { buildNets, sourceReturnPinId, type Net } from "./graph.js";
 import { createLinearSystem, type LinearSystem } from "./linear-system.js";
+import { isAtHostFloor } from "../step-floor.js";
 import { findRegenerativeLoops, TRANSISTOR_KINDS } from "./regenerative-loops.js";
 import {
   parallelLossCurrent,
@@ -890,17 +891,6 @@ export interface StepBreakpoint {
 
 /** Backward-Euler sub-step taken right after an NE555 switch while breakpoints are captured. */
 const NE555_GUARD_STEP_S = 1e-8;
-
-/**
- * The shortest step either host takes: H_MIN in HeadlessRunner
- * (src/host/headless.ts) and in de:volt's worker (sim.worker.ts). Neither can
- * shorten a step that fails at this size, so such a failure stops the clock
- * in both.
- */
-const HOST_MIN_STEP_S = 1e-8;
-// Both hosts give up on a failed step this close to their minimum: shortening
-// a step by a quarter at a time rarely lands on the minimum exactly.
-const HOST_MIN_STEP_SLACK = 1.01;
 
 // _settleSwitching's march, as the conductance (S) tying every node to its
 // last voltage. It starts well above any small transistor's transconductance,
@@ -2011,12 +2001,10 @@ export class SimEngine {
   // heldAtFloor counts the accepted ones that held a part whose supply was
   // still low, which only a step at the hosts' floor does.
   private _holdOffCounts = { accepted: 0, probeFailed: 0, partsHold: 0, supplyLow: 0, heldOffFailed: 0, heldAtFloor: 0 };
-  // Set for the whole of a step() whose own h is at or below
-  // HOST_MIN_STEP_S, for every solve inside it (a 555's split sub-steps
+  // Set for the whole of a step() whose own h is at the hosts' floor
+  // (isAtHostFloor), for every solve inside it (a 555's split sub-steps
   // included, whatever their own length).
   private _stepAtHostFloor = false;
-  // The same with the hosts' own slack (HOST_MIN_STEP_SLACK).
-  private _hostHasNoShorterStep = false;
   // The supply-gated parts whose power reading alternated through a solve at
   // the hosts' floor that the hold procedure could not settle, each with its
   // power-on level (V): a step that ends unconverged latches
@@ -4740,8 +4728,7 @@ export class SimEngine {
   step(h: number): void {
     // Whether this step is at the hosts' floor is a question about the host's
     // h, not about the shorter sub-steps the 555 split solves within it.
-    this._stepAtHostFloor = h <= HOST_MIN_STEP_S;
-    this._hostHasNoShorterStep = h <= HOST_MIN_STEP_S * HOST_MIN_STEP_SLACK;
+    this._stepAtHostFloor = isAtHostFloor(h);
     this._stepStart = { time: this.simTime, power: null };
     this._powerChatter = null;
     try {
@@ -4750,7 +4737,6 @@ export class SimEngine {
     } finally {
       this._powerChatter = null;
       this._stepAtHostFloor = false;
-      this._hostHasNoShorterStep = false;
       this._stepStart = null;
     }
   }
@@ -7269,7 +7255,7 @@ export class SimEngine {
           if (settled) x = settled;
           else this._stuckOnBalance = true;
         }
-      } else if (this._hostHasNoShorterStep && this._powerChatter === null) {
+      } else if (this._stepAtHostFloor && this._powerChatter === null) {
         const settled = this._settleSwitching(h, xInit);
         if (settled) {
           x = settled;
@@ -7408,7 +7394,7 @@ export class SimEngine {
    * step, as it always has. So is a part that read unpowered when the host's
    * step began, in a 555 split's sub-step that starts inside that step just
    * past the threshold its supply has risen through. Only a step already at
-   * the hosts' floor (HOST_MIN_STEP_S) has no shorter step left, so there
+   * the hosts' floor (isAtHostFloor) has no shorter step left, so there
    * those parts are held unpowered too: they turn on at most that one floor
    * step late, where the host would otherwise stop. The step is solved again
    * with these parts held unpowered and the rest free; that solution is the

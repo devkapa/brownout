@@ -21650,6 +21650,28 @@
           "blockedBy": [
             "W6-A2"
           ]
+        },
+        {
+          "describe": "a step a hair above the hosts' minimum",
+          "name": "is their last one, so the engine rescues a 555 powering up there too",
+          "status": "classic-only",
+          "kinds": [
+            "battery_pack",
+            "capacitor",
+            "led",
+            "ne555",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner and reads classic's hold-off counters, which the adapter does not provide.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a step a hair above the hosts' minimum",
+          "name": "is within the limit brownout/host exports for other step loops",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls isAtHostFloor() directly; no engine runs.",
+          "disposition": "engine-independent"
         }
       ]
     },

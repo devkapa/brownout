@@ -156,9 +156,13 @@ Not included:
 - Semiconductor layout effects, avalanche energy, MOSFET subthreshold detail,
   voltage-dependent capacitance and complete gate-charge curves, BJT junction
   capacitance/charge storage/high-injection behavior, reverse base-emitter
-  breakdown (near 6 V on common small transistors: a real two-transistor blinker
-  on a higher supply runs faster than the engine's), or every second-order
+  breakdown, or every second-order
   datasheet limit.
+- In a two-transistor blinker or monostable, each flip drives a base negative by
+  about the supply voltage. A real small transistor's base-emitter junction
+  breaks down in reverse near 5 to 6 V and cuts that short. The engine's does
+  not, so above about a 5 V supply its periods and pulses read longer than a
+  real build's, unless a diode protects the junction.
 - Op-amp input noise, full distortion spectra, input offset/bias-current
   distributions, common-mode phase reversal, or a vendor transistor-level
   macro-model.
