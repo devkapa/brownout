@@ -30550,6 +30550,126 @@
           "disposition": "engine-independent"
         }
       ]
+    },
+    {
+      "file": "test/host/headless-fixed-step.test.ts",
+      "cases": [
+        {
+          "describe": "HeadlessRunner, adaptive: false",
+          "name": "carries a blinker through its flips with every sample on the caller's grid",
+          "status": "classic-only",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "HeadlessRunner, adaptive: false",
+          "name": "counts grid steps, not their parts, against maxSteps",
+          "status": "classic-only",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "HeadlessRunner, adaptive: false",
+          "name": "stops and says so when no step size solves the circuit",
+          "status": "classic-only",
+          "kinds": [
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "HeadlessRunner, adaptive: false",
+          "name": "runs a board's processor for exactly the circuit's time, divided steps included",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "the analysis step",
+          "name": "carries a blinker through its flips, on the grid",
+          "status": "classic-only",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "the analysis step",
+          "name": "still rejects a point no step size solves, with the state from before it",
+          "status": "classic-only",
+          "kinds": [
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "the analysis step",
+          "name": "does not leave a board's processor ahead of the circuit when it rejects a point",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "the analysis step",
+          "name": "runs the blinker as a SPICE .tran: be",
+          "status": "classic-only",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "the analysis step",
+          "name": "runs the blinker as a SPICE .tran: trap",
+          "status": "classic-only",
+          "kinds": [
+            "bjt_npn",
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
+          "disposition": "host-selects-engine"
+        }
+      ]
     }
   ]
 }
