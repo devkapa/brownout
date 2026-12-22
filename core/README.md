@@ -5840,7 +5840,24 @@ Constants, all from P3:35-38 unless marked new:
      the charge they were loaded with (0 V unless carried) and the rail is
      that charge after the 1 ps backward-Euler seed every stepped partition
      takes at load (`SEED_H`), as exact mode's; the charge they move is
-     billed to the cell's SoC with the draws. In CC the rail
+     billed to the cell's SoC with the draws. Between solves the cell's
+     segment follows its stepped hub partitions (BATRAIL20, 23, 25): each
+     one's draw as its own next step `h_p` moves it, the backward Euler
+     chord `(I(t_p + h_p) - I(t_p)) / h_p` from its committed state at the
+     solved rail (`SteppedSolver::hub_draw_chord`), ramps the asymptote,
+     and its slope over that same step, `dI/du` of the step (`G / (1 +
+     h_p/tau)` per mode, `G` its slope with its states held), replaces the
+     slope it published in the segment's `k` and `u_inf`, the draw at the
+     solved rail kept. Both are one Newton step of the partition's step,
+     exact for a linear partition and L-stable: the rate and `G` where its
+     steps are short against its `tau` (a 555's 20 us steps on its 2.5 ms
+     chain), the draw's whole remaining move and the little a long step
+     answers a rail move with where they are long (N16's 10 uF, `tau` 11
+     us, at 1 ms stops: the instantaneous rate carried over the segment
+     swung the rail +-0.1 V, and `G` bought 12 nA where the step gave 1).
+     Not on the coupled path, nor while a chip slides on the rail; a
+     partition an `esr` capacitor or a winding moves keeps its draw and
+     slope held. In CC the rail
      capacitance makes the rail a closed form (point 4), with the
      capacitors' `esr` entering as a static offset and its nanosecond
      transient not modelled. A rail capacitor whose far pin is a waveform

@@ -1823,19 +1823,47 @@ impl PartitionedSolver {
                         // draw rate (`hub_draw_rate`: their states moving at
                         // their committed rates), as a PSU's follows a ramp
                         // (R99 (3)). Not on the coupled path, nor while a chip
-                        // slides on the rail (above).
-                        let ramp = if g_x > 0.0 && hub.stepped_hubs && !coupled && !sliding {
-                            let mut adot = 0.0;
+                        // slides on the rail (above). BATRAIL23: each rate is
+                        // the partition's backward Euler chord over its own
+                        // next step (`hub_draw_chord`), not its instantaneous
+                        // rate: carried over a segment far longer than the
+                        // partition's own tau that rate is forward Euler past
+                        // its stability limit (N16's 10 uF, tau 11 us, at 1 ms
+                        // stops swung the rail +-0.1 V); the chord is the rate
+                        // where the steps are short against tau and the
+                        // draw's whole remaining move where they are long.
+                        // BATRAIL25 (ruling: option 1): and the segment reads
+                        // each such partition's slope over that same step,
+                        // `G / (1 + h_p / tau)` from the same chord LU, in its
+                        // `k` and `u_inf` (the draw at `u` as solved): what
+                        // the partition's next step answers the rail's move
+                        // with. Its held slope `G` is stiff over a step far
+                        // longer than its tau: N16's rail rose 120 nV over a 1
+                        // ms stop, `G` (0.101 S) bought 12 nA more draw for it
+                        // and the step delivered ~1 nA, so the rail sat 0.63
+                        // nV under its asymptote (8.5 nA in the 470 uF).
+                        let (ramp, u_inf, k) = if g_x > 0.0 && hub.stepped_hubs && !coupled && !sliding {
+                            let (mut adot, mut dg) = (0.0, 0.0);
                             for p in self.stepped.hub_partitions() {
                                 if hub.contrib[p].active {
-                                    if let Some((di, _)) = self.stepped.hub_draw_rate(p, u, &self.driver_snapshot, &self.live_params, &self.voltages) {
+                                    if let Some((di, g_step)) = self.stepped.hub_draw_chord(p, u, &self.driver_snapshot, &self.live_params, &self.voltages) {
                                         adot += di;
+                                        // The segment's sums hold its
+                                        // published slope (`set_contrib`).
+                                        if hub.contrib[p].b.is_none() {
+                                            dg += g_step - hub.contrib[p].g;
+                                        }
                                     }
                                 }
                             }
-                            ramp - adot / g
+                            if dg != 0.0 && g + dg > 0.0 {
+                                let g_s = g + dg;
+                                (ramp - adot / g_s, (dl - a0 - g * u) / g_s + u, alpha * g_s / hub.c_rail)
+                            } else {
+                                (ramp - adot / g, u_inf, k)
+                            }
                         } else {
-                            ramp
+                            (ramp, u_inf, k)
                         };
                         *cap_seg = Some(CapSeg {
                             t0: now,

@@ -5533,6 +5533,45 @@ impl SteppedSolver {
     /// free supply, a kernel, a capacitor reaching the rail (its draw
     /// follows the rail's own rate), nothing committed.
     pub(crate) fn hub_draw_rate(&self, p: usize, u: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64)> {
+        self.hub_draw_motion(p, u, None, drivers, live_params, voltages).map(|(rate, g, _)| (rate, g))
+    }
+
+    /// BATRAIL23: hub partition `p`'s draw as its own next step would move
+    /// it, per second: the backward Euler chord of its draw over its next
+    /// step `h_p` (`part.h`) from its committed state at the present rail
+    /// `u`, `(I(t_p + h_p) - I(t_p)) / h_p`, linearised at the landed nodes
+    /// (one Newton step of that step: the motion [`Self::hub_draw_rate`]
+    /// solves over 1 ps, solved over `h_p`, `(C / h_p + A) dx = r`). Per
+    /// mode of time constant `tau` it is the instantaneous rate times
+    /// `1 / (1 + h_p / tau)`: the rate where `h_p << tau` (a 555's 20 us
+    /// steps against its 2.5 ms timing chain), and for `h_p >> tau` its
+    /// draw's whole remaining move `I_inf - I` over `h_p`, never the rate
+    /// carried past the partition's own `tau` (forward Euler past its
+    /// stability limit: N16's quiescent 10 uF, tau 11 us, read at 1 ms
+    /// stops swung its cell rail +-0.1 V). L-stable, as the step itself is.
+    /// `None` as `hub_draw_rate`, and also where a state other than an
+    /// esr-0 capacitor (an esr capacitor, a winding) moves the partition:
+    /// their rates (`state_forcing`) are explicit, so the partition's draw
+    /// is held over the segment, as before BATRAIL20.
+    ///
+    /// BATRAIL25 (ruling: option 1): with it the partition's slope on the
+    /// rail over the same step, from the same chord LU: `dI/du` of its next
+    /// step from its committed states, `G / (1 + h_p / tau)` per mode of
+    /// held slope `G` (the 1 ps solve's, as `hub_draw_rate`'s): the states'
+    /// own currents give back `h_p / (tau + h_p)` of a rail move within the
+    /// step. Returns `(rate, slope)`.
+    pub(crate) fn hub_draw_chord(&self, p: usize, u: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64)> {
+        let h = self.partitions.get(&p)?.h;
+        self.hub_draw_motion(p, u, Some(h), drivers, live_params, voltages).map(|(rate, _, g_h)| (rate, g_h))
+    }
+
+    /// [`Self::hub_draw_rate`]'s solve, its motion over `over` (a step
+    /// longer than [`DRAW_RATE_H`]: [`Self::hub_draw_chord`]) or over
+    /// `DRAW_RATE_H` (`None`, bit for bit as before BATRAIL23): its rate,
+    /// its slope with its states held, and its slope over the motion's step
+    /// (the held slope again where the motion is over `DRAW_RATE_H`).
+    #[allow(clippy::too_many_arguments)]
+    fn hub_draw_motion(&self, p: usize, u: f64, over: Option<f64>, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64, f64)> {
         let rail = self.rail?;
         let part = self.partitions.get(&p)?;
         let sens = part.sens.as_ref()?;
@@ -5582,26 +5621,30 @@ impl SteppedSolver {
         // The backward Euler Jacobian over `DRAW_RATE_H`: those capacitors'
         // `C / h` added; a row they reach carries a state, the others are
         // the nodes no state gives.
-        let mut jac = vec![0.0; n * n];
-        for k in 0..n {
-            jac[k * n..(k + 1) * n].copy_from_slice(&a[k * size..k * size + n]);
-        }
-        let mut state_row = vec![false; n];
-        for (i, cap) in part.shape.capacitors.iter().enumerate() {
-            if cap.esr != 0.0 {
-                continue;
+        let be_jac = |h: f64| {
+            let mut jac = vec![0.0; n * n];
+            for k in 0..n {
+                jac[k * n..(k + 1) * n].copy_from_slice(&a[k * size..k * size + n]);
             }
-            let g = companion(cap, DRAW_RATE_H, part.vc[i], part.i_prev[i], Method::Be).conductance;
-            let (la, lb) = (bnd.local(&cap.pins[0]).filter(|&l| l < n), bnd.local(&cap.pins[1]).filter(|&l| l < n));
-            for l in [la, lb].into_iter().flatten() {
-                jac[l * n + l] += g;
-                state_row[l] = true;
+            let mut state_row = vec![false; n];
+            for (i, cap) in part.shape.capacitors.iter().enumerate() {
+                if cap.esr != 0.0 {
+                    continue;
+                }
+                let g = companion(cap, h, part.vc[i], part.i_prev[i], Method::Be).conductance;
+                let (la, lb) = (bnd.local(&cap.pins[0]).filter(|&l| l < n), bnd.local(&cap.pins[1]).filter(|&l| l < n));
+                for l in [la, lb].into_iter().flatten() {
+                    jac[l * n + l] += g;
+                    state_row[l] = true;
+                }
+                if let (Some(la), Some(lb)) = (la, lb) {
+                    jac[la * n + lb] -= g;
+                    jac[lb * n + la] -= g;
+                }
             }
-            if let (Some(la), Some(lb)) = (la, lb) {
-                jac[la * n + lb] -= g;
-                jac[lb * n + la] -= g;
-            }
-        }
+            (jac, state_row)
+        };
+        let (jac, state_row) = be_jac(DRAW_RATE_H);
         let lu = crate::lu::lu_factor(jac, n).ok()?;
         // First its nodes no state gives, at the present rail (the rail may
         // have moved since the commit; a load step moves it at once): one
@@ -5627,24 +5670,44 @@ impl SteppedSolver {
         // the current they take, the other nodes follow them (their rows
         // held at 0, the algebraic constraint's own derivative, plus what
         // the other states' motion moves on them).
+        // BATRAIL23: over the partition's own next step (`hub_draw_chord`),
+        // its backward Euler Jacobian over that step; the states' explicit
+        // forcing has no such form, so a partition with any declines.
+        let chord = match over.filter(|&h| h > DRAW_RATE_H) {
+            Some(_) if forcing.is_some() => return None,
+            Some(h) => Some((crate::lu::lu_factor(be_jac(h).0, n).ok()?, h)),
+            None => None,
+        };
+        let (motion_lu, motion_h) = chord.as_ref().map_or((&lu, DRAW_RATE_H), |(l, h)| (l, *h));
         let mut dx: Vec<f64> = (0..n).map(|k| if state_row[k] { r[k] } else { 0.0 }).collect();
         if let Some(f) = &forcing {
             for k in 0..n {
                 dx[k] += DRAW_RATE_H * f[k];
             }
         }
-        lu.solve(&mut dx).ok()?;
+        motion_lu.solve(&mut dx).ok()?;
         let mut s: Vec<f64> = (0..n).map(|k| -a[k * size + n]).collect();
         lu.solve(&mut s).ok()?;
         let row = &a[n * size..];
-        let mut rate = row[..n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>() / DRAW_RATE_H;
+        let mut rate = row[..n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>() / motion_h;
         if let Some(f) = &forcing {
             // The draw is `A_n x - b_n`: a state that moves its own
             // right-hand side on the rail's row moves the draw directly.
             rate -= f[n];
         }
         let g = row[n] + row[..n].iter().zip(&s).map(|(a, s)| a * s).sum::<f64>();
-        (rate.is_finite() && g.is_finite()).then_some((rate, g))
+        // BATRAIL25: over the partition's own step, the rail's move solved
+        // with the chord's LU: the nodes follow it and the states give back
+        // what their currents carry within the step.
+        let g_h = match &chord {
+            Some((chord_lu, _)) => {
+                let mut s: Vec<f64> = (0..n).map(|k| -a[k * size + n]).collect();
+                chord_lu.solve(&mut s).ok()?;
+                row[n] + row[..n].iter().zip(&s).map(|(a, s)| a * s).sum::<f64>()
+            }
+            None => g,
+        };
+        (rate.is_finite() && g.is_finite() && g_h.is_finite()).then_some((rate, g, g_h))
     }
 
     /// Commits partition `p`'s pending trial, first taking a hub partition's
