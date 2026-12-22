@@ -48,6 +48,8 @@ const SOURCE_KINDS = new Set([
   "clock_gen",
 ]);
 
+const BOARD_KINDS = new Set(["arduino_uno", "arduino_nano", "raspberry_pi_pico", "upduino", "microbit"]);
+
 /**
  * The return terminal of an independent source, which is where a section's
  * voltage reference goes: buildNets puts the circuit's ground there, and
@@ -56,6 +58,16 @@ const SOURCE_KINDS = new Set([
 export function sourceReturnPinId(c: { kind: string; pins: Array<{ id: string }> }): string | undefined {
   if (!SOURCE_KINDS.has(c.kind)) return undefined;
   return (c.pins.find((p) => p.id === "neg") ?? c.pins.find((p) => p.id === "gnd"))?.id;
+}
+
+/**
+ * An MCU board's ground pin, or undefined for any other kind. The fallback
+ * reference of a section with no source return: a board on its own USB supply
+ * is that section's source.
+ */
+export function boardGroundPinId(c: { kind: string; pins: Array<{ id: string }> }): string | undefined {
+  if (!BOARD_KINDS.has(c.kind)) return undefined;
+  return c.pins.find((p) => /^(a?gnd|gnd_top|gnd\d+)$/.test(p.id))?.id;
 }
 
 function unionize(groups: Set<string>[]): Set<string>[] {

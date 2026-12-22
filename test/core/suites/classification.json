@@ -19484,6 +19484,597 @@
       ]
     },
     {
+      "file": "test/sim/engine/floating-supply-gate-loops.test.ts",
+      "cases": [
+        {
+          "describe": "a latch on a second supply behind an open button",
+          "name": "starts, sets, resets and holds as with the grounds joined, at 0.001 s steps",
+          "status": "classic-only",
+          "kinds": [
+            "74ls00",
+            "battery_pack",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic starts a latch on a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a latch on a second supply behind an open button",
+          "name": "starts, sets, resets and holds as with the grounds joined, at 0.00001 s steps",
+          "status": "classic-only",
+          "kinds": [
+            "74ls00",
+            "battery_pack",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic starts a latch on a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a latch on a second supply behind an open button",
+          "name": "starts, sets, resets and holds as with the grounds joined, at 1e-8 s steps",
+          "status": "classic-only",
+          "kinds": [
+            "74ls00",
+            "battery_pack",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins how classic starts a latch on a supply its MNA system leaves floating; the core fixes its anchors at compile time and declines two hub rails.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/floating-supply-return.test.ts",
+      "cases": [
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "runs beside another Uno (dense, 0.001 s steps)",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "runs beside another Uno (dense, 0.000001 s steps)",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "runs beside another Uno (dense, 1e-8 s steps)",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "runs beside another Uno (sparse, 0.001 s steps)",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "runs beside another Uno (sparse, 0.000001 s steps)",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "runs beside another Uno (sparse, 1e-8 s steps)",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "reads 0 V at a second arduino_uno's own GND",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "reads 0 V at a second arduino_nano's own GND",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_nano",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "reads 0 V at a second raspberry_pi_pico's own GND",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button",
+            "raspberry_pi_pico"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a board on its own USB supply, wired to nothing else",
+          "name": "does not depend on the order the parts are listed in",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "runs with two boards that share a signal wire and no ground, from 0 V",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two boards that share a signal wire and no ground the voltages it has with the grounds tied through 1000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two boards that share a signal wire and no ground the voltages it has with the grounds tied through 1000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two boards that share a signal wire and no ground the voltages it has with the grounds tied through 1000000000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "runs with grounds joined through an open button, from 0 V",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives grounds joined through an open button the voltages it has with the grounds tied through 1000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives grounds joined through an open button the voltages it has with the grounds tied through 1000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives grounds joined through an open button the voltages it has with the grounds tied through 1000000000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "runs with two boards that share a signal wire, neither wired to the first, from 0 V",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two boards that share a signal wire, neither wired to the first the voltages it has with the grounds tied through 1000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two boards that share a signal wire, neither wired to the first the voltages it has with the grounds tied through 1000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two boards that share a signal wire, neither wired to the first the voltages it has with the grounds tied through 1000000000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "runs with two batteries and an inverter chain behind an open button, from 0 V",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two batteries and an inverter chain behind an open button the voltages it has with the grounds tied through 1000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two batteries and an inverter chain behind an open button the voltages it has with the grounds tied through 1000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two batteries and an inverter chain behind an open button the voltages it has with the grounds tied through 1000000000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "runs with two floating supplies, one with a clock and one with a sine source, from 0 V",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two floating supplies, one with a clock and one with a sine source the voltages it has with the grounds tied through 1000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two floating supplies, one with a clock and one with a sine source the voltages it has with the grounds tied through 1000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a supply joined to the circuit's ground only by paths that do not conduct",
+          "name": "gives two floating supplies, one with a clock and one with a sine source the voltages it has with the grounds tied through 1000000000000 ohm",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is let go when the grounds' button closes, and ends where a circuit joined from the start does",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is let go when a button puts it on the first battery's positive, and ends where a circuit joined from the start does",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is let go when a relay stacks it on the first battery within one run",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "clock",
+            "push_button",
+            "relay",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is never held against a current through capacitors",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is let go alone: another supply that still floats stays where it was held",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "clock",
+            "push_button",
+            "relay",
+            "resistor"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is let go by a slow capacitor's current, however large the rest of the circuit is, as the voltage rises",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "relay",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "is let go by a slow capacitor's current, however large the rest of the circuit is, as the voltage falls",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "relay",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "replays exactly from a snapshot taken before it was let go",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "clock",
+            "push_button",
+            "relay",
+            "resistor",
+            "signal_gen"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "stays held through the rounding of a large capacitor's currents at the hosts' shortest step",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "capacitor",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "stays held after a step that fails",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "battery_pack",
+            "push_button"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "a held supply whose path to ground begins to conduct",
+          "name": "does not outlive the voltages it was held at",
+          "status": "classic-only",
+          "kinds": [
+            "74ls04",
+            "arduino_uno"
+          ],
+          "reason": "Pins the reference classic gives a supply its MNA system leaves floating (the isolated-section anchor row, the held return, Newton converging at all); the core fixes its anchors at compile time and declines boards.",
+          "disposition": "classic-internal"
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/hc595-qh2-daisy-chain.test.ts",
       "cases": [
         {
