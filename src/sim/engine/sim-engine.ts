@@ -5063,9 +5063,10 @@ export class SimEngine {
     }
     for (const comp of this.circuit!.components) {
       if (comp.kind !== "hcsr04") continue;
-      for (const node of nodesOf(comp)) {
-        remembers.delete(find(node));
-        logic.delete(find(node));
+      for (const pin of ["trig", "echo"]) {
+        const root = find(this._pinNode(comp.id, pin));
+        remembers.delete(root);
+        logic.delete(root);
       }
     }
     const nets = new Map<number, Set<string>>();

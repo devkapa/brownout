@@ -5,9 +5,9 @@
  * The board samples its inputs once per engine step, so without this a scan of a button matrix with no wait in it
  * read every row as it stood before its column went low, and named the wrong button.
  *
- * echo_width.hex, matrix_scan_no_delay.hex, pin_edges.hex, pin_loopback.hex, shiftin_165_after_clock.hex, pin_timing.hex,
- * toggle_and_read.hex and toggle_bursts.hex are the .ino files beside them, built with avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for
- * the Uno.
+ * echo_width.hex, matrix_scan_no_delay.hex, pin_edges.hex, pin_groups.hex, pin_loopback.hex, pin_timing.hex,
+ * shiftin_165_after_clock.hex, toggle_and_read.hex and toggle_bursts.hex are the .ino files beside them, built with
+ * avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for the Uno.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -30,6 +30,7 @@ const EDGES = fixture("pin_edges");
 const BURSTS = fixture("toggle_bursts");
 const TIMING = fixture("pin_timing");
 const ECHO = fixture("echo_width");
+const GROUPS = fixture("pin_groups");
 const BLINK = fixture("blink");
 
 const LS04_PINS = "1a,1y,2a,2y,3a,3y,gnd,4y,4a,5y,5a,6y,6a,vcc".split(",");
@@ -323,6 +324,51 @@ describe("drives whose timing is read later", () => {
     }
     expect(Number(lineOf(serial, "wait"))).toBeLessThan(200);
   });
+});
+
+describe("drives on several groups of wiring at once", () => {
+  /** What pin_groups.ino describes. */
+  function groups(): SimCircuit {
+    const ohms = (id: string, resistance: number) => part(id, "resistor", ["a", "b"], { resistance });
+    const farads = (id: string, capacitance: number) => part(id, "capacitor", ["a", "b"], { capacitance });
+    /** D`from` to D`to` through `r`, with `c` from there to ground. */
+    const line = (r: string, c: string, from: number, to: number) => [
+      wire("uno", `d${from}`, r, "a"), wire(r, "b", "uno", `d${to}`), wire(c, "a", "uno", `d${to}`), wire(c, "b", "uno", "gnd"),
+    ];
+    return {
+      components: [
+        uno(GROUPS),
+        ohms("r2", 10_000), farads("c2", 2.86e-8),
+        ohms("r3", 1000), farads("c3", 1e-7), ohms("rg", 100),
+        ohms("r4", 10_000), farads("c4", 2e-8),
+        part("u1", "74ls161", "/clr,clk,/load,enp,ent,a,b,c,d,qa,qb,qc,qd,rco,gnd,vcc".split(",")),
+      ],
+      wires: [
+        ...line("r2", "c2", 7, 2), ...line("r3", "c3", 9, 10), wire("rg", "a", "uno", "d10"), wire("rg", "b", "uno", "gnd"),
+        ...line("r4", "c4", 5, 6), wire("uno", "d3", "uno", "d4"),
+        ...["/clr", "/load", "enp", "ent", "vcc"].map((pin) => wire("uno", "5v", "u1", pin)),
+        ...["a", "b", "c", "d", "gnd"].map((pin) => wire("uno", "gnd", "u1", pin)),
+        wire("uno", "d12", "u1", "clk"), ...["qa", "qb", "qc", "qd"].map((pin, i) => wire("u1", pin, "uno", `a${1 + i}`)),
+      ],
+    };
+  }
+
+  for (const h of [1e-3, 1e-4, 2e-5]) {
+    it(`keeps each group's own time and count, stepping ${h * 1e6} us`, () => {
+      const { serial } = run(groups(), h, 0.085);
+      const [rises, fell, least, most] = lineOf(serial, "group")!.split(" ").map(Number);
+      expect.soft([rises, fell]).toEqual([10, 0]);
+      expect.soft(least).toBeGreaterThan(262 * 16 * 0.95);
+      expect.soft(most).toBeLessThan(262 * 16 * 1.2);
+      for (const ticks of lineOf(serial, "again")!.split(" ").map(Number)) {
+        expect.soft(ticks).toBeGreaterThan(183 * 16 * 0.95);
+        expect.soft(ticks).toBeLessThan(183 * 16 * 1.2);
+      }
+      expect.soft(lineOf(serial, "jumper")).toBe("0");
+      expect.soft(lineOf(serial, "burst")).toBe("13 10 7 4");
+      expect.soft(serial).toContain("done");
+    });
+  }
 });
 
 describe("an HC-SR04, which hears its TRIG only in the steps the engine commits", () => {

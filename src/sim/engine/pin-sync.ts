@@ -21,8 +21,8 @@
  *   whole step, so it is solved once however often the program returns to it.
  * - Elsewhere the solves are capped at SOLVES_PER_100US, saved up over steps shorter than that. Past the cap a read
  *   takes the last answer solved for the same drives, changes no read has reached run together, and a pattern not
- *   solved yet still gets a solve, up to twice the cap. A clocked chip misses edges that run together, so a look-ahead
- *   that did that to logic ends with the step, and the committed circuit, which replays every edge, takes over.
+ *   solved yet still gets a solve, up to twice the cap. A clocked chip misses edges that run together, so the pins it
+ *   feeds go back to the committed circuit, which replays every edge, as the step ends.
  */
 import type { MicrocontrollerCore, PinDriveState, StepPinSync } from "./mcu.js";
 
@@ -150,14 +150,19 @@ export class PinSync<Snapshot> implements StepPinSync {
   /** When a drive whose timing can be read last changed in the look-ahead. */
   private lastTimed = -Infinity;
   private solves = 0;
+  /** Solves past the cap for drives on wiring with no memory, which has no earlier answer to reuse. */
+  private latePatterns = 0;
   private failed = false;
   /** The board ran to the end of its step, and the look-ahead was solved to there. */
   private ran = false;
   private finished = false;
-  /** Logic missed edges in the look-ahead, so its state is not the circuit's. */
-  private missedEdges = false;
-  /** Logic nobody could read, whose edges the look-ahead under way ran together. */
-  private readonly unfollowable = new Set<PinIsland>();
+  /** Logic whose edges the look-ahead ran together in the step under way. */
+  private readonly missedEdges = new Set<PinIsland>();
+  /**
+   * Logic whose state in the look-ahead is not the circuit's: it missed edges there, or never met the committed one.
+   * The look-ahead goes on for the other islands; a read of one of these starts a new one.
+   */
+  private readonly strayed = new Set<PinIsland>();
   /** The core's clock at the end of its last step, and how far it is behind the circuit's since the look-ahead began. */
   private ranTo = 0;
   private behind = 0;
@@ -204,6 +209,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.failed = false;
     this.ran = false;
     this.finished = false;
+    this.latePatterns = 0;
     this.earlierChanges = this.changes.length;
   }
 
@@ -229,16 +235,12 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.committed = null;
     this.endedAt = this.host.now();
     this.held.clear();
-    let agreed = !this.missedEdges;
     if (ahead !== null) {
       due ||= this.host.untilNextEvent() !== null;
       for (const [island, step] of this.touched) {
-        const live = this.isLive(step);
-        if (live && this.unfollowable.has(island)) agreed = false;
-        if (!live && island.logic) this.unfollowable.add(island);
-        const settled = live ? this.settles(step, ahead, committed, due) : "agrees";
-        if (settled !== null) {
-          if (settled === "given up") agreed = false;
+        const verdict = this.verdict(step, ahead, committed, due);
+        if (verdict !== "follow") {
+          if (verdict === "give up" && island.logic) this.strayed.add(island);
           this.touched.delete(island);
           continue;
         }
@@ -247,7 +249,8 @@ export class PinSync<Snapshot> implements StepPinSync {
         for (const pin of [...island.pins, ...island.analogPins]) if (!this.served?.has(pin)) this.held.add(pin);
       }
     }
-    if (this.held.size === 0 || !agreed) {
+    this.missedEdges.clear();
+    if (this.held.size === 0) {
       this.drop();
       return;
     }
@@ -325,7 +328,10 @@ export class PinSync<Snapshot> implements StepPinSync {
     for (const [island, readAt] of this.followed) if (at - readAt > FOLLOW_S) this.followed.delete(island);
     const looking = this.committed !== null || this.ahead;
     const live = [...this.touched.values()].some((step) => this.isLive(step) && (looking || this.followed.has(step.island)));
-    if (live && this.solveTo(at)) {
+    if (!live) {
+      // The program let go of every line the look-ahead was for.
+      if (this.committed === null && this.ahead) this.drop();
+    } else if (this.solveTo(at)) {
       this.feedAll();
       this.finished = true;
     }
@@ -342,31 +348,49 @@ export class PinSync<Snapshot> implements StepPinSync {
     this.applied = 0;
     this.lastTimed = -Infinity;
     this.behind = 0;
-    this.missedEdges = false;
-    this.unfollowable.clear();
+    this.missedEdges.clear();
+    this.strayed.clear();
   }
 
-  /** The wiring remembers and the program can see it, so its look-ahead is worth carrying on. */
+  /** Goes back to the committed circuit and this step's first change. The inputs keep what they were last fed. */
+  private restart(): void {
+    if (this.committed !== null) {
+      this.host.setDrives(null);
+      this.host.restore(this.committed);
+      this.committed = null;
+    }
+    this.carried = null;
+    this.ahead = false;
+    this.applied = 0;
+    this.lastTimed = -Infinity;
+    this.missedEdges.clear();
+    this.strayed.clear();
+  }
+
+  /** The wiring remembers, the program can see it and the look-ahead has it right, so it is worth carrying on. */
   private isLive({ island, sampled }: IslandStep): boolean {
-    if (!island.remembers) return false;
+    if (!island.remembers || this.strayed.has(island)) return false;
     return sampled || island.analogPins.some((pin) => !island.pins.includes(pin)) || island.pins.some((pin) => this.isOpenInput(pin));
   }
 
   /**
-   * Whether the committed circuit has met the look-ahead, so that the pins read the same from here on; or has not and
-   * will not, and is taken as it is. Asked of the committed one. An output that has just switched is not on its net
-   * until the next solve, so they must agree twice.
+   * What to do with an island as the step ends, asked of the committed circuit. "settled": the pins read the same from
+   * here on, as the two agree; an output that has just switched is not on its net until the next solve, so twice.
+   * "give up": the program does not read it, or the two will not meet, so the committed circuit is taken as it is, at a
+   * moment when the pins read the same if there is one.
    */
-  private settles(step: IslandStep, ahead: Snapshot, committed: Snapshot, due: boolean): "agrees" | "given up" | null {
+  private verdict(step: IslandStep, ahead: Snapshot, committed: Snapshot, due: boolean): "follow" | "settled" | "give up" {
+    if (!this.isLive(step) || this.missedEdges.has(step.island)) return "give up";
     const read = this.followed.has(step.island);
-    if (read && step.quietSteps === 0) return null;
-    if (step.quietSteps >= QUIET_STEPS) return "given up";
+    if (read && step.quietSteps === 0) return "follow";
     const inputs = step.island.pins.filter((pin) => this.isOpenInput(pin));
-    if (this.host.readPins(inputs, []).digital.some(([pin, level]) => this.fed.get(pin) !== level)) return null;
-    if (!read) return "given up";
+    if (this.host.readPins(inputs, []).digital.some(([pin, level]) => this.fed.get(pin) !== level)) {
+      return step.quietSteps >= 4 * QUIET_STEPS ? "give up" : "follow";
+    }
+    if (!read || step.quietSteps >= QUIET_STEPS) return "give up";
     const agrees = !(step.island.logic && due) && this.host.agree(ahead, committed, step.island.nets);
     step.agreedSteps = agrees ? step.agreedSteps + 1 : 0;
-    return step.agreedSteps === 2 ? "agrees" : null;
+    return step.agreedSteps === 2 ? "settled" : "follow";
   }
 
   /** Wiring that remembers has had time to move since it was last solved. */
@@ -384,6 +408,7 @@ export class PinSync<Snapshot> implements StepPinSync {
 
   private synchronise(stale: IslandStep[], at: number): void {
     for (const { island } of stale) if (island.remembers) this.followed.set(island, at);
+    if (stale.some(({ island }) => this.strayed.has(island))) this.restart();
     const keys = stale.map((step) => this.pattern(step.island));
     const spent = this.solves >= this.solveCap;
     const known = stale.map((step, i) => (step.island.remembers && !spent ? undefined : step.answers.get(keys[i]!)));
@@ -391,7 +416,12 @@ export class PinSync<Snapshot> implements StepPinSync {
       stale.forEach((step, i) => this.feed(step, known[i]!));
       return;
     }
-    if (this.solves < this.hardCap && this.solveTo(at)) this.feedAll();
+    if (this.solves >= this.hardCap) {
+      const fresh = stale.some((step, i) => !step.island.remembers && known[i] === undefined);
+      if (!fresh || this.latePatterns >= Math.max(SOLVES_PER_100US, this.solveCap)) return;
+      this.latePatterns++;
+    }
+    if (this.solveTo(at)) this.feedAll();
   }
 
   private pattern(island: PinIsland): string {
@@ -427,14 +457,14 @@ export class PinSync<Snapshot> implements StepPinSync {
     // A change is worth a solve of its own only where its timing can be read later: wiring that remembers, with a
     // reader on it.
     const timed = new Set<string>();
-    const edges = new Set<string>();
+    const edges = new Map<string, PinIsland>();
     let logic = false;
     for (const step of this.touched.values()) {
       if (!this.isLive(step)) continue;
       logic ||= step.island.logic;
       for (const pin of step.island.pins) {
         timed.add(pin);
-        if (step.island.logic) edges.add(pin);
+        if (step.island.logic) edges.set(pin, step.island);
       }
     }
     while (this.applied < this.changes.length) {
@@ -448,7 +478,7 @@ export class PinSync<Snapshot> implements StepPinSync {
           if (!this.advance(change.at - this.solvedTo, changed && !burst, changed, logic && !burst, coast)) return this.fail();
           this.solvedTo = change.at;
           changed = false;
-        } else if (edges.has(change.pin)) this.missedEdges = true;
+        } else if (edges.has(change.pin)) this.missedEdges.add(edges.get(change.pin)!);
       }
       drives.set(change.pin, change.state);
       changed = true;
@@ -477,7 +507,7 @@ export class PinSync<Snapshot> implements StepPinSync {
     let i = this.changes.length - 1;
     for (; i >= this.earlierChanges; i--) states.set(this.changes[i]!.pin, this.changes[i]!.previous);
     // The engine sampled the pins that were inputs as this step began.
-    const sampled = [...states].filter(([pin, state]) => state !== "out-high" && state !== "out-low" && !this.held.has(pin));
+    const sampled = [...states].filter(([pin, state]) => state !== "out-high" && state !== "out-low" && !this.fed.has(pin));
     for (const [pin, level] of this.host.readPins(sampled.map(([pin]) => pin), []).digital) this.fed.set(pin, level);
     if (this.carried !== null) this.host.resume(this.carried, this.committed);
     else this.solvedTo = this.changes[0]?.at ?? at;

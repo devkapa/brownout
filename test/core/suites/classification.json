@@ -30517,6 +30517,57 @@
           ]
         },
         {
+          "describe": "drives on several groups of wiring at once",
+          "name": "keeps each group's own time and count, stepping 1000 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives on several groups of wiring at once",
+          "name": "keeps each group's own time and count, stepping 100 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
+          "describe": "drives on several groups of wiring at once",
+          "name": "keeps each group's own time and count, stepping 20 us",
+          "status": "not-yet",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Builds arduino_uno, not on the core yet.",
+          "package": "W4-AVR",
+          "blockedBy": [
+            "W4-S",
+            "W4-AVR"
+          ]
+        },
+        {
           "describe": "an HC-SR04, which hears its TRIG only in the steps the engine commits",
           "name": "has its echo read as the committed circuit gives it, at the engine's longest step for it",
           "status": "not-yet",
