@@ -22,7 +22,7 @@ describe("random programs on several groups of wiring", () => {
         }
         // An editor loads the circuit again whenever a part is touched, and the boards run on.
         const score = check.run(1e-4, true, 3);
-        expect.soft(["reloaded", seed, score.wrong, score.falseEdges]).toEqual(["reloaded", seed, NONE_WRONG, 0]);
+        expect.soft(["reloaded", seed, score.wrong, score.falseEdges, score.capped]).toEqual(["reloaded", seed, NONE_WRONG, 0, 0]);
       }
       for (const reads of Object.values(total.reads)) expect(reads).toBeGreaterThan(0);
       // The same reads from the levels each step begins with, so that the check is known to tell.

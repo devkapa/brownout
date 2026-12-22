@@ -30816,50 +30816,38 @@
         {
           "describe": "drives and reads at set times",
           "name": "adds no solve to a line driven by hand to a ssd1306, and reads it as its drive leaves it",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
-            "74ls08",
             "arduino_uno",
-            "clock_gen"
+            "resistor",
+            "ssd1306"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "drives and reads at set times",
           "name": "adds no solve to a line driven by hand to a bmp280, and reads it as its drive leaves it",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
-            "74ls08",
             "arduino_uno",
-            "clock_gen"
+            "bmp280",
+            "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "drives and reads at set times",
           "name": "adds no solve to a line driven by hand to a dht, and reads it as its drive leaves it",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
-            "74ls08",
             "arduino_uno",
-            "clock_gen"
+            "dht",
+            "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "Counts classic's re-run solves. The core has none: its boards run ahead to each edge and each read.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "drives and reads at set times",

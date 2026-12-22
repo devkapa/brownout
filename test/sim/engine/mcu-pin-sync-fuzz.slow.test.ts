@@ -7,6 +7,8 @@ import { add, anyStep, emptyScore, PinReadCheck, randomProgram } from "./pin-rea
 
 const NONE_WRONG = { rc: 0, gate: 0, counter: 0, contacts: 0 };
 const FIRST = Number(process.env.PIN_FUZZ_SEED ?? 1000);
+/** The most of a program's reads that may fall in steps which took all their solves, and so are not held to the circuit. */
+const CAPPED_SHARE = 0.02;
 const PROGRAMS = Number(process.env.PIN_FUZZ_PROGRAMS ?? 40);
 
 describe("many random programs on several groups of wiring", () => {
@@ -16,19 +18,24 @@ describe("many random programs on several groups of wiring", () => {
       const [total, unsynced] = [emptyScore(), emptyScore()];
       for (let seed = FIRST; seed < FIRST + PROGRAMS; seed++) {
         const check = new PinReadCheck(randomProgram(seed, durationS, boards));
+        const own = emptyScore();
         for (const h of [1e-3, 1e-4, 2e-5, anyStep(seed)]) {
           const score = check.run(h);
           expect.soft([seed, score.wrong, score.falseEdges]).toEqual([seed, NONE_WRONG, 0]);
+          add(own, score);
           add(total, score);
           add(unsynced, check.run(h, false));
         }
         for (const every of [1, 7]) {
           const score = check.run(1e-4, true, every);
           expect.soft([`reloaded every ${every}`, seed, score.wrong, score.falseEdges]).toEqual([`reloaded every ${every}`, seed, NONE_WRONG, 0]);
+          add(own, score);
         }
+        const reads = Object.values(own.reads).reduce((sum, n) => sum + n, own.capped);
+        expect.soft([seed, own.capped], `${own.cappedWrong} of them wrong, of ${reads} reads`).toEqual([seed, Math.min(own.capped, Math.floor(reads * CAPPED_SHARE))]);
       }
       expect(total.firstWrong).toBeLessThanOrEqual(unsynced.firstWrong);
       console.log(name, JSON.stringify({ synced: total, unsynced }));
-    });
+    }, 1_800_000);
   }
 });
