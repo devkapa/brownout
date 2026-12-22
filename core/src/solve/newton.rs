@@ -42,6 +42,10 @@ const KCL_FLOOR_ULPS: f64 = 64.0;
 /// W3-T2f: a partition up to this many unknowns keeps the check's current
 /// scales on the stack; a larger one allocates them once, at its first check.
 const KCL_STACK: usize = 8;
+/// W3T10: a checked solve whose checked rows hold at most this many matrix
+/// entries copies them before the polish factors the matrix, and takes the
+/// residuals from the copy only when the polish does not settle.
+const KCL_PACK: usize = 32;
 
 /// The result of a Newton solve.
 #[derive(Debug, Clone)]
@@ -235,6 +239,29 @@ where
     }
 }
 
+/// Classic's per-node step test on `solved` against `x` (`NEWTON_ABS +
+/// NEWTON_REL * |v|` on each of the first `n`), and whether every step is
+/// within `NEWTON_ABS` alone (W3-T2e's unchecked pass), in one pass (W3T10):
+/// a step within `NEWTON_ABS` passes the relative test too, so it is not
+/// computed there, and the first failing step ends the pass (`small` is read
+/// only when the test passes). The verdicts are the separate loops', NaN
+/// included (a NaN step fails neither test and is not small).
+#[inline(always)]
+fn step_passes(solved: &[f64], x: &[f64], n: usize) -> (bool, bool) {
+    let mut small = true;
+    for (&new, &old) in solved[..n].iter().zip(&x[..n]) {
+        let d = (new - old).abs();
+        if d <= NEWTON_ABS {
+            continue;
+        }
+        small = false;
+        if d > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
+            return (false, false);
+        }
+    }
+    (true, small)
+}
+
 /// One dense solve of a stamped `a x = b`, with the factors it solved
 /// through ([`iterate`] after its stamp).
 fn factor_solve(size: usize, mut a: Vec<f64>, mut b: Vec<f64>, hub: Option<usize>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
@@ -258,14 +285,20 @@ fn factor_solve(size: usize, mut a: Vec<f64>, mut b: Vec<f64>, hub: Option<usize
 fn kcl_residuals(size: usize, a: &[f64], b: &[f64], x: &[f64], rows: &[u32], res: &mut [(f64, f64)]) {
     for (&i, out) in rows.iter().zip(res.iter_mut()) {
         let i = i as usize;
-        let (mut r, mut gross) = (-b[i], b[i].abs());
-        for (aij, xj) in a[i * size..(i + 1) * size].iter().zip(x) {
-            let t = aij * xj;
-            r += t;
-            gross += t.abs();
-        }
-        *out = (r, gross);
+        *out = kcl_residual_row(&a[i * size..(i + 1) * size], b[i], x);
     }
+}
+
+/// One row's `(a_i x - b_i, |b_i| + sum |a_ij x_j|)` for [`kcl_residuals`].
+#[inline(always)]
+fn kcl_residual_row(a_row: &[f64], b_i: f64, x: &[f64]) -> (f64, f64) {
+    let (mut r, mut gross) = (-b_i, b_i.abs());
+    for (aij, xj) in a_row.iter().zip(x) {
+        let t = aij * xj;
+        r += t;
+        gross += t.abs();
+    }
+    (r, gross)
 }
 
 /// Whether `x` satisfies KCL on every checked row, from the residuals
@@ -352,13 +385,8 @@ where
         iterations += 1;
         let (mut solved, factors) = iterate(size, &x, hub, &mut stamp)?;
         let limited = !linear && limit(&mut solved, Some(&x));
-        let mut converged = !forced_unconverged && !limited;
-        for k in 0..n {
-            let (new, old) = (solved[k], x[k]);
-            if (new - old).abs() > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
-                converged = false;
-            }
-        }
+        let (passes, small) = step_passes(&solved, &x, n);
+        let converged = !forced_unconverged && !limited && passes;
         if linear {
             return Ok((NewtonResult { x: solved, iterations, converged: true }, factors));
         }
@@ -370,7 +398,6 @@ where
             // 1 uV, far inside `KCL_REL` i. Only a step the relative term
             // passed (0fe9f31's 10.6 mV at 11.3 V) is checked; the check run
             // on every passing step cost +0.2 % of the SAP-1's instructions.
-            let small = solved[..n].iter().zip(&x[..n]).all(|(new, old)| (new - old).abs() <= NEWTON_ABS);
             x = solved;
             if small {
                 if !polish {
@@ -380,6 +407,45 @@ where
                 let (mut polished, polish_factors) = iterate(size, &x, hub, &mut stamp)?;
                 limit(&mut polished, Some(&x));
                 return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
+            }
+            // W3-T6: the polish first. Whether `x` meets KCL decides only
+            // whether the polish `p` is the answer now (it does) or the next
+            // iterate (it does not, W3-T5), and a next iterate that passes
+            // within `NEWTON_ABS` of `x`, unlimited, is the answer as it
+            // stands: where `p` lands there the check cannot change the
+            // answer, its iterations or its factors, and is not judged. On the
+            // SAP-1 a quadratic Newton puts nearly every polish there, so the
+            // check's device currents (a law evaluation per junction) are
+            // rarely read.
+            // W3T10: nor are the residuals of `x`, which must be taken from
+            // the restamp before the polish's factoring consumes it: a small
+            // partition copies its checked rows to the stack and takes them
+            // from the copy only where the polish does not settle (the same
+            // arithmetic on the same entries, so the same floats); a larger
+            // one takes them before factoring, below.
+            if polish && iterations < max_iterations && rows.len() * size <= KCL_PACK && rows.len() <= KCL_STACK {
+                let mut a = vec![0.0; size * size];
+                let mut b = vec![0.0; size];
+                stamp(&x, &mut a, &mut b);
+                let mut a_rows = [0.0f64; KCL_PACK];
+                let mut b_rows = [0.0f64; KCL_STACK];
+                for (k, &i) in rows.iter().enumerate() {
+                    let i = i as usize;
+                    a_rows[k * size..(k + 1) * size].copy_from_slice(&a[i * size..(i + 1) * size]);
+                    b_rows[k] = b[i];
+                }
+                iterations += 1;
+                let (mut p, p_factors) = factor_solve(size, a, b, hub)?;
+                let p_limited = limit(&mut p, Some(&x));
+                let settled = !forced_unconverged && !p_limited && p[..n].iter().zip(&x[..n]).all(|(new, old)| (new - old).abs() <= NEWTON_ABS);
+                if settled {
+                    return Ok((NewtonResult { x: p, iterations, converged: true }, p_factors));
+                }
+                let mut res = [(0.0f64, 0.0f64); KCL_STACK];
+                for (k, out) in res[..rows.len()].iter_mut().enumerate() {
+                    *out = kcl_residual_row(&a_rows[k * size..(k + 1) * size], b_rows[k], &x);
+                }
+                return checked_from(size, n, x, factors, Pending::Polished(p, p_factors, p_limited), &res[..rows.len()], iterations, polish, forced_unconverged, max_iterations, hub, rows, &mut stamp, &mut limit, &mut currents);
             }
             // The restamp about the passing iterate: the polish's stamp when
             // it satisfies KCL, the next iteration's when it does not.
@@ -396,15 +462,6 @@ where
             };
             kcl_residuals(size, &a, &b, &x, rows, res);
             if polish && iterations < max_iterations {
-                // W3-T6: the polish first. Whether `x` meets KCL decides only
-                // whether the polish `p` is the answer now (it does) or the
-                // next iterate (it does not, W3-T5), and a next iterate that
-                // passes within `NEWTON_ABS` of `x`, unlimited, is the answer
-                // as it stands: where `p` lands there the check cannot change
-                // the answer, its iterations or its factors, and is not
-                // judged. On the SAP-1 a quadratic Newton puts nearly every
-                // polish there, so the check's device currents (a law
-                // evaluation per junction) are rarely read.
                 iterations += 1;
                 let (mut p, p_factors) = factor_solve(size, a, b, hub)?;
                 let p_limited = limit(&mut p, Some(&x));
@@ -511,15 +568,9 @@ where
                 (solved, factors, limited)
             }
         };
-        let mut converged = !forced_unconverged && !limited;
-        for k in 0..n {
-            let (new, old) = (solved[k], x[k]);
-            if (new - old).abs() > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
-                converged = false;
-            }
-        }
+        let (passes, small) = step_passes(&solved, &x, n);
+        let converged = !forced_unconverged && !limited && passes;
         if converged {
-            let small = solved[..n].iter().zip(&x[..n]).all(|(new, old)| (new - old).abs() <= NEWTON_ABS);
             x = solved;
             if small {
                 return Ok((NewtonResult { x, iterations, converged: true }, factors));
