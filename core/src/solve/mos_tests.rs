@@ -325,10 +325,13 @@ fn t2_miller_knee_leaves_the_floor() {
 }
 
 /// [`t2_miller_knee_leaves_the_floor`]'s span and its bounds on each board's
-/// steps and Newton iterations.
+/// steps and Newton iterations. The four boards spread 69-76 steps and
+/// 1149-1287 iterations (W3T10); the crawl is 189 / 1749. The iteration
+/// bound sits between, 17 % over the worst board and 14 % under the crawl
+/// (1300 left the kernel boards 1 % of room).
 const MILLER_KNEE_END: f64 = 2.2e-6;
 const MILLER_KNEE_STEPS: f64 = 120.0;
-const MILLER_KNEE_ITERATIONS: f64 = 1300.0;
+const MILLER_KNEE_ITERATIONS: f64 = 1500.0;
 
 /// W3-T3: Cgs/Cgd charge conservation over a switching cycle, through the
 /// whole solver. The gate is driven through Rg 10 k by a source stepped 0 ->
