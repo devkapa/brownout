@@ -249,8 +249,6 @@ export class PinSync<Snapshot> implements StepPinSync {
   private beforeCarried: ReadonlyMap<string, PinDriveState> = new Map();
   private carriedUntil = 0;
   private carriedSteps = 0;
-  /** The level each input was last fed this step, so an unchanged one is not fed again (a repeat is an edge to the RP2040). */
-  private readonly fed = new Map<string, 0 | 1>();
   private solves = 0;
   private cap = SOLVES_PER_100US;
   private failed = false;
@@ -327,7 +325,6 @@ export class PinSync<Snapshot> implements StepPinSync {
     // Not when the board was off, or the host went back to an earlier state.
     this.inStep = Math.abs(this.startedAt + this.step.h - startsAt) <= 1e-3 * h + 1e-12;
     this.startedAt = startsAt;
-    this.fed.clear();
     for (const state of this.remembering) state.moving = state.coarse = false;
     if (before === null) return null;
     this.settling ||= this.isSettling();
@@ -352,11 +349,6 @@ export class PinSync<Snapshot> implements StepPinSync {
     const moving = ([pin]: readonly [string, number]) => this.states.get(pin)!.moving;
     const analog = start.analog.filter(([pin]) => this.states.get(pin)!.island.analogPins.includes(pin));
     return { digital: start.digital.filter(moving), analog: analog.filter(moving), vcc: start.vcc };
-  }
-
-  /** The board was fed this level as it begins to run. */
-  sampled(pin: string, level: 0 | 1): void {
-    this.fed.set(pin, level);
   }
 
   /**
@@ -766,8 +758,7 @@ export class PinSync<Snapshot> implements StepPinSync {
 
   private deliver(state: IslandState, answer: PinReadings): void {
     for (const [pin, level] of answer.digital) {
-      if (this.isServed(pin) || this.isDriven(pin) || this.fed.get(pin) === level) continue;
-      this.fed.set(pin, level);
+      if (this.isServed(pin) || this.isDriven(pin)) continue;
       this.mcu.setInputBit(pin, level);
     }
     for (const [pin, volts] of answer.analog) if (!this.isServed(pin)) this.mcu.setAnalogVolts(pin, volts, answer.vcc);

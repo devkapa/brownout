@@ -8813,9 +8813,7 @@ export class SimEngine {
       this._visitBoardPins(comp, mcu.ioPins, mcu.analogPins, (pinId, end) => {
         const drive = mcu.pinDriveState(pinId);
         if (drive === "out-high" || drive === "out-low") return;
-        const level = levels?.get(pinId) ?? end;
-        mcu.setInputBit(pinId, level);
-        if (record.before !== null) sync?.sampled(pinId, level);
+        mcu.setInputBit(pinId, levels?.get(pinId) ?? end);
       }, (pinId, v, vcc) => {
         // ADC sampling: push real net voltages into the AVRADC channels so analogRead()
         // returns a true 10-bit value, not the binary threshold from the digital path above.

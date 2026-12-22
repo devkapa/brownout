@@ -30,6 +30,10 @@ const ADC_MAX_COUNT = 4095;
 // RP2040 datasheet 4.9.5: the sensor's Vbe is 0.706 V at 27 °C, i.e. 876 counts against 3.3 V.
 const ADC_TEMP_SENSOR_COUNTS_27C = Math.round((0.706 / 3.3) * ADC_MAX_COUNT);
 
+// A pin's four bits in the IO bank's interrupt registers (RP2040 datasheet 2.19.6.1, INTR0).
+const IRQ_LEVEL_LOW = 1 << 0;
+const IRQ_EDGES = (1 << 2) | (1 << 3);
+
 // Raw-REPL control bytes (MicroPython).
 const CTRL_C = 0x03; // interrupt
 const CTRL_A = 0x01; // enter raw REPL
@@ -369,7 +373,11 @@ export class RP2040Mcu implements MicrocontrollerCore {
 
   private installListeners(): void {
     for (const [pin, def] of Object.entries(PIN_MAP)) {
-      const remove = this.rp2040.gpio[def.index].addListener((state, previous) => {
+      const gpio = this.rp2040.gpio[def.index];
+      this.latchEdgesOnChange(pin, gpio);
+      const remove = gpio.addListener((state, previous) => {
+        // An output's input buffer sees what the pin drives. Once the pin lets go, the circuit's next level replaces it.
+        if (state === GPIOPinState.High || state === GPIOPinState.Low) gpio.setInputValue(state === GPIOPinState.High);
         const level: 0 | 1 | null =
           state === GPIOPinState.High ? 1 : state === GPIOPinState.Low ? 0 : null;
         if (level !== this._lastLevel.get(pin)) {
@@ -436,6 +444,34 @@ export class RP2040Mcu implements MicrocontrollerCore {
       const pin = RP2040_ANALOG_PINS.find((id) => PIN_MAP[id].adcChannel === channel);
       if (pin !== undefined) this._pinSync?.beforeAdcSample(pin, this.sim.clock.nanos * 1e-9);
       convert(channel);
+    };
+  }
+
+  /**
+   * The chip latches an edge interrupt when the level its input buffer passes on changes. rp2040js latches one each
+   * time a pin is given a level, and the engine gives every input its level once a step.
+   */
+  private latchEdgesOnChange(pin: string, gpio: GPIOPin): void {
+    gpio.irqStatus = IRQ_LEVEL_LOW; // the level status of a pin nothing has raised, which rp2040js leaves blank
+    let last = false;
+    gpio.setInputValue = (value) => {
+      const level = value && gpio.inputEnable;
+      const { irqStatus, irqEnableMask } = gpio;
+      const changed = level !== last;
+      last = level;
+      // The pad's own level is still to be recorded (it can move with the input buffer off), so mask the interrupt.
+      if (!changed) gpio.irqEnableMask = 0;
+      GPIOPin.prototype.setInputValue.call(gpio, value);
+      if (!changed) {
+        gpio.irqStatus = irqStatus;
+        gpio.irqEnableMask = irqEnableMask;
+      }
+    };
+    // A program clears old edges as it turns an interrupt on, just after setting the pin up. What that did to the line
+    // (a pull-up raising it) has to have happened by then, or it would arrive with the next step as an edge.
+    gpio.updateIRQValue = (value) => {
+      if (value & IRQ_EDGES) this._pinSync?.beforePinRead([pin], this.sim.clock.nanos * 1e-9);
+      GPIOPin.prototype.updateIRQValue.call(gpio, value);
     };
   }
 

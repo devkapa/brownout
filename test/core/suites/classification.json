@@ -22436,6 +22436,377 @@
       ]
     },
     {
+      "file": "test/sim/engine/rp2040-pin-irq.test.ts",
+      "cases": [
+        {
+          "describe": "RP2040Mcu: what a pin's level latches",
+          "name": "latches one edge for each change, and none for a repeat",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "RP2040Mcu: what a pin's level latches",
+          "name": "raises the interrupt line once for one edge",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "RP2040Mcu: what a pin's level latches",
+          "name": "holds a level interrupt for as long as the level lasts",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "RP2040Mcu: what a pin's level latches",
+          "name": "reports low, with no edge, before and after a first low sample, and again after a reset",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "RP2040Mcu: what a pin's level latches",
+          "name": "sees the pad through its input buffer: turning that on or off is an edge only on a high pad",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "RP2040Mcu: what a pin's level latches",
+          "name": "sees the level the pin itself drives, and the edge as the line goes back up",
+          "status": "not-yet",
+          "kinds": [],
+          "reason": "Tests the rp2040js emulator port (packages R1-R7); no kind of the core runs it yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "never fires on a pin held at 3v3: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "never fires on a pin held at 3v3: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "never fires on a pin held at gnd: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "never fires on a pin held at gnd: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "fires once for each edge of five pulses: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "fires once for each edge of five pulses: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "fires once for each edge of five pulses: Pin.IRQ_RISING | Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "does not take a pull-up it has just turned on for an edge",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "reads back the level a pin drives",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "reads a pulled-up line low while it pulls it and high as soon as it lets go",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.001 s (real MicroPython)",
+          "name": "fires for both edges of a line it pulls low and lets go itself",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "never fires on a pin held at 3v3: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "never fires on a pin held at 3v3: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "never fires on a pin held at gnd: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "never fires on a pin held at gnd: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "fires once for each edge of five pulses: Pin.IRQ_RISING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "fires once for each edge of five pulses: Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "fires once for each edge of five pulses: Pin.IRQ_RISING | Pin.IRQ_FALLING",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "does not take a pull-up it has just turned on for an edge",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "reads back the level a pin drives",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "reads a pulled-up line low while it pulls it and high as soon as it lets go",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        },
+        {
+          "describe": "Pin.irq on a wired Pico, stepping 0.0001 s (real MicroPython)",
+          "name": "fires for both edges of a line it pulls low and lets go itself",
+          "status": "not-yet",
+          "kinds": [
+            "raspberry_pi_pico",
+            "resistor"
+          ],
+          "reason": "Builds raspberry_pi_pico, not on the core yet.",
+          "package": "W7-R",
+          "blockedBy": [
+            "W7-R"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/rp2040.test.ts",
       "cases": [
         {
