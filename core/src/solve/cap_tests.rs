@@ -1515,20 +1515,30 @@ fn n16_a_stepped_cell_rails_decay_tail_under_a_large_capacitor_reads_its_slope_w
     // error (`n15_bound`), in the current the slope reads (N17: its
     // instantaneous `(u - v2) / R`, +2.5 % at 4.5 tau where its step's chord
     // is +1.5 %).
+    // BATRAIL26 (BATRAIL24 ruling): since R124 the capped cell's rail is a
+    // state of its own (its segment), so the truth is the physical rail's
+    // `C_r du/dt` from 0 V, not the algebraic closed form; same bound. Here
+    // `r C_r` (47 us) is 4.3 tau', and the rail moves with the stepped
+    // partition's draw only through the segment's BE chord ramp and slope
+    // bound (BATRAIL25): 0.866 of the bound; with the draw held (the ramp's
+    // rate zeroed) 1.513, with the slope bound off 1.046 (b26 logs).
     let (e, r, big_r, c2, c_r) = (5.0, 0.1, 1.0, 10e-6, 470e-6);
     let mut p = program(3, vec![battery(0, 1, 0, e, r), capacitor(1, 1, 0, c_r, 0.0), resistor(2, 1, 2, big_r), capacitor(3, 2, 0, c2, 0.0)]);
     p.options.force_stepped = true;
     let tau = (big_r + r) * c2;
+    // BATRAIL26: the R124 truth, the rail a state (`C_r u' = (E - u)/r -
+    // (u - v2)/R`, from 0 V), by RK4 at 1 ns ([`b26_rk4`]).
+    let f = |_t: f64, y: &[f64]| vec![((e - y[0]) / r - (y[0] - y[1]) / big_r) / c_r, (y[0] - y[1]) / (big_r * c2)];
+    let stops: Vec<f64> = (1..=(40.0 * tau / 1e-6).ceil() as usize).map(|k| k as f64 * 1e-6).collect();
+    let truth = b26_rk4(&[0.0, 0.0], &stops, 1e-9, 1.0, &f);
     let mut eng = Engine::load(&p).unwrap();
-    let (mut worst, mut worst_at, mut t, mut n) = (0.0f64, 0.0f64, 0.0f64, 0);
-    while t < 40.0 * tau {
-        t += 1e-6;
+    let (mut worst, mut worst_at, mut n) = (0.0f64, 0.0f64, 0);
+    for (&t, y) in stops.iter().zip(&truth) {
         eng.advance(t).unwrap();
         if t < 5.0 * tau {
             continue;
         }
-        let dv2 = e / tau * (-t / tau).exp();
-        let (want, own_want) = (c_r * r / (big_r + r) * dv2, c2 * dv2);
+        let (want, own_want) = (c_r * f(t, y)[0], (y[0] - y[1]) / big_r);
         let (got, own) = (eng.currents()[1], (eng.voltages()[1] - eng.voltages()[2]) / big_r);
         let own_rel = if own_want > 0.0 { (own - own_want) / own_want } else { 0.0 };
         let share = (got - want).abs() / n15_bound(want, own_rel.min(1.0));
@@ -1907,4 +1917,31 @@ fn b21_probe_r165_reach() {
         }
         println!("B21R r {r} c_r {c_r:e}: census {:?} rail {} i_cap {:e}", hub::RAIL_SLOPE_READS.with(|c| c.get()), e.voltages()[1], e.currents()[1]);
     }
+}
+
+// ---- BATRAIL26: the R124 truths (the rail a state of its own) ----
+
+/// RK4 at `dt` from `y0` at `t = 0` to each of `stops`, no step straddling
+/// `ts`: the state at each stop. `f(t, y)` is the right-hand side.
+fn b26_rk4(y0: &[f64], stops: &[f64], dt: f64, ts: f64, f: &dyn Fn(f64, &[f64]) -> Vec<f64>) -> Vec<Vec<f64>> {
+    let add = |y: &[f64], k: &[f64], c: f64| -> Vec<f64> { y.iter().zip(k).map(|(y, k)| y + c * k).collect() };
+    let (mut t, mut y) = (0.0f64, y0.to_vec());
+    let mut out = Vec::new();
+    for &s in stops {
+        while t < s - 1e-15 {
+            let h = dt.min(s - t);
+            let h = if t < ts && t + h > ts { ts - t } else { h };
+            let k1 = f(t, &y);
+            let k2 = f(t + h / 2.0, &add(&y, &k1, h / 2.0));
+            let k3 = f(t + h / 2.0, &add(&y, &k2, h / 2.0));
+            let k4 = f(t + h, &add(&y, &k3, h));
+            for j in 0..y.len() {
+                y[j] += h / 6.0 * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
+            }
+            t += h;
+        }
+        t = s;
+        out.push(y.clone());
+    }
+    out
 }
