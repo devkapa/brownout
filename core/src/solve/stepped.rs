@@ -63,6 +63,16 @@
 
 use std::collections::HashMap;
 
+#[path = "linexp.rs"]
+mod linexp;
+/// LINEXP5 test seams: no Rosenbrock step on this thread while `off`, and the
+/// Rosenbrock steps this thread has accepted (reset by `off`).
+#[cfg(test)]
+pub(crate) fn rosenbrock_seam(off: bool) -> u64 {
+    linexp::ROSENBROCK_OFF.with(|f| f.set(off));
+    linexp::ROSENBROCK_STEPS.with(|c| c.replace(0))
+}
+
 use crate::devices::{self, passives};
 use crate::digital;
 use crate::drivers::Driver;
@@ -1281,7 +1291,7 @@ fn solve_step_noting(
         if slopes && (linear || !ic_ctx.free_supply || h > H_MIN * 1.01) {
             break;
         }
-        let stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
+        let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
             if let (false, Some((gated, flips))) = (slopes, noting.as_mut()) {
                 for (k, &(d, ic)) in gated.iter().enumerate() {
                     let v = |node: usize| match ic_ctx.node_owner.get(&node) {
@@ -1308,14 +1318,45 @@ fn solve_step_noting(
                 e.apply(n, a, b);
             }
         };
+        // LINEXP4 (below): a polished partition holding a winding takes its
+        // polish in the loop after the solve.
+        let polish_on = polish && !linear && (!shape.inductors.is_empty() || !shape.coupled.is_empty());
         // N1V item 2: a kernel's `limit` between iterates.
         let solved = match &shape.kernels {
-            Some(set) => newton::solve_limited_on(n, n, x_from, linear, polish, exact.map(|e| e.local), stamp, |new, old| set.limit(new, old, &bnd)),
-            None => newton::solve_keeping_factors_on(n, n, x_from, linear, polish, exact.map(|e| e.local), stamp),
+            Some(set) => newton::solve_limited_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp, |new, old| set.limit(new, old, &bnd)),
+            None => newton::solve_keeping_factors_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp),
         };
-        let (r, factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+        let (mut r, mut factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
         // Counted before the verdict: a rejected step's iterations were run.
         *newton_iters += r.iterations as u64;
+        // LINEXP4: a polished partition holding a winding and a junction
+        // polishes on until its last linear solve moves nothing by more than
+        // `POLISH_SETTLED`, instead of Newton's one polish. Newton passes an
+        // iterate within 1 uV + 1e-3 |v| of the last, and one polish leaves
+        // the junction's law current at the iterate `0.5 I / (n Vt)^2 dx^2`
+        // off the linearised current the winding's end current balanced
+        // (`dx` the polish's move): the supply's current, the KCL sum of the
+        // published readings at its node, carried that residual where the
+        // truth is the junction's leakage (a freewheel's supply read 1.2e-8 A
+        // against 1.9e-11 A, 12 W0, at 25 us stops; the motor board's 638 W0).
+        // A last move under 0.1 uV leaves under 7.6e-12 A at 1 A through an
+        // n = 1 junction. Polishing to a few ulps instead (`take_cc_step`'s
+        // rule) read the same on every board at 1.25x the motor board's ops.
+        const POLISH_SETTLED: f64 = 1e-7;
+        const POLISH_MORE: u32 = 4;
+        const KERNEL_POLISH_MORE: u32 = 64;
+        if polish_on && r.converged {
+            let more = if shape.kernels.is_some() { KERNEL_POLISH_MORE } else { POLISH_MORE };
+            for _ in 0..more {
+                let (next, f) = newton::solve_keeping_factors_on(n, n, &r.x, true, false, exact.map(|e| e.local), &mut stamp).map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
+                *newton_iters += next.iterations as u64;
+                let moved = next.x.iter().zip(&r.x).any(|(a, b)| (a - b).abs() > POLISH_SETTLED + 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0));
+                (r.x, factors) = (next.x, f);
+                if !moved {
+                    break;
+                }
+            }
+        }
         if linear || r.converged {
             result = Some((r, factors));
             break;
@@ -4187,6 +4228,9 @@ struct Partition {
     /// the same form, for [`ExactCommit`].
     #[cfg(test)]
     pend_mid: MidHalf,
+    /// LINEXP: the exact step's system, keyed by its assembled matrix
+    /// (derived: rebuilt bit-identically, so not snapshotted).
+    linexp: Option<Box<linexp::ExactSys>>,
 }
 
 #[cfg(test)]
@@ -4313,6 +4357,7 @@ impl Partition {
             pend_dense: PendDense::default(),
             #[cfg(test)]
             pend_mid: (None, Vec::new()),
+            linexp: None,
         }
     }
 }
@@ -8272,6 +8317,36 @@ impl SteppedSolver {
                 h = h.min(c);
             }
         }
+        // LINEXP: a linear partition holding a winding, with no IC pin, watch
+        // or hold on it, steps exactly to its horizon (`linexp`); the error
+        // controller has nothing to hold. Anything else, or a system the
+        // exact step declines, takes the trapezoid below.
+        let linexp_h = H_MAX.min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
+        let linexp_ok = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len())
+            && part.watches.is_empty()
+            && !part.regimes
+            && !held_here
+            && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        let linexp_h = if linexp_ok {
+            let reach = linexp::ramp_reach(&part.shape, &ic_ctx.bnd, ic_ctx.ramps, part.t);
+            if reach > H_MIN { linexp_h.min(reach) } else { linexp_h }
+        } else {
+            linexp_h
+        };
+        let mut linexp_step = if linexp_ok { linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, linexp_h, &part.vc) } else { None };
+        // LINEXP5: a partition holding a winding and a junction, with no IC
+        // pin, watch or hold on it, tries the exponential Rosenbrock-Euler
+        // step (`linexp::attempt_rosenbrock`) at the controller's `h` first,
+        // shortened on its end defect; a declined step (a junction switching
+        // inside it, a moving boundary) takes the trapezoid pair below.
+        let mut rosenbrock_ok = !linexp_ok
+            && part.watches.is_empty()
+            && !part.regimes
+            && !held_here
+            && linexp::rosenbrock_qualifies(&part.shape, &ic_ctx, part.vc.len())
+            && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        let mut rosenbrock_taken = false;
+        let mut rosenbrock_tries = 0;
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
         #[cfg(test)]
@@ -8324,6 +8399,45 @@ impl SteppedSolver {
                 }
             }
             loop {
+                if let Some((step, mid)) = linexp_step.take() {
+                    h = linexp_h;
+                    ratio = 0.0;
+                    accepted = step;
+                    half = Some(mid);
+                    growth = Some(0.0);
+                    break;
+                }
+                #[cfg(test)]
+                if fixed_h.is_some() {
+                    rosenbrock_ok = false;
+                }
+                if rosenbrock_ok {
+                    match linexp::attempt_rosenbrock(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, h, &vc0, &x0, &mut part.newton_iterations) {
+                        // LINEXP6: at the floor there is no smaller step, so the
+                        // Rosenbrock step is taken there as the pair is (R78 (a)):
+                        // the freewheel's knee (its diode handing the winding
+                        // current to the core-loss path, a 20 ns decay) crawled
+                        // at the floor through a rejected Rosenbrock step and a
+                        // pair per step, 18 pairs a period on the motor.
+                        Some((step, r)) if r <= 1.0 || h <= H_MIN * 1.01 => {
+                            #[cfg(test)]
+                            linexp::ROSENBROCK_STEPS.with(|c| c.set(c.get() + 1));
+                            ratio = r;
+                            accepted = step;
+                            half = None;
+                            growth = None;
+                            rosenbrock_taken = true;
+                            break;
+                        }
+                        Some((_, r)) => {
+                            h = (h * next_step_factor(r, Method::Be).clamp(0.2, 0.9)).max(H_MIN);
+                            rosenbrock_tries += 1;
+                            rosenbrock_ok = rosenbrock_tries < 4;
+                            continue;
+                        }
+                        None => rosenbrock_ok = false,
+                    }
+                }
                 #[cfg(test)]
                 DOUBLING_TRIALS.with(|c| c.set(c.get() + 1));
                 let attempt = if holding && held_table.get().is_none() {
@@ -8430,6 +8544,16 @@ impl SteppedSolver {
             part.changing = ratio * (H_MAX / h).powi(order_exp) > QUIET_FRACTION;
         }
         part.h = (h * next_step_factor(growth.unwrap_or(ratio), if trb { Method::Trap } else { method })).clamp(H_MIN, if part.changing { ACTIVE_H_MAX } else { H_MAX });
+        // LINEXP5: the Rosenbrock step is order 1 in its defect.
+        if rosenbrock_taken {
+            part.h = (h * next_step_factor(ratio, Method::Be)).clamp(H_MIN, if part.changing { ACTIVE_H_MAX } else { H_MAX });
+            // LINEXP6: no growth straight after a rejection (Hairer's
+            // `facmax = 1`): the motor's freewheel alternated a grown step,
+            // its rejection and the shortened step.
+            if rosenbrock_tries > 0 {
+                part.h = part.h.min(h);
+            }
+        }
         // EDGE: the next step is held to the allowance of every crossing its
         // watched nodes approach (`crossing_time_ratio`): `h` scaled by the
         // ratio's `-1/p` power. A cap, never a rejection, and never below
@@ -9558,7 +9682,15 @@ fn attempt_step(
     }
     let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
     let _polish_guard = PolishGuard;
-    POLISH.with(|f| f.set(junction_partition && junction_check_mode().0 & 20 == 4));
+    // LINEXP5: a trapezoid partition (the trapezoid integration option)
+    // holding a winding and a junction is polished as a junction partition
+    // is (`solve_step_noting`'s LINEXP4 loop). Unpolished, Newton's last
+    // iterate left the junction's law current off the linearised current the
+    // winding balanced, and the supply's current, the KCL sum at its node,
+    // carried it: a freewheel's supply read 8.8e-5 A at 25 us stops and
+    // 1.1e-7 A at 0.25 us stops against the diode's 1.9e-11 A leakage.
+    let winding_junction_trap = trap_run && ic_ctx.cc.is_none() && shape.iterates() && (!shape.inductors.is_empty() || !shape.coupled.is_empty());
+    POLISH.with(|f| f.set((junction_partition || winding_junction_trap) && junction_check_mode().0 & 20 == 4));
     let coarse = take_step(shape, live_params, h, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0 + h)?;
     // W3-D1f: a junction partition's TR-BDF2 pair is TR-BDF2 in both halves.
     // `take_step` keeps a step of h <= 2.01 H_MIN plain, so a pair of h up to
@@ -11690,6 +11822,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_mid, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.linexp, w); }
         n
     }
 }

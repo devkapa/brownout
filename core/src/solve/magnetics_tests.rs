@@ -1153,3 +1153,211 @@ fn a_secondarys_decaying_tail_stays_within_w0_at_host_horizons() {
     }
 }
 
+
+/// LINEXP: the series RLC ringdown above read at 160 instants over its first
+/// eight half periods, the capacitor's voltage and the winding's current, each
+/// within W0 of the closed form (a phase error now costs at the zero
+/// crossings too), in about one exact step per host stop.
+#[test]
+fn a_series_rlc_ringdown_is_within_w0_at_every_host_stop_in_one_step_each() {
+    for options in [Options::default(), trap()] {
+        let mut p = program(3, vec![capacitor(0, 1, 0, 1e-6), resistor(1, 1, 2, 10.0), inductor(2, 2, 0, 1e-3, 0.0, 0.0)], options);
+        p.carry = carried_charge(0, 5.0);
+        let mut e = Engine::load(&p).unwrap();
+        let (alpha, w0) = (10.0 / (2.0 * 1e-3), 1.0 / (1e-3f64 * 1e-6).sqrt());
+        let wd = (w0 * w0 - alpha * alpha).sqrt();
+        let v = |t: f64| 5.0 * (-alpha * t).exp() * ((wd * t).cos() + alpha / wd * (wd * t).sin());
+        let i = |t: f64| 1e-6 * 5.0 * (w0 * w0 / wd) * (-alpha * t).exp() * (wd * t).sin();
+        let span = 8.0 * std::f64::consts::PI / wd;
+        let steps0 = e.stat(10);
+        let (mut wv, mut wi) = (0.0f64, 0.0f64);
+        for k in 1..=160 {
+            let t = k as f64 * span / 160.0;
+            e.advance(t).unwrap();
+            wv = wv.max((e.voltages()[1] - v(t)).abs() / (100e-6 + 1e-3 * v(t).abs()));
+            wi = wi.max((e.currents()[2] - i(t)).abs() / (1e-9 + 1e-3 * i(t).abs()));
+        }
+        let steps = e.stat(10) - steps0;
+        eprintln!("RLC every stop, integration {}: worst V {wv:.4} W0, I {wi:.4} W0, {steps} steps", options.integration);
+        assert!(wv <= 1.0 && wi <= 1.0, "integration {}: V {wv:.3} W0, I {wi:.3} W0", options.integration);
+        assert!(steps <= 170.0, "integration {}: {steps} steps for 160 stops", options.integration);
+    }
+}
+
+/// LINEXP: a 1 kHz, 1 V sine into 100 ohm and 10 mH from rest: the winding's
+/// current is `A / |Z| (sin(wt - phi) + sin(phi) e^(-t / tau))`, held to W0 at
+/// 200 host stops over 5 ms, in about one exact step per stop.
+#[test]
+fn a_sine_driven_rl_is_within_w0_of_its_closed_form_at_every_host_stop() {
+    for options in [Options::default(), trap()] {
+        let p = program(3, vec![sine_source(0, 1), resistor(1, 1, 2, 100.0), inductor(2, 2, 0, 10e-3, 0.0, 0.0)], options);
+        let mut e = Engine::load(&p).unwrap();
+        let (r, l, w) = (100.0, 10e-3, 2.0 * std::f64::consts::PI * 1000.0);
+        let (z, phi, tau) = ((r * r + w * w * l * l).sqrt(), (w * l / r).atan(), l / r);
+        let i = |t: f64| ((w * t - phi).sin() + phi.sin() * (-t / tau).exp()) / z;
+        let steps0 = e.stat(10);
+        let mut wi = (0.0f64, 0.0f64);
+        for k in 1..=200 {
+            let t = k as f64 * 25e-6;
+            e.advance(t).unwrap();
+            let rr = (e.currents()[2] - i(t)).abs() / (1e-9 + 1e-3 * i(t).abs());
+            if rr > wi.0 {
+                wi = (rr, t);
+            }
+        }
+        let steps = e.stat(10) - steps0;
+        eprintln!("sine RL, integration {}: worst I {:.4} W0 at {:e}, {steps} steps", options.integration, wi.0, wi.1);
+        assert!(wi.0 <= 1.0, "integration {}: I {:.3} W0 at {:e}", options.integration, wi.0, wi.1);
+        assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
+    }
+}
+
+/// A `signal_gen` of `shape` (amplitude, frequency) on `node`, as [`sine_source`].
+fn wave_source(ci: usize, node: usize, shape: u32, amp: f64, f: f64) -> Device {
+    use crate::kinds::signal_gen_param as sg;
+    let mut d = sine_source(ci, node);
+    d.params[sg::WAVEFORM] = shape as f64;
+    d.params[sg::AMPLITUDE] = amp;
+    d.params[sg::FREQUENCY] = f;
+    d
+}
+
+/// The worst W0 of winding `l`'s current against `want` at 200 host stops
+/// over 5 ms, with the stepped steps taken.
+fn winding_current_w0(p: &Program, l: usize, want: &dyn Fn(f64) -> f64) -> (f64, f64, f64) {
+    let mut e = Engine::load(p).unwrap();
+    let steps0 = e.stat(10);
+    let mut wi = (0.0f64, 0.0f64);
+    for k in 1..=200 {
+        let t = k as f64 * 25e-6;
+        e.advance(t).unwrap();
+        let rr = (e.currents()[l] - want(t)).abs() / (1e-9 + 1e-3 * want(t).abs());
+        if rr > wi.0 {
+            wi = (rr, t);
+        }
+    }
+    (wi.0, wi.1, e.stat(10) - steps0)
+}
+
+/// LINEXP2: two sines (1 V at 1 kHz, 0.5 V at 3 kHz) into one 10 mH winding
+/// through 200 ohm each: the current is the sum of each source's closed form
+/// through the 100 ohm Thevenin resistance, held to W0 at 200 host stops in
+/// about one exact step per stop.
+#[test]
+fn two_sines_driving_one_winding_are_within_w0_of_the_closed_form_in_one_step_per_stop() {
+    use crate::kinds::signal_gen_param::SHAPE_SINE;
+    for options in [Options::default(), trap()] {
+        let devs = vec![sine_source(0, 1), wave_source(1, 3, SHAPE_SINE, 0.5, 3000.0), resistor(2, 1, 2, 200.0), resistor(3, 3, 2, 200.0), inductor(4, 2, 0, 10e-3, 0.0, 0.0)];
+        let (r, l) = (100.0, 10e-3);
+        let part = |a: f64, w: f64, t: f64| {
+            let (z, phi) = ((r * r + w * w * l * l).sqrt(), (w * l / r).atan());
+            0.5 * a / z * ((w * t - phi).sin() + phi.sin() * (-t * r / l).exp())
+        };
+        let tau = 2.0 * std::f64::consts::PI;
+        let want = |t: f64| part(1.0, tau * 1000.0, t) + part(0.5, tau * 3000.0, t);
+        let (wi, at, steps) = winding_current_w0(&program(4, devs, options), 4, &want);
+        eprintln!("two sines, integration {}: worst I {wi:.4} W0 at {at:e}, {steps} steps", options.integration);
+        assert!(wi <= 1.0, "integration {}: I {wi:.3} W0 at {at:e}", options.integration);
+        assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
+    }
+}
+
+/// LINEXP2: a 1 kHz sine and a 300 Hz triangle into one winding, as above:
+/// the circuit is linear, so the current is the sum of the two one-source
+/// runs (each a path the tests above hold to its closed form); within W0 of
+/// that sum at every stop, in about one exact step per stop and corner.
+#[test]
+fn a_sine_plus_a_triangle_into_one_winding_is_the_sum_of_each_alone_in_one_step_per_stop() {
+    use crate::kinds::signal_gen_param::SHAPE_TRIANGLE;
+    for options in [Options::default(), trap()] {
+        let rest = || vec![resistor(2, 1, 2, 200.0), resistor(3, 3, 2, 200.0), inductor(4, 2, 0, 10e-3, 0.0, 0.0)];
+        let with = |a: Device, b: Device| program(4, [vec![a, b], rest()].concat(), options);
+        let tri = || wave_source(1, 3, SHAPE_TRIANGLE, 0.5, 300.0);
+        let alone = |p: Program| {
+            let mut e = Engine::load(&p).unwrap();
+            (1..=200).map(|k| { e.advance(k as f64 * 25e-6).unwrap(); e.currents()[4] }).collect::<Vec<f64>>()
+        };
+        let (a, b) = (alone(with(sine_source(0, 1), source(1, 3, 0, 0.0))), alone(with(source(0, 1, 0, 0.0), tri())));
+        let want = |t: f64| { let k = (t / 25e-6).round() as usize - 1; a[k] + b[k] };
+        let (wi, at, steps) = winding_current_w0(&with(sine_source(0, 1), tri()), 4, &want);
+        eprintln!("sine + triangle, integration {}: worst I {wi:.4} W0 at {at:e}, {steps} steps", options.integration);
+        assert!(wi <= 1.0, "integration {}: I {wi:.3} W0 at {at:e}", options.integration);
+        assert!(steps <= 220.0, "integration {}: {steps} steps for 200 stops", options.integration);
+    }
+}
+
+/// LINEXP4: a winding freewheeling through a junction. 6 V -> 2 mH (5 ohm,
+/// 100 kohm core loss) -> node 2 -> 10 ohm -> ground behind a switch, a diode
+/// from node 2 back to the supply. The switch opens at 1 ms (7.5 tau of the
+/// 15 ohm loop, 0.4 A in the winding), and the winding's current then
+/// circulates through the diode: the supply's current is the KCL sum at its
+/// node of what the winding, its core loss and the diode publish, about the
+/// diode's leakage. Read every 25 us to 3 ms, every published current and
+/// voltage is within W0 of the same circuit read every 0.25 us under the
+/// default integration (whose short steps start each Newton solve at the
+/// answer). LINEXP5: under either integration option, and the trapezoid's
+/// own 0.25 us run is within W0 of that reference too.
+#[test]
+fn a_winding_freewheeling_through_a_diode_publishes_currents_that_sum_at_every_stop() {
+    let diode = || dev(kinds::DIODE, 2, &[2, 1], vec![0.7, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    let board = |options| program(4, vec![source(0, 1, 0, 6.0), inductor(1, 1, 2, 2e-3, 5.0, 1e5), diode(), resistor(3, 2, 3, 10.0), dev(kinds::SWITCH, 4, &[3, 0], vec![1.0])], options);
+    let stop = |k: usize| k as f64 * 25e-6;
+    let open = |e: &mut Engine, k: usize| {
+        if stop(k) > 1e-3 && stop(k - 1) <= 1e-3 {
+            e.set_params(&[(4, 0, 0.0)]).unwrap();
+        }
+    };
+    // The reference: the default integration's step pair read every 0.25 us
+    // (LINEXP5: not the Rosenbrock step under test).
+    let mut r = Engine::load(&board(Options::default())).unwrap();
+    crate::solve::stepped::rosenbrock_seam(true);
+    let reference: Vec<(Vec<f64>, Vec<f64>)> = (1..=120)
+        .map(|k| {
+            open(&mut r, k);
+            advance_fine(&mut r, stop(k), 0.25e-6);
+            (r.currents()[..5].to_vec(), r.voltages()[..4].to_vec())
+        })
+        .collect();
+    crate::solve::stepped::rosenbrock_seam(false);
+    let worst_of = |e: &mut Engine, dt: Option<f64>| {
+        let (mut worst, mut at) = (0.0f64, (0.0, ""));
+        for k in 1..=120 {
+            open(e, k);
+            match dt {
+                Some(dt) => advance_fine(e, stop(k), dt),
+                None => e.advance(stop(k)).unwrap(),
+            }
+            let (ri, rv) = &reference[k - 1];
+            for (d, name) in ["V1", "L1", "D1", "R1", "S1"].iter().enumerate() {
+                let (got, want) = (e.currents()[d], ri[d]);
+                let w = (got - want).abs() / (1e-9 + 1e-3 * want.abs());
+                if w > worst {
+                    (worst, at) = (w, (stop(k), *name));
+                }
+            }
+            for n in 1..4 {
+                let (got, want) = (e.voltages()[n], rv[n]);
+                let w = (got - want).abs() / (100e-6 + 1e-3 * want.abs());
+                if w > worst {
+                    (worst, at) = (w, (stop(k), "node"));
+                }
+            }
+        }
+        (worst, at)
+    };
+    let mut runs = Vec::new();
+    for options in [Options::default(), trap()] {
+        let (worst, at) = worst_of(&mut Engine::load(&board(options)).unwrap(), None);
+        runs.push((format!("integration {} at 25 us stops", options.integration), worst, at));
+    }
+    let (worst, at) = worst_of(&mut Engine::load(&board(trap())).unwrap(), Some(0.25e-6));
+    runs.push(("integration 1 at 0.25 us".to_string(), worst, at));
+    let rosenbrock = crate::solve::stepped::rosenbrock_seam(false);
+    eprintln!("freewheel: {rosenbrock} Rosenbrock steps");
+    for (what, worst, at) in &runs {
+        eprintln!("freewheel, {what}: worst {worst:.3} W0 on {} at {:e}", at.1, at.0);
+    }
+    for (what, worst, at) in &runs {
+        assert!(*worst <= 1.0, "{what}: {worst:.3} W0 on {} at {:e}", at.1, at.0);
+    }
+}

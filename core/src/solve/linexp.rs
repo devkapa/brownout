@@ -1,0 +1,747 @@
+//! LINEXP: the exact step of a linear stepped partition holding a winding.
+//!
+//! Between source edges such a partition (resistors, switch contacts, Norton
+//! and fixed sources, capacitors with or without esr, windings and coupled
+//! pairs; no junction, kernel, thermistor, IC pin, rail or crossing watch) is
+//! `s' = A s + b(t)` in its states `s` (the engine's `vc` layout: capacitor
+//! voltages, winding currents, coupled pair currents), with `b` affine in the
+//! boundary nodes. Its solution over a step is exact: the certified modal
+//! kernel ([`crate::solve::modal`], EXSTEP slice 1) for a constant or ramping
+//! boundary, and the same plus the sine's closed-form particular solution for
+//! a running sine. The trapezoid needed about 100 steps per falling edge to
+//! hold a decay within W0 (P0MAG5); this takes one step per source edge or
+//! host stop.
+//!
+//! The system is read from the engine's own linear stamps
+//! ([`crate::solve::linear_elements`], the node shunts) with each state as
+//! its companion's `h -> 0` limit: a winding is a current source of its own
+//! current, a capacitor with esr is `1 / esr` behind its voltage, an esr-0
+//! capacitor an MNA voltage branch. `A` is the derivative at unit states with
+//! the boundary at zero and every injection off; `b(t)` the derivative at
+//! zero states with the boundary at `t`. The assembled matrix is the cache
+//! key: a switch flip or live edit changes it, and a declined system (the
+//! modal kernel cannot certify it, a C-loop leaves the matrix singular) is
+//! remembered so the trapezoid takes it.
+use super::*;
+use crate::lu::lu_factor;
+use crate::solve::modal::{self, Modal, Workspace};
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the trapezoid path for every partition (fail-first runs).
+    pub(super) static LINEXP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test seam: exact steps taken.
+    pub(super) static LINEXP_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One partition's cached system.
+#[derive(Debug, Clone)]
+pub(super) struct ExactSys {
+    /// The assembled `big x big` matrix the rest was built from.
+    key: Vec<f64>,
+    size: usize,
+    big: usize,
+    n: usize,
+    lu: Option<LuFactorization>,
+    /// `big x n`, column `k` the unknowns at unit state `k` (boundary zero).
+    xs: Vec<f64>,
+    /// `n x n`, row-major.
+    a: Vec<f64>,
+    modal: Option<Modal>,
+    ws: Option<Workspace>,
+    /// The sines' particular solutions `(w, beta, Re P, Im P)`, `(jwI - A) P = beta`
+    /// (at most [`SINE_CACHE`]).
+    sines: Vec<(f64, Vec<f64>, Vec<f64>, Vec<f64>)>,
+    /// Per moving boundary node, `db / du` (the system is affine in the boundary).
+    betas: Vec<(usize, Vec<f64>)>,
+}
+
+/// The most particular solutions kept per system.
+const SINE_CACHE: usize = 4;
+
+/// How the boundary moves over a step.
+enum Drive {
+    /// Constant or a straight line (every ramp's span covers the step).
+    Line,
+    /// One or more running sines, with or without straight ramps: the sine
+    /// nodes as `(node, source, sign)` and the ramping nodes.
+    Waves { sines: Vec<(usize, usize, f64)>, lines: Vec<usize> },
+}
+
+/// The shape and context half of qualification (the plan adds watches, IC
+/// pins and holds): a linear partition holding a winding, off every rail.
+pub(super) fn qualifies(shape: &DynShape, ic_ctx: &IcStampCtx, n_states: usize) -> bool {
+    #[cfg(test)]
+    if LINEXP_OFF.with(|f| f.get()) || std::env::var_os("LINEXP_OFF").is_some() {
+        return false;
+    }
+    let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
+    (!shape.inductors.is_empty() || !shape.coupled.is_empty())
+        && !shape.iterates()
+        && shape.junctions.is_empty()
+        && shape.kernels.is_none()
+        && shape.thermistors.is_empty()
+        && n == n_states
+        && n <= modal::MAX_N
+        && ic_ctx.cc.is_none()
+        && ic_ctx.rail.is_none()
+        && ic_ctx.exact.is_none()
+        && !ic_ctx.iterated
+        && !ic_ctx.free_supply
+        && !ic_ctx.keep_lu
+        && ic_ctx.bnd.ext.is_none()
+        && ic_ctx.bnd.lin.is_none()
+}
+
+fn ideal_slots(shape: &DynShape, size: usize) -> Vec<Option<usize>> {
+    let mut next = size;
+    shape
+        .capacitors
+        .iter()
+        .map(|c| {
+            (c.esr == 0.0).then(|| {
+                next += 1;
+                next - 1
+            })
+        })
+        .collect()
+}
+
+fn winding_dcr(r: f64) -> f64 {
+    if r.is_finite() { r.max(0.0) } else { 0.0 }
+}
+
+/// The network at an instant: `mat y = rhs` with the states `s` as their
+/// companions' `h -> 0` limits. `inj` false leaves the sources' own
+/// injections out (the homogeneous solves).
+#[allow(clippy::too_many_arguments)]
+fn assemble(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, size: usize, big: usize, ideal: &[Option<usize>], s: &[f64], inj: bool, mat: &mut [f64], rhs: &mut [f64]) {
+    assemble_with(shape, Lin::Live(live_params), bnd, size, big, ideal, s, inj, mat, rhs);
+}
+
+/// A linear element's branch, `(pin_a, pin_b, g, injection)`, as
+/// `solve::linear_elements` hands it.
+type Branch = (DynPin, DynPin, f64, f64);
+
+/// Where [`assemble_with`] reads the linear elements: walked from the live
+/// parameters, or collected once for a step (LINEXP6: the Rosenbrock step
+/// assembles eight to twelve times over one set of parameters, and each walk
+/// allocated every device's stamp and looked its parameters up).
+enum Lin<'a> {
+    Live(&'a HashMap<usize, Vec<f64>>),
+    Pre(&'a [Branch]),
+}
+
+fn branches(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>) -> Vec<Branch> {
+    let mut out = Vec::new();
+    crate::solve::linear_elements(shape, live_params, |pa, pb, g, i| out.push((*pa, *pb, g, i)));
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_with(shape: &DynShape, lin: Lin<'_>, bnd: &Bnd, size: usize, big: usize, ideal: &[Option<usize>], s: &[f64], inj: bool, mat: &mut [f64], rhs: &mut [f64]) {
+    mat.iter_mut().for_each(|v| *v = 0.0);
+    rhs.iter_mut().for_each(|v| *v = 0.0);
+    for l in 0..shape.n {
+        mat[l * big + l] += crate::solve::static_part::NODE_RSHUNT_G;
+    }
+    match lin {
+        Lin::Live(live_params) => crate::solve::linear_elements(shape, live_params, |pa, pb, g, i| stamp_two_terminal(big, mat, rhs, pa, pb, g, if inj { i } else { 0.0 }, bnd)),
+        Lin::Pre(list) => list.iter().for_each(|(pa, pb, g, i)| stamp_two_terminal(big, mat, rhs, pa, pb, *g, if inj { *i } else { 0.0 }, bnd)),
+    }
+    for (k, cap) in shape.capacitors.iter().enumerate() {
+        let (pa, pb) = (&cap.pins[0], &cap.pins[1]);
+        match ideal[k] {
+            None => {
+                let g = 1.0 / cap.esr;
+                stamp_two_terminal(big, mat, rhs, pa, pb, g, -g * s[k], bnd);
+            }
+            Some(r) => {
+                match bnd.local(pa) {
+                    Some(la) => {
+                        mat[la * big + r] += 1.0;
+                        mat[r * big + la] += 1.0;
+                    }
+                    None => rhs[r] -= bnd.get(pa.node),
+                }
+                match bnd.local(pb) {
+                    Some(lb) => {
+                        mat[lb * big + r] -= 1.0;
+                        mat[r * big + lb] -= 1.0;
+                    }
+                    None => rhs[r] += bnd.get(pb.node),
+                }
+                rhs[r] += s[k];
+            }
+        }
+    }
+    let nc = shape.capacitors.len();
+    for (k, ind) in shape.inductors.iter().enumerate() {
+        stamp_two_terminal(big, mat, rhs, &ind.pins[0], &ind.pins[1], 0.0, s[nc + k], bnd);
+    }
+    let nl = nc + shape.inductors.len();
+    for (k, m) in shape.coupled.iter().enumerate() {
+        stamp_two_terminal(big, mat, rhs, &m.pins[0], &m.pins[1], 0.0, s[nl + 2 * k], bnd);
+        stamp_two_terminal(big, mat, rhs, &m.pins[2], &m.pins[3], 0.0, s[nl + 2 * k + 1], bnd);
+    }
+    let _ = size;
+}
+
+/// `ds / dt` from the solved unknowns `y` and the states `s`, and the step's
+/// `i` slots (a capacitor's series current, a winding's terminal voltage).
+fn derive(shape: &DynShape, bnd: &Bnd, size: usize, ideal: &[Option<usize>], y: &[f64], s: &[f64], ds: &mut [f64], iout: &mut [f64]) {
+    let across = |pa: &DynPin, pb: &DynPin| pin_voltage(pa, &y[..size], bnd) - pin_voltage(pb, &y[..size], bnd);
+    for (k, cap) in shape.capacitors.iter().enumerate() {
+        let i = match ideal[k] {
+            None => (across(&cap.pins[0], &cap.pins[1]) - s[k]) / cap.esr,
+            Some(r) => y[r],
+        };
+        ds[k] = i / cap.c;
+        iout[k] = i;
+    }
+    let nc = shape.capacitors.len();
+    for (k, ind) in shape.inductors.iter().enumerate() {
+        use crate::kinds::inductor_param::{DCR, L};
+        let v = across(&ind.pins[0], &ind.pins[1]);
+        ds[nc + k] = (v - winding_dcr(ind.params[DCR]) * s[nc + k]) / ind.params[L].max(1e-30);
+        iout[nc + k] = v;
+    }
+    let nl = nc + shape.inductors.len();
+    for (k, m) in shape.coupled.iter().enumerate() {
+        use crate::kinds::coupled_param::{DCR1, DCR2, L1, L2};
+        let slot = nl + 2 * k;
+        let (v1, v2) = (across(&m.pins[0], &m.pins[1]), across(&m.pins[2], &m.pins[3]));
+        let e1 = v1 - winding_dcr(m.params[DCR1]) * s[slot];
+        let e2 = v2 - winding_dcr(m.params[DCR2]) * s[slot + 1];
+        let (l1, l2, mm) = (m.params[L1].max(1e-12), m.params[L2].max(1e-12), passives::coupled_mutual(&m.params));
+        let det = l1 * l2 - mm * mm;
+        ds[slot] = (l2 * e1 - mm * e2) / det;
+        ds[slot + 1] = (l1 * e2 - mm * e1) / det;
+        iout[slot] = v1;
+        iout[slot + 1] = v2;
+    }
+}
+
+impl ExactSys {
+    fn build(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd) -> ExactSys {
+        let mut sys = ExactSys { key, size, big, n, lu: None, xs: vec![0.0; big * n], a: vec![0.0; n * n], modal: None, ws: None, sines: Vec::new(), betas: Vec::new() };
+        let Ok(lu) = lu_factor(sys.key.clone(), big) else { return sys };
+        let (mut mat, mut rhs) = (vec![0.0; big * big], vec![0.0; big]);
+        let (mut e, mut ds, mut io) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        for k in 0..n {
+            e.iter_mut().for_each(|v| *v = 0.0);
+            e[k] = 1.0;
+            assemble(shape, live_params, zero, size, big, ideal, &e, false, &mut mat, &mut rhs);
+            if lu.solve(&mut rhs).is_err() {
+                return sys;
+            }
+            derive(shape, zero, size, ideal, &rhs, &e, &mut ds, &mut io);
+            for r in 0..big {
+                sys.xs[r * n + k] = rhs[r];
+            }
+            for r in 0..n {
+                sys.a[r * n + k] = ds[r];
+            }
+        }
+        if !sys.a.iter().chain(&sys.xs).all(|v| v.is_finite()) {
+            return sys;
+        }
+        let mut eye = vec![0.0; n * n];
+        (0..n).for_each(|k| eye[k * n + k] = 1.0);
+        if let Ok(md) = modal::decompose(&sys.a, &eye, n, n) {
+            sys.ws = Some(md.workspace());
+            sys.modal = Some(md);
+            sys.lu = Some(lu);
+        }
+        sys
+    }
+
+    /// The unknowns at zero states and the forcing `b(t)` at `bnd`.
+    fn instant(&self, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, ideal: &[Option<usize>]) -> Option<(Vec<f64>, Vec<f64>)> {
+        let (mut mat, mut y) = (vec![0.0; self.big * self.big], vec![0.0; self.big]);
+        let zeros = vec![0.0; self.n];
+        assemble(shape, live_params, bnd, self.size, self.big, ideal, &zeros, true, &mut mat, &mut y);
+        self.lu.as_ref()?.solve(&mut y).ok()?;
+        let (mut b, mut io) = (vec![0.0; self.n], vec![0.0; self.n]);
+        derive(shape, bnd, self.size, ideal, &y, &zeros, &mut b, &mut io);
+        b.iter().all(|v| v.is_finite()).then_some((y, b))
+    }
+
+    /// The step's result at states `s` from the instant's zero-state unknowns `y0`.
+    fn result(&self, shape: &DynShape, bnd: &Bnd, ideal: &[Option<usize>], y0: &[f64], s: Vec<f64>) -> StepResult {
+        let n = self.n;
+        let mut y = y0.to_vec();
+        for (r, yr) in y.iter_mut().enumerate() {
+            *yr += (0..n).map(|k| self.xs[r * n + k] * s[k]).sum::<f64>();
+        }
+        let (mut ds, mut i) = (vec![0.0; n], vec![0.0; n]);
+        derive(shape, bnd, self.size, ideal, &y, &s, &mut ds, &mut i);
+        y.truncate(self.size);
+        StepResult { x: y, vc: s, i, lu: None, u: None, rail_q: None, stage: None, two: None, own: None, rail_gain: None, fine_end: None }
+    }
+
+    /// `(jwI - A) P = beta` as a real `2n` system, cached per `w` and `beta`.
+    fn particular(&mut self, w: f64, beta: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+        for (cw, cb, pr, pi) in &self.sines {
+            if cw.to_bits() == w.to_bits() && cb.iter().zip(beta).all(|(a, b)| a.to_bits() == b.to_bits()) {
+                return Some((pr.clone(), pi.clone()));
+            }
+        }
+        let n = self.n;
+        let m = 2 * n;
+        let mut k = vec![0.0; m * m];
+        for r in 0..n {
+            for c in 0..n {
+                k[r * m + c] = -self.a[r * n + c];
+                k[(n + r) * m + n + c] = -self.a[r * n + c];
+            }
+            k[r * m + n + r] = -w;
+            k[(n + r) * m + r] = w;
+        }
+        let mut rhs = vec![0.0; m];
+        rhs[..n].copy_from_slice(beta);
+        let sol = crate::lu::solve(k, m, rhs).ok()?;
+        if !sol.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let (pr, pi) = (sol[..n].to_vec(), sol[n..].to_vec());
+        if self.sines.len() >= SINE_CACHE {
+            self.sines.clear();
+        }
+        self.sines.push((w, beta.to_vec(), pr.clone(), pi.clone()));
+        Some((pr, pi))
+    }
+
+    /// `db / du` for boundary node `node`: the zero-state derivative at that
+    /// node 1 V and every other boundary node 0, less all at 0. Cached.
+    fn node_beta(&mut self, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ideal: &[Option<usize>], n_values: usize, node: usize) -> Option<Vec<f64>> {
+        if let Some((_, b)) = self.betas.iter().find(|(k, _)| *k == node) {
+            return Some(b.clone());
+        }
+        let mut u = vec![0.0; n_values];
+        let (_, b0) = self.instant(shape, live_params, &Bnd::new(&u), ideal)?;
+        *u.get_mut(node)? = 1.0;
+        let (_, b1) = self.instant(shape, live_params, &Bnd::new(&u), ideal)?;
+        let beta: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| e - s).collect();
+        self.betas.push((node, beta.clone()));
+        Some(beta)
+    }
+}
+
+/// Every boundary node a stamp of the partition reads.
+fn boundary_nodes(shape: &DynShape, bnd: &Bnd) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut add = |p: &DynPin| {
+        if bnd.local(p).is_none() && !out.contains(&p.node) {
+            out.push(p.node);
+        }
+    };
+    shape.stamped.iter().for_each(|s| s.pins.iter().for_each(&mut add));
+    shape.capacitors.iter().for_each(|c| c.pins.iter().for_each(&mut add));
+    shape.inductors.iter().for_each(|l| l.pins.iter().for_each(&mut add));
+    shape.coupled.iter().for_each(|m| m.pins.iter().for_each(&mut add));
+    out
+}
+
+fn drive_over(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, t0: f64, t1: f64) -> Option<Drive> {
+    let Some(ramps) = ramps.filter(|r| r.any_ramping()) else { return Some(Drive::Line) };
+    let (mut lines, mut sines) = (Vec::new(), Vec::new());
+    for node in boundary_nodes(shape, bnd) {
+        if !ramps.ramping.get(node).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some((w, sign)) = ramps.sine_term(node) {
+            sines.push((node, w, sign));
+            continue;
+        }
+        match ramps.node_ramp_span(node) {
+            Some((_, start, end)) if start <= t0 && t1 <= end + 4.0 * f64::EPSILON * end.abs() => lines.push(node),
+            _ => return None,
+        }
+    }
+    if sines.is_empty() {
+        Some(Drive::Line)
+    } else {
+        Some(Drive::Waves { sines, lines })
+    }
+}
+
+/// How far from `t0` the boundary's running ramps stay straight: the
+/// earliest span end among the ramping boundary nodes (infinite when none
+/// ramps), so the exact step ends at a ramp's corner rather than spanning it.
+pub(super) fn ramp_reach(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, t0: f64) -> f64 {
+    let Some(ramps) = ramps.filter(|r| r.any_ramping()) else { return f64::INFINITY };
+    boundary_nodes(shape, bnd)
+        .into_iter()
+        .filter_map(|node| ramps.node_ramp_span(node))
+        .filter(|&(_, start, end)| start <= t0 && end > t0)
+        .fold(f64::INFINITY, |r, (_, _, end)| r.min(end - t0))
+}
+
+/// The exact step over `[t0, t0 + h]` from the states `s0`, with its mid
+/// point; `None` sends the plan to the trapezoid.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, n_values: usize, t0: f64, h: f64, s0: &[f64]) -> Option<(StepResult, StepResult)> {
+    if !(h > 0.0) || !h.is_finite() {
+        return None;
+    }
+    let size = shape.n;
+    let ideal = ideal_slots(shape, size);
+    let big = size + ideal.iter().flatten().count();
+    let n = s0.len();
+    let zeros = vec![0.0; n_values];
+    let zero = Bnd::new(&zeros);
+    let (mut key, mut rhs) = (vec![0.0; big * big], vec![0.0; big]);
+    assemble(shape, live_params, &zero, size, big, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
+    let hit = cache.as_ref().is_some_and(|c| c.big == big && c.n == n && c.key.iter().zip(&key).all(|(a, b)| a.to_bits() == b.to_bits()));
+    if !hit {
+        *cache = Some(Box::new(ExactSys::build(shape, live_params, key, size, big, n, &ideal, &zero)));
+    }
+    let sys = cache.as_deref_mut()?;
+    sys.modal.as_ref()?;
+    let t1 = t0 + h;
+    let tm = t0 + 0.5 * h;
+    let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
+    let drive = drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t1)?;
+    let (y0a, b0) = sys.instant(shape, live_params, &at(t0), &ideal)?;
+    let (y1, b1) = sys.instant(shape, live_params, &at(t1), &ideal)?;
+    let (ym, bm) = sys.instant(shape, live_params, &at(tm), &ideal)?;
+    let _ = y0a;
+    let (mut s1, mut sm) = (vec![0.0; n], vec![0.0; n]);
+    match drive {
+        Drive::Line => {
+            let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
+            let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
+            md.at(s0, &b0, &du, h, ws, &mut s1).ok()?;
+            md.at(s0, &b0, &du, 0.5 * h, ws, &mut sm).ok()?;
+            // The line through the ends must hold at the mid point (the
+            // boundary really is straight over the step).
+            for k in 0..n {
+                let lin = 0.5 * (b0[k] + b1[k]);
+                if (bm[k] - lin).abs() > 1e-9 * (bm[k].abs() + b0[k].abs() + b1[k].abs()) + 1e-300 {
+                    return None;
+                }
+            }
+        }
+        Drive::Waves { sines, lines } => {
+            use crate::kinds::signal_gen_param::*;
+            let ramps = ic_ctx.ramps?;
+            // b(t) = b0 + du (t - t0) + sum_w beta_w (s_w(t) - s_w(t0)): the
+            // ramps' slopes and each sine source's gain through `db / du`.
+            let mut du = vec![0.0; n];
+            for &node in &lines {
+                let (slope, _) = ramps.node_ramp(node)?;
+                let beta = sys.node_beta(shape, live_params, &ideal, n_values, node)?;
+                du.iter_mut().zip(&beta).for_each(|(d, b)| *d += b * slope);
+            }
+            let mut waves: Vec<(usize, Vec<f64>)> = Vec::new();
+            for &(node, w, sign) in &sines {
+                let beta = sys.node_beta(shape, live_params, &ideal, n_values, node)?;
+                let at_w = match waves.iter().position(|(v, _)| *v == w) {
+                    Some(i) => i,
+                    None => {
+                        waves.push((w, vec![0.0; n]));
+                        waves.len() - 1
+                    }
+                };
+                waves[at_w].1.iter_mut().zip(&beta).for_each(|(g, b)| *g += sign * b);
+            }
+            let mut base = b0.clone();
+            // Each sine: s(t) = off + amp sin(theta(t)), particular solution
+            // y_p = amp (Re P sin theta + Im P cos theta), (jwI - A) P = beta.
+            let mut parts: Vec<(f64, f64, f64, Vec<f64>, Vec<f64>)> = Vec::new();
+            for (w, beta) in &waves {
+                let src = &ramps.sources[*w];
+                let crate::solve::live::Schedule::SignalGen(g) = &src.schedule else { return None };
+                let p = &g.params;
+                let (amp, off, f, phase) = (p[AMPLITUDE], p[OFFSET], p[FREQUENCY], p[PHASE_DEG] * std::f64::consts::PI / 180.0);
+                if !(f > 0.0) || p[WAVEFORM] as u32 != SHAPE_SINE || t0 < p[DELAY] {
+                    return None;
+                }
+                let om = 2.0 * std::f64::consts::PI * f;
+                let v0 = src.value_at(t0);
+                base.iter_mut().zip(beta).for_each(|(c, b)| *c += b * (off - v0));
+                let (pr, pi) = sys.particular(om, beta)?;
+                parts.push((amp, om, phase - om * p[DELAY], pr, pi));
+            }
+            // The decomposition must give the boundary's own b at both ends
+            // and the mid point.
+            for (t, bt) in [(tm, &bm), (t1, &b1)] {
+                for k in 0..n {
+                    let mut rec = b0[k] + du[k] * (t - t0);
+                    for (w, beta) in &waves {
+                        let src = &ramps.sources[*w];
+                        rec += beta[k] * (src.value_at(t) - src.value_at(t0));
+                    }
+                    if (bt[k] - rec).abs() > 1e-9 * (bt[k].abs() + b0[k].abs() + rec.abs()) + 1e-300 {
+                        return None;
+                    }
+                }
+            }
+            let yp = |t: f64| -> Vec<f64> {
+                let mut y = vec![0.0; n];
+                for (amp, om, ph, pr, pi) in &parts {
+                    let th = om * t + ph;
+                    y.iter_mut().enumerate().for_each(|(k, v)| *v += amp * (pr[k] * th.sin() + pi[k] * th.cos()));
+                }
+                y
+            };
+            let z0: Vec<f64> = s0.iter().zip(yp(t0)).map(|(s, p)| s - p).collect();
+            let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
+            md.at(&z0, &base, &du, h, ws, &mut s1).ok()?;
+            md.at(&z0, &base, &du, 0.5 * h, ws, &mut sm).ok()?;
+            s1.iter_mut().zip(yp(t1)).for_each(|(s, p)| *s += p);
+            sm.iter_mut().zip(yp(tm)).for_each(|(s, p)| *s += p);
+        }
+    }
+    if !s1.iter().chain(&sm).all(|v| v.is_finite()) {
+        return None;
+    }
+    #[cfg(test)]
+    LINEXP_STEPS.with(|c| c.set(c.get() + 1));
+    let end = sys.result(shape, &at(t1), &ideal, &y1, s1);
+    let mid = sys.result(shape, &at(tm), &ideal, &ym, sm);
+    Some((end, mid))
+}
+
+/// LINEXP5: whether a partition holding a winding and a junction (or a
+/// kernel) may take the exponential Rosenbrock-Euler step
+/// ([`attempt_rosenbrock`]): as [`qualifies`], with the junctions and kernels
+/// allowed, and no esr-0 capacitor (its MNA branch is not the device stamps'
+/// layout).
+pub(super) fn rosenbrock_qualifies(shape: &DynShape, ic_ctx: &IcStampCtx, n_states: usize) -> bool {
+    #[cfg(test)]
+    if ROSENBROCK_OFF.with(|f| f.get()) || std::env::var_os("ROSENBROCK_OFF").is_some() {
+        return false;
+    }
+    let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
+    (!shape.inductors.is_empty() || !shape.coupled.is_empty())
+        && shape.iterates()
+        && shape.thermistors.is_empty()
+        && shape.capacitors.iter().all(|c| c.esr > 0.0)
+        && n == n_states
+        && n <= modal::MAX_N
+        && ic_ctx.cc.is_none()
+        && ic_ctx.rail.is_none()
+        && ic_ctx.exact.is_none()
+        && !ic_ctx.free_supply
+        && !ic_ctx.keep_lu
+        && ic_ctx.bnd.ext.is_none()
+        && ic_ctx.bnd.lin.is_none()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: no Rosenbrock step (fail-first runs).
+    pub(super) static ROSENBROCK_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test seam: Rosenbrock steps accepted.
+    pub(super) static ROSENBROCK_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The defect's share of W0 per step. P0MAG5 npn boards against the lx4
+/// 0.5 us references (10 s ops): at W0 / 8 the motor read 2.28 W0 (L1, stop
+/// 80) at 104422 Mops; at W0 / 32, 0.975 W0 at 133402 Mops (boost 0.043 W0
+/// at 106645, relay 0.001 at 449).
+const TOL_DIV: f64 = 32.0;
+#[cfg(test)]
+fn tol_div() -> f64 {
+    std::env::var("ROSEN_TOLDIV").ok().and_then(|v| v.parse().ok()).unwrap_or(TOL_DIV)
+}
+#[cfg(not(test))]
+fn tol_div() -> f64 {
+    TOL_DIV
+}
+
+
+/// The junctions' and kernels' Newton companions at `x`.
+fn stamp_devices(shape: &DynShape, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd) {
+    crate::solve::stamp_junctions(&shape.junctions, size, a, b, x, bnd);
+    crate::solve::stamp_shape_kernels(shape, size, a, b, x, bnd);
+}
+
+/// A device stamp entry's regime: conducting above 1e-9 S.
+fn regime(g: f64) -> bool {
+    g.abs() > 1e-9
+}
+
+/// LINEXP5 (DESIGN.md option A): the exponential Rosenbrock-Euler step of a
+/// partition holding a winding and a junction over `[t0, t0 + h]` from the
+/// committed states `s0` and unknowns `y0`. The junctions and kernels are
+/// linearised at `y0` (their Newton companions, boundary at `t0`) into the
+/// winding network's `h -> 0` system, `s' = A0 s + b0(t)`, which the modal
+/// kernel steps exactly; the end's unknowns are Newton's on the nonlinear
+/// network at the end states (warm from the linear prediction, polished until
+/// a solve moves nothing by 0.1 uV, as LINEXP4's loop), so the published
+/// currents close KCL. The error is the end defect, `(h / 2) |F(s1) - A0 s1 -
+/// b0(t1)|` per state against W0 / `TOL_DIV` (a winding current 1 nA + 1e-3 |i|, a
+/// capacitor voltage 100 uV + 1e-3 |v|), returned as a ratio (at most 1 to
+/// accept). `None` declines the step to the trapezoid pair: a moving
+/// boundary, a system the modal kernel cannot certify, an end Newton that
+/// does not converge, or a device stamp entry that crossed 1e-9 S (a
+/// junction switching inside the step: the trapezoid pair and its crossing
+/// search take the edge).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attempt_rosenbrock(
+    cache: &mut Option<Box<ExactSys>>,
+    shape: &DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    ic_ctx: &IcStampCtx,
+    n_values: usize,
+    t0: f64,
+    h: f64,
+    s0: &[f64],
+    y0: &[f64],
+    iters: &mut u64,
+) -> Option<(StepResult, f64)> {
+    if !(h > 0.0) || !h.is_finite() || ic_ctx.ramps.is_some_and(|r| r.any_ramping()) {
+        return None;
+    }
+    let size = shape.n;
+    let n = s0.len();
+    if y0.len() < size {
+        return None;
+    }
+    let ideal = vec![None; shape.capacitors.len()];
+    let zeros = vec![0.0; n_values];
+    let zero = Bnd::new(&zeros);
+    let t1 = t0 + h;
+    let (bnd0, bnd1) = (ic_ctx.bnd.at_time(ic_ctx.ramps, t0), ic_ctx.bnd.at_time(ic_ctx.ramps, t1));
+    // The devices' companions at the step's start.
+    let (mut aj, mut bj) = (vec![0.0; size * size], vec![0.0; size]);
+    stamp_devices(shape, size, &mut aj, &mut bj, &y0[..size], &bnd0);
+    let (mut key, mut rhs) = (vec![0.0; size * size], vec![0.0; size]);
+    let lin = branches(shape, live_params);
+    assemble_with(shape, Lin::Pre(&lin), &zero, size, size, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
+    key.iter_mut().zip(&aj).for_each(|(k, a)| *k += a);
+    let hit = cache.as_ref().is_some_and(|c| c.big == size && c.n == n && c.key.iter().zip(&key).all(|(a, b)| a.to_bits() == b.to_bits()));
+    if !hit {
+        *cache = Some(Box::new(ExactSys::build(shape, live_params, key, size, size, n, &ideal, &zero)));
+    }
+    let sys = cache.as_deref_mut()?;
+    sys.modal.as_ref()?;
+    // The unknowns at zero states and the forcing at `bnd`, the devices'
+    // companions held at the start.
+    let instant = |sys: &ExactSys, bnd: &Bnd| -> Option<(Vec<f64>, Vec<f64>)> {
+        let (mut mat, mut y) = (vec![0.0; size * size], vec![0.0; size]);
+        assemble_with(shape, Lin::Pre(&lin), bnd, size, size, &ideal, &vec![0.0; n], true, &mut mat, &mut y);
+        y.iter_mut().zip(&bj).for_each(|(v, b)| *v += b);
+        sys.lu.as_ref()?.solve(&mut y).ok()?;
+        let (mut b, mut io) = (vec![0.0; n], vec![0.0; n]);
+        derive(shape, bnd, size, &ideal, &y, &vec![0.0; n], &mut b, &mut io);
+        b.iter().all(|v| v.is_finite()).then_some((y, b))
+    };
+    let (_, b0) = instant(sys, &bnd0)?;
+    let (y1, b1) = instant(sys, &bnd1)?;
+    let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
+    let mut s1 = vec![0.0; n];
+    {
+        let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
+        md.at(s0, &b0, &du, h, ws, &mut s1).ok()?;
+    }
+    if !s1.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // The linear prediction at the end states.
+    let mut y_lin = y1;
+    for (r, yr) in y_lin.iter_mut().enumerate() {
+        *yr += (0..n).map(|k| sys.xs[r * n + k] * s1[k]).sum::<f64>();
+    }
+    // The end: Newton on the nonlinear network at the end states, then
+    // LINEXP4's polish, on until a solve moves nothing by 0.1 uV.
+    let end_solve = |s: &[f64], guess: &[f64], polish: bool, iters: &mut u64| -> Option<Vec<f64>> {
+        let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
+            assemble_with(shape, Lin::Pre(&lin), &bnd1, size, size, &ideal, s, true, a, b);
+            stamp_devices(shape, size, a, b, x, &bnd1);
+        };
+        let solved = match &shape.kernels {
+            Some(set) => newton::solve_limited_on(size, size, guess, false, false, None, &mut stamp, |new, old| set.limit(new, old, &bnd1)),
+            None => newton::solve_keeping_factors_on(size, size, guess, false, false, None, &mut stamp),
+        };
+        let (mut r, _) = solved.ok()?;
+        *iters += r.iterations as u64;
+        if !r.converged {
+            return None;
+        }
+        const POLISH_SETTLED: f64 = 1e-7;
+        let more = if !polish { 0 } else if shape.kernels.is_some() { 64 } else { 4 };
+        for _ in 0..more {
+            let (next, _) = newton::solve_keeping_factors_on(size, size, &r.x, true, false, None, &mut stamp).ok()?;
+            *iters += next.iterations as u64;
+            let moved = next.x.iter().zip(&r.x).any(|(a, b)| (a - b).abs() > POLISH_SETTLED + 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0));
+            r.x = next.x;
+            if !moved {
+                break;
+            }
+        }
+        r.x.iter().all(|v| v.is_finite()).then_some(r.x)
+    };
+    let mut y_end = end_solve(&s1, &y_lin, false, iters)?;
+    let (mut ds, mut ds_lin, mut i_end, mut io) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    derive(shape, &bnd1, size, &ideal, &y_end, &s1, &mut ds, &mut i_end);
+    derive(shape, &bnd1, size, &ideal, &y_lin, &s1, &mut ds_lin, &mut io);
+    let nc = shape.capacitors.len();
+    let mut ratio = 0.0f64;
+    for k in 0..n {
+        let tol = (if k < nc { 100e-6 + 1e-3 * s1[k].abs() } else { 1e-9 + 1e-3 * s1[k].abs() }) / tol_div();
+        ratio = ratio.max(0.5 * h * (ds[k] - ds_lin[k]).abs() / tol);
+    }
+    if !ratio.is_finite() {
+        return None;
+    }
+    // EXPRB32's correction: `2 h phi3(h A0) d`, the defect `d` grown as
+    // `(t / h)^2` over the step through the linear system (the forcing taken
+    // in four straight pieces, 3 % off the square's integral, a correction to
+    // a correction). It makes the step third order locally; the estimate above
+    // stays the uncorrected step's, so the control is conservative. Without
+    // it the freewheel's winding current fell 1.6 W0 behind by its knee.
+    let d: Vec<f64> = ds.iter().zip(&ds_lin).map(|(a, b)| a - b).collect();
+    let mut z = vec![0.0; n];
+    {
+        let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
+        const PIECES: usize = 4;
+        let dt = h / PIECES as f64;
+        let mut next = vec![0.0; n];
+        for j in 0..PIECES {
+            let (fa, fb) = ((j as f64 / PIECES as f64).powi(2), ((j + 1) as f64 / PIECES as f64).powi(2));
+            let c0: Vec<f64> = d.iter().map(|v| v * fa).collect();
+            let c1: Vec<f64> = d.iter().map(|v| v * (fb - fa) / dt).collect();
+            md.at(&z, &c0, &c1, dt, ws, &mut next).ok()?;
+            z.copy_from_slice(&next);
+        }
+    }
+    s1.iter_mut().zip(&z).for_each(|(s, c)| *s += c);
+    y_end = end_solve(&s1, &y_end, true, iters)?;
+    derive(shape, &bnd1, size, &ideal, &y_end, &s1, &mut ds, &mut i_end);
+    // A device that switched inside the step: the trapezoid pair takes it.
+    let (mut aj1, mut bj1) = (vec![0.0; size * size], vec![0.0; size]);
+    stamp_devices(shape, size, &mut aj1, &mut bj1, &y_end, &bnd1);
+    if aj.iter().zip(&aj1).any(|(a, b)| regime(*a) != regime(*b)) {
+        return None;
+    }
+    if !i_end.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let step = StepResult { x: y_end, vc: s1, i: i_end, lu: None, u: None, rail_q: None, stage: None, two: None, own: None, rail_gain: None, fine_end: None };
+    Some((step, ratio))
+}
+
+// ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
+
+impl crate::snapshot::HeapBytes for ExactSys {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.key, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.size, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.big, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.n, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lu, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.xs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.a, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.modal, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ws, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sines, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.betas, w); }
+        n
+    }
+}
