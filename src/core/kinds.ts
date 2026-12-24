@@ -355,6 +355,14 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // (core/src/solve/w3x_tests.rs), and boards without it are identical. The UVLO hysteresis band and the two
   // trajectory pins are registered divergences (core/README.md, W3-X).
   "dcdc_converter",
+  // W3-F (R174), promoted at INT3: the n-channel JFET's four extended-semis cases that call dcOperatingPoint pass on the
+  // core through the gate-1 adapter, which now offers the core's own operating point (W6-A2), as they do on CoreEngine
+  // (test/core/w3f-suites.test.ts); its skeleton passes against classic and the ngspice self-biased .op holds within W0
+  // (core/src/solve/w3f_tests.rs). Its small-signal gain case waits for W6-B.
+  "njfet",
+  // W3-F (R174), promoted at INT3: the optocoupler's three extended-semis cases pass on the core through the adapter's
+  // dcOperatingPoint (W6-A2), and its skeleton against classic.
+  "opto_npn",
 ]);
 
 /**

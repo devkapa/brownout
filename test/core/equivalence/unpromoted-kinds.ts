@@ -52,22 +52,10 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
       "Implemented by W3-D2 (classic's breakdown law and the bidirectional two-knee law, golden within 4 ulp). The TVS clamping a ramp holds its node to 0.14 W0 of the closed form, but its current misses W0 (up to 38 W0), and onto a capacitor the node misses W0 at 1 ms and every event (1.20 and 2.89 W0, as the RC alone does), so it is not promoted.",
   },
   {
-    kind: "njfet",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-F: its four extended-semis cases and the ngspice self-biased .op (within W0) pass on CoreEngine (w3f-suites.test.ts, w3f_tests.rs) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
-  },
-  {
     kind: "pjfet",
     ruling: "R174",
     reason:
-      "Implemented by W3-F: the mirrored law; its skeleton passes against classic (0.006 ppm). Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
-  },
-  {
-    kind: "opto_npn",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-F: its three extended-semis cases pass on CoreEngine (w3f-suites.test.ts) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
+      "Implemented by W3-F: the mirrored law; its skeleton passes against classic (0.006 ppm). The only classic suite cases that build it are extended-integration's mega fixture (with crystal, lm358 and the others), so it has no portable row of its own and the coverage floor cannot count it: promotion waits for a case of its own or a ruling. (The adapter's dcOperatingPoint, W6-A2, let njfet and opto_npn promote at INT3.)",
   },
   // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
   // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
@@ -85,7 +73,7 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
  * part (the Pico's are the 3V3 back-fed regulator, W7-R7g), and a corpus board is not a suite case, so the coverage floor
  * (classification-totals.test.ts and gate-reporter.ts) does not ask them for one. Delete the kind from here when it lands.
  */
-export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico", "njfet", "pjfet", "opto_npn"]);
+export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico", "pjfet"]);
 
 /** The kinds the unpromoted rows name, as a set. */
 export const UNPROMOTED_KIND_NAMES: ReadonlySet<string> = new Set(UNPROMOTED_KINDS.map((k) => k.kind));

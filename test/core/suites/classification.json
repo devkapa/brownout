@@ -51,59 +51,43 @@
         {
           "describe": "njfet — Shichman-Hodges channel physics",
           "name": "conducts idss at vGS = 0 in saturation, within 1%",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "njfet",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "Ran and passed on the core through the gate-1 adapter, whose dcOperatingPoint is the core's (W6-A2) (W3-F; INT3)."
         },
         {
           "describe": "njfet — Shichman-Hodges channel physics",
           "name": "pinches off below vto: only leakage-scale current remains",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "njfet",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "Ran and passed on the core through the gate-1 adapter, whose dcOperatingPoint is the core's (W6-A2) (W3-F; INT3)."
         },
         {
           "describe": "njfet — Shichman-Hodges channel physics",
           "name": "saturation transfer curve matches beta*(vGS-vto)^2*(1+lambda*vDS) within 1%",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "njfet",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "Ran and passed on the core through the gate-1 adapter, whose dcOperatingPoint is the core's (W6-A2) (W3-F; INT3)."
         },
         {
           "describe": "njfet — Shichman-Hodges channel physics",
           "name": "forward gate drive conducts through the physical gate junctions",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "njfet",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "Ran and passed on the core through the gate-1 adapter, whose dcOperatingPoint is the core's (W6-A2) (W3-F; INT3)."
         },
         {
           "describe": "njfet — Shichman-Hodges channel physics",
@@ -310,47 +294,35 @@
         {
           "describe": "opto_npn — current-transfer ratio and isolation",
           "name": "transfers ctr * iLed to the collector within 5% at 10 mA drive",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "opto_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "Ran and passed on the core through the gate-1 adapter, whose dcOperatingPoint is the core's (W6-A2) (W3-F; INT3)."
         },
         {
           "describe": "opto_npn — current-transfer ratio and isolation",
           "name": "is dark with the LED unpowered",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "opto_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "Ran and passed on the core through the gate-1 adapter, whose dcOperatingPoint is the core's (W6-A2) (W3-F; INT3)."
         },
         {
           "describe": "opto_npn — current-transfer ratio and isolation",
           "name": "has no DC input-output path: a 100 V common-mode tie carries only shunt leakage",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "opto_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "Ran and passed on the core through the gate-1 adapter, whose dcOperatingPoint is the core's (W6-A2) (W3-F; INT3)."
         },
         {
           "describe": "analog_switch — transmission gate",
