@@ -629,7 +629,21 @@ impl Secular<'_> {
 /// u_a) (vc - vc_a)` (bounded by `couple_band`) and the linearisation of the
 /// direct devices and static partitions at the solve, as before.
 pub fn coupled_modes(c_rail: f64, esr: f64, alpha: f64, k_q: f64, r0_q: f64, parts: &[Coupled]) -> Option<Vec<(f64, f64)>> {
-    if !(c_rail > 0.0 && alpha > 0.0 && esr >= 0.0 && k_q >= 0.0 && k_q.is_finite() && r0_q.is_finite()) {
+    coupled_modes_on_line(c_rail, esr, alpha, k_q, r0_q, parts, 0.0)
+}
+
+/// [`coupled_modes`] under a source that moves on a line, `dir iLimit` (or a
+/// cell's `E / r`) rising at `line` A/s (BATSEG1: a draining cell's EMF,
+/// `dE/dt / r`). The system is linear, so the line's part of the rail adds
+/// to the path: `U(s) = -line / (s^2 F(s))` (the esr's feed-through
+/// included, `alpha + esr_eff C_rail k_q = 1`), whose partial fractions are
+/// a line `-line / F(0)` (a `(0, s)` mode, `φ_0(τ) = τ`) and, at each mode
+/// `λ`, `-line / (λ F'(λ))` more of its share: the asymptote moves with the
+/// source and the rail follows it at the modes' lag, not stepping at each
+/// solve. A forcing pole (`w = 0`) takes nothing of it. `line = 0` adds
+/// nothing: the path is [`coupled_modes`]' to the bit.
+pub fn coupled_modes_on_line(c_rail: f64, esr: f64, alpha: f64, k_q: f64, r0_q: f64, parts: &[Coupled], line: f64) -> Option<Vec<(f64, f64)>> {
+    if !(c_rail > 0.0 && alpha > 0.0 && esr >= 0.0 && k_q >= 0.0 && k_q.is_finite() && r0_q.is_finite() && line.is_finite()) {
         return None;
     }
     let mut poles: Vec<(f64, f64, f64)> = Vec::with_capacity(parts.len());
@@ -685,7 +699,8 @@ pub fn coupled_modes(c_rail: f64, esr: f64, alpha: f64, k_q: f64, r0_q: f64, par
         }
         roots.push(sec.root(*cuts.last().unwrap(), 0.0)?);
     }
-    let mut out = Vec::with_capacity(roots.len() + poles.len());
+    let mut out = Vec::with_capacity(roots.len() + poles.len() + 1);
+    let mut lined: Vec<f64> = Vec::new();
     for &(origin, delta) in &roots {
         let (mut db, mut dw) = (0.0, 0.0);
         for &(f, w, br) in &poles {
@@ -699,6 +714,9 @@ pub fn coupled_modes(c_rail: f64, esr: f64, alpha: f64, k_q: f64, r0_q: f64, par
         let fp = -dw - 1.0 / (c_rail * q * q);
         let s = (db - r0_q / q) / fp;
         out.push((-(origin + delta), s));
+        if line != 0.0 {
+            lined.push(-line / ((origin + delta) * fp));
+        }
     }
     for &(f, w, br) in &poles {
         if w == 0.0 && br != 0.0 {
@@ -713,6 +731,24 @@ pub fn coupled_modes(c_rail: f64, esr: f64, alpha: f64, k_q: f64, r0_q: f64, par
     let (sum, size) = out.iter().fold((0.0, slope.abs()), |(a, m), &(_, s)| (a + s, m + s.abs()));
     if !out.iter().all(|&(k, s)| k > 0.0 && k.is_finite() && s.is_finite()) || !((sum - slope).abs() <= 1e-9 * size) {
         return None;
+    }
+    if line != 0.0 {
+        // The line's shares, on the modes `roots` gave, and its own rate;
+        // they sum to the rail's added slope at the solve, the esr's
+        // feed-through `alpha esr_eff line` (0 at esr 0).
+        let f0 = sec.at(0.0, 0.0);
+        let rate = -line / f0;
+        let (mut sum, mut size) = (rate, rate.abs());
+        for (mode, &a) in out.iter_mut().zip(&lined) {
+            mode.1 += a;
+            sum += a;
+            size += a.abs();
+        }
+        let lift = alpha * esr * line;
+        if !(rate.is_finite() && lined.iter().all(|a| a.is_finite()) && (sum - lift).abs() <= 1e-9 * (size + lift.abs())) {
+            return None;
+        }
+        out.push((0.0, rate));
     }
     Some(out)
 }

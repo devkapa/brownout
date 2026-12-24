@@ -1908,7 +1908,18 @@ impl PartitionedSolver {
         // the rail, `C du/dt = (E - u) / r - I_draw`, on the segment the CC
         // rail capacitors already take, with its watches and its stepped
         // hand-over, R68).
-        let cap_in = |dl: f64, g_x: f64, q: f64, cap_seg: &mut Option<CapSeg>| -> Result<f64, String> {
+        //
+        // BATSEG1: and `dl` moves on a line, `drain` per ampere the cell
+        // delivers at the segment's asymptote, `(E - u_inf) / r`, the current
+        // the line itself settles to (at the solve's rail the load seed's
+        // draws are ~0 and a charging rail's are its inrush): a cell's `E / r`
+        // falls as its SoC drains, `dE/dt / r = -(dE/dsoc) I / (Q_cell r)`
+        // (`cell_norton`'s `e_dot`). Held at
+        // the solve's SoC, each solve stepped the asymptote by the drift and
+        // the segment's start read `C k (u_inf - u0) = dE / r`, 57 A0
+        // on board 79's quiet rail; on the line the asymptote moves with `E`
+        // and the rail follows it at its lag, `-s / k`.
+        let cap_in = |dl: f64, g_x: f64, drain: f64, q: f64, cap_seg: &mut Option<CapSeg>| -> Result<f64, String> {
                         let g_p = g_p + g_x;
                         let e = hub.esr_eff;
                         let u = if e > 0.0 { rails::solve_cc_cap(q, e, dl, a_p, g_p, &direct)? } else { q };
@@ -1917,7 +1928,16 @@ impl PartitionedSolver {
                             (a_p + (i_d - g_d * u), g_p + g_d)
                         };
                         let alpha = 1.0 / (1.0 + g * e);
+                        // BATSEG1: and the charge the cell still delivers as
+                        // the rail settles, `C_rail (u_inf - u) / (1 + r G)`,
+                        // lowers `E` by the time it has: the segment aims at
+                        // the asymptote that charge leaves (a step's inrush,
+                        // billed at the next solve, stepped it there by
+                        // `(dE/dQ) C_rail du`, 1.9 A0 at board 79's first 1 ms
+                        // stop). The rail at `t0` is the one solved above.
+                        let dl = if drain != 0.0 { dl - drain * hub.c_rail * ((dl - a0) / g - u) * g_x / g } else { dl };
                         let u_inf = (dl - a0) / g;
+                        let dl_dot = if drain != 0.0 { -drain * (dl - g_x * u_inf).max(0.0) } else { 0.0 };
                         let (k, slope) = (alpha * g / hub.c_rail, alpha * (dl - a0 - g * u) / hub.c_rail);
                         // With closed-form hub partitions on it the rail and they
                         // advance together on the coupled system's own modes
@@ -1927,7 +1947,7 @@ impl PartitionedSolver {
                             None
                         } else {
                             let coupled: Option<Vec<rails::Coupled>> = cf_parts.iter().map(|&p| self.closed_form.coupling(p, now, u)).collect();
-                            coupled.and_then(|c| rails::coupled_modes(hub.c_rail, e, alpha, k, slope / alpha, &c)).map(|modes| {
+                            coupled.and_then(|c| rails::coupled_modes_on_line(hub.c_rail, e, alpha, k, slope / alpha, &c, dl_dot)).map(|modes| {
                                 let esr = (e > 0.0).then(|| (k + alpha / (e * hub.c_rail), slope / alpha, 1.0 / (e * hub.c_rail)));
                                 Rc::new(RailModes::new(modes, q, esr))
                             })
@@ -2004,6 +2024,12 @@ impl PartitionedSolver {
                         } else {
                             (ramp, u_inf, k)
                         };
+                        // BATSEG1: the source's line moves the asymptote at
+                        // `dl_dot` over the segment's own conductance, `k
+                        // C_rail / alpha` (the stepped partitions' slope
+                        // included); not while a chip slides on the rail
+                        // (above), and on the coupled path as its `(0, s)` mode.
+                        let ramp = if dl_dot != 0.0 && !coupled && !sliding { ramp + dl_dot * alpha / (k * hub.c_rail) } else { ramp };
                         *cap_seg = Some(CapSeg {
                             t0: now,
                             u0: u,
@@ -2039,7 +2065,9 @@ impl PartitionedSolver {
                                 q0 + (u - q0) * h_c / (hub.esr_eff + h_c)
                             }
                         };
-                        return cap_in(e / r, 1.0 / r, q, cap_seg);
+                        let capacity = m.capacity_coulombs();
+                        let drain = if capacity > 0.0 && soc > 0.0 { rails::soc_slopes(m, soc).0 / (capacity * r) } else { 0.0 };
+                        return cap_in(e / r, 1.0 / r, drain, q, cap_seg);
                     }
                     rails::solve_battery(e, r, a_p, g_p, &direct, u_from)
                 }
@@ -2056,7 +2084,7 @@ impl PartitionedSolver {
                         // rail sits `esr_eff I_cap` above it, which steps with
                         // the draws.
                         let q = cap_seg.as_ref().map_or(u_from, |s| handed.unwrap_or_else(|| s.charge_at(now) - cf_drift));
-                        cap_in(dl, 0.0, q, cap_seg)
+                        cap_in(dl, 0.0, 0.0, q, cap_seg)
                     } else {
                         // A continuation that fails takes the entry's operating
                         // point, coming down from the setpoint (ruling G), as
