@@ -149,6 +149,29 @@ impl SeqState {
             other => panic!("SeqState::power_on: {other} is not a sequential IC kind (60, 70-76)"),
         }
     }
+
+    /// MEMLOSS1: a chip whose supply fell below its forget level
+    /// (`digital::power::forget_level`) powers up as in a new circuit:
+    /// classic's `icStateAfterPowerLoss`, its power-on record with every
+    /// `last...` input level kept, so a clock that is high when power
+    /// returns is not taken for an edge. The cd4060's Schmitt state is its
+    /// clock input's read, kept with `last_clk`; the 595's two-phase
+    /// scratch starts afresh, but SER's last read stays.
+    pub fn power_lost(&mut self) {
+        *self = match *self {
+            SeqState::Ls161 { last_clk, .. } => SeqState::Ls161 { count: 0, last_clk },
+            SeqState::Ls173 { last_clk, .. } => SeqState::Ls173 { q: [false; 4], last_clk },
+            SeqState::Hc74 { last_clk1, last_clk2, .. } => SeqState::Hc74 { q1: false, q1n: true, last_clk1, q2: false, q2n: true, last_clk2 },
+            SeqState::Hc595(st) => SeqState::Hc595(shift::Hc595State { shift: 0, latch: 0, instant: None, shift_pre: 0, ser_pre: false, ..st }),
+            SeqState::Hc165(st) => SeqState::Hc165(shift::Hc165State { shift: 0, ..st }),
+            SeqState::Cd4017(st) => SeqState::Cd4017(counters::Cd4017State { count: 0, ..st }),
+            SeqState::Cd4060(st) => SeqState::Cd4060(counters::Cd4060State { count: 0, ..st }),
+            SeqState::Cd4511(mut st) => {
+                st.power_lost();
+                SeqState::Cd4511(st)
+            }
+        };
+    }
 }
 
 /// Combines the delay-tail pairs of every cause that applies to one

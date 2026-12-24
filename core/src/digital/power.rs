@@ -145,6 +145,58 @@ pub(crate) fn board_release_level(ic: &IcRecord) -> f64 {
 /// (W4AVR-14; pinned by the kernel test on the board's window).
 pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x4007_c71c_71c7_1c73);
 
+/// MEMLOSS1: the supply (VCC to GND, floored at 0) below which an unpowered
+/// chip forgets what it holds and powers up afresh, as classic's
+/// `FORGET_LEVELS_V` (sim-engine.ts, 8f120b00). Above it, up to the working
+/// minimum, the chip drives nothing but remembers. `None`: the chip never
+/// forgets (the EEPROMs, and every kind with no volatile state).
+///
+/// Sources (MEMLOSS2, read from the PDFs). Only the MAX7219 sheet gives a
+/// retention figure; every other level is classic's ESTIMATE. A working
+/// minimum is not a retention level and is not used as one: it is listed so
+/// each estimate is seen to lie below it.
+/// - MAX7219 2.0 V: DATASHEET. Maxim 19-4452 Rev 4 (7/03) p.6, "Digit and
+///   Control Registers": the digit registers "retain data as long as V+
+///   typically exceeds 2V". Working range 4.0-5.5 V (p.2, Electrical
+///   Characteristics).
+/// - HD44780 1.5 V: ESTIMATE. Hitachi HD44780U ADE-207-272(Z) Rev 0.0
+///   ('99.9) gives no retention figure. Working minimum 2.7 V (p.48, DC
+///   Characteristics); its power-on reset (p.59, Figure 28 "Internal Power
+///   Supply Reset"; p.50 table) is specified only for a supply that has
+///   been at or below 0.2 V for tOFF >= 1 ms, so a dip that stays above
+///   0.2 V has no specified outcome. 1.5 V is classic's choice inside that gap.
+/// - 74LS161/173/189 2.5 V: ESTIMATE. TI SDLS060 (rev. Mar 1988) and
+///   SDLS067A (rev. Jun 1999) give no retention or reset figure; working
+///   minimum 4.75 V (SDLS067A p.7, recommended operating conditions; the
+///   SDLS060 scan was not searched page by page). No 74LS189 sheet was
+///   obtained (TI's link is gone): the LS family's level is taken.
+/// - 74HC74/595/165 1.0 V: ESTIMATE. TI SCLS094F (Jun 2021), SCLS041J
+///   (Oct 2021), SCLS116H (Dec 2015) give no retention or reset figure;
+///   working minimum 2 V (each p.4, section 6.3).
+/// - CD4017/4060/4511 1.5 V: ESTIMATE. TI SCHS027C (Feb 2004) p.1 and
+///   SCHS072B (Jul 2003) p.1 give the working range 3-18 V and no retention
+///   or reset figure; SCHS049C (Oct 2003) likewise (no figure found).
+/// - NE555 2.5 V: ESTIMATE. TI SLFS022K (rev. Mar 2026) gives no retention
+///   or reset figure; working minimum 4.5 V (p.4, section 5.3).
+pub fn forget_level(kind: u32) -> Option<f64> {
+    use crate::kinds;
+    match kind {
+        kinds::IC_74LS161 | kinds::IC_74LS173 | kinds::IC_74LS189 => Some(2.5),
+        kinds::IC_74HC74 | kinds::IC_74HC595 | kinds::IC_74HC165 => Some(1.0),
+        kinds::IC_CD4017 | kinds::IC_CD4060 | kinds::IC_CD4511 => Some(1.5),
+        kinds::NE555 => Some(2.5),
+        kinds::HD44780 => Some(1.5),
+        kinds::MAX7219 => Some(2.0),
+        _ => None,
+    }
+}
+
+/// MEMLOSS1: whether an unpowered chip of `kind` at these supply voltages
+/// has dropped below its [`forget_level`].
+pub fn forgets(kind: u32, v_vcc: f64, v_gnd: f64) -> bool {
+    forget_level(kind).is_some_and(|level| (v_vcc - v_gnd).max(0.0) < level)
+}
+
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
 /// digital-slot readout asks it of every IC at every completed instant) skips

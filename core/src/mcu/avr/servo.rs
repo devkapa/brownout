@@ -14,6 +14,16 @@
 /// Classic `SIG_THRESH`: a SIG no board drives is HIGH at 2 V over `gnd`.
 pub const SIG_THRESHOLD_V: f64 = 2.0;
 
+/// MEMLOSS2 14b: the supply (V+ to GND) below which the servo's control
+/// logic stops, so it loses the target it decoded and waits for the first
+/// complete pulse after the return. An ESTIMATE: the catalog's servo is a
+/// generic hobby servo with no data sheet for its control IC, so no
+/// figure exists. 3 V is classic servo-physics.ts's own floor for a servo
+/// given no operating minimum (`minimumOperatingVoltageV ?? 3`), below the
+/// 4 V at which the catalog's servo still decodes (its 4.5 V operating
+/// minimum is where the motor stops, not the logic).
+pub const LOGIC_OFF_V: f64 = 3.0;
+
 /// A servo record's params as the board uses them (`kinds::servo_param`,
 /// classic's defaults applied by the compiler).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,11 +37,10 @@ pub struct ServoParams {
     pub min_angle: f64,
     pub max_angle: f64,
     pub max_speed: f64,
-    /// W4AVR-42: the classic step `h` the run mirrors (`servo_param::STEP_S`):
-    /// a move no longer than this at the present speed finishes inside one
-    /// classic commit, so classic never switches the moving load for it (a
-    /// re-measured pulse's jitter, a few cycles). The core snaps it, and does
-    /// not switch either.
+    /// W4AVR-42: the classic step `h` the run mirrors (`servo_param::STEP_S`).
+    /// MEMLOSS2 14a: no longer read by the shaft (it snapped moves shorter
+    /// than one step; it now runs every move at its rated speed); kept so
+    /// the record's params are unchanged.
     pub step_s: f64,
 }
 
@@ -50,11 +59,18 @@ pub struct ServoState {
     pub supply: f64,
     /// The time `angle` is at.
     pub at: f64,
+    /// MEMLOSS3: the control logic on (supply at or above `LOGIC_OFF_V`)
+    /// at the last evaluation that acts on edges. Only such an evaluation
+    /// moves it: a freeze pass's solve is provisional (at a load or a
+    /// reload it reads every node at 0 V before the first solve), so it
+    /// neither stops the logic nor starts it. A new servo starts on: its
+    /// state holds nothing to lose, and its first evaluation decides.
+    pub logic_on: bool,
 }
 
 impl Default for ServoState {
     fn default() -> Self {
-        ServoState { last_sig: false, rise_t: f64::NAN, pulse_ms: f64::NAN, target: 90.0, angle: 90.0, velocity: 0.0, moving: false, powered: false, supply: 0.0, at: 0.0 }
+        ServoState { last_sig: false, rise_t: f64::NAN, pulse_ms: f64::NAN, target: 90.0, angle: 90.0, velocity: 0.0, moving: false, powered: false, supply: 0.0, at: 0.0, logic_on: true }
     }
 }
 
@@ -90,21 +106,51 @@ impl ServoParams {
 impl ServoState {
     /// The shaft from `at` to `t` toward the target, at the speed `supply`
     /// gives (the one solved at the evaluation that brings it there).
+    /// MEMLOSS2 14b: a shaft unpowered at `at` holds until `t`, the first
+    /// evaluation that finds the supply back (it cannot have moved before
+    /// the return); below `LOGIC_OFF_V` the logic stops and the target and
+    /// any pulse under way are lost.
     pub fn advance(&mut self, p: &ServoParams, t: f64, supply: f64) {
+        self.advance_in(p, t, supply, true);
+    }
+
+    /// [`ServoState::advance`] in an evaluation that acts on edges
+    /// (`acting`) or in a freeze pass (`Kernel::settle`, `acting` false).
+    /// MEMLOSS3: the target and any pulse under way are lost only on a real
+    /// fall: an acting evaluation that finds the supply below `LOGIC_OFF_V`
+    /// after the logic was on. A freeze pass changes neither (at a reload
+    /// its provisional 0 V solve wiped a valid decode).
+    pub fn advance_in(&mut self, p: &ServoParams, t: f64, supply: f64, acting: bool) {
         let supply = supply.max(0.0);
-        let dt = (t - self.at).max(0.0);
+        let dt = if self.powered { (t - self.at).max(0.0) } else { 0.0 };
         let reach = p.speed(supply) * dt;
         let travel = (self.target - self.angle).clamp(-reach, reach);
         self.angle = (self.angle + travel).clamp(p.min_angle, p.max_angle.max(p.min_angle));
         self.at = self.at.max(t);
         self.supply = supply;
         self.powered = supply >= p.min_op_v;
+        if !acting {
+            return;
+        }
+        let on = supply >= LOGIC_OFF_V;
+        if self.logic_on && !on {
+            self.rise_t = f64::NAN;
+            self.pulse_ms = f64::NAN;
+            self.target = self.angle;
+        }
+        self.logic_on = on;
     }
 
     /// Classic `applyEdge`: a rise records its time, a fall after it
-    /// measures the HIGH width as the target.
+    /// measures the HIGH width as the target. MEMLOSS3: while the logic is
+    /// off nothing is decoded (the level is still followed), so a pulse
+    /// whose rise came while off measures nothing.
     pub fn edge(&mut self, p: &ServoParams, level: bool, t: f64) {
         if level == self.last_sig {
+            return;
+        }
+        self.last_sig = level;
+        if !self.logic_on {
             return;
         }
         if level {
@@ -114,23 +160,16 @@ impl ServoState {
             self.pulse_ms = pulse;
             self.target = target.clamp(p.min_angle, p.max_angle.max(p.min_angle));
         }
-        self.last_sig = level;
     }
 
-    /// After the edges: whether the shaft is moving. A move from rest that a
-    /// classic step would finish is made at once and never
-    /// moves it (`step_s`); a shaft already moving runs to its arrival.
+    /// After the edges: whether the shaft is moving. Every move, however
+    /// short, runs at the rated speed to its arrival (MEMLOSS2 14a: the
+    /// shaft never snaps; classic's whole-step commits are its recorded
+    /// limit, not the shaft's physics).
     pub fn settle(&mut self, p: &ServoParams) {
         let err = self.target - self.angle;
         let speed = p.speed(self.supply);
-        if err.abs() <= 1e-9 || speed <= 0.0 {
-            self.moving = false;
-        } else if !self.moving && err.abs() <= speed * p.step_s {
-            self.angle = self.target;
-            self.moving = false;
-        } else {
-            self.moving = true;
-        }
+        self.moving = err.abs() > 1e-9 && speed > 0.0;
         self.velocity = if self.moving { speed.copysign(err) } else { 0.0 };
     }
 
@@ -222,32 +261,126 @@ mod tests {
         assert!((106.0..=109.0).contains(&moving_steps), "{moving_steps}");
     }
 
+    /// MEMLOSS2 14a: a re-measured pulse's jitter is a real (tiny) move, made
+    /// at the rated speed, never snapped. Working: 1.53696 - 1.53694 ms is
+    /// 2e-5 ms of the 1 ms span, 2e-5 x 180 = 0.0036 deg; at 621.8575 deg/s
+    /// (600 x 4.97486 / 4.8) that takes 0.0036 / 621.8575 = 5.79 us, so the
+    /// shaft moves, and draws the moving load, for 5.79 us and no longer.
     #[test]
-    fn jitter_never_moves_the_load() {
+    fn jitter_moves_the_shaft_for_microseconds() {
         let p = classic();
-        let mut s = ServoState { target: 96.649, angle: 96.649, supply: IDLE_V, powered: true, ..ServoState::default() };
+        let held = p.target_of(1.53694).1;
+        let mut s = ServoState { target: held, angle: held, supply: IDLE_V, powered: true, at: 0.020, ..ServoState::default() };
         s.edge(&p, true, 0.020);
-        s.edge(&p, false, 0.020 + 1.53696e-3);
+        let fall = 0.020 + 1.53696e-3;
+        s.advance(&p, fall, IDLE_V);
+        s.edge(&p, false, fall);
+        s.settle(&p);
+        assert!(s.moving && s.loaded());
+        assert_eq!(s.angle, held);
+        let err = s.target - held;
+        assert!((err - 0.0036).abs() < 1e-6, "{err}");
+        let arrive = s.arrival(&p).unwrap();
+        assert!(((arrive - fall) - 5.789e-6).abs() < 1e-9, "{}", arrive - fall);
+        s.advance(&p, arrive, IDLE_V);
         s.settle(&p);
         assert!(!s.moving && !s.loaded());
         assert_eq!(s.angle, s.target);
-        assert_ne!(s.target, 96.649);
     }
 
-    /// W4AVR-42: the snap is one step of the run's `h`, not a fixed 1e-4: a
-    /// move from rest between one 1e-4 step and one 2e-4 step at the present
-    /// speed snaps at h 2e-4 (classic finishes it in one commit) and moves
-    /// at h 1e-4 and 5e-5 (classic takes two steps or more, switching).
+    /// MEMLOSS2 14a: no move snaps, whatever the run's `h` (`step_s`): a move
+    /// from rest of 1.5e-4 s at the present speed (0.0933 deg at 621.8575
+    /// deg/s) runs for 1.5e-4 s at h 2e-4, 1e-4 and 5e-5 alike, the moving
+    /// load on until it arrives. Classic's whole-step commits are its own
+    /// recorded limit, not the shaft's physics.
     #[test]
-    fn snap_is_one_step_of_the_runs_h() {
-        for (step_s, snaps) in [(2e-4, true), (1e-4, false), (5e-5, false)] {
+    fn a_short_move_runs_at_rated_speed_at_any_h() {
+        for step_s in [2e-4, 1e-4, 5e-5] {
             let p = ServoParams { step_s, ..classic() };
             let err = p.speed(IDLE_V) * 1.5e-4;
             let mut s = ServoState { target: 90.0 + err, supply: IDLE_V, powered: true, ..ServoState::default() };
             s.settle(&p);
-            assert_eq!(!s.moving, snaps, "h {step_s}");
-            assert_eq!(s.angle == s.target, snaps, "h {step_s}");
+            assert!(s.moving && s.loaded(), "h {step_s}");
+            assert_eq!(s.angle, 90.0, "h {step_s}");
+            assert!((s.arrival(&p).unwrap() - 1.5e-4).abs() < 1e-15, "h {step_s}");
         }
+    }
+
+    /// MEMLOSS2 14b (a): a servo whose logic stayed on (4 V: it decodes,
+    /// but is below the 4.5 V operating minimum) holds its target, and moves
+    /// from the moment the supply allows, not from its last evaluation
+    /// before the return. Working: decoded at 4 V, last seen at 0.0998 s;
+    /// the supply is 5 V from the evaluation at 0.1 s, so the shaft is still
+    /// at 90 deg there and arrives 6.64875 / 625 = 10.638 ms later.
+    #[test]
+    fn the_move_starts_when_the_supply_returns() {
+        let p = classic();
+        let mut s = ServoState::default();
+        s.edge(&p, true, 0.0);
+        s.edge(&p, false, 1.5369375e-3);
+        s.advance(&p, 0.0998, 4.0);
+        s.settle(&p);
+        assert!(!s.moving && s.angle == 90.0 && (s.target - 96.64875).abs() < 1e-9);
+        s.advance(&p, 0.1, 5.0);
+        s.settle(&p);
+        assert_eq!(s.angle, 90.0);
+        assert!(s.moving && s.loaded());
+        let arrive = s.arrival(&p).unwrap();
+        assert!((arrive - (0.1 + (s.target - 90.0) / 625.0)).abs() < 1e-15, "{arrive}");
+    }
+
+    /// MEMLOSS2 14b (b): below `LOGIC_OFF_V` the servo's logic stops: the
+    /// target is lost (the shaft holds where it is), nothing is decoded,
+    /// and after the return the servo waits for the first complete pulse:
+    /// a pulse whose rise came before the return measures nothing.
+    #[test]
+    fn below_the_logic_level_the_target_is_lost() {
+        let p = classic();
+        let mut s = ServoState::default();
+        s.edge(&p, true, 0.0);
+        s.edge(&p, false, 1.5369375e-3);
+        s.advance(&p, 0.01, 4.0);
+        s.settle(&p);
+        assert!((s.target - 96.64875).abs() < 1e-9);
+        // The supply falls below the logic level: the target goes.
+        s.advance(&p, 0.02, LOGIC_OFF_V - 0.5);
+        s.settle(&p);
+        assert!(s.pulse_ms.is_nan() && s.target == 90.0 && !s.moving);
+        // A rise while off, the supply back before its fall: not a pulse.
+        s.advance(&p, 0.0300, LOGIC_OFF_V - 0.5);
+        s.edge(&p, true, 0.0300);
+        s.advance(&p, 0.0301, LOGIC_OFF_V - 0.5);
+        s.advance(&p, 0.0310, 5.0);
+        s.edge(&p, false, 0.0310);
+        s.settle(&p);
+        assert!(s.pulse_ms.is_nan() && s.target == 90.0 && !s.moving);
+        // The first complete pulse after the return decodes, and moves.
+        s.advance(&p, 0.0500, 5.0);
+        s.edge(&p, true, 0.0500);
+        s.advance(&p, 0.0500 + 1.5369375e-3, 5.0);
+        s.edge(&p, false, 0.0500 + 1.5369375e-3);
+        s.settle(&p);
+        assert!((s.target - 96.64875).abs() < 1e-9 && s.moving && s.angle == 90.0);
+    }
+
+    /// MEMLOSS3: a freeze pass (`advance_in` with `acting` false) at a
+    /// reload reads the supply at 0 V before the first solve; the decode
+    /// survives it, and the next acting evaluation at 5 V keeps it. Only an
+    /// acting evaluation below `LOGIC_OFF_V` after the logic was on loses
+    /// it. Working: decoded 1.5369375 ms = 96.64875 deg at 5 V, logic on.
+    #[test]
+    fn a_freeze_pass_at_0_v_keeps_the_decode() {
+        let p = classic();
+        let mut s = ServoState::default();
+        s.edge(&p, true, 0.0);
+        s.edge(&p, false, 1.5369375e-3);
+        s.advance(&p, 1.6e-3, 5.0);
+        s.advance_in(&p, 1.6e-3, 0.0, false);
+        s.advance_in(&p, 1.6e-3, 5.0, true);
+        s.settle(&p);
+        assert!((s.pulse_ms - 1.5369375).abs() < 1e-12 && (s.target - 96.64875).abs() < 1e-9 && s.logic_on);
+        s.advance_in(&p, 1.7e-3, 0.0, true);
+        assert!(s.pulse_ms.is_nan() && s.target == s.angle && !s.logic_on);
     }
 
     #[test]
@@ -298,6 +431,7 @@ impl crate::snapshot::HeapBytes for ServoState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.powered, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.supply, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.logic_on, w); }
         n
     }
 }

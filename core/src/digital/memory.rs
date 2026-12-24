@@ -121,18 +121,22 @@ impl MemState {
     }
 }
 
-/// Power loss (memories point 2a): a 74ls189 that has a preload holds it
-/// again, so a write does not survive the outage; `lastWE` stays frozen, as
-/// every unpowered IC's edge history does. A 189 with no preload and an
-/// EEPROM are untouched (their state freezes, sequential point 3). Returns
-/// whether a word changed.
+/// Power loss (memories point 2a; MEMLOSS1: only once the supply is below
+/// the 189's forget level, `digital::power::forget_level`): a 74ls189 powers
+/// up again, at its preload if it has one and at 0xF in every word if not
+/// (classic's `icStateAfterPowerLoss`), so a write does not survive the
+/// outage; `lastWE` stays frozen, as every unpowered IC's edge history does.
+/// An EEPROM is untouched: it keeps its contents. Returns whether a word
+/// changed.
 pub fn power_lost(state: &mut MemState) -> bool {
     match state {
-        MemState::Ram189(Ram189State { mem, preload: Some(preload), .. }) if mem != preload => {
-            *mem = *preload;
-            true
+        MemState::Ram189(Ram189State { mem, preload, .. }) => {
+            let fresh = preload.unwrap_or([0xF; 16]);
+            let changed = *mem != fresh;
+            *mem = fresh;
+            changed
         }
-        _ => false,
+        MemState::Eeprom(_) => false,
     }
 }
 
@@ -1160,15 +1164,21 @@ mod tests {
     }
 
     #[test]
-    fn a_power_loss_changes_nothing_of_a_189_with_no_preload_or_of_an_eeprom() {
+    fn a_power_loss_powers_a_189_with_no_preload_up_at_all_ones_and_leaves_an_eeprom() {
+        // MEMLOSS1 (classic 8f120b00 `icStateAfterPowerLoss`): with no preload the
+        // words power up at 0xF, as in a new circuit; the written 9 is lost.
         let mut ram = MemState::power_on(&ic_189(), &[]);
         let low = reads189(5, 9, true, false);
         let high = reads189(5, 9, true, true);
         let _ = evaluate(&ic_189(), &mut ram, &low, None, true, 0.0);
         let _ = evaluate(&ic_189(), &mut ram, &high, Some(&low), true, 0.0);
-        let written = ram.clone();
-        assert!(!power_lost(&mut ram));
-        assert_eq!(ram, written, "no preload: the state freezes, the written 9 included");
+        let fresh = MemState::power_on(&ic_189(), &[]);
+        assert_ne!(ram, fresh, "the write landed");
+        assert!(power_lost(&mut ram));
+        match (&ram, &fresh) {
+            (MemState::Ram189(got), MemState::Ram189(want)) => assert_eq!(got.mem, want.mem, "no preload: every word 0xF again"),
+            _ => unreachable!(),
+        }
 
         let mut rom = MemState::power_on(&ic_28c16(), &vec![0u32; 512]);
         let before = rom.clone();

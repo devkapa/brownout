@@ -628,7 +628,12 @@ impl IcEvaluator {
                 None => {
                     // Point 10: unpowered -- the slot goes NaN and nothing is
                     // requested (drivers keep their frozen committed level
-                    // through the kernel's own power-loss hold).
+                    // through the kernel's own power-loss hold). MEMLOSS1:
+                    // below its forget level the flip-flop powers up again
+                    // with OUT HIGH (classic 8f120b00 `_forgetState`).
+                    if acting_on_edges && digital::power::forgets(ic.kind, voltages[ic.vcc.node], voltages[ic.gnd.node]) {
+                        state.out_high = true;
+                    }
                     for s in entry.family_slots.iter_mut() {
                         slots_changed |= set_slot(s, f64::NAN);
                     }
@@ -662,7 +667,7 @@ impl IcEvaluator {
         // +0.16 %.
         #[cfg(feature = "avr")]
         if is_board_family(&entry.family) {
-            avr_dispatch(entry, hold, now, voltages, live, out);
+            avr_dispatch(entry, hold, now, acting_on_edges, voltages, live, out);
             return;
         }
 
@@ -694,13 +699,11 @@ impl IcEvaluator {
                 // that reads unpowered there has lost nothing (a carried
                 // 189 must keep its carried words). The journal above saved
                 // the pre-image, so a failed instant puts the words back.
+                // MEMLOSS1: only below the chip's forget level (classic
+                // 8f120b00); a latch, counter or register powers up afresh
+                // there too.
                 if acting_on_edges {
-                    if let Family::Memory(state) = &mut entry.family {
-                        digital::memory::power_lost(state);
-                        // An EEPROM's VCC sense (EDGEIC5): below 3.8 V its
-                        // write edges do not survive the outage.
-                        digital::memory::eeprom_vcc_sense(state, v_vcc - v_gnd);
-                    }
+                    take_power_loss(&mut entry.family, ic.kind, v_vcc, v_gnd);
                 }
                 for s in entry.family_slots.iter_mut() {
                     slots_changed |= set_slot(s, f64::NAN);
@@ -938,13 +941,35 @@ fn is_board_family(family: &Family) -> bool {
     return matches!(family, Family::Avr(_) | Family::Part);
 }
 
+/// An unpowered sequential or memory IC evaluated with edges live
+/// (`IcEvaluator::evaluate_impl`): MEMLOSS1, below its forget level
+/// (`digital::power::forget_level`) its state powers up afresh; an EEPROM
+/// keeps its contents and takes its VCC sense (EDGEIC5: below 3.8 V its
+/// write edges do not survive the outage). Cold and out of line, off the
+/// powered logic ICs' path.
+#[cold]
+#[inline(never)]
+fn take_power_loss(family: &mut Family, kind: u32, v_vcc: f64, v_gnd: f64) {
+    let forgets = digital::power::forgets(kind, v_vcc, v_gnd);
+    match family {
+        Family::Memory(state) => {
+            if forgets {
+                digital::memory::power_lost(state);
+            }
+            digital::memory::eeprom_vcc_sense(state, v_vcc - v_gnd);
+        }
+        Family::Sequential(state) if forgets => state.power_lost(),
+        _ => {}
+    }
+}
+
 /// [`IcEvaluator::evaluate_impl`] for an MCU board (PERF7: and the Pico,
 /// told apart here, off the logic ICs' path): the shared power cache,
 /// the hold, then [`avr_evaluate`].
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
-fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, acting_on_edges: bool, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
     #[cfg(feature = "rp2040")]
     if matches!(entry.family, Family::Pico(_)) {
         pico_dispatch(entry, hold, now, voltages, live, out);
@@ -979,7 +1004,7 @@ fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64]
         digital::power::hold_onto(&mut power, ic, v_vcc, v_gnd, hold);
     }
     let Family::Avr(state) = &mut entry.family else { unreachable!("avr_dispatch is called for a board") };
-    avr_evaluate(state, ic, &entry.output_drivers, entry.device_index, &power, now, voltages, live, out);
+    avr_evaluate(state, ic, &entry.output_drivers, entry.device_index, &power, now, acting_on_edges, voltages, live, out);
 }
 
 /// An MCU board's evaluation (W4-AVR P2): brings the board to `now` with
@@ -1003,7 +1028,7 @@ fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64]
 #[allow(clippy::too_many_arguments)]
 #[cold]
 #[inline(never)]
-fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], device_index: usize, power: &IcPower, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], device_index: usize, power: &IcPower, now: f64, acting_on_edges: bool, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
     use crate::mcu::avr::board::BOARD_PINS;
     use crate::mcu::avr::gpio::PinState;
     let vs = power.vs;
@@ -1026,12 +1051,12 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     // W4AVR-38: the edges shown on a servo's or an LCD's pins since the
     // last evaluation, its buffer handed back for the next.
     let mut heard = std::mem::take(&mut state.host.heard);
-    let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, now, voltages, live, out) };
+    let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, acting_on_edges, now, voltages, live, out) };
     if !state.lcds.is_empty() {
-        update_lcds(state, &heard, power.powered, voltages);
+        update_lcds(state, &heard, power.powered, acting_on_edges, voltages);
     }
     if !state.mxs.is_empty() {
-        update_mxs(state, &heard, power.powered, voltages);
+        update_mxs(state, &heard, power.powered, acting_on_edges, voltages);
     }
     heard.clear();
     state.host.heard = heard;
@@ -1287,12 +1312,14 @@ fn switch_part_loads(state: &mut AvrState, live: Option<&[Driver]>, out: &mut Ve
 /// at `now`, as classic's `finalDrive` reconcile; an undriven pin, or one
 /// on an unpowered board, reads SIG against 2 V. The moving load switches
 /// when the shaft starts or stops moving powered. Returns the next
-/// arrival, a time the board must come back at.
+/// arrival, a time the board must come back at. MEMLOSS3: only an
+/// evaluation acting on edges can stop the servo's logic (a freeze pass's
+/// solve is provisional: at a reload, 0 V everywhere).
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, acting_on_edges: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
     use crate::mcu::avr::{gpio::PinState, servo::SIG_THRESHOLD_V};
     let mut next: Option<f64> = None;
     for (k, link) in state.servos.iter_mut().enumerate() {
@@ -1307,10 +1334,10 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
                 PinState::Low => false,
                 _ => continue,
             };
-            slot.st.advance(&p, t, supply);
+            slot.st.advance_in(&p, t, supply, acting_on_edges);
             slot.st.edge(&p, level, t);
         }
-        slot.st.advance(&p, now, supply);
+        slot.st.advance_in(&p, now, supply, acting_on_edges);
         let last = match shown {
             PinState::High if board_powered => true,
             PinState::Low if board_powered => false,
@@ -1352,11 +1379,18 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
-fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
+fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, acting_on_edges: bool, voltages: &[f64]) {
     use crate::mcu::avr::{gpio::PinState, hd44780::{NO_PIN, RAIL_PIN, ROLES}};
     for (k, link) in state.lcds.iter_mut().enumerate() {
         let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
         link.powered = power.powered;
+        // MEMLOSS1: below its forget level (1.5 V, classic 8f120b00) the
+        // controller powers up afresh: DDRAM blank, display off, E's last
+        // level kept (classic `_forgetState`).
+        if !power.powered && acting_on_edges && k < state.host.lcds.len() && digital::power::forgets(kinds::HD44780, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]) {
+            let st = &mut state.host.lcds[k].st;
+            *st = crate::mcu::avr::hd44780::Hd44780State { last_e: st.last_e, ..Default::default() };
+        }
         if !power.powered || k >= state.host.lcds.len() {
             continue;
         }
@@ -1413,11 +1447,18 @@ fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::P
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
-fn update_mxs(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
+fn update_mxs(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, acting_on_edges: bool, voltages: &[f64]) {
     use crate::mcu::avr::{gpio::PinState, max7219::ROLES};
     for (k, link) in state.mxs.iter_mut().enumerate() {
         let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
         link.powered = power.powered;
+        // MEMLOSS1: below its forget level (2.0 V, classic 8f120b00) every
+        // register powers up at 0, the lines' last levels kept (classic
+        // `icStateAfterPowerLoss`).
+        if !power.powered && acting_on_edges && k < state.host.mxs.len() && digital::power::forgets(kinds::MAX7219, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]) {
+            let st = &mut state.host.mxs[k].st;
+            *st = crate::mcu::avr::max7219::Max7219State { last_din: st.last_din, last_clk: st.last_clk, last_cs: st.last_cs, ..Default::default() };
+        }
         if !power.powered || k >= state.host.mxs.len() {
             continue;
         }
@@ -3578,15 +3619,17 @@ mod tests {
     }
 
     #[test]
-    fn a_189_with_no_preload_keeps_a_written_word_through_an_outage() {
-        // Sequential point 3: an unpowered device's state freezes. A 189
-        // with no preload still does exactly that.
+    fn a_189_with_no_preload_forgets_a_written_word_through_an_outage() {
+        // MEMLOSS1 (classic 8f120b00): an outage below the 189's forget
+        // level (2.5 V) powers it up afresh; with no preload every word is
+        // 0xF again, so the written word is lost.
         let mut engine = Engine::load(&ram_bench(None)).unwrap();
         write_pulse(&mut engine);
+        assert_eq!(ram_word(&engine), Some(RAM_WRITE));
         flip(&mut engine, 1, 1.0);
         assert_eq!(ram_word(&engine), None);
         flip(&mut engine, 1, 0.0);
-        assert_eq!(ram_word(&engine), Some(RAM_WRITE));
+        assert_eq!(ram_word(&engine), Some(0xF));
     }
 
     #[test]

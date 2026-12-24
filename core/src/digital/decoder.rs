@@ -68,6 +68,12 @@ impl Cd4511State {
         Cd4511State { latched: 0, last_le: false }
     }
 
+    /// MEMLOSS1: below its forget level the latch powers up cleared; LE's
+    /// last level stays (classic keeps every `last...` key).
+    pub fn power_lost(&mut self) {
+        self.latched = 0;
+    }
+
     /// The BCD value the latch holds (0-15).
     pub fn latched(&self) -> u8 {
         self.latched

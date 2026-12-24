@@ -2,16 +2,17 @@
  * W4AVR-47: `getIcState` on the core against classic for the clocked ICs a board drives (74hc595 { shift, latch },
  * 74hc165 { shift, lastClk, lastLoad } (P0-IC), cd4017 and 74ls161 { count }, 74hc74 { q1, q1n, q2 }, 74ls173 { q1..q4 }).
  *
- * Which instant each side reports: the core's record after `advance(k h)` holds every edge the board wrote up to
- * k h, at the edge's own cycle; classic stamps a step with the drive state the previous step left, so its record
- * after step k + 1 is the one that holds the same edges (R172 (iv), the one-step MCU lag; arduino-corpus.ts aligns
- * the same way). Each program writes port B once every ~250 us (2.5 steps of 100 us), so no two writes share a
- * step and the aligned records must be equal at every step, not only at the end.
+ * The working of the steps: the program is ldi, out DDRB (sketch cycles 0 and 1), then per write ldi, out PORTB
+ * (2 cycles) and WAIT (2 ldi, then 1000 turns of 4 cycles, the last branch not taken: 4001 cycles). So write i's OUT
+ * is at sketch cycle 3 + 4003 i, and the core's record changes on `physicalStep` of that cycle (edge-steps.ts). Classic's
+ * step for each change is written beside it, its recorded 0.10.0 limit: one step late on some writes made after the
+ * 16 steps that follow the DDRB write, never more. No two writes share a step.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
+import { expectEdges, physicalStep, type Edge } from "./edge-steps.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { cloneArduinoUnoPins } from "../../src/circuit/arduino.js";
 
@@ -78,6 +79,10 @@ interface Case {
   name: string;
   circuit: SimCircuit;
   keys: string[];
+  /** The record after step 1. */
+  first: Record<string, number>;
+  /** Each change after it: the write that makes it, classic's recorded step, the record. */
+  edges: Array<[write: number, classic: number, record: Record<string, number>]>;
   /** The record both engines end on, hand-derived from the writes. */
   end: Record<string, number>;
 }
@@ -94,6 +99,15 @@ const CASES: Case[] = [
       ...POWER, ["5v", "/srclr"], ["gnd", "/oe"], ["d11", "ser"], ["d12", "srclk"], ["d8", "rclk"],
     ]),
     keys: ["shift", "latch"],
+    first: { shift: 0, latch: 0 },
+    // (write, classic step, record): SRCLK rises at writes 1, 4, 7, 10, RCLK at 12.
+    edges: [
+      [1, 2, { shift: 1, latch: 0 }],
+      [4, 10, { shift: 2, latch: 0 }],
+      [7, 18, { shift: 5, latch: 0 }],
+      [10, 26, { shift: 11, latch: 0 }],
+      [12, 31, { shift: 11, latch: 11 }],
+    ],
     end: { shift: 0b1011, latch: 0b1011 },
   },
   {
@@ -105,12 +119,31 @@ const CASES: Case[] = [
     ]),
     // P0-IC: with classic's clock and load histories, CP's and /PL's levels at the last evaluation.
     keys: ["shift", "lastClk", "lastLoad"],
+    first: { shift: 178, lastClk: 0, lastLoad: 1 },
+    // /PL falls at write 1 and rises at 2; CP rises at 3, 5, 7 and falls after each.
+    edges: [
+      [1, 2, { shift: 178, lastClk: 0, lastLoad: 0 }],
+      [2, 5, { shift: 178, lastClk: 0, lastLoad: 1 }],
+      [3, 7, { shift: 100, lastClk: 1, lastLoad: 1 }],
+      [4, 10, { shift: 100, lastClk: 0, lastLoad: 1 }],
+      [5, 12, { shift: 200, lastClk: 1, lastLoad: 1 }],
+      [6, 15, { shift: 200, lastClk: 0, lastLoad: 1 }],
+      [7, 18, { shift: 144, lastClk: 1, lastLoad: 1 }],
+      [8, 21, { shift: 144, lastClk: 0, lastLoad: 1 }],
+    ],
     end: { shift: 0x90, lastClk: 0, lastLoad: 1 },
   },
   {
     name: "cd4017",
     circuit: board(pulses(0, 4), "cd4017", CD4017, [...POWER, ["gnd", "clkinh"], ["d8", "clk"], ["gnd", "reset"]]),
     keys: ["count"],
+    first: { count: 1 },
+    // CLK rises at writes 2, 4, 6 (write 0's rise is inside step 1's record).
+    edges: [
+      [2, 5, { count: 2 }],
+      [4, 10, { count: 3 }],
+      [6, 15, { count: 4 }],
+    ],
     end: { count: 4 },
   },
   {
@@ -118,6 +151,16 @@ const CASES: Case[] = [
     name: "cd4017 reset by its own Q5",
     circuit: board(pulses(0, 7), "cd4017", CD4017, [...POWER, ["gnd", "clkinh"], ["d8", "clk"], ["u.q5", "reset"]]),
     keys: ["count"],
+    first: { count: 1 },
+    // CLK rises at writes 2, 4, ... 12; the rise at write 8 reaches Q5 and resets.
+    edges: [
+      [2, 5, { count: 2 }],
+      [4, 10, { count: 3 }],
+      [6, 15, { count: 4 }],
+      [8, 21, { count: 0 }],
+      [10, 26, { count: 1 }],
+      [12, 31, { count: 2 }],
+    ],
     end: { count: 2 },
   },
   {
@@ -128,6 +171,14 @@ const CASES: Case[] = [
       ["d8", "clk"], ["d9", "/load"],
     ]),
     keys: ["count"],
+    first: { count: 0 },
+    // The loading clock rises at write 2, the counting clocks at writes 5, 7, 9.
+    edges: [
+      [2, 5, { count: 10 }],
+      [5, 12, { count: 11 }],
+      [7, 18, { count: 12 }],
+      [9, 23, { count: 13 }],
+    ],
     end: { count: 13 },
   },
   {
@@ -139,6 +190,13 @@ const CASES: Case[] = [
       ["d8", "clk1"], ["u.q1_n", "d1"], ["u.q1_n", "clk2"], ["u.q2_n", "d2"],
     ]),
     keys: ["q1", "q1n", "q2"],
+    first: { q1: 0, q1n: 1, q2: 0 },
+    // CLK1 rises at writes 1, 3, 5.
+    edges: [
+      [1, 2, { q1: 1, q1n: 0, q2: 0 }],
+      [3, 7, { q1: 0, q1n: 1, q2: 1 }],
+      [5, 12, { q1: 1, q1n: 0, q2: 1 }],
+    ],
     end: { q1: 1, q1n: 0, q2: 1 },
   },
   {
@@ -149,9 +207,17 @@ const CASES: Case[] = [
       ["d8", "clk"], ["d9", "d1"], ["d10", "d2"], ["d11", "d3"], ["d12", "d4"],
     ]),
     keys: ["q1", "q2", "q3", "q4"],
+    first: { q1: 0, q2: 0, q3: 0, q4: 0 },
+    // CLK rises at writes 1 and 4.
+    edges: [
+      [1, 2, { q1: 1, q2: 1, q3: 0, q4: 1 }],
+      [4, 10, { q1: 0, q2: 1, q3: 0, q4: 0 }],
+    ],
     end: { q1: 0, q2: 1, q3: 0, q4: 0 },
   },
 ];
+
+const writeStep = (i: number): number => physicalStep(3 + 4003 * i);
 
 beforeAll(async () => {
   await initCore();
@@ -159,7 +225,7 @@ beforeAll(async () => {
 
 describe("getIcState on the core vs classic (W4AVR-47)", () => {
   for (const c of CASES) {
-    it(`${c.name}: the core's record at k h equals classic's after step k + 1, at every step`, () => {
+    it(`${c.name}: the core's record changes on each write's own step, classic's on its recorded step`, () => {
       const steps = 45;
       const classic = new SimEngine();
       classic.load(c.circuit);
@@ -173,22 +239,17 @@ describe("getIcState on the core vs classic (W4AVR-47)", () => {
         classic.step(H);
         core.advance(i * H);
       }
-      classic.step(H);
-      let changes = 0;
-      let last = JSON.stringify(core.getIcState("u"));
+      const records: { classic: string[]; core: string[] } = { classic: [], core: [] };
       for (let k = 1; k <= steps; k++) {
         classic.step(H);
         core.advance((lead + k) * H);
         const coreState = core.getIcState("u");
         expect(Object.keys(coreState ?? {}), `${c.name}: the core's keys`).toEqual(c.keys);
-        expect(coreState, `${c.name} at step ${k}`).toEqual(pick(classic.getIcState("u")));
-        const now = JSON.stringify(coreState);
-        if (now !== last) changes++;
-        last = now;
+        records.core.push(JSON.stringify(coreState));
+        records.classic.push(JSON.stringify(pick(classic.getIcState("u"))));
       }
+      expectEdges(records.classic, records.core, [[1, 1, c.first], ...c.edges.map(([i, at, record]): Edge => [writeStep(i), at, record])]);
       expect(core.getIcState("u")).toEqual(c.end);
-      // The records moved during the run, not only at its end: the per-step check compared changing values.
-      expect(changes).toBeGreaterThanOrEqual(2);
     });
   }
 });
