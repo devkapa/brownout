@@ -22,6 +22,12 @@ pub const RAIL_DELTA: f64 = 1e-6;
 /// capped), and the band of a curved hub partition without one outside CC
 /// (Rails point 3).
 pub const RAIL_RESOLVE_V: f64 = 0.025;
+/// BATRAIL15 (ruling R124 cost): on a cell's rail-capacitor segment, how far
+/// a static hub partition's band may widen past `RAIL_RESOLVE_V`, doubling
+/// while its curvature bound still holds (`BandRule::Wide`): the segment's
+/// power-up sweeps the rail by volts, and a partition its bound shows
+/// straight there re-solved every 25 mV of it.
+pub const RAIL_WIDE_V: f64 = 1.6;
 /// The rail band in the static cache key.
 pub const RAIL_BUCKET_V: f64 = 0.05;
 /// Re-queue the readers of hub partitions once the rail has moved this far
@@ -120,6 +126,10 @@ pub enum BandRule {
     /// Each partition's own curvature band (`solve::curvature`), or
     /// `fallback` for one that has none.
     Curvature { fallback: f64 },
+    /// As `Curvature`, a static hub partition taking the widest band its
+    /// curvature bound holds, up to `RAIL_WIDE_V` (a cell's rail-capacitor
+    /// segment, BATRAIL15).
+    Wide { fallback: f64 },
 }
 
 impl BandRule {
@@ -127,13 +137,11 @@ impl BandRule {
     pub fn band(self, curvature: Option<f64>) -> f64 {
         match self {
             BandRule::Flat(b) => b,
-            BandRule::Curvature { fallback } => curvature.unwrap_or(fallback),
+            BandRule::Curvature { fallback } | BandRule::Wide { fallback } => curvature.unwrap_or(fallback),
         }
     }
 }
 
-/// The largest battery rail time constant `r * C_rail` the core accepts.
-pub const RAIL_TAU_MAX: f64 = 1e-4;
 /// The scalar Newton over the direct devices (Rails point 2).
 pub const RAIL_NEWTON_TOL: f64 = 1e-12;
 pub const RAIL_NEWTON_MAX: u32 = 50;
@@ -1936,6 +1944,15 @@ pub struct RailState {
     pub held_i: f64,
     /// The closed-form terms at the last rail solve.
     pub held_cf: Vec<CfTerm>,
+    /// BATRAIL7: on a cell's rail, each stepped hub partition's part of
+    /// `held_i`, `(partition, draw at the solved rail, dI/du)`: the SoC
+    /// integral charges it until the partition's step commits, and then its
+    /// own integrator's charge over the step in its place (`owed`).
+    pub held_parts: Vec<(usize, f64, f64)>,
+    /// BATRAIL7: the charge each stepped hub partition's held part put on the
+    /// SoC integral since its step started, `(partition, charge)`: a commit's
+    /// bill (`SteppedSolver::take_hub_bills`) replaces it.
+    pub owed: Vec<(usize, f64)>,
     /// The pending `Rail` event's version (Rails point 4).
     pub version: u64,
     pub event_t: Option<f64>,
@@ -2435,11 +2452,16 @@ pub fn advance_soc(model: &BatteryModel, state: &BatteryState, held_i: f64, held
     if !(dt > 0.0) {
         return *state;
     }
+    model.advance(state, held_charge(held_i, held_cf, dt)).state
+}
+
+/// [`advance_soc`]'s charge over `dt`.
+pub fn held_charge(held_i: f64, held_cf: &[CfTerm], dt: f64) -> f64 {
     let mut q = held_i * dt;
     for term in held_cf {
         q += term.charge(dt);
     }
-    model.advance(state, q).state
+    q
 }
 
 /// The slope of `OCV(soc) * ocvScale` and of `R(soc)` just below `soc`, where
@@ -4041,6 +4063,7 @@ impl crate::snapshot::HeapBytes for BandRule {
         match self {
             BandRule::Flat(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             BandRule::Curvature { fallback } => crate::snapshot::HeapBytes::heap_bytes(fallback, w),
+            BandRule::Wide { fallback } => crate::snapshot::HeapBytes::heap_bytes(fallback, w),
         }
     }
 }
@@ -4172,6 +4195,8 @@ impl crate::snapshot::HeapBytes for RailState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.t_last, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_i, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_cf, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.held_parts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.owed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.version, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.event_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cap_seg, w); }

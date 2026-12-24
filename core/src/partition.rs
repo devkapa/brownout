@@ -86,7 +86,6 @@ use crate::digital;
 use crate::error::BoError;
 use crate::kinds;
 use crate::program::{Device, Program};
-use crate::rails::RAIL_TAU_MAX;
 use crate::waveform::{self, SgForm};
 
 /// One entry per source that fixed a node during propagation, in the order
@@ -173,7 +172,7 @@ pub struct PartitionBuild {
     pub rail: Option<RailTopology>,
     /// N14 item 1: the plain capacitor kernels `solve` places as rail
     /// capacitors on a bench supply's hub rail, in device order
-    /// ([`psu_rail_capacitor_kernel`], N16 item 2 (d)).
+    /// ([`rail_capacitor_kernel`], N16 item 2 (d)).
     pub rail_capacitor_kernels: Vec<usize>,
     /// node -> whether its boundary value can change after load: the rail
     /// (outside exact mode), and every node a waveform source fixes, directly
@@ -354,14 +353,17 @@ pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin 
 
 /// N14 item 1, N16 item 2 (d): whether kernel `device` is a plain
 /// capacitor kernel (`capacitor_kernel`: two terminals, linear, no
-/// current) from a bench supply's hub rail, outside exact mode (whose rail
-/// is a partition's node), to a node nothing moves, no pin of it in a
-/// partition: one of the rail capacitors, as its catalog twin. The one
+/// current) from a hub rail, outside exact mode (whose rail is a
+/// partition's node), to a node nothing moves, no pin of it in a
+/// partition: one of the rail capacitors, as its catalog twin. BATRAIL18
+/// (N13 ruling): a cell's rail too, now that R124 gives a cell's rail
+/// capacitors a segment (its `C` in `c_rail`, its current its share of the
+/// segment's capacitor current, its charge carried with the rail's). The one
 /// decision the DIRECT guard (`build`) and the placement
 /// (`PartitionedSolver::build`, from [`PartitionBuild::rail_capacitor_kernels`])
 /// both read.
-fn psu_rail_capacitor_kernel(program: &Program, device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool) -> bool {
-    let Some(t) = rail.filter(|t| !t.exact && program.devices[t.device].kind != kinds::BATTERY_PACK) else { return false };
+fn rail_capacitor_kernel(device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool) -> bool {
+    let Some(t) = rail.filter(|t| !t.exact) else { return false };
     devices::kernel::capacitor_kernel(device).is_some()
         && device.pins.len() == 2
         && device.pins.iter().all(|pin| local_index[pin.node].is_none())
@@ -1007,11 +1009,11 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                     // refuses a fixed rail, only `!exact` fixes it above, and
                     // every free node from 1 up gets a `local_index`), so a
                     // kernel reaching this branch with a rail pin is outside
-                    // exact mode: `psu_rail_capacitor_kernel`'s `!t.exact`
+                    // exact mode: `rail_capacitor_kernel`'s `!t.exact`
                     // never declines a kernel the guard before N16 accepted.
                     debug_assert!(rail.is_none_or(|t| !t.exact || device.pins.iter().all(|pin| pin.node != t.rail)), "an exact-mode rail pin outside every partition");
                     let psu_rail = rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK);
-                    if psu_rail_capacitor_kernel(program, device, rail, &local_index, &moving) {
+                    if rail_capacitor_kernel(device, rail, &local_index, &moving) {
                         rail_capacitor_kernels.push(d);
                     }
                     (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && psu_rail && !rail_capacitor_kernels.contains(&d)).then_some(KERNEL_DECLINE_DIRECT)
@@ -1402,8 +1404,10 @@ fn check_signal_gens(program: &Program) -> Result<(), BoError> {
 /// Hub classification (README, Rails point 1), after the propagation: at
 /// most one candidate, its return fixed at 0 V (node 0 or an anchor), its
 /// rail free, no ideal source on the rail, no rail capacitor to a node a
-/// waveform source moves, and a battery's `R(soc0) C_rail` below
-/// `RAIL_TAU_MAX`. Every failure is `-3`.
+/// waveform source moves, and a battery's `R(soc0) C_rail` finite (ruling
+/// R124: its rail capacitors are a state of the rail). Every failure is `-3`.
+/// The rail is free (`exact`) in exact mode and on a cell whose rail holds
+/// a nonlinear charge (BATRAIL21).
 fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSource], anchor_nodes: &[usize]) -> Result<Option<RailTopology>, BoError> {
     let mut candidates = program.devices.iter().enumerate().filter(|(_, d)| is_hub_candidate(d));
     let Some((device_index, device)) = candidates.next() else { return Ok(None) };
@@ -1456,6 +1460,24 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
             cap.component_index
         )));
     }
+    // BATRAIL21 (ruling 1): a charge on a cell's rail that is not one of
+    // its rail capacitors (a charged kernel with no internal node, every pin
+    // on the rail or a fixed node, other than a plain capacitor kernel to a
+    // node no waveform moves, `rail_capacitor_kernel`) holds a `dq/du` that
+    // moves with the rail, which the segment's constant `C_rail` does not
+    // integrate. That cell's rail is a free node of its stepped partition
+    // (exact mode's form, BATRAIL11), for that rail only; every other cell
+    // keeps the segment (ruling R124).
+    let nonlinear_charge = device.kind == kinds::BATTERY_PACK
+        && program.devices.iter().any(|d| {
+            let on_rail = d.pins.iter().filter(|p| p.node == rail).count();
+            let plain_cap = devices::kernel::capacitor_kernel(d).is_some() && d.pins.len() == 2 && on_rail == 1 && d.pins.iter().all(|p| p.node == rail || !by_wave[p.node]);
+            devices::kernel::is_dynamic_kind(d.kind)
+                && devices::kernel::terminal_count(d.kind) == Some(d.pins.len())
+                && on_rail > 0
+                && d.pins.iter().all(|p| p.node == rail || fixed[p.node].is_some())
+                && !plain_cap
+        });
     let u0 = match device.kind {
         kinds::BATTERY_PACK => {
             let model = BatteryModel::from_record(&device.params, &device.blob);
@@ -1472,11 +1494,12 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
                 })
                 .map(|d| d.params[0])
                 .sum();
+            // Ruling R124: the rail capacitors are a state of the hub rail
+            // (`C du/dt = (E - u) / r - I_draw`, the hub's rail segment), so
+            // any finite time constant loads; `RAIL_TAU_MAX` is retired.
             let tau = model.resistance(soc0) * c_rail;
-            if !(tau < RAIL_TAU_MAX) {
-                return Err(BoError::unsupported_topology(format!(
-                    "{name} (component {ci}): battery rail time constant r*C_rail = {tau:e} s is not below {RAIL_TAU_MAX:e} s"
-                )));
+            if !tau.is_finite() {
+                return Err(BoError::unsupported_topology(format!("{name} (component {ci}): battery rail time constant r*C_rail = {tau:e} s is not finite")));
             }
             model.emf(soc0)
         }
@@ -1488,7 +1511,7 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
     // journal, carry) then holds the kernel's regime. The rail loop has no
     // regime code of its own and gets none.
     let regime_on_rail = program.devices.iter().any(|d| crate::devices::kernel::is_regime_kind(d.kind) && d.pins.iter().any(|p| p.node == rail));
-    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || regime_on_rail, u0 }))
+    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || regime_on_rail || nonlinear_charge, u0 }))
 }
 
 /// W3-H: two hub candidates on one rail node (`hub_sections`): two supplies

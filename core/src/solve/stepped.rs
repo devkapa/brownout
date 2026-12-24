@@ -648,6 +648,9 @@ pub(crate) struct CcRail {
     pub rail: usize,
     /// `dir·iLimit` and the setpoint `V`, where CC ends.
     pub dl: f64,
+    /// BATRAIL4: how fast `dl` moves from `t_a` (a cell's `E / r` falling
+    /// with its SoC across the step, `Hub::cell_norton`); 0 on a PSU.
+    pub dl_rate: f64,
     pub v: f64,
     /// Every partition's and direct device's draw as `a + g u` at the last
     /// rail solve, and each stepped hub partition's own share of it.
@@ -772,7 +775,7 @@ impl CcRail {
             CapStep { c: rc.c, esr: rc.esr, q, i }
         });
         let (edge_up, edge_dn) = self.edges_at(u0);
-        CcStep { rail: self.rail, dl: self.dl, v: self.v, a_o: self.a_all - a, g_o: self.g_all - g, a_rate: self.a_rate, t_a: self.t_a, a_from: self.a_from, a_until: self.a_until, u0, coupled, seed: false, cv: false, cap, edge_up, edge_dn }
+        CcStep { rail: self.rail, dl: self.dl, dl_rate: self.dl_rate, v: self.v, a_o: self.a_all - a, g_o: self.g_all - g, a_rate: self.a_rate, t_a: self.t_a, a_from: self.a_from, a_until: self.a_until, u0, coupled, seed: false, cv: false, cap, edge_up, edge_dn }
     }
 }
 
@@ -845,6 +848,8 @@ pub(crate) struct Committed {
 struct CcStep {
     rail: usize,
     dl: f64,
+    /// [`CcRail::dl_rate`]: the cell's `dl` at `t` is [`CcStep::dl_at`].
+    dl_rate: f64,
     v: f64,
     a_o: f64,
     g_o: f64,
@@ -873,6 +878,15 @@ struct CcStep {
 }
 
 impl CcStep {
+    /// The cell's `E / r` at `t` (BATRAIL4, [`CcRail::dl_rate`]): moved from
+    /// the sync's `t_a` on the drain's line; `dl` itself on a PSU.
+    fn dl_at(&self, t: f64) -> f64 {
+        if self.dl_rate == 0.0 {
+            return self.dl;
+        }
+        self.dl + self.dl_rate * (t - self.t_a).max(0.0)
+    }
+
     /// The rest's draw at `t` (R99 (3)): `a_o` moved by the running ramps
     /// to `t`, read inside their span, as the step reads its own boundary
     /// at its own instant (`Bnd::at_time`). Held where the rail last solved,
@@ -889,6 +903,12 @@ impl CcStep {
     fn beyond(&self, u: f64) -> f64 {
         let dir = if self.v < 0.0 { -1.0 } else { 1.0 };
         dir * u - self.v.abs()
+    }
+
+    /// BATRAIL (ruling R183): a cell's Norton row (`Hub::cell_norton`), not a
+    /// PSU in CC: no setpoint (`v` infinite), so it never leaves.
+    fn cell(&self) -> bool {
+        self.v.is_infinite()
     }
 
     fn past_setpoint(&self, u: f64) -> bool {
@@ -1232,7 +1252,7 @@ fn solve_step_noting(
         return solve_two_state(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, polish, noting, device, w);
     }
     if let Some(cc) = ic_ctx.cc {
-        return take_cc_step(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, cc, cc.cv);
+        return take_cc_step(shape, live_params, h, vc_from, x_from, i_prev, method, newton_iters, ic_ctx, at, cc, cc.cv, noting);
     }
     let n = shape.n;
     // The boundary at the step's own end, where backward Euler and the
@@ -1607,7 +1627,7 @@ fn solve_own_two_state(
                     }
                     _ => {
                         g_u += c.g_o;
-                        f += c.g_o * z[ui] + c.a_o - c.dl;
+                        f += c.g_o * z[ui] + c.a_o - c.dl_at(at);
                         if let Some((g, q)) = cap.and_then(|q| q.companion((!c.seed).then_some(h), method)) {
                             g_u += g;
                             f += g * (z[ui] - q);
@@ -1919,7 +1939,7 @@ fn take_cc_two_state(
             }
             _ => {
                 a[row + 2 * n] += cc.g_o;
-                b[2 * n] += cc.dl - cc.a_o_at(at);
+                b[2 * n] += cc.dl_at(at) - cc.a_o_at(at);
                 if let Some((g, q)) = cap.and_then(|c| c.companion((!cc.seed).then_some(h), method)) {
                     a[row + 2 * n] += g;
                     b[2 * n] += g * q;
@@ -1986,6 +2006,7 @@ fn take_cc_step(
     at: f64,
     cc: CcStep,
     cv: bool,
+    mut noting: Option<Noting>,
 ) -> Result<StepResult, StepError> {
     let n = shape.n;
     let size = n + 1;
@@ -2005,7 +2026,7 @@ fn take_cc_step(
         .then(|| rail_capacitors(shape, &bnd, x_from, cc.u0))
         .flatten();
     let cap = cc.cap.filter(|_| !cv);
-    let solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
+    let mut solve = |newton_iters: &mut u64| -> Result<(Vec<f64>, LuFactorization), StepError> {
         let mut z0: Vec<f64> = x_from[..n].to_vec();
         z0.push(if cv { cc.v } else { cc.u0 });
         let stamp = |z: &[f64], a: &mut [f64], b: &mut [f64]| {
@@ -2030,7 +2051,7 @@ fn take_cc_step(
                     }
                     _ => {
                         a[row + n] += cc.g_o;
-                        b[n] += cc.dl - cc.a_o_at(at);
+                        b[n] += cc.dl_at(at) - cc.a_o_at(at);
                         if let Some((g, q)) = cap.and_then(|c| c.companion((!cc.seed).then_some(h), method)) {
                             a[row + n] += g;
                             b[n] += g * q;
@@ -2039,11 +2060,30 @@ fn take_cc_step(
                 }
             }
         };
+        // BATRAIL: each iterate's gated-IC verdicts, as `solve_step_noting`
+        // notes them for `hold_around` (a cell's row holds free IC supplies
+        // around its solve, `holds_around`); the rail's chips are judged at
+        // the held rail, as `hold_power_at` judges them. Without the note
+        // `hold_around` found no chip alternating and failed the seed at
+        // `sp_board`'s slide entry.
+        let noted = |z: &[f64], a: &mut [f64], b: &mut [f64]| {
+            if let Some((gated, flips)) = noting.as_mut() {
+                for (k, &(d, ic)) in gated.iter().enumerate() {
+                    let v = |node: usize| match ic_ctx.node_owner.get(&node) {
+                        Some(&(p, l)) if p == ic_ctx.p_idx => z[l],
+                        _ if node == cc.rail => cc.u0,
+                        _ => bnd.get(node),
+                    };
+                    flips.note(k, digital::power::verdict(ic, v(ic.vcc.node), v(ic.gnd.node), bnd.hold(d)));
+                }
+            }
+            stamp(z, a, b);
+        };
         // N2V item 2: a kernel's `limit` between iterates, the rail (unknown
         // `n`) an unknown it may limit through.
         let solved = match &shape.kernels {
-            Some(set) => newton::solve_limited_on(size, size, &z0, linear, true, None, stamp, |new, old| set.limit(new, old, &bnd)),
-            None => newton::solve_keeping_factors(size, size, &z0, linear, true, stamp),
+            Some(set) => newton::solve_limited_on(size, size, &z0, linear, true, None, noted, |new, old| set.limit(new, old, &bnd)),
+            None => newton::solve_keeping_factors(size, size, &z0, linear, true, noted),
         };
         let (result, mut factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
         *newton_iters += result.iterations as u64;
@@ -3256,7 +3296,7 @@ fn holds_state_devices(shape: &DynShape) -> bool {
 /// capacitor a large-but-FINITE companion conductance instead, letting a
 /// correspondingly tiny but genuinely nonzero current reach whatever sits
 /// beyond it, matching what classic's own identical seed produces.
-const SEED_H: f64 = 1e-12;
+pub(super) const SEED_H: f64 = 1e-12;
 
 /// The node voltages AND each capacitor's own instantaneous series current
 /// consistent with `vc` HELD FIXED (not evolving), via a single tiny BE step
@@ -3538,7 +3578,7 @@ fn seed_on_edge(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
 /// (`hold_around`): either mode, a partition holding a free IC supply, off
 /// a CC rail.
 fn holds_around(ic_ctx: &IcStampCtx) -> bool {
-    ic_ctx.free_supply && ic_ctx.iterated && ic_ctx.cc.is_none()
+    ic_ctx.free_supply && ic_ctx.iterated && ic_ctx.cc.map_or(true, |c| c.cell())
 }
 
 /// R178 (RAMP4): one step of a partition with no state inside a ramp
@@ -4501,6 +4541,13 @@ pub struct SteppedSolver {
     /// call can commit several (a catch-up before a discontinuity re-solve,
     /// the horizon clamp), and each is charged with its own.
     bills: Vec<(f64, f64)>,
+    /// BATRAIL7: the hub is a cell (not exact mode): each stepped hub
+    /// partition's trial bills the charge its integrator moves through the
+    /// rail terminal (`pend_charge`), and each commit hands it to the rail
+    /// solve, `(partition, its end, the charge)`, which charges SoC with it
+    /// in place of the draw held at the last solve (`hub::solve_rail`).
+    cell_hub: bool,
+    hub_bills: Vec<(usize, f64, f64)>,
     /// Exact mode's cell: its model (set at load) and its state as of the
     /// last stamp the owner set. Each committed step of the battery
     /// partition is charged here and restamps the source, since one call
@@ -4553,6 +4600,9 @@ pub struct SteppedSolver {
     /// (`(partition, (rail, t0, u0, slope))`, [`Self::set_rail_lin`]), set
     /// only while that replan runs.
     rail_lin: Option<(usize, (usize, f64, f64, f64))>,
+    /// BATRAIL16: the R124 segment a cell's rail follows between rail
+    /// solves, which a stepped hub partition's trial steps against.
+    pub(crate) rail_seg: Option<crate::rails::CapSeg>,
     /// EDGE4: each watching hub partition's last commit in CV, `(t, rail
     /// bits)` as the rail loop solved it there ([`Self::set_rail_lin`]).
     rail_hist: HashMap<usize, (f64, u64)>,
@@ -4730,6 +4780,8 @@ impl SteppedSolver {
             defer: None,
             deferred: Vec::new(),
             bills: Vec::new(),
+            cell_hub: false,
+            hub_bills: Vec::new(),
             cell: None,
             hub_updates: Vec::new(),
             sensitivities: 0,
@@ -4741,6 +4793,7 @@ impl SteppedSolver {
             replanning: false,
             plan_start: HashMap::new(),
             rail_lin: None,
+            rail_seg: None,
             rail_hist: HashMap::new(),
             trail: Vec::new(),
             stress_probes: HashMap::new(),
@@ -4872,6 +4925,27 @@ impl SteppedSolver {
     /// first ([`Self::bills`]).
     pub(crate) fn take_bills(&mut self) -> std::vec::Drain<'_, (f64, f64)> {
         self.bills.drain(..)
+    }
+
+    /// BATRAIL7: the hub is a cell outside exact mode ([`Self::cell_hub`]).
+    pub(crate) fn set_cell_hub(&mut self, on: bool) {
+        self.cell_hub = on;
+    }
+
+    pub(crate) fn cell_hub(&self) -> bool {
+        self.cell_hub
+    }
+
+    /// BATRAIL9: a stepped partition on the hub's rail exists, so the rail
+    /// solve has held parts to scan for; none on boards that never step one.
+    pub(crate) fn has_hub_partition(&self) -> bool {
+        self.cell_hub && self.partitions.values().any(|p| p.hub)
+    }
+
+    /// BATRAIL7: the stepped hub partitions' steps committed since the last
+    /// rail solve, oldest first ([`Self::hub_bills`]).
+    pub(crate) fn take_hub_bills(&mut self) -> Vec<(usize, f64, f64)> {
+        std::mem::take(&mut self.hub_bills)
     }
 
     /// The plans held back in this call, in the order they were held (tests
@@ -6223,8 +6297,8 @@ impl SteppedSolver {
         let floors = crate::solve::curvature::Floors::default();
         let band = match (ic, supply) {
             _ if !part.curved() => Some(rails::RAIL_RESOLVE_V),
-            (Some((ic, _)), _) => crate::solve::curvature::hub_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors),
-            (None, Some((ic, _))) => crate::solve::curvature::supply_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors),
+            (Some((ic, _)), _) => crate::solve::curvature::hub_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
+            (None, Some((ic, _))) => crate::solve::curvature::supply_band(&part.shape, live_params, &bnd, x, u_p, &sens, &ic, floors, false).0,
             (None, None) => None,
         };
         Ok(StepSens { s: sens.s, i: sens.i, g: sens.g, u_p, band })
@@ -6247,6 +6321,45 @@ impl SteppedSolver {
     /// free supply, a kernel, a capacitor reaching the rail (its draw
     /// follows the rail's own rate), nothing committed.
     pub(crate) fn hub_draw_rate(&self, p: usize, u: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64)> {
+        self.hub_draw_motion(p, u, None, drivers, live_params, voltages).map(|(rate, g, _)| (rate, g))
+    }
+
+    /// BATRAIL23: hub partition `p`'s draw as its own next step would move
+    /// it, per second: the backward Euler chord of its draw over its next
+    /// step `h_p` (`part.h`) from its committed state at the present rail
+    /// `u`, `(I(t_p + h_p) - I(t_p)) / h_p`, linearised at the landed nodes
+    /// (one Newton step of that step: the motion [`Self::hub_draw_rate`]
+    /// solves over 1 ps, solved over `h_p`, `(C / h_p + A) dx = r`). Per
+    /// mode of time constant `tau` it is the instantaneous rate times
+    /// `1 / (1 + h_p / tau)`: the rate where `h_p << tau` (a 555's 20 us
+    /// steps against its 2.5 ms timing chain), and for `h_p >> tau` its
+    /// draw's whole remaining move `I_inf - I` over `h_p`, never the rate
+    /// carried past the partition's own `tau` (forward Euler past its
+    /// stability limit: N16's quiescent 10 uF, tau 11 us, read at 1 ms
+    /// stops swung its cell rail +-0.1 V). L-stable, as the step itself is.
+    /// `None` as `hub_draw_rate`, and also where a state other than an
+    /// esr-0 capacitor (an esr capacitor, a winding) moves the partition:
+    /// their rates (`state_forcing`) are explicit, so the partition's draw
+    /// is held over the segment, as before BATRAIL20.
+    ///
+    /// BATRAIL25 (ruling: option 1): with it the partition's slope on the
+    /// rail over the same step, from the same chord LU: `dI/du` of its next
+    /// step from its committed states, `G / (1 + h_p / tau)` per mode of
+    /// held slope `G` (the 1 ps solve's, as `hub_draw_rate`'s): the states'
+    /// own currents give back `h_p / (tau + h_p)` of a rail move within the
+    /// step. Returns `(rate, slope)`.
+    pub(crate) fn hub_draw_chord(&self, p: usize, u: f64, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64)> {
+        let h = self.partitions.get(&p)?.h;
+        self.hub_draw_motion(p, u, Some(h), drivers, live_params, voltages).map(|(rate, _, g_h)| (rate, g_h))
+    }
+
+    /// [`Self::hub_draw_rate`]'s solve, its motion over `over` (a step
+    /// longer than [`DRAW_RATE_H`]: [`Self::hub_draw_chord`]) or over
+    /// `DRAW_RATE_H` (`None`, bit for bit as before BATRAIL23): its rate,
+    /// its slope with its states held, and its slope over the motion's step
+    /// (the held slope again where the motion is over `DRAW_RATE_H`).
+    #[allow(clippy::too_many_arguments)]
+    fn hub_draw_motion(&self, p: usize, u: f64, over: Option<f64>, drivers: &[Driver], live_params: &HashMap<usize, Vec<f64>>, voltages: &[f64]) -> Option<(f64, f64, f64)> {
         let rail = self.rail?;
         let part = self.partitions.get(&p)?;
         let sens = part.sens.as_ref()?;
@@ -6296,26 +6409,30 @@ impl SteppedSolver {
         // The backward Euler Jacobian over `DRAW_RATE_H`: those capacitors'
         // `C / h` added; a row they reach carries a state, the others are
         // the nodes no state gives.
-        let mut jac = vec![0.0; n * n];
-        for k in 0..n {
-            jac[k * n..(k + 1) * n].copy_from_slice(&a[k * size..k * size + n]);
-        }
-        let mut state_row = vec![false; n];
-        for (i, cap) in part.shape.capacitors.iter().enumerate() {
-            if cap.esr != 0.0 {
-                continue;
+        let be_jac = |h: f64| {
+            let mut jac = vec![0.0; n * n];
+            for k in 0..n {
+                jac[k * n..(k + 1) * n].copy_from_slice(&a[k * size..k * size + n]);
             }
-            let g = companion(cap, DRAW_RATE_H, part.vc[i], part.i_prev[i], Method::Be).conductance;
-            let (la, lb) = (bnd.local(&cap.pins[0]).filter(|&l| l < n), bnd.local(&cap.pins[1]).filter(|&l| l < n));
-            for l in [la, lb].into_iter().flatten() {
-                jac[l * n + l] += g;
-                state_row[l] = true;
+            let mut state_row = vec![false; n];
+            for (i, cap) in part.shape.capacitors.iter().enumerate() {
+                if cap.esr != 0.0 {
+                    continue;
+                }
+                let g = companion(cap, h, part.vc[i], part.i_prev[i], Method::Be).conductance;
+                let (la, lb) = (bnd.local(&cap.pins[0]).filter(|&l| l < n), bnd.local(&cap.pins[1]).filter(|&l| l < n));
+                for l in [la, lb].into_iter().flatten() {
+                    jac[l * n + l] += g;
+                    state_row[l] = true;
+                }
+                if let (Some(la), Some(lb)) = (la, lb) {
+                    jac[la * n + lb] -= g;
+                    jac[lb * n + la] -= g;
+                }
             }
-            if let (Some(la), Some(lb)) = (la, lb) {
-                jac[la * n + lb] -= g;
-                jac[lb * n + la] -= g;
-            }
-        }
+            (jac, state_row)
+        };
+        let (jac, state_row) = be_jac(DRAW_RATE_H);
         let lu = crate::lu::lu_factor(jac, n).ok()?;
         // First its nodes no state gives, at the present rail (the rail may
         // have moved since the commit; a load step moves it at once): one
@@ -6341,24 +6458,44 @@ impl SteppedSolver {
         // the current they take, the other nodes follow them (their rows
         // held at 0, the algebraic constraint's own derivative, plus what
         // the other states' motion moves on them).
+        // BATRAIL23: over the partition's own next step (`hub_draw_chord`),
+        // its backward Euler Jacobian over that step; the states' explicit
+        // forcing has no such form, so a partition with any declines.
+        let chord = match over.filter(|&h| h > DRAW_RATE_H) {
+            Some(_) if forcing.is_some() => return None,
+            Some(h) => Some((crate::lu::lu_factor(be_jac(h).0, n).ok()?, h)),
+            None => None,
+        };
+        let (motion_lu, motion_h) = chord.as_ref().map_or((&lu, DRAW_RATE_H), |(l, h)| (l, *h));
         let mut dx: Vec<f64> = (0..n).map(|k| if state_row[k] { r[k] } else { 0.0 }).collect();
         if let Some(f) = &forcing {
             for k in 0..n {
                 dx[k] += DRAW_RATE_H * f[k];
             }
         }
-        lu.solve(&mut dx).ok()?;
+        motion_lu.solve(&mut dx).ok()?;
         let mut s: Vec<f64> = (0..n).map(|k| -a[k * size + n]).collect();
         lu.solve(&mut s).ok()?;
         let row = &a[n * size..];
-        let mut rate = row[..n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>() / DRAW_RATE_H;
+        let mut rate = row[..n].iter().zip(&dx).map(|(a, d)| a * d).sum::<f64>() / motion_h;
         if let Some(f) = &forcing {
             // The draw is `A_n x - b_n`: a state that moves its own
             // right-hand side on the rail's row moves the draw directly.
             rate -= f[n];
         }
         let g = row[n] + row[..n].iter().zip(&s).map(|(a, s)| a * s).sum::<f64>();
-        (rate.is_finite() && g.is_finite()).then_some((rate, g))
+        // BATRAIL25: over the partition's own step, the rail's move solved
+        // with the chord's LU: the nodes follow it and the states give back
+        // what their currents carry within the step.
+        let g_h = match &chord {
+            Some((chord_lu, _)) => {
+                let mut s: Vec<f64> = (0..n).map(|k| -a[k * size + n]).collect();
+                chord_lu.solve(&mut s).ok()?;
+                row[n] + row[..n].iter().zip(&s).map(|(a, s)| a * s).sum::<f64>()
+            }
+            None => g,
+        };
+        (rate.is_finite() && g.is_finite() && g_h.is_finite()).then_some((rate, g, g_h))
     }
 
     /// Commits partition `p`'s pending trial, first taking a hub partition's
@@ -6435,6 +6572,8 @@ impl SteppedSolver {
         let charge = self.partitions[&p].pend_charge;
         if self.defer == Some(p) {
             self.bills.push((self.partitions[&p].pend_t, charge));
+        } else if self.cell_hub && self.exact.is_none() && self.partitions[&p].hub {
+            self.hub_bills.push((p, self.partitions[&p].pend_t, charge));
         }
         let reseeded = !self.partitions[&p].has_prev;
         // The charge copies the trial's knots; the observer, last, takes
@@ -6874,7 +7013,7 @@ impl SteppedSolver {
                     // tpl 3: 1.33 mF from the rail to a node 5.5 uF holds,
                     // 5.2e-7 A over the row's draw, the loop's rail 1.4 uV
                     // under the seed's for 50 passes).
-                    sens.i = cc.dl - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
+                    sens.i = cc.dl_at(now) - cc.a_o_at(now) - cc.g_o * u - seed_cap.flatten().unwrap_or(0.0);
                 } else if let Some(balance) = rail_capacitors(&part.shape, &bnd, &x, u) {
                     let z: Vec<f64> = x.iter().copied().chain(std::iter::once(u)).collect();
                     sens.i = balance.draw(&part.shape, live_params, SEED_H, &vc_from, &ic_ctx, &bnd, &z);
@@ -7120,6 +7259,7 @@ impl SteppedSolver {
         self.rail_charge = self.window_rail_charge;
         self.deferred.clear();
         self.bills.clear();
+        self.hub_bills.clear();
         self.window = false;
         for (p, mut saved) in self.journal.drain(..) {
             if let Some(part) = self.partitions.get_mut(&p) {
@@ -7238,6 +7378,7 @@ impl SteppedSolver {
         self.rail_charge = snapshot.rail_charge;
         self.deferred.clear();
         self.bills.clear();
+        self.hub_bills.clear();
         for (p, s) in snapshot.partitions {
             if let Some(part) = self.partitions.get_mut(&p) {
                 part.x = s.x;
@@ -7966,6 +8107,8 @@ impl SteppedSolver {
         // Only a cell's charge is billed (`commit_partition`); a PSU's never
         // is, so its trial skips the source-current solves.
         let billed = exact.filter(|e| e.partition == p_idx && self.cell.is_some());
+        // BATRAIL7: a stepped hub partition on a cell's rail bills its draw.
+        let hub_billed = rail.filter(|_| self.cell_hub && exact.is_none() && self.partitions[&p_idx].hub);
         let cc = match (self.cc_held, &self.cc, self.partitions[&p_idx].hub, exact) {
             // A held rail's capacitors go on from where this partition's own
             // last step left them (ruling R68).
@@ -8080,9 +8223,19 @@ impl SteppedSolver {
         // plan under the table it took.
         let held_table: std::cell::OnceCell<Vec<digital::power::PowerHold>> = std::cell::OnceCell::new();
         let mut step_taken: Vec<(usize, digital::power::PowerHold)> = Vec::new();
-        // EDGE4: the rail as a line through the step, for the replan that set it.
-        let lin = self.rail_lin.filter(|l| l.0 == p_idx && l.1 .1 == part.t && voltages[l.1 .0].to_bits() == l.1 .2.to_bits() && cc.is_none()).map(|l| l.1);
-        let mut ic_ctx = IcStampCtx { now: part.t, drivers, ics, node_owner, bnd: Bnd::new(voltages).with_holds(holds).with_lin(lin), ramps, keep_lu, exact, cc, p_idx, iterated: part.iterated_on(cc.is_some()), free_supply: part.holds_free_ic_supply, slides: slide_ok, rail, entry_floor: None };
+        // BATRAIL16: on a cell's R124 segment the trial steps against the rail as the segment moves it.
+        let seg_c = self.rail_seg.clone().filter(|_| part.hub && cc.is_none() && exact.is_none());
+        // EDGE4: the rail as a line through the step, for the replan that
+        // set it, where no segment carries the rail. BATRAIL20: a segment
+        // the rail loop just solved at this commit is the rail's own path
+        // through the step; the line (the chord of the last step's rail,
+        // its slope half a step old) replaced it at every watching
+        // replan, and the timing capacitor charged toward a rail off by
+        // `u'' h` through each step: per phase an error first order in
+        // `h` (78's OUT-high -2.36/-0.82/-0.15 ns at 20/10/4 us steps,
+        // 77's +3.95/+1.92/+0.54).
+        let lin = self.rail_lin.filter(|l| l.0 == p_idx && l.1 .1 == part.t && voltages[l.1 .0].to_bits() == l.1 .2.to_bits() && cc.is_none() && seg_c.is_none()).map(|l| l.1);
+        let mut ic_ctx = IcStampCtx { now: part.t, drivers, ics, node_owner, bnd: Bnd::new(voltages).with_holds(holds).with_lin(lin).with_seg(rail.zip(seg_c.as_ref())), ramps, keep_lu, exact, cc, p_idx, iterated: part.iterated_on(cc.is_some()), free_supply: part.holds_free_ic_supply, slides: slide_ok, rail, entry_floor: None };
         // W3-O2: a regime device whose held regime does not hold at the
         // step's start (its input moved discontinuously since the commit: a
         // source edge) takes the regime its law takes there before the
@@ -8112,6 +8265,13 @@ impl SteppedSolver {
         // window's end at once (its crossings and the cuts below still cut
         // it), not up from `POST_EVENT_H` by doubling.
         let mut h = window_end.map_or(part.h, |e| e - part.t).min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN.min(cut))).min(hold_reach.max(H_MIN));
+        #[cfg(test)]
+        {
+            let c = PLAN_H_CAP.with(|c| c.get());
+            if c > 0.0 {
+                h = h.min(c);
+            }
+        }
         // W3-D1f measurement (test builds): `W3D1F_FIXED_H` steps an iterated
         // partition at that h (cut only by its horizon), every step accepted.
         #[cfg(test)]
@@ -8130,7 +8290,7 @@ impl SteppedSolver {
         let mut coarse_x: Vec<f64> = Vec::new();
         // The coarse member is kept only where the crossing-time cap below
         // reads it: a watching partition off a CC rail.
-        let keep_coarse = !part.watches.is_empty() && ic_ctx.cc.is_none();
+        let keep_coarse = !part.watches.is_empty() && ic_ctx.cc.map_or(true, |c| c.cell());
         // W3-G3: a partition a hold holds solves its trials with the duties
         // inside them (`attempt_held`); `ends` the holds' ends and roots.
         let holding = part.regimes && !held_here && part.shape.kernels.as_ref().is_some_and(|k| k.regime_devices().iter().any(|d| d.1.duty > 0.0));
@@ -8292,7 +8452,8 @@ impl SteppedSolver {
         if cap_on && !part.watches.is_empty() && half.is_some() && ic_ctx.cc.is_some() {
             EDGE_CC_SKIPS.with(|c| c.set(c.get() + 1));
         }
-        if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc) {
+        // BATRAIL: a cell's row is capped as a held rail is.
+        if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc.filter(|c| !c.cell())) {
             let order = if method == Method::Trap || trb { 2 } else { 1 };
             let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
             let rt = crossing_time_ratio(&part.watches, &mut env, &x0, part.t, &m.x, &accepted.x, h, &coarse_x, order);
@@ -8335,7 +8496,7 @@ impl SteppedSolver {
             };
             let first = match first {
                 Some((f, _)) if f > 0.0 => {
-                    accepted = take_cc_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, part.t + h, cc, true).map_err(StepError::into_message)?;
+                    accepted = take_cc_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, part.t + h, cc, true, None).map_err(StepError::into_message)?;
                     half = None;
                     part.cc_exited = clamp;
                     None
@@ -8538,7 +8699,8 @@ impl SteppedSolver {
         // from 0.70 ms; cut, both enter at the floor's crossing.
         // A held step's chip is not cut again (`hold_around` took it at the
         // floor, or a static window step at the edge it located).
-        if (exact.is_some() || part.holds_free_ic_supply) && ic_ctx.cc.is_none() && held_table.get().is_none() {
+        // BATRAIL: a cell's row (`CcStep::cell`) is no CC rail: it is cut so too.
+        if (exact.is_some() || part.holds_free_ic_supply) && ic_ctx.cc.map_or(true, |c| c.cell()) && held_table.get().is_none() {
             let gated: Vec<(usize, &digital::IcRecord)> = ics.iter().filter(|(d, ic)| !held(*d) && !ic.vcc.open && !ic.gnd.open && (in_p(ic.vcc.node) || in_p(ic.gnd.node))).map(|(d, ic)| (*d, ic)).collect();
             {
                 let supply = |x: &[f64], ic: &digital::IcRecord| {
@@ -8867,6 +9029,53 @@ impl SteppedSolver {
                 }
             }
         }
+        // BATRAIL7 (ruling on BATRAIL6 item 3): a stepped hub partition on a
+        // cell's rail bills the charge its integrator moved through the rail
+        // terminal over the trial, in the same quadrature as the source's
+        // bill above (each capacitor's charge moves so), its draw read as
+        // `step_sens` reads it: the rail row's residual with the rail a
+        // boundary at the rail the step solved against. The rail solve
+        // charges SoC with it at the commit, in place of the draw it held.
+        if let Some(rail_node) = hub_billed {
+            let t0 = part.t;
+            let shape = &part.shape;
+            let n = shape.n;
+            let ctx = IcStampCtx { cc: None, exact: None, keep_lu: false, ..ic_ctx };
+            let draw = |at: f64, h_sub: f64, vc_from: &[f64], i_from: &[f64], x: &[f64], u: Option<f64>, m: Method| -> f64 {
+                let u = u.unwrap_or(voltages[rail_node]);
+                let bnd = ctx.bnd.at_time(ramps, at).with_ext(rail_node, n).hold_power_at(u);
+                let z: Vec<f64> = x[..n].iter().copied().chain(std::iter::once(u)).collect();
+                stamp_residual(n + 1, &z, |a, b| stamp_step(shape, live_params, h_sub, vc_from, i_from, m, &ctx, &bnd, n + 1, &z, a, b))[n]
+            };
+            let sub = |t_s: f64, h_sub: f64, vc_s: &[f64], i_s: &[f64], i0: f64, end: &StepResult| -> (f64, f64) {
+                match &end.stage {
+                    Some(st) => {
+                        let g = TRBDF2_GAMMA;
+                        let k = 1.0 / (g * (2.0 - g));
+                        let i_g = draw(t_s + st.h_g, st.h_g, vc_s, i_s, &st.x_g, st.u_g, Method::Trap);
+                        let i_1 = draw(t_s + h_sub, st.h_2, &st.vh, &st.i_g, &end.x, end.u, Method::Be);
+                        (k * 0.5 * st.h_g * (i0 + i_g) + st.h_2 * i_1, i_1)
+                    }
+                    None => {
+                        let i_1 = draw(t_s + h_sub, h_sub, vc_s, i_s, &end.x, end.u, method);
+                        let q = match method {
+                            Method::Be => i_1 * h_sub,
+                            Method::Trap => 0.5 * (i0 + i_1) * h_sub,
+                        };
+                        (q, i_1)
+                    }
+                }
+            };
+            let i_start = part.i_src;
+            (part.pend_charge, part.pend_i_src) = match &half {
+                Some(mid) => {
+                    let (q_a, i_mid) = sub(t0, h / 2.0, &vc0, &i_prev, i_start, mid);
+                    let (q_b, i_end) = sub(t0 + h / 2.0, h / 2.0, &mid.vc, &mid.i, i_mid, &accepted);
+                    (q_a + q_b, i_end)
+                }
+                None => sub(t0, h, &vc0, &i_prev, i_start, &accepted),
+            };
+        }
         part.pend_dense.clear();
         #[cfg(test)]
         e2log(|| format!("PLAN p{p_idx} t0 {:.9} h {h:.3e} hub {} watch {} rail {:.12} slope {:e}", part.t, part.hub, !part.watches.is_empty(), rail.map_or(f64::NAN, |r| voltages[r]), lin.map_or(0.0, |l| l.3)));
@@ -9054,7 +9263,10 @@ impl SteppedSolver {
         part.pend_lu = accepted.lu.map(Rc::new);
         part.pend_two = accepted.two;
         part.pend_own = accepted.own.clone();
-        part.pend_u = accepted.u.unwrap_or_else(|| rail.map_or(0.0, |r| voltages[r]));
+        part.pend_u = accepted.u.unwrap_or_else(|| match (rail, seg_c.as_ref()) {
+            (Some(_), Some(s)) => s.at(part.t + h),
+            _ => rail.map_or(0.0, |r| voltages[r]),
+        });
         part.pend_now = part.t;
         part.pend_h = h;
         part.pend_method = method;
@@ -10011,6 +10223,9 @@ pub(crate) const EDGE_DRIFT_SPAN: f64 = 4.0;
 thread_local! { /// EDGE3 test counter: trials planned again because they read a replanned
     /// partition as a supply ([`SteppedSolver::replan_dependents`]).
     pub(crate) static DEPENDENT_REPLANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// Test switch (BATRAIL20): caps every planned step's `h` (0: off).
+#[cfg(test)]
+thread_local! { pub(crate) static PLAN_H_CAP: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) }; }
 #[cfg(test)]
 thread_local! { pub(crate) static EDGE_OFF: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
@@ -10338,7 +10553,7 @@ mod tests {
     /// rail of R80 (a)): `edges_at` reads the bracket at any rail.
     #[test]
     fn the_edge_bracket_of_a_cc_rail_is_read_at_the_rail_it_is_given() {
-        let rail = CcRail { rail: 1, dl: 0.4, v: 11.0, a_all: 0.0, g_all: 0.0, a_rate: 0.0, t_a: 0.0, a_from: 0.0, a_until: 0.0, own: vec![(0, 0.0, 0.0)], cap: None, edges: vec![4.270625, 4.275, 4.279375] };
+        let rail = CcRail { rail: 1, dl: 0.4, dl_rate: 0.0, v: 11.0, a_all: 0.0, g_all: 0.0, a_rate: 0.0, t_a: 0.0, a_from: 0.0, a_until: 0.0, own: vec![(0, 0.0, 0.0)], cap: None, edges: vec![4.270625, 4.275, 4.279375] };
         // the published rail 4.274999999 sits just below the floor, the rail the
         // committed state was solved with just above it
         assert_eq!(rail.edges_at(4.274999999), (4.275, 4.270625));
@@ -11289,6 +11504,7 @@ impl crate::snapshot::HeapBytes for CcRail {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl_rate, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.a_all, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.g_all, w); }
@@ -11359,6 +11575,7 @@ impl crate::snapshot::HeapBytes for CcStep {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dl_rate, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.a_o, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.g_o, w); }
@@ -11580,6 +11797,8 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.defer, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.deferred, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.bills, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.cell_hub, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub_bills, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cell, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.hub_updates, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sensitivities, w); }
@@ -11593,6 +11812,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.replanning, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.plan_start, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_lin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_seg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_hist, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trail, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stress_probes, w); }

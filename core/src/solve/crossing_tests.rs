@@ -755,7 +755,8 @@ fn n20_an_owed_rail_slope_reads_what_its_rail_loop_left_bit_for_bit() {
     // the eager slope (N17's, computed at each rail loop:
     // `RAIL_SLOPE_EAGER`) publishes. With the seals off a debug build counts
     // the reads that found another slope than their rail loop's.
-    let mut d = astable(0.5, 2e-5, 0.9, Some(400.0), true);
+    // BATRAIL22 (ruling 2): on a cell of r = 0, the one cell whose rail nothing models between its solves since R124 (a capped cell of r > 0 rides the rail segment and owes no slope; the slope is then the drain's dE/dt).
+    let mut d = astable(0.0, 2e-5, 0.9, Some(400.0), true);
     d.push(c(9, 1, 0, 10e-6));
     let mut p = prog(7, d);
     p.options.force_stepped = true;
@@ -836,8 +837,8 @@ fn slope_runs(p: &Program, host: f64, t_end: f64, edit: Option<(f64, (u32, u32, 
         super::hub::RAIL_SLOPE_EAGER.with(|c| c.set(false));
         super::hub::RAIL_SLOPE_NO_SEAL.with(|c| c.set(false));
         let mut reads = super::hub::RAIL_SLOPE_READS.with(|c| c.get());
-        // The census's last slot is past `LAZY_I_LIMIT`; here it carries the
-        // first reads `fresh_supply_currents` made instead (none past it).
+        // The census's last slot is unused; here it carries the first reads
+        // `fresh_supply_currents` made.
         assert_eq!(reads[4], 0);
         reads[4] = super::hub::RAIL_SLOPE_FRESH_FIRST.with(|c| c.get());
         (out, reads, super::hub::RAIL_SLOPE_STALE.with(|c| c.get()))
@@ -863,7 +864,8 @@ fn n21_an_owed_rail_slope_beside_a_bench_supply_reads_what_its_rail_loop_left() 
     // and the slope is owed (it is owed only on a cell's rail).
     let base = |reset_on_rc: bool, forced: bool| {
         let mut d = vec![
-            cell(0, 0.5, 2e-5, 0.9),
+            // BATRAIL22 (ruling 2): on a cell of r = 0, the one cell whose rail nothing models between its solves since R124 (a capped cell of r > 0 rides the rail segment and owes no slope; the slope is then the drain's dE/dt).
+            cell(0, 0.0, 2e-5, 0.9),
             dev(kinds::NE555, 2, &[1, 0, 3, 4, if reset_on_rc { 14 } else { 1 }, 6, 3, 2], vec![2.0, 18.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0], vec![8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
             inductor(3, 10, 2, 1e-3),
             r(4, 1, 10, 2438.0),
@@ -922,7 +924,8 @@ fn n21_a_host_edit_after_a_lazy_publish_reads_the_slope_its_rail_loop_left() {
     // a 10 uF rail capacitor (N20's board), a switch closing 70 ohm beside
     // its 35 ohm LED resistor at 2 ms: lazy == eager bit for bit, before and
     // after.
-    let mut d = astable(0.5, 2e-5, 0.9, Some(400.0), true);
+    // BATRAIL22 (ruling 2): on a cell of r = 0, the one cell whose rail nothing models between its solves since R124 (a capped cell of r > 0 rides the rail segment and owes no slope; the slope is then the drain's dE/dt).
+    let mut d = astable(0.0, 2e-5, 0.9, Some(400.0), true);
     d.extend([c(9, 1, 0, 10e-6), r(10, 4, 7, 70.0), dev(kinds::SWITCH, 11, &[7, 5], vec![0.0], vec![])]);
     let mut p = prog(8, d);
     p.options.force_stepped = true;
@@ -939,5 +942,26 @@ fn n21_a_host_edit_after_a_lazy_publish_reads_the_slope_its_rail_loop_left() {
             assert!(a.1 && b.1, "at {:e}: an advance or the edit failed", a.0);
             assert!(a.2 == b.2, "host {host:e} at {:e}: the lazy slope published other values than the eager one", a.0);
         }
+    }
+}
+
+#[test]
+fn batrail30_a_non_finite_rail_slope_fails_the_call_naming_the_current() {
+    // `rail_end_slope` keeps every slope, so a non-finite one must end in an
+    // error, not in a published rail-capacitor current. No finite board
+    // reaches one; `RAIL_SLOPE_POISON` stands in for it, on n20's r = 0 cell
+    // (the one cell whose rail nothing models between its solves).
+    for bad in [f64::INFINITY, f64::NAN] {
+        let mut d = astable(0.0, 2e-5, 0.9, Some(400.0), true);
+        d.push(c(9, 1, 0, 10e-6));
+        let mut p = prog(7, d);
+        p.options.force_stepped = true;
+        let mut e = Engine::load(&p).unwrap();
+        super::hub::RAIL_SLOPE_POISON.with(|c| c.set(Some(bad)));
+        let got = stops(1e-5, 6e-3).into_iter().find_map(|t| e.advance(t).err());
+        super::hub::RAIL_SLOPE_POISON.with(|c| c.set(None));
+        let got = got.expect("a non-finite slope went unreported");
+        assert_eq!(got.code, crate::error::ERR_SOLVE_FAILED);
+        assert!(got.message.contains("published current") && got.message.contains("is not finite"), "{}", got.message);
     }
 }

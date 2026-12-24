@@ -1315,11 +1315,14 @@ pub(crate) struct Bnd<'a> {
     lin: Option<(usize, f64, f64, f64)>,
     /// `lin` evaluated at the instant [`Self::at_time`] last set.
     lin_v: Option<(usize, f64)>,
+    /// BATRAIL16: a hub rail read as its R124 segment in time.
+    seg: Option<(usize, &'a crate::rails::CapSeg)>,
+    seg_rate: f64,
 }
 
 impl<'a> Bnd<'a> {
     pub(crate) fn new(values: &'a [f64]) -> Self {
-        Bnd { values, ext: None, ramps: None, power_u: None, holds: &[], lin: None, lin_v: None }
+        Bnd { values, ext: None, ramps: None, power_u: None, holds: &[], lin: None, lin_v: None, seg: None, seg_rate: 0.0 }
     }
 
     /// Judges every IC's power under `holds` (the solver's table).
@@ -1361,6 +1364,21 @@ impl<'a> Bnd<'a> {
     pub(crate) fn at_time(mut self, ramps: Option<&'a live::RampEval>, t: f64) -> Self {
         self.ramps = ramps.filter(|r| r.any_ramping()).map(|r| (r, t));
         self.lin_v = self.lin.map(|(node, t0, u0, slope)| (node, u0 + slope * (t - t0)));
+        if let Some((node, s)) = self.seg {
+            self.lin_v = Some((node, s.at(t)));
+            self.seg_rate = s.slope_at(t);
+        }
+        self
+    }
+
+    /// BATRAIL16: reads `node` (a hub rail) as the segment `s` at the
+    /// instant [`Self::at_time`] names.
+    pub(crate) fn with_seg(mut self, seg: Option<(usize, &'a crate::rails::CapSeg)>) -> Self {
+        if let Some((node, s)) = seg {
+            self.seg = seg;
+            self.lin_v = Some((node, s.at(s.t0)));
+            self.seg_rate = s.slope_at(s.t0);
+        }
         self
     }
 
@@ -1383,6 +1401,11 @@ impl<'a> Bnd<'a> {
         if let Some((n, _, _, slope)) = self.lin {
             if n == node {
                 return slope;
+            }
+        }
+        if let Some((n, _)) = self.seg {
+            if n == node {
+                return self.seg_rate;
             }
         }
         self.ramps.map_or(0.0, |(ramps, t)| ramps.node_rate(node, t))
@@ -4350,7 +4373,7 @@ impl PartitionedSolver {
         // and the charge count it. Not in `cap_devices`: its KCL is its
         // kernel's (`kcl_kernels`, `with_kernel_charge`).
         // N16 item 2 (d): `partition::build` decides which (the same
-        // predicate as its DIRECT guard, `psu_rail_capacitor_kernel`).
+        // predicate as its DIRECT guard, `rail_capacitor_kernel`).
         for &d in &rail_capacitor_kernels {
             let device = &program.devices[d];
             let (u, w) = (device.pins[0].node, device.pins[1].node);
@@ -4574,6 +4597,10 @@ impl PartitionedSolver {
                 solver.stepped.set_cell(model, state);
             }
         }
+        // BATRAIL7: a cell's hub charges SoC with its stepped hub partitions'
+        // own charges (`SteppedSolver::cell_hub`).
+        let cell_hub = solver.exact.is_none() && solver.hub.as_ref().is_some_and(|h| h.battery().is_some());
+        solver.stepped.set_cell_hub(cell_hub);
         Ok(solver)
     }
 
@@ -5300,10 +5327,11 @@ impl PartitionedSolver {
         if hub.direct_kernels.iter().any(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize])) {
             return false;
         }
-        // N18 item 2: an owed slope not yet read is bounded when it is kept
-        // (`rail_end_slope` keeps none past `LAZY_I_LIMIT / C`), else the
-        // chord stands in: where every chord is bounded the decision needs
-        // neither, and the slope stays owed.
+        // N18 item 2: where every chord is bounded the decision does not read
+        // an owed slope, and it stays owed. A publish that writes a rail
+        // capacitor's current has read it (kept in the cache), so it takes
+        // the test below, which a slope past the limit, or not finite, fails:
+        // the publish is eager and `check_finite` reports it.
         if matches!(&hub.state.rail_slope, crate::rails::RailSlope::Owed { cache, .. } if cache.get().is_none()) && self.rail_unmodelled() && hub.state.cell_path.is_none() {
             let chords = hub.caps.iter().all(|&(k, _)| {
                 let cap = &self.fixed_pair_capacitors[k as usize];
@@ -6641,7 +6669,11 @@ impl PartitionedSolver {
                 self.seal_rail_slope();
                 self.begin_dynamic_writes_list(&[p]);
                 self.stepped.restore_plan_start(p);
+                // BATRAIL: on a cell's rail the replan steps against it as
+                // the commit's trial did (`sync_stepped_cc`).
+                self.sync_stepped_cc(now);
                 let planned = self.stepped.replan(&[p], now, &drivers, &drivers, &self.live_params, &mut self.voltages, &mut self.currents, readers);
+                self.stepped.cc = None;
                 self.on_error(planned.map(drop))?;
                 // What read `p`'s old trial as its supply plans against the new one.
                 let dependents = self.stepped.replan_dependents(p, now, &drivers, &self.live_params, &self.voltages);

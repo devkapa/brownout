@@ -3766,8 +3766,8 @@ fn exact_mode_starts_a_battery_rail_capacitor_discharged_and_charges_it_through_
     // discharged 1 uF rail capacitor across a 5 V cell with 100 ohm starts at
     // 0 V, as classic's does. With r = 0.9 the rail charges through the
     // cell's resistance, a Thevenin RC toward 5 * 100 / 100.9 V with tau =
-    // (0.9 || 100) * 1 uF = 0.89 us, which default mode does not model (Rails
-    // point 7: it reads the settled rail from load); with r = 0 the row holds
+    // (0.9 || 100) * 1 uF = 0.89 us, which default mode models too (ruling
+    // R124: the hub rail's capacitor segment); with r = 0 the row holds
     // the rail at 5 V from load. From 100 us on the two modes agree within
     // W0's tolerance.
     for r in [0.9, 0.0] {
@@ -3789,6 +3789,51 @@ fn exact_mode_starts_a_battery_rail_capacitor_discharged_and_charges_it_through_
             close(ex.i(1), def.i(1), 1e-9, &format!("{at}: the rail capacitor's current"));
         }
     }
+}
+
+#[test]
+fn a_cell_rail_capacitor_starts_discharged_and_charges_through_r_in_every_mode() {
+    // Ruling R124: a cell's rail capacitor is a state of the rail's own
+    // dynamics, so default mode and forceStepped start it discharged and
+    // charge it through the cell's r as exact mode and classic do (BATRAIL10:
+    // fixtures 77 and 78 loaded the rail at its DC value and led exact mode's
+    // every 555 edge by r C_rail = 2 ohm x 22 uF = 44 us). A 5 V cell of 2 ohm,
+    // 22 uF and 1 kohm: a Thevenin RC toward 5 x 1000 / 1002 V with tau =
+    // (2 || 1000) x 22 uF = 43.9 us. At load the rail is the 1 ps seed (E/r
+    // into C/1e-12 S), and at every stop of the power-up, inside tau and after
+    // it, each mode reads exact mode's rail, cell current and capacitor current
+    // within W0, and the rail within 1 % of the hand value (the backward-Euler
+    // steps' own error, under 0.2 % here).
+    let devices = || vec![battery(0, 1, 0, 5.0, 2.0), capacitor(1, 1, 0, 22e-6, 0.0), resistor(2, 1, 0, 1e3)];
+    let (vth, tau) = (5.0 * 1e3 / 1002.0, (2.0 * 1e3 / 1002.0) * 22e-6);
+    let mut ex = Rig::load(&exact(program(2, devices()))).unwrap();
+    let stepped = {
+        let mut p = program(2, devices());
+        p.options.force_stepped = true;
+        p
+    };
+    for (mode, p) in [("default", program(2, devices())), ("forceStepped", stepped)] {
+        let mut rig = Rig::load(&p).unwrap();
+        close(rig.v(1), 5.0 / 2.0 * 1e-12 / 22e-6, 1e-9, &format!("{mode}: the rail at load, at the discharged capacitor"));
+        let mut ex2 = Rig::load(&exact(program(2, devices()))).unwrap();
+        for t in [2.5e-6, 1e-5, 2.2e-5, 4.4e-5, 1e-4, 2.5e-4, 1e-3] {
+            rig.advance(t).unwrap();
+            ex2.advance(t).unwrap();
+            let at = format!("{mode} at {t:e}");
+            close(rig.v(1), ex2.v(1), 1e-4 + 1e-3 * ex2.v(1).abs(), &format!("{at}: the rail against exact mode"));
+            // BATRAIL13: the hub's segment is the RC's own exponential, so the
+            // currents are held to the hand RC within W0. Exact mode's are its
+            // backward-Euler steps' (the cell's current 1.8e-3 off the hand
+            // value at 0.1 ms, 2.1e-2 at 0.25 ms, past W0), so only its rail,
+            // within W0, is the reference here.
+            let hand = vth * (1.0 - (-t / tau).exp());
+            close(rig.v(1), hand, 1e-4 + 1e-3 * hand, &format!("{at}: the rail against the hand RC"));
+            close(rig.i(0), -(5.0 - hand) / 2.0, 1e-9 + 1e-3 * (5.0 - hand) / 2.0, &format!("{at}: the cell's current against the hand RC"));
+            close(rig.i(1), (5.0 - hand) / 2.0 - hand / 1e3, 1e-9 + 1e-3 * ((5.0 - hand) / 2.0 - hand / 1e3).abs(), &format!("{at}: the rail capacitor's current against the hand RC"));
+        }
+    }
+    ex.advance(1e-3).unwrap();
+    close(ex.v(1), vth, 1e-4 + 1e-3 * vth, "exact mode settled at the Thevenin rail");
 }
 
 #[test]
@@ -4012,11 +4057,16 @@ fn hub_classification_declines_what_rails_point_1_declines() {
     let m = declines(vec![source(0, 1, 2, 5.0), resistor(1, 1, 0, 100.0), resistor(2, 2, 0, 100.0)], 3);
     assert!(m.contains("floating"), "{m}");
     // {5 V, 0.9 ohm} with 1000 uF across it: r C_rail = 0.9 ms (F4's
-    // bat-reservoir-declined).
-    let m = declines(vec![battery(0, 1, 0, 5.0, 0.9), capacitor(1, 1, 0, 1e-3, 0.0), resistor(2, 1, 0, 100.0)], 2);
-    assert!(m.contains("time constant"), "{m}");
-    // 100 nF is 90 ns: it loads.
-    assert!(PartitionedSolver::build(&program(2, vec![battery(0, 1, 0, 5.0, 0.9), capacitor(1, 1, 0, 1e-7, 0.0), resistor(2, 1, 0, 100.0)])).is_ok());
+    // bat-reservoir-declined until ruling R124 retired `RAIL_TAU_MAX`). It
+    // loads now, at any time constant, its rail capacitors a state of the hub
+    // rail starting discharged (the 1 ps seed, E/r into C/1e-12 S); so does
+    // 100 nF (90 ns).
+    for c_rail in [1e-3, 1e-7] {
+        let p = program(2, vec![battery(0, 1, 0, 5.0, 0.9), capacitor(1, 1, 0, c_rail, 0.0), resistor(2, 1, 0, 100.0)]);
+        assert!(PartitionedSolver::build(&p).is_ok(), "{c_rail:e} F loads");
+        let rig = Rig::load(&p).unwrap();
+        close(rig.v(1), 5.0 / 0.9 * 1e-12 / c_rail, 1e-9, &format!("{c_rail:e} F: the rail at load, at the discharged capacitor"));
+    }
 }
 
 #[test]
@@ -20941,7 +20991,15 @@ fn a_curved_partition_on_a_cells_path_keeps_the_10_uv_band() {
     // `RAIL_DRIFT_V` at every solve once the partition is driven, and its
     // rail events over 30 ms (both bursts' span) are the band's within 5 %
     // (measured with 1 ms stops: 14,431 against 1,043 before, 1,043 after).
-    let p = cold_212_tpl4();
+    // BATRAIL18 (R124): the board's rail capacitor (device 12, 0.71 uF
+    // across the cell) makes its rail a state of the cell, on the
+    // capacitors' segment, so no coupled path drives node 5 there. The
+    // claim is the coupled path's: it moves to the same board with the
+    // capacitor swapped for a 1 Pohm leak (indices kept), whose rail is
+    // still algebraic and moving.
+    let mut p = cold_212_tpl4();
+    assert_eq!((p.devices[12].kind, p.devices[12].pins[0].node, p.devices[12].pins[1].node), (3, 1, 0), "device 12 is the rail capacitor");
+    p.devices[12] = fz(1, 12, &[1, 0], vec![1e15], vec![]);
     let run = |fixed: bool| {
         rails::force_fixed_cell_band(fixed);
         let mut rig = Rig::load(&p).unwrap();
@@ -21731,5 +21789,206 @@ fn w3r5_the_t0_instant_of_a_regulator_cold_start_reads_the_capacitors_own_charge
     for p in [rc.clone(), exact(rc)] {
         let rig = Rig::load(&p).unwrap();
         assert!(rig.v(2).abs() <= 1e-9 && (rig.i(1) - 5e-3).abs() <= 1e-9, "RC at t = 0: v {} i {}", rig.v(2), rig.i(1));
+    }
+}
+
+/// N1V-K8, fixed by BATRAIL (ruling R183; `Hub::cell_norton`, the cell's
+/// row in the stepped step, `sync_stepped_cc`): R53-P11's boards before the
+/// 74LS00 powers, the supply charging through the cell's 5 ohm and the
+/// feed. Every node within W0 of the fine reference (host 2e-8, R174; on
+/// (a) itself within 0.04 W0 of the exact `4.3 (1 - e^(-t / 231 us))`) at
+/// the six cadences. Measured on 6125baa (ship-logs/n1vk/k8-probe4.log):
+/// (a) 5.48 W0 at 0.3 ms from host 1e-4 on (0.83 at 1e-5), (c) 3.43 W0;
+/// exact mode (`no_rail_shortcut`) 0.26 W0. The stepped hub partition's
+/// trial integrates against the rail held where it was solved before the
+/// commit that planned it (EDGE2's "a step or two old"); EDGE4's line and
+/// replan cover only a watching partition. Steps of 41 us accumulate
+/// 2.9 W0 each (the rail moves 28 mV over one), unseen by the step-doubling
+/// estimate, whose two members read the same held rail. Stepping against
+/// the cell's Norton row instead: (a) 0.264 W0, (c) 0.297 W0 worst at the
+/// six cadences (ship-logs/batrail/r53.log).
+#[test]
+fn r53_p11_boards_charge_their_supply_within_w0_of_the_fine_reference_before_power_at_six_cadences() {
+    let tau = 105.0 * 2.2e-6;
+    for (variant, samples, nodes) in [('a', vec![1e-4, 2e-4, 3e-4, 4e-4, 5e-4, 5.85e-4], vec![1, 4]), ('c', vec![5e-5, 1e-4, 2e-4, 3e-4], vec![1, 7, 4])] {
+        let p = sp_board(variant);
+        let (fine, _, _) = sampled(&p, &samples, 2e-8);
+        if variant == 'a' {
+            for (k, &s) in samples.iter().enumerate() {
+                let exact = 4.3 * (1.0 - (-s / tau).exp());
+                close(fine[k][4], exact, 0.05 * (1e-4 + 1e-3 * exact), &format!("(a) fine at {s}: the exact charge"));
+            }
+        }
+        let mut worst = 0.0f64;
+        for host in HOST_CADENCES {
+            let (got, _, _) = sampled(&p, &samples, host);
+            for (k, &s) in samples.iter().enumerate() {
+                for &n in &nodes {
+                    let share = (got[k][n] - fine[k][n]).abs() / (1e-4 + 1e-3 * fine[k][n].abs());
+                    worst = worst.max(share);
+                    assert!(share <= 1.0, "({variant}) host {host:e} at {s}: node {n} {:.7} against {:.7} ({share:.2} W0)", got[k][n], fine[k][n]);
+                }
+            }
+        }
+        eprintln!("({variant}) before power: worst share of W0 {worst:.3}");
+    }
+}
+
+/// BATRAIL4: a cell whose SoC moves fast (OCV `5 soc`, 0.9 ohm with no
+/// depletion term, so only E moves with SoC; `cap_ah`) into 200 ohm, with a
+/// 1 k + 10 nF RC on the rail stepped as a hub partition
+/// (`force_stepped`), which steps against the cell's Norton row
+/// (`Hub::cell_norton`). Its rail and RC node against the exact ODE (RK4
+/// at 0.5 us: `soc' = -(E - u) / (0.9 Q)`, `vc' = (u - vc) / 10 us`, `u`
+/// from the rail's KCL; the RC's 50 nC, 1.4e-5 of a 1 uAh cell, is in it):
+/// the worst error over the stops, in W0, and when.
+fn draining_cell_stepped_rail_error(cap_ah: f64, stops: &[f64]) -> (f64, f64) {
+    let mut p = program(3, vec![battery_with(0, 1, 0, 0.9, 0.0, cap_ah, 1.0, vec![2.0, 0.0, 0.0, 1.0, 5.0]), resistor(1, 1, 0, 200.0), resistor(2, 1, 2, 1000.0), capacitor(3, 2, 0, 1e-8, 0.0)]);
+    p.options.force_stepped = true;
+    let mut rig = Rig::load(&p).unwrap();
+    assert!(!rig.s().stepped.hub_partitions().is_empty(), "the RC's partition is a stepped hub partition");
+    let q = 3600.0 * cap_ah;
+    let rail = |soc: f64, vc: f64| (5.0 * soc / 0.9 + vc / 1000.0) / (1.0 / 0.9 + 1.0 / 200.0 + 1.0 / 1000.0);
+    let f = |soc: f64, vc: f64| {
+        let u = rail(soc, vc);
+        (-(5.0 * soc - u) / (0.9 * q), (u - vc) / 1e-5)
+    };
+    let (mut soc, mut vc, mut t_ref, h) = (1.0f64, 0.0f64, 0.0f64, 5e-7);
+    let w0 = |v: f64| 1e-4 + 1e-3 * v.abs();
+    let (mut worst, mut worst_t) = (0.0f64, 0.0);
+    for &t in stops {
+        while t_ref < t - 1e-12 {
+            let (k1, l1) = f(soc, vc);
+            let (k2, l2) = f(soc + 0.5 * h * k1, vc + 0.5 * h * l1);
+            let (k3, l3) = f(soc + 0.5 * h * k2, vc + 0.5 * h * l2);
+            let (k4, l4) = f(soc + h * k3, vc + h * l3);
+            soc += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            vc += h / 6.0 * (l1 + 2.0 * l2 + 2.0 * l3 + l4);
+            t_ref += h;
+        }
+        rig.advance(t).unwrap();
+        let u = rail(soc, vc);
+        let err = ((rig.v(1) - u).abs() / w0(u)).max((rig.v(2) - vc).abs() / w0(vc));
+        if err > worst {
+            (worst, worst_t) = (err, t);
+        }
+    }
+    (worst, worst_t)
+}
+#[test]
+fn a_draining_cells_stepped_rail_follows_its_e_within_the_step() {
+    // BATRAIL4: the cell's E held at the sync's SoC across a stepped step
+    // (E falling 34 V/s at the start of a 1 uAh cell) put the stepped RC
+    // node 7.72 W0 off the exact ODE at 37.5 ms (6.46 at 22.5 ms). On the
+    // drain's line from the sync (`Hub::cell_norton`'s rate): 0.064 W0, the
+    // RC's lag behind the rail, which is no SoC term (constant from 2.5 ms).
+    let stops: Vec<f64> = (1..=20).map(|k| k as f64 * 2.5e-3).collect();
+    for cap_ah in [1e-6, 1e-5] {
+        let (worst, at) = draining_cell_stepped_rail_error(cap_ah, &stops);
+        eprintln!("BATRAIL4 {cap_ah:e} Ah: worst {worst:.4} W0 at {at} s");
+        assert!(worst < 0.1, "{cap_ah:e} Ah: the stepped rail or RC node {worst:.4} W0 off the exact ODE at {at} s");
+    }
+}
+
+// ---- BATRAIL5: the load settle runs a gate chain on a cell rail to its fixed point in exact mode --------------------
+
+/// A cell (5 V, 0.9 ohm) feeds a 74LS00 whose gates chain: gate 1 NANDs the rail with itself (low), gate 2 NANDs gate
+/// 1's output (high), gate 3 NANDs gate 2's (low), gate 4 NANDs gate 3's (high), each output with a 10k pull-down.
+/// Returns the four outputs after the load's settle.
+fn cell_gate_chain_at_load(exact_mode: bool) -> [f64; 4] {
+    let devices = vec![
+        battery(0, 1, 0, 5.0, 0.9),
+        ls00(1, 1, 0, [1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5], 10e-9, 0),
+        resistor(2, 2, 0, 10e3),
+        resistor(3, 3, 0, 10e3),
+        resistor(4, 4, 0, 10e3),
+        resistor(5, 5, 0, 10e3),
+    ];
+    let p = program(6, devices);
+    let p = if exact_mode { exact(p) } else { p };
+    let rig = Rig::load(&p).expect("loads");
+    [rig.v(2), rig.v(3), rig.v(4), rig.v(5)]
+}
+
+/// BATRAIL5 (the SAP-1 battery board's node 234, 17 W0 off its exact reference): the load is the circuit's consistent
+/// initial state (kernel `settle`, step 1, "iterates until nothing changes"), so a chain of gates on the cell's rail is
+/// settled at load in both modes, as with the rail shortcut. Expected levels: the NAND truth table on a ~5 V rail.
+#[test]
+fn a_gate_chain_on_a_cell_rail_is_settled_at_load_in_exact_mode_too() {
+    for exact_mode in [false, true] {
+        let v = cell_gate_chain_at_load(exact_mode);
+        let want = [false, true, false, true];
+        for (g, (&got, &high)) in v.iter().zip(want.iter()).enumerate() {
+            let ok = if high { got > 4.0 } else { got < 0.5 };
+            assert!(ok, "exact {exact_mode}: gate {} output {got:.3} V at load, want {}", g + 1, if high { "high" } else { "low" });
+        }
+    }
+}
+
+/// BATRAIL7: a cell (OCV `5 soc`, 0.9 ohm, 1e-5 Ah) into 200 ohm with a 1k into 10 uF RC on its rail, the RC stepped as
+/// a hub partition (`force_stepped`), run to `stops`. Per stop `(t, soc, the ODE's soc (RK4 at 0.5 us), drained minus
+/// delivered as SoC)`: drained is `(1 - soc) Q`, delivered the 200 ohm's charge (the engine's charge observer) plus
+/// the RC's `C vc`.
+fn stepped_rc_cell_balance(stops: &[f64]) -> Vec<[f64; 4]> {
+    let (cap_ah, r_load, r_rc, c_rc) = (1e-5, 200.0, 1000.0, 1e-5);
+    let mut p = program(3, vec![battery_with(0, 1, 0, 0.9, 0.0, cap_ah, 1.0, vec![2.0, 0.0, 0.0, 1.0, 5.0]), resistor(1, 1, 0, r_load), resistor(2, 1, 2, r_rc), capacitor(3, 2, 0, c_rc, 0.0)]);
+    p.options.force_stepped = true;
+    let mut e = Engine::load(&p).unwrap();
+    e.charge_arm(&[1]).unwrap();
+    let q = 3600.0 * cap_ah;
+    let rail = |soc: f64, vc: f64| (5.0 * soc / 0.9 + vc / r_rc) / (1.0 / 0.9 + 1.0 / r_load + 1.0 / r_rc);
+    let f = |soc: f64, vc: f64| {
+        let u = rail(soc, vc);
+        (-(5.0 * soc - u) / (0.9 * q), (u - vc) / (r_rc * c_rc))
+    };
+    let (mut soc, mut vc, mut t_ref, h) = (1.0f64, 0.0f64, 0.0f64, 5e-7);
+    let mut load_q = 0.0;
+    let mut out = Vec::new();
+    for &t in stops {
+        while t_ref < t - 1e-12 {
+            let (k1, l1) = f(soc, vc);
+            let (k2, l2) = f(soc + 0.5 * h * k1, vc + 0.5 * h * l1);
+            let (k3, l3) = f(soc + 0.5 * h * k2, vc + 0.5 * h * l2);
+            let (k4, l4) = f(soc + h * k3, vc + h * l3);
+            soc += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            vc += h / 6.0 * (l1 + 2.0 * l2 + 2.0 * l3 + l4);
+            t_ref += h;
+        }
+        e.advance(t).unwrap();
+        let b = e.take_charge().to_vec();
+        assert_eq!(b.len(), 5, "one slot for the 200 ohm: {b:?}");
+        load_q += b[2];
+        let soc_e = e.device_state(0).unwrap()[0];
+        let delivered = load_q + c_rc * e.voltages()[2];
+        out.push([t, soc_e, soc, ((1.0 - soc_e) * q - delivered) / q]);
+    }
+    out
+}
+
+#[test]
+fn a_stepped_hub_partitions_charge_reaches_the_cells_soc() {
+    // BATRAIL7 (ruling on BATRAIL6 item 3): the stepped partition hands the hub the charge its own integrator moved
+    // through the rail terminal over each step, and the cell's SoC integrates that charge, not the draw held at the
+    // last solve. The SoC within 0.1 W0 of the ODE's (W0 on the cell's current integrated to each stop: 1 nA + 1e-3
+    // of the mean draw, times t), and the charge balance (drained minus delivered) within 1e-6 of SoC. Held at the
+    // last solve (38d50b90): balance 6.47e-6 at 0.1 ms stops (0.72 W0), 8.54e-5 at 2.5 ms stops (-8.4e-5 SoC off
+    // the ODE, 7.33 W0). Billed (BATRAIL8): 1.3e-8 (0.006 W0) and 4.0e-7 (0.04 W0). What is left is the 200 ohm's
+    // part, not the RC's: between commits the SoC holds it at the rail the last hub solve found with the RC's draw
+    // as at its step's start, while the charge observer folds the published current (0.46 uA on average at 2.5 ms
+    // stops; the RC's bill equals its C dvc to 6e-13 C).
+    let q = 3600.0 * 1e-5;
+    // Bounds per leg at about 2x the measured value (BATRAIL9), so a regression shows.
+    for (name, dt, n, bal_max, w0_max) in [("0.1 ms", 1e-4, 300, 3e-8, 0.02), ("2.5 ms", 2.5e-3, 12, 1e-6, 0.1)] {
+        let stops: Vec<f64> = (1..=n).map(|k| k as f64 * dt).collect();
+        let (mut worst_bal, mut worst_w0) = (0.0f64, 0.0f64);
+        for [t, soc_e, soc_r, bal] in stepped_rc_cell_balance(&stops) {
+            let drained = (1.0 - soc_r) * q;
+            let w0_soc = (1e-9 * t + 1e-3 * drained) / q;
+            worst_bal = worst_bal.max(bal.abs());
+            worst_w0 = worst_w0.max((soc_e - soc_r).abs() / w0_soc);
+        }
+        eprintln!("{name} stops: worst balance {worst_bal:.3e} SoC, worst {worst_w0:.4} W0");
+        assert!(worst_bal <= bal_max, "{name} stops: the cell drains what it delivers: {worst_bal:e} SoC");
+        assert!(worst_w0 <= w0_max, "{name} stops: SoC within {w0_max} W0 of the ODE: {worst_w0} W0");
     }
 }

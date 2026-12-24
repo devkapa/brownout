@@ -450,7 +450,10 @@ fn drift(name: &str, prog: &[f64], b: &Board, h: &Hand, truth: &[(f64, f64)], wa
     let (mut worst, mut at) = (0.0f64, 0);
     for i in 0..n {
         assert_eq!(got[i].1, truth[i].1, "{name}: edge {i} level {} against the truth's {}", got[i].1, truth[i].1);
-        if i == 0 && !warm {
+        // A cold truth's power-on rise (an edge to high first) is not
+        // judged itself (as `judge_run`'s): exact mode's, and since R124
+        // default mode's on a cell, whose rail capacitor starts discharged.
+        if i == 0 && truth[0].1 == 1.0 {
             continue;
         }
         let share = (got[i].0 - truth[i].0).abs() / tau_w0(b, h, got[i].1 == 0.0);
@@ -508,10 +511,13 @@ fn edge_fixture_78s_555_holds_every_edge_within_tau_w0_over_a_long_run() {
 
 /// EDGE, EDGE2: default mode under FORCE_STEPPED (the timing capacitor on
 /// a stepped partition beside the cell's hub) over the same second, against
-/// default's own model ([`truth_alg`]: the rail algebraic, warm start; the
-/// hand truth of the tests above integrates the rail as the cell and its
-/// capacitor, exact mode's model): every edge there, at its level, within
-/// tau_w0, at 1 ms and 1/60 s stops.
+/// default's own model: every edge there, at its level, within tau_w0, at
+/// 1 ms and 1/60 s stops. BATRAIL18 (ruling R124): default mode's model of
+/// a cell's rail is now the cell and its capacitor, starting discharged, so
+/// its truth is the cold hand truth ([`truth_from`], exact mode's), its
+/// power-on rise not judged; before R124 it was [`truth_alg`] (the rail
+/// algebraic, warm start), which has no power-on edge (R124 put one
+/// first: edge 0 level 1 against its 0).
 ///
 /// DEFEDGE measured it failing: 78 at 1 ms lost 2 edges of 816 (+2971 us),
 /// at 1/60 s 4 (+3877 us); +142 us even at 10 us stops. The lost edges were
@@ -534,7 +540,7 @@ fn edge_default_mode_long_run() {
     let mut bad = Vec::new();
     for (name, prog, b) in [("77", P77, &B77), ("78", P78, &B78)] {
         let h = hand(prog);
-        let truth = truth_alg(b, &h, [0.0; 2], 1.0);
+        let truth = truth_from(b, &h, 1.0, false);
         for stop in [1e-3, 1.0 / 60.0] {
             let (worst, at, _, _) = drift(&format!("{name} default+stepped vs alg"), prog, b, &h, &truth, true, stop, 1.0);
             if worst > 1.0 {
@@ -767,6 +773,11 @@ fn truth_psu_cold(b: &Board, h: &Hand, i_lim: f64, t_end: f64) -> Vec<(f64, f64)
 enum Truth {
     /// [`truth_alg`]: the rail algebraic, warm start.
     Alg,
+    /// [`truth_from`] cold: the cell and its rail capacitor from 0 V (ruling
+    /// R124, default mode's model of a cell's rail since BATRAIL15), the
+    /// 555 unpowered until the rail reaches 4.05 V, its power-on rise not
+    /// judged ([`judge_run`]). Before R124 a cell's rail was [`Truth::Alg`].
+    CellCold,
     /// [`truth_psu_cold`] at this CC limit, A.
     PsuCold(f64),
     /// [`truth_alg`] with the rest of the board's draw on the rail: the
@@ -796,7 +807,7 @@ struct Clocked {
 }
 
 const CLOCKED: [Clocked; 4] = [
-    Clocked { name: "78 cell", prog: P78, b: &B78, qa: 2, on_fall: false, truth: Truth::Alg },
+    Clocked { name: "78 cell", prog: P78, b: &B78, qa: 2, on_fall: false, truth: Truth::CellCold },
     Clocked { name: "78 psu", prog: P78_PSU, b: &B78, qa: 2, on_fall: false, truth: Truth::PsuCold(1.0) },
     Clocked { name: "sap1-clock cell", prog: SAPCLK_BAT, b: &BSAP, qa: 18, on_fall: true, truth: Truth::CellOther { rail: 1, ct: 2 } },
     Clocked { name: "sap1-clock psu", prog: SAPCLK_PSU, b: &BSAP, qa: 18, on_fall: true, truth: Truth::Alg },
@@ -806,7 +817,7 @@ const CLOCKED: [Clocked; 4] = [
 /// capacitors, so default mode steps the timing partition (the closed form
 /// takes one), beside the cell's hub rail and beside a bench supply's.
 const STEPPED_CLOCKED: [Clocked; 2] = [
-    Clocked { name: "78 split cell", prog: P78_SPLIT, b: &B78, qa: 2, on_fall: false, truth: Truth::Alg },
+    Clocked { name: "78 split cell", prog: P78_SPLIT, b: &B78, qa: 2, on_fall: false, truth: Truth::CellCold },
     Clocked { name: "78 split psu", prog: P78_SPLIT_PSU, b: &B78, qa: 2, on_fall: false, truth: Truth::PsuCold(1.0) },
 ];
 
@@ -814,6 +825,7 @@ fn truth_of(c: &Clocked, t_end: f64) -> Vec<(f64, f64)> {
     let h = hand_any(c.prog);
     match c.truth {
         Truth::Alg => truth_alg(c.b, &h, [0.0; 2], t_end),
+        Truth::CellCold => truth_from(c.b, &h, t_end, false),
         Truth::PsuCold(i_lim) => truth_psu_cold(c.b, &h, i_lim, t_end),
         Truth::CellOther { rail, ct } => truth_alg(c.b, &h, other_draw(c, &h, rail, ct), t_end),
     }
@@ -1421,5 +1433,115 @@ fn edge4_fine_stop_vs_alg() {
             drift(&format!("{name} default+stepped vs alg EDGE_OFF {off}"), prog, b, &h, &truth, true, 1e-5, 1.0);
         }
         EDGE_OFF.with(|c| c.set(0));
+    }
+}
+
+/// The hand truth's rail and timing node sampled at `ts` (cold start, RK4 at
+/// 1 us steps landed on each sample and on each edge's crossing).
+fn hand_samples(b: &Board, h: &Hand, ts: &[f64]) -> Vec<([f64; 2], bool)> {
+    let (mut high, mut powered) = (true, false);
+    let mut y = [0.0f64, 0.0];
+    let f = |y: [f64; 2], high: bool, powered: bool| {
+        let (i, dvc) = draw(b, h, y[0], y[1], high, powered);
+        [((h.e - y[0]) / h.r - i) / b.c_dec, dvc]
+    };
+    let rk4 = |y: [f64; 2], high: bool, powered: bool, hs: f64| {
+        let k1 = f(y, high, powered);
+        let k2 = f([y[0] + hs / 2.0 * k1[0], y[1] + hs / 2.0 * k1[1]], high, powered);
+        let k3 = f([y[0] + hs / 2.0 * k2[0], y[1] + hs / 2.0 * k2[1]], high, powered);
+        let k4 = f([y[0] + hs * k3[0], y[1] + hs * k3[1]], high, powered);
+        [y[0] + hs / 6.0 * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]), y[1] + hs / 6.0 * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])]
+    };
+    let g = |y: [f64; 2], high: bool, powered: bool| if !powered { y[0] - V_ON } else if high { y[1] - 2.0 / 3.0 * y[0] } else { y[0] / 3.0 - y[1] };
+    let mut t = 0.0f64;
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < ts.len() {
+        let step: f64 = 1e-6f64.min(ts[k] - t).max(1e-13);
+        let yn = rk4(y, high, powered, step);
+        if g(yn, high, powered) > 0.0 && g(y, high, powered) <= 0.0 {
+            let (mut lo, mut hi) = (0.0, step);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if g(rk4(y, high, powered, mid), high, powered) > 0.0 { hi = mid } else { lo = mid }
+            }
+            y = rk4(y, high, powered, hi);
+            t += hi;
+            if !powered { powered = true } else { high = !high }
+            continue;
+        }
+        t += step;
+        y = yn;
+        if (t - ts[k]).abs() < 1e-12 {
+            out.push((y, high));
+            k += 1;
+        }
+    }
+    out
+}
+
+/// BATRAIL20 (cause A): forceStepped 78's rail, a cell's R124 segment, follows
+/// the 555's draw between rail solves. The segment held the stepped timing
+/// partition's draw where the last solve read it while the chain's current
+/// fell ~0.27 A/s through OUT-high, so the rail ran `r dI/dt` times the
+/// solve's age low: -4.0 uV against the hand through the whole high phase
+/// (exact mode -0.44), the edges -1.66 us a second. Mean rail - hand over
+/// each phase, sampled at 1/7 ms stops from 5 ms to 50 ms.
+#[test]
+fn stepped_555_on_a_cell_rail_follows_its_draw_between_rail_solves() {
+    let (prog, b) = (P78, &B78);
+    let h = hand(prog);
+    let stop = 1e-3 / 7.0;
+    let ts: Vec<f64> = (1..=(0.05 / stop) as usize).map(|k| k as f64 * stop).collect();
+    let hs = hand_samples(b, &h, &ts);
+    let mut p = Program::parse(prog).unwrap();
+    p.options.force_stepped = true;
+    let mut e = Engine::load(&p).unwrap();
+    let (mut sh, mut sl, mut nh, mut nl) = (0.0, 0.0, 0, 0);
+    for (k, &t) in ts.iter().enumerate() {
+        e.advance(t).unwrap();
+        if t < 0.005 {
+            continue;
+        }
+        let (y, high) = hs[k];
+        let d = e.voltages()[1] - y[0];
+        if high { sh += d; nh += 1 } else { sl += d; nl += 1 }
+    }
+    let (high, low) = (sh / nh as f64 * 1e6, sl / nl as f64 * 1e6);
+    eprintln!("rail - hand mean: OUT high {high:+.3} uV ({nh}), low {low:+.3} uV ({nl})");
+    assert!(high.abs() < 1.0 && low.abs() < 1.0, "the rail runs off the hand between rail solves: high {high:+.3} uV, low {low:+.3} uV");
+}
+
+
+/// BATRAIL20 (cause B): forceStepped 77's and 78's OUT-high intervals hold no
+/// error first order in the timing partition's step. The watching replan
+/// stepped against the chord of the last step's rail (EDGE4's line) in place
+/// of the R124 segment the rail loop had just solved, and the timing
+/// capacitor charged toward a rail off by `u'' h` through each step: per
+/// phase -2.36/-0.82/-0.15 ns on 78 at 20/10/4 us steps, +3.95/+1.92/+0.54
+/// on 77. With `e(h) = a h + b h^2`, `a h = (4 e(h) - e(2h)) / 2` at 10 us.
+#[test]
+fn stepped_555_on_a_cell_high_phase_error_is_not_first_order_in_the_step() {
+    use super::stepped::PLAN_H_CAP;
+    for (name, prog, b) in [("77", P77, &B77), ("78", P78, &B78)] {
+        let h = hand(prog);
+        let truth = truth_from(b, &h, 0.1, false);
+        let high = |cap: f64| {
+            PLAN_H_CAP.with(|c| c.set(cap));
+            let e = edges_with(prog, 1e-3, 0.1, |o| o.force_stepped = true);
+            PLAN_H_CAP.with(|c| c.set(0.0));
+            let (mut sum, mut n) = (0.0, 0);
+            for i in 2..e.len().min(truth.len()) {
+                if e[i].1 == 0.0 {
+                    sum += (e[i].0 - e[i - 1].0) - (truth[i].0 - truth[i - 1].0);
+                    n += 1;
+                }
+            }
+            sum / n as f64
+        };
+        let (e20, e10) = (high(20e-6), high(10e-6));
+        let first = (4.0 * e10 - e20) / 2.0;
+        eprintln!("{name}: OUT-high error {:+.3} ns at 20 us, {:+.3} ns at 10 us; first-order part at 10 us {:+.3} ns", e20 * 1e9, e10 * 1e9, first * 1e9);
+        assert!(first.abs() < 0.15e-9, "{name}: an OUT-high error first order in the step: {:+.3} ns at 10 us", first * 1e9);
     }
 }
