@@ -197,6 +197,11 @@ pub struct Rp2040 {
     pub flash_written: std::collections::BTreeSet<u32>,
     /// R7: when set, an input read halts with [`Stop::InputRead`].
     pub input_trap: bool,
+    /// GATE3J: when set (every `PicoBoard`, as classic rp2040.ts wraps
+    /// rp2040js), a pin's input buffer follows what it drives and a level
+    /// latches an edge only when it changes ([`Rp2040::board_set_input_value`]).
+    /// Clear, the machine is rp2040js as the lock-step runs it.
+    pub pad_loopback: bool,
     /// R7: when set, the ADC sample alarm halts with [`Stop::AdcSample`].
     pub adc_trap: bool,
     /// R7: the clock target of a tick an ADC trap cut short.
@@ -250,6 +255,7 @@ impl Rp2040 {
             flash: std::rc::Rc::new(vec![0; FLASH_BYTES]),
             flash_written: Default::default(),
             input_trap: false,
+            pad_loopback: false,
             adc_trap: false,
             tick_resume: None,
             flash_dirty: Default::default(),
@@ -602,6 +608,7 @@ impl crate::snapshot::HeapBytes for Rp2040 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.flash, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.flash_written, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.input_trap, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pad_loopback, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_trap, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tick_resume, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.flash_dirty, w); }

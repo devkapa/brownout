@@ -92,6 +92,31 @@ fn an_io_bank_status_read_is_an_input_read_too() {
     assert_eq!(b.advance(1e6, true), Stop::Deadline);
 }
 
+/// GATE3J (classic rp2040.ts since main's 0dec142b): an output's input
+/// buffer sees what the pin drives, so a program reads back its own level
+/// (MicroPython's `ext.value(led.value())` after `led.toggle()`).
+#[test]
+fn an_output_reads_back_the_level_it_drives() {
+    // set; read GPIO_IN into r2; spin.
+    let mut m = led_machine(&[str_imm(1, 0, 5), ldr_imm(2, 0, 1), B_SELF]);
+    // IE on, as pico-sdk's gpio_set_function leaves it (the reference resets it clear).
+    m.write_u32(0x4001_c000 + 4 + 4 * LED, 0x56);
+    let mut b = PicoBoard::from_machine(m);
+    while b.advance(1e6, true) != Stop::Deadline {}
+    assert_eq!(b.m.cpu.r[2] & (1 << LED), 1 << LED);
+}
+
+/// GATE3J (classic `latchEdgesOnChange`): a pad starts with its level-low
+/// status set, and a level given that does not change what the input
+/// buffer passes on (IE clear here) latches no edge.
+#[test]
+fn a_level_the_input_buffer_does_not_pass_on_latches_no_edge() {
+    let mut b = PicoBoard::from_machine(led_machine(&[B_SELF]));
+    assert_eq!(b.m.sio.gpio[14].irq_status, 1);
+    b.set_input(14, true);
+    assert_eq!(b.m.sio.gpio[14].irq_status, 1);
+}
+
 #[test]
 fn the_adc_sample_stops_the_clock_at_the_sample_instant() {
     // r3 = ADC, r4 = CS: EN | START_ONE | AINSEL 2; STR starts the read,

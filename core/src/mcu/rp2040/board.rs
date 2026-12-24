@@ -30,6 +30,7 @@
 //! idles its budget out the same way); a host input that raises an
 //! interrupt wakes it at the next `advance`.
 
+use super::sio::{self, IRQ_LEVEL_LOW};
 use super::snap::{PicoSnapshot, Snapshots};
 use super::{PinEvent, Rp2040, Stop as MachineStop, CYCLE_NANOS};
 
@@ -157,6 +158,16 @@ impl PicoBoard {
         // W7-R7c: the PIO runs in simulated time from its dividers and
         // enable bits (ruling (B)); the host turn is the lock-step's only.
         m.set_pio_sim_time(true);
+        // GATE3J (classic rp2040.ts `installListeners`, main's 0dec142b):
+        // the pins it wraps start with their level-low status set (which
+        // rp2040js leaves blank), read back what they drive, and latch an
+        // edge only when their level changes.
+        m.pad_loopback = true;
+        for (i, p) in m.sio.gpio.iter_mut().enumerate() {
+            if sio::board_pin(i) {
+                p.irq_status = IRQ_LEVEL_LOW;
+            }
+        }
         let snaps = Snapshots::seal(&mut m);
         m.input_trap = true;
         m.adc_trap = true;
@@ -174,8 +185,11 @@ impl PicoBoard {
 
     /// The level the circuit gives GPIO `pin` (`GPIOPin.setInputValue`).
     pub fn set_input(&mut self, pin: usize, level: bool) {
-        if pin < GPIO_PINS && self.m.sio.gpio[pin].raw_input_value != level {
-            self.m.set_input_value(pin as u32, level);
+        let Some(p) = self.m.sio.gpio.get(pin) else { return };
+        // GATE3J: a level that changes neither the pad nor what its input
+        // buffer last passed on is a no-op (classic gives it every step).
+        if p.raw_input_value != level || (level && p.pad_value & 0x40 != 0) != p.fed_level {
+            self.m.board_set_input_value(pin as u32, level);
             self.collect_edges();
         }
     }

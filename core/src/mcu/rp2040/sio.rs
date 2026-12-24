@@ -58,7 +58,13 @@ pub const PIN_INPUT_BUSKEEPER: u32 = 5;
 const IRQ_EDGE_HIGH: u32 = 1 << 3;
 const IRQ_EDGE_LOW: u32 = 1 << 2;
 const IRQ_LEVEL_HIGH: u32 = 1 << 1;
-const IRQ_LEVEL_LOW: u32 = 1 << 0;
+pub(crate) const IRQ_LEVEL_LOW: u32 = 1 << 0;
+
+/// GATE3J: the GPIOs classic rp2040.ts maps (its `PIN_MAP`: GP0-22 on the
+/// header, GP25 the LED, GP26-28 the ADC pins), the pins it wraps.
+pub fn board_pin(i: usize) -> bool {
+    i <= 22 || (25..=28).contains(&i)
+}
 
 /// The IO_BANK0 interrupt line.
 const IRQ_IO_BANK0: u32 = 13;
@@ -83,6 +89,9 @@ pub struct Pin {
     pub irq_enable_mask: u32,
     pub irq_force_mask: u32,
     pub irq_status: u32,
+    /// GATE3J: the level the input buffer last passed on through
+    /// [`Rp2040::board_set_input_value`] (classic `latchEdgesOnChange`'s `last`).
+    pub fed_level: bool,
 }
 
 impl Pin {
@@ -100,6 +109,7 @@ impl Pin {
             irq_enable_mask: 0,
             irq_force_mask: 0,
             irq_status: 0,
+            fed_level: false,
         }
     }
     fn input_enable(&self) -> bool {
@@ -348,7 +358,39 @@ impl Rp2040 {
         if value != self.sio.gpio[i].last_value {
             self.sio.gpio[i].last_value = value;
             self.pin_events.push(PinEvent { pin: i as u32, state: value, nanos: self.clock.nanos });
+            // GATE3J (classic rp2040.ts's pin listener): an output's input
+            // buffer sees what the pin drives; once it lets go, the
+            // circuit's next level replaces it.
+            if self.pad_loopback && board_pin(i) && (value == PIN_HIGH || value == PIN_LOW) {
+                self.board_set_input_value(i as u32, value == PIN_HIGH);
+            }
         }
+    }
+
+    /// GATE3J: classic rp2040.ts's `latchEdgesOnChange` `setInputValue`
+    /// (the board's, [`Rp2040::pad_loopback`]): the chip latches an edge
+    /// when the level its input buffer passes on changes, where rp2040js
+    /// latches one each time a pin is given a level. A level that changes
+    /// nothing is given with the pin's interrupts masked, its status kept.
+    pub fn board_set_input_value(&mut self, pin: u32, value: bool) {
+        let i = pin as usize;
+        if i >= NUM_GPIO {
+            return;
+        }
+        let p = &mut self.sio.gpio[i];
+        let level = value && p.input_enable();
+        let changed = level != p.fed_level;
+        p.fed_level = level;
+        if changed {
+            self.set_input_value(pin, value);
+            return;
+        }
+        let (status, mask) = (p.irq_status, p.irq_enable_mask);
+        p.irq_enable_mask = 0;
+        self.set_input_value(pin, value);
+        let p = &mut self.sio.gpio[i];
+        p.irq_status = status;
+        p.irq_enable_mask = mask;
     }
 
     /// `GPIOPin.setInputValue`, for the GPIOs a host drives or a pad
@@ -399,6 +441,7 @@ impl crate::snapshot::HeapBytes for Pin {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_enable_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_force_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_status, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fed_level, w); }
         n
     }
 }
