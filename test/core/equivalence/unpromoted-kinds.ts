@@ -123,10 +123,4 @@ export const NOT_YET_ROWS: readonly NotYetRow[] = [
     numbers:
       "P0MAG3 (measured before R175 resolved this ramp; stale, re-measure on promotion), against the R174 exact reference (seriesInductorReference): inside the 1 us rise at 0.99 us l1 2.9383e-4 A against 2.4418e-4 (203 W0, the midpoint step across the ramp), 54 of 120 samples over on the currents and 24 on n1 (21.2 W0 at 10.002 ms); rx.a's net while the switch is open reads -5.08e-5 V on the core against the inductor node's 0.05 V (334 W0 at 18.002 ms), a floating net the reference ties to the node through rx.",
   },
-  {
-    entry: "skeleton/crystal",
-    kind: "crystal",
-    numbers:
-      "P0MAG3 (measured before R175 resolved this ramp; stale, re-measure on promotion), against the R174 exact reference (seriesCrystalReference, classic's Cs + rs, Ls, C0 decomposition): at 9.99 us (inside the 10 us rise) n2 -3.399e-5 V against 5.0015e-4 (5.3 W0) and the series current -3.40e-8 A against 5.0015e-7 (356 W0, every current target, 5 of 5 samples over): a midpoint step at 5 us rings the 1 MHz motional branch; rx and sx 2.44 W0 at 2 ms.",
-  },
 ];
