@@ -7975,6 +7975,14 @@ Recorded at the W1g integration. None changes a rule above until it lands.
   capacitor's 5 A inrush against 1.0e-7 A), before it reaches the defect. No
   truth was found that the engine meets and a broken ramp would fail: the
   R124 law at the published state repeats the KCL it already checks.
+- **The R165 rail slope has no lazy-limit fallback** (BATRAIL30). The slope
+  `rail_end_slope` computes is kept as it is; the chord no longer stands in
+  for one past `LAZY_I_LIMIT / C` or not finite. No board in `cap_tests`,
+  `crossing_tests`, `rail_tests` or `x555_tests` reached that branch. A
+  publish that writes a rail capacitor's current has read the slope, so the
+  lazy decision tests it and a non-finite one publishes eagerly: the call
+  fails with `ERR_SOLVE_FAILED`, "published current ... is not finite"
+  (`crossing_tests::batrail30_a_non_finite_rail_slope_fails_the_call_naming_the_current`).
 
 ## Kernel semantics: events (W1a)
 

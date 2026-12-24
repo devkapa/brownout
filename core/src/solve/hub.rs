@@ -2650,16 +2650,11 @@ impl PartitionedSolver {
             0.0
         };
         let slope = (de_dt - r * rate) / (1.0 + r * g);
-        // N18 item 2: a slope past what the lazy publish lets a rail
-        // capacitor carry (`C du/dt` above `LAZY_I_LIMIT`) is not kept: the
-        // chord stands in, so the lazy decision need not compute the slope
-        // to bound it (`PartitionedSolver::cell_caps_bounded`).
-        let bounded = slope.is_finite() && hub.caps.iter().all(|&(k, _)| (self.fixed_pair_capacitors[k as usize].c * slope).abs() <= super::LAZY_I_LIMIT);
+        // Every slope is kept: a non-finite one reaches a rail capacitor's
+        // published current and fails the call (`check_finite`).
         #[cfg(test)]
-        if !bounded {
-            rail_slope_count(4);
-        }
-        bounded.then_some(slope)
+        let slope = RAIL_SLOPE_POISON.with(|c| c.get()).unwrap_or(slope);
+        Some(slope)
     }
 
     fn rail_loop_passes(&mut self, now: f64, drivers: &[Driver], readers: &mut Vec<DeviceId>) -> Result<(), String> {
@@ -5487,8 +5482,8 @@ fn may_draw_from_rail(driver: &Driver, ic: &digital::IcRecord, rail: usize, free
 /// each first read of a rail loop's slope (N18 item 2: `rail_slope`; until
 /// then at each `note_rail_slope`): `[the slope read, then each fallback to the
 /// chord: the cell's segment, a closed-form hub term, a hub partition
-/// `hub_draw_rate` does not read, a slope not finite or (N18) past
-/// `LAZY_I_LIMIT / C`]`.
+/// `hub_draw_rate` does not read, unused here (`crossing_tests` counts its
+/// fresh first reads there)]`.
 #[cfg(test)]
 thread_local! {
     /// N20 item 2: compute each rail slope at its rail loop (N17's eager
@@ -5503,6 +5498,9 @@ thread_local! {
     /// owed and not yet read (its seal, or with the seals off its copy, the
     /// first read).
     pub(crate) static RAIL_SLOPE_FRESH_FIRST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The slope [`PartitionedSolver::rail_end_slope`] returns in place of
+    /// its own, to drive a non-finite one through the publish.
+    pub(crate) static RAIL_SLOPE_POISON: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     pub(crate) static RAIL_SLOPE_READS: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 

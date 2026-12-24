@@ -4949,10 +4949,11 @@ impl PartitionedSolver {
         if hub.direct_kernels.iter().any(|&d| crate::devices::kernel::is_dynamic_kind(self.device_kinds[d as usize])) {
             return false;
         }
-        // N18 item 2: an owed slope not yet read is bounded when it is kept
-        // (`rail_end_slope` keeps none past `LAZY_I_LIMIT / C`), else the
-        // chord stands in: where every chord is bounded the decision needs
-        // neither, and the slope stays owed.
+        // N18 item 2: where every chord is bounded the decision does not read
+        // an owed slope, and it stays owed. A publish that writes a rail
+        // capacitor's current has read it (kept in the cache), so it takes
+        // the test below, which a slope past the limit, or not finite, fails:
+        // the publish is eager and `check_finite` reports it.
         if matches!(&hub.state.rail_slope, crate::rails::RailSlope::Owed { cache, .. } if cache.get().is_none()) && self.rail_unmodelled() && hub.state.cell_path.is_none() {
             let chords = hub.caps.iter().all(|&(k, _)| {
                 let cap = &self.fixed_pair_capacitors[k as usize];

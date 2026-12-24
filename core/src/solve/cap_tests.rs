@@ -1842,48 +1842,6 @@ fn n18_a_thermistor_never_sits_in_a_hub_partition() {
 }
 
 #[test]
-fn n19_a_rail_slope_past_the_lazy_limit_on_a_rail_capacitor_falls_back_to_the_chord() {
-    // N18 item 2 (the rail slope computed at its first read), its one
-    // behaviour change: `rail_end_slope` keeps no slope whose `C du/dt`
-    // passes `LAZY_I_LIMIT` (1e100 A) on any rail capacitor, so the lazy
-    // publish decision bounds an owed slope by the chords alone; the chord
-    // (the rail's last move's rate) stands in. Before, such a capacitor
-    // published `C` times the slope. `n15_board` with a 1e105 V cell (a rail
-    // capacitor's `r C` must stay under 1e-4 s, so only the slope can be
-    // large): the slope is ~1e106 V/s, so 100 uF is past the limit and 1 pF
-    // is not. The rail is algebraic and `C_r` is not in it (Rails point 7),
-    // so both ride the same rail bit for bit.
-    let (e0, host) = (1e105, 1e-6);
-    let run = |c_r: f64| {
-        let mut p = n15_board(c_r);
-        p.devices[0] = battery(0, 1, 0, e0, 0.5);
-        let mut e = Engine::load(&p).unwrap();
-        hub::RAIL_SLOPE_READS.with(|c| c.set([0; 5]));
-        let mut out = Vec::new();
-        let mut t = 0.0f64;
-        while t < 20e-6 {
-            t += host;
-            e.advance(t).unwrap();
-            out.push((t, e.voltages()[1], e.currents()[1] / c_r, e.currents()[3]));
-        }
-        (out, hub::RAIL_SLOPE_READS.with(|c| c.get()))
-    };
-    let (under, cu) = run(1e-12);
-    let (past, cp) = run(100e-6);
-    assert!(cu[0] > 0 && cu[4] == 0, "1 pF reads the slope: {cu:?}");
-    assert!(cp[0] == 0 && cp[4] > 0, "100 uF reads no slope, the chord stands in: {cp:?}");
-    for (k, (s, b)) in under.iter().zip(&past).enumerate() {
-        assert!(s.1.to_bits() == b.1.to_bits() && s.3.to_bits() == b.3.to_bits(), "at {:e}: the rail and the 1 uF are C_r's own", s.0);
-        // The chord is the rail's last move's rate over the hub's last step
-        // (inside the host's 1 us), not the published stops' (t1-n19test.log:
-        // 0.002 % to 0.1 % off the slope).
-        assert!(b.2.is_finite() && b.2.to_bits() != s.2.to_bits(), "at {:e}: 100 uF reads {:e}, the slope {:e}", s.0, b.2, s.2);
-        let chord = if k > 0 { (b.1 - past[k - 1].1) / (b.0 - past[k - 1].0) } else { f64::NAN };
-        println!("N19 at {:e}: slope {:.6e} V/s, 100 uF reads {:.6e} V/s, the published stops' chord {chord:.6e}", s.0, s.2, b.2);
-    }
-}
-
-#[test]
 #[ignore]
 fn n16_census_of_r165_chord_fallbacks_on_the_corpus() {
     // N16 item 1 (d): every board in `N16_CORPUS` (a file of `name\tseconds\t
