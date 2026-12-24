@@ -2007,12 +2007,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_cd4060_may_carry_a_schmitt() {
+    fn only_the_counters_may_carry_a_schmitt() {
         for (kind, name, pairs, slots) in W1H_ICS {
             let rec = |schmitt: (f64, f64)| w1h_ic(kind, 0.0, &w1h_ic_params(pairs, Some(schmitt)), 0.0);
             let parse = |rec: Vec<f64>| Program::parse(&build_full(2.0, &[], slots as f64, 0.0, &[rec]));
-            if kind == kinds::IC_CD4060 {
-                parse(rec((2.75, 2.25))).expect("the 4060 reads clk_in through a Schmitt");
+            if matches!(kind, kinds::IC_CD4017 | kinds::IC_CD4060) {
+                parse(rec((2.75, 2.25))).expect("a counter reads its clock through a Schmitt");
                 let err = parse(rec((2.25, 2.75))).unwrap_err();
                 assert!(err.message.contains("vtPlus"), "{}", err.message);
                 let err = parse(rec((2.5, 2.5))).unwrap_err();

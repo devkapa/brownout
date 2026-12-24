@@ -5,7 +5,6 @@
 use crate::digital::floating;
 use crate::digital::power::IcPower;
 use crate::digital::{IcPin, IcRecord};
-use crate::kinds;
 
 /// One pin's logic level, in classic's precedence order (spec §1.4,
 /// `_logicPinMap` sim-engine.ts:5141-5165 dispatching to `_schmittLogicHigh`/
@@ -99,7 +98,7 @@ pub fn read_plain_into(ic: &IcRecord, power: &IcPower, voltages: &[f64], t: f64,
 /// for an open pin, since an open pin's read never depends on its node
 /// voltage at all (it is either forced by `OPEN_HIGH`, or purely the
 /// floating model). Whether this pin is Schmitt-governed is `power.schmitt`
-/// (a whole-part flag, see [`read`]) except on the cd4060, where only `clk_in`
+/// (a whole-part flag, see [`read`]) except on a counter, where only its clock
 /// is ([`reads_through_schmitt`]).
 pub fn watch_thresholds(ic: &IcRecord, power: &IcPower, pin: &IcPin) -> Vec<f64> {
     if pin.open {
@@ -112,13 +111,14 @@ pub fn watch_thresholds(ic: &IcRecord, power: &IcPower, pin: &IcPin) -> Vec<f64>
 }
 
 /// Whether `pin` reads through the Schmitt thresholds of a part that has them:
-/// every pin of a Schmitt part, except that the cd4060's `schmitt` params apply
-/// to its `clk_in` alone (`devices::ics` reads the rest plainly), so a watch at
+/// every pin of a Schmitt part, except that a counter's `schmitt` params apply
+/// to its clock alone (the cd4060's `clk_in`, the cd4017's `clk`:
+/// `counters::schmitt_pin`; `devices::ics` reads the rest plainly), so a watch at
 /// the Schmitt pair on its `reset` would fire inside that pin's dead band and
 /// never at the level it reads HIGH at. Pins are told apart by value: each
 /// pin's open and dead hashes carry its own id.
-fn reads_through_schmitt(ic: &IcRecord, pin: &IcPin) -> bool {
-    ic.kind != kinds::IC_CD4060 || ic.logic.get(super::counters::CD4060_SCHMITT_PIN) == Some(pin)
+pub(crate) fn reads_through_schmitt(ic: &IcRecord, pin: &IcPin) -> bool {
+    super::counters::schmitt_pin(ic.kind).is_none_or(|at| ic.logic.get(at) == Some(pin))
 }
 
 /// `minV*0.9`/`maxV*1.1` on the raw supply difference — the powered window
@@ -141,6 +141,7 @@ pub fn power_window(ic: &IcRecord) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds;
 
     fn ic_with(ttl: bool, schmitt_unscaled: Option<(f64, f64)>) -> IcRecord {
         IcRecord {
@@ -335,6 +336,10 @@ mod tests {
         let power = IcPower { powered: true, v_gnd: 0.5, vs: 5.0, r_out: 62.5, vil: 1.5, vih: 3.5, schmitt: Some((2.25, 2.75)), weight: 1.0 };
         assert_eq!(watch_thresholds(&ic, &power, &ic.logic[0]), vec![0.5 + 2.25, 0.5 + 2.75], "clk_in");
         assert_eq!(watch_thresholds(&ic, &power, &ic.logic[1]), vec![0.5 + 1.5, 0.5 + 3.5], "reset");
+        // The cd4017's `clk` is its first logic pin too: the same split (CD4017C).
+        ic.kind = kinds::IC_CD4017;
+        assert_eq!(watch_thresholds(&ic, &power, &ic.logic[0]), vec![0.5 + 2.25, 0.5 + 2.75], "clk");
+        assert_eq!(watch_thresholds(&ic, &power, &ic.logic[1]), vec![0.5 + 1.5, 0.5 + 3.5], "clkinh");
         // Any other Schmitt part keeps the pair on every pin.
         ic.kind = kinds::IC_74HC14;
         assert_eq!(watch_thresholds(&ic, &power, &ic.logic[1]), vec![0.5 + 2.25, 0.5 + 2.75]);

@@ -479,8 +479,9 @@ pub(crate) fn seq_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Resul
 }
 
 /// [`seq_check`] with the Schmitt rule chosen by the kind: `allow_schmitt`
-/// admits `schmitt = 1` (the cd4060, whose `clk_in` alone reads through the
-/// params 8 and 9 thresholds, W1h contract) and then requires
+/// admits `schmitt = 1` (the counters: the cd4060, whose `clk_in` alone reads
+/// through the params 8 and 9 thresholds, W1h contract, and since CD4017C the
+/// cd4017, whose `clk` alone does) and then requires
 /// `vtPlus > vtMinus`. Every other rule is `seq_check`'s.
 pub(crate) fn seq_check_with(pin_count: usize, params: &[f64], blob: &[f64], allow_schmitt: bool) -> Result<(), String> {
     ic_check(pin_count, params, blob)?;
