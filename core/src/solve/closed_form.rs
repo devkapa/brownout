@@ -1808,7 +1808,7 @@ impl ClosedFormSolver {
         for &(ic_index, pin_index) in &part.touch_pulls {
             let (_, ic) = &part.touch_ics[ic_index as usize];
             let pin = &ic.logic[pin_index as usize];
-            key.push(digital::floating::floating_high(pin.open_hash, now, ic.ttl) as u8);
+            key.push(digital::floating::open_high(ic, pin, now) as u8);
         }
         for stamped in &part.shape.stamped {
             for v in live_params_for(stamped, live_params) {

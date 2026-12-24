@@ -176,14 +176,14 @@ describe.each(REGISTER_KINDS)("%s — every default-parts.json part", (kind) => 
   }
 });
 
-// ---- 74hc74's pre/clr pins specifically: OPEN_HIGH through buildPinRecord -
+// ---- 74hc74's pre/clr pins specifically: no OPEN_HIGH (CMOS, no pull-ups) -
 
-describe("74hc74 — pre1_n/clr1_n/pre2_n/clr2_n carry OPEN_HIGH", () => {
-  it("IC_OPEN_HIGH_PINS lists exactly these four for 74hc74 (digital.ts, reused not re-derived)", () => {
-    expect(IC_OPEN_HIGH_PINS["74hc74"]).toEqual(new Set(["clr1_n", "pre1_n", "clr2_n", "pre2_n"]));
+describe("74hc74 — pre1_n/clr1_n/pre2_n/clr2_n do not carry OPEN_HIGH", () => {
+  it("IC_OPEN_HIGH_PINS has no 74hc74 entry (digital.ts, reused not re-derived)", () => {
+    expect(IC_OPEN_HIGH_PINS["74hc74"]).toBeUndefined();
   });
 
-  it("every one of the four pin records carries openHigh: true, regardless of open/closed", () => {
+  it("none of the four pin records carries openHigh, so an open one floats", () => {
     const partDef = partsFor("74hc74")[0]!;
     const comp = icComponent("u1", partDef);
     const compiled = compileOk(poweredIcCircuit(comp, 5));
@@ -192,7 +192,7 @@ describe("74hc74 — pre1_n/clr1_n/pre2_n/clr2_n carry OPEN_HIGH", () => {
     const logicPins = REGISTER_LOGIC_PINS["74hc74"];
     for (const pinId of ["clr1_n", "pre1_n", "pre2_n", "clr2_n"]) {
       const i = logicPins.indexOf(pinId);
-      expect(dev.pins[2 + i]!.openHigh).toBe(true);
+      expect(dev.pins[2 + i]!.openHigh).toBe(false);
     }
   });
 });

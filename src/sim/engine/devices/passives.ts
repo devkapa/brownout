@@ -885,7 +885,7 @@ export const ferriteBeadModel: DeviceModel = {
 };
 
 export const resistorArrayModel: DeviceModel = {
-  kinds: ["resistor_array"],
+  kinds: ["resistor_array", "resistor_array_sip"],
   staticStamp: true,
   staticSignature: (ctx, comp, out) => {
     const p = comp.params;

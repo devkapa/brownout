@@ -29,7 +29,6 @@ import {
   computeOpenPinKeys,
   corePinKey,
   deadBandHashPrefix,
-  openPinHashPrefix,
   type CoreNodeBuild,
 } from "./topology.js";
 import {
@@ -322,26 +321,28 @@ type SimComponent = SimCircuit["components"][number];
 
 /**
  * The pin ids of one compiled record, in pin-record order, read back through
- * the record's `(openHash, deadHash)` pair, a pure function of
- * `(componentId, pinId)` (core/README.md, pin records). Only the component's
- * declared pins are candidates: a by-id pin it does not declare reads node 0
- * and has no id to name, so such a record gets none (no W1g record names a pin
- * of an LED or a display, the only kinds with one). Two declared ids sharing
- * both 32-bit prefixes would be ambiguous; that throws rather than guess.
+ * the record's `deadHash`, a pure function of `(componentId, pinId)`
+ * (core/README.md, pin records). Not `openHash`: a pin on an undriven net of
+ * several inputs carries the net's shared open hash, not its own. Only the
+ * component's declared pins are candidates: a by-id pin it does not declare
+ * reads node 0 and has no id to name, so such a record gets none (no W1g
+ * record names a pin of an LED or a display, the only kinds with one). Two
+ * declared ids sharing the 32-bit prefix would be ambiguous; that throws
+ * rather than guess.
  */
 function pinIdsOfRecord(component: SimComponent, input: ProgramDeviceInput): string[] | undefined {
-  const idByHashes = new Map<string, string>();
+  const idByHash = new Map<number, string>();
   for (const { id } of component.pins) {
-    const key = `${openPinHashPrefix(component.id, id)}:${deadBandHashPrefix(component.id, id)}`;
-    const previous = idByHashes.get(key);
+    const key = deadBandHashPrefix(component.id, id);
+    const previous = idByHash.get(key);
     if (previous !== undefined && previous !== id) {
-      throw new Error(`compileCircuit: pins "${previous}" and "${id}" of ${component.id} share both hash prefixes`);
+      throw new Error(`compileCircuit: pins "${previous}" and "${id}" of ${component.id} share a dead-band hash prefix`);
     }
-    idByHashes.set(key, id);
+    idByHash.set(key, id);
   }
   const pinIds: string[] = [];
   for (const pin of input.pins) {
-    const id = idByHashes.get(`${pin.openHash}:${pin.deadHash}`);
+    const id = idByHash.get(pin.deadHash);
     if (id === undefined) return undefined;
     pinIds.push(id);
   }
@@ -1049,6 +1050,7 @@ export function compileCircuit(
       case "potentiometer":
       case "trimmer":
       case "resistor_array":
+      case "resistor_array_sip":
       case "ldr":
       case "push_dpdt":
       case "current_source":

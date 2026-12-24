@@ -129,6 +129,7 @@ function currentDescriptor(component: SimCircuit["components"][number]): Current
       return { reference: "common-terminal", aggregation: "single-path" };
     case "dip_switch":
     case "resistor_array":
+    case "resistor_array_sip":
     case "uln2003":
     case "uln2803":
     case "l293d":

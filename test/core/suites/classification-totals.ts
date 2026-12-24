@@ -67,7 +67,7 @@ export const PACKAGE_ORDER: readonly string[] = [
 export const KIND_PACKAGE: Readonly<Record<string, string>> = Object.fromEntries(
   (
     [
-      ["P0-SG", "potentiometer trimmer resistor_array ldr ferrite_bead push_dpdt current_source signal_gen"],
+      ["P0-SG", "potentiometer trimmer resistor_array resistor_array_sip ldr ferrite_bead push_dpdt current_source signal_gen"],
       ["P0-IC", "74hc595 74hc165 cd4017 cd4060 cd4511 74ls153"],
       ["P0-MAG", "inductor coupled_inductor crystal thermistor"],
       ["W3-D1", "diode schottky_diode"],

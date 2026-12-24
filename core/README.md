@@ -117,13 +117,18 @@ trailer  MAGIC
   ```
   A **pin record** is four values: `node, flags, openHash, deadHash`.
   - `node`: the pin's node index, `< N`.
-  - `flags`: bit 0 `OPEN` (the pin is open by classic's rule, spec §1.6: its
-    net holds only this component and no wire touches this component's pins
-    on it; the compiler computes it, G8); bit 1 `OPEN_HIGH` (the pin is in
-    classic's `IC_OPEN_HIGH_PINS`, spec §1.5). Every other bit must be 0.
+  - `flags`: bit 0 `OPEN` (the pin is open by classic's rule,
+    `src/sim/engine/open-pins.ts`, which both engines load: its net holds
+    only this component and no wire touches this component's pins on it, G8,
+    or every pin on its net is a digital IC input, so nothing drives it);
+    bit 1 `OPEN_HIGH` (the pin is in classic's `IC_OPEN_HIGH_PINS`, spec
+    §1.5, or it is a CMOS input on an undriven net that a TTL input on the
+    same net pulls up). Every other bit must be 0.
   - `openHash`: the FNV-1a-32 state (basis `0x811c9dc5`, per UTF-16 code
     unit `h ^= unit; h = h * 0x01000193 mod 2^32`) after hashing the string
-    `${componentId}:${pinId}:`. `deadHash`: the same after
+    `${componentId}:${pinId}:`; for a pin on an undriven net of several
+    inputs, that of the net's smallest `${componentId}\0${pinId}` key, so
+    every input on the net reads one floating verdict. `deadHash`: the same after
     `${componentId}:${pinId}:undefined:`. Rust finishes classic's key by
     hashing the bucket's decimal digits (ASCII, one unit each) onto the
     state. The component and pin id strings never reach Rust. Both are
@@ -3250,6 +3255,8 @@ their own, and the source KCL does with W1a point 2's branch fold.
 4. **Reads** (§1.4), at each reader evaluation, from the solved voltages,
    relative to `V(gnd)`:
    - an `OPEN_HIGH` pin that is `OPEN` reads 1;
+   - otherwise an `OPEN` pin on a TTL part (the TTL family flag) reads 1, as
+     an open bipolar-TTL input does;
    - otherwise an `OPEN` pin reads the floating model with the open key;
    - a Schmitt part reads `v >= vtPlus*s` HIGH and `v <= vtMinus*s` LOW,
      with `s = nominal > 0 ? vS/nominal : 1`; in between it holds its
@@ -3333,8 +3340,8 @@ their own, and the source KCL does with W1a point 2's branch fold.
    would schedule a bucket event every 10 ms and wake the 555 for nothing.
 6. **Floating pulls** (§1.6): while powered, each `OPEN` pin with
    `FLOATING_INPUT` and not `OPEN_HIGH` gets `g = 1/(TTL ? 1e6 : 1e7)` toward
-   `V(gnd) + (high ? vS : 0)`, `high` from the open-key hash, so the pin
-   voltage and its read agree. It is stamped as classic stamps it, as a
+   `V(gnd) + (high ? vS : 0)`, `high` the open-pin read of point 4 (1 on a
+   TTL part, else the open-key hash), so the pin voltage and its read agree. It is stamped as classic stamps it, as a
    Norton branch to the datum: `g` from the pin to node 0 plus an injected
    `g * target`, with the target taken from the latest iterate. So the pull's
    current never passes through the IC's supply source. A conductance to the
@@ -3488,7 +3495,8 @@ References are to spec §4.1 and §4.2.1-4.2.3 and classic's
 
 1. **Shared machinery.** Codes 70-72 are ICs for W1c points 1-6, 8 and 9:
    power, partitions, power-dependent stamps, reads (no Schmitt branch; the
-   74hc74's `pre1_n clr1_n pre2_n clr2_n` are `OPEN_HIGH`), the floating model
+   74hc74's `pre1_n clr1_n pre2_n clr2_n` are not `OPEN_HIGH`: CMOS, they
+   float when open), the floating model
    and pulls (an open 173 `q` pin is pulled whether or not it is driven,
    because classic stamps pulls before outputs), the output stage and the
    power-loss hold. A general IC predicate replaces the combinational-only

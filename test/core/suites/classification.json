@@ -12963,6 +12963,188 @@
       ]
     },
     {
+      "file": "test/sim/engine/resistor-array-sip.test.ts",
+      "cases": [
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "carries exactly the DIP array's four channel currents",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "fails an overloaded channel on its own against the datasheet's 0.30 W",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor_array_sip runs as the DIP array does",
+          "name": "does not fail a channel at 0.25 W, which fails the DIP's 0.125 W",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "resistor_array",
+            "resistor_array_sip"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (P0-SG).",
+          "package": "P0-SG",
+          "blockedBy": [
+            "P0-SG"
+          ]
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "is the 4608X-102: kind resistor_array_sip, 10 kohm, 0.30 W per channel, +/-2 %",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "puts pins 1-8 in one row as a1 b1 a2 b2 a3 b3 a4 b4 (each resistor across two adjacent pins)",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor-array-sip in the package catalog",
+          "name": "resolves a SIP with no catalogUid to its own rating, and leaves the DIP's alone",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "is admitted wherever the DIP array is",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "compiles to the DIP array's record, carrying the SIP's own 0.30 W",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Calls the core compiler directly; its record is the point, and the portable cases above run the SIP on the core.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "resistor_array_sip on the core",
+          "name": "names a SIP channel's overload ch<n>, as the DIP's",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads catalog data or calls a function directly; builds no circuit for an engine to run.",
+          "disposition": "engine-independent"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/open-input-family.test.ts",
+      "cases": [
+        {
+          "describe": "open IC inputs read by logic family",
+          "name": "only bipolar-TTL parts have open-high pins, so the map and its comment agree",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Reads IC_OPEN_HIGH_PINS and the bundled catalog's logic families; never constructs a SimEngine, so there is nothing for the core-suites alias to intercept.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "open IC inputs read by logic family",
+          "name": "a 74LS00 with an open input reads it high in every 10 ms bucket",
+          "status": "portable",
+          "kinds": [
+            "74ls00",
+            "voltage_source"
+          ],
+          "reason": "An open bipolar-TTL input reads HIGH (core/README.md reads, point 4: the TTL family flag). 74ls00 is in CORE_IMPLEMENTED_KINDS; the core reads the open pin through levels::read_plain_into, which this case checks across 50 floating-noise buckets."
+        },
+        {
+          "describe": "open IC inputs read by logic family",
+          "name": "a 74HC74's open /PRE is undefined: it does not sit at its inactive level",
+          "status": "portable",
+          "kinds": [
+            "74hc74",
+            "voltage_source"
+          ],
+          "reason": "A CMOS open input floats: /PRE carries no OPEN_HIGH, so the core reads it on its open key as classic does. 74hc74 is in CORE_IMPLEMENTED_KINDS (W1d)."
+        },
+        {
+          "describe": "open IC inputs read by logic family",
+          "name": "a 74HC74 reads its open /PRE the same seated on a breadboard as loose",
+          "status": "portable",
+          "kinds": [
+            "74hc74",
+            "voltage_source"
+          ],
+          "reason": "The breadboard is converted to alias wires before load, and a lone pin on a strip gets none, so both runs load the same circuit; the case compares two runs of whichever engine is under test."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "two 74LS00 inputs wired only to each other read HIGH in every bucket",
+          "status": "portable",
+          "kinds": [
+            "74ls00",
+            "voltage_source"
+          ],
+          "reason": "Both inputs are OPEN on the core too: compile/topology.ts takes OPEN from the same open-pins.ts classification classic loads, and an open TTL input reads HIGH (levels.rs)."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "two 74HC14 inputs wired only to each other float together: one verdict, not pinned",
+          "status": "portable",
+          "kinds": [
+            "74hc14",
+            "voltage_source"
+          ],
+          "reason": "Both pin records carry the net's shared open hash (the smaller pin key's prefix), so the core reads one floating verdict for both, as classic does."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "a 74HC14 input sharing an undriven net with a 74LS00 input reads HIGH: the TTL input pulls it up",
+          "status": "portable",
+          "kinds": [
+            "74ls00",
+            "74hc14",
+            "voltage_source"
+          ],
+          "reason": "The CMOS pin record carries OPEN_HIGH (pulled up by the TTL input on its net), the TTL pin reads HIGH by family: the same reads classic gives."
+        },
+        {
+          "describe": "an undriven net of IC inputs reads like a lone open pin",
+          "name": "a resistor to ground drives the net: the inputs read LOW",
+          "status": "portable",
+          "kinds": [
+            "74ls00",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "A resistor on the net makes it driven, so neither pin is OPEN on either engine; plain threshold reads."
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/mcu-servo-replay.test.ts",
       "cases": [
         {

@@ -16,6 +16,8 @@
 import { buildNets, type Net } from "../../sim/engine/graph.js";
 import type { SimCircuit } from "../../sim/engine/sim-engine.js";
 import { IC_OPEN_HIGH_PINS } from "../../sim/engine/digital.js";
+import { classifyOpenPins, openPinKey, type OpenPins } from "../../sim/engine/open-pins.js";
+import { undrivenInputFamily } from "../../sim/engine/sim-engine.js";
 import type { ProgramPinInput } from "../format.js";
 
 /** `pinNode` map key: matches the `pk()` convention graph.ts uses internally to key a (component, pin) pair. */
@@ -199,42 +201,30 @@ export function finishFloatingHash(prefixState: number, bucket: number): number 
 // ─── Open-pin topology (spec §1.6) ──────────────────────────────────────────
 
 /**
- * Every `${componentId}\u0000${pinId}` key that is OPEN by classic's exact
- * rule (spec §1.6; sim-engine.ts:4755-4799, the `_isOpenPin` backing sets
- * built once per `load()`): a pin is open when its net holds pins of
- * exactly one component and no circuit wire touches any of that component's
- * pins on that net. A wire between two pins of the SAME package therefore
- * makes them connected, not open (G8).
- *
- * This mirrors sim-engine.ts's per-net loop exactly, field for field, so
- * compile.test.ts can check it against classic's own `_isOpenPin` (reached
- * through a test-only cast) on every fixture and corpus circuit without
- * this module ever importing SimEngine itself.
+ * Every `${componentId}\u0000${pinId}` key that is OPEN, by classic's own
+ * rule: the shared classification in sim-engine/open-pins.ts (a pin alone on
+ * a net with no wire, or any pin of an undriven net of IC inputs), run with
+ * the same input predicate classic runs it with (`undrivenInputFamily`).
+ * The returned set also carries, for `buildPinRecord`, which open pins share
+ * a floating key and which a TTL input on their net pulls HIGH.
  */
 export function computeOpenPinKeys(circuit: SimCircuit, nets: readonly Net[]): ReadonlySet<string> {
+  const byId = new Map(circuit.components.map((component) => [component.id, component]));
+  const openPins = classifyOpenPins(circuit, nets, (componentId, pinId) => {
+    const component = byId.get(componentId);
+    return component ? undrivenInputFamily(component, pinId) : null;
+  });
   const openKeys = new Set<string>();
-
-  for (const net of nets) {
-    const componentIds = new Set(net.pins.map(([componentId]) => componentId));
-    // A multi-component net is externally connected for every pin on it.
-    if (componentIds.size > 1) continue;
-
-    const componentId = net.pins[0]?.[0];
-    if (!componentId) continue;
-    const pinIds = new Set(net.pins.map(([, pinId]) => pinId));
-
-    const hasExplicitPackageWire = circuit.wires.some(
-      (wire) =>
-        (wire.from_component === componentId && pinIds.has(wire.from_pin)) ||
-        (wire.to_component === componentId && pinIds.has(wire.to_pin)),
-    );
-    if (!hasExplicitPackageWire) {
-      for (const pinId of pinIds) openKeys.add(corePinKey(componentId, pinId));
-    }
+  for (const key of openPins.open) {
+    const [componentId, pinId] = key.split("\0") as [string, string];
+    openKeys.add(corePinKey(componentId, pinId));
   }
-
+  openPinExtras.set(openKeys, openPins);
   return openKeys;
 }
+
+/** computeOpenPinKeys's shared-key and pulled-HIGH facts, keyed by the set it returned. */
+const openPinExtras = new WeakMap<ReadonlySet<string>, OpenPins>();
 
 /**
  * Classic's `_isOpenPin(compId, pinId)` (sim-engine.ts:4934-4938): a pin with
@@ -280,11 +270,15 @@ export function buildPinRecord(
       `buildPinRecord: pin ${componentId}.${pinId} has no node — buildNets should give every declared pin one`,
     );
   }
+  const extras = openPinExtras.get(openKeys);
+  const key = openPinKey(componentId, pinId);
+  // A pin on a shared floating net hashes the net's representative pin's key.
+  const shared = extras?.floatKey.get(key);
   return {
     node,
     open: isOpenPin(openKeys, built.pinNode, componentId, pinId),
-    openHigh: isOpenHighPin(kind, pinId),
-    openHash: openPinHashPrefix(componentId, pinId),
+    openHigh: isOpenHighPin(kind, pinId) || (extras?.pulledHigh.has(key) ?? false),
+    openHash: shared ? openPinHashPrefix(shared[0], shared[1]) : openPinHashPrefix(componentId, pinId),
     deadHash: deadBandHashPrefix(componentId, pinId),
   };
 }

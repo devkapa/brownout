@@ -33,7 +33,7 @@ import { declineUnsupportedKind, type KindCompileContext, type SimComponent } fr
 import { ratingPowerLimit, ratingResistance } from "./thermal.js";
 
 /** Kinds this module compiles (potentiometer, trimmer, resistor_array, ldr, push_dpdt, current_source, ferrite_bead, thermistor). */
-export const VARIABLE_KINDS: ReadonlySet<string> = new Set(["potentiometer", "trimmer", "resistor_array", "ldr", "push_dpdt", "current_source", "ferrite_bead", "thermistor"]);
+export const VARIABLE_KINDS: ReadonlySet<string> = new Set(["potentiometer", "trimmer", "resistor_array", "resistor_array_sip", "ldr", "push_dpdt", "current_source", "ferrite_bead", "thermistor"]);
 
 // ─── Value resolvers (shared by the compile and the live specs) ────────────
 
@@ -251,6 +251,7 @@ export function compileVariableKind(ctx: KindCompileContext, component: SimCompo
     case "trimmer":
       return compilePot(ctx, component, componentIndex);
     case "resistor_array":
+    case "resistor_array_sip":
       return compileArray(ctx, component, componentIndex);
     case "ldr":
       return compileLdr(ctx, component, componentIndex);

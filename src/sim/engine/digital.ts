@@ -405,31 +405,48 @@ const CD4511_SEGMENTS: ReadonlyArray<readonly [boolean, boolean, boolean, boolea
 ];
 
 /**
- * Pins that must resolve HIGH when left unconnected (open), because the
- * physical chip drives them from internal pull-ups.
+ * How an IC input with nothing driving it reads depends on its logic family,
+ * and nothing else: a pin alone on a breadboard strip is as open as a pin in
+ * mid-air, because the strip's contacts are passive copper.
  *
- * 74LS47: /LT, /RBI, and /RBO all have on-chip pull-ups. An unconnected /LT
- * or /RBI defaults HIGH (inactive), ensuring a chip with open control inputs
- * decodes BCD normally. Without this, the TTL floating model (~70/30 high by
- * hash) can randomly assert blanking or lamp-test, permanently blanking the
- * display.
+ * Bipolar TTL (74LS): an open input reads HIGH. The input transistor's
+ * emitter sources current out of the pin, so the open pin sits near 1.4 V and
+ * the gate sees a 1 (TI SDLA010). `openInputReadsHigh` applies this to every
+ * pin of a TTL part.
  *
- * CD4511: /LT and /BL have on-chip pull-ups (inactive HIGH). LE defaults LOW
- * (transparent). Leaving /LT or /BL open must not assert test or blank.
+ * CMOS (74HC, CD4000): an open input is undefined. The gate is bare oxide
+ * with no pull resistor, so it drifts; the engine models it with the seeded
+ * floating model (TI SCBA004). That covers the 74HC74's /PRE and /CLR, the
+ * CD4511's /LT, /BL and LE, and the CD4017's and CD4060's RESET and CLK INH:
+ * none has an on-chip pull resistor, and a real circuit ties them.
  *
- * 74HC74: /PRE and /CLR are active-low; leaving them open must default HIGH
- * (inactive) so the flip-flop operates normally.
+ * IC_OPEN_HIGH_PINS lists the pins that also have a real on-chip pull-up, and
+ * so read HIGH with no floating pull stamped on their net. Every entry is
+ * bipolar TTL:
  *
- * CD4017/CD4060: RESET is active-HIGH. An open RESET pin should default LOW so
- * the counter is not permanently held in reset. These chips do NOT have an
- * internal pull-up for RESET in the real hardware, but we resolve it LOW
- * deterministically to avoid hash-based floating noise locking the counter.
+ * 74LS47: /LT and /RBI have on-chip pull-ups, and /RBO is an open-collector
+ * output with an on-chip pull-up, so an open one decodes BCD normally.
  */
 export const IC_OPEN_HIGH_PINS: Partial<Record<string, ReadonlySet<string>>> = {
   "74ls47":  new Set(["lt_n", "rbi_n", "rbo_n"]),
-  "cd4511":  new Set(["lt_n", "bl_n"]),
-  "74hc74":  new Set(["pre1_n", "clr1_n", "pre2_n", "clr2_n"]),
 };
+
+/** Whether a catalog logic family is bipolar TTL, whose open inputs read HIGH.
+ *  The same test both engines use for the TTL family flag. The ULN2003/2803
+ *  ("TTL-compatible") also pass it, but their inputs are read by their own
+ *  model, never through the open-pin reads. */
+export function isTtlFamily(family: string | undefined): boolean {
+  return (family ?? "").includes("TTL");
+}
+
+/**
+ * Whether an open (undriven) pin of an IC of `kind` and `family` reads HIGH:
+ * it has an on-chip pull-up (IC_OPEN_HIGH_PINS), or the part is bipolar TTL.
+ * Otherwise it is undefined and reads through the floating model.
+ */
+export function openInputReadsHigh(kind: string, pinId: string, family: string | undefined): boolean {
+  return (IC_OPEN_HIGH_PINS[kind]?.has(pinId) ?? false) || isTtlFamily(family);
+}
 
 /** Gate kind per IC type (used by evalCombinationalIC). */
 const IC_GATE_KIND: Partial<Record<string, GateKind>> = {

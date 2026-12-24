@@ -2692,7 +2692,7 @@ pub(crate) fn ic_rail_terms(now: f64, drivers: &[Driver], ics: &[(usize, digital
                 // The target is `gnd + vs` (the vcc pin) when the pull is
                 // high, `gnd` when low: it follows the rail when that pin is
                 // the rail.
-                let high = digital::floating::floating_high(pin.open_hash, now, ic.ttl);
+                let high = digital::floating::open_high(ic, pin, now);
                 let follows = if high { sigma > 0.0 } else { sigma < 0.0 };
                 if follows {
                     out.pulls.push((node_owner[&pin.node].1, g));
@@ -2757,7 +2757,7 @@ pub(crate) fn ic_supply_terms(now: f64, drivers: &[Driver], ics: &[(usize, digit
             if !in_partition(pin.node) || ic_pull_target(ic, &power, pin, now).is_none() {
                 continue;
             }
-            let high = digital::floating::floating_high(pin.open_hash, now, ic.ttl);
+            let high = digital::floating::open_high(ic, pin, now);
             let target = if high { vcc } else { gnd };
             if let curvature::End::Z(_) = target {
                 out.pulls.push(curvature::SupplyPull { pin: node_owner[&pin.node].1, target, g: ic_pull_target(ic, &power, pin, now).unwrap().0 });
@@ -8460,7 +8460,7 @@ mod partitioned_solver_tests {
     }
 
     /// The program above plus the readout inputs that only an IC has: a
-    /// 74ls04 whose `1a` is an open floating-input pin on the RAIL (its pull
+    /// 74ls04 (TTL flag cleared, so it floats) whose `1a` is an open floating-input pin on the RAIL (its pull
     /// enters the source KCL, and depends on time), whose `1y` drives an RC
     /// and whose `2y` drives the rail itself (a driver folded into the
     /// source KCL); and an ne555 whose OUT level (the latch, read through
@@ -8475,7 +8475,9 @@ mod partitioned_solver_tests {
         let mut ls04_params = vec![0.0; kinds::ic_param::COUNT];
         ls04_params[kinds::ic_param::VCC_MIN] = 4.75;
         ls04_params[kinds::ic_param::VCC_MAX] = 5.25;
-        ls04_params[kinds::ic_param::FAM_FLAGS] = kinds::FAM_TTL as f64;
+        // TTL family flag cleared: the open `1a` must float (CMOS) so its
+        // pull flips with the bucket; an open TTL input always pulls HIGH.
+        ls04_params[kinds::ic_param::FAM_FLAGS] = 0.0;
         ls04_params[kinds::ic_param::VIL_FIXED] = 1.0;
         ls04_params[kinds::ic_param::VIL] = 0.8;
         ls04_params[kinds::ic_param::VIH_FIXED] = 1.0;
@@ -8617,7 +8619,7 @@ mod partitioned_solver_tests {
         // `derived_now` shows.
         let times = [0.003, 0.173, 0.427, 0.913];
         let open_hash = (0u32..100_000)
-            .find(|&h| times.iter().map(|&t| digital::floating::floating_high(h, t, true)).collect::<Vec<_>>() == [true, false, true, false])
+            .find(|&h| times.iter().map(|&t| digital::floating::floating_high(h, t, false)).collect::<Vec<_>>() == [true, false, true, false])
             .expect("some hash flips at each of these times");
         let p = ic_readout_program(open_hash);
         let (mut lazy, mut eager) = lazy_and_eager(&p);

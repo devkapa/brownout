@@ -410,7 +410,9 @@ describe("CD4511 + seg7_cc — digit 1 (segments b and c lit)", () => {
         engineWire("vc", "pos", "u1", "c"),   engineWire("vc", "neg", "vcc", "neg"),
         engineWire("vd", "pos", "u1", "d"),   engineWire("vd", "neg", "vcc", "neg"),
         engineWire("vle", "pos", "u1", "le"), engineWire("vle", "neg", "vcc", "neg"),
-        // /LT and /BL left open — resolved HIGH (inactive) by IC_OPEN_HIGH_PINS
+        // /LT and /BL tied HIGH (inactive). CMOS: left open they would float.
+        engineWire("vcc", "pos", "u1", "lt_n"),
+        engineWire("vcc", "pos", "u1", "bl_n"),
         // Common cathode to GND
         engineWire("vcc", "neg", "disp", "com"),
         // Segment b: u1.b_out → r_b → disp.b

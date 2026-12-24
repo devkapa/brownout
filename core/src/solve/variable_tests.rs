@@ -160,6 +160,9 @@ fn every_implemented_kind_has_a_solver_placement() {
         let codes = match name.as_str() {
             "ground" => continue,
             "ferrite_bead" => vec![kinds::RESISTOR],
+            // The SIP-8 compiles to the same `resistor_array` record as the
+            // DIP (compileArray in src/core/compile/variable.ts).
+            "resistor_array_sip" => vec![kinds::RESISTOR_ARRAY],
             "crystal" => vec![kinds::CAPACITOR, kinds::INDUCTOR],
             _ if FEATURE_GATED_KINDS.contains(&(name.as_str(), false)) => continue,
             _ => vec![rust_kind_code(name).unwrap_or_else(|| panic!("{name}: no Rust kind code"))],

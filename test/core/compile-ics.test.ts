@@ -463,3 +463,20 @@ describe("declines (topology:ic-pins:<componentId>)", () => {
     }
   });
 });
+
+// ---- an undriven net of inputs shares one open hash; the record still names its pins
+
+describe("74hc14 with two inputs wired only to each other", () => {
+  it("both pins carry the net's one open hash, and the device record still names every pin", () => {
+    const comp = icComponent("u1", partsFor("74hc14")[0]!);
+    const c = poweredIcCircuit(comp, 5);
+    const compiled = compileOk({ ...c, wires: [...c.wires, wire("u1", "1a", "u1", "2a")] });
+    const index = compiled.devices.findIndex((d) => d.componentId === "u1");
+    const record = decodeProgram(compiled.program).devices[index]!;
+    expect(compiled.devices[index]!.pinIds, "the record names its pins").toBeDefined();
+    const pinIds = compiled.devices[index]!.pinIds!;
+    const pin = (id: string) => record.pins[pinIds.indexOf(id)]!;
+    expect(pin("1a").openHash).toBe(pin("2a").openHash);
+    expect(pinIds).toEqual(expect.arrayContaining(["1a", "2a", "1y", "2y"]));
+  });
+});

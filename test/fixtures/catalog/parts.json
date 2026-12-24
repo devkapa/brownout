@@ -7547,13 +7547,139 @@
       },
       "bom": {
         "bomFamily": "resistor-array",
-        "genericName": "10 kΩ isolated resistor array DIP-8 (Bourns 4608X-101-103LF or equivalent)",
+        "genericName": "10 kΩ isolated resistor array DIP-8 (Bourns 4108R-1-103LF or equivalent)",
         "package": "DIP-8",
         "mounting": "through-hole",
         "breadboardFriendly": true,
         "ratings": "10 kΩ ±5%, 125 mW per element",
         "commonSubstitutions": ["4× individual 10 kΩ resistors (electrically identical, larger footprint)"],
         "beginnerDescription": "Four resistors in one DIP-8 chip — convenient when you need the same resistance value on multiple lines without filling your breadboard with individual resistors."
+      }
+    },
+    {
+      "uid": "resistor-array-sip",
+      "name": "Resistor Array",
+      "description": "Bourns 4608X-102: four isolated resistors in an 8-pin single-in-line (SIP) package, all sharing one value. Each resistor sits across two neighbouring pins: a1–b1 is pins 1–2, a2–b2 pins 3–4, a3–b3 pins 5–6, a4–b4 pins 7–8. The dot on the body marks pin 1.",
+      "kind": "resistor_array_sip",
+      "category": "passive",
+      "width": 152,
+      "height": 44,
+      "keywords": [
+        "resistor network",
+        "sip resistor network",
+        "resistor array",
+        "isolated resistors",
+        "4608X"
+      ],
+      "default_params": {
+        "resistance": 10000
+      },
+      "paramUnits": {
+        "resistance": "Ω"
+      },
+      "paramTypes": {
+        "resistance": "number"
+      },
+      "paramLabels": {
+        "resistance": "Resistance (each)"
+      },
+      "paramHelp": {
+        "resistance": "All four resistors in the pack share this value."
+      },
+      "pin_layout": [
+        {
+          "id": "a1",
+          "label": "a1",
+          "offset": {
+            "x": 0,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b1",
+          "label": "b1",
+          "offset": {
+            "x": 19,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a2",
+          "label": "a2",
+          "offset": {
+            "x": 38,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b2",
+          "label": "b2",
+          "offset": {
+            "x": 57,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a3",
+          "label": "a3",
+          "offset": {
+            "x": 76,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b3",
+          "label": "b3",
+          "offset": {
+            "x": 95,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "a4",
+          "label": "a4",
+          "offset": {
+            "x": 114,
+            "y": 0
+          },
+          "function": "passive"
+        },
+        {
+          "id": "b4",
+          "label": "b4",
+          "offset": {
+            "x": 133,
+            "y": 0
+          },
+          "function": "passive"
+        }
+      ],
+      "applications": "Pull-up or pull-down resistor banks on I2C/SPI data buses, keyboard matrix lines, LED array current limiting. All four resistors share the `resistance` param. Each a–b pair is fully isolated (no common pin), unlike a bussed network, which ties every resistor to pin 1.",
+      "electrical_specs": {
+        "p_max": 0.3,
+        "notes": "Bourns 4608X-102 isolated network (bourns.com/data/global/pdfs/4600X.pdf): 0.30 W per resistor and 1.00 W per 8-pin package at 70 °C; the simulator rates each channel at 0.30 W and does not enforce the package limit. Tolerance ±2 %, TCR ±100 ppm/°C. All four share the single `resistance` param.",
+        "value_tol": 0.02
+      },
+      "bom": {
+        "bomFamily": "resistor-array-sip",
+        "genericName": "10 kΩ isolated resistor network, 8-pin SIP (Bourns 4608X-102-103LF or equivalent)",
+        "package": "SIP-8",
+        "mounting": "through-hole",
+        "breadboardFriendly": true,
+        "orientationNotes": "The dot on the body marks pin 1. Resistors are pins 1–2, 3–4, 5–6 and 7–8. A bussed network (Bourns -101) looks the same but ties every resistor to pin 1, so check for -102 or \"isolated\".",
+        "ratings": "10 kΩ ±2 %, 300 mW per element, 1 W per package",
+        "tolerance": "±2 %",
+        "commonSubstitutions": [
+          "4× individual 10 kΩ resistors (electrically identical, larger footprint)",
+          "Any 10 kΩ 8-pin SIP isolated (not bussed) network with 4 resistors"
+        ],
+        "beginnerDescription": "Four resistors in one slim 8-pin strip: plug it into one row of the breadboard and each pair of neighbouring pins is one resistor."
       }
     },
     {
