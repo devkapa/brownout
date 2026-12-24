@@ -540,7 +540,7 @@ export const servoModel: DeviceModel = {
         )
       : [];
     const finalDrive = driver && driverMcu
-      ? driverMcu.pinDriveState(driver.pin)
+      ? ctx.mcuPinDrive?.(driver.compId, driver.pin) ?? driverMcu.pinDriveState(driver.pin)
       : "input";
     const hasEventDriver = Boolean(
       driver &&

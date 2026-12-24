@@ -12,7 +12,7 @@
  * after the rail's bridge to the battery was removed.
  */
 import { describe, expect, it } from "vitest";
-import { HeadlessRunner } from "../../../src/host/headless.js";
+import { HOST_MIN_STEP_S, HeadlessRunner, isAtHostFloor } from "../../../src/host.js";
 import { estimateStepError, nextStepFactor } from "../../../src/sim/adaptive-step.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 
@@ -807,6 +807,44 @@ describe("a chip powering up on a capacitor-held rail", () => {
     expect(now.insideSplit).toBeGreaterThan(0);
     expect(now.counts.supplyLow).toBeGreaterThan(0);
     expect(now.counts.accepted).toBe(0);
+  });
+});
+
+describe("a step a hair above the hosts' minimum", () => {
+  it("is their last one, so the engine rescues a 555 powering up there too", () => {
+    // Quartering failed steps can end at 1.005e-8 s, where the hosts stop.
+    // The engine only held a chip off at 1e-8 s or less, so the clock stopped
+    // on a step it would have solved a hair shorter.
+    const runner = new HeadlessRunner();
+    const engine = runner.engine;
+    const step = engine.step.bind(engine);
+    let beforeHold: ReturnType<SimEngine["saveState"]> | null = null;
+    engine.step = (h: number) => {
+      const held = holdOffCounts(engine).heldAtFloor;
+      const before = engine.saveState();
+      step(h);
+      if (holdOffCounts(engine).heldAtFloor > held) beforeHold ??= before;
+    };
+    runner.load(twinTimerPowerUp());
+    for (let piece = 0; piece < 24 && beforeHold === null; piece++) runner.run({ durationS: 5e-4 });
+    expect(beforeHold).not.toBeNull();
+
+    const attempt = (h: number) => {
+      engine.restoreState(beforeHold!);
+      const held = holdOffCounts(engine).heldAtFloor;
+      step(h);
+      return { converged: engine.lastConverged, held: holdOffCounts(engine).heldAtFloor - held };
+    };
+    expect(attempt(1e-8)).toEqual({ converged: true, held: 1 });
+    expect(attempt(1.005e-8)).toEqual({ converged: true, held: 1 });
+    // Past the limit the hosts still have a shorter step to take.
+    expect(attempt(1.02e-8)).toEqual({ converged: false, held: 0 });
+  });
+
+  it("is within the limit brownout/host exports for other step loops", () => {
+    expect(isAtHostFloor(HOST_MIN_STEP_S)).toBe(true);
+    expect(isAtHostFloor(1.005e-8)).toBe(true);
+    expect(isAtHostFloor(1.02e-8)).toBe(false);
   });
 });
 

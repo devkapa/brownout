@@ -157,7 +157,9 @@ export default defineConfig({
     // Awaits initCore() inside EVERY allowlisted suite file's own worker
     // context, before that file's (synchronous, unedited) `new SimEngine()`
     // calls can run -- see setup.ts's own header comment.
-    setupFiles: ["test/core/suites/setup.ts"],
+    // yield-between-tests.ts: the same shared turn of the event loop after each
+    // test as the root project (see its header).
+    setupFiles: ["test/core/suites/setup.ts", "test/setup/yield-between-tests.ts"],
     reporters: ["default", new CoreGateReporter(ROOT)],
   },
 });

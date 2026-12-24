@@ -202,3 +202,15 @@ only `dist`, `docs`, `LICENSE`, `README.md`, and this file).
    the Rust core reads the hex only in its tests (`include_str!` under
    `#[cfg(test)]`), so none of this code ships in the npm package or the
    WebAssembly module.
+
+8. Pin-read sketches — repository test fixtures, NOT in the published
+   package
+   Files: test/sim/engine/__fixtures__/echo_width.hex,
+   matrix_scan_no_delay.hex, pin_counter_aside.hex, pin_edges.hex,
+   pin_groups.hex, pin_loopback.hex, pin_timing.hex,
+   shiftin_165_after_clock.hex, toggle_and_read.hex and toggle_bursts.hex
+
+   Each is built from the sketch beside it by gcc-avr 7.3.0+Atmel3.7.0 for
+   the Arduino Uno and may contain object code of ArduinoCore-avr 1.8.6's
+   core (LGPL-2.1-or-later), avr-libc and libgcc, on the terms and at the
+   sources item 7 gives.

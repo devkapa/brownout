@@ -5,7 +5,7 @@
  * the MCU by `floor(seconds * 16e6)` clock cycles (16 MHz clock).
  */
 
-import type { McuBusDrain, McuBusEvent, MicrocontrollerCore } from "./mcu.js";
+import type { McuBusDrain, McuBusEvent, MicrocontrollerCore, StepPinSync } from "./mcu.js";
 import { attachTimedTwi, Usart328 } from "./avr-bus-timing.js";
 import type { I2cDevice } from "./i2c-devices.js";
 import type { PinLine, PinTarget } from "./dht.js";
@@ -184,6 +184,18 @@ for (const [pin, def] of Object.entries(PIN_MAP)) {
   if (!def.analogOnly) PORT_BIT_TO_PIN[def.port][def.bit] = pin;
 }
 
+/** The I/O pins on each port, for a program's read of its PIN register. */
+const PORT_PINS: Record<PortName, readonly string[]> = {
+  B: Object.values(PORT_BIT_TO_PIN.B),
+  C: Object.values(PORT_BIT_TO_PIN.C),
+  D: Object.values(PORT_BIT_TO_PIN.D),
+};
+
+function driveStateOf(output: boolean, high: boolean): PinDriveState {
+  if (output) return high ? "out-high" : "out-low";
+  return high ? "input-pullup" : "input";
+}
+
 // ── ArduinoMcu ────────────────────────────────────────────────────────────
 
 /** The ATmega328P's data space: 32 registers, 224 I/O registers, 2 KB of SRAM (RAMEND 0x08FF). */
@@ -246,6 +258,10 @@ export class ArduinoMcu implements MicrocontrollerCore {
   // Null on every circuit without a clocked part the MCU reads back, so the
   // per-write cost below is one null check.
   private _writeObserver: ((events: readonly PinEvent[]) => void) | null = null;
+  // Told of drive changes and pin reads inside a step (see MicrocontrollerCore.setStepPinSync), and each port's data
+  // direction at its last write, which the port's listener does not pass on.
+  private _pinSync: StepPinSync | null = null;
+  private _lastDdr: Record<PortName, number> = { B: 0, C: 0, D: 0 };
 
   /** Bytes of serial output kept for the host between drains, unless the constructor is given another size. */
   static readonly SERIAL_OUTPUT_CAPACITY = 16384;
@@ -461,6 +477,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
     // per emulated second, so a per-iteration property lookup is real cost.
     const avrInstruction = this.avr.avrInstruction;
     const begin = cpu.cycles;
+    this._pinSync?.stepBegins(begin / CLOCK_HZ);
     const end = begin + Math.floor(this._cyclesOwed);
     // Only the first instruction after a resume runs unchecked; a step that merely begins on a breakpoint stops.
     const resuming = this._resuming;
@@ -473,7 +490,7 @@ export class ArduinoMcu implements MicrocontrollerCore {
       // The last instruction can end a few cycles past `end`; those are taken off the next step, or the board's
       // clock would run ahead of the circuit's by a cycle or two every step.
       this._cyclesOwed -= cpu.cycles - begin;
-      return;
+        return;
     }
     // The debugging loop checks before each instruction, so a pause leaves the PC on an instruction not yet run. The
     // first instruction after a resume runs unchecked, or the board would stop again where it just stopped.
@@ -595,6 +612,10 @@ export class ArduinoMcu implements MicrocontrollerCore {
   public setStepWriteObserver(observer: ((events: readonly PinEvent[]) => void) | null): void {
     this._writeObserver = observer;
   }
+  /** See MicrocontrollerCore.setStepPinSync. */
+  public setStepPinSync(sync: StepPinSync | null): void {
+    this._pinSync = sync;
+  }
   /** Drop the captured edges without advancing (see MicrocontrollerCore). */
   public clearStepPinEvents(): void { this._pinEvents = []; }
 
@@ -646,8 +667,49 @@ export class ArduinoMcu implements MicrocontrollerCore {
       ["D", this.portD],
     ];
     for (const [letter, port] of ports) {
-      port.addListener((_value: number, _oldValue: number) =>
-        this._capturePort(letter, port),
+      this._lastDdr[letter] = 0;
+      port.addListener((value: number, oldValue: number) => {
+        this._capturePort(letter, port);
+        if (this._pinSync !== null) this._reportDrives(letter, port, value, oldValue, this._pinSync);
+        this._lastDdr[letter] = this.cpu.data[port.portConfig.DDR]!;
+      });
+      this.cpu.readHooks[port.portConfig.PIN] = (addr: number) => {
+        // SBI and CBI read the register here on their way to writing one bit of it; the program sees nothing.
+        const setsBit = (this.cpu.progMem[this.cpu.pc]! & 0xfd00) === 0x9800;
+        if (!setsBit) this._pinSync?.beforePinRead(PORT_PINS[letter], this.cpu.cycles / CLOCK_HZ);
+        return this.cpu.data[addr]!;
+      };
+    }
+    // The ADC takes its sample as the conversion starts.
+    const convert = this.adc.onADCRead;
+    this.adc.onADCRead = (input) => {
+      if (this._pinSync !== null && "channel" in input) {
+        this._pinSync.beforeAdcSample(`a${input.channel}`, this.cpu.cycles / CLOCK_HZ);
+      }
+      convert(input);
+    };
+  }
+
+  /** `value` and `oldValue` are the port's output levels, with the pull-up bits where a pin is an input. */
+  private _reportDrives(
+    portLetter: PortName,
+    port: InstanceType<Avr8Module["AVRIOPort"]>,
+    value: number,
+    oldValue: number,
+    sync: StepPinSync,
+  ): void {
+    const ddr = this.cpu.data[port.portConfig.DDR]!;
+    const oldDdr = this._lastDdr[portLetter];
+    const changed = (value ^ oldValue) | (ddr ^ oldDdr);
+    for (let bit = 0; changed >> bit !== 0; bit++) {
+      const mask = 1 << bit;
+      const pin = PORT_BIT_TO_PIN[portLetter][bit];
+      if ((changed & mask) === 0 || pin === undefined) continue;
+      sync.driveChanged(
+        pin,
+        driveStateOf((ddr & mask) !== 0, (value & mask) !== 0),
+        driveStateOf((oldDdr & mask) !== 0, (oldValue & mask) !== 0),
+        this.cpu.cycles / CLOCK_HZ,
       );
     }
   }

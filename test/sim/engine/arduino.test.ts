@@ -226,7 +226,7 @@ describe("SimEngine MCU commit ordering", () => {
     const internal = engine as unknown as {
       _solve(h: number): void;
       _find555CrossingFrac(...args: unknown[]): number | null;
-      _sampleArduinoInputs(): void;
+      _sampleArduinoInputs(...args: unknown[]): void;
     };
     const solve = internal._solve.bind(engine);
     const sample = internal._sampleArduinoInputs.bind(engine);
@@ -237,9 +237,9 @@ describe("SimEngine MCU commit ordering", () => {
       solve(h);
     };
     internal._find555CrossingFrac = () => 0.5;
-    internal._sampleArduinoInputs = () => {
+    internal._sampleArduinoInputs = (...args) => {
       sequence.push("sample");
-      sample();
+      sample(...args);
     };
     mcu.step = (h) => {
       sequence.push("mcu");

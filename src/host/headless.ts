@@ -61,6 +61,8 @@
  */
 
 import { estimateStepError, nextStepFactor } from "../sim/adaptive-step.js";
+import { advanceFixedStep } from "../sim/fixed-step.js";
+import { HOST_MIN_STEP_S, isAtHostFloor } from "../sim/step-floor.js";
 import { parseSpiceNetlist } from "../sim/engine/spice/netlist.js";
 import { SIGNAL_GEN_NOISE_UPDATE_RATE_HZ, parseSignalGenParams } from "../sim/engine/waveform.js";
 import { SimEngine } from "../sim/engine/sim-engine.js";
@@ -78,7 +80,7 @@ import { coreReady, coreStatus } from "../core/wasm.js";
 import type { EngineReadout } from "../core/surface.js";
 
 // Adaptive step-size bounds (seconds) — sim.worker.ts values verbatim.
-const H_MIN = 1e-8;
+const H_MIN = HOST_MIN_STEP_S;
 const H_MAX = 1e-2;
 const H_INITIAL = 1e-8;
 const MCU_H_MAX = 1e-4;
@@ -463,7 +465,11 @@ export interface HeadlessRunResult {
   acceptedSteps: number;
   /** Trials rolled back for exceeding the error tolerance. Healthy runs have a few; they cost time, not accuracy. */
   rejectedSteps: number;
-  /** Trials rolled back because Newton/MNA did not converge. */
+  /**
+   * Trials rolled back because Newton/MNA did not converge. With
+   * `adaptive: false` such a step is divided, and each part that fails counts;
+   * the grid step itself still counts once in acceptedSteps and maxSteps.
+   */
   failedSteps: number;
   /**
    * Largest local-error ratio among ACCEPTED steps; 1.0 is the accept
@@ -483,7 +489,8 @@ export interface HeadlessRunResult {
   errorControlled: boolean;
   /**
    * The run stopped early at the H_MIN floor: neither a converged nor an
-   * in-tolerance state was reachable. The last trusted state is preserved and
+   * in-tolerance state was reachable (with `adaptive: false`, no converged one
+   * within 1000 sub-steps of one grid step). The last trusted state is preserved and
    * simulatedS reports how far it got. This is the honest failure signal —
    * check it.
    */
@@ -1137,7 +1144,21 @@ export class HeadlessRunner {
       const hcsr04Cap = engine.hcsr04MaxStepH();
       if (hcsr04Cap !== null) h = Math.min(h, hcsr04Cap);
 
-      const attempt = this.attemptStep(h, errorControlEnabled);
+      if (fixedH !== null) {
+        // A grid step the engine cannot solve whole is divided rather than
+        // shortened: the next sample still lands where the caller put it.
+        const before = engine.simTime;
+        const step = advanceFixedStep(engine, h);
+        failedSteps += step.failures;
+        if (!step.converged) {
+          simmed += engine.simTime - before;
+          hitMinStep = true;
+          break;
+        }
+      }
+      const attempt: StepAttempt = fixedH !== null
+        ? { accepted: true, iters: engine.lastIters, errorRatio: 0, nextFactor: 1, reason: "accepted" }
+        : this.attemptStep(h, errorControlEnabled);
 
       if (!attempt.accepted) {
         this._adaptiveH = Math.max(H_MIN, h * attempt.nextFactor);
@@ -1147,7 +1168,7 @@ export class HeadlessRunner {
 
         // At the floor there is no smaller step to retry with. Stop and keep
         // the last trusted solution rather than accepting a bad state.
-        if (h <= H_MIN * 1.01) {
+        if (isAtHostFloor(h)) {
           hitMinStep = true;
           break;
         }

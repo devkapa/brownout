@@ -28,7 +28,7 @@ export function stampResistor(mna: MnaStampSurface, i: number, j: number, R: num
   }
 }
 
-function stampConductance(mna: MnaStampSurface, i: number, j: number, g: number): void {
+export function stampConductance(mna: MnaStampSurface, i: number, j: number, g: number): void {
   if (!(g > 0) || !Number.isFinite(g)) return;
   if (i >= 0) mna.add(i, i, g);
   if (j >= 0) mna.add(j, j, g);

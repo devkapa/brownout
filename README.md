@@ -101,7 +101,7 @@ examples`).
 | SPICE subset | Netlist parser (R/C/L/K/V/I/D/Q/M/J, `.subckt`, `.model`), directive runner (`.op`/`.tran`/`.dc`/`.ac`), line-numbered errors, warnings for every unmapped parameter | `brownout/spice`, `docs/spice-subset.md` |
 | Offline analyses | DC sweep, temperature sweep, AC sweep, seeded Monte Carlo (deterministic and order-independent), operating point, trace measurement, CSV | `brownout/analysis` |
 | Physics sidecars | Chemistry battery model with coulomb counting, one-pole package thermal with regulator shutdown hysteresis, servo travel/brownout, i2t failure with latched-open branches | `brownout/physics` |
-| Engine warnings | Latched, session-only advisories that never alter the solve: `transistor_overcurrent` (collector/drain current past the catalog `i_c_max`, after a 100 us dwell), `missing_flyback` (a winding switched by a transistor or switch with no diode on its switch node, from the loaded graph), and `rail_ic_power_chatter` (a supply-gated chip whose own pins load its rail back below its power-on level, so no state holds at the 10 ns floor and the clock stops there; it names the chip, and its detail line gives the level the supply is stuck at and a current-limited supply's limit). `getWarnings()` reads the latched set; `takeNewWarnings()` drains each once for a host's warning channel; `resetFailures()` clears them with failures | `sim-engine.ts`, `engine-warnings.test.ts`, `rail-ic-power-chatter.test.ts` |
+| Engine warnings | Latched, session-only advisories that never alter the solve: `transistor_overcurrent` (collector/drain current past the catalog `i_c_max`, after a 100 us dwell), `missing_flyback` (a winding switched by a transistor or switch with no diode on its switch node, from the loaded graph), `gate_loop_oscillation` (a loop of plain gates with an odd number of inversions and nothing but their own delays timing it, which reads as its average voltage; the detail line gives the real frequency), and `rail_ic_power_chatter` (a supply-gated chip whose own pins load its rail back below its power-on level, so no state holds at the 10 ns floor and the clock stops there; it names the chip, and its detail line gives the level the supply is stuck at and a current-limited supply's limit). `getWarnings()` reads the latched set; `takeNewWarnings()` drains each once for a host's warning channel; `resetFailures()` clears them with failures | `sim-engine.ts`, `engine-warnings.test.ts`, `rail-ic-power-chatter.test.ts`, `gate-loops.test.ts` |
 | MCU co-simulation | Cycle-accurate AVR and RP2040 with sub-step pin-event timing; firmware advances only after accepted electrical steps | `brownout/mcu` |
 | Rust/WASM core (opt-in) | A second transient engine, event-driven and partitioned, compiled to WebAssembly and shipped in the package. It runs 52 device kinds (resistors, potentiometers and trimmers, resistor arrays, LDRs and ferrite beads, capacitors, switches including the DPDT push switch, fuses, the sources including the current source and the signal generator, LEDs and 7-segment displays, the NE555, 74-series logic and memory, and the 74HC595 and 74HC165 shift registers, the CD4017 and CD4060 counters, the CD4511 decoder and the 74LS153 multiplexer), all cleared for automatic use (`CORE_SUPPORTED_KINDS`); a circuit with any other kind is declined with a reason, and the host runs it on the classic engine. Checked against the classic engine's own suites and a two-engine equivalence corpus | `brownout/core`, `pnpm run test:core-suites`, `core/README.md` |
 | Determinism | Analyses bit-reproducible; steps accepted only on converged Newton + non-singular matrix + finite values + relative residual <= 1e-8; rejected steps roll back and never advance firmware | `sim-engine.ts`, `state-rollback-derived.test.ts` |
@@ -193,6 +193,36 @@ One converged electrical interval is committed first, then its endpoint inputs
 are pushed into the core and the core advances exactly once — so a rejected
 electrical trial never advances firmware, and each accepted endpoint is
 sampled once.
+
+A program that drives a pin and reads one straight away reads what the drive
+did. At such a read on an Uno, Nano or Pico (GPIO, or a conversion starting on
+the ADC) the board's program waits for the solver (`src/sim/engine/pin-sync.ts`).
+So a button matrix scanned with no wait names the right button, and a pull-up
+reads high at once.
+
+- Contacts, resistors and diodes remember nothing: the present drives are
+  solved once, the read takes the result, and the circuit then returns to the
+  interval it had committed.
+- Where the wiring remembers (a capacitor, a gate, a counter), nothing runs
+  ahead. The interval is taken back to its start and solved again up to the
+  read, in real steps that begin at each drive, and that becomes the committed
+  circuit. So an RC line reads low until it has charged at any step size, and a
+  counter behind a gate counts each clock once.
+
+A read that no pending drive can reach costs nothing extra. The solves are
+capped at 256 for each 100 us of simulated time, with up to 1024 saved over
+steps that take fewer. Past the cap a read takes the last levels solved, and
+the drives left reach the circuit in the next step.
+
+A step can be taken back only when the engine has kept its start, which it does
+for a board's first 100 ms and once its program has touched wiring that
+remembers. So a program that first drives and reads such wiring later than that
+sees the old levels for the rest of that one step; the next step starts with
+those drives, one by one, so no clock is lost.
+
+What still waits for the next read or step: a pin-change interrupt or timer
+input from a drive that no read follows, an HC-SR04's echo, a design on the
+UPduino, and one board's drives on another board's pins.
 
 | Board kind | Core | Emulator | Clock | Program | I/O surface |
 | --- | --- | --- | --- | --- | --- |
