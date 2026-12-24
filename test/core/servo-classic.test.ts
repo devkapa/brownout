@@ -369,7 +369,7 @@ describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
   });
 });
 
-describe("W4AVR-42: the servo's load, its snap at the run's h and its unpowered draw, core vs classic", () => {
+describe("W4AVR-42: the servo's load, its moves at the run's h and its unpowered draw, core vs classic", () => {
   // Classic servoLoadResistance stamps ONE resistor: max(0.1, nominal / movingCurrent) while the shaft moves powered,
   // idleR otherwise and with no moving current. Under ~14.5 mA (4.8 V) the moving resistor is above idleR's 330 ohm,
   // which the core once stamped as the idle load plus a negative conductance.
@@ -391,12 +391,19 @@ describe("W4AVR-42: the servo's load, its snap at the run's h and its unpowered 
     });
   }
 
-  // Classic finishes a move from rest in one commit when it is no longer than one step at the present speed, and never
-  // switches the load for it. servo_precision's first move is 6.64875 deg at ~1.0364 x maxSpeed (4.975 V idle):
-  // 45000 deg/s finishes it in one 2e-4 step but not one 1e-4 step; 90000 deg/s takes two 5e-5 steps but one 1e-4.
-  for (const [h, fast, fastSwitches] of [
-    [2e-4, 45_000, 0],
-    [5e-5, 90_000, 2],
+  // MEMLOSS2 14a: the shaft moves at its rated speed and never snaps, so a fast move switches the moving load on both
+  // engines for as long as physics says, however short. servo_precision's first move is 96.64875 - 90 = 6.64875 deg,
+  // run under the 32 ohm moving load at 4.917 V, so at fast x 4.917 / 4.8 deg/s:
+  //   45,000 deg/s -> 46,097 deg/s: 6.64875 / 46,097 = 144.2 us. At h 2e-4 the fall is 38 us before step 7's end, so the
+  //     shaft is at most 46,097 x 38e-6 = 1.75 deg along there (classic 91.7546 deg) and arrives 106 us into step 8:
+  //     the core loads on step 7 and drops it on step 8; classic decodes and loads at 7, is over at 8, idles at 9.
+  //   90,000 deg/s -> 92,194 deg/s: 6.64875 / 92,194 = 72.1 us, past the fall's 5e-5 step: the core loads on the fall's
+  //     step and drops it on the next; classic decodes at 32, loads (over) at 33, idles at 34.
+  // Classic's recorded steps carry the ruled limit: drives at most one step late; a servo's load switch can follow one
+  // step after that.
+  for (const [h, fast, classicLate, loadsLate] of [
+    [2e-4, 45_000, 7, false],
+    [5e-5, 90_000, 32, true],
   ] as const) {
     it(`h ${h}: servo_precision's move and its pulses' jitter switch the load as classic's`, () => {
       const run = runBoth(servoCircuit("arduino_uno"), 0.1, [], h);
@@ -406,23 +413,24 @@ describe("W4AVR-42: the servo's load, its snap at the run's h and its unpowered 
       expectAligned(run, moved(32, 4.917, classic, h));
     });
 
-    it(`h ${h}: at ${fast} deg/s the move is ${fastSwitches ? "two steps, switching" : "one step, snapped"}, as classic`, () => {
+    it(`h ${h}: at ${fast} deg/s the move runs ${Math.round(((96.64875 - 90) / ((fast * 4.917) / 4.8)) * 1e7) / 10} us at rated speed, switching the load, never snapped`, () => {
       const run = runBoth(servoCircuit("arduino_uno", { params: { maxSpeedDegPerSecond: fast } }), 0.05, [], h);
-      expect(switches(run.classic).length).toBe(fastSwitches);
+      expect(switches(run.classic).length).toBe(2);
+      expect(switches(run.core).length).toBe(2);
       expect(run.core.at(-2)!.servo!.angle).toBeCloseTo(run.classic.at(-1)!.servo!.angle, 9);
-      if (!fastSwitches) {
-        expectSameSwitches(run);
-        expectAligned(run, undefined, fast * 1.04);
-        return;
-      }
-      // 6.64875 deg at 90,000 x 4.917 / 4.8 deg/s: 72 us, the next step. Classic decodes and loads a step late each.
       const start = physicalStep(FALL, h);
       const arrive = physicalStep(FALL + Math.round(((96.64875 - 90) / ((fast * 4.917) / 4.8)) * 16e6), h);
+      expect(arrive).toBe(start + 1);
       expectAligned(
         run,
         {
           core: [[1, 1, rest(true)], [start, 0, decoded(true, true, 32)], [arrive, 0, decoded(true)]],
-          classic: [[0, 1, rest(true)], [0, 32, decoded(true, true)], [0, 33, decoded(true, false, 32)], [0, 34, decoded(true)]],
+          classic: [
+            [0, 1, rest(true)],
+            [0, classicLate, loadsLate ? decoded(true, true) : decoded(true, true, 32)],
+            [0, classicLate + 1, decoded(true, false, 32)],
+            [0, classicLate + 2, decoded(true)],
+          ],
         },
         fast * 1.04,
       );

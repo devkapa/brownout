@@ -27,11 +27,10 @@ pub struct ServoParams {
     pub min_angle: f64,
     pub max_angle: f64,
     pub max_speed: f64,
-    /// W4AVR-42: the classic step `h` the run mirrors (`servo_param::STEP_S`):
-    /// a move no longer than this at the present speed finishes inside one
-    /// classic commit, so classic never switches the moving load for it (a
-    /// re-measured pulse's jitter, a few cycles). The core snaps it, and does
-    /// not switch either.
+    /// W4AVR-42: the classic step `h` the run mirrors (`servo_param::STEP_S`).
+    /// MEMLOSS2 14a: no longer read by the shaft (it snapped moves shorter
+    /// than one step; it now runs every move at its rated speed); kept so
+    /// the record's params are unchanged.
     pub step_s: f64,
 }
 
@@ -117,20 +116,14 @@ impl ServoState {
         self.last_sig = level;
     }
 
-    /// After the edges: whether the shaft is moving. A move from rest that a
-    /// classic step would finish is made at once and never
-    /// moves it (`step_s`); a shaft already moving runs to its arrival.
+    /// After the edges: whether the shaft is moving. Every move, however
+    /// short, runs at the rated speed to its arrival (MEMLOSS2 14a: the
+    /// shaft never snaps; classic's whole-step commits are its recorded
+    /// limit, not the shaft's physics).
     pub fn settle(&mut self, p: &ServoParams) {
         let err = self.target - self.angle;
         let speed = p.speed(self.supply);
-        if err.abs() <= 1e-9 || speed <= 0.0 {
-            self.moving = false;
-        } else if !self.moving && err.abs() <= speed * p.step_s {
-            self.angle = self.target;
-            self.moving = false;
-        } else {
-            self.moving = true;
-        }
+        self.moving = err.abs() > 1e-9 && speed > 0.0;
         self.velocity = if self.moving { speed.copysign(err) } else { 0.0 };
     }
 
@@ -222,31 +215,48 @@ mod tests {
         assert!((106.0..=109.0).contains(&moving_steps), "{moving_steps}");
     }
 
+    /// MEMLOSS2 14a: a re-measured pulse's jitter is a real (tiny) move, made
+    /// at the rated speed, never snapped. Working: 1.53696 - 1.53694 ms is
+    /// 2e-5 ms of the 1 ms span, 2e-5 x 180 = 0.0036 deg; at 621.8575 deg/s
+    /// (600 x 4.97486 / 4.8) that takes 0.0036 / 621.8575 = 5.79 us, so the
+    /// shaft moves, and draws the moving load, for 5.79 us and no longer.
     #[test]
-    fn jitter_never_moves_the_load() {
+    fn jitter_moves_the_shaft_for_microseconds() {
         let p = classic();
-        let mut s = ServoState { target: 96.649, angle: 96.649, supply: IDLE_V, powered: true, ..ServoState::default() };
+        let held = p.target_of(1.53694).1;
+        let mut s = ServoState { target: held, angle: held, supply: IDLE_V, powered: true, at: 0.020, ..ServoState::default() };
         s.edge(&p, true, 0.020);
-        s.edge(&p, false, 0.020 + 1.53696e-3);
+        let fall = 0.020 + 1.53696e-3;
+        s.advance(&p, fall, IDLE_V);
+        s.edge(&p, false, fall);
+        s.settle(&p);
+        assert!(s.moving && s.loaded());
+        assert_eq!(s.angle, held);
+        let err = s.target - held;
+        assert!((err - 0.0036).abs() < 1e-6, "{err}");
+        let arrive = s.arrival(&p).unwrap();
+        assert!(((arrive - fall) - 5.789e-6).abs() < 1e-9, "{}", arrive - fall);
+        s.advance(&p, arrive, IDLE_V);
         s.settle(&p);
         assert!(!s.moving && !s.loaded());
         assert_eq!(s.angle, s.target);
-        assert_ne!(s.target, 96.649);
     }
 
-    /// W4AVR-42: the snap is one step of the run's `h`, not a fixed 1e-4: a
-    /// move from rest between one 1e-4 step and one 2e-4 step at the present
-    /// speed snaps at h 2e-4 (classic finishes it in one commit) and moves
-    /// at h 1e-4 and 5e-5 (classic takes two steps or more, switching).
+    /// MEMLOSS2 14a: no move snaps, whatever the run's `h` (`step_s`): a move
+    /// from rest of 1.5e-4 s at the present speed (0.0933 deg at 621.8575
+    /// deg/s) runs for 1.5e-4 s at h 2e-4, 1e-4 and 5e-5 alike, the moving
+    /// load on until it arrives. Classic's whole-step commits are its own
+    /// recorded limit, not the shaft's physics.
     #[test]
-    fn snap_is_one_step_of_the_runs_h() {
-        for (step_s, snaps) in [(2e-4, true), (1e-4, false), (5e-5, false)] {
+    fn a_short_move_runs_at_rated_speed_at_any_h() {
+        for step_s in [2e-4, 1e-4, 5e-5] {
             let p = ServoParams { step_s, ..classic() };
             let err = p.speed(IDLE_V) * 1.5e-4;
             let mut s = ServoState { target: 90.0 + err, supply: IDLE_V, powered: true, ..ServoState::default() };
             s.settle(&p);
-            assert_eq!(!s.moving, snaps, "h {step_s}");
-            assert_eq!(s.angle == s.target, snaps, "h {step_s}");
+            assert!(s.moving && s.loaded(), "h {step_s}");
+            assert_eq!(s.angle, 90.0, "h {step_s}");
+            assert!((s.arrival(&p).unwrap() - 1.5e-4).abs() < 1e-15, "h {step_s}");
         }
     }
 
