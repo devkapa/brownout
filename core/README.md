@@ -251,6 +251,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 91 | `thermal` (synthetic) | none | `[device, rThetaJA, tauS, hasShutdown, tripC, restartC]` (Thermal record below) | empty | W1g |
 | 100, 101 | `arduino_uno`, `arduino_nano` | `5v`, `gnd`, then `d0..d13 a0..a5` (Uno, `L` 20), plus `a6 a7` (Nano, `L` 22; analog-only, no driver) | `[vcc, usbPower, idleCurrent]`; `usbPower` (1) is live | `[slotBase, pinFlags x L, word x W]`, `W <= 16384` program words, each in `[0, 65535]` (MCU boards below) | W4-AVR P2 |
 | 114 | `tl431` | `ref`, `anode`, `cathode` (by id, SC:1073-1075); cathode on the ground net declined (Q-W3-62) | `[ambient_c]` (the load-time ambient, classic `junctionVt`) | empty | W3-C2 (smooth kernel, `devices::shunt_ref`; outside 40-89, no `vcc_range`) |
+| 117 | `dcdc_converter` | `in_pos`, `in_neg`, `out_pos`, `out_neg` (by id), then `X`, the branch unknown on an internal node (W3R3 pattern); IN-/OUT- are one net (graph.ts union) | `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]` (classic amps-regulators.ts reads; `vdropout` -1 = legacy, `hysteresis` = `vout`, decision 8 (a)) | empty | W3-X (regime kernel, `devices::dcdc`; promoted by W3X5) |
 | 120, 121 | `njfet`, `pjfet` | `d`, `g`, `s` (by id) | `[vto, idss, lambda, Is]` (classic's `jfetParams` clamps: `vto = -max(0.05, |vto|)`, `idss >= 1e-9`, `lambda >= 0`, `Is >= 1e-30`; compile/w3f.ts) | empty | W3-F (smooth kernel, `devices::jfet`: the Shichman-Hodges channel and two guarded gate junctions; the reported current is the channel less the gate-drain junction's) |
 | 122 | `opto_npn` | `led_a`, `led_k`, `c`, `e` (by id), then `b`: the internal base node the compiler allocates (compile/topology.ts, classic's `internalNodes`) | `[ctr, betaF, vf, iRated, Is]` (`ctr >= 0`, `betaF >= 1`) | empty | W3-F (smooth kernel, `devices::opto`: classic's LED junction, Ebers-Moll NPN on `(b, c, e)`, photocurrent `(ctr / betaF) I_led` from `c` into `b` in the same solve, Q-W3-F1; the reported current is the LED's) |
 | 123, 124 | `scr`, `triac` | `a`, `k`, `g` / `mt1`, `mt2`, `g` (by id) | `[vgt, igt, ih, vtm, ron]` (classic's `thyristorParams` floors 0.3, 1e-6, 1e-6, 0.1, 1e-3) | empty | W3-F (promoted: scr, triac; regime kernels, `devices::thyristor`: blocking 1 nS, conducting `(v - pol vtm) / ron`; classic's commit as `regime_of`, the crossing located by W3-G) |
@@ -422,6 +423,36 @@ Its body is carried across a reload (`FAMILY_THERMISTOR`) and saved in snapshots
 is stepped state of that pin's partition whatever moves its fixed winding: the partition reads that winding's
 voltage at each step's instant. Kind codes are unchanged (12, 15, 17; the crystal compiles to a capacitor, an
 inductor and a capacitor around an internal node).
+
+**Registered divergences, W3-X** (R174: where classic is off the fine reference, the core follows the reference):
+
+- **W3X5, `dcdc_converter` cold start into 10 ohm + 100 uF at a 0.1 A limit, fixed 10 us steps.** Classic's
+  trajectory is its fixed-step backward Euler truncation; the core, with the converter's CC and headroom regimes per
+  solve (`ACTIVE_SETS`, classic's active sets), integrates the continuous one. Output current at step 405 (4.05 ms):
+  core 0.0951300 A, classic 0.0951466 A, continuous `0.1 exp(-0.05)` = 0.0951229 A: the core 7.1e-6 A (0.07 W0) off
+  it, classic 2.37e-5 A (0.25 W0). The same numbers as `linear_reg`'s case (W3R3, ship-logs/w3r probe-trunc.log:
+  classic at h/100 reads 0.0951232). regulator-cc-exit's pin (5e-8 A) is classic-internal.
+- **W3X5, `dcdc_converter` 100 uF output discharging through the old exit window (reg 2 hold).** Output at 1 us:
+  core 4.998002399 V, classic 4.998004789 V, continuous 4.998002398 V (W3-R probe-trunc.log): classic 2.4 uV off (the
+  pin is 5e-10 V; W0 5.1 mV), the core 1 nV. Classic-internal as `linear_reg`'s.
+- **W3X4, `dcdc_converter` UVLO hysteresis band (plan decision 8 (a); where classic and the datasheet differ).** The
+  buck `dcdc-buck-5v` (vout 5, vdropout 1.5, vinMin 7) from 12 V into 10 ohm, its input stepped to 5 V: classic tests
+  `vinMin <= V_i <= vinMax` on every iterate with no hysteresis and turns OFF (reg 3, output 0 V, input 0 A) at every
+  step size. The LM2596 (TI SNVS124G, section 8.3.2, Figure 8-4) turns off at about `vinMin - vout` ("approximately
+  equal to the value of the output voltage": on at 13 V, off at 8 V for a 5 V output), so the core keeps a running
+  part on down to `vinMin - hysteresis` (`hysteresis` = `vout` by default) and runs it in DROPOUT there: output
+  3.500000 V, input 0.288235 A = 3.5^2 / 10 / (0.85 x 5). Classic is 972 W0 off in volts and 1000 W0 in amps
+  (ship-logs/w3x probe-lag.mts STEP=uvlo). No gate-1 case reaches the band. Behind a current-limited supply the band
+  is what gives the part a static operating point (D3; `w3x_limited_psu_buck_reaches_its_dropout_operating_point`).
+- **W3X6, the legacy `dcdc_converter` behind a supply that cannot carry it, no input capacitance (D3).** No DROPOUT,
+  so no static point: on at the setpoint, the limit collapses the input to the turn-off, off, the rail back at the
+  setpoint at once, a lock-out cycle with no time scale. The core takes its Filippov average, the two-state slide
+  (R113, W3-G2's hold): exact mode's CC entry lands on the turn-off's jump and holds REG with OFF, the duty fitted
+  so the input sits on the turn-off. The hold's law is the kind's own average (`DeviceKernel::eval_held`): output
+  `a vout`, draw `vout |x| / (eta V_i)` at REG's share `a` (the generic blend of `V_o = vout` with OFF's `x = 0`
+  mixed volts with amps and had no duty on the turn-off). 12 V / 0.2 A into 10 ohm: input 2.000 V, supply
+  0.2000 A, `a` = 0.136, output 0.680 V, at every cadence
+  (`w3x_limited_psu_legacy_no_cin_slides_on_its_turn_off`). Classic has no static point there (D3).
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
@@ -1243,6 +1274,7 @@ kind:
 | `ptc_fuse` | 3 | `0 tripped` (0 or 1), `1 tripStress`, `2 recoveryTime` (W1g point 10) |
 | `linear_reg`, `lm317` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-R) |
 | `linear_reg`, `lm317` with a code 91 record | 4 | `0 reg`, then the thermal row: `1 temperatureC`, `2 dissipatedPowerW`, `3 thermalShutdown` (W3R6) |
+| `dcdc_converter` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-X) |
 | `74hc595` | 2 | `0 shift`, `1 latch` (W4AVR-47: classic `getIcState`'s registers, bit 0 `qa`) |
 | `74hc165` | 3 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7), `1 lastClk`, `2 lastLoad` (0 or 1: CP's and /PL's levels at the last live evaluation, 0 before one; P0-IC appended them, classic's whole `getIcState` record) |
 | `cd4017`, `74ls161` | 1 | `0 count` |

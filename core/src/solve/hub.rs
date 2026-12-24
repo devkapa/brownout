@@ -4966,6 +4966,9 @@ impl PartitionedSolver {
     /// none (a stepped partition's, the state the CV one): every rail at or
     /// below the setpoint is searched, and a search that places nothing
     /// fails with it.
+    /// W3X3: an `exact_cc_entry` search point that is no chip's power edge.
+    const NO_CHIP: usize = usize::MAX;
+
     #[allow(clippy::too_many_arguments)]
     fn exact_cc_entry(&mut self, p: usize, now: f64, drivers: &[Driver], readers: &mut Vec<DeviceId>, v: f64, i_limit: f64, newton: Option<String>) -> Result<(), String> {
         let stepped = self.partition_kinds[p] != PartitionKind::Static;
@@ -4993,6 +4996,25 @@ impl PartitionedSolver {
             // A board's ceiling is infinite (P3-a): no rail there.
             edges.extend(rails.iter().filter(|u| u.is_finite()).map(|&u| (dir * u, *d)).filter(|&(w, _)| w <= top && w > floor));
         }
+        // W3X3: a dc-dc converter's input edges (`Dcdc::input_edges`) as
+        // rails, its return read where it stands and any series drop to it
+        // left out: points for the search to bracket the CC root across, not
+        // landings (`NO_CHIP`). Its constant-power draw falls as the rail
+        // rises, so the Newton from the setpoint reaches the unstable root
+        // above it, and the operating point sits under one of these.
+        if stepped {
+            if let Some(set) = self.stepped.shape_of(p).and_then(|s| s.kernels.as_deref()) {
+                for (ip, ret, w) in set.dcdc_input_edges() {
+                    if ip == ret || ret == node {
+                        continue;
+                    }
+                    let u = dir * (self.voltages[ret] + w);
+                    if u.is_finite() && u <= top && u > floor {
+                        edges.push((u, Self::NO_CHIP));
+                    }
+                }
+            }
+        }
         if edges.is_empty() && floor > f64::NEG_INFINITY {
             return Ok(());
         }
@@ -5003,9 +5025,21 @@ impl PartitionedSolver {
         // trial publishes, so the devices reading what any trial moved are
         // collected: a search that keeps a trial's solution as its seed
         // hands them all on, the final solve moving them only from there.
+        // W3X5: each trial reads the draw from the entry's regimes. A trial
+        // is a seed at the instant, which selects the regimes of the kinds
+        // with per-solve active sets (`seed_active_sets`) and commits them,
+        // so a regime one trial took would hold for the next: the converter
+        // a trial under its series drop turned OFF (UVLO, whose turn-on
+        // `vinMin` the core's hysteresis puts over the rail's whole
+        // dropout band) read no draw at every later trial, the search's
+        // root was the CV state's, and the PSU held CV past its limit.
+        let regimes = if stepped { self.stepped.kernel_regimes(p) } else { None };
         let mut moved = Vec::new();
         let excess = |this: &mut Self, w: f64, moved: &mut Vec<DeviceId>| -> Option<f64> {
             let stamp = Some(ExactStamp { partition: p, local, kind: ExactKind::Row { value: dir * w, psu: false } });
+            if let Some(r) = &regimes {
+                this.stepped.restore_kernel_regimes(p, r);
+            }
             if stepped {
                 this.stepped.set_exact(stamp);
             } else {
@@ -5053,6 +5087,11 @@ impl PartitionedSolver {
                 break;
             }
             match excess(self, dn, &mut moved) {
+                // A converter's edge holds no chip: the root is between.
+                Some(x) if x <= 0.0 && devices.iter().all(|&d| d == Self::NO_CHIP) => {
+                    found = Some(Found::Root(dn, hi));
+                    break;
+                }
                 Some(x) if x <= 0.0 => {
                     found = Some(Found::Edge(devices, dn));
                     break;
@@ -5096,6 +5135,74 @@ impl PartitionedSolver {
                             fa *= 0.5;
                         }
                         side = 1;
+                    }
+                }
+                // W3X5: a walk that closed on a jump, not a root: the draw
+                // leaps across one regime device's boundary (a converter's
+                // UVLO turn-off, the legacy part drawing constant power
+                // down to it and nothing under it), so no rail carries the
+                // limit in either regime. Behind no capacitance that is a
+                // cycle with no time scale (on at the setpoint, CC
+                // collapses the rail, off at the turn-off, CV again at
+                // once); its Filippov average is the two-state slide (R113,
+                // W3-G2's hold): the device held on its boundary between
+                // the regime above it and the one below, the duty weighting
+                // them where the draw is the limit (each solve after fits
+                // it so the boundary distance is 0).
+                if stepped && (b - a).abs() <= rails::RAIL_NEWTON_TOL * a.abs().max(1.0) && fa < 0.0 && fb > 0.0 && fb - fa > 1e-9 + 1e-3 * i_limit {
+                    // The walk's own ends carry its halved excesses: both are
+                    // read afresh. At the edge both regimes can solve (a
+                    // series drop to the part puts its input on either side
+                    // of the threshold by its own draw), so the side each
+                    // trial took is read from its excess, not its rail.
+                    let ends = [a, b].map(|w| excess(self, w, &mut moved).and_then(|x| Some((x, self.stepped.kernel_devices(p)?))));
+                    if let [Some(e0), Some(e1)] = ends {
+                        let ((f_on, on), (f_off, off)) = if e0.0 > e1.0 { (e0, e1) } else { (e1, e0) };
+                        let flips: Vec<(u32, u8, u8)> = on.iter().zip(&off).filter(|(u, d)| u.0 == d.0 && u.1.regime != d.1.regime).map(|(u, d)| (u.0, u.1.regime, d.1.regime)).collect();
+                        // The slide's solve starts from the part running, clear
+                        // of the edge: from it OFF, the law's draw and slope at
+                        // the iterate are 0, and the CC Newton took the node
+                        // shunt's root at 1e11 V.
+                        let w_on = a.max(b) + 0.05 * a.abs().max(1.0);
+                        if let ([(device, regime, to)], true) = (&flips[..], f_on > 0.0 && f_off < 0.0) {
+                            let (device, regime, to) = (*device, *regime, *to);
+                            let seeded = excess(self, w_on, &mut moved).is_some() && self.stepped.kernel_devices(p).is_some_and(|k| k.iter().any(|d| d.0 == device && d.1.regime == regime));
+                            if seeded {
+                                // W3X6: the slide's duty fitted in its own CC
+                                // solve, so the device sits on its boundary
+                                // (the input on the turn-off): a secant on the
+                                // distance, affine in the duty behind the limit
+                                // (the averaged draw is the share on's). The
+                                // excesses' guess is the share at the trial
+                                // rail, not at the boundary.
+                                let held = |duty: f64| crate::solve::regime::Held { regime, to, duty: duty.clamp(1e-3, 1.0 - 1e-3) };
+                                readers.extend(moved);
+                                self.push_exact_stamp();
+                                let mut dist = |this: &mut Self, duty: f64, readers: &mut Vec<DeviceId>| -> Result<f64, String> {
+                                    this.stepped.hold_kernel(p, device, held(duty));
+                                    this.exact_resolve(p, now, drivers, readers)?;
+                                    this.stepped.kernel_distance(p, device, &this.voltages).ok_or_else(|| "exact: the slide's device left its partition".to_string())
+                                };
+                                let mut d0 = held(f_on / (f_on - f_off)).duty;
+                                let mut g0 = dist(self, d0, readers)?;
+                                let mut d1 = held(if d0 < 0.5 { d0 + 0.05 } else { d0 - 0.05 }).duty;
+                                for _ in 0..20 {
+                                    if g0.abs() <= 1e-9 * self.voltages[node].abs().max(1.0) {
+                                        break;
+                                    }
+                                    let g1 = dist(self, d1, readers)?;
+                                    if g1 == g0 {
+                                        break;
+                                    }
+                                    let d2 = held(d1 - g1 * (d1 - d0) / (g1 - g0)).duty;
+                                    (d0, g0, d1) = (d1, g1, d2);
+                                }
+                                if d0 != self.stepped.kernel_devices(p).and_then(|k| k.iter().find(|d| d.0 == device).map(|d| d.1.duty)).unwrap_or(d0) {
+                                    dist(self, d0, readers)?;
+                                }
+                                return Ok(());
+                            }
+                        }
                     }
                 }
                 excess(self, a, &mut moved);

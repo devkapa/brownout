@@ -41,6 +41,7 @@
 pub(crate) mod analog_switch;
 pub mod battery;
 pub mod comparator;
+pub mod dcdc;
 pub mod breakdown;
 pub(crate) mod bjt;
 pub mod opamp;

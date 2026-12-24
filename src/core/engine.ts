@@ -221,6 +221,9 @@ const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
   // its regime kernel (core/src/solve/mod.rs `regulator_device_state`).
   linear_reg: ["reg"],
   lm317: ["reg"],
+  // W3-X: a dc-dc converter's committed regime, classic's `icState.reg` (0 REG, 1 DROPOUT, 2 CC, 3 OFF)
+  // (core/src/solve/mod.rs `dcdc_device_state`).
+  dcdc_converter: ["reg"],
   "74hc595": ["shift", "latch"],
   // P0-IC: with classic's clock and load histories, appended (mcu-165-readback's step digest reads the whole record).
   "74hc165": ["shift", "lastClk", "lastLoad"],

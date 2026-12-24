@@ -40,6 +40,7 @@ use crate::devices::jfet::Jfet;
 use crate::devices::opto::Opto;
 use crate::devices::thyristor::{Scr, Triac};
 use crate::devices::analog_switch::AnalogSwitch;
+use crate::devices::dcdc::Dcdc;
 
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
@@ -99,6 +100,9 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// W3R5 item 3: the regime a thermal shutdown forces (classic's
     /// `thermalShutdown ? 3`); `None`: the kind has no shutdown regime.
     const SHUTDOWN: Option<u8> = None;
+    /// W3-X: the regime a placed device holds from the load, before its
+    /// first solve proposes another (classic's `dcdc_converter` starts OFF).
+    const START: u8 = 0;
     /// Committed state: regime latch, held temperature (W1g's `T_hold`).
     type State: Copy + Default + std::fmt::Debug + PartialEq;
     /// Terminal count, pins then internal unknowns.
@@ -153,6 +157,16 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// `now` refuses the flip. Default: every flip is taken.
     fn within_solve(&self, _first: bool, _seen: u32, _now: u8, to: u8) -> u8 {
         to
+    }
+    /// W3X6: the law under a hold (W3-G2) between `regime` and `to`, `duty`
+    /// the share of `to`, added into `out`, where the kind's own Filippov
+    /// average is not the generic blend `(1 - duty) eval(regime) + duty
+    /// eval(to)`: a row that is one regime's constraint on an internal
+    /// unknown (a converter's `V_o = vout` against OFF's `x = 0`) blends
+    /// volts with amps. `false` (the default) takes the generic blend.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_held(&self, _v: &[f64], _st: &Self::State, _regime: u8, _to: u8, _duty: f64, _want: Want, _out: &mut Eval) -> bool {
+        false
     }
     /// W3R5 item 3: the device's thermal drive at its terminal voltages `v`
     /// under `regime`, where classic's formula is not `sum v_k i_k` (the
@@ -287,13 +301,16 @@ impl<K: DeviceKernel> Placed<K> {
         for (slot, pin) in pins.iter_mut().zip(&device_rec.pins) {
             *slot = resolve(pin.node);
         }
-        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0, forced: false, duty: 0.0, duty_to: 0 }
+        Placed { device: device as u32, pins, k, state: K::State::default(), regime: K::START, forced: false, duty: 0.0, duty_to: 0 }
     }
 
     /// The law's evaluation in `regime`, under the hold's duty when one holds
     /// it (W3-G2): a smooth kind is the plain `eval` (the test folds away).
     #[inline(always)]
     fn eval_k(&self, v: &[f64], st: &K::State, regime: u8, want: Want, out: &mut Eval) {
+        if K::REGIMES > 1 && self.duty > 0.0 && self.k.eval_held(v, st, regime, self.duty_to, self.duty, want, out) {
+            return;
+        }
         self.k.eval(v, st, regime, want, out);
         if K::REGIMES > 1 && self.duty > 0.0 {
             let mut o = Eval::ZERO;
@@ -673,6 +690,14 @@ impl<K: DeviceKernel> Placed<K> {
         out[self.k.hold_boundary(&v[..K::T], &self.state, from, to)]
     }
 
+    /// W3X6: [`Self::distance_at`] at the published `voltages`.
+    pub(crate) fn distance_global(&self, voltages: &[f64]) -> f64 {
+        let v = self.voltages_global(voltages);
+        let mut out = [0.0; SWITCHING_MAX];
+        self.k.switching(&v[..K::T], &self.state, self.regime, &mut out);
+        out[0]
+    }
+
     /// W3-G: the regime the law takes at the iterate `x` from the held one
     /// ([`DeviceKernel::regime_of`]).
     pub(crate) fn regime_at(&self, x: &[f64], bnd: &Bnd) -> u8 {
@@ -1036,6 +1061,8 @@ pub(crate) enum KernelFamily {
     Scr,
     Triac,
     AnalogSwitch,
+    /// W3-X: `dcdc_converter` (`devices::dcdc`).
+    Dcdc,
 }
 
 impl Clone for KernelFamily {
@@ -1103,6 +1130,7 @@ pub(crate) struct KernelSet {
     pub scrs: Shared<[Placed<Scr>]>,
     pub triacs: Shared<[Placed<Triac>]>,
     pub analog_switches: Shared<[Placed<AnalogSwitch>]>,
+    pub dcdc: Shared<[Placed<Dcdc>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -1133,6 +1161,7 @@ macro_rules! for_each_kernel {
         for $p in _set.scrs.iter() $body
         for $p in _set.triacs.iter() $body
         for $p in _set.analog_switches.iter() $body
+        for $p in _set.dcdc.iter() $body
     }};
 }
 
@@ -1165,6 +1194,7 @@ macro_rules! for_each_regime_mut {
         regime_family_mut(&mut _set.scrs, |$p| $body);
         regime_family_mut(&mut _set.triacs, |$p| $body);
         regime_family_mut(&mut _set.analog_switches, |$p| $body);
+        regime_family_mut(&mut _set.dcdc, |$p| $body);
     }};
 }
 
@@ -1234,6 +1264,7 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         crate::kinds::SCR => Some(KernelFamily::Scr),
         crate::kinds::TRIAC => Some(KernelFamily::Triac),
         crate::kinds::ANALOG_SWITCH => Some(KernelFamily::AnalogSwitch),
+        crate::kinds::DCDC_CONVERTER => Some(KernelFamily::Dcdc),
         _ => None,
     }
 }
@@ -1299,6 +1330,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::Scr) => Scr::REGIMES > 1,
         Some(KernelFamily::Triac) => Triac::REGIMES > 1,
         Some(KernelFamily::AnalogSwitch) => AnalogSwitch::REGIMES > 1,
+        Some(KernelFamily::Dcdc) => Dcdc::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         Some(KernelFamily::OpAmp) => OpAmp::REGIMES > 1,
         Some(KernelFamily::Mos) => Mos::REGIMES > 1,
@@ -1334,6 +1366,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::Scr) => Scr::REGIMES,
         Some(KernelFamily::Triac) => Triac::REGIMES,
         Some(KernelFamily::AnalogSwitch) => AnalogSwitch::REGIMES,
+        Some(KernelFamily::Dcdc) => Dcdc::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
         Some(KernelFamily::OpAmp) => OpAmp::REGIMES,
         Some(KernelFamily::Mos) => Mos::REGIMES,
@@ -1420,6 +1453,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::Scr) => Scr::DYNAMIC,
         Some(KernelFamily::Triac) => Triac::DYNAMIC,
         Some(KernelFamily::AnalogSwitch) => AnalogSwitch::DYNAMIC,
+        Some(KernelFamily::Dcdc) => Dcdc::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         Some(KernelFamily::OpAmp) => OpAmp::DYNAMIC,
         Some(KernelFamily::Mos) => Mos::DYNAMIC,
@@ -1456,6 +1490,7 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::Scr => Some(Scr::T),
         KernelFamily::Triac => Some(Triac::T),
         KernelFamily::AnalogSwitch => Some(AnalogSwitch::T),
+        KernelFamily::Dcdc => Some(Dcdc::T),
         KernelFamily::Bjt => Some(Bjt::T),
         KernelFamily::OpAmp => Some(OpAmp::T),
         KernelFamily::Mos => Some(Mos::T),
@@ -1506,6 +1541,12 @@ fn pin_count(kind: u32) -> usize {
 
 #[allow(unused_variables, unused_mut)]
 impl KernelSet {
+    /// W3X3: every dc-dc converter's input edges (`Dcdc::input_edges`),
+    /// with its `in+` and `in-` nodes.
+    pub(crate) fn dcdc_input_edges(&self) -> Vec<(usize, usize, f64)> {
+        self.dcdc.iter().flat_map(|p| p.k.input_edges().map(move |w| (p.pins[crate::devices::dcdc::IP].node, p.pins[crate::devices::dcdc::IN].node, w))).collect()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         let mut empty = true;
         for_each_kernel!(self, _p => { empty = false; });
@@ -1578,6 +1619,9 @@ impl KernelSet {
         for (i, p) in self.analog_switches.iter().enumerate() {
             out.push((KernelFamily::AnalogSwitch, i as u32, p.pins[..AnalogSwitch::T].iter().map(|q| q.node).collect()));
         }
+        for (i, p) in self.dcdc.iter().enumerate() {
+            out.push((KernelFamily::Dcdc, i as u32, p.pins[..Dcdc::T].iter().map(|q| q.node).collect()));
+        }
         out
     }
 
@@ -1610,6 +1654,7 @@ impl KernelSet {
             KernelFamily::Scr => self.scrs[index as usize].terminal_current(t, voltages),
             KernelFamily::Triac => self.triacs[index as usize].terminal_current(t, voltages),
             KernelFamily::AnalogSwitch => self.analog_switches[index as usize].terminal_current(t, voltages),
+            KernelFamily::Dcdc => self.dcdc[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
             KernelFamily::OpAmp => self.opamp[index as usize].terminal_current(t, voltages),
             KernelFamily::Mos => self.moss[index as usize].terminal_current(t, voltages),
@@ -2145,6 +2190,19 @@ impl KernelSet {
         });
     }
 
+    /// W3X6: regime device `device`'s first boundary distance at the
+    /// published `voltages` (a hub's slide fits its hold's duty on it).
+    pub(crate) fn distance_global(&self, device: u32, voltages: &[f64]) -> Option<f64> {
+        #[allow(unused_mut)]
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = Some(p.distance_global(voltages));
+            }
+        });
+        out
+    }
+
     /// W3-G2: regime device `device`'s distance at `x` to the boundary its
     /// hold `h` sits on (FLOORFLIP2: [`DeviceKernel::hold_boundary`]) and the
     /// regime its law takes there from `h.regime`.
@@ -2332,6 +2390,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         scrs: Vec<Placed<Scr>>,
         triacs: Vec<Placed<Triac>>,
         analog_switches: Vec<Placed<AnalogSwitch>>,
+        dcdc: Vec<Placed<Dcdc>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -2365,14 +2424,15 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::Scr) => v.scrs.push(Placed::new(d, device, Scr::from_params(&device.params, program.options.ambient_c), &resolve)),
                 Some(KernelFamily::Triac) => v.triacs.push(Placed::new(d, device, Triac::from_params(&device.params, program.options.ambient_c), &resolve)),
                 Some(KernelFamily::AnalogSwitch) => v.analog_switches.push(Placed::new(d, device, AnalogSwitch::from_params(&device.params), &resolve)),
+                Some(KernelFamily::Dcdc) => v.dcdc.push(Placed::new(d, device, Dcdc::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into(), regulators: v.regulators.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into(), analog_switches: v.analog_switches.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into(), regulators: v.regulators.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into(), analog_switches: v.analog_switches.into(), dcdc: v.dcdc.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into(), regulators: v.regulators.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into(), analog_switches: v.analog_switches.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into(), regulators: v.regulators.into(), jfets: v.jfets.into(), optos: v.optos.into(), scrs: v.scrs.into(), triacs: v.triacs.into(), analog_switches: v.analog_switches.into(), dcdc: v.dcdc.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -3173,9 +3233,9 @@ mod tests {
 
     #[test]
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
-        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-O the op-amps, W3-T2 the MOSFETs, W3-R the regulators,
+        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-O the op-amps, W3-T2 the MOSFETs, W3-R the regulators, W3-X the dc-dc converter,
         // W3-F the JFETs, the opto, the thyristors and the analog switch; every other kind waits for its package.
-        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LM358, crate::kinds::MCP6002, crate::kinds::LM386, crate::kinds::NMOS, crate::kinds::PMOS, crate::kinds::LINEAR_REG, crate::kinds::LM317, crate::kinds::NJFET, crate::kinds::PJFET, crate::kinds::OPTO_NPN, crate::kinds::SCR, crate::kinds::TRIAC, crate::kinds::ANALOG_SWITCH];
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LM358, crate::kinds::MCP6002, crate::kinds::LM386, crate::kinds::NMOS, crate::kinds::PMOS, crate::kinds::LINEAR_REG, crate::kinds::LM317, crate::kinds::NJFET, crate::kinds::PJFET, crate::kinds::OPTO_NPN, crate::kinds::SCR, crate::kinds::TRIAC, crate::kinds::ANALOG_SWITCH, crate::kinds::DCDC_CONVERTER];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -3243,6 +3303,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scrs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.triacs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.analog_switches, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.dcdc, w); }
         n
     }
 }

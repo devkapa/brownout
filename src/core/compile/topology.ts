@@ -62,8 +62,8 @@ function hasInternalNode(component: SimCircuit["components"][number]): boolean {
   return (component.kind === "arduino_uno" || component.kind === "arduino_nano" || component.kind === "raspberry_pi_pico") && Number(component.params.usb_power ?? 1) !== 0;
 }
 
-/** The kinds whose record carries a branch unknown as an internal node (W3R3, compile/regulators.ts). */
-const REGULATOR_BRANCH_KINDS: ReadonlySet<string> = new Set(["linear_reg", "lm317"]);
+/** The kinds whose record carries a branch unknown as an internal node (W3R3, compile/regulators.ts; W3-X, compile/dcdc.ts). */
+const REGULATOR_BRANCH_KINDS: ReadonlySet<string> = new Set(["linear_reg", "lm317", "dcdc_converter"]);
 
 /** The key of a regulator's branch-unknown internal node, `x[k]` in amperes (W3R3). */
 export function regulatorBranchNodeKey(componentId: string): string {

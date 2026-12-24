@@ -5497,6 +5497,41 @@ impl SteppedSolver {
         Some((a, cols))
     }
 
+    /// W3X5: partition `p`'s held regimes (`KernelSet::regimes_into`), none
+    /// for a partition without regime devices.
+    pub(crate) fn kernel_regimes(&self, p: usize) -> Option<Vec<crate::solve::regime::Held>> {
+        let set = self.partitions.get(&p).filter(|part| part.regimes)?.shape.kernels.as_ref()?;
+        let mut out = Vec::new();
+        set.regimes_into(&mut out);
+        Some(out)
+    }
+
+    /// W3X5: partition `p`'s regime devices as `(device, held regime)`.
+    pub(crate) fn kernel_devices(&self, p: usize) -> Option<Vec<(u32, crate::solve::regime::Held)>> {
+        Some(self.partitions.get(&p).filter(|part| part.regimes)?.shape.kernels.as_ref()?.regime_devices())
+    }
+
+    /// W3X5: holds `h` (a regime, the one it alternates with and the duty)
+    /// for regime device `device` of partition `p`.
+    pub(crate) fn hold_kernel(&mut self, p: usize, device: u32, h: crate::solve::regime::Held) {
+        if let Some(set) = self.partitions.get_mut(&p).and_then(|part| part.shape.kernels.as_mut()) {
+            set.set_held(device, h);
+        }
+    }
+
+    /// W3X6: regime device `device` of partition `p`: its first boundary
+    /// distance at the published `voltages`.
+    pub(crate) fn kernel_distance(&self, p: usize, device: u32, voltages: &[f64]) -> Option<f64> {
+        self.partitions.get(&p)?.shape.kernels.as_ref()?.distance_global(device, voltages)
+    }
+
+    /// W3X5: puts back regimes [`Self::kernel_regimes`] took.
+    pub(crate) fn restore_kernel_regimes(&mut self, p: usize, regimes: &[crate::solve::regime::Held]) {
+        if let Some(set) = self.partitions.get_mut(&p).and_then(|part| part.shape.kernels.as_mut()) {
+            set.restore_regimes(regimes);
+        }
+    }
+
     /// Partition `p`'s pending step as it commits, from its committed state,
     /// its knots taken from the trial.
     fn dense_seg_taken(&mut self, p: usize) -> DenseSeg {
@@ -7653,7 +7688,7 @@ impl SteppedSolver {
     /// Returns whether the step was re-solved whole (W3-R2's `ACTIVE_SETS`):
     /// `accepted` is then a backward Euler step from the committed state, and
     /// the caller bills it from that solve (W3R3), not the trial's.
-    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, ends: &[(u32, crate::solve::regime::Held, f64)], accepted: &mut StepResult) -> Result<bool, String> {
+    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, ends: &[(u32, crate::solve::regime::Held, f64)], landed: bool, accepted: &mut StepResult) -> Result<bool, String> {
         use crate::solve::regime::{Held, CHATTER, FLIP_MAX};
         if part.pend_regimes.is_empty() && ends.is_empty() {
             return Ok(false);
@@ -7710,7 +7745,12 @@ impl SteppedSolver {
         // in-solve selections: each re-solve is the whole step from the
         // committed state under BE (the discontinuity's method), and the last
         // one is the step's result, charges and currents with it.
-        let whole = ends.is_empty() && chatter.is_empty() && !props.is_empty() && {
+        // W3X5: not where the trial landed on a located crossing (`landed`):
+        // the regime held over the step, and the flip is the crossing's, at
+        // its end (a dc-dc converter's UVLO turn-on: re-solved whole, its
+        // constant-power draw from the step's start had no BE root over the
+        // 0.88 ms its 100 uF input charged from 5.2 V to the 7 V turn-on).
+        let whole = !landed && ends.is_empty() && chatter.is_empty() && !props.is_empty() && {
             let set = part.shape.kernels.as_ref().expect("kernels");
             props.iter().all(|&(dev, _)| set.active_sets(dev))
         };
@@ -9045,6 +9085,7 @@ impl SteppedSolver {
         // located: the step is cut to the crossing and planned again
         // (`regime::classify`), as the stress cut above is; the trial that
         // lands on it proposes its end regimes, held from its commit.
+        let mut landed = false;
         if part.regimes && !held_here && held_table.get().is_none() {
             let set = part.shape.kernels.as_ref().expect("a regime partition has kernels");
             let bnd0 = ic_ctx.bnd.at_time(ramps, part.t);
@@ -9074,7 +9115,8 @@ impl SteppedSolver {
                     (part.h, part.changing, part.cc_exited) = start_state;
                     return self.plan_step_cut(p_idx, horizon, drivers, live_params, voltages, cuts + 1, f * h);
                 }
-                crate::solve::regime::Crossing::Landed | crate::solve::regime::Crossing::None => {
+                c @ (crate::solve::regime::Crossing::Landed | crate::solve::regime::Crossing::None) => {
+                    landed = c == crate::solve::regime::Crossing::Landed;
                     let mut flips = Vec::new();
                     set.proposals_at(&accepted.x, &bnd1, &mut flips);
                     part.pend_regimes.clear();
@@ -9231,7 +9273,7 @@ impl SteppedSolver {
         }
         // W3-G2 (D-K 1.5): the trial's end re-solved under the regimes it
         // proposed, and each hold's duty refitted (`regime_instant`).
-        let whole = part.regimes && !held_here && held_table.get().is_none() && Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
+        let whole = part.regimes && !held_here && held_table.get().is_none() && Self::regime_instant(part, live_params, &ic_ctx, h, &ends, landed, &mut accepted)?;
         // W3R3: a step re-solved whole is the backward Euler step from the
         // committed state that `accepted` now holds: it is billed, and
         // committed, as that one solve (no pair, no stage), not as the trial.

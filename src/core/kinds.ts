@@ -143,6 +143,8 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // core/src/devices/regulator.rs.
   "linear_reg",
   "lm317",
+  // W3-X: the dc-dc converter (code 117, a regime kernel), compile/dcdc.ts, core/src/devices/dcdc.rs.
+  "dcdc_converter",
   // W3-D2, landed and not promoted: the zener and the TVS (codes 37, 38), the breakdown law as a second junction-law
   // form on the same path (compile/diodes.ts, core/src/devices/breakdown.rs).
   "zener_diode",
@@ -336,6 +338,12 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // the latch's closed-form reference (test/core/equivalence/fine-reference.ts, triacLoadReference): the core within W0
   // at every sample, classic excused only from each commutation to the end of the accepted step after it.
   "triac",
+  // W3-X (R174), W3X5: the dc-dc converter (code 117). Every gate-1 case that builds one runs on the core and passes
+  // (29 portable; the shorted-source case and the two fixed-10-us trajectory pins classic-internal), its skeleton
+  // passes, the closed forms and a 0.2 A limited supply's operating point hold at six cadences
+  // (core/src/solve/w3x_tests.rs), and boards without it are identical. The UVLO hysteresis band and the two
+  // trajectory pins are registered divergences (core/README.md, W3-X).
+  "dcdc_converter",
 ]);
 
 /**
@@ -448,13 +456,15 @@ export const CORE_KIND_CODES = {
   // W3-R: the linear regulators, one regime kernel; no supply range, so outside the IC block.
   linear_reg: 115,
   lm317: 116,
-  // W3-F: outside the IC block (no supply range); 115 and 116 are W3-R's regulators, 117-119 stay free.
+  // W3-F: outside the IC block (no supply range); 115 and 116 are W3-R's regulators, 117 is W3-X's dc-dc converter, 118 and 119 stay free.
   njfet: 120,
   pjfet: 121,
   opto_npn: 122,
   scr: 123,
   triac: 124,
   analog_switch: 125,
+  // W3-X: the dc-dc converter, one regime kernel; outside the IC block as the regulators.
+  dcdc_converter: 117,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -828,6 +838,8 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.scr, { pins: 3, pinsMax: 3, params: 5, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.triac, { pins: 3, pinsMax: 3, params: 5, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.analog_switch, { pins: 3, pinsMax: 3, params: 2, blob: { exact: 0 }, liveParams: [] }],
+  // W3-X: pins `[in+, in-, out+, out-, X]`, params `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]`.
+  [CORE_KIND_CODES.dcdc_converter, { pins: 5, pinsMax: 5, params: 7, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],
