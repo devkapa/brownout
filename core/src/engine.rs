@@ -592,7 +592,7 @@ impl Engine {
             }
             // W1f (Q10): exact mode decides partition membership, which only a
             // load fixes, so `NO_RAIL_SHORTCUT` is load-time only too.
-            1 | 3 | 4 | 5 | 6 | 7 => Err(BoError::invalid_argument(format!(
+            1 | 3 | 4 | 5 | 6 | 7 | 8 => Err(BoError::invalid_argument(format!(
                 "option key {key} is load-time only and cannot be changed after load"
             ))),
             _ => Err(BoError::invalid_argument(format!("unknown option key {key}"))),
@@ -1591,6 +1591,15 @@ mod tests {
         let err = e.set_option(7, 3.0).unwrap_err();
         assert_eq!(err.code, ERR_INVALID_ARGUMENT);
         assert!(err.message.contains('7'), "message was: {}", err.message);
+    }
+
+    #[test]
+    fn set_option_rejects_avr_running_after_load_as_load_time_only() {
+        // AVRLEAD: key 8 decides how a board powers up, which only a load does.
+        let mut e = Engine::load(&program(1, vec![])).unwrap();
+        let err = e.set_option(8, 1.0).unwrap_err();
+        assert_eq!(err.code, ERR_INVALID_ARGUMENT);
+        assert!(err.message.contains("key 8 is load-time only"), "message was: {}", err.message);
     }
 
     // ---- "a failed advance": rollback to the last completed instant ------

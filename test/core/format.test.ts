@@ -65,6 +65,7 @@ describe("CORE_OPTION_KEYS", () => {
       AMBIENT_C: 5,
       FLOATING_MODEL: 6,
       START_TIME: 7,
+      AVR_RUNNING: 8,
     });
   });
 });

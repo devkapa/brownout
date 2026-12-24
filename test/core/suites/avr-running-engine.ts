@@ -1,47 +1,25 @@
 /**
  * Gate 1's stand-in for test/helpers/avr-running-engine.ts, aliased in by
- * vitest.core-suites.config.ts's resolver plugin for an allowlisted suite
- * file's own import of that helper.
+ * vitest.core-suites.config.ts's resolver plugin for every suite file's own
+ * import of that helper (engine-alias.ts).
  *
  * The classic helper builds a classic `SimEngine` from its own import of
- * sim-engine.js. The plugin only rewrites imports whose immediate importer is
- * a suite file, so before this stand-in existed every case that built its
- * engine through `avrRunningEngine()` ran on CLASSIC inside the core-suites
- * project: a vacuous pass of exactly the kind adapter.ts's no-silent-fallback
- * check exists to refuse (P0-IC found it on hc595-qh2-daisy-chain).
+ * sim-engine.js, which the plugin does not rewrite (its importer is the
+ * helper, not a suite file). Before P0-IC every case that built its engine
+ * through `avrRunningEngine()` therefore ran on CLASSIC inside the
+ * core-suites project: a vacuous pass of exactly the kind adapter.ts's
+ * no-silent-fallback check exists to refuse.
  *
  * The classic helper does one thing beyond `new SimEngine()`: after each load
  * it clears every AVR board's start-up from reset (EDGEIC5, AVR_START_UP_S),
- * so a sketch runs from the load. The core has no such test seed: a board it
- * loads always waits out its start-up (core/src/mcu/avr/host.rs, BoardHost
- * `lead`). So this stand-in returns the core adapter unchanged for a circuit
- * with no AVR board, where the helper is plain `new SimEngine()`, and throws
- * for a circuit with one rather than run it with a start-up the case does not
- * expect.
+ * so a sketch runs from the load. AVRLEAD gave the core the same seed (core
+ * option key 8 `AVR_RUNNING`, through CoreEngine and HeadlessRunner's
+ * `avrRunning`): every board a load powers up has its cycle 0 at the load.
+ * A reset still waits the start-up out, as on classic (the helper wraps
+ * load() only).
  */
-import { isArduinoBoardKind } from "../../../src/circuit/arduino.js";
-import { SimEngine, type SimCircuit } from "./adapter.js";
-
-/** Thrown by the stand-in's load() for a circuit with an AVR board: the core cannot skip the board's start-up. */
-export class CoreSuiteNoStartUpSkipError extends Error {
-  constructor(boards: readonly string[]) {
-    super(
-      `core-suites avrRunningEngine: ${boards.join(", ")} would need its start-up from reset skipped, ` +
-        "and the core has no seed for that (every board it loads waits out AVR_START_UP_S). Classify the case " +
-        "\"not-yet\" until the core can start a board past its start-up, or build the engine with `new SimEngine()` " +
-        "and step past AVR_START_UP_S.",
-    );
-    this.name = "CoreSuiteNoStartUpSkipError";
-  }
-}
+import { SimEngine } from "./adapter.js";
 
 export function avrRunningEngine(): SimEngine {
-  const engine = new SimEngine();
-  const load = engine.load.bind(engine);
-  engine.load = (circuit: SimCircuit): void => {
-    const boards = circuit.components.filter((c) => isArduinoBoardKind(c.kind)).map((c) => c.id);
-    if (boards.length > 0) throw new CoreSuiteNoStartUpSkipError(boards);
-    load(circuit);
-  };
-  return engine;
+  return new SimEngine({ avrRunning: true });
 }

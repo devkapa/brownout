@@ -707,6 +707,13 @@ describe("compileCircuit — v2 options block", () => {
     expect(withSwitches.options).toContainEqual([CORE_OPTION_KEYS.FORCE_STEPPED, 1]);
   });
 
+  it("writes AVR_RUNNING (key 8, AVRLEAD's test seed) only when asked", () => {
+    const c = circuit([part("r1", "resistor", ["a", "b"], {})]);
+    expect(decodeProgram(compileOk(c).program).options.some(([key]) => key === CORE_OPTION_KEYS.AVR_RUNNING)).toBe(false);
+    expect(decodeProgram(compileOk(c, { avrRunning: false }).program).options.some(([key]) => key === CORE_OPTION_KEYS.AVR_RUNNING)).toBe(false);
+    expect(decodeProgram(compileOk(c, { avrRunning: true }).program).options).toContainEqual([CORE_OPTION_KEYS.AVR_RUNNING, 1]);
+  });
+
   // Finding 3 (w1a-fixes/ts.json #3): a live-edit reload restarted Rust's own
   // clock at 0 while classic kept an absolute simTime, so a time-dependent
   // read taken right after a non-zero-time reload would key on the wrong

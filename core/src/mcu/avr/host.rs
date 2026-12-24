@@ -321,7 +321,8 @@ impl std::fmt::Debug for BoardHost {
 }
 
 impl BoardHost {
-    /// A board powered from `start` with no start-up delay (host tests).
+    /// A board powered from `start` with no start-up delay (host tests, and
+    /// the `AVR_RUNNING` test seed: option key 8, AVRLEAD).
     pub fn new(prog: Vec<u16>, start: f64) -> Self {
         let board = AvrBoard::new(prog);
         let mut shown = [PinState::Input; BOARD_PINS];

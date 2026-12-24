@@ -174,6 +174,12 @@ export interface CoreSuiteSnapshot {
 export interface CoreSuiteEngineOptions {
   /** Overrides which kinds this adapter is allowed to route to the core. Defaults to CORE_IMPLEMENTED_KINDS -- see the header comment for why NOT CORE_SUPPORTED_KINDS. */
   coreSupportedKinds?: ReadonlySet<string>;
+  /**
+   * AVRLEAD: every AVR board a load powers up starts past its start-up from reset (HeadlessRunnerOptions.avrRunning,
+   * core option key 8), as test/helpers/avr-running-engine.ts leaves a classic engine's boards. The core stand-in
+   * for that helper (avr-running-engine.ts beside this file) sets it.
+   */
+  avrRunning?: boolean;
 }
 
 /**
@@ -184,6 +190,7 @@ export interface CoreSuiteEngineOptions {
  */
 export class SimEngine implements EngineReadout {
   private readonly _coreSupportedKinds: ReadonlySet<string>;
+  private readonly _avrRunning: boolean;
   private _runner: HeadlessRunner;
   /** Set by setIntegrationMethod(), applied on the NEXT step() -- see that method's own doc comment. */
   private _pendingIntegrationMethod: "be" | "trap" | undefined;
@@ -194,11 +201,12 @@ export class SimEngine implements EngineReadout {
 
   constructor(options?: CoreSuiteEngineOptions) {
     this._coreSupportedKinds = options?.coreSupportedKinds ?? CORE_IMPLEMENTED_KINDS;
+    this._avrRunning = options?.avrRunning ?? false;
     this._runner = this._freshRunner();
   }
 
   private _freshRunner(): HeadlessRunner {
-    return new HeadlessRunner({ engine: "core", coreSupportedKinds: this._coreSupportedKinds });
+    return new HeadlessRunner({ engine: "core", coreSupportedKinds: this._coreSupportedKinds, avrRunning: this._avrRunning });
   }
 
   /** Shared by load()/coldLoad(): drive the runner, then refuse a silent fallback. */

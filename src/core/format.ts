@@ -86,6 +86,7 @@ export const CORE_OPTION_KEYS = {
   AMBIENT_C: 5,
   FLOATING_MODEL: 6,
   START_TIME: 7,
+  AVR_RUNNING: 8,
 } as const;
 
 export type CoreOptionKeyName = keyof typeof CORE_OPTION_KEYS;
@@ -109,6 +110,7 @@ function optionValueError(key: number, value: number): string | null {
     case CORE_OPTION_KEYS.NO_SOLUTION_CACHE:
     case CORE_OPTION_KEYS.NO_RAIL_SHORTCUT:
     case CORE_OPTION_KEYS.FORCE_STEPPED:
+    case CORE_OPTION_KEYS.AVR_RUNNING:
       return value === 0 || value === 1 ? null : `must be 0 or 1, got ${value}`;
     case CORE_OPTION_KEYS.AMBIENT_C:
       return Number.isFinite(value) ? null : `must be a finite number, got ${value}`;
