@@ -8721,6 +8721,7 @@ mod partitioned_solver_tests {
 
     #[test]
     #[should_panic(expected = "call prepare_readout() first")]
+    #[cfg_attr(not(debug_assertions), ignore = "the check is a debug_assert!")]
     fn reading_the_currents_while_the_readout_is_owed_is_a_bug_that_fails_loudly() {
         let p = program(2, vec![source(0, 1, 0, 5.0), resistor(1, 1, 0, 1000.0)]);
         let mut s = PartitionedSolver::build(&p).unwrap();

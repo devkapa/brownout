@@ -927,6 +927,7 @@ fn a_kernel_that_starts_telling_the_solver_mid_run_is_followed_from_the_next_who
 
 #[test]
 #[should_panic(expected = "changed without `driver_changing` being called first")]
+#[cfg_attr(not(debug_assertions), ignore = "the check runs in a debug build only")]
 fn a_committed_level_the_kernel_changed_without_saying_so_is_caught_in_a_debug_build() {
     let p = composite(a_floating_hash());
     let mut w = Wired::new(&p, composite_drivers(), true);
