@@ -453,7 +453,18 @@ impl BoardHost {
             // powered at the same instant; classic, which judges the solved
             // step, sees no outage there.
             if off < now {
+                // DECAP1: under the `AVR_RUNNING` seed (`new`: no lead) a
+                // board unpowered from the load on and never run since (a
+                // decoupling capacitor on its supply starts at 0 V) is
+                // powered up by this load, which the seed puts past the
+                // start-up: classic's avrRunningEngine() clears the hold at
+                // the load and judges the board after a step's solve. Any
+                // other outage, and every booting board, waits it out.
+                let load_power_up = self.lead == 0 && self.pending.is_none() && self.board.cpu.cycles == 0 && off <= self.origin_time;
                 self.reset(now);
+                if load_power_up {
+                    self.lead = 0;
+                }
             }
         }
         self.take_inputs(now, &level);

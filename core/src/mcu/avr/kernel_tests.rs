@@ -96,6 +96,31 @@ fn under_avr_running_a_board_loads_past_its_start_up_and_writes_at_the_program_s
 }
 
 #[test]
+fn under_avr_running_a_board_whose_supply_charges_a_capacitor_from_the_load_loads_past_its_start_up() {
+    // DECAP1: a 10 uF decoupling capacitor on the 5 V the board runs from
+    // starts at 0 V, so at the load instant the board reads unpowered and
+    // its supply crosses 3 V some 5 us later. That is this load's own
+    // power-up, which the seed covers (classic's avrRunningEngine() clears
+    // the hold at the load and first judges the board after a step's
+    // solve): the board must not wait 66 ms of start-up as after an outage.
+    let mut b = AvrBoard::new(hex_words(BLINK));
+    while b.advance((0.1 * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let t0 = b.take_edges().into_iter().find(|e| e.pin == 13 && e.state == PinState::High).map(|e| e.cycle as f64 / CLOCK_HZ).expect("blink drives D13 high");
+    let mut p = uno(BLINK);
+    p.options.avr_running = true;
+    p.devices[2] = dev(kinds::VOLTAGE_SOURCE, 2, &[23, 0], vec![5.0]);
+    p.devices.push(dev(kinds::RESISTOR, 25, &[23, 1], vec![0.5]));
+    p.devices.push(dev(kinds::CAPACITOR, 26, &[1, 0], vec![10e-6, 0.0, 0.0]));
+    p.node_count = 24;
+    let mut e = Engine::load(&p).unwrap();
+    assert!(e.voltages()[1] < 1.0, "the capacitor starts discharged: {} V at the load", e.voltages()[1]);
+    e.advance(1e-6).unwrap();
+    assert!(!d13_high(&e), "D13 high at 1 us, with the supply at {} V", e.voltages()[1]);
+    e.advance(t0 + 1e-4).unwrap();
+    assert!(d13_high(&e), "D13 low {} s after the load: the board waited out a start-up", t0 + 1e-4);
+}
+
+#[test]
 fn under_avr_running_a_reset_still_waits_out_the_start_up() {
     // AVRLEAD: the seed covers the load only; resetArduino boots the board
     // through its start-up from reset as classic's _avrBooted does.
