@@ -13237,7 +13237,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds coupled_inductor, not on the core yet.",
+          "reason": "SILENT1: the core's DC program now shorts each winding through max(dcr, 1e-6) as classic's dcSolveMode stamp does (core/src/full/dcop.rs, coupled_inductor_windings_are_winding_resistance_shorts): v(a1), v(a2) and winding 1's elementI pass on the core. Still not-yet for its last assertion, a readout gap: the case reads classic's committed winding-2 state (saveState().inds 'tx:2'); the core carries it (FAMILY_COUPLED [i1, i2]) but neither CoreEngine nor the adapter publishes it (NaN).",
           "package": "W6-A2",
           "blockedBy": [
             "P0-MAG",

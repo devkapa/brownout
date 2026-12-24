@@ -78,6 +78,9 @@ pub struct OperatingPoint {
     pub capacitors: Vec<(usize, f64)>,
     /// `(device, i)` for every inductor: its DC winding current.
     pub inductors: Vec<(usize, f64)>,
+    /// SILENT1: `(device, i1, i2)` for every coupled inductor: its DC
+    /// winding currents (classic's `tx:1`, `tx:2`).
+    pub coupled: Vec<(usize, f64, f64)>,
     /// A pseudo-transient point's own carry (its scratch engine's), else
     /// `None`.
     pub carry: Option<Vec<f64>>,
@@ -107,7 +110,7 @@ pub fn outer_regime_iters(requested: Option<f64>) -> usize {
 pub fn dc_program(program: &Program, scale: f64) -> Result<Program, String> {
     let mut devices = Vec::with_capacity(program.devices.len());
     let mut appended = Vec::new();
-    for (index, device) in program.devices.iter().enumerate() {
+    for device in &program.devices {
         match device.kind {
             kinds::CAPACITOR => {
                 let leakage = device.params[2];
@@ -125,9 +128,13 @@ pub fn dc_program(program: &Program, scale: f64) -> Result<Program, String> {
                 }
             }
             kinds::COUPLED_INDUCTOR => {
-                return Err(format!(
-                    "dcop: device {index}: coupled_inductor has no DC program yet"
-                ));
+                // SILENT1: classic's dcSolveMode stamp (coupledInductorModel):
+                // each winding a short through `max(dcr_k, 1e-6)`; the mutual
+                // term is d/dt coupling and stamps nothing. Winding 1 stands
+                // in place (pins a1, b1), winding 2 is appended (a2, b2).
+                let (r1, r2) = coupled_winding_ohms(device);
+                devices.push(as_resistor(device, r1));
+                appended.push(Device { pins: device.pins[2..4].to_vec(), ..as_resistor(device, r2) });
             }
             kinds::VOLTAGE_SOURCE | kinds::CURRENT_SOURCE => {
                 let mut scaled = device.clone();
@@ -146,6 +153,12 @@ pub fn dc_program(program: &Program, scale: f64) -> Result<Program, String> {
         devices,
         carry: program.carry.clone(),
     })
+}
+
+/// A coupled inductor's two DC winding resistances, `max(dcr_k,
+/// MIN_WINDING_OHMS)` (record params `[l1, l2, k, dcr1, dcr2]`).
+fn coupled_winding_ohms(device: &Device) -> (f64, f64) {
+    (device.params[3].max(MIN_WINDING_OHMS), device.params[4].max(MIN_WINDING_OHMS))
 }
 
 fn as_resistor(device: &Device, ohms: f64) -> Device {
@@ -216,6 +229,7 @@ fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
             currents: Vec::new(),
             capacitors: Vec::new(),
             inductors: Vec::new(),
+            coupled: Vec::new(),
             carry: None,
             cycling: true,
         };
@@ -283,6 +297,7 @@ fn ladder(program: &Program, max_outer: usize, from: Method) -> OperatingPoint {
         currents: Vec::new(),
         capacitors: Vec::new(),
         inductors: Vec::new(),
+        coupled: Vec::new(),
         carry: None,
         cycling: false,
     }
@@ -540,6 +555,7 @@ impl Rung {
         let mut currents = all[..program.devices.len()].to_vec();
         let mut capacitors = Vec::new();
         let mut inductors = Vec::new();
+        let mut coupled = Vec::new();
         let mut appended = program.devices.len();
         for (index, device) in program.devices.iter().enumerate() {
             let terminal = || voltages[device.pins[0].node] - voltages[device.pins[1].node];
@@ -559,6 +575,15 @@ impl Rung {
                     }
                     inductors.push((index, winding));
                 }
+                kinds::COUPLED_INDUCTOR => {
+                    let (r1, r2) = coupled_winding_ohms(device);
+                    let across = |k: usize| voltages[device.pins[k].node] - voltages[device.pins[k + 1].node];
+                    let (i1, i2) = (across(0) / r1, across(2) / r2);
+                    // Winding 1 is the element current (classic's updateCurrent).
+                    currents[index] = i1;
+                    appended += 1;
+                    coupled.push((index, i1, i2));
+                }
                 _ => {}
             }
         }
@@ -571,6 +596,7 @@ impl Rung {
             currents,
             capacitors,
             inductors,
+            coupled,
             carry: None,
             cycling: false,
         }
@@ -635,6 +661,7 @@ fn finish_pta(engine: &mut Engine, program: &Program, c: &Counters) -> Operating
         currents,
         capacitors,
         inductors,
+        coupled: Vec::new(),
         carry: Some(carry),
         cycling: false,
     }
@@ -831,17 +858,18 @@ fn unstable_direction(matrix: &[f64], n: usize, g_big: f64) -> Option<Vec<f64>> 
 
 /// Classic `_commitDcOperatingPointState` as a carry block: `live` (the
 /// live engine's own carry) with every capacitor's `[vc]`, every inductor's
-/// `[i]` and every charge kernel's terminal voltages replaced by the point's
+/// `[i]`, every coupled inductor's `[i1, i2]` (SILENT1) and every charge kernel's terminal voltages replaced by the point's
 /// values (a record the live carry lacks is added); everything else (IC
 /// registers, latches, SoC, boards) stays the live engine's. A
 /// pseudo-transient point commits its scratch engine's own records for the
 /// capacitor and inductor families.
 pub fn commit_carry(program: &Program, live: &[f64], op: &OperatingPoint) -> Result<Vec<f64>, String> {
-    use crate::carry::{FAMILY_CAPACITOR, FAMILY_INDUCTOR, FAMILY_KERNEL_CHARGE};
+    use crate::carry::{FAMILY_CAPACITOR, FAMILY_COUPLED, FAMILY_INDUCTOR, FAMILY_KERNEL_CHARGE};
     let records = crate::carry::records(live)?;
     let mut out = Vec::with_capacity(live.len());
     let mut caps: Vec<(usize, f64)> = op.capacitors.clone();
     let mut inds: Vec<(usize, f64)> = op.inductors.clone();
+    let mut pairs: Vec<(usize, f64, f64)> = op.coupled.clone();
     for r in records {
         let mut values = r.values.to_vec();
         match r.family {
@@ -853,6 +881,13 @@ pub fn commit_carry(program: &Program, live: &[f64], op: &OperatingPoint) -> Res
             FAMILY_INDUCTOR => {
                 if let Some(at) = inds.iter().position(|&(d, _)| d == r.device) {
                     values[0] = inds.remove(at).1;
+                }
+            }
+            FAMILY_COUPLED if values.len() >= 2 => {
+                if let Some(at) = pairs.iter().position(|&(d, _, _)| d == r.device) {
+                    let (_, i1, i2) = pairs.remove(at);
+                    values[0] = i1;
+                    values[1] = i2;
                 }
             }
             FAMILY_KERNEL_CHARGE => {
@@ -877,6 +912,9 @@ pub fn commit_carry(program: &Program, live: &[f64], op: &OperatingPoint) -> Res
     }
     for (d, i) in inds {
         crate::carry::push(&mut out, d, FAMILY_INDUCTOR, &[i]);
+    }
+    for (d, i1, i2) in pairs {
+        crate::carry::push(&mut out, d, FAMILY_COUPLED, &[i1, i2]);
     }
     Ok(out)
 }
@@ -1048,6 +1086,38 @@ mod tests {
             assert!(op.converged);
             w0_i(&format!("inductor (dcr {dcr})"), op.inductors[0].1, want);
             w0_i(&format!("elementI (dcr {dcr})"), op.currents[2], want);
+        }
+    }
+
+    /// SILENT1 (d): classic's coupled inductor at DC (model-families.ts
+    /// coupledInductorModel, dcSolveMode): each winding a short through
+    /// `max(dcr_k, 1e-6)`, the mutual term nothing, each winding's current
+    /// `v_k / max(dcr_k, 1e-6)`. 5 V through 1 kohm into each winding: 5 mA
+    /// each, both a1 and a2 at the short's 5 nV; with dcr1 1 kohm winding 1
+    /// takes 2.5 mA at 2.5 V. Before, the DC program refused the kind and the
+    /// pseudo-transient's pinned windings read 5 V across each.
+    #[test]
+    fn coupled_inductor_windings_are_winding_resistance_shorts() {
+        for (dcr1, want1, va1) in [(0.0, 5e-3, 5e-9), (1e3, 2.5e-3, 2.5)] {
+            let p = program(
+                4,
+                vec![
+                    dev(kinds::VOLTAGE_SOURCE, &[1, 0], vec![5.0]),
+                    dev(kinds::RESISTOR, &[1, 2], vec![1e3]),
+                    dev(kinds::RESISTOR, &[1, 3], vec![1e3]),
+                    dev(kinds::COUPLED_INDUCTOR, &[2, 0, 3, 0], vec![1e-3, 4e-3, 0.9, dcr1, 0.0]),
+                ],
+            );
+            let op = operating_point(&p);
+            assert!(op.converged);
+            assert_eq!(op.method, Method::Direct, "dcr1 {dcr1}: the direct rung, not the pseudo-transient");
+            w0_v(&format!("a1 (dcr1 {dcr1})"), op.voltages[2], va1);
+            w0_v(&format!("a2 (dcr1 {dcr1})"), op.voltages[3], 5e-9);
+            w0_i(&format!("elementI, winding 1 (dcr1 {dcr1})"), op.currents[3], want1);
+            assert_eq!(op.coupled.len(), 1);
+            assert_eq!(op.coupled[0].0, 3);
+            w0_i(&format!("winding 1 (dcr1 {dcr1})"), op.coupled[0].1, want1);
+            w0_i(&format!("winding 2 (dcr1 {dcr1})"), op.coupled[0].2, 5e-3);
         }
     }
 
@@ -1444,6 +1514,7 @@ impl crate::snapshot::HeapBytes for OperatingPoint {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.currents, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.capacitors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.inductors, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.coupled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carry, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cycling, w); }
         n
