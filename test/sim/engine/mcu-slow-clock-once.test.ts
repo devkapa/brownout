@@ -6,6 +6,7 @@
  * they showed it rise the same edge toggled it again. Here the solver finds those edges, where the wire crosses the
  * chip's threshold.
  */
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 import { describe, expect, it } from "vitest";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
@@ -110,7 +111,7 @@ describe("a chip clocked by a wire with a capacitor, in trapezoidal mode", () =>
   // The first solve after an edge is 1 ns long. The rule took the charging current in it on into the longer ones, and the
   // wire swung between about 0 and 10 V until the next edge.
   const trapezoidal = (chips: Chip[], edges: Edge[]): SimEngine => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(unoCircuit(chips, edges));
     engine.setIntegrationMethod("trap");
     return engine;
@@ -244,7 +245,7 @@ describe("a chip clocked by a plain wire", () => {
   // Long enough after the board starts for its program to be left alone.
   const edges = [...Array.from({ length: 11 }, () => edge(3, 0, 10000)), ...pulses(0, 203, 50)];
   const run = (circuit: SimCircuit): SimEngine => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit);
     for (let i = 0, steps = Math.ceil(duration(edges) / 1e-3) + 2; i < steps; i++) engine.step(1e-3);
     return engine;
