@@ -3,15 +3,18 @@
  * classic (compile/boards.ts `compileHd44780Kind`, core/src/mcu/avr/hd44780.rs, ics.rs `update_lcds`, CoreEngine
  * `getDisplayState`). The sketch is classic's own hd44780_hello fixture (LiquidCrystal in 4-bit mode on RS D8, E D9,
  * D4-D7: "Hello, World!" on line 1, then an empty loop), on the Uno and the Nano, wired as the Arduino corpus board
- * (RW and V0 on GND, D0-D3 open). Both engines step 100 us; the core's frame `k` is held against classic's `k + 1` (a
- * board edge shows one step late on classic, the ruled MCU lag): the display equal on every pair, levels and currents
- * to W0 (100 uV + 1e-3 |v|, 1 nA + 1e-3 |i|) off the pairs with a net a logic level apart.
+ * (RW and V0 on GND, D0-D3 open). Both engines step 100 us. The controller latches on E's fall, so the display changes
+ * on `physicalStep` of that fall's cycle (edge-steps.ts) on the core; classic's step is written beside each, its
+ * recorded 0.10.0 limit (one step late on some falls outside the 16 steps after the sketch turns the pins to outputs).
+ * Levels and currents hold to W0 (100 uV + 1e-3 |v|, 1 nA + 1e-3 |i|), core frame `k` against classic's `k + 1`, off
+ * the pairs with a net a logic level apart.
  *
  * Fail-first: HD44780_FAILFIRST=1 loads the core with hd44780 out of the implemented kinds; every case then fails.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { expectEdges, physicalStep, traceDrives, type Edge } from "./edge-steps.js";
 import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../src/core/errors.js";
@@ -24,6 +27,44 @@ const KINDS = process.env.HD44780_FAILFIRST ? new Set([...CORE_IMPLEMENTED_KINDS
 const HEX = readFileSync(join(__dirname, "../sim/engine/__fixtures__/hd44780_hello.hex"), "utf8");
 const HELLO = { kind: "hd44780", lines: ["Hello, World!   ", " ".repeat(16)], on: true, cols: 16, rows: 2 };
 const DARK = { kind: "hd44780", lines: [" ".repeat(16), " ".repeat(16)], on: false, cols: 16, rows: 2 };
+
+/** An LCD's display: line 1's text, lit or dark. */
+const view = (text: string, on = true) => ({ ...HELLO, lines: [text.padEnd(16), " ".repeat(16)], on });
+const BLANK = view("", false);
+/** The step of the `n`th fall (from 0) of hd44780_hello's E (D9 = PB1). */
+const DRIVES = traceDrives(HEX, 0.07);
+const eFall = (n: number): number => physicalStep(DRIVES("B1", "fall", n));
+/** The falls that light the display and print each character of "Hello, World!". */
+const HELLO_FALLS = [7, 13, 15, 17, 19, 21, 23, 27, 29, 31, 33, 35, 37];
+/** Classic's recorded steps for the light and the thirteen characters. */
+/** How many characters each of them leaves shown (the space after the comma shows with the W). */
+const SHOWN = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13];
+const CLASSIC_HELLO = [564, 591, 594, 596, 599, 602, 604, 609, 612, 614, 617, 620, 622];
+const helloSteps = (): number[] => HELLO_FALLS.map(eFall);
+const helloEdges = (classic = CLASSIC_HELLO, value: (chars: number) => unknown = (n) => (n < 0 ? BLANK : view("Hello, World!".slice(0, n)))): Edge[] => [
+  [1, 1, value(-1)],
+  ...HELLO_FALLS.map((fall, n): Edge => [eFall(fall), classic[n]!, value(SHOWN[n]!)]),
+];
+
+/** A supply that comes up mid-init, at step 600: the falls that then change the dark garbage, and classic's steps. */
+const LATE_EDGES: Edge[] = [
+  [1, 1, BLANK],
+  ...(
+    [
+      [22, 603, " /"],
+      [24, 606, " / /"],
+      [26, 608, " / / _"],
+      [28, 611, " / / _ o"],
+      [31, 614, " / / _ o  /"],
+      [32, 616, " / / _ o  /o"],
+      [34, 618, " / / _ o  /o o"],
+      [35, 620, " / / _ o  /o oO"],
+      [36, 621, " / / _ o  /o oO/"],
+    ] as const
+  ).map(([fall, classic, text]): Edge => [eFall(fall), classic, view(text, false)]),
+];
+/** A powered LCD whose lines decode nothing, or one that never gets to hear. */
+const SILENT: Edge[] = [[1, 1, BLANK]];
 
 type Board = "arduino_uno" | "arduino_nano";
 type Part = SimCircuit["components"][number];
@@ -131,8 +172,14 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
 const w0V = (got: number, want: number): number => Math.abs(got - want) / (1e-4 + 1e-3 * Math.abs(want));
 const w0I = (got: number, want: number): number => Math.abs(got - want) / (1e-9 + 1e-3 * Math.abs(want));
 
-/** Core frame `k` against classic's `k + 1`, off the pair an edit straddles: the display on every pair, W0 off a net a level apart. */
-function expectAligned(run: Run): void {
+/**
+ * The display (with `also`, `[display, also]`) changes on `edges`' steps on each engine; then core frame `k` against
+ * classic's `k + 1`, off the pair an edit straddles: W0 off a net a level apart. With no `edges`, the display and
+ * `also` are held equal on every such pair instead.
+ */
+function expectAligned(run: Run, edges?: Edge[]): void {
+  const record = (f: Frame): string => (f.also === "[]" ? f.display : `[${f.display},${f.also}]`);
+  if (edges) expectEdges(run.classic.map(record), run.core.map(record), edges);
   const displays: string[] = [];
   let [v, i, compared, where] = [0, 0, 0, ""];
   for (let k = 0; k + 1 < run.core.length; k++) {
@@ -140,8 +187,8 @@ function expectAligned(run: Run): void {
     const o = run.core[k]!;
     // An edit lands on both engines at the same step, so the pair that straddles it is not the board's lag: skipped.
     if (run.edits.includes(k + 2) || run.edits.includes(k + 1)) continue;
-    if (o.display !== c.display) displays.push(`frame ${k}: core ${o.display} classic ${c.display}`);
-    if (o.also !== c.also) displays.push(`frame ${k}: also core ${o.also} classic ${c.also}`);
+    if (!edges && o.display !== c.display) displays.push(`frame ${k}: core ${o.display} classic ${c.display}`);
+    if (!edges && o.also !== c.also) displays.push(`frame ${k}: also core ${o.also} classic ${c.also}`);
     if (Object.entries(c.netV).some(([net, want]) => Math.abs(o.netV[net]! - want) > 1)) continue;
     compared++;
     for (const [net, want] of Object.entries(c.netV)) {
@@ -175,16 +222,22 @@ describe("an HD44780 on a board's pins, core vs classic (W4AVR-38)", () => {
       // 200 ohm across the board's 5V (the Nano's sits a Schottky drop lower).
       expect(run.core.at(-2)!.elementI.LCD1).toBeCloseTo(run.classic.at(-1)!.elementI.LCD1!, 6);
       expect(run.core.at(-1)!.elementI.LCD1).toBeGreaterThan(0.022);
-      expectAligned(run);
+      expectAligned(run, helloEdges());
     });
 
     it(`${kind}: miswired (E on a pin the sketch never drives; RS and D4 swapped), the same display as classic`, () => {
       const run = runBoth(lcdCircuit(kind, { bus: { e: "d10" } }), 0.15);
       expect(shown(run.classic.at(-1)!)).toEqual(DARK);
-      expectAligned(run);
+      expectAligned(run, SILENT);
       const swapped = runBoth(lcdCircuit(kind, { bus: { rs: "d4", d4: "d8" } }), 0.15);
       expect(shown(swapped.classic.at(-1)!)).not.toEqual(HELLO);
-      expectAligned(swapped);
+      expectAligned(swapped, [
+        [1, 1, BLANK],
+        [eFall(0), 502, view("/", false)],
+        [eFall(1), 553, view("//", false)],
+        [eFall(2), 556, view("///", false)],
+        [eFall(7), 564, view("///")],
+      ]);
     });
   }
 
@@ -196,7 +249,7 @@ describe("an HD44780 on a board's pins, core vs classic (W4AVR-38)", () => {
     expect(late.classic[500]!.elementI.LCD1).toBe(0);
     expect(shown(late.classic.at(-1)!)).not.toEqual(HELLO);
     expect(shown(late.classic.at(-1)!)).not.toEqual(DARK);
-    expectAligned(late);
+    expectAligned(late, LATE_EDGES);
     // Printed at 5 V, then an outage and a return: the text comes back on both (classic keeps the DDRAM).
     const outage = runBoth(lcdCircuit("arduino_uno", { supplyV: 5 }), 0.15, [
       { at: 1200, circuit: lcdCircuit("arduino_uno", { supplyV: 0 }) },
@@ -215,14 +268,14 @@ describe("an HD44780 on a board's pins, core vs classic (W4AVR-38)", () => {
     expect(shown(run.classic.at(-1)!)).toEqual(DARK);
     expect(shown(run.core.at(-1)!)).toEqual(DARK);
     expect(run.classic.at(-1)!.elementI.LCD1 ?? 0).toBe(0);
-    expectAligned(run);
+    expectAligned(run, SILENT);
   });
 
   it("the controller is carried across a reload (a resistor added after the text), as classic", () => {
     const run = runBoth(lcdCircuit("arduino_nano"), 0.15, [{ at: 1000, circuit: lcdCircuit("arduino_nano", { extra: true }) }]);
     expect(shown(run.classic[1100]!)).toEqual(HELLO);
     expect(shown(run.core[1100]!)).toEqual(HELLO);
-    expectAligned(run);
+    expectAligned(run, helloEdges());
   });
 
   it("E on a source, or the bus across two boards, declines (topology:hd44780-bus), where classic runs it", () => {
@@ -305,18 +358,27 @@ function eightBitHex(pullUpD0: boolean): string {
   return intelHex(words);
 }
 
+/** The hand-assembled writers' changes: E is D11 (PB3), strobe `n` from 0; the steps are inside classic's 16. */
+function strobeEdges(hex: string, changesAt: Array<[strobe: number, classic: number, text: string, on: boolean]>): Edge[] {
+  const drives = traceDrives(hex, 0.008);
+  return [[1, 1, BLANK], ...changesAt.map(([n, classic, text, on]): Edge => [physicalStep(drives("B3", "fall", n)), classic, view(text, on)])];
+}
+const eightBitEdges = (pullUpD0: boolean, two: string, four: string): Edge[] =>
+  strobeEdges(eightBitHex(pullUpD0), [[1, 10, "", true], [5, 12, two, true], [7, 13, four, true]]);
+const fourBitEdges = (): Edge[] => strobeEdges(fourBitOpenLowHex(), [[0, 10, "O", false], [3, 11, "O", true], [5, 12, "OK", true]]);
+
 describe("W4AVR-42: the HD44780's lines and reload carry, and the cases the port lacked, core vs classic", () => {
   it("8-bit mode: the full byte from D0-D7 on every strobe, as classic", () => {
     const run = runBoth(lcdCircuit("arduino_uno", { bus: EIGHT_BIT, hex: eightBitHex(false) }), 0.01);
     expect(shown(run.classic.at(-1)!)).toEqual({ ...HELLO, lines: ["8BIT" + " ".repeat(12), " ".repeat(16)] });
-    expectAligned(run);
+    expectAligned(run, eightBitEdges(false, "8B", "8BIT"));
   });
 
   it("a data line the sketch leaves INPUT_PULLUP reads its pulled-up volts, as classic's sampled read (not LOW)", () => {
     const run = runBoth(lcdCircuit("arduino_uno", { bus: EIGHT_BIT, hex: eightBitHex(true) }), 0.01);
     // Classic latches D0 HIGH on every byte: "8BIT" shows as "9CIU".
     expect((shown(run.classic.at(-1)!) as { lines: string[] }).lines[0]).toBe("9CIU" + " ".repeat(12));
-    expectAligned(run);
+    expectAligned(run, eightBitEdges(true, "9C", "9CIU"));
   });
 
   for (const rail of ["gnd", "5v"] as const) {
@@ -325,14 +387,14 @@ describe("W4AVR-42: the HD44780's lines and reload carry, and the cases the port
       for (const d of ["d0", "d1", "d2", "d3"]) c.wires.push(wire("U1", rail, "LCD1", d));
       const run = runBoth(c, 0.15);
       expect(shown(run.classic.at(-1)!)).toEqual(HELLO);
-      expectAligned(run);
+      expectAligned(run, helloEdges());
     });
   }
 
   it("E moved to another pin across a reload keeps the controller (classic keys it by component id)", () => {
     const run = runBoth(lcdCircuit("arduino_uno"), 0.2, [{ at: 1500, circuit: lcdCircuit("arduino_uno", { bus: { e: "d10" } }) }]);
     expect(shown(run.classic.at(-1)!)).toEqual(HELLO);
-    expectAligned(run);
+    expectAligned(run, helloEdges());
   });
 
   /** Two LCDs on one bus: LCD1 on the board's 5V, LCD2 on a source at `lcd2V`, listed first when `lcd2First`. */
@@ -351,18 +413,19 @@ describe("W4AVR-42: the HD44780's lines and reload carry, and the cases the port
     const run = runBoth(twoLcds(5), 0.15, [], ["lcd:LCD2"]);
     expect(shown(run.classic.at(-1)!)).toEqual(HELLO);
     expect(JSON.parse(run.classic.at(-1)!.also)).toEqual([HELLO]);
-    expectAligned(run);
+    expectAligned(run, helloEdges(CLASSIC_HELLO, (n) => { const d = n < 0 ? BLANK : view("Hello, World!".slice(0, n)); return [d, [d]]; }));
   });
 
   it("two LCDs on one E never trade controllers across a reload that reorders them, as classic", () => {
     // LCD2 is unpowered (0 V) through the text, so it holds an empty controller; the reload lists it first.
     const run = runBoth(twoLcds(0), 0.2, [{ at: 1500, circuit: twoLcds(0, true) }], ["lcd:LCD2"]);
     expect(shown(run.classic.at(-1)!)).toEqual(HELLO);
-    expectAligned(run);
+    const darkSecond = helloEdges(CLASSIC_HELLO, (n) => [n < 0 ? BLANK : view("Hello, World!".slice(0, n)), [BLANK]]);
+    expectAligned(run, darkSecond);
     // Back up, LCD2 shows what it decoded while dark: nothing (classic's own state for it).
     const powered = runBoth(twoLcds(0), 0.2, [{ at: 1500, circuit: twoLcds(0, true) }, { at: 1800, circuit: twoLcds(5, true) }], ["lcd:LCD2"]);
     expect(shown(powered.classic.at(-1)!)).toEqual(HELLO);
-    expectAligned(powered);
+    expectAligned(powered, darkSecond);
   });
 
   it("an LCD and a servo on one board (the servo's SIG on the LCD's D4) decode alike, as classic", () => {
@@ -373,7 +436,15 @@ describe("W4AVR-42: the HD44780's lines and reload carry, and the cases the port
     const run = runBoth(c, 0.15, [], ["servo:SV1"]);
     expect(shown(run.classic.at(-1)!)).toEqual(HELLO);
     expect(JSON.parse(run.classic.at(-1)!.also)[0].powered).toBe(true);
-    expectAligned(run);
+    // The servo reads D4 (PD4). Its pull-up holds it HIGH through the start-up, so the first fall reads as the longest
+    // pulse; D4's fall 2 is the first one short enough to read as the shortest. Classic watches this board's pins: no
+    // step of its own is late.
+    const d4Fall = physicalStep(DRIVES("D4", "fall", 2));
+    const sv = (n: number, pulseMs: number, targetAngle: number) => [n < 0 ? BLANK : view("Hello, World!".slice(0, n)), [{ pulseMs, targetAngle, powered: true }]];
+    const before = helloEdges(helloSteps(), (n) => sv(n, 2, 180)).filter(([core]) => core < d4Fall);
+    const after = HELLO_FALLS.flatMap((fall, n): Edge[] => (eFall(fall) > d4Fall ? [[eFall(fall), eFall(fall), sv(SHOWN[n]!, 1, 0)]] : []));
+    const lines = SHOWN[before.length - 2]!;
+    expectAligned(run, [...before, [d4Fall, d4Fall, sv(lines, 1, 0)], ...after]);
   });
 });
 
@@ -413,7 +484,7 @@ describe("EDGEIC6c: the HD44780's input pull-ups, core vs classic", () => {
     const c = lcdCircuit("arduino_uno", { bus: FOUR_BIT, hex: fourBitOpenLowHex() });
     const run = runBoth(c, 0.01);
     expect(shown(run.classic.at(-1)!)).toEqual({ ...HELLO, lines: ["OK" + " ".repeat(14), " ".repeat(16)] });
-    expectAligned(run);
+    expectAligned(run, fourBitEdges());
   });
 
   it("a line the board drives LOW sinks the pull-up current through its pin; R/W on GND draws it too", () => {
@@ -429,7 +500,7 @@ describe("EDGEIC6c: the HD44780's input pull-ups, core vs classic", () => {
       const pulls = (5 * (vcc - f.netV[d4]!) + vcc) / r;
       expect((f.elementI.LCD1! - vcc / 200) / pulls, "I(LCD1) past its 200 ohm / the six pull-ups").toBeCloseTo(1, 3);
     }
-    expectAligned(run);
+    expectAligned(run, fourBitEdges());
   });
 
   it("a line on the datum with the LCD's VSS off it still draws its pull-up, from VDD to the datum, as classic", () => {
@@ -446,6 +517,6 @@ describe("EDGEIC6c: the HD44780's input pull-ups, core vs classic", () => {
     for (const f of [run.classic.at(-1)!, run.core.at(-1)!]) expect(f.elementI.LCD1!, "the LCD's supply current").toBeGreaterThan(4.4 / 200);
     // The R/W pull-up (5 V over 40 kohm) is a current the datum-side source carries: it is in classic's I(VB), and the core's.
     expect(run.core.at(-1)!.elementI.VB! - run.classic.at(-1)!.elementI.VB!, "core's I(VB) past classic's").toBeCloseTo(0, 6);
-    expectAligned(run);
+    expectAligned(run, fourBitEdges());
   });
 });

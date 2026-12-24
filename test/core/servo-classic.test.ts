@@ -11,11 +11,17 @@
  * (the core switches at the arrival instant, classic on the step after). Those frames are skipped for currents and
  * levels; every other aligned frame is held to W0 (100 uV + 1e-3 |v|, 1 nA + 1e-3 |i|).
  *
+ * The steps (`servoEdges`): the pulse ends on D9's (PB1) first fall, sketch cycle ~24,595, and is decoded there; a
+ * move then takes (96.64875 - 90) deg at 600 x V / 4.8 deg/s, V the supply volts while it moves, so it arrives that
+ * long after the fall. Each falls on `physicalStep` of its cycle (edge-steps.ts) on the core; classic's step for each
+ * change is written beside it, its recorded 0.10.0 limit.
+ *
  * Fail-first: SERVO_FAILFIRST=1 loads the core with servo out of the implemented kinds; every case then fails.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { expectChanges, physicalStep, traceDrives, type Edge } from "./edge-steps.js";
 import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../src/core/errors.js";
@@ -120,6 +126,48 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
 const w0V = (got: number, want: number): number => Math.abs(got - want) / (1e-4 + 1e-3 * Math.abs(want));
 const w0I = (got: number, want: number): number => Math.abs(got - want) / (1e-9 + 1e-3 * Math.abs(want));
 
+const DRIVES = traceDrives(HEX, 0.004);
+/** The fall that ends the first pulse, and the sketch cycles the move from 90 degrees then takes on `volts`. */
+const FALL = DRIVES("B1", "fall", 0);
+const travel = (volts: number): number => Math.round(((96.64875 - 90) / ((MAX_SPEED * volts) / 4.8)) * 16e6);
+
+/** A servo's record without the shaft and its supply volts: [pulseMs, targetAngle, powered, moving, loadResistance]. */
+const record = (f: Frame): string => JSON.stringify(f.servo && [f.servo.pulseMs, f.servo.targetAngle, f.servo.powered, f.servo.moving, f.servo.loadResistance]);
+const IDLE = 330;
+const rest = (powered: boolean) => [null, 90, powered, false, IDLE];
+const decoded = (powered: boolean, moving = false, load = IDLE) => [1.5369375, 96.64875, powered, moving, load];
+
+/** Each engine's changes: the core's on the physical steps, classic's on its recorded ones. */
+interface Changes {
+  core: Edge[];
+  classic: Edge[];
+  /** Classic's recorded lag on the move's own start (0 or 1 step): the core's shaft at k is held against classic's at k + lag. */
+  lag?: number;
+}
+const both = (rows: Edge[]): Changes => ({ core: rows, classic: rows });
+/** A shaft that never moves: the decode only. */
+const held = (powered: boolean): Changes => both([[1, 1, rest(powered)], [physicalStep(FALL), 15, decoded(powered)]]);
+const UNDRIVEN: Changes = both([[1, 1, rest(true)]]);
+
+/**
+ * The first move at step `h`: decode and start on the fall's step, arrival `travel(volts)` cycles after it. Classic
+ * shows the move over at `[stopped]` with the moving load still on, and drops the load on the step after (its way);
+ * `late` is its decode step, and `loadOn` the step it turns the moving load on where that is after the decode.
+ */
+function moved(load: number, volts: number, classic: { late: number; stopped: number; loadOn?: number }, h = H): Changes {
+  const start = physicalStep(FALL, h);
+  const arrive = physicalStep(FALL + travel(volts), h);
+  const loadOn = classic.loadOn ?? classic.late;
+  const row = (core: number, at: number, value: unknown): Edge => [core, at, value];
+  const coreRows = [row(1, 1, rest(true)), row(start, start, decoded(true, true, load)), row(arrive, arrive, decoded(true))];
+  const classicRows = [row(1, 1, rest(true))];
+  if (loadOn !== classic.late) classicRows.push(row(0, classic.late, decoded(true, true)));
+  classicRows.push(row(0, loadOn, decoded(true, true, load)));
+  if (load !== IDLE) classicRows.push(row(0, classic.stopped, decoded(true, false, load)), row(0, classic.stopped + 1, decoded(true)));
+  else classicRows.push(row(0, classic.stopped, decoded(true)));
+  return { core: coreRows, classic: classicRows, lag: classic.late - start };
+}
+
 /** The steps (indices into a run's frames) at which a servo's load resistance changed from the frame before. */
 function switches(frames: Frame[]): number[] {
   const at: number[] = [];
@@ -148,7 +196,7 @@ interface Worst {
  * maxSpeed * h) on every pair; levels and currents to W0, skipping a pair with a net a logic level apart, the pair that
  * straddles an edit, and the pairs within one step of a load switch on either engine.
  */
-function worstAligned(run: Run): Worst {
+function worstAligned(run: Run, states: boolean, lag: number): Worst {
   const w: Worst = { v: 0, i: 0, angle: 0, state: [], compared: 0, where: "" };
   const near = new Set<number>();
   for (const s of switches(run.classic)) for (const d of [-2, -1, 0, 1]) near.add(s - 1 + d);
@@ -167,12 +215,14 @@ function worstAligned(run: Run): Worst {
       if (!!cs !== !!os) w.state.push(`frame ${k}: servo state core ${!!os} classic ${!!cs}`);
       continue;
     }
-    if (Math.abs(os.pulseMs - cs.pulseMs) > 1e-9 && !(Number.isNaN(os.pulseMs) && Number.isNaN(cs.pulseMs))) w.state.push(`frame ${k}: pulseMs core ${os.pulseMs} classic ${cs.pulseMs}`);
+    if (states) {
+      if (Math.abs(os.pulseMs - cs.pulseMs) > 1e-9 && !(Number.isNaN(os.pulseMs) && Number.isNaN(cs.pulseMs))) w.state.push(`frame ${k}: pulseMs core ${os.pulseMs} classic ${cs.pulseMs}`);
     if (Math.abs(os.targetAngle - cs.targetAngle) > 1e-9) w.state.push(`frame ${k}: target core ${os.targetAngle} classic ${cs.targetAngle}`);
     if (os.powered !== cs.powered) w.state.push(`frame ${k}: powered core ${os.powered} classic ${cs.powered}`);
-    w.angle = Math.max(w.angle, Math.abs(os.angle - cs.angle));
+    }
+    w.angle = Math.max(w.angle, Math.abs(os.angle - run.classic[k + lag]!.servo!.angle));
     if (near.has(k)) continue;
-    if (os.moving !== cs.moving) w.state.push(`frame ${k}: moving core ${os.moving} classic ${cs.moving}`);
+    if (states && os.moving !== cs.moving) w.state.push(`frame ${k}: moving core ${os.moving} classic ${cs.moving}`);
     if (Object.entries(c.netV).some(([net, want]) => Math.abs(o.netV[net]! - want) > 1)) continue;
     w.compared++;
     for (const [net, want] of Object.entries(c.netV)) {
@@ -187,8 +237,12 @@ function worstAligned(run: Run): Worst {
   return w;
 }
 
-function expectAligned(run: Run, maxSpeed = MAX_SPEED): Worst {
-  const w = worstAligned(run);
+function expectAligned(run: Run, edges?: Changes, maxSpeed = MAX_SPEED): Worst {
+  const w = worstAligned(run, !edges, edges?.lag ?? 1);
+  if (edges?.core.length) {
+    expectChanges(run.core.map(record), edges.core, 0, "core: the physical steps");
+    expectChanges(run.classic.map(record), edges.classic, 1, "classic: its recorded steps");
+  }
   expect(w.state.slice(0, 5)).toEqual([]);
   expect(w.angle).toBeLessThanOrEqual(maxSpeed * run.h + 1e-9);
   expect(w.compared).toBeGreaterThan(run.core.length / 2);
@@ -230,12 +284,12 @@ describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
       // The shaft moved once (one switch to the moving load, one back), and the re-measured pulses' jitter never
       // switched it again: the same switches on both engines.
       expect(switches(run.classic).length).toBe(2);
-      expectSameSwitches(run);
       const currents = new Set(run.core.map((f) => f.elementI.SV1!.toPrecision(4)));
       expect([...currents].sort()).toEqual([...new Set(run.classic.map((f) => f.elementI.SV1!.toPrecision(4)))].sort());
       expect(Math.max(...run.core.map((f) => f.elementI.SV1!))).toBeGreaterThan(0.1); // moving: ~154 mA
       expect(run.core.at(-2)!.elementI.SV1).toBeCloseTo(run.classic.at(-1)!.elementI.SV1!, 6); // idle: ~15 mA
-      expectAligned(run);
+      const [volts, stopped] = kind === "arduino_uno" ? [4.917, 123] : [4.669, 129];
+      expectAligned(run, moved(32, volts, { late: 15, stopped }));
     });
 
     it(`${kind}: below 4.5 V the servo is unpowered: the target decodes, the shaft holds, the load stays idle, as classic`, () => {
@@ -247,16 +301,16 @@ describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
       expect(switches(run.classic)).toEqual([]);
       expect(switches(run.core)).toEqual([]);
       expect(run.core.at(-2)!.elementI.SV1).toBeCloseTo(4 / 330, 6);
-      expectAligned(run);
+      expectAligned(run, held(false));
     });
 
     it(`${kind}: miswired (SIG on a pin the sketch never drives, or VPLUS on a dead 0 V rail), nothing moves, as classic`, () => {
-      for (const c of [servoCircuit(kind, { sig: "d8" }), servoCircuit(kind, { supplyV: 0 })]) {
+      for (const [c, edges] of [[servoCircuit(kind, { sig: "d8" }), UNDRIVEN], [servoCircuit(kind, { supplyV: 0 }), held(false)]] as const) {
         const run = runBoth(c, 0.1);
         expect(switches(run.classic)).toEqual([]);
         expect(switches(run.core)).toEqual([]);
         expect(run.classic.at(-1)!.servo?.moving ?? false).toBe(false);
-        expectAligned(run);
+        expectAligned(run, edges);
       }
     });
   }
@@ -278,7 +332,13 @@ describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
       expect(step).toBeLessThanOrEqual(MAX_SPEED * H * 1.6);
     }
     expectSameSwitches(run);
-    expectAligned(run);
+    // The pulse is decoded unpowered on the fall's step, and the supply comes back with the edit at step 1000. The
+    // move's own steps are not a drive's, so they stay with expectSameSwitches above.
+    const power = (f: Frame): string => JSON.stringify(f.servo && [f.servo.pulseMs, f.servo.targetAngle, f.servo.powered]);
+    const restored: Edge[] = [[1, 1, [null, 90, false]], [physicalStep(FALL), 15, [1.5369375, 96.64875, false]], [1000, 1000, [1.5369375, 96.64875, true]]];
+    expectChanges(run.core.map(power), restored, 0, "core: the physical steps");
+    expectChanges(run.classic.map(power), restored, 1, "classic: its recorded steps");
+    expectAligned(run, both([]));
   });
 
   it("SIG on no board pin, or on two boards' pins, declines (topology:servo-sig), where classic runs it", () => {
@@ -320,14 +380,14 @@ describe("W4AVR-42: the servo's load, its snap at the run's h and its unpowered 
       const loads = (frames: Frame[]): number[] => [...new Set(frames.map((f) => f.servo!.loadResistance))].sort((a, b) => a - b);
       expect(loads(run.core)).toEqual(loads(run.classic));
       expect(switches(run.classic).length).toBe(movingCurrent === 0 ? 0 : 2);
-      expectSameSwitches(run);
       // Mid-move (the shaft travels from step ~17 to ~125): the moving draw, core frame k against classic k + 1.
       const want = run.classic[61]!.elementI.SV1!;
       const supply = run.classic[61]!.servo!.supplyVoltage;
       const r = movingCurrent === undefined ? 4.8 / 0.15 : movingCurrent === 0 ? 330 : 4.8 / movingCurrent;
       expect(want).toBeCloseTo(supply / r, 6);
       expect(w0I(run.core[60]!.elementI.SV1!, want)).toBeLessThanOrEqual(1);
-      expectAligned(run);
+      const [load, volts, stopped] = movingCurrent === undefined ? [32, 4.917, 123] : movingCurrent === 0 ? [330, 4.975, 122] : [480, 4.977, 122];
+      expectAligned(run, moved(load, volts, { late: 15, stopped }));
     });
   }
 
@@ -341,16 +401,31 @@ describe("W4AVR-42: the servo's load, its snap at the run's h and its unpowered 
     it(`h ${h}: servo_precision's move and its pulses' jitter switch the load as classic's`, () => {
       const run = runBoth(servoCircuit("arduino_uno"), 0.1, [], h);
       expect(switches(run.classic).length).toBe(2);
-      expectSameSwitches(run);
-      expectAligned(run);
+      // At 5e-5 the fall is past classic's 16 steps: it decodes a step late, and loads a step after that.
+      const classic = h === 2e-4 ? { late: 7, stopped: 61 } : { late: 32, loadOn: 33, stopped: 248 };
+      expectAligned(run, moved(32, 4.917, classic, h));
     });
 
     it(`h ${h}: at ${fast} deg/s the move is ${fastSwitches ? "two steps, switching" : "one step, snapped"}, as classic`, () => {
       const run = runBoth(servoCircuit("arduino_uno", { params: { maxSpeedDegPerSecond: fast } }), 0.05, [], h);
       expect(switches(run.classic).length).toBe(fastSwitches);
-      expectSameSwitches(run);
       expect(run.core.at(-2)!.servo!.angle).toBeCloseTo(run.classic.at(-1)!.servo!.angle, 9);
-      expectAligned(run, fast * 1.04);
+      if (!fastSwitches) {
+        expectSameSwitches(run);
+        expectAligned(run, undefined, fast * 1.04);
+        return;
+      }
+      // 6.64875 deg at 90,000 x 4.917 / 4.8 deg/s: 72 us, the next step. Classic decodes and loads a step late each.
+      const start = physicalStep(FALL, h);
+      const arrive = physicalStep(FALL + Math.round(((96.64875 - 90) / ((fast * 4.917) / 4.8)) * 16e6), h);
+      expectAligned(
+        run,
+        {
+          core: [[1, 1, rest(true)], [start, 0, decoded(true, true, 32)], [arrive, 0, decoded(true)]],
+          classic: [[0, 1, rest(true)], [0, 32, decoded(true, true)], [0, 33, decoded(true, false, 32)], [0, 34, decoded(true)]],
+        },
+        fast * 1.04,
+      );
     });
   }
 
@@ -364,7 +439,7 @@ describe("W4AVR-42: the servo's load, its snap at the run's h and its unpowered 
       }
       expect(run.classic.at(-1)!.elementI.SV1).toBeCloseTo(supplyV / 330, 9);
       expect(run.classic.at(-1)!.servo).toMatchObject({ powered: false, moving: false });
-      expectAligned(run);
+      expectAligned(run, held(false));
     });
   }
 });

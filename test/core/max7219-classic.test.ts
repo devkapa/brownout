@@ -3,15 +3,18 @@
  * core against classic (compile/boards.ts `compileMax7219Kind`, core/src/mcu/avr/max7219.rs, ics.rs `update_mxs`,
  * CoreEngine `getDisplayState`). The sketch is classic's own max7219_frame fixture (DIN D11, CLK D13, CS D10: display
  * test off, no decode, scan limit 7, intensity 8, normal operation, then eight rows, then an empty loop), on the Uno
- * and the Nano, wired as the Arduino corpus board. Both engines step 100 us; the core's frame `k` is held against
- * classic's `k + 1` (a board edge shows one step late on classic, the ruled MCU lag): the display equal on every pair,
- * levels and currents to W0 (100 uV + 1e-3 |v|, 1 nA + 1e-3 |i|) off the pairs with a net a logic level apart.
+ * and the Nano, wired as the Arduino corpus board. Both engines step 100 us. The chip latches a command on CS's rise
+ * (D10 = PB2), so the display changes on `physicalStep` of that rise's cycle (edge-steps.ts) on the core; classic's
+ * step is written beside each, its recorded 0.10.0 limit (one step late on some rises outside the 16 steps after the
+ * sketch turns the pins to outputs). Levels and currents hold to W0 (100 uV + 1e-3 |v|, 1 nA + 1e-3 |i|), core frame
+ * `k` against classic's `k + 1`, off the pairs with a net a logic level apart.
  *
  * Fail-first: MAX7219_FAILFIRST=1 loads the core with max7219 out of the implemented kinds; every case then fails.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { expectEdges, physicalStep, traceDrives, type Edge } from "./edge-steps.js";
 import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../src/core/errors.js";
@@ -25,6 +28,23 @@ const HEX = readFileSync(join(__dirname, "../sim/engine/__fixtures__/max7219_fra
 const ROWS = [0x3c, 0x42, 0x99, 0, 0, 0, 0, 0x81];
 const FRAME = { kind: "max7219", rows: ROWS, intensity: 8, on: true };
 const RESET = { kind: "max7219", rows: [0, 0, 0, 0, 0, 0, 0, 0], intensity: 0, on: false };
+
+/** The step of the sketch's `n`th CS rise (from 0). */
+const DRIVES = traceDrives(HEX, 0.004);
+const csRise = (n: number): number => physicalStep(DRIVES("B2", "rise", n));
+const shows = (rows: number[], intensity: number, on = true) => ({ kind: "max7219", rows: [...rows, ...Array<number>(8 - rows.length).fill(0)], intensity, on });
+/** max7219_frame on a powered chip: [core step, classic's recorded step, the display from then on]. */
+const FRAME_EDGES: Edge[] = [
+  [1, 1, RESET],
+  [csRise(1), 2, shows([], 0)],
+  [csRise(4), 10, shows([], 8)],
+  [csRise(6), 15, shows([60], 8)],
+  [csRise(7), 18, shows([60, 66], 8)],
+  [csRise(8), 20, shows([60, 66, 153], 8)],
+  [csRise(9), 23, FRAME],
+];
+/** A chip that never decodes anything. */
+const SILENT: Edge[] = [[1, 1, RESET]];
 
 type Board = "arduino_uno" | "arduino_nano";
 type Part = SimCircuit["components"][number];
@@ -117,8 +137,12 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
 const w0V = (got: number, want: number): number => Math.abs(got - want) / (1e-4 + 1e-3 * Math.abs(want));
 const w0I = (got: number, want: number): number => Math.abs(got - want) / (1e-9 + 1e-3 * Math.abs(want));
 
-/** Core frame `k` against classic's `k + 1`, off the pair an edit straddles: the display on every pair, W0 off a net a level apart. */
-function expectAligned(run: Run): void {
+/**
+ * The display changes on `edges`' steps on each engine; then core frame `k` against classic's `k + 1`, off the pair an
+ * edit straddles: W0 off a net a level apart. With no `edges`, the display is held equal on every such pair instead.
+ */
+function expectAligned(run: Run, edges?: Edge[]): void {
+  if (edges) expectEdges(run.classic.map((f) => f.display), run.core.map((f) => f.display), edges);
   const displays: string[] = [];
   let [v, i, compared, where] = [0, 0, 0, ""];
   for (let k = 0; k + 1 < run.core.length; k++) {
@@ -126,7 +150,7 @@ function expectAligned(run: Run): void {
     const o = run.core[k]!;
     // An edit lands on both engines at the same step, so the pair that straddles it is not the board's lag: skipped.
     if (run.edits.includes(k + 2) || run.edits.includes(k + 1)) continue;
-    if (o.display !== c.display) displays.push(`frame ${k}: core ${o.display} classic ${c.display}`);
+    if (!edges && o.display !== c.display) displays.push(`frame ${k}: core ${o.display} classic ${c.display}`);
     if (Object.entries(c.netV).some(([net, want]) => Math.abs(o.netV[net]! - want) > 1)) continue;
     compared++;
     for (const [net, want] of Object.entries(c.netV)) {
@@ -160,16 +184,16 @@ describe("a MAX7219 on a board's pins, core vs classic (W4AVR-39)", () => {
       // 150 ohm across the board's 5V (the Nano's sits a Schottky drop lower).
       expect(run.core.at(-2)!.elementI.MX1).toBeCloseTo(run.classic.at(-1)!.elementI.MX1!, 6);
       expect(run.core.at(-1)!.elementI.MX1).toBeGreaterThan(0.03);
-      expectAligned(run);
+      expectAligned(run, FRAME_EDGES);
     });
 
     it(`${kind}: miswired (CS on a pin the sketch never drives; DIN and CLK swapped), the same display as classic`, () => {
       const run = runBoth(mxCircuit(kind, { bus: { cs: "d9" } }), 0.03);
       expect(shown(run.classic.at(-1)!)).toEqual(RESET);
-      expectAligned(run);
+      expectAligned(run, SILENT);
       const swapped = runBoth(mxCircuit(kind, { bus: { din: "d13", clk: "d11" } }), 0.03);
       expect(shown(swapped.classic.at(-1)!)).not.toEqual(FRAME);
-      expectAligned(swapped);
+      expectAligned(swapped, SILENT);
     });
   }
 
@@ -180,7 +204,7 @@ describe("a MAX7219 on a board's pins, core vs classic (W4AVR-39)", () => {
     expect(late.classic[50]!.elementI.MX1).toBe(0);
     expect(late.core[50]!.elementI.MX1).toBe(0);
     expect(shown(late.classic.at(-1)!)).toEqual(RESET);
-    expectAligned(late);
+    expectAligned(late, SILENT);
     // Written at 5 V, then an outage and a return: the raw rows dark, then the frame again (classic keeps the registers).
     const outage = runBoth(mxCircuit("arduino_uno", { supplyV: 5 }), 0.03, [
       { at: 100, circuit: mxCircuit("arduino_uno", { supplyV: 0 }) },
@@ -200,14 +224,14 @@ describe("a MAX7219 on a board's pins, core vs classic (W4AVR-39)", () => {
     expect(shown(run.core.at(-1)!)).toEqual(RESET);
     expect(run.classic.at(-1)!.elementI.MX1 ?? 0).toBe(0);
     expect(run.core.at(-1)!.elementI.MX1 ?? 0).toBe(0);
-    expectAligned(run);
+    expectAligned(run, SILENT);
   });
 
   it("the registers are carried across a reload (a resistor added after the frame), as classic", () => {
     const run = runBoth(mxCircuit("arduino_nano"), 0.03, [{ at: 100, circuit: mxCircuit("arduino_nano", { extra: true }) }]);
     expect(shown(run.classic[150]!)).toEqual(FRAME);
     expect(shown(run.core[150]!)).toEqual(FRAME);
-    expectAligned(run);
+    expectAligned(run, FRAME_EDGES);
   });
 
   it("CS on a source, DIN on a second board, or CLK open, declines (topology:max7219-bus), where classic runs it", () => {
