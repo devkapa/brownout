@@ -1830,11 +1830,29 @@ impl PartitionedSolver {
         self.stepped.trail = trail;
     }
 
-    /// When stepped device `i`'s integral crosses its latch on the drive its
-    /// pending trial ends with (the first of its stepped partitions with
-    /// one), from where it stands, and that trial's end; `None` without a
-    /// pending trial. Writes nothing.
-    fn pending_latch(&mut self, i: usize, now: f64) -> Option<(f64, f64)> {
+    /// W3R6 item 2: the earliest event stepped device `i` schedules: its
+    /// latch (ruling R71 (b), `next_latch`), and for a regime kernel its
+    /// thermal shutdown or restart, a stamp (its forced regime) that takes
+    /// effect at its crossing inside the host step, not at the step's end.
+    fn stepped_next(&self, i: usize) -> Option<(f64, SlowEventKind)> {
+        let dev = self.slow_model.devs[i].device;
+        let latch = self.slow.next_latch(dev);
+        let shut = self.slow.thermal(dev).filter(|_| devices::kernel::is_regime_kind(self.slow_model.devs[i].kind)).and_then(|th| {
+            let kind = if th.shutdown { SlowEventKind::ShutdownRestart } else { SlowEventKind::ShutdownTrip };
+            th.shutdown_time().map(|t| (t, kind))
+        });
+        match (latch, shut) {
+            (Some(a), Some(b)) => Some(if b.0 < a.0 { b } else { a }),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// When stepped device `i`'s integral crosses its latch (or, for a regime
+    /// kernel, its temperature its shutdown or restart: `stepped_next`) on
+    /// the drive its pending trial ends with (the first of its stepped
+    /// partitions with one), from where it stands, with what crosses there,
+    /// and that trial's end; `None` without a pending trial. Writes nothing.
+    fn pending_latch(&mut self, i: usize, now: f64) -> Option<(f64, Option<SlowEventKind>, f64)> {
         let _ = now;
         let dev = self.slow_model.devs[i].device;
         let c = self.slow_model.devs[i].parts.iter().filter(|&&p| self.partition_kinds[p] == PartitionKind::Stepped).find_map(|&p| self.stepped.pending_end(p, &self.voltages))?;
@@ -1860,11 +1878,24 @@ impl PartitionedSolver {
             }
             _ => None,
         };
-        let t = match (stress, trip) {
-            (Some(a), Some(b)) => a.min(b),
-            (a, b) => a.or(b).unwrap_or(f64::INFINITY),
+        // W3R6: the backward rule holds the step's end power over it.
+        let shut = match (drives.power, self.slow.thermal(dev)) {
+            (Some(power), Some(th)) if devices::kernel::is_regime_kind(self.slow_model.devs[i].kind) => {
+                let mut th = *th;
+                th.close(c.t0);
+                th.drive = power;
+                let kind = if th.shutdown { SlowEventKind::ShutdownRestart } else { SlowEventKind::ShutdownTrip };
+                th.shutdown_time().map(|t| (t, kind))
+            }
+            _ => None,
         };
-        Some((t, c.t1))
+        let mut best: Option<(f64, SlowEventKind)> = None;
+        for cand in [stress.map(|t| (t, SlowEventKind::StressLatch)), trip.map(|t| (t, SlowEventKind::PtcTrip)), shut].into_iter().flatten() {
+            if best.is_none_or(|(b, _)| cand.0 < b) {
+                best = Some(cand);
+            }
+        }
+        Some((best.map_or(f64::INFINITY, |b| b.0), best.map(|b| b.1), c.t1))
     }
 
     /// The start of the step a stepped device's visit at `now` closes over
@@ -2018,10 +2049,11 @@ impl PartitionedSolver {
         // Ruling R71 (b): a stepped device's latch is scheduled from the drive
         // its step ended with, so it fires where its stress crosses inside the
         // step that follows; at the end of a step it crossed in, it latches at
-        // that commit. It schedules nothing else between steps.
+        // that commit. It schedules nothing else between steps, but a regime
+        // kernel's thermal shutdown or restart (`stepped_next`).
         if backward && (wrote || force) {
             let token = self.sw().bump_token(dev);
-            if let Some((t, _)) = self.slow.next_latch(dev) {
+            if let Some((t, _)) = self.stepped_next(i) {
                 self.pending_schedule.push((t, EventKind::Slow { device: DeviceId(dev as u32), token: token & !crate::events::SLOW_ANCHOR }));
             }
         }
@@ -2251,7 +2283,13 @@ impl PartitionedSolver {
             }
             SlowEventKind::ShutdownTrip | SlowEventKind::ShutdownRestart => {
                 self.sw().thermal_mut(dev).expect("a shutdown needs a thermal entry").fire_shutdown(now);
-                self.slow_scratch.revisit.push(i as u32);
+                // W3R5 item 3: a regime kernel's shutdown is a stamp (its
+                // forced regime), its partitions re-seeded at the trip.
+                if devices::kernel::is_regime_kind(self.slow_model.devs[i].kind) {
+                    self.stamp_changed(i, now, true);
+                } else {
+                    self.slow_scratch.revisit.push(i as u32);
+                }
             }
             SlowEventKind::PtcTrip => {
                 let e = self.sw().ptc_mut(dev).expect("a trip needs a PTC");
@@ -2329,6 +2367,15 @@ impl PartitionedSolver {
         let law_gen = self.slow.law_gen(dev);
         if let Some(c) = sd.channel {
             self.apply_channel_stamp(i, c, clear_caches);
+            return;
+        }
+        // W3R5 item 3: a regime kernel's thermal shutdown is a forced regime
+        // (classic's `thermalShutdown ? 3`), in the program-wide copy (KCL,
+        // readouts, the thermal drive) and every stepped shape holding it.
+        if devices::kernel::is_regime_kind(kind) {
+            let on = self.slow.thermal(dev).is_some_and(|t| t.shutdown);
+            self.kernels.set_shutdown(dev as u32, on);
+            self.stepped.set_shutdown(dev as u32, on);
             return;
         }
         match kind {
@@ -3832,7 +3879,7 @@ impl PartitionedSolver {
         }
         let Some(i) = self.slow_index(dev) else { return Ok(Vec::new()) };
         let stepped = self.slow_model.devs[i].class == Class::Stepped;
-        let next = if stepped { self.slow.next_latch(dev) } else { self.slow.next_event(dev) };
+        let mut next = if stepped { self.stepped_next(i) } else { self.slow.next_event(dev) };
         if let (true, Some(_)) = (stepped, next) {
             // The latch was predicted from the drive the last committed step
             // ended with, held forward. The step now running decides: its
@@ -3843,8 +3890,9 @@ impl PartitionedSolver {
             // held past the CC exit, latched at 15.0 ms where by hand its
             // damage tops out at 22.8 of 24).
             match self.pending_latch(i, now) {
-                Some((t, _)) if is_due(t, now) => {}
-                Some((t, end)) if t <= end => {
+                // W3R6: what fires is what the step now running crosses.
+                Some((t, kind, _)) if is_due(t, now) => next = kind.map(|k| (t, k)).or(next),
+                Some((t, _, end)) if t <= end => {
                     let token = self.sw().bump_token(dev);
                     self.pending_schedule.push((t, EventKind::Slow { device: DeviceId(dev as u32), token: token & !crate::events::SLOW_ANCHOR }));
                     return self.finish_slow(now);
@@ -3915,7 +3963,8 @@ impl PartitionedSolver {
 
     /// `bo_engine_records` (C ABI): channel 0 the failures in latch order,
     /// an `output_sag` projected to `now` (point 9, "Record"); 1 the Rust
-    /// warnings in latch order; 2 the tripped PTCs; 3 the latch log, taken.
+    /// warnings in latch order; 2 the tripped PTCs; 3 the latch log, taken; 4 the
+    /// resistor overload stress (W3R7).
     pub(super) fn slow_records(&mut self, channel: u32, now: f64, out: &mut Vec<f64>) -> bool {
         out.clear();
         let push = |out: &mut Vec<f64>, r: &LatchRecord| out.extend([r.device as f64, r.code as f64, r.pin as f64, r.since, r.value, r.limit, r.aux]);
@@ -3948,6 +3997,29 @@ impl PartitionedSolver {
             3 => {
                 for r in self.slow.take_latch_log() {
                     push(out, &r);
+                }
+                true
+            }
+            4 => {
+                // W3R7: classic's `failureStress` for `resistor_overload` (a
+                // rated resistor, potentiometer, trimmer or array channel):
+                // the integrator at `now`, in the threshold's units, only
+                // while above 0 and only for a key that has not latched
+                // (classic deletes the entry at the latch). Read-only.
+                let code = FailureKind::ResistorOverload as u32;
+                for sd in &self.slow_model.devs {
+                    if !matches!(sd.kind, kinds::RESISTOR | kinds::POTENTIOMETER | kinds::TRIMMER) {
+                        continue;
+                    }
+                    let Some(s) = self.slow.stress(sd.device) else { continue };
+                    let (device, pin) = (sd.program_device as u32, sd.channel.map_or(-1, |c| c as i32));
+                    if self.slow.latched().iter().any(|r| r.device == device && r.code == code && r.pin == pin) {
+                        continue;
+                    }
+                    let value = s.value_at(now);
+                    if value > 0.0 {
+                        out.extend([f64::from(device), f64::from(code), f64::from(pin), now, value, s.threshold, 0.0]);
+                    }
                 }
                 true
             }

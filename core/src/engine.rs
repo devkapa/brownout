@@ -844,7 +844,7 @@ impl Engine {
     }
 
     /// `bo_engine_records` (W1g): one channel's records at the current time
-    /// into the engine's buffer. Channels 0-2 commit nothing; collecting
+    /// into the engine's buffer. Channels 0-2 and 4 commit nothing; collecting
     /// channel 3 empties it. `-8` for an unknown channel, which also empties
     /// the buffer.
     pub fn records(&mut self, channel: u32) -> Result<&[f64], BoError> {

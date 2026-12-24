@@ -139,6 +139,10 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // compile/comparators.ts, core/src/devices/comparator.rs and shunt_ref.rs.
   "lm393",
   "tl431",
+  // W3-R: the linear regulators (codes 115 and 116, one regime kernel), compile/regulators.ts,
+  // core/src/devices/regulator.rs.
+  "linear_reg",
+  "lm317",
   // W3-D2, landed and not promoted: the zener and the TVS (codes 37, 38), the breakdown law as a second junction-law
   // form on the same path (compile/diodes.ts, core/src/devices/breakdown.rs).
   "zener_diode",
@@ -293,6 +297,14 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // skeleton, the wave4 cases (the unpowered one included) and ls47's output_sag case. W3-C4: classic's no-supply-return
   // gating (_noSupplyReturnIds: compile/sources.ts, the record's no_return param; wave4's no-return cases).
   "lm393",
+  // W3-R (R174), W3R7: the linear regulators (codes 115, 116). Every gate-1 case that builds one runs on the core and
+  // passes (49 portable; the rest classic-internal or engine-independent), their skeletons pass, the closed forms hold
+  // at six cadences (core/src/solve/w3r_tests.rs), the catalog thermal record trips, cools and restarts within W0's
+  // thermal share of classic (test/core/w3r-thermal.test.ts), and the overload stress reads as classic's
+  // (test/core/w3r-failure-stress.test.ts). The cold start through a series resistance is a registered divergence
+  // (core/README.md, W3R5): there classic is off the physics and the core follows it.
+  "linear_reg",
+  "lm317",
 ]);
 
 /**
@@ -402,6 +414,9 @@ export const CORE_KIND_CODES = {
   // W3-C2: the tl431 has no supply range, so it is outside the 40-89 IC block compile/thermal.ts scans for
   // `vcc_range` (112 and 113 are W3-T2's MOSFETs).
   tl431: 114,
+  // W3-R: the linear regulators, one regime kernel; no supply range, so outside the IC block.
+  linear_reg: 115,
+  lm317: 116,
   // Board parts (block 95-99, under the boards' 100), W4AVR-30: core/src/kinds.rs `DHT`.
   dht: 95,
   // W4AVR-33: core/src/kinds.rs `BMP280`.
@@ -763,6 +778,9 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.mcp6002, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.lm386, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
+  // W3-R: pins `[in, gnd|adj, out, datum]`, params `[vreg, vdropout, iLimit, iq, r_pull]`.
+  [CORE_KIND_CODES.linear_reg, { pins: 5, pinsMax: 5, params: 5, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.lm317, { pins: 5, pinsMax: 5, params: 5, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],
   [CORE_KIND_CODES["74ls04"], icShape(12, 6, 1)],

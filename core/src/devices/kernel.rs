@@ -35,6 +35,7 @@ use crate::solve::{pin_voltage, Bnd, DynPin};
 use crate::devices::comparator::Lm393;
 use crate::devices::shunt_ref::Tl431;
 use crate::devices::opamp::OpAmp;
+use crate::devices::regulator::Regulator;
 
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
@@ -86,6 +87,14 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     const DYNAMIC: bool;
     /// 1 = smooth; more = a regime device (D-K 1.5, package G).
     const REGIMES: u8;
+    /// W3-R2: classic re-selects this kind's regime inside each Newton solve
+    /// (per-solve active sets, w3-classic-semantics 1.4): its flips are taken
+    /// over the whole step that proposed them, never located
+    /// ([`within_solve`](Self::within_solve) filters them).
+    const ACTIVE_SETS: bool = false;
+    /// W3R5 item 3: the regime a thermal shutdown forces (classic's
+    /// `thermalShutdown ? 3`); `None`: the kind has no shutdown regime.
+    const SHUTDOWN: Option<u8> = None;
     /// Committed state: regime latch, held temperature (W1g's `T_hold`).
     type State: Copy + Default + std::fmt::Debug + PartialEq;
     /// Terminal count, pins then internal unknowns.
@@ -129,6 +138,24 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
         None
     }
     fn commit(&self, _v: &[f64], _st: &mut Self::State, _regime: u8) {}
+    /// W3-R2: classic's per-solve active sets (w3-classic-semantics 1.4) for
+    /// a kind whose regime classic re-selects inside one Newton solve: the
+    /// regime taken when [`regime_of`](Self::regime_of) proposes `to` from
+    /// `now` at one of an instant's re-solves (`regime_instant`, the
+    /// analogue of classic's iterates after the first), `seen` the regimes
+    /// held at that instant so far (bit `r` for regime `r`, the trial's own
+    /// regime first) and `first` true for the trial end's own proposal
+    /// (classic's first selection, from its second iterate). Returning
+    /// `now` refuses the flip. Default: every flip is taken.
+    fn within_solve(&self, _first: bool, _seen: u32, _now: u8, to: u8) -> u8 {
+        to
+    }
+    /// W3R5 item 3: the device's thermal drive at its terminal voltages `v`
+    /// under `regime`, where classic's formula is not `sum v_k i_k` (the
+    /// regulators: SE:8213); `None` takes that sum (N11 item 2, D-K 1.3).
+    fn power(&self, _v: &[f64], _st: &Self::State, _regime: u8) -> Option<f64> {
+        None
+    }
     /// `k` with `|f''| <= k |f'|` (the hub's curvature band); `None` keeps
     /// `NARROWEST_BAND` (R120 question 9 (a)).
     fn curvature(&self, _v: &[f64]) -> Option<f64> {
@@ -201,6 +228,10 @@ pub(crate) struct Placed<K: DeviceKernel> {
     pub k: K,
     pub state: K::State,
     pub regime: u8,
+    /// W3R5 item 3: in thermal shutdown (the slow layer's flag, set by
+    /// `apply_stamp`): the regime is [`DeviceKernel::SHUTDOWN`]'s, no law
+    /// proposes another, and the device heats by 0.
+    pub forced: bool,
     /// W3-G2: a regime ping-pong's hold (D-K 1.5, as the F5/R113 duty
     /// holds a chip at its power edge): every evaluation is Filippov's
     /// average `(1 - duty) eval(regime) + duty eval(duty_to)`; 0 when free.
@@ -242,7 +273,7 @@ impl<K: DeviceKernel> Placed<K> {
         for (slot, pin) in pins.iter_mut().zip(&device_rec.pins) {
             *slot = resolve(pin.node);
         }
-        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0, duty: 0.0, duty_to: 0 }
+        Placed { device: device as u32, pins, k, state: K::State::default(), regime: 0, forced: false, duty: 0.0, duty_to: 0 }
     }
 
     /// The law's evaluation in `regime`, under the hold's duty when one holds
@@ -631,11 +662,23 @@ impl<K: DeviceKernel> Placed<K> {
     /// W3-G: the regime the law takes at the iterate `x` from the held one
     /// ([`DeviceKernel::regime_of`]).
     pub(crate) fn regime_at(&self, x: &[f64], bnd: &Bnd) -> u8 {
-        if self.duty > 0.0 {
+        if self.duty > 0.0 || self.forced {
             return self.regime;
         }
         let v = self.voltages(x, bnd);
         self.k.regime_of(&v[..K::T], &self.state, self.regime)
+    }
+
+    /// W3-R2: the regime taken for a proposed flip to `to` inside one
+    /// instant ([`DeviceKernel::within_solve`]); a held device takes it.
+    pub(crate) fn admit(&self, first: bool, seen: u32, to: u8) -> u8 {
+        if self.forced {
+            return self.regime;
+        }
+        if self.duty > 0.0 {
+            return to;
+        }
+        self.k.within_solve(first, seen, self.regime, to)
     }
 
     /// W3-G2: the regime the law takes at `x` from `from` (the hold's
@@ -970,6 +1013,8 @@ pub(crate) enum KernelFamily {
     Tl431,
     /// W3-O: the lm358, mcp6002 and lm386 (smooth, one family).
     OpAmp,
+    /// W3-R: `linear_reg` and `lm317`, one regime kernel (`devices::regulator`).
+    Regulator,
 }
 
 impl Clone for KernelFamily {
@@ -1031,6 +1076,7 @@ pub(crate) struct KernelSet {
     pub lm393: Shared<[Placed<Lm393>]>,
     pub tl431: Shared<[Placed<Tl431>]>,
     pub opamp: Shared<[Placed<OpAmp>]>,
+    pub regulators: Shared<[Placed<Regulator>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -1055,6 +1101,7 @@ macro_rules! for_each_kernel {
         for $p in _set.lm393.iter() $body
         for $p in _set.tl431.iter() $body
         for $p in _set.opamp.iter() $body
+        for $p in _set.regulators.iter() $body
     }};
 }
 
@@ -1081,6 +1128,7 @@ macro_rules! for_each_regime_mut {
         regime_family_mut(&mut _set.lm393, |$p| $body);
         regime_family_mut(&mut _set.tl431, |$p| $body);
         regime_family_mut(&mut _set.opamp, |$p| $body);
+        regime_family_mut(&mut _set.regulators, |$p| $body);
     }};
 }
 
@@ -1094,6 +1142,16 @@ fn regime_family_mut<K: DeviceKernel>(set: &mut crate::shared::Shared<[Placed<K>
             f(p);
         }
     }
+}
+
+/// Whether `p`'s kind has per-solve active sets (W3-R2).
+#[inline]
+fn shutdown_regime<K: DeviceKernel>(_: &Placed<K>) -> Option<u8> {
+    K::SHUTDOWN
+}
+
+fn active_sets_of<K: DeviceKernel>(_: &Placed<K>) -> bool {
+    K::ACTIVE_SETS
 }
 
 /// Whether `p`'s kind is a regime kind (D-K 1.5).
@@ -1134,6 +1192,7 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         crate::kinds::LM393 => Some(KernelFamily::Lm393),
         crate::kinds::TL431 => Some(KernelFamily::Tl431),
         crate::kinds::LM358 | crate::kinds::MCP6002 | crate::kinds::LM386 => Some(KernelFamily::OpAmp),
+        crate::kinds::LINEAR_REG | crate::kinds::LM317 => Some(KernelFamily::Regulator),
         _ => None,
     }
 }
@@ -1193,6 +1252,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES > 1,
         Some(KernelFamily::Lm393) => Lm393::REGIMES > 1,
         Some(KernelFamily::Tl431) => Tl431::REGIMES > 1,
+        Some(KernelFamily::Regulator) => Regulator::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         Some(KernelFamily::OpAmp) => OpAmp::REGIMES > 1,
         Some(KernelFamily::Mos) => Mos::REGIMES > 1,
@@ -1222,6 +1282,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::TestComparator) => TestComparator::REGIMES,
         Some(KernelFamily::Lm393) => Lm393::REGIMES,
         Some(KernelFamily::Tl431) => Tl431::REGIMES,
+        Some(KernelFamily::Regulator) => Regulator::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
         Some(KernelFamily::OpAmp) => OpAmp::REGIMES,
         Some(KernelFamily::Mos) => Mos::REGIMES,
@@ -1251,6 +1312,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::TestComparator) => TestComparator::DYNAMIC,
         Some(KernelFamily::Lm393) => Lm393::DYNAMIC,
         Some(KernelFamily::Tl431) => Tl431::DYNAMIC,
+        Some(KernelFamily::Regulator) => Regulator::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         Some(KernelFamily::OpAmp) => OpAmp::DYNAMIC,
         Some(KernelFamily::Mos) => Mos::DYNAMIC,
@@ -1281,6 +1343,7 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::TestComparator => Some(TestComparator::T),
         KernelFamily::Lm393 => Some(Lm393::T),
         KernelFamily::Tl431 => Some(Tl431::T),
+        KernelFamily::Regulator => Some(Regulator::T),
         KernelFamily::Bjt => Some(Bjt::T),
         KernelFamily::OpAmp => Some(OpAmp::T),
         KernelFamily::Mos => Some(Mos::T),
@@ -1317,6 +1380,7 @@ fn pin_count(kind: u32) -> usize {
         Some(KernelFamily::Lm393) => Lm393::PINS,
         Some(KernelFamily::Tl431) => Tl431::PINS,
         Some(KernelFamily::OpAmp) => OpAmp::PINS,
+        Some(KernelFamily::Regulator) => Regulator::PINS,
         Some(KernelFamily::Bjt) => Bjt::PINS,
         Some(KernelFamily::Mos) => Mos::PINS,
         None => 0,
@@ -1379,6 +1443,9 @@ impl KernelSet {
         for (i, p) in self.opamp.iter().enumerate() {
             out.push((KernelFamily::OpAmp, i as u32, p.pins[..OpAmp::T].iter().map(|q| q.node).collect()));
         }
+        for (i, p) in self.regulators.iter().enumerate() {
+            out.push((KernelFamily::Regulator, i as u32, p.pins[..Regulator::T].iter().map(|q| q.node).collect()));
+        }
         out
     }
 
@@ -1405,6 +1472,7 @@ impl KernelSet {
             KernelFamily::TestComparator => self.test_comparators[index as usize].terminal_current(t, voltages),
             KernelFamily::Lm393 => self.lm393[index as usize].terminal_current(t, voltages),
             KernelFamily::Tl431 => self.tl431[index as usize].terminal_current(t, voltages),
+            KernelFamily::Regulator => self.regulators[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
             KernelFamily::OpAmp => self.opamp[index as usize].terminal_current(t, voltages),
             KernelFamily::Mos => self.moss[index as usize].terminal_current(t, voltages),
@@ -1470,7 +1538,7 @@ impl KernelSet {
             if p.device as usize == device {
                 let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
                 let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
-                out = Some((0..p.t()).map(|t| v[t] * e.i[t]).sum());
+                out = Some(if p.forced { 0.0 } else { p.k.power(&v[..p.t()], &p.state, p.regime).unwrap_or_else(|| (0..p.t()).map(|t| v[t] * e.i[t]).sum()) });
             }
         });
         out
@@ -1980,6 +2048,29 @@ impl KernelSet {
         });
     }
 
+    /// W3R5 item 3: device `device`'s thermal shutdown flag `on` (a pure
+    /// function of the slow state: `apply_stamp`). On, it is held in its
+    /// kind's [`DeviceKernel::SHUTDOWN`] regime; off, it keeps that regime
+    /// until its law takes it out (classic's restart: `reg` was committed 3,
+    /// and `regulatorRegime` leaves OFF by the headroom). Whether the flag
+    /// changed here.
+    pub(crate) fn set_shutdown(&mut self, device: u32, on: bool) -> bool {
+        #[allow(unused_mut)]
+        let mut changed = false;
+        for_each_regime_mut!(self, p => {
+            if p.device == device && p.forced != on {
+                if let Some(r) = shutdown_regime(p) {
+                    if on {
+                        (p.regime, p.duty, p.duty_to) = (r, 0.0, 0);
+                    }
+                    p.forced = on;
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+
     /// W3-G: every regime device's signed boundary distances at the iterate
     /// `x`, `SWITCHING_MAX` per device in set order.
     pub(crate) fn switching_at(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<f64>) {
@@ -2010,6 +2101,32 @@ impl KernelSet {
                 }
             }
         });
+    }
+
+    /// W3-R2: `to` filtered by `device`'s per-solve active set
+    /// ([`DeviceKernel::within_solve`]); `to` for a device not in the set.
+    pub(crate) fn admit(&self, device: u32, first: bool, seen: u32, to: u8) -> u8 {
+        #[allow(unused_mut)]
+        let mut out = to;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = p.admit(first, seen, to);
+            }
+        });
+        out
+    }
+
+    /// W3-R2: whether `device` is of a kind with per-solve active sets
+    /// ([`DeviceKernel::ACTIVE_SETS`]).
+    pub(crate) fn active_sets(&self, device: u32) -> bool {
+        #[allow(unused_mut)]
+        let mut out = false;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = active_sets_of(p);
+            }
+        });
+        out
     }
 
     /// W3-G: `(device, regime)` for every regime device whose law at the
@@ -2053,6 +2170,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         lm393: Vec<Placed<Lm393>>,
         tl431: Vec<Placed<Tl431>>,
         opamp: Vec<Placed<OpAmp>>,
+        regulators: Vec<Placed<Regulator>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -2080,14 +2198,15 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_device(device), &resolve)),
                 Some(KernelFamily::Tl431) => v.tl431.push(Placed::new(d, device, Tl431::from_params(&device.params), &resolve)),
                 Some(KernelFamily::OpAmp) => v.opamp.push(Placed::new(d, device, OpAmp::from_params(device.kind, &device.params), &resolve)),
+                Some(KernelFamily::Regulator) => v.regulators.push(Placed::new(d, device, Regulator::from_params(&device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into(), regulators: v.regulators.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into(), regulators: v.regulators.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2748,7 +2867,7 @@ mod tests {
             pins[1] = DynPin { local: Some(0), node: 2 };
             pins
         };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 50.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let (mut new, old) = ([0.0], [49.4]);
@@ -2773,7 +2892,7 @@ mod tests {
         let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 0.0];
         let bnd = Bnd::new(&voltages);
         let cases = [
@@ -2813,7 +2932,7 @@ mod tests {
         let k = TestCharge { c: 0.0, law: None, c1, skew: 0.0, cg: 0.0, skew_w: 0.0, datum: false };
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         pins[0] = DynPin { local: Some(0), node: 1 };
-        let p = Placed { device: 0, pins, k, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+        let p = Placed { device: 0, pins, k, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
         let voltages = [0.0, 0.0];
         let bnd = Bnd::new(&voltages);
         for x in [5.0, 0.3, -2.0, 0.0] {
@@ -2843,7 +2962,7 @@ mod tests {
         let voltages = [0.0; 4];
         let bnd = Bnd::new(&voltages);
         for (k, want) in [(1e-14, true), (1e-6, false), (0.0, true)] {
-            let p = Placed { device: 0, pins, k: TestTriangle { c: [1e-9, k * 1e-9, 1e-9], declared: 1 | 4 }, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+            let p = Placed { device: 0, pins, k: TestTriangle { c: [1e-9, k * 1e-9, 1e-9], declared: 1 | 4 }, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
             assert_eq!(p.charge_conserved(&[1.0, 2.0, 3.0], &bnd), want, "b-c coupled by {k:e} of a-b");
         }
     }
@@ -2863,15 +2982,15 @@ mod tests {
         // With 1 F of c's own to a (declared), the same 1 fF is roundoff of
         // both rows.
         for (c, declared, want) in [([1.0, 1e-15, 0.0], 1, false), ([1.0, 1e-15, 1.0], 1 | 4, true), ([1.0, 0.0, 0.0], 1, true)] {
-            let p = Placed { device: 0, pins, k: TestTriangle { c, declared }, state: (), regime: 0, duty: 0.0, duty_to: 0 };
+            let p = Placed { device: 0, pins, k: TestTriangle { c, declared }, state: (), regime: 0, forced: false, duty: 0.0, duty_to: 0 };
             assert_eq!(p.charge_conserved(&[1.0, 2.0, 3.0], &bnd), want, "triangle {c:?}, pairs {declared} declared");
         }
     }
 
     #[test]
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
-        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-O the op-amps, W3-T2 the MOSFETs; every other kind waits for its package.
-        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LM358, crate::kinds::MCP6002, crate::kinds::LM386, crate::kinds::NMOS, crate::kinds::PMOS];
+        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-O the op-amps, W3-T2 the MOSFETs, W3-R the regulators; every other kind waits for its package.
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LM358, crate::kinds::MCP6002, crate::kinds::LM386, crate::kinds::NMOS, crate::kinds::PMOS, crate::kinds::LINEAR_REG, crate::kinds::LM317];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -2933,6 +3052,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lm393, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tl431, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.opamp, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.regulators, w); }
         n
     }
 }

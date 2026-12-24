@@ -53,6 +53,7 @@ import {
   CORE_RECORD_CHANNEL,
   decodeRecords,
   failureListFromRecords,
+  failureStressFromRecords,
   failuresFromRecords,
   ptcTrippedFromRecords,
   thermalReadout,
@@ -215,6 +216,10 @@ const EMPTY_STATE_LAYOUT = [] as const;
  * and output delay slots, are not read through it). Bits read 0 or 1, registers as whole numbers.
  */
 const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
+  // W3-R: a linear regulator's committed regime, classic's `icState.reg` (0 REG, 1 DROPOUT, 2 CC, 3 OFF), held by
+  // its regime kernel (core/src/solve/mod.rs `regulator_device_state`).
+  linear_reg: ["reg"],
+  lm317: ["reg"],
   "74hc595": ["shift", "latch"],
   "74hc165": ["shift"],
   cd4017: ["count"],
@@ -226,6 +231,9 @@ const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
 };
 /** A `resistor` or `led` with a code 91 record (W1g point 3); `thermalShutdown` is 0 or 1. */
 const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdown"] as const;
+/** W3R6: a `linear_reg` or `lm317` with a code 91 record: its regime, then the thermal row. */
+const REGULATOR_THERMAL_STATE_LAYOUT = ["reg", ...THERMAL_STATE_LAYOUT] as const;
+const REGULATOR_KINDS: ReadonlySet<string> = new Set(["linear_reg", "lm317"]);
 
 /**
  * Kinds whose record bakes the ambient in at load: the LED family's junctions read the program's `AMBIENT_C`, and a
@@ -1378,7 +1386,8 @@ export class CoreEngine implements EngineReadout {
    * as classic creates no entry. W4AVR-47: the clocked ICs of
    * `IC_STATE_LAYOUT` read their registers under classic's keys (a 595's
    * `{ shift, latch }`, ...), without classic's clock histories and delay
-   * slots. Every other kind is `undefined`: the rest of classic's IC
+   * slots. W3-R: `linear_reg` and `lm317` read `{ reg }`, the regime their
+   * kernel holds. Every other kind is `undefined`: the rest of classic's IC
    * `icState` objects are not mirrored (W1f Q11). Not on `EngineReadout`,
    * for the same reason as `getBatteryState`.
    */
@@ -1388,7 +1397,12 @@ export class CoreEngine implements EngineReadout {
     // engine's time. A board's pin write is an edge at its own cycle here, where classic stamps it a step later
     // (R172 (iv)'s one-step lag): the record at core time t is classic's after the step ending at t + h.
     const icLayout = IC_STATE_LAYOUT[compiled.devices.find((device) => device.componentId === componentId)?.kind ?? ""];
-    if (icLayout !== undefined) return { ...this._readDeviceState(compiled, componentId, icLayout) };
+    if (icLayout !== undefined) {
+      if (this._isHeatedRegulator(compiled, componentId)) {
+        return { reg: this._readDeviceState(compiled, componentId, REGULATOR_THERMAL_STATE_LAYOUT).reg };
+      }
+      return { ...this._readDeviceState(compiled, componentId, icLayout) };
+    }
     const iLimit = compiled.benchPsuLimits.get(componentId);
     if (iLimit === undefined) return undefined;
     if (!(iLimit > 0)) {
@@ -1639,7 +1653,7 @@ export class CoreEngine implements EngineReadout {
     const compiled = this._requireLoaded();
     const thermal = compiled.thermalDevices.get(componentId);
     if (thermal === undefined) return undefined;
-    const state = this._readDeviceState(compiled, componentId, THERMAL_STATE_LAYOUT);
+    const state = this._thermalRow(compiled, componentId);
     return thermalReadout(
       thermal.profile,
       thermal.catalogUid,
@@ -1664,7 +1678,22 @@ export class CoreEngine implements EngineReadout {
       return this._readDeviceState(compiled, componentId, CORE_DEVICE_STATE_LAYOUT.thermistor).temperatureC;
     }
     if (!compiled.thermalDevices.has(componentId)) return undefined;
-    return this._readDeviceState(compiled, componentId, THERMAL_STATE_LAYOUT).temperatureC;
+    return this._thermalRow(compiled, componentId).temperatureC;
+  }
+
+  /** W3R6: whether `componentId` is a `linear_reg` or `lm317` with a code 91 record (its row leads with `reg`). */
+  private _isHeatedRegulator(compiled: CompiledCircuit, componentId: string): boolean {
+    const kind = compiled.devices.find((device) => device.componentId === componentId)?.kind;
+    return kind !== undefined && REGULATOR_KINDS.has(kind) && compiled.thermalDevices.has(componentId);
+  }
+
+  /** A heated device's `[T, P, shutdown]`: a regulator's after its `reg` (README, `bo_engine_device_state`). */
+  private _thermalRow(compiled: CompiledCircuit, componentId: string): DeviceState<typeof THERMAL_STATE_LAYOUT> {
+    if (this._isHeatedRegulator(compiled, componentId)) {
+      const { temperatureC, dissipatedPowerW, thermalShutdown } = this._readDeviceState(compiled, componentId, REGULATOR_THERMAL_STATE_LAYOUT);
+      return { temperatureC, dissipatedPowerW, thermalShutdown };
+    }
+    return this._readDeviceState(compiled, componentId, THERMAL_STATE_LAYOUT);
   }
 
   /**
@@ -1701,6 +1730,20 @@ export class CoreEngine implements EngineReadout {
     }
     const message = coreCall((exports) => readCoreErrorMessage(exports));
     throw new CoreLoadError(`bo_engine_reset_failures failed (code ${code}): ${message}`);
+  }
+
+  /**
+   * @internal Harness instrumentation, not public API, as
+   * {@link takeLatchedFailures}. W3R7: channel 4 as classic's
+   * `saveState().failureStress` map: each rated resistor, potentiometer,
+   * trimmer or array channel whose `resistor_overload` integrator is above 0
+   * and has not latched, under classic's failure key, in classic's units
+   * (the integral of `P / P_max - 1`; it latches at 1). Read at the engine's
+   * time; commits nothing. A fresh map per call.
+   */
+  getFailureStress(): Map<string, number> {
+    const compiled = this._requireLoaded();
+    return failureStressFromRecords(this._collectRecords(CORE_RECORD_CHANNEL.failureStress), compiled);
   }
 
   /**

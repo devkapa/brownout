@@ -3237,6 +3237,55 @@ fn seed_holding(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
     Ok((seed, held))
 }
 
+/// W3R5 item 1: a seed is an instant's solve, and classic's seed
+/// (`_solve(1e-12)`) runs the per-solve active sets of the kinds that have
+/// them (`DeviceKernel::ACTIVE_SETS`, the regulators): their regimes are
+/// selected from the seed's own iterate (the first selection, then each
+/// re-seed's under `within_solve`), at most `FLIP_MAX` times, and the
+/// seed's regimes are committed with it. Held through the seed instead, a
+/// 7805 loaded in REG over a bare 100 uF pinned its output at 5 V through
+/// the capacitor's `C / SEED_H` (x = -5e8 A) where the capacitor is at 0 V:
+/// classic's seed takes CC there, x = -1 A, the output at the charge.
+fn seed_active_sets(
+    shape: &mut DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    vc: &[f64],
+    x_from: &[f64],
+    ic_ctx: &IcStampCtx,
+    seed: (StepResult, Vec<(usize, digital::power::PowerHold)>),
+) -> Result<(StepResult, Vec<(usize, digital::power::PowerHold)>), String> {
+    let Some(set) = shape.kernels.as_ref() else { return Ok(seed) };
+    let mut seen: Vec<(u32, u32)> = set.regime_devices().into_iter().map(|d| (d.0, 1u32 << d.1.regime)).collect();
+    let mut out = seed;
+    let mut props = Vec::new();
+    for round in 0..crate::solve::regime::FLIP_MAX {
+        let set = shape.kernels.as_ref().expect("kernels");
+        set.proposals_at(&out.0.x, &ic_ctx.bnd, &mut props);
+        let held = set.regime_devices();
+        props.retain_mut(|(dev, r)| {
+            let Some(now) = held.iter().find(|d| d.0 == *dev).map(|d| d.1).filter(|h| h.duty == 0.0) else { return false };
+            if !set.active_sets(*dev) {
+                return false;
+            }
+            let s = seen.iter().find(|d| d.0 == *dev).map_or(0, |d| d.1);
+            *r = set.admit(*dev, round == 0, s, *r);
+            *r != now.regime
+        });
+        if props.is_empty() {
+            break;
+        }
+        let set = shape.kernels.as_mut().expect("kernels");
+        for &(dev, r) in &props {
+            set.set_regime(dev, r);
+            if let Some(s) = seen.iter_mut().find(|d| d.0 == dev) {
+                s.1 |= 1u32 << r;
+            }
+        }
+        out = seed_holding(shape, live_params, vc, x_from, ic_ctx)?;
+    }
+    Ok(out)
+}
+
 /// Ruling R113 (3), F2 (R53V3): a seed that leaves a free chip's supply on
 /// its edge, within `CROSS_TOLERANCE_V` (a reload mid-slide, W2c judging its
 /// power afresh with the capacitor carried at the edge; the commit a cut at
@@ -4730,6 +4779,17 @@ impl SteppedSolver {
             }
         }
         found
+    }
+
+    /// W3R5 item 3: regime device `device`'s thermal shutdown flag in every
+    /// stepped shape holding it (`KernelSet::set_shutdown`); whether it
+    /// changed.
+    pub(crate) fn set_shutdown(&mut self, device: u32, on: bool) -> bool {
+        let mut changed = false;
+        for part in self.partitions.values_mut().filter(|p| p.regimes) {
+            changed |= part.shape.kernels.as_mut().expect("a regime partition has kernels").set_shutdown(device, on);
+        }
+        changed
     }
 
     /// W3-G2: the carry's seed of regime device `device`, before the first
@@ -6524,7 +6584,11 @@ impl SteppedSolver {
                     tie_hook::called();
                     tie_rail_loops(&part.shape, &part.x, &mut part.vc, rail, voltages[rail], over);
                 }
-                let (mut seed, mut holds) = seed_holding(&part.shape, live_params, &part.vc, &part.x, &ic_ctx)?;
+                let mut seeded = seed_holding(&part.shape, live_params, &part.vc, &part.x, &ic_ctx)?;
+                if part.regimes {
+                    seeded = seed_active_sets(&mut part.shape, live_params, &part.vc, &part.x, &ic_ctx, seeded)?;
+                }
+                let (mut seed, mut holds) = seeded;
                 // W3-O4: a free regime device outside its held regime at the
                 // seed takes the regime its law takes there, and the seed is
                 // solved again (at most FLIP_MAX times), as a step's start
@@ -6544,7 +6608,10 @@ impl SteppedSolver {
                         for &(d, r) in &flips {
                             set.set_held(d, crate::solve::regime::Held::pure(r));
                         }
-                        (seed, holds) = seed_holding(&part.shape, live_params, &part.vc, &seed.x, &ic_ctx)?;
+                        // INT3: the re-seed runs W3-R5's per-solve active sets too.
+                        let again = seed_holding(&part.shape, live_params, &part.vc, &seed.x, &ic_ctx)?;
+                        let x0 = again.0.x.clone();
+                        (seed, holds) = seed_active_sets(&mut part.shape, live_params, &part.vc, &x0, &ic_ctx, again)?;
                     }
                 }
                 taken = holds;
@@ -7232,10 +7299,13 @@ impl SteppedSolver {
     /// regimes, and a change or a hold makes the next trio BE.
     #[cold]
     #[inline(never)]
-    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, ends: &[(u32, crate::solve::regime::Held, f64)], accepted: &mut StepResult) -> Result<(), String> {
+    /// Returns whether the step was re-solved whole (W3-R2's `ACTIVE_SETS`):
+    /// `accepted` is then a backward Euler step from the committed state, and
+    /// the caller bills it from that solve (W3R3), not the trial's.
+    fn regime_instant(part: &mut Partition, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, h: f64, ends: &[(u32, crate::solve::regime::Held, f64)], accepted: &mut StepResult) -> Result<bool, String> {
         use crate::solve::regime::{Held, CHATTER, FLIP_MAX};
         if part.pend_regimes.is_empty() && ends.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let t1 = part.t + h;
         let bnd1 = ic_ctx.bnd.at_time(ic_ctx.ramps, t1);
@@ -7271,6 +7341,29 @@ impl SteppedSolver {
         for &(dev, hd) in &chatter {
             part.shape.kernels.as_mut().expect("kernels").set_held(dev, hd);
         }
+        // W3-R2: classic's per-solve active sets (`DeviceKernel::within_solve`):
+        // the instant's re-solves are classic's iterates after the first, the
+        // trial end's proposals its first selection; `seen` the regimes each
+        // device has held at this instant.
+        let mut seen: Vec<(u32, u32)> = before.iter().map(|d| (d.0, 1u32 << d.1.regime)).collect();
+        let admit = |set: &crate::devices::kernel::KernelSet, seen: &[(u32, u32)], first: bool, props: &mut Vec<(u32, u8)>| {
+            props.retain_mut(|(dev, r)| {
+                let now = set.regime_devices().into_iter().find(|d| d.0 == *dev).map_or(*r, |d| d.1.regime);
+                let s = seen.iter().find(|d| d.0 == *dev).map_or(0, |d| d.1);
+                *r = set.admit(*dev, first, s, *r);
+                *r != now
+            });
+        };
+        admit(part.shape.kernels.as_ref().expect("kernels"), &seen, true, &mut props);
+        // W3-R2: flips of kinds with per-solve active sets alone are classic's
+        // in-solve selections: each re-solve is the whole step from the
+        // committed state under BE (the discontinuity's method), and the last
+        // one is the step's result, charges and currents with it.
+        let whole = ends.is_empty() && chatter.is_empty() && !props.is_empty() && {
+            let set = part.shape.kernels.as_ref().expect("kernels");
+            props.iter().all(|&(dev, _)| set.active_sets(dev))
+        };
+        let mut whole_end: Option<StepResult> = None;
         let mut flips = 0;
         // W3-C3: the flipped instant's capacitor currents (its re-solve's),
         // which the trapezoid after a pure flip starts from.
@@ -7287,12 +7380,22 @@ impl SteppedSolver {
             }
             for &(dev, r) in &props {
                 part.shape.kernels.as_mut().expect("kernels").set_regime(dev, r);
+                if let Some(s) = seen.iter_mut().find(|d| d.0 == dev) {
+                    s.1 |= 1u32 << r;
+                }
             }
             flips += 1;
-            let r = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?;
-            x = r.x;
-            i_flip = Some(r.i);
+            if whole {
+                let r = solve(&part.shape, t1, h, &part.vc, &x, &part.i_prev, &mut iters).map_err(msg)?;
+                x = r.x.clone();
+                whole_end = Some(r);
+            } else {
+                let r = solve(&part.shape, t1, SEED_H, &vc1, &x, &i1, &mut iters).map_err(msg)?;
+                x = r.x;
+                i_flip = Some(r.i);
+            }
             part.shape.kernels.as_ref().expect("kernels").proposals_at(&x, &bnd1, &mut props);
+            admit(part.shape.kernels.as_ref().expect("kernels"), &seen, false, &mut props);
         }
         if !chatter.is_empty() {
             let bnd_p = ic_ctx.bnd.at_time(ic_ctx.ramps, t1 + h);
@@ -7313,6 +7416,10 @@ impl SteppedSolver {
             x = held_fit(&mut part.shape, &held, &bnd1, &[], &[], false, |s| solve(s, t1, SEED_H, &vc1, &x, &i1, &mut iters)).map_err(msg)?.r.x;
         }
         accepted.x = x;
+        let replaced = whole_end.is_some() && !new_holds;
+        if let Some(r) = whole_end.filter(|_| !new_holds) {
+            (accepted.vc, accepted.i, accepted.lu, accepted.stage) = (r.vc, r.i, r.lu, None);
+        }
         let set = part.shape.kernels.as_mut().expect("kernels");
         let after = set.regime_devices();
         part.pend_regimes = after.iter().zip(&before).filter(|(n, o)| n.1 != o.1).map(|(n, _)| *n).collect();
@@ -7353,7 +7460,7 @@ impl SteppedSolver {
         }
         set.restore_regimes(&order);
         part.newton_iterations += iters;
-        Ok(())
+        Ok(replaced)
     }
 
     fn commit(part: &mut Partition) {
@@ -8624,6 +8731,22 @@ impl SteppedSolver {
                 EXTRAPOLATED.with(|c| c.set(c.get() + 1));
             }
         }
+        // W3-G2 (D-K 1.5): the trial's end re-solved under the regimes it
+        // proposed, and each hold's duty refitted (`regime_instant`).
+        let whole = part.regimes && !held_here && held_table.get().is_none() && Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
+        // W3R3: a step re-solved whole is the backward Euler step from the
+        // committed state that `accepted` now holds: it is billed, and
+        // committed, as that one solve (no pair, no stage), not as the trial.
+        // W3R4: its mid-step knots are that solve's too (below), not the
+        // trial's pair, stage or extrapolation.
+        let method = if whole { Method::Be } else { method };
+        if let Some(e) = billed.filter(|_| whole) {
+            let bnd = ic_ctx.bnd.at_time(ramps, part.t + h);
+            let i_1 = source_current(&e, &part.shape, live_params, h, &vc0, &i_prev, Method::Be, &ic_ctx, &bnd, &accepted.x);
+            (part.pend_charge, part.pend_i_src) = (i_1 * h, i_1);
+        }
+        let trial_half = half.as_ref().filter(|_| !whole);
+        let trial_fine = accepted.fine_end.as_ref().filter(|_| !whole);
         let dense_on = self.dense_on.get(p_idx).copied().unwrap_or(false);
         if dense_on || self.charge_on.get(p_idx).copied().unwrap_or(false) {
             let t0 = part.t;
@@ -8643,7 +8766,7 @@ impl SteppedSolver {
                 }
             };
             let mut knots = Vec::new();
-            match &half {
+            match trial_half {
                 Some(mid) => {
                     push_sub(&mut knots, t0, &vc0, t0 + h / 2.0, mid);
                     push_sub(&mut knots, t0 + h / 2.0, &mid.vc, t0 + h, &accepted);
@@ -8657,6 +8780,17 @@ impl SteppedSolver {
             let mut solved = Vec::new();
             let dense_solve = dense_on && self.dense_solve.get(p_idx).copied().unwrap_or(false);
             if let (true, Some((origin, interval))) = (dense_solve && part.iterated() && !part.hub && ramps.is_none(), self.dense_grid) {
+                // W3R4: a step re-solved whole ran under the regimes it
+                // commits (`pend_regimes`), not the committed ones the shape
+                // holds until then: its grid times are solved under those.
+                let mut committed = Vec::new();
+                if whole {
+                    let set = part.shape.kernels.as_mut().expect("a regime partition has kernels");
+                    set.regimes_into(&mut committed);
+                    for &(dev, hd) in &part.pend_regimes {
+                        set.set_held(dev, hd);
+                    }
+                }
                 let seg = DenseSeg { p: p_idx, t0, x0: x0.clone(), vc0: vc0.clone(), i0: i_prev.clone(), knots: knots.clone(), solved: Vec::new(), steady: true, affine: false, sens: None, pre_arm: false };
                 let mut k = ((t0 - origin) / interval).floor().max(0.0) as u64;
                 loop {
@@ -8676,6 +8810,9 @@ impl SteppedSolver {
                     let x = x.filter(|_| !FAIL_DENSE_SOLVE.with(|f| f.get()));
                     solved.push((ts, x));
                 }
+                if whole {
+                    part.shape.kernels.as_mut().expect("kernels").restore_regimes(&committed);
+                }
             }
             // The rail at the step's start, which a TR-BDF2 step's charge
             // weighs (its trapezoidal stage reads the start's currents): the
@@ -8687,11 +8824,11 @@ impl SteppedSolver {
             // weighs its end alone.
             let u0 = ic_ctx.cc.map(|c| c.cap.map_or(if trb { part.end_u } else { c.u0 }, |cap| cap.q));
             let rail_i0 = ic_ctx.cc.and_then(|c| c.cap).filter(|_| ic_ctx.cc.is_some_and(|c| !c.seed)).map(|cap| cap.i);
-            let bill_fine = match (&half, &accepted.fine_end) {
+            let bill_fine = match (trial_half, trial_fine) {
                 (Some(_), Some(f)) => Some(Knot { t: t0 + h, x: f.x.clone(), vc: f.vc.clone(), i: f.i.clone(), hermite: true, stage: false, u: None, rail_i: None }),
                 _ => None,
             };
-            let bill_coarse = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref()).map(|c| Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None });
+            let bill_coarse = trial_fine.and_then(|f| f.coarse_g.as_ref()).map(|c| Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None });
             part.pend_dense = PendDense { knots, solved, u0, rail_i0, bill_fine, bill_coarse };
         }
         #[cfg(test)]
@@ -8704,7 +8841,9 @@ impl SteppedSolver {
             part.pend_mid = (half.map(|mid| (part.t + h / 2.0, mid.x, mid.i)), stages);
         }
         #[cfg(test)]
-        if branch_audit::ON.with(|c| c.get()) && ic_ctx.cc.is_none() && !part.shape.capacitors.is_empty() && !holds_state_devices(&part.shape) {
+        // W3R4: a step re-solved whole is not audited against the shape's
+        // committed regimes it was not solved under.
+        if !whole && branch_audit::ON.with(|c| c.get()) && ic_ctx.cc.is_none() && !part.shape.capacitors.is_empty() && !holds_state_devices(&part.shape) {
             let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, part.t + h);
             let exact_here = ic_ctx.exact.filter(|e| e.partition == p_idx);
             let n = part.shape.n;
@@ -8739,10 +8878,9 @@ impl SteppedSolver {
                 .collect();
             self.audit_pend.insert(p_idx, records);
         }
-        // W3-G2 (D-K 1.5): the trial's end re-solved under the regimes it
-        // proposed, and each hold's duty refitted (`regime_instant`).
-        if part.regimes && !held_here && held_table.get().is_none() {
-            Self::regime_instant(part, live_params, &ic_ctx, h, &ends, &mut accepted)?;
+        #[cfg(test)]
+        if whole {
+            part.pend_mid = (None, vec![None]);
         }
         let stage_sens = accepted.stage.as_deref().map(|st| (st.h_2, st.vh.clone()));
         part.pend_x = accepted.x;

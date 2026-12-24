@@ -21605,3 +21605,131 @@ fn a_gate_held_at_each_low_phase_of_a_resolved_pulse_ramp_takes_one_hold_a_low_p
     // plus the first fall's.
     assert_eq!(ramped_gate_no_slide_run(5e-4), (101.0, 100.0));
 }
+
+/// W3R3 item 2: a step a regulator's CC entry re-solves whole (W3R2's
+/// `ACTIVE_SETS`, `regime_instant`) is billed from the accepted solve, not
+/// the trial it replaced. A 12 V, 0.1 ohm cell through 0.1 ohm feeds a 7805
+/// (`[in 2, gnd 0, out 3, datum 0, X 4]`, Iq 0) into 100 ohm and 1 kohm +
+/// 1 uF (the capacitor makes the partition step; through 1 kohm its cold
+/// start draws 5 mA, so the cell's input never sags); at 1 ms a switch adds
+/// the load that takes it 0.2 % over its 1 A limit, and the step after the
+/// switch enters CC: the trial solved it under REG, the accepted solve under
+/// CC (backward Euler). Every committed step's bill is the source's charge
+/// over the solve committed. Fails on the base: a step's bill was the
+/// trial's.
+#[test]
+fn w3r3_a_regulator_step_re_solved_whole_is_billed_from_the_accepted_solve() {
+    let over = 5.0 / 1.002;
+    let rx = 1.0 / (1.0 / over - 1.0 / 100.0);
+    let reg = Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(2), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let p = exact(program(7, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg, resistor(3, 3, 0, 100.0), capacitor(4, 6, 0, 1e-6, 0.0), switch(5, 3, 5, false), resistor(6, 5, 0, rx), resistor(7, 3, 6, 1e3)]));
+    let rig = run_closing_at_1ms(&p, 1e-5, 5);
+    let check = assert_each_step_charged_at_its_committed_current(&rig, &p, rig.k.time(), "a 7805 entering CC on a cell");
+    assert!(check.steps > 0, "not vacuous: the cell's partition committed steps");
+    assert_eq!(rig.state(2), vec![2.0], "the 7805 holds CC (nodes 1..5 {:?}, currents {:?})", (1..6).map(|n| rig.v(n)).collect::<Vec<_>>(), (0..7).map(|d| rig.i(d)).collect::<Vec<_>>());
+}
+
+/// W3R4 item 1: a 7805 (`[in 2, gnd 0, out 3, datum 0, X 4]`, 1 A limit, Iq
+/// 0) cold-starts from a 12 V, 0.2 ohm cell (0.1 ohm inside, 0.1 ohm lead:
+/// a regime kernel on the cell's rail itself waits on wip/hubreg) into a
+/// bare 100 uF. A real 7805
+/// charges it at its 1 A limit (the input sags to 11.8 V, 9.8 V of headroom
+/// at worst, so DROPOUT and OFF are never asked for): v(t) = t / C until 5 V
+/// at 0.5 ms, then REG. Fine reference: that ramp, exact under BE whatever
+/// the step (the current is constant). The REG trial's step would drive
+/// C 5 V / h through the cell, sagging the trial's input under the dropout;
+/// the within-solve active set took that sag as a capability loss and
+/// latched OFF at 0 V. Fails on the base: the output holds at 0 V, OFF.
+#[test]
+fn w3r4_a_7805_cold_starting_into_a_bare_100_uf_from_a_cell_charges_at_its_limit() {
+    let reg = Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(2), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let p = exact(program(5, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg, capacitor(3, 3, 0, 1e-4, 0.0)]));
+    let mut rig = Rig::load(&p).unwrap();
+    let mut seen = Vec::new();
+    for k in 1..=100 {
+        let t = k as f64 * 1e-5;
+        rig.advance(t).unwrap();
+        seen.push((t, rig.state(2)[0], rig.v(2), rig.v(3), rig.i(2)));
+    }
+    for &(t, r, vin, vout, i) in &seen {
+        if t < 0.5e-3 - 1e-9 {
+            let want = t / 1e-4;
+            assert!(r == 2.0 && (vout - want).abs() <= 1e-4 + 1e-3 * want && (i + 1.0).abs() <= 1e-9 + 1e-3 && (vin - 11.8).abs() <= 1e-3, "CC at t {t:e}: regime {r}, in {vin}, out {vout} (want {want}), i {i}; all {seen:?}");
+        } else if t > 0.55e-3 {
+            assert!(r == 0.0 && (vout - 5.0).abs() <= 1e-4 + 5e-3, "REG at t {t:e}: regime {r}, out {vout}; all {seen:?}");
+        }
+    }
+}
+
+/// W3R4 item 2: the samples inside a step a regulator's CC entry re-solved
+/// whole (`regime_instant`) read the accepted solve, not the trial it
+/// replaced. item 1's cold start, observed on the 7805's output at 1 us:
+/// the first step is the trial under REG (its end 5 V, C 5 V / h through
+/// the cell), replaced by the CC solve, so every sample is on the 1 A ramp
+/// t / C (constant current: exact under every method, between any two
+/// points). Fails on the base: the replaced step's knots were the trial's.
+#[test]
+fn w3r4_samples_inside_a_step_re_solved_whole_read_the_accepted_solve() {
+    let reg = Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(2), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let p = exact(program(5, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg, capacitor(3, 3, 0, 1e-4, 0.0)]));
+    let mut e = Engine::load(&p).unwrap();
+    e.acquire(&[3], 0.0, 1e-6, 0).unwrap();
+    e.debug_solver_concrete_mut().stepped.keep_dense = true;
+    let mut got = Vec::new();
+    for s in [0.1e-3, 0.2e-3, 0.4e-3, 0.7e-3] {
+        e.advance(s).unwrap();
+        let b = e.acquire_take().to_vec();
+        let count = b[0] as usize;
+        let h = crate::observe::TAKE_HEADER + 1;
+        assert_eq!(b[crate::observe::TAKE_HEADER], 0.0, "no fallback");
+        got.extend(b[h..h + count].iter().copied().zip(b[h + count..h + 2 * count].iter().copied()));
+    }
+    assert!(got.len() >= 700, "every 1 us to 0.7 ms: {}", got.len());
+    let w0 = |v: f64| 1e-4 + 1e-3 * v.abs();
+    let truth = |t: f64| (t / 1e-4).min(5.0);
+    // The step that reaches 5 V ends under REG at exactly 5 V; whatever its
+    // own error at the corner, no sample inside it is over 5 V (the trial's
+    // CC ramp ran past it) and the curve only rises.
+    let over: Vec<_> = got.iter().filter(|&&(_, v)| v > 5.0 + w0(5.0)).take(8).collect();
+    assert!(over.is_empty(), "over the 5 V setpoint (first 8): {over:?}");
+    let falls: Vec<_> = got.windows(2).skip(1).filter(|w| w[1].1 < w[0].1 - 1e-9).take(8).collect();
+    assert!(falls.is_empty(), "the output falls (first 8): {falls:?}");
+    let off: Vec<_> = got.iter().filter(|&&(t, v)| t > 0.0 && (t <= 0.4e-3 || t >= 0.6e-3) && (v - truth(t)).abs() > w0(truth(t))).take(8).collect();
+    assert!(off.is_empty(), "off min(t / C, 5 V) away from the corner (first 8): {off:?}");
+}
+
+/// W3R5 item 1: the t = 0 instant of a 7805 (1 A limit) cold start into a
+/// bare 100 uF, from a 12 V, 0.2 ohm cell and from an ideal 12 V source, and
+/// a plain RC (5 V, 1 k, bare 1 uF) as the control. Physics and classic
+/// (probe-t0.mts in ship-logs/w3r: `vc = 0` on all three at t = 0, the ideal
+/// source's 7805 in CC at `x = -1`) read the capacitor's own 0 V. The read and
+/// the capacitor's initial condition are not the fault (the RC reads 0 on the
+/// base): the settle's seed (a BE solve over `SEED_H`, classic's
+/// `_solve(1e-12)`) held the 7805's load regime REG, which pinned the output
+/// at 5 V through the capacitor's `C / SEED_H` (x = -5e8 A); classic's seed
+/// runs its per-solve active sets, whose entry clamp takes CC. Fails on the
+/// base: 5 V, REG, x = -5e8 A at t = 0.
+#[test]
+fn w3r5_the_t0_instant_of_a_regulator_cold_start_reads_the_capacitors_own_charge() {
+    let reg = |input: usize| Device { kind: crate::kinds::LINEAR_REG, component_index: 2, pins: vec![pin(input), pin(0), pin(3), pin(0), pin(4)], params: vec![5.0, 2.0, 1.0, 0.0, 0.0], blob: vec![] };
+    let cell = exact(program(5, vec![generic_battery(0, 1, 0, 12.0, 0.1, 1.0), resistor(1, 1, 2, 0.1), reg(2), capacitor(3, 3, 0, 1e-4, 0.0)]));
+    let ideal = exact(program(5, vec![source(0, 1, 0, 12.0), resistor(1, 1, 2, 1e-3), reg(2), capacitor(3, 3, 0, 1e-4, 0.0)]));
+    for (name, p, vin) in [("cell", cell, 11.8), ("ideal", ideal, 11.999)] {
+        let rig = Rig::load(&p).unwrap();
+        let mut e = Engine::load(&p).unwrap();
+        e.acquire(&[3], 0.0, 1e-6, 0).unwrap();
+        e.advance(2e-6).unwrap();
+        let b = e.acquire_take().to_vec();
+        let h = crate::observe::TAKE_HEADER + 1;
+        let (t0, v0) = (b[h], b[h + b[0] as usize]);
+        let got = (rig.state(2), rig.v(1), rig.v(3), rig.i(2), t0, v0);
+        assert!(rig.state(2) == vec![2.0] && rig.v(3).abs() <= 1e-4 && (rig.i(2) + 1.0).abs() <= 1e-3 && t0 == 0.0 && v0.abs() <= 1e-4, "{name}: t = 0 [regime, v1, out, x, take t, take v] {got:?}");
+        assert!((rig.v(2) - vin).abs() <= 1e-3, "{name}: input {} (want {vin})", rig.v(2));
+    }
+    // Control: a bare capacitor's initial condition holds at t = 0.
+    let rc = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), capacitor(2, 2, 0, 1e-6, 0.0)]);
+    for p in [rc.clone(), exact(rc)] {
+        let rig = Rig::load(&p).unwrap();
+        assert!(rig.v(2).abs() <= 1e-9 && (rig.i(1) - 5e-3).abs() <= 1e-9, "RC at t = 0: v {} i {}", rig.v(2), rig.i(1));
+    }
+}

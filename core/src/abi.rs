@@ -585,7 +585,10 @@ pub extern "C" fn bo_engine_reset_failures(h: u32) -> i32 {
 /// Collects one record channel into the engine's record buffer (W1g;
 /// core/README.md, `bo_engine_records`) and returns its length in f64, a
 /// multiple of 7: channel `0` failures, `1` warnings, `2` tripped PTCs, `3`
-/// the latch log (collecting it empties it). `-8` for any other channel,
+/// the latch log (collecting it empties it), `4` the `resistor_overload`
+/// stress of every rated resistor not yet latched (W3R7: classic's
+/// `failureStress`; `value` the integrator, `limit` its threshold, `since`
+/// the read time). `-8` for any other channel,
 /// `-5` with no program loaded.
 #[no_mangle]
 pub extern "C" fn bo_engine_records(h: u32, channel: u32) -> i32 {
@@ -1639,7 +1642,7 @@ mod tests {
         let _guard = lock();
         let h = bo_engine_create();
         assert_eq!(load(h, &divider_program()), 0);
-        assert_eq!(bo_engine_records(h, 4), -8);
+        assert_eq!(bo_engine_records(h, crate::slow::failures::RECORD_CHANNELS), -8);
         assert!(last_error().contains("unknown channel"), "{}", last_error());
         assert_eq!(with_engine(h, usize::MAX, |e| e.records_buffer().len()), 0, "a refused collect leaves no records");
         let empty = bo_engine_create();

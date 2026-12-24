@@ -136,6 +136,19 @@ describe("compileSlowRecords: code 90 per resistor, code 91 per thermal identity
     expect(thermal.profile?.id).toBe("lm7805-to220");
   });
 
+  it("gives a linear_reg and an lm317 with a catalog identity their thermal record (W3R6)", () => {
+    const reg = part("reg", "linear_reg", ["in", "gnd", "out"], {}, "reg-7805");
+    const adj = part("adj", "lm317", ["in", "adj", "out"], {}, "lm317");
+    const records = compileSlowRecords({ components: [reg, adj], wires: [] }, [
+      { componentId: "reg", kind: "linear_reg" },
+      { componentId: "adj", kind: "lm317" },
+    ]);
+    expect(records.map((record) => [record.kind, record.input.params])).toEqual([
+      ["thermal", [0, 23.9, 15, 1, 150, 135]],
+      ["thermal", [1, 37.9, 15, 1, 150, 135]],
+    ]);
+  });
+
   it("round-trips through ProgramWriter and decodeProgram after the component records", () => {
     const writer = new ProgramWriter(2);
     const pin = { node: 0, open: false, openHigh: false, openHash: 0, deadHash: 0 };
@@ -155,10 +168,11 @@ describe("compileSlowRecords: code 90 per resistor, code 91 per thermal identity
 });
 
 describe("slowPhysicsDeclines", () => {
-  it("declines a thermal identity on a kind the core does not heat, and nothing for resistor and led", () => {
-    expect(slowPhysicsDeclines(part("reg", "linear_reg", ["in", "gnd", "out"], {}, "reg-7805"))).toEqual([
-      "unsupported-feature:thermal:reg",
-    ]);
+  it("declines a thermal identity on a kind the core does not heat, and nothing for resistor, led and the regulators", () => {
+    expect(slowPhysicsDeclines(part("u1", "lm358", [], {}, "lm358"))).toEqual(["unsupported-feature:thermal:u1"]);
+    // W3R6: the regulators heat on the core (classic's SE:8213 drive, its shutdown forcing OFF).
+    expect(slowPhysicsDeclines(part("reg", "linear_reg", ["in", "gnd", "out"], {}, "reg-7805"))).toEqual([]);
+    expect(slowPhysicsDeclines(part("adj", "lm317", ["in", "adj", "out"], {}, "lm317"))).toEqual([]);
     expect(slowPhysicsDeclines(part("r1", "resistor", ["a", "b"], {}, "resistor"))).toEqual([]);
     expect(slowPhysicsDeclines(part("d1", "led", ["a", "k"], {}, "led-red"))).toEqual([]);
   });
@@ -221,7 +235,7 @@ describe("checkSlowRecords: the reader's rules", () => {
     ["two 90s for one device", [rating(0), rating(0), rating(3)], /follows/],
     ["a resistor with no 90", [rating(0)], /resistor device 3 has no rating record/],
     ["a 90 on an led", [rating(0), rating(1), rating(3)], /not a resistor/],
-    ["a 91 on a source", [rating(0), thermal(2), rating(3)], /not a resistor or led/],
+    ["a 91 on a source", [rating(0), thermal(2), rating(3)], /not a resistor, led, linear_reg or lm317/],
     ["a device past the earlier records", [rating(0), rating(3), rating(5)], /names no earlier record/],
     ["a device naming an anchor", [rating(0), rating(3), thermal(4)], /synthetic record/],
     ["a non-integer device", [rating(0.5)], /names no earlier record/],

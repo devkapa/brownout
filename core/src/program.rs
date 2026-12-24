@@ -497,7 +497,8 @@ impl Program {
             let target_kind = devices[target].kind;
             let fits = match d.kind {
                 kinds::RATING => target_kind == kinds::RESISTOR,
-                _ => matches!(target_kind, kinds::RESISTOR | kinds::LED),
+                // W3R5 item 3: the regulators heat (catalog thermal identity).
+                _ => matches!(target_kind, kinds::RESISTOR | kinds::LED | kinds::LINEAR_REG | kinds::LM317),
             };
             if !fits {
                 return Err(BoError::malformed(format!("device[{index}] ({what}): device {target} has kind code {target_kind}, which takes no {what} record")));

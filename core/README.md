@@ -307,6 +307,33 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
     p7); MCP6002 1 MHz, 0.6 V/us, 100 uA per amplifier, 23 mA, 1.8-6 V (DS20001733L p3-4); LM386 gain 20 (26 dB),
     300 kHz at 6 V, 4 mA, 4-12 V, output biased to half the supply (SNAS545D p1, p5).
 
+**Registered divergences, W3-R** (R174: where classic is off the fine reference, the core follows the reference):
+
+- **W3R5, 7805 cold start through any input series resistance (classic latches at 0 V).** A `linear_reg` (vout 5,
+  vdropout 2, iLimit 1) from a 12 V `battery_pack` (rInternal 0.2, or 0.1 plus a 0.1 ohm lead, or a `voltage_source`
+  plus 0.2 ohm) into a bare 100 uF. Fine reference (physics; exact under backward Euler at any step, the current
+  being constant): the part charges the capacitor at its 1 A limit, `v = t / C`, the input sagging to 11.8 V (9.8 V of
+  headroom, never DROPOUT or OFF), 5 V at 0.5 ms, then REG. Classic (ship-logs/w3r probe-cold.mts, probe-dbg.mts) holds
+  the output at 0 V with `x = 0` at h = 10 us, 1 us and 100 ns alike, 5 V off at 1 ms (980 W0) and 3 V at 0.3 ms
+  (968 W0): its REG iterate's `C 5 V / h` sags the input under the dropout, the headroom active set is read before
+  the entry clamp, and the per-solve sets never restore capability. With an ideal source classic rides the ramp. The
+  core asks CC before the headroom floor for a REG or DROPOUT iterate past the entry clamp (W3R4, `regulator.rs`),
+  and its seed runs the same per-solve sets (W3R5: at t = 0 CC, `x = -1`, the output at the capacitor's 0 V), so it
+  rides the ramp: pinned by `w3r4_a_7805_cold_starting_into_a_bare_100_uf_from_a_cell_charges_at_its_limit`,
+  `w3r5_the_t0_instant_of_a_regulator_cold_start_reads_the_capacitors_own_charge` and test/core/w3r-cold-start.test.ts.
+  Classic is not changed (frozen; a CLASSIC CHANGE needs the datasheet's current-limit citation and its own
+  fail-first).
+- **W3R7, a rated resistor's burn-out latched at a single long step's end (classic's 25 s step artifact).** A
+  catalog 7805 from 12 V into a 5 ohm catalog `resistor` (0.25 W): the load dissipates 5 W, so its
+  `resistor_overload` stress (rate `P / P_max - 1` = 19/s) latches ~53 ms in; the load opens and the regulator idles
+  at its quiescent loss near 27 C. Classic at its normal 10 ms step latches it at 60 ms and agrees; in ONE 25 s step
+  classic latches it only at the step's end, so the 7805 dissipated 7 W for the whole step and tripped thermal
+  shutdown. That trip is the step's artifact, not the circuit's (ship-logs/w3r probe-tep-7805.log). The core latches
+  at the crossing (the latch is scheduled, R174), so it never trips there. Orchestrator ruling: the case
+  thermal-engine-physics "shuts an overheated 7805 down" was reworked with a load that survives (a 0.92 A
+  `current_source` sink: 6.5 W, shutdown at ~24.3 s, restart ~1.9 s later) and passes on both engines; no resistor
+  load can stand in, since every resistor resolves the catalog's 0.25 W rating.
+
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
 `usb_power`), `idleCurrent` (classic `MCU_BOARD_IDLE_CURRENT_A`: 0.045 Uno, 0.020
@@ -937,7 +964,10 @@ never heats (Q-O47).
 **Reader rules for codes 90 and 91.** They come after every component
 record and after W1f's code 26 anchors, in ascending `device`, 90 before 91
 for one device. `device` names an earlier non-synthetic record: a `resistor`
-for 90, a `resistor` or `led` for 91. At most one of each code per device,
+for 90, a `resistor`, `led`, `linear_reg` or `lm317` for 91 (the regulators
+since W3R6: classic's SE:8213 drive, `(V_in - V_out)+ |x| + (V_in - V_R)+ Iq`,
+and a shutdown that forces OFF at its crossing; their `bo_engine_device_state`
+row is `reg` then the thermal row). At most one of each code per device,
 and exactly one 90 per resistor. Every value is finite, with `rThetaJA > 0`,
 `tauS > 0`, `hasShutdown` in `{0, 1}`, `tripC = restartC = 0` when
 `hasShutdown = 0`, and `restartC < tripC` otherwise. `kinds.rs` checks the
@@ -1086,7 +1116,7 @@ export lands in its list in the same change that adds it.
 | `bo_engine_device_state` | `(h, device: u32) -> i32` | Collect one device's runtime state into the engine's state buffer; returns its length in f64 (`>= 0`, the per-kind layout below). `-8` for an index out of range or a kind with no device state, `-5` with no program. | v2 (W1f) |
 | `bo_engine_device_state_ptr` | `(h) -> *const f64` | The buffer from the last collect, valid until the next call on that engine. | v2 (W1f) |
 | `bo_engine_reset_failures` | `(h) -> i32` | Classic's `resetFailures()`, applied as ONE event at the current time (W1g point 13). `0`; `-5` with no program; `-4` or `-7` when the re-solve at that instant fails, and then the reset rolls back and the engine is exactly as it was. | v2 (W1g) |
-| `bo_engine_records` | `(h, channel: u32) -> i32` | Collect one channel's records into the engine's record buffer; returns its length in f64, a multiple of 7. Channel `0` failures, `1` warnings (empty in W1), `2` tripped PTCs, `3` the latch log. `-8` for any other channel, `-5` with no program. Channels 0-2 are read-only: they project to the current time and commit nothing. Collecting channel 3 empties it (below). | v2 (W1g) |
+| `bo_engine_records` | `(h, channel: u32) -> i32` | Collect one channel's records into the engine's record buffer; returns its length in f64, a multiple of 7. Channel `0` failures, `1` warnings (empty in W1), `2` tripped PTCs, `3` the latch log, `4` resistor overload stress (W3R7). `-8` for any other channel, `-5` with no program. Channels 0-2 and 4 are read-only: they project to the current time and commit nothing. Collecting channel 3 empties it (below). | v2 (W1g) |
 | `bo_engine_records_ptr` | `(h) -> *const f64` | The buffer from the last collect, valid until the next call on that engine. | v2 (W1g) |
 | `bo_engine_snapshot` | `(h) -> u32` | Copy the whole engine into the handle's snapshot table ("Snapshots" below) and return the snapshot's id; `0` for an unusable handle, with the message. | v2 (W2a) |
 | `bo_engine_restore` | `(h, id: u32) -> i32` | Put snapshot `id` back; it stays restorable. `-8` for an id this handle does not hold, `-5` for an unusable handle. | v2 (W2a) |
@@ -1122,6 +1152,8 @@ kind:
 | `resistor`, `led` with a code 91 record | 3 | `0 temperatureC`, `1 dissipatedPowerW`, `2 thermalShutdown` (0 or 1) (W1g point 3) |
 | `resistor`, `led` without one | 0 | none |
 | `ptc_fuse` | 3 | `0 tripped` (0 or 1), `1 tripStress`, `2 recoveryTime` (W1g point 10) |
+| `linear_reg`, `lm317` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-R) |
+| `linear_reg`, `lm317` with a code 91 record | 4 | `0 reg`, then the thermal row: `1 temperatureC`, `2 dissipatedPowerW`, `3 thermalShutdown` (W3R6) |
 | `74hc595` | 2 | `0 shift`, `1 latch` (W4AVR-47: classic `getIcState`'s registers, bit 0 `qa`) |
 | `74hc165` | 1 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7) |
 | `cd4017`, `74ls161` | 1 | `0 count` |
@@ -1184,6 +1216,17 @@ since, value, limit, aux`.
   back with a failed instant; `bo_engine_reset_failures` leaves it alone,
   and a load empties it. It exists so that the harness sees every latch over
   a run, not a poll (Equivalence harness rules, W1g).
+
+- **Channel 4, resistor overload stress** (W3R7). Classic's
+  `saveState().failureStress` entry for `resistor_overload`: one record per
+  rated `resistor`, `potentiometer`, `trimmer` or `resistor_array` channel
+  whose key has not latched and whose integrator is above 0 at the read,
+  code `1`, `pin` as on channel 0 (`-1`, or the array channel 0-based),
+  `since` the read time, `value` the integrator (the integral of
+  `P / P_max - 1`, recovering at 1/s, in classic's units: it latches at
+  `limit`, `RESISTOR_DAMAGE_THRESHOLD` = 1), `aux` 0. Read-only, projected
+  to the read time. A key that latches drops out, as classic deletes it.
+  `CoreEngine.getFailureStress()` decodes it under classic's keys.
 
 **`bo_engine_reset_failures`** (W1g, W1g point 13). No argument. It applies
 as one event at the current time, like `bo_engine_set_params`: it does not
@@ -1842,6 +1885,10 @@ message builders live in `src/core/failures.ts`, which the facade calls):
   the announce queue, re-derives the static warnings with `since` = the
   current time and queues them again (SE:2407-2448). On `-4` or `-7` it sets
   `lastConverged = false` and changes nothing else (W1g point 13).
+- **`getFailureStress()`** (W3R7): channel 4 as classic's
+  `saveState().failureStress` map, `failureKey(kind, id, pinId)` to the
+  integrator. Harness instrumentation like `takeLatchedFailures()`
+  (`@internal`); the suite adapter's `saveState().failureStress` reads it.
 - **`takeLatchedFailures()`**: channel 3 as `SimFailure` objects, each with
   its latch's `since`. Harness instrumentation, classic has no counterpart,
   and it is NOT public API: marked `@internal` in the declarations, left

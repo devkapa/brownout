@@ -59,19 +59,24 @@ function regulatorCircuit(): SimCircuit {
         pins: [{ id: "in" }, { id: "gnd" }, { id: "out" }],
         params: { vout: 5, vdropout: 2, iLimit: 1 },
       },
+      // A 0.92 A sink, not a resistor (W3R7, ruling on this case): any
+      // resistor load gets the catalog's 0.25 W rating, and one drawing
+      // enough to overheat the 7805 burns out in tens of milliseconds, after
+      // which the regulator idles near 27 C. Classic's single 25 s step only
+      // tripped because it latched that burn-out at the step's end (R174,
+      // core/README.md). The sink survives, so the 7805 genuinely overheats.
       {
         id: "load",
-        kind: "resistor",
-        catalogUid: "resistor",
-        pins: [{ id: "a" }, { id: "b" }],
-        params: { resistance: 5 },
+        kind: "current_source",
+        pins: [{ id: "pos" }, { id: "neg" }],
+        params: { current: 0.92 },
       },
     ],
     wires: [
       wire("supply", "pos", "reg", "in"),
       wire("supply", "neg", "reg", "gnd"),
-      wire("reg", "out", "load", "a"),
-      wire("reg", "gnd", "load", "b"),
+      wire("reg", "out", "load", "pos"),
+      wire("reg", "gnd", "load", "neg"),
     ],
     environment: { temperatureC: 25, lux: 100 },
   };
@@ -240,12 +245,18 @@ describe("engine package thermal coupling", () => {
     const engine = new SimEngine();
     engine.load(regulatorCircuit());
 
-    // 5 V into 5 ohm demands 1 A. The pass loss is ~7 W, above the
-    // 25 °C package allowance (~4.18 W), so a 25 s step crosses 150 °C.
-    engine.step(25);
+    // The sink draws 0.92 A at 5 V: a (12 - 5) V x 0.92 A = 6.44 W pass loss
+    // plus the quiescent draw, above the 25 °C package allowance (~4.18 W).
+    // 23.9 °C/W, 15 s: the junction heads for ~181 °C and crosses 150 °C at
+    // ~24.3 s; it restarts ~1.9 s later, so 25 s lands in the shutdown
+    // whatever the step (ship-logs/w3r w3r7-probe-tep.log).
+    engine.step(20);
     let thermal = engine.getThermalState("reg")!;
-    expect(thermal.dissipatedPowerW).toBeGreaterThan(7);
+    expect(thermal.dissipatedPowerW).toBeGreaterThan(6.44);
     expect(thermal.withinContinuousLimits).toBe(false);
+    expect(thermal.thermalShutdown).toBe(false);
+    engine.step(5);
+    thermal = engine.getThermalState("reg")!;
     expect(thermal.thermalShutdown).toBe(true);
 
     // Preserve the hot package while replacing the load with an independently

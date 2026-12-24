@@ -62,6 +62,14 @@ function hasInternalNode(component: SimCircuit["components"][number]): boolean {
   return (component.kind === "arduino_uno" || component.kind === "arduino_nano" || component.kind === "raspberry_pi_pico") && Number(component.params.usb_power ?? 1) !== 0;
 }
 
+/** The kinds whose record carries a branch unknown as an internal node (W3R3, compile/regulators.ts). */
+const REGULATOR_BRANCH_KINDS: ReadonlySet<string> = new Set(["linear_reg", "lm317"]);
+
+/** The key of a regulator's branch-unknown internal node, `x[k]` in amperes (W3R3). */
+export function regulatorBranchNodeKey(componentId: string): string {
+  return `${componentId}\u0000x`;
+}
+
 /** The key of a USB-powered Nano's second internal node, VUSB (compile/boards.ts): after its `m`, before the next part's. */
 export function nanoVusbNodeKey(componentId: string): string {
   return `${componentId}\u0000vusb`;
@@ -106,6 +114,14 @@ export function buildCoreNodes(circuit: SimCircuit): CoreNodeBuild {
     internalNodes.set(component.id, netIdOfNode.length + internalNodes.size);
     if (component.kind === "arduino_nano") internalNodes.set(nanoVusbNodeKey(component.id), netIdOfNode.length + internalNodes.size);
     if (component.kind === "arduino_uno") internalNodes.set(unoF1NodeKey(component.id), netIdOfNode.length + internalNodes.size);
+  }
+  // W3R3: a linear regulator's branch unknown (classic's `x[k]` row, compile/regulators.ts), after every node above so
+  // no crystal or board node moves. A part with a missing pin is declined by its compile and simply leaves its node unused.
+  for (const component of circuit.components) {
+    if (!REGULATOR_BRANCH_KINDS.has(component.kind) || component.pins.length < 2) continue;
+    const key = regulatorBranchNodeKey(component.id);
+    if (internalNodes.has(key)) continue;
+    internalNodes.set(key, netIdOfNode.length + internalNodes.size);
   }
 
   return {

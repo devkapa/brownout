@@ -51,6 +51,7 @@ pub(crate) mod mosfet;
 pub mod passives;
 pub mod seg7;
 pub mod shunt_ref;
+pub mod regulator;
 pub mod sources;
 pub mod switches;
 pub mod variable;
