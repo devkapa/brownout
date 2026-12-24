@@ -177,7 +177,7 @@ is dispatched; a code without a record layout is reserved and rejected as
 | Memories | 80 `74ls189`, 81 `28c16`, 82 `28c256` |
 | Slow physics | 90 `rating`, 91 `thermal` (both synthetic: emitted by the compiler, never a component kind) |
 | MCU boards | 100 `arduino_uno`, 101 `arduino_nano` (block 100-109; 102-109 reserved; cargo feature `avr`) |
-| Transistors | 110 `bjt_npn`, 111 `bjt_pnp` (W3-T1, the device kernel's first catalog kinds; block 110-119, 112 and 113 for W3-T2's `nmos`, `pmos`) |
+| Transistors | 110 `bjt_npn`, 111 `bjt_pnp` (W3-T1, the device kernel's first catalog kinds; block 110-119), 112 `nmos`, 113 `pmos` (W3-T2, promoted W3-T4) |
 | W3-F kernels | 120 `njfet`, 121 `pjfet`, 122 `opto_npn`, 123 `scr`, 124 `triac`, 125 `analog_switch` (outside the IC block: no supply range; 115 and 116 are W3-R's) |
 
 The W1e rows and sections cite classic by file and line at `3b22a3e`: `SE`
@@ -235,6 +235,8 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 36 | `schottky_diode` | as `diode` | as `diode` | empty | W3-D1 |
 | 110 | `bjt_npn` | `pins[0]` (collector), `pins[1]` (base), `pins[2]` (emitter) (positional, SC:739-748); an open base is no device | `[Is, betaF, betaR, nF, nR, earlyVoltage]` (`bjt_param`; literals 1e-16, 100, 1, 1, 1; `earlyVoltage` by `modelParam`, 0 none; compile/transistors.ts) | empty | W3-T1 |
 | 111 | `bjt_pnp` | as `bjt_npn` | as `bjt_npn` | empty | W3-T1 |
+| 112 | `nmos` | `pins[0]` (drain), `pins[1]` (gate), `pins[2]` (source) (positional) | `[vto, k, lambda, cgs, cgd, bodyDiodeVf, iCMax]` (`mos_param`; `iCMax` 0: no rating); level 1 with Cgs/Cgd as the kernel's charges and the body diode | empty | W3-T2; promoted W3-T4 (R174: skeletons against each phase's DC point, classic's settled gate-charge current R177) |
+| 113 | `pmos` | as `nmos` | as `nmos`, the law at the opposite polarity | empty | W3-T2; promoted W3-T4 |
 | 31 | `rgb_led` | `r_a`, `g_a`, `b_a`, `com_k` (by id, SC:618-623) | the 6 `rgb_led` params | `[channelBase]`, 3 channel slots | W1e |
 | 32 | `bicolor_led` | `a1`, `a2`, `k` (by id, SC:551-552) | the 5 `bicolor_led` params | `[channelBase]`, 2 channel slots | W1e |
 | 33, 34 | `seg7_cc`, `seg7_ca` | `a b c d e f g dp com com2` (by id; segments in channel order, DI:1206) | the 2 `seg7` params | `[channelBase]`, 8 channel slots | W1e |
@@ -453,6 +455,20 @@ inductor and a capacitor around an internal node).
   mixed volts with amps and had no duty on the turn-off). 12 V / 0.2 A into 10 ohm: input 2.000 V, supply
   0.2000 A, `a` = 0.136, output 0.680 V, at every cadence
   (`w3x_limited_psu_legacy_no_cin_slides_on_its_turn_off`). Classic has no static point there (D3).
+
+- **W3-T11, post-load backward Euler step shared with classic (the Miller stage of
+  `t2_gate_charge_miller_transient_six_cadences`, that step only).** The first step after a load is a backward
+  Euler step of `POST_EVENT_H` = 10 ns, classic's too. On the gate-charge board (gate driven through 10 k from
+  5 V with 1 nF beside it, drain on 1 k to 5 V, Cgs 1 nF, Cgd 0.2 nF, NMOS and its PMOS mirror, kernel charges and
+  plain capacitors alike) the drain at 10 ns reads 0.26302 V against the RK4 truth 0.2700001 V (classic's fine
+  Richardson 0.2699988 V): 18.86 W0, the core bit-equal to classic. Then 10.7 W0 at 20 ns (classic 21.0), 2.0 W0 by
+  133 ns, and at most 0.115 W0 from 2 us on. It is not visible at host stops of 10 us or longer, and the end state
+  is the same at every cadence. A registered divergence from the truth, not from classic (R172: classic is the
+  reference), and only for this board and this step; no other post-load reading is covered. Guard:
+  `t11_post_load_step_divergence_is_the_registered_one` (`core/src/solve/mos_tests.rs`) holds every reading from
+  2 us on, and the 100 us and 1 ms states at three cadences, within W0 of RK4, and keeps the 10 ns reading inside
+  15-23 W0 so that a better first step removes this row instead of leaving it stale. A smaller first step after a
+  load change in both engines is the later accuracy candidate (Known follow-ups (W1g), W3T11).
 
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
@@ -2351,6 +2367,25 @@ millivolt steps at digital commits, which move a series resistor by 2 to
      the next step at the floor instead of doubling it unchecked. Growth
      stays x2 (classic x1.5) and the floor restart at an edge (classic: a
      10 ns guard step, then its old step); a recorded divergence.
+     A junction partition's floor step (W3-T5b, R78 (a) as amended) commits
+     its backward Euler pair's Richardson extrapolation where the floor
+     holds the steps (W3T8: pair ratio above 0.2025, not the rail's own
+     partition), and (W3T9) is judged by a second-order estimate: its
+     difference from a TR-BDF2 step over the same `h`, times 1.3204 (the
+     extrapolation's local error `h^3 y''' / 6` over the difference of the
+     two methods' leading terms), read through the `r^(2/3)` law so the step
+     grows as a second-order step. The Miller stage's knee at event cadence
+     no longer crawls at 10 ns: to 2.2 us, 189 steps and 1749 Newton
+     iterations before, 76 / 1275 (kernel charges) and 69 / 1155 (plain
+     capacitors) after. Its worst sample against RK4 moves 0.110 -> 0.079 W0
+     (kernel charges) and 0.110 -> 0.116 W0 (plain capacitors, accepted).
+     The step after a discontinuity (`be_next_step`, classic's one backward
+     Euler step of `POST_EVENT_H` after a load or an event) is never
+     extrapolated (W3T9b): a fast gate (1 k on 60 pF, six floor steps)
+     read 0.7650 V for classic's 0.7143 V there. With it the knee reads
+     0.115 W0 on both (inside the load kick, not judged, 18.9 W0 as
+     classic's own step), the crawl 76 / 1287 and 69 / 1149, and fineref's
+     skeleton tail + off diode 0.102 -> 0.148 W0 (0 samples over).
    - **A sub-floor step's capacitor currents** (CAPERR, R134 (2)). A host
      stop a few femtoseconds after the last commit is a step of `h` far
      below `H_MIN`, whose trapezoid companion reads each capacitor's
@@ -8227,6 +8262,12 @@ Recorded at the W1g integration. None changes a rule above until it lands.
 - **Cold devices on current-limited rails** (W1gV4, G2e): none until a
   bound is proved that holds even when the rail solve is wrong; FXH fixes
   the rail solves themselves.
+- **A smaller first step after a load change** (W3T11, accuracy candidate, both
+  engines): the 10 ns backward Euler step after a load leaves the Miller stage's
+  drain 18.86 W0 off RK4 at 10 ns (registered divergence W3-T11, Registered
+  divergences, W3-C). A finer first step, taken in the core and in classic
+  together so the two stay within W0 of each other, would remove it; not
+  scheduled. Its guard test then fails on purpose, and the row goes.
 
 ### Known follow-ups (BATRAIL: the rail-capacitor reading)
 

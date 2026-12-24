@@ -243,6 +243,9 @@ struct FineEnd {
     /// An extrapolated TR-BDF2 step (CAPERR4): the coarse step's trapezoidal
     /// stage (`gamma h`), a point of the bill alone.
     coarse_g: Option<Box<FineEnd>>,
+    /// W3T8: an extrapolated floor step ([`extrapolate_be`]): the backward
+    /// Euler pair's first half end (`h / 2`), a point of the bill alone.
+    mid: Option<Box<FineEnd>>,
 }
 
 /// `-du/da_o` of a CC step's solve, its rail unknown `rail` of `size`,
@@ -376,6 +379,18 @@ impl ChargeStep {
             w[4] = h * b;
             w[5] = -kg * h / 6.0;
             w[6] = -2.0 * h * b / 3.0;
+            return w;
+        }
+        if self.extrap && n == 3 && !self.knots[0].hermite {
+            // W3T8: an extrapolated floor step (`extrapolate_be`). Points:
+            // start, end (extrapolated), the first half's end, the fine end.
+            // The backward Euler pair's quadratures are `h/2 (im + if)` and
+            // `h ic` with `ic = 2 if - ie`, and `2 fine - coarse` is `h (im +
+            // ie - if)`.
+            let h = self.end() - self.t0;
+            w[1] = h;
+            w[2] = h;
+            w[3] = -h;
             return w;
         }
         if self.extrap {
@@ -5573,7 +5588,10 @@ impl SteppedSolver {
         let mut knots = part.pend_dense.knots.clone();
         let u0 = part.pend_dense.u0;
         let ends_only = knots.is_empty();
-        let extrap = !ends_only && (knots.len() == 2 || knots.len() == 4) && part.pend_dense.bill_fine.is_some();
+        // W3T8: an extrapolated floor step's one knot, its first half end
+        // and its fine end (`ChargeStep::weights`).
+        let floor_pair = knots.len() == 1 && part.pend_dense.bill_coarse.is_some();
+        let extrap = !ends_only && (knots.len() == 2 || knots.len() == 4 || floor_pair) && part.pend_dense.bill_fine.is_some();
         if extrap {
             // An extrapolated TR-BDF2 step's coarse stage before the fine end
             // (CAPERR4), which stays last, at the step's end.
@@ -9249,7 +9267,7 @@ impl SteppedSolver {
         #[cfg(test)]
         STEP_LOG.with(|l| {
             if let Some(v) = l.borrow_mut().as_mut() {
-                v.push(StepRec { p_idx, t_end: part.t + h, h, ratio, x: accepted.x.clone(), vc: accepted.vc.clone(), trbdf2: accepted.fine_end.as_ref().is_some_and(|f| f.coarse_g.is_some()), extrap: accepted.fine_end.is_some(), method: match method { Method::Trap => 1, Method::Be if trb => 2, Method::Be => 0 }, be_next: start_be_next, cell_partition, landed_crossing });
+                v.push(StepRec { p_idx, t_end: part.t + h, h, ratio, x: accepted.x.clone(), vc: accepted.vc.clone(), trbdf2: accepted.fine_end.as_ref().is_some_and(|f| f.coarse_g.is_some()), extrap: accepted.fine_end.as_ref().is_some_and(|f| f.mid.is_none()), method: match method { Method::Trap => 1, Method::Be if trb => 2, Method::Be => 0 }, be_next: start_be_next, cell_partition, landed_crossing });
             }
         });
         #[cfg(test)]
@@ -9263,7 +9281,7 @@ impl SteppedSolver {
         });
         // Test counters (CAPERR2, CAPERR4): the accepted steps that were extrapolated.
         #[cfg(test)]
-        if let Some(f) = accepted.fine_end.as_ref() {
+        if let Some(f) = accepted.fine_end.as_ref().filter(|f| f.mid.is_none()) {
             EXTRAP_LOG.with(|l| l.borrow_mut().push((part.t + h, f.coarse_g.is_some())));
             if f.coarse_g.is_some() {
                 EXTRAP_TRBDF2.with(|c| c.set(c.get() + 1));
@@ -9366,9 +9384,16 @@ impl SteppedSolver {
             let rail_i0 = ic_ctx.cc.and_then(|c| c.cap).filter(|_| ic_ctx.cc.is_some_and(|c| !c.seed)).map(|cap| cap.i);
             let bill_fine = match (trial_half, trial_fine) {
                 (Some(_), Some(f)) => Some(Knot { t: t0 + h, x: f.x.clone(), vc: f.vc.clone(), i: f.i.clone(), hermite: true, stage: false, u: None, rail_i: None }),
+                (None, Some(f)) if f.mid.is_some() => Some(Knot { t: t0 + h, x: f.x.clone(), vc: f.vc.clone(), i: f.i.clone(), hermite: false, stage: false, u: None, rail_i: None }),
                 _ => None,
             };
-            let bill_coarse = trial_fine.and_then(|f| f.coarse_g.as_ref()).map(|c| Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None });
+            // W3T8: an extrapolated floor step's first half end, in the
+            // coarse stage's place (a floor step is backward Euler).
+            let bill_coarse = trial_fine.and_then(|f| match (&f.coarse_g, &f.mid) {
+                (Some(c), _) => Some(Knot { t: t0 + TRBDF2_GAMMA * h, x: c.x.clone(), vc: c.vc.clone(), i: c.i.clone(), hermite: true, stage: false, u: None, rail_i: None }),
+                (None, Some(m)) => Some(Knot { t: t0 + h / 2.0, x: m.x.clone(), vc: m.vc.clone(), i: m.i.clone(), hermite: false, stage: false, u: None, rail_i: None }),
+                (None, None) => None,
+            });
             part.pend_dense = PendDense { knots, solved, u0, rail_i0, bill_fine, bill_coarse };
         }
         #[cfg(test)]
@@ -9688,7 +9713,9 @@ fn junction_check_mode() -> (u8, f64, f64) {
 /// (a)): its halves fall below the floor, so the floor step itself is
 /// committed as the one plain step it always was, and the estimate decides
 /// whether the next step may grow from it; where a half does not converge
-/// the floor step stands unchecked.
+/// the floor step stands unchecked. W3-T5: a junction partition's floor
+/// step whose halves converged commits the pair's extrapolation instead
+/// ([`extrapolate_be`], second order), as its pairs above the floor do.
 #[allow(clippy::too_many_arguments)]
 fn attempt_step(
     shape: &DynShape,
@@ -9706,6 +9733,8 @@ fn attempt_step(
     mut coarse_x: Option<&mut Vec<f64>>,
 ) -> Result<(StepResult, f64, Option<StepResult>, f64, f64), StepError> {
     let at_floor = h <= H_MIN * 2.01;
+    #[cfg(test)]
+    ATTEMPTS.with(|c| c.set((c.get().0 + 1, c.get().1 + u64::from(at_floor))));
     if let Some(c) = coarse_x.as_deref_mut() {
         c.clear();
     }
@@ -9798,6 +9827,27 @@ fn attempt_step(
     // from the landed current, so its end voltage is the network's: the
     // landing is gone in one L-stable solve.
     if at_floor && !(method == Method::Be && (!shape.inductors.is_empty() || !shape.coupled.is_empty())) {
+        // W3-T5: a junction partition commits its floor pair's Richardson
+        // extrapolation, not the plain step (R78 (a) as amended). Above the
+        // floor it commits an extrapolated TR-BDF2 pair; at the floor the
+        // pair is backward Euler, and its first-order current estimate held
+        // the steps there (the series currents on a fast node ask for steps
+        // below the floor), so each plain floor step added backward Euler's
+        // error: the Miller knee 2.75 W0 off RK4 at 10 ns steps.
+        //
+        // W3T8: only where the floor holds the steps: a pair whose estimate
+        // would let the next step double (`next_step_factor`'s cap, the
+        // steps after a discontinuity) commits the plain step, as it did
+        // before W3-T5. There the correction bought nothing the controller
+        // asked for, and it moved the boards that hold two forms of one
+        // circuit to rounding off their tested agreement (led_rc's charge
+        // bill, a kernel diode against the LED, exact mode's rail block by
+        // block against whole).
+        if ratio > FLOOR_EXTRAP_RATIO && junction_extrap_at_floor(junction_partition, ic_ctx) && method == Method::Be && coarse.stage.is_none() {
+            let ex = extrapolate_be(coarse, mid, fine, shape_n);
+            let (ratio, rest) = floor_second_order(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, &ex).unwrap_or((ratio, rest));
+            return Ok((ex, ratio, None, ringing, rest));
+        }
         return Ok((coarse, ratio, None, ringing, rest));
     }
     if at_floor {
@@ -9808,7 +9858,7 @@ fn attempt_step(
     // guard allows it.
     if let Some(rate) = rate {
         if rate * h <= extrap_limit() {
-            let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g: None });
+            let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g: None, mid: None });
             let mut ex = fine;
             ex.fine_end = Some(fine_end);
             for k in 0..shape_n {
@@ -9991,15 +10041,126 @@ fn attempt_trbdf2_extrapolated(
 
 /// The Richardson extrapolation of a TR-BDF2 pair (CAPERR4), the fine end
 /// and the coarse step's gamma stage kept for the charge bill (CAPERR3).
+/// W3-T5: whether a floor step (`attempt_step`'s `at_floor`, its halves
+/// converged) commits [`extrapolate_be`]: a junction partition off a CC
+/// rail whose pairs above the floor commit their extrapolation (W3-D1c,
+/// `W3D1C_MODE` bit 2). W3T8: not the partition carrying the rail
+/// (`keep_lu`, or exact mode's hub source): a CC-capable rail's partition
+/// between its CC spells stays as it was (W3-D1c's notes: CC-rail
+/// partitions untouched).
+///
+/// W3T9: nor the step after a discontinuity (`be_next_step`: off a CC rail
+/// `TRB` is clear exactly there): after a load or an event classic takes one
+/// backward Euler step of `POST_EVENT_H`, the floor, and the core's step
+/// there is that step. W3T8's ratio gate meant to leave it plain (its ratio
+/// lets the next step double) but read it as held where the node is fast:
+/// a gate behind 1 k on 60 pF (tau = 6 floor steps) committed `2 fine -
+/// coarse`, 0.7650 V for classic's 5 h / (R C + h) = 0.7143 V
+/// (semiconductor-parasitics, catalog Cgs/Cgd on an older save).
+#[inline]
+fn junction_extrap_at_floor(junction_partition: bool, ic_ctx: &IcStampCtx) -> bool {
+    junction_partition && ic_ctx.cc.is_none() && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && junction_check_mode().0 & 4 != 0 && floor_extrap_on() && TRB.with(|f| f.get())
+}
+
+/// W3T8: the error of an extrapolated floor step ([`extrapolate_be`]), as
+/// the ratio the controller reads. The backward Euler pair's own ratio is
+/// the plain step's first-order error, which the committed extrapolation no
+/// longer carries: judged by it, the Miller knee's floor steps (ratio 0.5 to
+/// 1) grew at most 1.27 times a step and never left the floor (189 floor
+/// steps in its first 2.2 us). Here the extrapolation is held against a
+/// TR-BDF2 step over `h` from the same start (both second order), on nodes,
+/// charges and junction currents as `compare_pair` and
+/// `junction_partition_currents` judge a pair, and the difference `r` is
+/// returned as `(K r)^(2/3)` ([`FLOOR_LTE_K`]), so that backward Euler's
+/// `next_step_factor` (`0.9 r^(-1/2)`) grows the step by the second-order
+/// law `0.9 (K r)^(-1/3)`. `None`
+/// where the TR-BDF2 step does not converge (the first-order ratio stands).
+#[allow(clippy::too_many_arguments)]
+fn floor_second_order(
+    shape: &DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    h: f64,
+    vc0: &[f64],
+    x0: &[f64],
+    i_prev: &[f64],
+    shape_n: usize,
+    newton_iters: &mut u64,
+    ic_ctx: &IcStampCtx,
+    t0: f64,
+    ex: &StepResult,
+) -> Option<(f64, f64)> {
+    let tr = take_trbdf2(shape, live_params, h, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h).ok()?;
+    let (ratio, _, rest) = compare_pair(&tr, &tr, ex, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), false);
+    let r = junction_partition_currents(shape, &ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h), &tr, ex);
+    let law = |r: f64| (FLOOR_LTE_K * r).powf(2.0 / 3.0);
+    Some((law(ratio.max(r)), law(rest.max(r))))
+}
+
+/// W3T9: the extrapolated floor step's local error over its difference from
+/// the TR-BDF2 step [`floor_second_order`] measures, from the leading
+/// terms: the extrapolated backward Euler pair's local error is `-h^3 y'''
+/// / 6` and TR-BDF2's (gamma = 2 - sqrt 2) `-0.04044 h^3 y'''`, so their
+/// difference reads the extrapolation's error short by `(1/6) / (1/6 -
+/// 0.04044) = 1.3204`. W3T9 measured the Miller knee (`t2_gate_charge_miller_
+/// transient_six_cadences`, event cadence): kernel charges 0.110 -> 0.079
+/// W0, plain capacitors 0.110 -> 0.116 W0 (accepted, orchestrator); with
+/// the step after a discontinuity plain (W3T9b) 0.115 W0 on both.
+const FLOOR_LTE_K: f64 = 1.3204;
+
+/// W3T8: the floor pair's error ratio above which [`extrapolate_be`] is
+/// committed: `(0.9 / 2)^2`, where backward Euler's `next_step_factor` stops
+/// doubling the step.
+const FLOOR_EXTRAP_RATIO: f64 = 0.2025;
+
+#[cfg(not(test))]
+#[inline]
+fn floor_extrap_on() -> bool {
+    true
+}
+
+/// Test builds: `W3T5_FLOOR_PLAIN` set restores the plain floor commit, so
+/// one build measures both.
+#[cfg(test)]
+fn floor_extrap_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("W3T5_FLOOR_PLAIN").is_err())
+}
+
+/// W3-T5: the Richardson extrapolation of a backward Euler pair (the one
+/// step over `h` and the two halves), second order: `2 fine - coarse` on
+/// every node, charge and series current. Committed as one step (no half),
+/// as the plain floor step was, its interpolation the plain step's.
+/// W3T8: its charge bill is its own, the pair's `(2 fine - coarse)`
+/// quadrature `h (i_mid + i_fine - i_coarse)` read at the first half's end,
+/// the extrapolated end and the fine end ([`ChargeStep::weights`]), so a
+/// capacitor's bill is `C dvc` of the published charges and KCL holds at
+/// each point (a backward Euler bill of the end alone, `h (2 i_fine -
+/// i_coarse)`, ran `h (i_fine - i_mid)` past it: 1.6e-14 C on led_rc's
+/// capacitor, 3.1e-13 C over a MOS gate's switching cycle).
+fn extrapolate_be(coarse: StepResult, mid: StepResult, fine: StepResult, shape_n: usize) -> StepResult {
+    let mid = Box::new(FineEnd { x: mid.x, vc: mid.vc, i: mid.i, coarse_g: None, mid: None });
+    let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g: None, mid: Some(mid) });
+    let mut ex = fine;
+    ex.fine_end = Some(fine_end);
+    for k in 0..shape_n {
+        ex.x[k] += ex.x[k] - coarse.x[k];
+    }
+    for i in 0..ex.vc.len() {
+        ex.vc[i] += ex.vc[i] - coarse.vc[i];
+        ex.i[i] += ex.i[i] - coarse.i[i];
+    }
+    ex
+}
+
 fn extrapolate_trbdf2(coarse: StepResult, fine: StepResult, vc0: &[f64], shape_n: usize) -> StepResult {
     let g = TRBDF2_GAMMA;
     let k = 1.0 / (g * (2.0 - g));
     let m = (1.0 - g) * (1.0 - g) * k;
     let coarse_g = coarse.stage.as_ref().map(|st| {
         let vc_g = st.vh.iter().zip(vc0).map(|(vh, v0)| (vh + m * v0) / k).collect();
-        Box::new(FineEnd { x: st.x_g.clone(), vc: vc_g, i: st.i_g.clone(), coarse_g: None })
+        Box::new(FineEnd { x: st.x_g.clone(), vc: vc_g, i: st.i_g.clone(), coarse_g: None, mid: None })
     });
-    let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g });
+    let fine_end = Box::new(FineEnd { x: fine.x.clone(), vc: fine.vc.clone(), i: fine.i.clone(), coarse_g, mid: None });
     let mut ex = fine;
     ex.fine_end = Some(fine_end);
     for k in 0..shape_n {
@@ -10011,6 +10172,10 @@ fn extrapolate_trbdf2(coarse: StepResult, fine: StepResult, vc0: &[f64], shape_n
     }
     ex
 }
+
+/// Test counters (W3T8): `attempt_step`'s trials, and those at the floor.
+#[cfg(test)]
+thread_local! { pub(crate) static ATTEMPTS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
 
 /// Test log (CAPERR4): the end time of every accepted extrapolated step, and whether it was TR-BDF2.
 #[cfg(test)]
@@ -11563,6 +11728,7 @@ impl crate::snapshot::HeapBytes for FineEnd {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.vc, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.i, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.coarse_g, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.mid, w); }
         n
     }
 }

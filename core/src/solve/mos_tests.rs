@@ -184,11 +184,18 @@ fn t2_common_source_dc_point_nmos_and_pmos_mirror() {
 /// drain on 1 k to 5 V; through cut-off, the Miller plateau and triode, at
 /// six host cadences, gate and drain within W0 of RK4 (at 1/400000 of the
 /// run) on `(Cext + Cgs) vg' = Fg + Fd`, `vd' = vg' + Fd / Cgd`.
+///
+/// W3-T5: and with Cgs, Cgd as plain capacitors. The series-current terms
+/// (W3-D1c/D1d) ask for steps below the floor on the triode knee (the drain's
+/// `Cgd / gds` is about 1 ns), so the event cadence steps it at the floor;
+/// committed as plain backward Euler steps the drain read 2.75 W0 off RK4 at
+/// 6.19 us on both forms, as the floor pair's extrapolation 0.11 W0.
 #[test]
 fn t2_gate_charge_miller_transient_six_cadences() {
     let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);
     const KICK: f64 = 2e-6;
     let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    let mut failures: Vec<String> = Vec::new();
     for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
         let (sg, sd) = (pol * vgg, pol * vdd);
         let f = |vg: f64, vd: f64| {
@@ -224,13 +231,28 @@ fn t2_gate_charge_miller_transient_six_cadences() {
             let s = (t - t0) / (t1 - t0);
             (g0 + (g1 - g0) * s, d0 + (d1 - d0) * s)
         };
-        // Nodes: 1 gate drive, 2 gate, 3 drain, 4 drain supply.
-        let p = program(5, vec![source(0, 1, 0, sg), source(1, 4, 0, sd), resistor(2, 1, 2, rg), Device { kind: kinds::CAPACITOR, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![cext, 0.0, 0.0], blob: vec![] }, resistor(4, 4, 3, rd), mos(kind, 5, 3, 2, 0, m)]);
-        for host in HOST_CADENCES {
+        // Nodes: 1 gate drive, 2 gate, 3 drain, 4 drain supply. W3-T5: and
+        // the same stage with Cgs and Cgd as plain capacitors beside a
+        // charge-free MOS (the step control treats both alike).
+        let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+        let stage = |plain: bool| {
+            let mut d = vec![source(0, 1, 0, sg), source(1, 4, 0, sd), resistor(2, 1, 2, rg), cap(3, 2, 0, cext), resistor(4, 4, 3, rd)];
+            if plain {
+                d.push(mos(kind, 5, 3, 2, 0, Model { cgs: 0.0, cgd: 0.0, ..m }));
+                d.push(cap(6, 2, 0, m.cgs));
+                d.push(cap(7, 2, 3, m.cgd));
+            } else {
+                d.push(mos(kind, 5, 3, 2, 0, m));
+            }
+            program(5, d)
+        };
+        for (plain, host) in [false, true].into_iter().flat_map(|plain| HOST_CADENCES.into_iter().map(move |host| (plain, host))) {
+            let p = stage(plain);
             let mut e = Engine::load(&p).expect("the program loads");
             let mut t = e.time();
             let mut worst: f64 = 0.0;
             let mut kick: f64 = 0.0;
+            let mut first: Option<String> = None;
             while t < t_end {
                 t = if host > 0.0 { (t + host).min(t_end) } else { e.next_event_time().min(t_end).max(t + 1e-12) };
                 e.advance(t).expect("the board advances");
@@ -245,12 +267,243 @@ fn t2_gate_charge_miller_transient_six_cadences() {
                         kick = kick.max(off);
                         continue;
                     }
+                    if off > 1.0 && first.is_none() {
+                        first = Some(format!("kind {kind} plain caps {plain} host {host}: at {t:e} {name} {} V, RK4 {want} V ({off:.2} W0)", e.voltages()[node]));
+                    }
                     worst = worst.max(off);
-                    assert!(off <= 1.0, "kind {kind} host {host}: at {t:e} {name} {} V, RK4 {want} V ({off:.2} W0)", e.voltages()[node]);
                 }
             }
-            println!("kind {kind} host {host}: worst {worst:.3} W0 (inside the load kick {kick:.2} W0), end gate {} drain {} V", e.voltages()[2], e.voltages()[3]);
+            println!("kind {kind} plain caps {plain} host {host}: worst {worst:.3} W0 (inside the load kick {kick:.2} W0), end gate {} drain {} V", e.voltages()[2], e.voltages()[3]);
+            failures.extend(first);
         }
+    }
+    assert!(failures.is_empty(), "outside W0 of RK4:\n{}", failures.join("\n"));
+}
+
+/// W3T8: the floor crawl. The Miller stage of
+/// [`t2_gate_charge_miller_transient_six_cadences`] (kernel charges and plain
+/// capacitors, NMOS and PMOS) through the load kick and onto the plateau, to
+/// 2.2 us at the event cadence: the floor pair's first-order estimate held
+/// the steps at 1-2 `H_MIN` (its ratio 0.5 to 1 there, so each try past the
+/// floor was cut back), a crawl of ~190 steps and ~1750 Newton iterations
+/// (W3T7). An extrapolated floor step is judged by its own second-order
+/// estimate and leaves the floor (W3T9, K = 1.3204: 76 steps / 1275
+/// iterations with kernel charges, 69 / 1155 with plain capacitors; with
+/// the step after the load plain, W3T9b, 76 / 1287 and 69 / 1149).
+#[test]
+fn t2_miller_knee_leaves_the_floor() {
+    let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);
+    let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+    let mut report: Vec<String> = Vec::new();
+    let mut over = false;
+    for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
+        for plain in [false, true] {
+            let mut d = vec![source(0, 1, 0, pol * vgg), source(1, 4, 0, pol * vdd), resistor(2, 1, 2, rg), cap(3, 2, 0, cext), resistor(4, 4, 3, rd)];
+            if plain {
+                d.push(mos(kind, 5, 3, 2, 0, Model { cgs: 0.0, cgd: 0.0, ..m }));
+                d.push(cap(6, 2, 0, m.cgs));
+                d.push(cap(7, 2, 3, m.cgd));
+            } else {
+                d.push(mos(kind, 5, 3, 2, 0, m));
+            }
+            crate::solve::stepped::ATTEMPTS.with(|c| c.set((0, 0)));
+            let mut e = Engine::load(&program(5, d)).expect("the program loads");
+            let mut t = e.time();
+            while t < MILLER_KNEE_END {
+                t = e.next_event_time().min(MILLER_KNEE_END).max(t + 1e-12);
+                e.advance(t).expect("the board advances");
+            }
+            let (steps, iterations) = (e.stat(10), e.stat(11));
+            let (attempts, floor) = crate::solve::stepped::ATTEMPTS.with(|c| c.get());
+            report.push(format!("kind {kind} plain caps {plain}: {steps} steps, {attempts} attempts ({floor} at the floor), {iterations} Newton iterations"));
+            over |= steps > MILLER_KNEE_STEPS || iterations > MILLER_KNEE_ITERATIONS;
+        }
+    }
+    println!("{}", report.join("\n"));
+    assert!(!over, "the knee crawls at the floor (over {MILLER_KNEE_STEPS} steps or {MILLER_KNEE_ITERATIONS} iterations to {MILLER_KNEE_END:e} s):\n{}", report.join("\n"));
+}
+
+/// [`t2_miller_knee_leaves_the_floor`]'s span and its bounds on each board's
+/// steps and Newton iterations. The four boards spread 69-76 steps and
+/// 1149-1287 iterations (W3T10); the crawl is 189 / 1749. The iteration
+/// bound sits between, 17 % over the worst board and 14 % under the crawl
+/// (1300 left the kernel boards 1 % of room).
+const MILLER_KNEE_END: f64 = 2.2e-6;
+const MILLER_KNEE_STEPS: f64 = 120.0;
+const MILLER_KNEE_ITERATIONS: f64 = 1500.0;
+
+/// W3T11: the registered divergence "post-load BE step shared with classic"
+/// (README, Registered divergences, W3-T11) on the Miller stage of
+/// [`t2_gate_charge_miller_transient_six_cadences`], and the guard that keeps
+/// it that narrow. The first step after a load is a backward Euler step of
+/// `POST_EVENT_H` = 10 ns (classic's too): the drain reads 0.26302 V at 10 ns
+/// against the RK4 truth 0.27000 V (about 19 W0), decays to 2 W0 by 133 ns,
+/// and is at most 0.115 W0 off from 2 us. Held here against RK4:
+///  (a) every reading from 2 us on (event cadence and the 10 us host cadence)
+///      is within W0, and the 10 ns reading stays inside the registered 15-23
+///      W0 band (a better first step must drop the row, not leave it stale);
+///  (b) the state at 100 us and at a later host stop (1 ms) is within W0 of
+///      the truth (RK4 at 0.25 ns, then 0.5 ns), and equal within W0 across
+///      the event cadence, 10 us hosts and a single 100 us host stop: the kick
+///      leaves no later state change.
+#[test]
+fn t11_post_load_step_divergence_is_the_registered_one() {
+    let (vgg, vdd, rg, cext, rd) = (5.0, 5.0, 10e3, 1e-9, 1e3);
+    let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+    let (t_mid, t_end) = (100e-6, 1e-3);
+    let mut failures: Vec<String> = Vec::new();
+    for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
+        let (sg, sd) = (pol * vgg, pol * vdd);
+        let f = |vg: f64, vd: f64| {
+            let fg = (sg - vg) / rg - G_SHUNT * vg;
+            let fd = (sd - vd) / rd - G_SHUNT * vd - drain_current(m, pol, vd, vg, 0.0);
+            let u = (fg + fd) / (cext + m.cgs);
+            (u, u + fd / m.cgd)
+        };
+        let rk4 = |vg: &mut f64, vd: &mut f64, h: f64| {
+            let k1 = f(*vg, *vd);
+            let k2 = f(*vg + 0.5 * h * k1.0, *vd + 0.5 * h * k1.1);
+            let k3 = f(*vg + 0.5 * h * k2.0, *vd + 0.5 * h * k2.1);
+            let k4 = f(*vg + h * k3.0, *vd + h * k3.1);
+            *vg += h / 6.0 * (k1.0 + 2.0 * k2.0 + 2.0 * k3.0 + k4.0);
+            *vd += h / 6.0 * (k1.1 + 2.0 * k2.1 + 2.0 * k3.1 + k4.1);
+        };
+        // The discharged Cgd holds the drain at the 0 V gate at the load.
+        let n = 400_000;
+        let h = t_mid / n as f64;
+        let mut truth = vec![(0.0, 0.0, 0.0)];
+        let (mut vg, mut vd) = (0.0, 0.0);
+        for k in 0..n {
+            rk4(&mut vg, &mut vd, h);
+            truth.push(((k + 1) as f64 * h, vg, vd));
+        }
+        let at = |t: f64| {
+            let i = ((t / h).floor() as usize).min(n - 1);
+            let (t0, g0, d0) = truth[i];
+            let (t1, g1, d1) = truth[i + 1];
+            let s = (t - t0) / (t1 - t0);
+            (g0 + (g1 - g0) * s, d0 + (d1 - d0) * s)
+        };
+        let late = {
+            let (mut vg, mut vd) = (vg, vd);
+            let steps = 1_800_000;
+            for _ in 0..steps {
+                rk4(&mut vg, &mut vd, (t_end - t_mid) / steps as f64);
+            }
+            (vg, vd)
+        };
+        for plain in [false, true] {
+            let mut d = vec![source(0, 1, 0, sg), source(1, 4, 0, sd), resistor(2, 1, 2, rg), cap(3, 2, 0, cext), resistor(4, 4, 3, rd)];
+            if plain {
+                d.push(mos(kind, 5, 3, 2, 0, Model { cgs: 0.0, cgd: 0.0, ..m }));
+                d.push(cap(6, 2, 0, m.cgs));
+                d.push(cap(7, 2, 3, m.cgd));
+            } else {
+                d.push(mos(kind, 5, 3, 2, 0, m));
+            }
+            let p = program(5, d);
+            let mut ends: Vec<(String, [f64; 2], [f64; 2])> = Vec::new();
+            for host in [0.0, 1e-5, t_mid] {
+                let mut e = Engine::load(&p).expect("the program loads");
+                let mut t = e.time();
+                let mut first_read: Option<f64> = None;
+                let mut mid = [0.0; 2];
+                let mut worst: f64 = 0.0;
+                for stop in [t_mid, t_end] {
+                    while t < stop {
+                        t = if host > 0.0 { (t + host).min(stop) } else { e.next_event_time().min(stop).max(t + 1e-12) };
+                        e.advance(t).expect("the board advances");
+                        let (wg, wd) = at(t.min(t_mid));
+                        if first_read.is_none() && host == 0.0 {
+                            first_read = Some((e.voltages()[3] - wd).abs() / w0v(wd));
+                        }
+                        if t >= 2e-6 && t <= t_mid {
+                            for (name, node, want) in [("gate", 2, wg), ("drain", 3, wd)] {
+                                let off = (e.voltages()[node] - want).abs() / w0v(want);
+                                worst = worst.max(off);
+                                if off > 1.0 {
+                                    failures.push(format!("kind {kind} plain {plain} host {host}: at {t:e} {name} {} V, RK4 {want} V ({off:.2} W0)", e.voltages()[node]));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if stop == t_mid {
+                        mid = [e.voltages()[2], e.voltages()[3]];
+                    }
+                }
+                if let Some(k) = first_read {
+                    println!("kind {kind} plain {plain}: drain at the first event stop {k:.2} W0 off RK4");
+                    if !(15.0..=23.0).contains(&k) {
+                        failures.push(format!("kind {kind} plain {plain}: the post-load reading is {k:.2} W0, outside the registered 15-23 W0"));
+                    }
+                }
+                println!("kind {kind} plain {plain} host {host}: worst {worst:.3} W0 from 2 us, gate/drain at 100 us {:?}, at 1 ms {} {}", mid, e.voltages()[2], e.voltages()[3]);
+                ends.push((format!("host {host}"), mid, [e.voltages()[2], e.voltages()[3]]));
+            }
+            let (_, m0, l0) = &ends[0];
+            for (name, mid, end) in &ends {
+                for (what, got, want, truth_v) in [("100 us", mid, m0, at(t_mid)), ("1 ms", end, l0, late)] {
+                    for (i, (g, w, tv)) in [(got[0], want[0], truth_v.0), (got[1], want[1], truth_v.1)].into_iter().enumerate() {
+                        if (g - tv).abs() > w0v(tv) || (g - w).abs() > w0v(w) {
+                            failures.push(format!("kind {kind} plain {plain} {name} at {what} node {}: {g} V, event cadence {w} V, RK4 {tv} V", i + 2));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the post-load step left the registered divergence:\n{}", failures.join("\n"));
+}
+
+/// W3-T3: Cgs/Cgd charge conservation over a switching cycle, through the
+/// whole solver. The gate is driven through Rg 10 k by a source stepped 0 ->
+/// 5 V -> 0 (the PMOS's mirror -5 V on a -5 V supply), each half held 500 us
+/// (40 gate time constants); the drain is loaded by Rd 1 k. The charge the
+/// engine integrates through Rg (`charge_arm`) over the turn-on half equals
+/// the gate's charge change between the two DC points, `Cgs vGS + Cgd vGD`
+/// at each (an independent Newton on the level-1 law and the body diode);
+/// the turn-off half returns it; the whole cycle nets zero. The node shunt's
+/// leak (1e-12 S at the gate, 2.5e-15 C a half) is inside the tolerance.
+#[test]
+fn t3_gate_charge_is_conserved_over_a_switching_cycle() {
+    let (vgg, vdd, rg, rd, half) = (5.0, 5.0, 10e3, 1e3, 500e-6);
+    let m = Model { vto: 0.7, k: 0.02, lambda: 0.02, cgs: 1e-9, cgd: 2e-10 };
+    for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
+        let dc = |drive: f64| {
+            newton([drive, pol * vdd], |x| {
+                let (vg, vd) = (x[0], x[1]);
+                [(drive - vg) / rg - G_SHUNT * vg, (pol * vdd - vd) / rd - G_SHUNT * vd - drain_current(m, pol, vd, vg, 0.0)]
+            })
+        };
+        let q_gate = |x: [f64; 2]| m.cgs * x[0] + m.cgd * (x[0] - x[1]);
+        let (off, on) = (dc(0.0), dc(pol * vgg));
+        let dq = q_gate(on) - q_gate(off);
+        // Nodes: 1 gate drive, 2 gate, 3 drain, 4 drain supply. Devices: 0
+        // the drive, 1 the supply, 2 Rg, 3 Rd, 4 the MOS.
+        let p = program(5, vec![source(0, 1, 0, 0.0), source(1, 4, 0, pol * vdd), resistor(2, 1, 2, rg), resistor(3, 4, 3, rd), mos(kind, 4, 3, 2, 0, m)]);
+        let mut e = Engine::load(&p).expect("the program loads");
+        e.advance(half).expect("settles off");
+        for (node, want) in [(2, off[0]), (3, off[1])] {
+            assert!((e.voltages()[node] - want).abs() <= w0v(want), "kind {kind}: off node {node} {} want {want}", e.voltages()[node]);
+        }
+        e.charge_arm(&[2]).expect("Rg arms");
+        e.set_params(&[(0, 0, pol * vgg)]).expect("gate drive up");
+        e.advance(2.0 * half).expect("turns on");
+        for (node, want) in [(2, on[0]), (3, on[1])] {
+            assert!((e.voltages()[node] - want).abs() <= w0v(want), "kind {kind}: on node {node} {} want {want}", e.voltages()[node]);
+        }
+        let q_on = e.take_charge()[2];
+        e.set_params(&[(0, 0, 0.0)]).expect("gate drive down");
+        e.advance(3.0 * half).expect("turns off");
+        let q_off = e.take_charge()[2];
+        let tol = 1e-5 * dq.abs() + 1e-14;
+        println!("kind {kind}: dQ_G {dq:e} C; through Rg on {q_on:e}, off {q_off:e}, cycle {:e}", q_on + q_off);
+        assert!((q_on - dq).abs() <= tol, "kind {kind}: turn-on charge {q_on:e} want {dq:e}");
+        assert!((q_off + dq).abs() <= tol, "kind {kind}: turn-off charge {q_off:e} want {:e}", -dq);
+        assert!((q_on + q_off).abs() <= tol, "kind {kind}: the cycle nets {:e} C", q_on + q_off);
     }
 }
 
@@ -327,4 +580,51 @@ fn t2c_load_kick_miss_shrinks_with_the_forced_step() {
         }
     }
     assert!(event_worst <= 1.0, "the event cadence inside the load kick: {event_worst:.2} W0 off RK4");
+}
+
+/// W3-T4 (R174 tail): the gate board of test/core/mos-equivalence.test.ts, a
+/// 0 -> 5 V step through Rg 1k into Cgs 1u and Cgd 2u (channel off, drain and
+/// source on the datum; tau 3 ms), held to W0 of the closed form
+/// vG = 5 (1 - exp(-t / tau)) at every 1 ms stop out to 12 ms, nmos and pmos,
+/// on the gate-resistor current (5 - vG) / Rg as the suite reads it. A
+/// two-capacitor RC on the same stops is the control.
+#[test]
+fn t4_gate_capacitance_step_holds_w0_to_12_ms() {
+    let (r, cgs, cgd) = (1e3, 1e-6, 2e-6);
+    let tau = r * (cgs + cgd);
+    let m = Model { vto: 100.0, k: 0.01, lambda: 0.0, cgs, cgd };
+    let cap = |ci: usize, a: usize, b: usize, c: f64| Device { kind: kinds::CAPACITOR, component_index: ci, pins: vec![pin(a), pin(b)], params: vec![c, 0.0, 0.0], blob: vec![] };
+    // Nodes: 1 drive, 2 gate. Devices: 0 drive, 1 Rg, 2 the MOS (or the caps).
+    let boards: [(&str, f64, Vec<Device>); 4] = [
+        ("nmos", 1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), mos(kinds::NMOS, 2, 0, 2, 0, m)]),
+        ("pmos", -1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), mos(kinds::PMOS, 2, 0, 2, 0, m)]),
+        ("caps", 1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), cap(2, 2, 0, cgs), cap(3, 2, 0, cgd)]),
+        ("caps-stepped", 1.0, vec![source(0, 1, 0, 0.0), resistor(1, 1, 2, r), cap(2, 2, 0, cgs), cap(3, 2, 0, cgd)]),
+    ];
+    let mut fails = Vec::new();
+    for (name, pol, devices) in boards {
+        let mut p = program(3, devices);
+        p.options.force_stepped = name == "caps-stepped";
+        let mut e = Engine::load(&p).expect("the program loads");
+        e.set_params(&[(0, 0, pol * 5.0)]).expect("the step");
+        let mut worst: f64 = 0.0;
+        let mut line = String::new();
+        let mut steps0 = e.stat(10);
+        for k in 1..=12 {
+            let t = k as f64 * 1e-3;
+            e.advance(t).expect("advances");
+            let got = (pol * 5.0 - e.voltages()[2]).abs() / r;
+            let want = 5.0 * (-t / tau).exp() / r;
+            let off = (got - want).abs() / w0i(want);
+            worst = worst.max(off);
+            let steps = e.stat(10);
+            line += &format!(" {k}ms {off:.3}W0/{}st", steps - steps0);
+            steps0 = steps;
+        }
+        println!("{name}: worst {worst:.3} W0;{line}");
+        if worst > 1.0 {
+            fails.push(format!("{name} {worst:.3} W0"));
+        }
+    }
+    assert!(fails.is_empty(), "past W0 of the closed form: {fails:?}");
 }

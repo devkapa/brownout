@@ -549,16 +549,12 @@
         {
           "describe": "reference physics — BJT and MOSFET DC sanity",
           "name": "NMOS triode and cutoff currents match the level-1 static equations",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "nmos"
           ],
-          "reason": "nmos is a W3-family kind (transistor physics); out of W1 scope entirely.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
+          "reason": "An NMOS (W3-T2, the device kernel's level 1) with its gate and drain forced by ideal sources: the kernel's readout at a fixed point, triode and cut-off."
         },
         {
           "describe": "reference physics — KCL and source power balance",
@@ -15112,6 +15108,190 @@
       ]
     },
     {
+      "file": "test/sim/engine/semiconductor-parasitics.test.ts",
+      "cases": [
+        {
+          "describe": "BJT forward Early effect",
+          "name": "adds the declared VCE/VA transport-current slope and preserves PNP symmetry",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "BJT forward Early effect",
+          "name": "keeps the historical Ebers-Moll result exactly when VA is absent or zero",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "BJT forward Early effect",
+          "name": "stamps a collector Jacobian that matches finite differences of reported current",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "BJT forward Early effect",
+          "name": "passes Early voltage through both the nonlinear stamp and engine current readout",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "voltage_source"
+          ],
+          "reason": "Builds bjt_npn, not on the core yet.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "BJT forward Early effect",
+          "name": "applies an exact catalog Early-voltage default to an older identified save",
+          "status": "not-yet",
+          "kinds": [
+            "bjt_npn",
+            "voltage_source"
+          ],
+          "reason": "Builds bjt_npn, not on the core yet.",
+          "package": "W3-T",
+          "blockedBy": [
+            "W3-T"
+          ]
+        },
+        {
+          "describe": "MOSFET lumped gate capacitance",
+          "name": "stamps Cgs and Cgd as conservative two-terminal BE companions",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        },
+        {
+          "describe": "MOSFET lumped gate capacitance",
+          "name": "charges a resistively driven gate with the closed-form BE time step and rolls back exactly",
+          "status": "classic-only",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Pins classic's own single backward-Euler step at h = 1 ms against a 3 ms gate time constant (expectedGate = 5 h / (R (Cgs + Cgd) + h)) and reads classic's saveState().mosfetGates snapshot field, which the core has no counterpart for. R174 (W3-T3): the circuit's own solution is 5 (1 - exp(-t / 3 ms)); classic's step is 46.7 W0 off it on the gate resistor's current at 1 ms, and the core is within W0 of it at that sample (test/core/mos-equivalence.test.ts, 'gate-capacitance steps against the closed form', nmos and pmos). The core's rollback is the engine snapshot's (core/README.md), tested in Rust.",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "MOSFET lumped gate capacitance",
+          "name": "applies exact catalog Cgs/Cgd defaults to an older identified save",
+          "status": "portable",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "An NMOS (W3-T2) whose Cgs/Cgd come from the catalog defaults (5.5e-11 / 5e-12 F) by catalogUid: the gate's first 10 ns step through 1 k, the core within the case's 8 digits."
+        },
+        {
+          "describe": "MOSFET lumped gate capacitance",
+          "name": "couples a drain step into the gate through Cgd without a hidden reference",
+          "status": "classic-only",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Pins classic's own single backward-Euler step at h = 1 ms (expectedGate = (Cgd 3 / h) / (1 / R + (Cgs + Cgd) / h) = 1.5 V, drain current Cgd (3 - vG) / h). R174 (W3-T3): the circuit's own solution divides the 3 V step across Cgd and Cgs (2 V) and decays at R (Cgs + Cgd) = 3 ms, vG = 2 exp(-t / 3 ms) = 1.4331 V at 1 ms; classic's 1.5 V and its drain current are 2138 W0 off it, the core (1.43302 V) within W0 on every reading at that sample (test/core/mos-equivalence.test.ts, 'gate-capacitance steps against the closed form', nmos and pmos).",
+          "disposition": "classic-internal"
+        },
+        {
+          "describe": "MOSFET lumped gate capacitance",
+          "name": "reports intrinsic body-diode current at the drain terminal",
+          "status": "portable",
+          "kinds": [
+            "nmos",
+            "voltage_source"
+          ],
+          "reason": "An NMOS (W3-T2) with its body diode forced to the 0.7 V anchor: the kernel's drain readout, -1 A."
+        },
+        {
+          "describe": "MOSFET lumped gate capacitance",
+          "name": "keeps -40 °C body-diode readout consistent with solved KCL",
+          "status": "portable",
+          "kinds": [
+            "nmos",
+            "voltage_source"
+          ],
+          "reason": "An NMOS (W3-T2) body diode at the -40 C ambient (the kernel takes the load's ambient): the drain readout against the source's current."
+        },
+        {
+          "describe": "MOSFET lumped gate capacitance",
+          "name": "keeps 125 °C body-diode readout consistent with solved KCL",
+          "status": "portable",
+          "kinds": [
+            "nmos",
+            "voltage_source"
+          ],
+          "reason": "An NMOS (W3-T2) body diode at the 125 C ambient: the drain readout against the source's current."
+        },
+        {
+          "describe": "semiconductor catalog model disclosure",
+          "name": "declares exact editable Early-voltage and gate-capacitance defaults with limits",
+          "status": "classic-only",
+          "kinds": [],
+          "reason": "Builds no circuit of a device kind through SimEngine.",
+          "disposition": "engine-independent"
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/mosfet-family-supplemental.test.ts",
+      "cases": [
+        {
+          "describe": "pmos on a rail (W3-T3 supplemental)",
+          "name": "pmos with its drain forced to ground reads the saturation law with lambda, negative (leaving the drain)",
+          "status": "portable",
+          "kinds": [
+            "pmos",
+            "voltage_source"
+          ],
+          "reason": "A PMOS (W3-T2, the device kernel at the opposite polarity) with every terminal forced by ideal sources: the kernel's readout in saturation."
+        },
+        {
+          "describe": "pmos on a rail (W3-T3 supplemental)",
+          "name": "pmos with its gate at the rail is cut off: only the reverse body diode's Is reaches the drain",
+          "status": "portable",
+          "kinds": [
+            "pmos",
+            "voltage_source"
+          ],
+          "reason": "A PMOS (W3-T2) cut off, every terminal forced: the reverse body diode's saturation current alone."
+        },
+        {
+          "describe": "pmos on a rail (W3-T3 supplemental)",
+          "name": "pmos body diode conducts 1 A into the drain held 0.7 V above the source",
+          "status": "portable",
+          "kinds": [
+            "pmos",
+            "voltage_source"
+          ],
+          "reason": "A PMOS (W3-T2) with its body diode forward-biased at the 0.7 V anchor, every terminal forced."
+        },
+        {
+          "describe": "pmos on a rail (W3-T3 supplemental)",
+          "name": "pmos sourcing a 1 kohm drain load sits on the node's KCL, -Id(v) = v / R + 1e-12 v, by bisection",
+          "status": "portable",
+          "kinds": [
+            "pmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "A PMOS (W3-T2) sourcing a resistor from a 5 V rail: one free node solved by the kernel's Newton."
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/amd-ordering.test.ts",
       "cases": [
         {
@@ -22439,166 +22619,6 @@
           "blockedBy": [
             "W7-R"
           ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/semiconductor-parasitics.test.ts",
-      "cases": [
-        {
-          "describe": "BJT forward Early effect",
-          "name": "adds the declared VCE/VA transport-current slope and preserves PNP symmetry",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "BJT forward Early effect",
-          "name": "keeps the historical Ebers-Moll result exactly when VA is absent or zero",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "BJT forward Early effect",
-          "name": "stamps a collector Jacobian that matches finite differences of reported current",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "BJT forward Early effect",
-          "name": "passes Early voltage through both the nonlinear stamp and engine current readout",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "BJT forward Early effect",
-          "name": "applies an exact catalog Early-voltage default to an older identified save",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "MOSFET lumped gate capacitance",
-          "name": "stamps Cgs and Cgd as conservative two-terminal BE companions",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
-        },
-        {
-          "describe": "MOSFET lumped gate capacitance",
-          "name": "charges a resistively driven gate with the closed-form BE time step and rolls back exactly",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "MOSFET lumped gate capacitance",
-          "name": "applies exact catalog Cgs/Cgd defaults to an older identified save",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "MOSFET lumped gate capacitance",
-          "name": "couples a drain step into the gate through Cgd without a hidden reference",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "MOSFET lumped gate capacitance",
-          "name": "reports intrinsic body-diode current at the drain terminal",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "MOSFET lumped gate capacitance",
-          "name": "keeps -40 °C body-diode readout consistent with solved KCL",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "MOSFET lumped gate capacitance",
-          "name": "keeps 125 °C body-diode readout consistent with solved KCL",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W3-T",
-          "blockedBy": [
-            "W3-T"
-          ]
-        },
-        {
-          "describe": "semiconductor catalog model disclosure",
-          "name": "declares exact editable Early-voltage and gate-capacitance defaults with limits",
-          "status": "classic-only",
-          "kinds": [],
-          "reason": "Builds no circuit of a device kind through SimEngine.",
-          "disposition": "engine-independent"
         }
       ]
     },

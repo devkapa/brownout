@@ -171,3 +171,78 @@ describe.each(["nmos", "pmos"] as const)("W3-T2: %s gate RC and drain RC against
     core.dispose();
   });
 });
+
+/**
+ * W3-T3, R174: semiconductor-parasitics.test.ts's two gate-capacitance step boards, the core judged against their
+ * closed forms, not classic. Classic's cases assert its own single backward-Euler step at h = 1 ms against a 3 ms
+ * time constant (the suite's `expectedGate` formulas); the circuit's own solution is the exponential below, and
+ * classic's step is 46.7 W0 (the gate resistor's current) and 2138 W0 (the drain's Cgd current) off it at 1 ms. Those suite cases are classic-only
+ * (classic-internal, R174) in classification.json; this is where the core answers for the same boards.
+ *  - "gate": a source steps 0 -> 5 V at t = 0 into Rg 1k and the gate (Cgs 1 uF to the source, Cgd 2 uF to the drain,
+ *    both on the datum): vG = 5 (1 - exp(-t / tau)), tau = Rg (Cgs + Cgd) = 3 ms.
+ *  - "coupling": the drain steps 0 -> 3 V at t = 0, the gate returned to the source through Rg 1k: the step divides
+ *    across Cgd and Cgs (vG = 3 Cgd / (Cgs + Cgd) = 2 V), then decays: vG = 2 exp(-t / tau); the drain reads the Cgd
+ *    charge current Cgd vG / tau (plus the reverse body diode's Is, 1.5e-12 A).
+ * The channel is off (vto 100), as in the suite. PMOS: the mirror (the steps negated).
+ */
+describe.each([["nmos", 1], ["pmos", -1]] as const)("W3-T3: %s gate-capacitance steps against the closed form (R174)", (kind, pol) => {
+  const [R, CGS1, CGD1] = [1e3, 1e-6, 2e-6];
+  const tau = R * (CGS1 + CGD1);
+  const mos = part("m", kind, ["d", "g", "s"], { vto: 100, k: 0.01, lambda: 0, cgs: CGS1, cgd: CGD1 });
+  const boards = {
+    gate: {
+      circuit: (): SimCircuit => ({
+        components: [part("drive", "voltage_source", ["pos", "neg"], { voltage: 0 }), part("rg", "resistor", ["a", "b"], { resistance: R }), { ...mos, params: { ...mos.params } }],
+        wires: [wire("drive", "pos", "rg", "a"), wire("rg", "b", "m", "g"), wire("drive", "neg", "m", "s"), wire("drive", "neg", "m", "d")],
+      }),
+      source: "drive",
+      step: pol * 5,
+      want: (t: number) => ({ rg: (5 * Math.exp(-t / tau)) / R }),
+    },
+    coupling: {
+      circuit: (): SimCircuit => ({
+        components: [part("drain-drive", "voltage_source", ["pos", "neg"], { voltage: 0 }), part("rg", "resistor", ["a", "b"], { resistance: R }), { ...mos, params: { ...mos.params } }],
+        wires: [wire("drain-drive", "pos", "m", "d"), wire("drain-drive", "neg", "m", "s"), wire("rg", "a", "m", "g"), wire("rg", "b", "drain-drive", "neg")],
+      }),
+      source: "drain-drive",
+      step: pol * 3,
+      want: (t: number) => {
+        const vg = 2 * Math.exp(-t / tau);
+        return { rg: vg / R, m: (CGD1 * vg) / tau };
+      },
+    },
+  } as const;
+
+  it.each(Object.keys(boards) as (keyof typeof boards)[])("%s: the core within W0 of the closed form at every 1 ms sample to 12 ms; classic's backward Euler off it", (name) => {
+    const b = boards[name];
+    const classicCircuit = b.circuit();
+    const classic = new SimEngine();
+    classic.coldLoad(classicCircuit);
+    const core = new CoreEngine();
+    core.load(b.circuit());
+    classicCircuit.components[0]!.params.voltage = b.step;
+    core.setParams([{ componentId: b.source, params: { voltage: b.step } }]);
+    let worst = 0;
+    let tail = 0;
+    let classicAt1ms = 0;
+    for (let k = 1; k <= 12; k++) {
+      const t = k * 1e-3;
+      classic.step(1e-3);
+      core.advance(t);
+      const [ki, ci] = [core.getElementI(), classic.getElementI()];
+      for (const [id, w] of Object.entries(b.want(t))) {
+        const got = Math.abs(ki[id] ?? Number.NaN);
+        const off = Math.abs(got - w) / w0i(w);
+        if (k > 1) tail = Math.max(tail, off);
+        worst = Math.max(worst, off);
+        if (k === 1) classicAt1ms = Math.max(classicAt1ms, Math.abs(Math.abs(ci[id] ?? Number.NaN) - w) / w0i(w));
+      }
+    }
+    // R174's premise: classic is the less accurate engine here.
+    expect(classicAt1ms).toBeGreaterThan(10);
+    // Every sample to 12 ms within W0 (W3-T4; W3-T3 had bounded a drift growing to 2.98 W0 at 12 ms here).
+    expect(worst, "every sample, 1 to 12 ms").toBeLessThanOrEqual(1);
+    console.log(`${kind} ${name}: core at 1 ms within W0, tail worst ${tail.toFixed(3)} W0 (all ${worst.toFixed(3)}); classic at 1 ms ${classicAt1ms.toFixed(1)} W0 (R174)`);
+    core.dispose();
+  });
+});

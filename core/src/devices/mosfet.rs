@@ -309,6 +309,161 @@ mod tests {
             assert!((k.element_current(&x, &e) + pol * 1.0).abs() < 1e-11, "{kind}: {}", k.element_current(&x, &e));
         }
     }
+
+    /// W3-T3: a kernel with classic's level-1 parameters and the given gate
+    /// capacitances (`[vto 0.7, k 0.02, lambda, cgs, cgd, bodyDiodeVf 0.7,
+    /// i_c_max 0]`).
+    fn t3_kernel(kind: u32, lambda: f64, cgs: f64, cgd: f64) -> Mos {
+        let device = Device { kind, component_index: 0, pins: vec![pin(1), pin(2), pin(3)], params: vec![0.7, 0.02, lambda, cgs, cgd, 0.7, 0.0], blob: vec![] };
+        Mos::from_device(&device, 25.0)
+    }
+
+    fn t3_eval(k: &Mos, x: &[f64; 3]) -> Eval {
+        let mut e = Eval::ZERO;
+        k.eval(x, &(), 0, Want { jacobian: true, charge: true }, &mut e);
+        e
+    }
+
+    /// W3-T3: cut-off, triode and saturation through the kernel (terminals
+    /// D, G, S), each against the level-1 law written out by hand
+    /// (w3-classic-semantics.md 4.2): cut-off carries nothing at and below
+    /// `vto` (the `GMIN_M` floor is the Jacobian's only); the triode's
+    /// `k (2 vov vds - vds^2)(1 + lambda vds)`; saturation's
+    /// `k vov^2 (1 + lambda vds)`, whose slope in `vds` is exactly
+    /// `k vov^2 lambda` (and flat at `lambda = 0`). The Jacobian is held to a
+    /// central difference of the currents in every region.
+    #[test]
+    fn t3_cutoff_triode_and_saturation_with_lambda_by_hand() {
+        let k = t3_kernel(kinds::NMOS, 0.02, 0.0, 0.0);
+        let id = |vd: f64, vg: f64| {
+            let e = t3_eval(&k, &[vd, vg, 0.0]);
+            k.element_current(&[vd, vg, 0.0], &e)
+        };
+        // Cut-off: vGS 0.5 V and exactly vto; the drain 5 V up leaves only
+        // the reverse-biased body diode (-Is, 1.6e-12 A).
+        for vg in [0.0, 0.5, 0.7] {
+            assert!(id(5.0, vg).abs() < 2e-12, "cut-off at vGS {vg}: {}", id(5.0, vg));
+            assert_eq!(channel(vg, 5.0, 0.7, 0.02, 0.02), (0.0, 0.0, GMIN_M));
+        }
+        // Triode: vGS 3, vDS 1: vov 2.3, (4.6 - 1) * 1.02 * 0.02, plus the
+        // reverse-biased body diode's Is (1.47e-12 A) into the drain.
+        let is = k.body.is;
+        let want = 0.02 * (2.0 * 2.3 * 1.0 - 1.0) * (1.0 + 0.02 * 1.0) + is;
+        assert!((id(1.0, 3.0) - want).abs() <= 1e-15, "triode {} want {want}", id(1.0, 3.0));
+        // Saturation: vGS 3, vDS 4 and 5: 0.02 * 2.3^2 * (1 + 0.02 vDS).
+        for vds in [4.0, 5.0] {
+            let want = 0.02 * 2.3 * 2.3 * (1.0 + 0.02 * vds) + is;
+            assert!((id(vds, 3.0) - want).abs() <= 1e-15, "saturation at vDS {vds}: {} want {want}", id(vds, 3.0));
+        }
+        let slope = id(5.0, 3.0) - id(4.0, 3.0);
+        assert!((slope - 0.02 * 2.3 * 2.3 * 0.02).abs() <= 1e-15, "lambda's slope {slope}");
+        let flat = t3_kernel(kinds::NMOS, 0.0, 0.0, 0.0);
+        let at = |vd: f64| flat.element_current(&[vd, 3.0, 0.0], &t3_eval(&flat, &[vd, 3.0, 0.0]));
+        assert!((at(5.0) - at(4.0)).abs() <= 1e-15, "lambda 0 saturation is flat: {} {}", at(4.0), at(5.0));
+        // The Jacobian against a central difference, in each region (the
+        // cut-off's GMIN_M floor excepted: it is in the Jacobian only).
+        for x in [[1.0, 3.0, 0.0], [4.0, 3.0, 0.0], [2.5, 2.0, 0.3]] {
+            let e = t3_eval(&k, &x);
+            for (col, _) in x.iter().enumerate() {
+                let dh = 1e-6;
+                let (mut up, mut dn) = (x, x);
+                up[col] += dh;
+                dn[col] -= dh;
+                let fd = (t3_eval(&k, &up).i[D] - t3_eval(&k, &dn).i[D]) / (2.0 * dh);
+                assert!((e.g[D][col] - fd).abs() <= 1e-7 * (1.0 + fd.abs()), "dI_D/dv{col} at {x:?}: {} fd {fd}", e.g[D][col]);
+            }
+        }
+    }
+
+    /// W3-T3: the body diode conducts one way and blocks the other, for both
+    /// polarities. NMOS: source 0.7 V above the drain passes 1 A out of the
+    /// drain (the anchor), 0.8 V passes `exp(0.1 / vt)` times as much; the
+    /// drain 0.5, 5 and 30 V above the source (gate off) leaves the
+    /// saturation current `Is` (1.47e-12 A) alone, flowing in at the drain.
+    /// PMOS: the same at the opposite polarity.
+    #[test]
+    fn t3_the_body_diode_conducts_one_way_and_blocks_the_other() {
+        let vt = thermal_voltage(25.0);
+        for (kind, pol) in [(kinds::NMOS, 1.0), (kinds::PMOS, -1.0)] {
+            let k = t3_kernel(kind, 0.02, 0.0, 0.0);
+            let drain = |vd: f64| {
+                let x = [pol * vd, 0.0, 0.0];
+                k.element_current(&x, &t3_eval(&k, &x))
+            };
+            let is = (-0.7f64 / vt).exp();
+            let fwd = |v: f64| is * ((v / vt).exp() - 1.0);
+            for v in [0.6, 0.7, 0.8] {
+                let got = drain(-v);
+                assert!((got + pol * fwd(v)).abs() <= 1e-12 * fwd(v).max(1.0), "{kind} forward {v} V: {got} want {}", -pol * fwd(v));
+            }
+            for v in [0.5, 5.0, 30.0] {
+                let got = drain(v);
+                let leak = pol * is * (1.0 - (-v / vt).exp());
+                assert!((got - leak).abs() <= 1e-6 * is && got.abs() <= 2e-12, "{kind} reverse {v} V must block: {got} want {leak}");
+            }
+        }
+    }
+
+    /// W3-T3: the PMOS is the NMOS at mirrored terminal voltages, exactly
+    /// (equal as floats, a zero's sign aside): `i_P(v) = -i_N(-v)`, the Jacobian equal, the charges negated, at
+    /// a grid of points through every region, both body-diode directions and
+    /// the reverse law.
+    #[test]
+    fn t3_pmos_is_the_nmos_mirror_exactly() {
+        let n = t3_kernel(kinds::NMOS, 0.02, 1e-9, 2e-10);
+        let p = t3_kernel(kinds::PMOS, 0.02, 1e-9, 2e-10);
+        let grid = [-5.0, -0.8, -0.3, 0.0, 0.4, 0.7, 1.3, 3.0, 5.0];
+        for &vd in &grid {
+            for &vg in &grid {
+                for vs in [0.0, 0.6, -1.1] {
+                    let x = [vd, vg, vs];
+                    let m = [-vd, -vg, -vs];
+                    let (en, ep) = (t3_eval(&n, &x), t3_eval(&p, &m));
+                    for t in 0..3 {
+                        assert!(ep.i[t] == -en.i[t], "i[{t}] at {x:?}");
+                        assert!(ep.q[t] == -en.q[t], "q[{t}] at {x:?}");
+                        for u in 0..3 {
+                            assert!(ep.g[t][u] == en.g[t][u], "g[{t}][{u}] at {x:?}");
+                            assert!(ep.c[t][u] == en.c[t][u], "c[{t}][{u}] at {x:?}");
+                        }
+                    }
+                    assert!(p.element_current(&m, &ep) == -n.element_current(&x, &en), "drain readout at {x:?}");
+                }
+            }
+        }
+    }
+
+    /// W3-T3: the gate charges conserve: at every point the three terminal
+    /// charges sum to zero and each capacitance column sums to zero, so a
+    /// charge entering the gate leaves through the source and drain; the
+    /// charge is a function of the terminal voltages alone (a switching
+    /// cycle that returns to its start returns the charge, `q_G = Cgs vGS +
+    /// Cgd vGD`).
+    #[test]
+    fn t3_gate_charges_sum_to_zero_and_return_over_a_cycle() {
+        for kind in [kinds::NMOS, kinds::PMOS] {
+            let k = t3_kernel(kind, 0.02, 1e-9, 2e-10);
+            let cycle = [[5.0, 0.0, 0.0], [5.0, 2.0, 0.0], [0.4, 5.0, 0.0], [0.1, 5.0, 0.0], [4.0, 1.0, 0.0], [5.0, 0.0, 0.0]];
+            let mut q0 = Eval::ZERO.q;
+            for (step, x) in cycle.iter().enumerate() {
+                let e = t3_eval(&k, x);
+                let sum = e.q[D] + e.q[G] + e.q[S];
+                assert!(sum.abs() <= 1e-24, "{kind} step {step}: charges sum to {sum}");
+                for u in 0..3 {
+                    let col = e.c[D][u] + e.c[G][u] + e.c[S][u];
+                    assert!(col == 0.0, "{kind} step {step}: capacitance column {u} sums to {col}");
+                }
+                let want_g = 1e-9 * (x[G] - x[S]) + 2e-10 * (x[G] - x[D]);
+                assert!((e.q[G] - want_g).abs() <= 1e-24, "{kind} step {step}: q_G {} want {want_g}", e.q[G]);
+                if step == 0 {
+                    q0 = e.q;
+                }
+                if step == cycle.len() - 1 {
+                    assert_eq!(e.q, q0, "{kind}: the cycle returns the charge");
+                }
+            }
+        }
+    }
 }
 
 // ---- W2a: heap bytes (generated by core/scripts/gen_heap_bytes.py; regenerate, do not edit) ----
