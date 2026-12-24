@@ -204,7 +204,7 @@
             "scr",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "reason": "Calls SimEngine.dcOperatingPoint. SILENT1: the core declines it (dc-op-unsettled-regime:<kind>): its regime settle commits no latch kind's law, so the point kept the load's regime (an scr gated at 20 mA read 1.2e-8 A for 0.108 A, a switch driven at 5 V 5e-6 V for 2.381 V). w3f-suites.test.ts's port steps (advance(1e-5)) instead, where it passes.",
           "package": "W6-A2",
           "blockedBy": [
             "W6-A2"
@@ -333,7 +333,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "reason": "Calls SimEngine.dcOperatingPoint. SILENT1: the core declines it (dc-op-unsettled-regime:<kind>): its regime settle commits no latch kind's law, so the point kept the load's regime (an scr gated at 20 mA read 1.2e-8 A for 0.108 A, a switch driven at 5 V 5e-6 V for 2.381 V). w3f-suites.test.ts's port steps (advance(1e-5)) instead, where it passes.",
           "package": "W6-A2",
           "blockedBy": [
             "W6-A2"
@@ -348,7 +348,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "reason": "Calls SimEngine.dcOperatingPoint. SILENT1: the core declines it (dc-op-unsettled-regime:<kind>): its regime settle commits no latch kind's law, so the point kept the load's regime (an scr gated at 20 mA read 1.2e-8 A for 0.108 A, a switch driven at 5 V 5e-6 V for 2.381 V). w3f-suites.test.ts's port steps (advance(1e-5)) instead, where it passes.",
           "package": "W6-A2",
           "blockedBy": [
             "W6-A2"
@@ -363,7 +363,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "reason": "Calls SimEngine.dcOperatingPoint. SILENT1: the core declines it (dc-op-unsettled-regime:<kind>): its regime settle commits no latch kind's law, so the point kept the load's regime (an scr gated at 20 mA read 1.2e-8 A for 0.108 A, a switch driven at 5 V 5e-6 V for 2.381 V). w3f-suites.test.ts's port steps (advance(1e-5)) instead, where it passes.",
           "package": "W6-A2",
           "blockedBy": [
             "W6-A2"

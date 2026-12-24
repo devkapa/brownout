@@ -13,6 +13,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { initCore } from "../../src/core/wasm.js";
 import { CoreEngine } from "../../src/core/engine.js";
+import { CoreUnsupportedError } from "../../src/core/errors.js";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 
 type Comp = SimCircuit["components"][number];
@@ -205,6 +206,54 @@ describe("W3-F on the core: analog_switch — transmission gate (extended-semis 
     const engine = solved(analogSwitchCircuit(0, 0));
     expect(nodeVoltage(engine, "sw1", "b")).toBeLessThan(1e-3);
     expect(Math.abs(engine.getElementI().sw1 ?? Number.NaN)).toBeLessThan(1e-8);
+    engine.dispose();
+  });
+});
+
+// ── SILENT1: the core's own dcOperatingPoint on the latch kinds ──
+// The cases above step (advance(1e-5)): the transient commits the latch at its first accepted step. The core's
+// dcOperatingPoint did not: its regime settle commits no kernel's law between solves, so the point kept the regime
+// held from the load (an scr or triac gated at 20 mA read its 1 nS leak, 1.2e-8 A; a switch driven at 5 V its roff,
+// 5e-6 V). Until classic's commitState is ported there, the core declines the call with a named reason, so auto
+// answers it on classic; the transient stays on the core.
+function triacDcConductingCircuit(): SimCircuit {
+  const circuit = scrDcConductingCircuit();
+  return {
+    ...circuit,
+    components: circuit.components.map((c) => (c.id === "scr1" ? ({ ...c, kind: "triac", pins: [{ id: "mt1" }, { id: "mt2" }, { id: "g" }] } as Comp) : c)),
+    wires: [wire("vsup", "pos", "rl", "a"), wire("rl", "b", "scr1", "mt2"), wire("scr1", "mt1", "vsup", "neg"), wire("vg", "pos", "rg", "a"), wire("rg", "b", "scr1", "g"), wire("vg", "neg", "vsup", "neg")],
+  } as SimCircuit;
+}
+
+describe("SILENT1: dcOperatingPoint declines the latch kinds whose regime it cannot settle", () => {
+  const cases: [string, () => SimCircuit, (engine: CoreEngine) => number, number][] = [
+    ["scr", scrDcConductingCircuit, (e) => e.getElementI().scr1 ?? Number.NaN, SCR_ON_CURRENT],
+    ["triac", triacDcConductingCircuit, (e) => -(e.getElementI().scr1 ?? Number.NaN), SCR_ON_CURRENT],
+    ["analog_switch", () => analogSwitchCircuit(5), (e) => nodeVoltage(e, "sw1", "b"), SWITCH_DIVIDER_V],
+  ];
+  for (const [kind, circuit, reading, on] of cases) {
+    it(`${kind}: declined with dc-op-unsettled-regime:${kind}, and the transient still latches on the core`, () => {
+      const engine = new CoreEngine();
+      engine.load(circuit());
+      let thrown: unknown;
+      try {
+        engine.dcOperatingPoint();
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown, "the operating point declines").toBeInstanceOf(CoreUnsupportedError);
+      expect((thrown as CoreUnsupportedError).reasons).toEqual([`dc-op-unsettled-regime:${kind}`]);
+      engine.advance(1e-5);
+      expectRel(reading(engine), on, 0.02, `${kind} conducting after a step`);
+      engine.dispose();
+    });
+  }
+
+  it("a circuit without them keeps the core's operating point (njfet bias)", () => {
+    const engine = new CoreEngine();
+    engine.load(jfetBiasCircuit(0, 0));
+    expect(engine.dcOperatingPoint().converged).toBe(true);
+    expectRel(engine.getElementI().j1 ?? Number.NaN, JFET_IDSS, 0.01, "Id at vGS=0");
     engine.dispose();
   });
 });

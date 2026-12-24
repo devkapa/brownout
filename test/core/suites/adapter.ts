@@ -76,6 +76,7 @@
 
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { CoreEngine, type CoreSnapshot } from "../../../src/core/engine.js";
+import { CoreUnsupportedError } from "../../../src/core/errors.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
 import { liveParamDiff } from "../../../src/core/edit.js";
 import type { EngineReadout } from "../../../src/core/surface.js";
@@ -589,7 +590,16 @@ export class SimEngine implements EngineReadout {
   /** Classic `SimEngine.dcOperatingPoint` (W6-A2): the core's own (`CoreEngine.dcOperatingPoint`). */
   dcOperatingPoint(options?: { maxOuterRegimeIters?: number }): DcOperatingPointResult {
     this._deliverEdits();
-    return this._coreEngine("dcOperatingPoint").dcOperatingPoint(options);
+    try {
+      return this._coreEngine("dcOperatingPoint").dcOperatingPoint(options);
+    } catch (error) {
+      // SILENT1: the core declines the operating point of a circuit it cannot settle (a latch kind's regime,
+      // `dc-op-unsettled-regime:<kind>`): a decline at the call, recorded and thrown as a fall-back like a run's.
+      if (!(error instanceof CoreUnsupportedError)) throw error;
+      routeAudit?.log.push({ at: "run", engine: "declined", reasons: [...error.reasons] });
+      routeAudit?.onDecline?.();
+      throw new CoreSuiteFellBackError(error.reasons);
+    }
   }
 
   /** Every servo of the delivered circuit the core gives a state for, by component id (classic's `snapshot.servos`). */

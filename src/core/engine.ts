@@ -168,6 +168,22 @@ export interface CoreEngineStats {
  * livelock does (to classic, whose own load carries), reason prefixed
  * `carry:`.
  */
+/**
+ * SILENT1: the reason `CoreEngine.dcOperatingPoint` declines a circuit that holds one of
+ * `DC_OP_UNSETTLED_REGIME_KINDS`, as `dc-op-unsettled-regime:<kind>`.
+ */
+export const DC_OP_UNSETTLED_REGIME_REASON = "dc-op-unsettled-regime";
+
+/**
+ * SILENT1: the regime kernels whose law the core's DC operating point does not settle (core/src/full/dcop.rs
+ * `settle` re-solves until the carried regimes stop moving, but nothing between its solves commits a kernel's
+ * `regime_of`: the transient commits it at an accepted step and the load seed only selects the active-set kinds'
+ * regimes). On the base each read the regime held from the load: an scr gated at 20 mA 1.2e-8 A (its off leak)
+ * for 0.108 A, a triac the same, an analog_switch with ctrl at 5 V 5e-6 V (roff) for 2.381 V. The transient is
+ * unaffected (load + advance latches all three).
+ */
+export const DC_OP_UNSETTLED_REGIME_KINDS: ReadonlySet<string> = new Set(["analog_switch", "scr", "triac"]);
+
 function carryFailure(code: number, message: string): CoreUnsupportedError | CoreLoadError {
   const mapped = mapLoadFailure(code, message);
   return mapped instanceof CoreUnsupportedError ? new CoreUnsupportedError(mapped.reasons.map((r) => `carry:${r}`)) : new CoreLoadError(`bo_engine_carry_take failed (code ${code}): ${message}`);
@@ -1560,9 +1576,20 @@ export class CoreEngine implements EngineReadout {
    * and the readouts republished; on failure nothing changes and `netV` is
    * the present frame. A build without the export throws
    * `CoreUnsupportedError`.
+   *
+   * SILENT1: so does a circuit holding a latch kind of
+   * `DC_OP_UNSETTLED_REGIME_KINDS` (`dc-op-unsettled-regime:<kind>`): the
+   * core's regime settle never commits such a kernel's law (classic's
+   * `commitState` between solves is not ported; only the active-set kinds'
+   * seed selection is), so the point keeps the regime held from the load and
+   * a fired SCR read its 1 nS leak, a driven switch its roff.
    */
   dcOperatingPoint(options?: { maxOuterRegimeIters?: number }): DcOperatingPointResult {
     const compiled = this._requireLoaded();
+    const unsettled = [...new Set(compiled.devices.map((device) => device.kind).filter((kind) => DC_OP_UNSETTLED_REGIME_KINDS.has(kind)))].sort();
+    if (unsettled.length > 0) {
+      throw new CoreUnsupportedError(unsettled.map((kind) => `${DC_OP_UNSETTLED_REGIME_REASON}:${kind}`));
+    }
     const program = compiled.program;
     const raw = coreCall((exports) => {
       if (typeof exports.bo_engine_dc_operating_point !== "function" || typeof exports.bo_engine_dc_op_ptr !== "function") {
