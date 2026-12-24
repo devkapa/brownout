@@ -41,7 +41,7 @@
     "PSU-2 (ruling R116 (2), the decline-only cut) wired in psu-sink-limit.test.ts, the classic bench supply's sources-only cases (c98bf73, f6418c1). The core models no let-go: a supply it would see sink more than 1 uA declines with bench-psu-back-driven, so no case runs on the core here. Each runs through HeadlessRunner's auto mode instead, its fallback reason and classic's answer pinned, in test/host/psu-sink-limit-auto.test.ts.",
     "",
     "G-0 (gate scaffolding, plan 1.0.0 row G-0) classified the 91 test files this file did not list yet (140 files outside test/core, 49 listed before). A file with at least one \"portable\" case is listed under `suites` with every one of its cases, exactly like the files above, so the core-suites project collects it and runs the portable ones. A file with no portable case is listed under `unwired` instead: same rows, but the core-suites project never collects it (a mass of files that fall back or pin classic internals would only slow the gate down). `test/core/suites/classification-totals.test.ts` fails when a test file is in neither list, so an unclassified new test file fails the suite.",
-    "Every row of both lists has `kinds` and `reason`. A \"not-yet\" row also names `package` (the package of the plan whose landing lets it run: the last of its `blockedBy` to land, in the order of PACKAGE_ORDER in classification-totals.ts) and `blockedBy` (every package it waits for). A \"classic-only\" row names its `disposition`: \"classic-internal\" (pins a classic detail with no core counterpart), \"engine-independent\" (builds no circuit of a device kind; nothing to run), or \"host-selects-engine\" (drives HeadlessRunner, an analysis driver or the part library, which pick their own engine). `pnpm run classification:totals` prints the per-package table.",
+    "Every row of both lists has `kinds` and `reason`. A \"not-yet\" row also names `package` (the package of the plan whose landing lets it run: the last of its `blockedBy` to land, in the order of PACKAGE_ORDER in classification-totals.ts) and `blockedBy` (every package it waits for). A \"classic-only\" row names its `disposition`: \"classic-internal\" (pins a classic detail with no core counterpart), \"engine-independent\" (builds no circuit of a device kind; nothing to run), or \"host-selects-engine\" (drives HeadlessRunner, an analysis driver or the part library, which pick their own engine), or \"core-declines\" (the core declines the board at compile by design, so every engine routes it to classic; SNAPDECL1's transistor snap loops). `pnpm run classification:totals` prints the per-package table.",
     "Cases whose title is generated (it.each, template strings) are listed once per generated name, as vitest reports it; a name that repeats in a file is listed once with `count`. The kinds of a portable case were recorded from the circuits it loaded through the adapter; the kinds of the others come from the case's code and the circuits it loaded before it stopped, and over-approximate (a case can be called \"not-yet\" for a kind its assertions merely name, never \"portable\" wrongly)."
   ],
   "suites": [
@@ -16808,35 +16808,38 @@
         {
           "describe": "pathological cold start — bistable BJT latch",
           "name": "dcOperatingPoint converges on the latch at some ladder stage",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "bjt_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+          "reason": "SNAPDECL1 (3e1f3d59): the board is a two-transistor regenerative loop, which the core declines at compile (topology:transistor-snap-loop:q1+q2), so every engine routes it to classic by design and it passes there. Before the decline it ran on the core and passed: the core's DC operating point handled this latch correctly (NOTYET1 NOTES); a decline scoped to the transient path would let it run on the core again.",
+          "disposition": "core-declines"
         },
         {
           "describe": "pathological cold start — bistable BJT latch",
           "name": "the accepted point is one of the two stable states, not the saddle",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "bjt_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the commit holds the escaped point on the live engine (W6-A2c)."
+          "reason": "SNAPDECL1 (3e1f3d59): the board is a two-transistor regenerative loop, which the core declines at compile (topology:transistor-snap-loop:q1+q2), so every engine routes it to classic by design and it passes there. Before the decline it ran on the core and passed: the core's DC operating point handled this latch correctly (NOTYET1 NOTES); a decline scoped to the transient path would let it run on the core again.",
+          "disposition": "core-declines"
         },
         {
           "describe": "pathological cold start — bistable BJT latch",
           "name": "repeated cold runs from fresh engines land on the identical point",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "bjt_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+          "reason": "SNAPDECL1 (3e1f3d59): the board is a two-transistor regenerative loop, which the core declines at compile (topology:transistor-snap-loop:q1+q2), so every engine routes it to classic by design and it passes there. Before the decline it ran on the core and passed: the core's DC operating point handled this latch correctly (NOTYET1 NOTES); a decline scoped to the transient path would let it run on the core again.",
+          "disposition": "core-declines"
         },
         {
           "describe": "pathological cold start — cross-coupled NMOS inverter pair",
@@ -16943,13 +16946,14 @@
         {
           "describe": "Wave A3 rescue at load()",
           "name": "load() must not report a converged seed on a frame violating the junction law",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "bjt_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+          "reason": "SNAPDECL1 (3e1f3d59): the board is a two-transistor regenerative loop, which the core declines at compile (topology:transistor-snap-loop:q1+q2), so every engine routes it to classic by design and it passes there. Before the decline it ran on the core and passed: the core's DC operating point handled this latch correctly (NOTYET1 NOTES); a decline scoped to the transient path would let it run on the core again.",
+          "disposition": "core-declines"
         },
         {
           "describe": "Wave A3 rescue at load()",

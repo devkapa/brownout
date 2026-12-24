@@ -18,7 +18,7 @@ import { enumerateFile } from "../../../scripts/classify-suites.js";
 
 export type CaseStatus = "portable" | "classic-only" | "not-yet";
 
-export type Disposition = "classic-internal" | "engine-independent" | "host-selects-engine";
+export type Disposition = "classic-internal" | "engine-independent" | "host-selects-engine" | "core-declines";
 
 export interface ClassifiedCase {
   describe?: string;

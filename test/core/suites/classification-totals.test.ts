@@ -100,7 +100,7 @@ describe("classification rows", () => {
           problems.push(`${where}: package is not the last-landing blocker`);
         }
       }
-      if (row.status === "classic-only" && !["classic-internal", "engine-independent", "host-selects-engine"].includes(String(row.disposition))) {
+      if (row.status === "classic-only" && !["classic-internal", "engine-independent", "host-selects-engine", "core-declines"].includes(String(row.disposition))) {
         problems.push(`${where}: disposition`);
       }
     }
