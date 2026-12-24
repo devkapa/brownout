@@ -1535,6 +1535,7 @@ fn pin_count(kind: u32) -> usize {
         Some(KernelFamily::Scr) => Scr::PINS,
         Some(KernelFamily::Triac) => Triac::PINS,
         Some(KernelFamily::AnalogSwitch) => AnalogSwitch::PINS,
+        Some(KernelFamily::Dcdc) => Dcdc::PINS,
         None => 0,
     }
 }
