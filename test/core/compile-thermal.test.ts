@@ -181,7 +181,7 @@ describe("slowPhysicsDeclines", () => {
     const icKinds = Object.entries(CORE_KIND_CODES)
       .filter(([, code]) => code >= 40 && code < 90)
       .map(([kind]) => kind);
-    expect(icKinds.length).toBe(33); // the 23 of before, the 74ls153 (P0-IC), the 8 HC kinds (74ls02, 74hc00/02/04/08/32/86/283) and the lm393 (W3-C, code 44: it has a VCC pin)
+    expect(icKinds.length).toBe(36); // the 23 of before, the 74ls153 (P0-IC), the 8 HC kinds (74ls02, 74hc00/02/04/08/32/86/283) and the lm393 (W3-C, code 44: it has a VCC pin), and the op-amps lm358, mcp6002, lm386 (W3-O, codes 41-43)
     for (const kind of icKinds) {
       expect(slowPhysicsDeclines(part("u1", kind, []))).toEqual([]);
     }

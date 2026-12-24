@@ -3237,6 +3237,14 @@ fn seed_holding(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[
     Ok((seed, held))
 }
 
+/// INT3: a regime's bit in W3-R2's per-solve `seen` mask. Only kinds with
+/// per-solve active sets (the regulators, 4 regimes) read the mask; an
+/// op-amp's regime index runs to 224 (W3-O), past a u32's bits, and its
+/// admit ignores the mask, so its bit is 0 rather than an overflow.
+fn regime_bit(r: u8) -> u32 {
+    1u32.checked_shl(u32::from(r)).unwrap_or(0)
+}
+
 /// W3R5 item 1: a seed is an instant's solve, and classic's seed
 /// (`_solve(1e-12)`) runs the per-solve active sets of the kinds that have
 /// them (`DeviceKernel::ACTIVE_SETS`, the regulators): their regimes are
@@ -3255,7 +3263,7 @@ fn seed_active_sets(
     seed: (StepResult, Vec<(usize, digital::power::PowerHold)>),
 ) -> Result<(StepResult, Vec<(usize, digital::power::PowerHold)>), String> {
     let Some(set) = shape.kernels.as_ref() else { return Ok(seed) };
-    let mut seen: Vec<(u32, u32)> = set.regime_devices().into_iter().map(|d| (d.0, 1u32 << d.1.regime)).collect();
+    let mut seen: Vec<(u32, u32)> = set.regime_devices().into_iter().map(|d| (d.0, regime_bit(d.1.regime))).collect();
     let mut out = seed;
     let mut props = Vec::new();
     for round in 0..crate::solve::regime::FLIP_MAX {
@@ -3278,7 +3286,7 @@ fn seed_active_sets(
         for &(dev, r) in &props {
             set.set_regime(dev, r);
             if let Some(s) = seen.iter_mut().find(|d| d.0 == dev) {
-                s.1 |= 1u32 << r;
+                s.1 |= regime_bit(r);
             }
         }
         out = seed_holding(shape, live_params, vc, x_from, ic_ctx)?;
@@ -7345,7 +7353,7 @@ impl SteppedSolver {
         // the instant's re-solves are classic's iterates after the first, the
         // trial end's proposals its first selection; `seen` the regimes each
         // device has held at this instant.
-        let mut seen: Vec<(u32, u32)> = before.iter().map(|d| (d.0, 1u32 << d.1.regime)).collect();
+        let mut seen: Vec<(u32, u32)> = before.iter().map(|d| (d.0, regime_bit(d.1.regime))).collect();
         let admit = |set: &crate::devices::kernel::KernelSet, seen: &[(u32, u32)], first: bool, props: &mut Vec<(u32, u8)>| {
             props.retain_mut(|(dev, r)| {
                 let now = set.regime_devices().into_iter().find(|d| d.0 == *dev).map_or(*r, |d| d.1.regime);
@@ -7381,7 +7389,7 @@ impl SteppedSolver {
             for &(dev, r) in &props {
                 part.shape.kernels.as_mut().expect("kernels").set_regime(dev, r);
                 if let Some(s) = seen.iter_mut().find(|d| d.0 == dev) {
-                    s.1 |= 1u32 << r;
+                    s.1 |= regime_bit(r);
                 }
             }
             flips += 1;
