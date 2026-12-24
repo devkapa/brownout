@@ -1051,7 +1051,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     // W4AVR-38: the edges shown on a servo's or an LCD's pins since the
     // last evaluation, its buffer handed back for the next.
     let mut heard = std::mem::take(&mut state.host.heard);
-    let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, now, voltages, live, out) };
+    let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, acting_on_edges, now, voltages, live, out) };
     if !state.lcds.is_empty() {
         update_lcds(state, &heard, power.powered, acting_on_edges, voltages);
     }
@@ -1312,12 +1312,14 @@ fn switch_part_loads(state: &mut AvrState, live: Option<&[Driver]>, out: &mut Ve
 /// at `now`, as classic's `finalDrive` reconcile; an undriven pin, or one
 /// on an unpowered board, reads SIG against 2 V. The moving load switches
 /// when the shaft starts or stops moving powered. Returns the next
-/// arrival, a time the board must come back at.
+/// arrival, a time the board must come back at. MEMLOSS3: only an
+/// evaluation acting on edges can stop the servo's logic (a freeze pass's
+/// solve is provisional: at a reload, 0 V everywhere).
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, acting_on_edges: bool, now: f64, voltages: &[f64], live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
     use crate::mcu::avr::{gpio::PinState, servo::SIG_THRESHOLD_V};
     let mut next: Option<f64> = None;
     for (k, link) in state.servos.iter_mut().enumerate() {
@@ -1332,10 +1334,10 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
                 PinState::Low => false,
                 _ => continue,
             };
-            slot.st.advance(&p, t, supply);
+            slot.st.advance_in(&p, t, supply, acting_on_edges);
             slot.st.edge(&p, level, t);
         }
-        slot.st.advance(&p, now, supply);
+        slot.st.advance_in(&p, now, supply, acting_on_edges);
         let last = match shown {
             PinState::High if board_powered => true,
             PinState::Low if board_powered => false,

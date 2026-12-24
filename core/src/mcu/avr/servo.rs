@@ -59,11 +59,18 @@ pub struct ServoState {
     pub supply: f64,
     /// The time `angle` is at.
     pub at: f64,
+    /// MEMLOSS3: the control logic on (supply at or above `LOGIC_OFF_V`)
+    /// at the last evaluation that acts on edges. Only such an evaluation
+    /// moves it: a freeze pass's solve is provisional (at a load or a
+    /// reload it reads every node at 0 V before the first solve), so it
+    /// neither stops the logic nor starts it. A new servo starts on: its
+    /// state holds nothing to lose, and its first evaluation decides.
+    pub logic_on: bool,
 }
 
 impl Default for ServoState {
     fn default() -> Self {
-        ServoState { last_sig: false, rise_t: f64::NAN, pulse_ms: f64::NAN, target: 90.0, angle: 90.0, velocity: 0.0, moving: false, powered: false, supply: 0.0, at: 0.0 }
+        ServoState { last_sig: false, rise_t: f64::NAN, pulse_ms: f64::NAN, target: 90.0, angle: 90.0, velocity: 0.0, moving: false, powered: false, supply: 0.0, at: 0.0, logic_on: true }
     }
 }
 
@@ -104,6 +111,16 @@ impl ServoState {
     /// the return); below `LOGIC_OFF_V` the logic stops and the target and
     /// any pulse under way are lost.
     pub fn advance(&mut self, p: &ServoParams, t: f64, supply: f64) {
+        self.advance_in(p, t, supply, true);
+    }
+
+    /// [`ServoState::advance`] in an evaluation that acts on edges
+    /// (`acting`) or in a freeze pass (`Kernel::settle`, `acting` false).
+    /// MEMLOSS3: the target and any pulse under way are lost only on a real
+    /// fall: an acting evaluation that finds the supply below `LOGIC_OFF_V`
+    /// after the logic was on. A freeze pass changes neither (at a reload
+    /// its provisional 0 V solve wiped a valid decode).
+    pub fn advance_in(&mut self, p: &ServoParams, t: f64, supply: f64, acting: bool) {
         let supply = supply.max(0.0);
         let dt = if self.powered { (t - self.at).max(0.0) } else { 0.0 };
         let reach = p.speed(supply) * dt;
@@ -112,17 +129,28 @@ impl ServoState {
         self.at = self.at.max(t);
         self.supply = supply;
         self.powered = supply >= p.min_op_v;
-        if supply < LOGIC_OFF_V {
+        if !acting {
+            return;
+        }
+        let on = supply >= LOGIC_OFF_V;
+        if self.logic_on && !on {
             self.rise_t = f64::NAN;
             self.pulse_ms = f64::NAN;
             self.target = self.angle;
         }
+        self.logic_on = on;
     }
 
     /// Classic `applyEdge`: a rise records its time, a fall after it
-    /// measures the HIGH width as the target.
+    /// measures the HIGH width as the target. MEMLOSS3: while the logic is
+    /// off nothing is decoded (the level is still followed), so a pulse
+    /// whose rise came while off measures nothing.
     pub fn edge(&mut self, p: &ServoParams, level: bool, t: f64) {
         if level == self.last_sig {
+            return;
+        }
+        self.last_sig = level;
+        if !self.logic_on {
             return;
         }
         if level {
@@ -132,7 +160,6 @@ impl ServoState {
             self.pulse_ms = pulse;
             self.target = target.clamp(p.min_angle, p.max_angle.max(p.min_angle));
         }
-        self.last_sig = level;
     }
 
     /// After the edges: whether the shaft is moving. Every move, however
@@ -336,6 +363,26 @@ mod tests {
         assert!((s.target - 96.64875).abs() < 1e-9 && s.moving && s.angle == 90.0);
     }
 
+    /// MEMLOSS3: a freeze pass (`advance_in` with `acting` false) at a
+    /// reload reads the supply at 0 V before the first solve; the decode
+    /// survives it, and the next acting evaluation at 5 V keeps it. Only an
+    /// acting evaluation below `LOGIC_OFF_V` after the logic was on loses
+    /// it. Working: decoded 1.5369375 ms = 96.64875 deg at 5 V, logic on.
+    #[test]
+    fn a_freeze_pass_at_0_v_keeps_the_decode() {
+        let p = classic();
+        let mut s = ServoState::default();
+        s.edge(&p, true, 0.0);
+        s.edge(&p, false, 1.5369375e-3);
+        s.advance(&p, 1.6e-3, 5.0);
+        s.advance_in(&p, 1.6e-3, 0.0, false);
+        s.advance_in(&p, 1.6e-3, 5.0, true);
+        s.settle(&p);
+        assert!((s.pulse_ms - 1.5369375).abs() < 1e-12 && (s.target - 96.64875).abs() < 1e-9 && s.logic_on);
+        s.advance_in(&p, 1.7e-3, 0.0, true);
+        assert!(s.pulse_ms.is_nan() && s.target == s.angle && !s.logic_on);
+    }
+
     #[test]
     fn unpowered_shaft_holds() {
         let p = classic();
@@ -384,6 +431,7 @@ impl crate::snapshot::HeapBytes for ServoState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.powered, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.supply, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.logic_on, w); }
         n
     }
 }
