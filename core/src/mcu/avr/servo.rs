@@ -14,6 +14,16 @@
 /// Classic `SIG_THRESH`: a SIG no board drives is HIGH at 2 V over `gnd`.
 pub const SIG_THRESHOLD_V: f64 = 2.0;
 
+/// MEMLOSS2 14b: the supply (V+ to GND) below which the servo's control
+/// logic stops, so it loses the target it decoded and waits for the first
+/// complete pulse after the return. An ESTIMATE: the catalog's servo is a
+/// generic hobby servo with no data sheet for its control IC, so no
+/// figure exists. 3 V is classic servo-physics.ts's own floor for a servo
+/// given no operating minimum (`minimumOperatingVoltageV ?? 3`), below the
+/// 4 V at which the catalog's servo still decodes (its 4.5 V operating
+/// minimum is where the motor stops, not the logic).
+pub const LOGIC_OFF_V: f64 = 3.0;
+
 /// A servo record's params as the board uses them (`kinds::servo_param`,
 /// classic's defaults applied by the compiler).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,15 +99,24 @@ impl ServoParams {
 impl ServoState {
     /// The shaft from `at` to `t` toward the target, at the speed `supply`
     /// gives (the one solved at the evaluation that brings it there).
+    /// MEMLOSS2 14b: a shaft unpowered at `at` holds until `t`, the first
+    /// evaluation that finds the supply back (it cannot have moved before
+    /// the return); below `LOGIC_OFF_V` the logic stops and the target and
+    /// any pulse under way are lost.
     pub fn advance(&mut self, p: &ServoParams, t: f64, supply: f64) {
         let supply = supply.max(0.0);
-        let dt = (t - self.at).max(0.0);
+        let dt = if self.powered { (t - self.at).max(0.0) } else { 0.0 };
         let reach = p.speed(supply) * dt;
         let travel = (self.target - self.angle).clamp(-reach, reach);
         self.angle = (self.angle + travel).clamp(p.min_angle, p.max_angle.max(p.min_angle));
         self.at = self.at.max(t);
         self.supply = supply;
         self.powered = supply >= p.min_op_v;
+        if supply < LOGIC_OFF_V {
+            self.rise_t = f64::NAN;
+            self.pulse_ms = f64::NAN;
+            self.target = self.angle;
+        }
     }
 
     /// Classic `applyEdge`: a rise records its time, a fall after it
@@ -258,6 +277,63 @@ mod tests {
             assert_eq!(s.angle, 90.0, "h {step_s}");
             assert!((s.arrival(&p).unwrap() - 1.5e-4).abs() < 1e-15, "h {step_s}");
         }
+    }
+
+    /// MEMLOSS2 14b (a): a servo whose logic stayed on (4 V: it decodes,
+    /// but is below the 4.5 V operating minimum) holds its target, and moves
+    /// from the moment the supply allows, not from its last evaluation
+    /// before the return. Working: decoded at 4 V, last seen at 0.0998 s;
+    /// the supply is 5 V from the evaluation at 0.1 s, so the shaft is still
+    /// at 90 deg there and arrives 6.64875 / 625 = 10.638 ms later.
+    #[test]
+    fn the_move_starts_when_the_supply_returns() {
+        let p = classic();
+        let mut s = ServoState::default();
+        s.edge(&p, true, 0.0);
+        s.edge(&p, false, 1.5369375e-3);
+        s.advance(&p, 0.0998, 4.0);
+        s.settle(&p);
+        assert!(!s.moving && s.angle == 90.0 && (s.target - 96.64875).abs() < 1e-9);
+        s.advance(&p, 0.1, 5.0);
+        s.settle(&p);
+        assert_eq!(s.angle, 90.0);
+        assert!(s.moving && s.loaded());
+        let arrive = s.arrival(&p).unwrap();
+        assert!((arrive - (0.1 + (s.target - 90.0) / 625.0)).abs() < 1e-15, "{arrive}");
+    }
+
+    /// MEMLOSS2 14b (b): below `LOGIC_OFF_V` the servo's logic stops: the
+    /// target is lost (the shaft holds where it is), nothing is decoded,
+    /// and after the return the servo waits for the first complete pulse:
+    /// a pulse whose rise came before the return measures nothing.
+    #[test]
+    fn below_the_logic_level_the_target_is_lost() {
+        let p = classic();
+        let mut s = ServoState::default();
+        s.edge(&p, true, 0.0);
+        s.edge(&p, false, 1.5369375e-3);
+        s.advance(&p, 0.01, 4.0);
+        s.settle(&p);
+        assert!((s.target - 96.64875).abs() < 1e-9);
+        // The supply falls below the logic level: the target goes.
+        s.advance(&p, 0.02, LOGIC_OFF_V - 0.5);
+        s.settle(&p);
+        assert!(s.pulse_ms.is_nan() && s.target == 90.0 && !s.moving);
+        // A rise while off, the supply back before its fall: not a pulse.
+        s.advance(&p, 0.0300, LOGIC_OFF_V - 0.5);
+        s.edge(&p, true, 0.0300);
+        s.advance(&p, 0.0301, LOGIC_OFF_V - 0.5);
+        s.advance(&p, 0.0310, 5.0);
+        s.edge(&p, false, 0.0310);
+        s.settle(&p);
+        assert!(s.pulse_ms.is_nan() && s.target == 90.0 && !s.moving);
+        // The first complete pulse after the return decodes, and moves.
+        s.advance(&p, 0.0500, 5.0);
+        s.edge(&p, true, 0.0500);
+        s.advance(&p, 0.0500 + 1.5369375e-3, 5.0);
+        s.edge(&p, false, 0.0500 + 1.5369375e-3);
+        s.settle(&p);
+        assert!((s.target - 96.64875).abs() < 1e-9 && s.moving && s.angle == 90.0);
     }
 
     #[test]

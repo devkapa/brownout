@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { expectChanges, physicalStep, traceDrives, type Edge } from "./edge-steps.js";
-import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
+import { AVR_START_UP_CYCLES, AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../src/core/errors.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../src/core/kinds.js";
@@ -148,6 +148,12 @@ const both = (rows: Edge[]): Changes => ({ core: rows, classic: rows });
 /** A shaft that never moves: the decode only. */
 const held = (powered: boolean): Changes => both([[1, 1, rest(powered)], [physicalStep(FALL), 15, decoded(powered)]]);
 const UNDRIVEN: Changes = both([[1, 1, rest(true)]]);
+/**
+ * MEMLOSS2 14b: a servo whose supply is below its logic level (core LOGIC_OFF_V, 3 V, an estimate) decodes nothing:
+ * the core stays at rest. Classic keeps decoding at any supply, its recorded steps (classic is frozen; the level has no
+ * datasheet to fix it by).
+ */
+const LOGIC_OFF: Changes = { core: [[1, 1, rest(false)]], classic: held(false).classic };
 
 /**
  * The first move at step `h`: decode and start on the fall's step, arrival `travel(volts)` cycles after it. Classic
@@ -305,7 +311,7 @@ describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
     });
 
     it(`${kind}: miswired (SIG on a pin the sketch never drives, or VPLUS on a dead 0 V rail), nothing moves, as classic`, () => {
-      for (const [c, edges] of [[servoCircuit(kind, { sig: "d8" }), UNDRIVEN], [servoCircuit(kind, { supplyV: 0 }), held(false)]] as const) {
+      for (const [c, edges] of [[servoCircuit(kind, { sig: "d8" }), UNDRIVEN], [servoCircuit(kind, { supplyV: 0 }), LOGIC_OFF]] as const) {
         const run = runBoth(c, 0.1);
         expect(switches(run.classic)).toEqual([]);
         expect(switches(run.core)).toEqual([]);
@@ -338,7 +344,52 @@ describe("a servo on a board's pin, core vs classic (W4AVR-41)", () => {
     const restored: Edge[] = [[1, 1, [null, 90, false]], [physicalStep(FALL), 15, [1.5369375, 96.64875, false]], [1000, 1000, [1.5369375, 96.64875, true]]];
     expectChanges(run.core.map(power), restored, 0, "core: the physical steps");
     expectChanges(run.classic.map(power), restored, 1, "classic: its recorded steps");
-    expectAligned(run, both([]));
+    // MEMLOSS2 14b (a): at 4 V the servo's logic is on (it decoded) and holds the target, so the move starts the moment
+    // the supply allows: the edit at step 1000, t0 = step 999's end. 6.64875 deg at 625 deg/s (5 V) is 10.638 ms, 106.38
+    // steps from t0: the shaft is still moving at step 1105's end and arrives inside step 1106. Classic's recorded
+    // steps are the same (its move also starts on step 1000).
+    const arrival = (frames: Frame[]): number => frames.findIndex((f, k) => k >= 999 && f.servo!.moving === false) + 1;
+    expect(run.core[998]!.servo).toMatchObject({ moving: false, angle: 90 });
+    expect(run.core[999]!.servo).toMatchObject({ moving: true });
+    expect(run.core[999]!.servo!.angle).toBeCloseTo(90 + 625 * H, 9);
+    expect(arrival(run.core)).toBe(1106);
+    expect(arrival(run.classic)).toBe(1106);
+    expectAligned(run, { ...both([]), lag: 0 });
+  });
+
+  it("MEMLOSS2 14b (b): a supply below the servo's logic level loses the target; it moves on the first complete pulse after the return", () => {
+    // 4 V decodes the target (the shaft holds below 4.5 V); 2 V at step 500 is below LOGIC_OFF_V (3 V, an estimate:
+    // no datasheet for the catalog servo's control IC): the target is lost. 5 V returns at step 1000 (t0); a pulse
+    // whose rise came before t0 is not complete, so the target comes back at the fall of the first pulse that rises
+    // after t0, and the shaft arrives 6.64875 / 625 s = 10.638 ms (170,200 cycles) after that fall.
+    const run = runBoth(servoCircuit("arduino_uno", { supplyV: 4 }), 0.14, [
+      { at: 500, circuit: servoCircuit("arduino_uno", { supplyV: 2 }) },
+      { at: 1000, circuit: servoCircuit("arduino_uno", { supplyV: 5 }) },
+    ]);
+    const drives = traceDrives(HEX, 0.14);
+    const t0 = 999 * 1600 + Math.ceil(AVR_START_UP_CYCLES / 1600) * 1600 - AVR_START_UP_CYCLES;
+    let n = 0;
+    while (drives("B1", "rise", n) < t0) n++;
+    const fall = drives("B1", "fall", n);
+    const start = physicalStep(fall);
+    const arrive = physicalStep(fall + travel(5));
+    // From the sketch's own timing: the first pulse rising after t0 falls in step 1138; the shaft arrives in step 1244.
+    expect([start, arrive]).toEqual([1138, 1244]);
+    const lost = [null, 90, false, false, IDLE];
+    expectChanges(
+      run.core.map(record),
+      [[1, 1, rest(false)], [physicalStep(FALL), 0, decoded(false)], [500, 0, lost], [1000, 0, [null, 90, true, false, IDLE]], [start, 0, decoded(true, true, 32)], [arrive, 0, decoded(true)]],
+      0,
+      "core: the physical steps",
+    );
+    // Classic keeps the target through 2 V (its frozen model: no logic level), so it moves from step 1000 and arrives
+    // inside step 1106 (shown over at 1106 with the load still on, idle at 1107): its recorded steps.
+    expectChanges(
+      run.classic.map(record),
+      [[1, 1, rest(false)], [0, 15, decoded(false)], [0, 1000, decoded(true, true, 32)], [0, 1106, decoded(true, false, 32)], [0, 1107, decoded(true)]],
+      1,
+      "classic: its recorded steps",
+    );
   });
 
   it("SIG on no board pin, or on two boards' pins, declines (topology:servo-sig), where classic runs it", () => {
@@ -447,7 +498,7 @@ describe("W4AVR-42: the servo's load, its moves at the run's h and its unpowered
       }
       expect(run.classic.at(-1)!.elementI.SV1).toBeCloseTo(supplyV / 330, 9);
       expect(run.classic.at(-1)!.servo).toMatchObject({ powered: false, moving: false });
-      expectAligned(run, held(false));
+      expectAligned(run, supplyV < 3 ? LOGIC_OFF : held(false));
     });
   }
 });
