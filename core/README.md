@@ -7931,6 +7931,51 @@ Recorded at the W1g integration. None changes a rule above until it lands.
   bound is proved that holds even when the rail solve is wrong; FXH fixes
   the rail solves themselves.
 
+### Known follow-ups (BATRAIL: the rail-capacitor reading)
+
+- **OPEN DEFECT, fix before 1.0.0: the rail-capacitor current on a capped
+  `r > 0` cell with a stepped hub partition** (BATRAIL27, 29; ruling
+  2026-12-22). The rail is a state since R124 (`C_r u' = (E - u)/r - I -
+  u G_L`). At an event stop or a coarse host stop the visible rail-capacitor
+  current is off the physical one by `(1/r + G_L) du` while the state itself
+  is within W0_v of an RK4 truth (n15 load step: <= 0.10 W0_v; decay: <=
+  0.083 W0_v). The reading is the segment's own derivative and equals the
+  R124 law at the published state (0.000 W0_i), so it is the state that is
+  off, by cadence: at 0.4 ms on n15's 100 uF rail `du` is 0.04 / 11 / 129 uV
+  for 1 / 10 / 100 us hosts, i.e. 0.0 / 7.45 / 44.8 of `n15_bound`; the 1 uF
+  decay rail at its event stops reads 1.1195e-4 A against 5.54e-7 A (the
+  segment's draw at its end 3.513e-4 A against the partition's commit
+  2.399e-4 A, truth 2.438e-4 A).
+  Mechanism: the segment carries each stepped hub partition's draw along the
+  backward-Euler chord over the partition's own step, while the partition
+  commits a trapezoid / TR-BDF2 step; at the commit the rail sits `r x
+  (chord draw - committed draw)` off its physical value and relaxes that
+  over `r C_r`. Two fix rounds are red and kept as patches (BATRAIL28: a
+  quadratic draw curve with the partition's own `h`, n16 quiescent at 1 ms
+  1965 W0; BATRAIL29: the ruled cubic with `q`, `M` and the limiter, n15
+  load 100 us 0.827 and 170 us 1.281 of the bound, n15 decay 431.5, n16
+  quiescent 1 ms 419 W0, x555 edge3 red; the limiter acted on 726 of 2978
+  calls, all "infeasible"). The curve was fed a charge `q` and an end slope
+  `M` read at a rail that is not the one the trial solved along (u against
+  `pend_u`: 45 mV early on).
+  Next idea: record the trial's draw charge and end slope in the step's own
+  frame at plan time (as `pend_charge` does for the rail partition), at the
+  rail it actually solved along, instead of reconstructing them at the
+  commit; then ramp the segment's draw over the partition's step by that
+  charge.
+  Pinned, `#[ignore]`d with the reason "open defect: rail-capacitor reading
+  on a capped cell with a stepped partition", in `cap_tests`, bounds and
+  assertions unchanged against the physical (R124) truth:
+  `n15_a_load_step_...`, `n15_a_decaying_...`, the two `n16_an_led_
+  partition_...`, the three `n18_...`, and `n20_...`. Run them with
+  `--ignored` to see the defect.
+  `a_rail_capacitor_on_a_rail_stepped_draws_move_reads_the_rails_end_of_step_slope`
+  (T1) is ignored with them but **not re-targeted**: its truth is still the
+  pre-R124 algebraic rail, so it fails at its first stop (10 ns, the rail
+  capacitor's 5 A inrush against 1.0e-7 A), before it reaches the defect. No
+  truth was found that the engine meets and a broken ramp would fail: the
+  R124 law at the published state repeats the KCL it already checks.
+
 ## Kernel semantics: events (W1a)
 
 1. **Event order.** One heap ordered by `(t, seq)` with `f64::total_cmp`;
