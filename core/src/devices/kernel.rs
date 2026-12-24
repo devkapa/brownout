@@ -1495,6 +1495,11 @@ fn pin_count(kind: u32) -> usize {
         Some(KernelFamily::Regulator) => Regulator::PINS,
         Some(KernelFamily::Bjt) => Bjt::PINS,
         Some(KernelFamily::Mos) => Mos::PINS,
+        Some(KernelFamily::Jfet) => Jfet::PINS,
+        Some(KernelFamily::Opto) => Opto::PINS,
+        Some(KernelFamily::Scr) => Scr::PINS,
+        Some(KernelFamily::Triac) => Triac::PINS,
+        Some(KernelFamily::AnalogSwitch) => AnalogSwitch::PINS,
         None => 0,
     }
 }
