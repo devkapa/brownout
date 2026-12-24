@@ -6,7 +6,7 @@
  * the last 13 (the stand-in loads boards past their start-up on the core) and
  * guards the rule: no suite file reaches a classic engine through a helper.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -17,36 +17,16 @@ import { SimEngine as ClassicSimEngine } from "../../../src/sim/engine/sim-engin
 import { avrRunningEngine as classicAvrRunningEngine } from "../../helpers/avr-running-engine.js";
 import { SimEngine, type SimCircuit } from "./adapter.js";
 import { avrRunningEngine } from "./avr-running-engine.js";
-import { ADAPTER, aliasTarget, AVR_RUNNING_ENGINE, CORE_AVR_RUNNING_ENGINE, SIM_ENGINE } from "./engine-alias.js";
+import { ADAPTER, aliasTarget, AVR_RUNNING_ENGINE, CORE_AVR_RUNNING_ENGINE, HEADLESS, SIM_ENGINE } from "./engine-alias.js";
+import { suiteModules, valueImports } from "./import-graph.js";
 import { readClassification } from "./classification-totals.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SUITE_FILES = readClassification().suites.map((suite) => suite.file);
 const importsHelper = (file: string) => /from "(\.\.\/)+helpers\/avr-running-engine\.js"/.test(readFileSync(path.join(ROOT, file), "utf8"));
 
-/** A module's relative VALUE imports (an `import type` brings no engine), as repository-relative .ts paths. */
-function valueImports(file: string): string[] {
-  const text = readFileSync(path.join(ROOT, file), "utf8");
-  const out: string[] = [];
-  for (const m of text.matchAll(/^import\s+(type\s+)?[^;]*?from\s+"(\.{1,2}\/[^"]+)"/gms)) {
-    if (m[1]) continue;
-    const rel = path.posix.normalize(path.posix.join(path.posix.dirname(file), m[2]!)).replace(/\.js$/, ".ts");
-    if (existsSync(path.join(ROOT, rel))) out.push(rel);
-  }
-  return out;
-}
-
-/** Whether a test-tree module reaches classic SimEngine by value through test-tree modules (helpers), memoised. */
-const reachesClassic = new Map<string, boolean>();
-function helperReachesClassic(file: string, seen = new Set<string>()): boolean {
-  const known = reachesClassic.get(file);
-  if (known !== undefined) return known;
-  if (seen.has(file)) return false;
-  seen.add(file);
-  const hit = valueImports(file).some((dep) => dep === SIM_ENGINE || (dep.startsWith("test/") && helperReachesClassic(dep, seen)));
-  reachesClassic.set(file, hit);
-  return hit;
-}
+const MODULES = suiteModules(ROOT, SUITE_FILES);
+const CLASSIC_ENTRIES = [SIM_ENGINE, HEADLESS, AVR_RUNNING_ENGINE];
 
 describe("engine-alias: which module answers a suite file's import", () => {
   it("sends classic SimEngine to the adapter, from any suite file", () => {
@@ -69,22 +49,28 @@ describe("engine-alias: which module answers a suite file's import", () => {
     for (const file of users) expect(aliasTarget(file, AVR_RUNNING_ENGINE), file).toBe(CORE_AVR_RUNNING_ENGINE);
   });
 
-  it("lets no suite file reach a classic engine through a test helper (AVRLEAD guard)", () => {
-    // The plugin rewrites only a suite file's OWN imports, so a helper that imports classic SimEngine by value
-    // (directly or through another helper) would hand a suite case a classic engine. Each such helper a suite file
-    // imports must itself be aliased at that import.
+  it("leaves no module a suite file runs with a classic engine entry (suite files and their helpers)", () => {
+    // MODULES is what the plugin treats as importers; each classic entry any of them imports by value must be
+    // answered by a stand-in. The helper that is itself replaced is never loaded, so its own import does not count.
     const leaks: string[] = [];
-    let helpersSeen = 0;
-    for (const file of SUITE_FILES) {
-      for (const dep of valueImports(file)) {
-        if (!dep.startsWith("test/") || SUITE_FILES.includes(dep)) continue;
-        helpersSeen++;
-        if (helperReachesClassic(dep) && aliasTarget(file, dep) === null) leaks.push(`${file} -> ${dep}`);
+    let entriesSeen = 0;
+    for (const file of MODULES) {
+      if (file === AVR_RUNNING_ENGINE) continue;
+      for (const dep of valueImports(ROOT, file)) {
+        if (!CLASSIC_ENTRIES.includes(dep)) continue;
+        entriesSeen++;
+        if (aliasTarget(file, dep) === null) leaks.push(`${file} -> ${dep}`);
       }
     }
-    expect(helpersSeen).toBeGreaterThan(0);
-    expect(helperReachesClassic(AVR_RUNNING_ENGINE)).toBe(true); // the walk sees the one helper that does
+    expect(entriesSeen).toBeGreaterThan(0);
     expect(leaks).toEqual([]);
+  });
+
+  it("reaches helper modules, so the alias covers their own imports", () => {
+    const modules = suiteModules(ROOT, ["test/sim/engine/mcu-slow-clock-once.test.ts"]);
+    expect(modules).toContain("test/sim/engine/uno-chips.ts");
+    expect(modules).toContain(AVR_RUNNING_ENGINE);
+    expect(valueImports(ROOT, "test/sim/engine/uno-chips.ts")).toEqual(expect.arrayContaining([SIM_ENGINE, HEADLESS]));
   });
 
   it("leaves every other module alone", () => {

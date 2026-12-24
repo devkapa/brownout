@@ -217,6 +217,13 @@ export class SimEngine implements EngineReadout {
     this._runner = this._freshRunner();
   }
 
+  /** The same read and step surface over a runner a suite drives itself (headless.ts). */
+  static over(runner: HeadlessRunner): SimEngine {
+    const view = new SimEngine();
+    view._runner = runner;
+    return view;
+  }
+
   private _freshRunner(): HeadlessRunner {
     return new HeadlessRunner({ engine: "core", coreSupportedKinds: this._coreSupportedKinds, avrRunning: this._avrRunning });
   }

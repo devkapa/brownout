@@ -18,6 +18,8 @@
  *      since P0-IC, their import of test/helpers/avr-running-engine.ts,
  *      whose own sim-engine.js import the plugin cannot see, to the core
  *      stand-in beside the adapter: test/core/suites/engine-alias.ts).
+ *      The same applies to the test helpers the suite files import, and to
+ *      their import of src/host/headless.ts (classic by default).
  *
  * The classic suite files listed here are NEVER edited -- this file, and
  * adapter.ts, do 100% of the work.
@@ -33,7 +35,7 @@
  * into the adapter too -- a self-referential module graph that would either
  * import a half-built adapter module or recurse forever, depending on
  * evaluation order. The plugin below only ever inspects import requests whose
- * IMMEDIATE IMPORTER is one of the allowlisted suite files themselves, so
+ * IMMEDIATE IMPORTER is one of the allowlisted suite files or their helpers, so
  * every other module's import of sim-engine.js (adapter.ts's own transitive
  * dependencies included) is untouched.
  */
@@ -43,6 +45,7 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { CoreGateReporter, caseFullName } from "./test/core/suites/gate-reporter.js";
 import { aliasTarget } from "./test/core/suites/engine-alias.js";
+import { suiteModules } from "./test/core/suites/import-graph.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -95,7 +98,9 @@ const TEST_NAME_PATTERN = new RegExp(`^(?:${PORTABLE_NAMES.map(escapeRegExp).joi
 // Which module answers which import: engine-alias.ts (classic SimEngine ->
 // adapter.ts and, since P0-IC, test/helpers/avr-running-engine.ts -> its core
 // stand-in), held by engine-alias.test.ts.
-const ALLOWLISTED_IMPORTERS = new Set(SUITE_FILES.map((file) => path.resolve(ROOT, file)));
+// The suite files and the test-tree helpers they import: a helper's classic import would otherwise run a
+// case on classic. The replaced AVR helper itself is never loaded under this project.
+const ALLOWLISTED_IMPORTERS = new Set(suiteModules(ROOT, SUITE_FILES).map((file) => path.resolve(ROOT, file)));
 
 // W6-A1: classic's linear backends (dense MNA, SparseMNA, AMD and the
 // backend factory) are replaced by the core's (core/src/full, through the
