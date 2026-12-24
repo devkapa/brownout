@@ -88,6 +88,9 @@ mod hubreg_tests;
 mod floorflip_tests;
 #[cfg(test)]
 mod w3r_tests;
+#[cfg(test)]
+mod w3r_hub_tests;
+#[cfg(test)]
 mod w3x_tests;
 #[cfg(test)]
 mod w3f_tests;

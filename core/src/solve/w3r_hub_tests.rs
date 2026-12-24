@@ -4,9 +4,8 @@
 //! (ruling R182 (2)) puts such a hub in exact mode (`classify_hub`), so the
 //! rail joins the stepped partition whose regime code holds the kernel.
 //!
-//! NOT WIRED on wip/w3r (no `mod` line in solve/mod.rs): these fail until
-//! hubreg is merged. int3 adds `#[cfg(test)] mod w3r_hub_tests;` to
-//! solve/mod.rs with the hubreg merge (ship-logs/w3r/NOTES.md lists it).
+//! Not wired on wip/w3r (no `mod` line in solve/mod.rs): these fail until
+//! hubreg is merged. Wired into solve/mod.rs on int3, which carries both.
 //! Nothing else is needed from hubreg: the regulator is a plain regime
 //! kernel, so exact mode's stepped partition holds it as it holds the lm393.
 
