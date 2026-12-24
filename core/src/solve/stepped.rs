@@ -8255,6 +8255,7 @@ impl SteppedSolver {
         let forced: Option<usize> = None;
         let held = |d: usize| forced == Some(d) || holds.get(d).is_some_and(|h| !h.is_free());
         let held_here = !probes.is_empty() && (forced.is_some() || holds.iter().any(|h| !h.is_free())) && ics.iter().any(|(d, ic)| held(*d) && (in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node))));
+        let sine_reach = sine_extremum_reach(&self.partitions[&p_idx], self.facts.get(p_idx).map_or(&[][..], |f| &f.boundary), ramps);
         let part = self.partitions.get_mut(&p_idx).unwrap();
         // Within one horizon clamp (`sync_partition`) the CC rail it was
         // handed stays until the rail loop after it, so a step after one cut
@@ -8367,7 +8368,7 @@ impl SteppedSolver {
         // and no error controller bounds it: inside a window it steps to the
         // window's end at once (its crossings and the cuts below still cut
         // it), not up from `POST_EVENT_H` by doubling.
-        let mut h = window_end.map_or(part.h, |e| e - part.t).min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN.min(cut))).min(hold_reach.max(H_MIN));
+        let mut h = window_end.map_or(part.h, |e| e - part.t).min(if part.changing { ACTIVE_H_MAX } else { H_MAX }).min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN.min(cut))).min(hold_reach.max(H_MIN)).min(sine_reach);
         #[cfg(test)]
         {
             let c = PLAN_H_CAP.with(|c| c.get());
@@ -10740,6 +10741,39 @@ fn take_fine(
     let second = IcStampCtx { cc: ic_ctx.cc.map(|cc| CcStep { cap: cc.cap.zip(a.rail_q).map(|(c, (q, i))| CapStep { q, i, ..c }), ..cc }), ..*ic_ctx };
     let b = take_step(shape, live_params, h / 2.0, &a.vc, &a.x, &a.i, method, newton_iters, &second, t0 + h)?;
     Ok((Some(a), b))
+}
+
+/// SINECHIP1: how far a watching partition `part` may step before a sine
+/// on its boundary (`boundary`, [`SteppedSolver::boundary_nodes`]) reaches
+/// its next extremum, infinite when it watches nothing or reads no running
+/// sine. The crossing search ([`find_crossing`]) sees a threshold only where
+/// the node's distance from it changes sign between a step's two ends, so a
+/// step spanning a sine's peak and trough (a 1 kHz sine under a 2 ms step, or
+/// a whole frame of one period) crosses a threshold twice, or an even number
+/// of times, and shows none. Cut at each extremum, the boundary is monotone
+/// through every step, so a stateless partition's node (a resistive path to
+/// an input) is too, and each threshold is crossed at most once per step.
+fn sine_extremum_reach(part: &Partition, boundary: &[usize], ramps: Option<&crate::solve::live::RampEval>) -> f64 {
+    let Some(r) = ramps.filter(|_| !part.watches.is_empty()) else { return f64::INFINITY };
+    let t = part.t;
+    let half = std::f64::consts::PI;
+    let mut reach = f64::INFINITY;
+    for &node in boundary {
+        let Some((_, omega, d, phi)) = r.sine_motion(node, t) else { continue };
+        if !(omega > 0.0) {
+            continue;
+        }
+        // Extrema at x = pi/2 + k pi, x = omega (s - d) + phi.
+        let x = omega * (t - d) + phi;
+        let mut k = ((x - half / 2.0) / half).floor() + 1.0;
+        let mut at = d + (half / 2.0 + k * half - phi) / omega;
+        if !(at > t + 1e-15) {
+            k += 1.0;
+            at = d + (half / 2.0 + k * half - phi) / omega;
+        }
+        reach = reach.min(at - t);
+    }
+    reach
 }
 
 /// pec3's crossing search within a planned step (`:668-680`), linear
