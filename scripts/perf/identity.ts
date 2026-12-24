@@ -50,10 +50,12 @@
  *   - a fixture declined by design loads;
  *   - a build answers two reads of the same state differently;
  *   - no circuit with readings was compared at all.
- * A board the base's engine cannot load for a kind it predates ("unknown kind
- * code", promoted since the base was built) is not compared and not failed:
- * it is listed on a "not compared" line, and fails only when the candidate
- * errors on it or takes no readings (GATE3J).
+ * A board the base's engine cannot load ONLY because of one of the kinds in
+ * KINDS_PROMOTED_AFTER_BASE ("unknown kind code" 110, 111 or 114, promoted
+ * after base 6d6d615) is not compared and not failed: it is listed on a "not
+ * compared" line with its count, and fails when the candidate errors on it or
+ * takes no readings (GATE3J, GATE3K). Any other base load failure, an unknown
+ * kind code included, still fails.
  * The last line reads "N compared, K declined, F failed".
  *
  * OPTIONS
@@ -263,6 +265,14 @@ function passesFor(args: Args): Pass[] {
   return passes;
 }
 
+/**
+ * Kind codes promoted into the core AFTER the gate's base (6d6d615) was built, so the base cannot load a board that
+ * carries one: bjt_npn 110 and bjt_pnp 111 (W3-T2g 1938eecc, merged at ee665625) and tl431 114 (W3-C2 fa2b3e28, merged
+ * into int2 at 3720c75b). Such a board is reported "not compared" instead of failed; any other base load failure
+ * (another kind code, another message) still fails. Grow this list only with a kind promoted after the base, named.
+ */
+const KINDS_PROMOTED_AFTER_BASE: ReadonlySet<number> = new Set([110, 111, 114]);
+
 interface Sidecar {
   status?: string;
   durationS?: number;
@@ -467,10 +477,11 @@ async function main(): Promise<void> {
       process.stdout.write(`FAIL ${text}\n`);
     };
 
-    // GATE3J: the base's engine predates a kind on this board ("unknown kind code", a kind promoted since the base
-    // was built), so there is nothing to compare: listed on its own line, not failed. The candidate must load it
+    // GATE3J/GATE3K: the base's engine predates a kind on this board (one of KINDS_PROMOTED_AFTER_BASE), so there is
+    // nothing to compare: listed on its own line, not failed. The candidate must load it
     // and take its readings without an error; the promotion's own judging (skeletons, R174 fine references) is the check.
-    const basePredates = base.error?.label === "load" && /unknown kind code \d+/.test(base.error.message);
+    const unknownKind = base.error?.label === "load" ? /unknown kind code (\d+)/.exec(base.error.message) : null;
+    const basePredates = unknownKind !== null && KINDS_PROMOTED_AFTER_BASE.has(Number(unknownKind[1]));
     if (basePredates && !candidate.error && candidate.frames.length > 0) {
       newKindRuns.push(spec.name);
     } else if (basePredates) {
@@ -527,7 +538,7 @@ async function main(): Promise<void> {
   );
   if (newKindRuns.length > 0) {
     const boards = newKindRuns.map((n) => n.replace(/@.*$/, "")).filter((n, i, all) => all.indexOf(n) === i);
-    process.stdout.write(`not compared: ${String(newKindRuns.length)} run(s) of a kind the base predates, loaded and read by the candidate (${boards.join(", ")})\n`);
+    process.stdout.write(`not compared: ${String(newKindRuns.length)} run(s) of a kind promoted after the base (codes ${[...KINDS_PROMOTED_AFTER_BASE].join(", ")}), loaded and read by the candidate (${boards.join(", ")})\n`);
   }
   if (nanPayload > 0) process.stdout.write(`warning: ${String(nanPayload)} value(s) differ only in a NaN's payload (Object.is equal; not counted as a difference)\n`);
   if (args.candidateAdvanceFor !== undefined) process.stdout.write(`candidate advances yielded ${String(advanceForYieldCount())} times (bo_engine_advance_for, ${String(args.candidateAdvanceFor)} ms on a fake 1 us-a-read clock)\n`);
