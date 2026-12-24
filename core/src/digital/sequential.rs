@@ -67,7 +67,9 @@ impl SeqState {
 
     /// W4AVR-47: classic `getIcState`'s register values for the six clocked
     /// kinds a board drives (core/README.md, `bo_engine_device_state`'s IC
-    /// layouts): a 595's `shift, latch`, a 165's `shift`, a 4017's and a
+    /// layouts): a 595's `shift, latch`, a 165's `shift` (and, appended by
+    /// P0-IC, classic's `lastClk, lastLoad`: a digest of classic's whole
+    /// record reads them), a 4017's and a
     /// 161's `count`, a 74hc74's `q1, q1n, q2`, a 173's `q1..q4`. `false`
     /// for the 4060 and 4511, which have no such layout. A read of the
     /// state as committed, cold: nothing on the evaluation path calls it.
@@ -78,7 +80,7 @@ impl SeqState {
             SeqState::Ls173 { q, .. } => out.extend(q.map(bit)),
             SeqState::Hc74 { q1, q1n, q2, .. } => out.extend([q1, q1n, q2].map(bit)),
             SeqState::Hc595(st) => out.extend([f64::from(st.shift), f64::from(st.latch)]),
-            SeqState::Hc165(st) => out.push(f64::from(st.shift)),
+            SeqState::Hc165(st) => out.extend([f64::from(st.shift), bit(st.last_clk), bit(st.last_load)]),
             SeqState::Cd4017(st) => out.push(f64::from(st.count)),
             SeqState::Cd4060(_) | SeqState::Cd4511(_) => return false,
         }
@@ -547,9 +549,11 @@ mod tests {
         let mut hc595 = shift::Hc595State::power_on(&ic_of(kinds::IC_74HC595, Vec::new()));
         (hc595.shift, hc595.latch) = (0xb2, 0x5c);
         assert_eq!(read(SeqState::Hc595(hc595)), Some(vec![178.0, 92.0]));
+        // P0-IC: a 165's `shift` and, after it, classic's `lastClk` and
+        // `lastLoad` (0 before a live evaluation, as classic's default).
         let mut hc165 = shift::Hc165State::power_on(&ic_of(kinds::IC_74HC165, Vec::new()));
-        hc165.shift = 0x90;
-        assert_eq!(read(SeqState::Hc165(hc165)), Some(vec![144.0]));
+        (hc165.shift, hc165.last_clk) = (0x90, true);
+        assert_eq!(read(SeqState::Hc165(hc165)), Some(vec![144.0, 1.0, 0.0]));
         let mut cd4017 = counters::Cd4017State::power_on(&ic_of(kinds::IC_CD4017, Vec::new()));
         cd4017.count = 7;
         assert_eq!(read(SeqState::Cd4017(cd4017)), Some(vec![7.0]));

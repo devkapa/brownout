@@ -1155,7 +1155,7 @@ kind:
 | `linear_reg`, `lm317` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-R) |
 | `linear_reg`, `lm317` with a code 91 record | 4 | `0 reg`, then the thermal row: `1 temperatureC`, `2 dissipatedPowerW`, `3 thermalShutdown` (W3R6) |
 | `74hc595` | 2 | `0 shift`, `1 latch` (W4AVR-47: classic `getIcState`'s registers, bit 0 `qa`) |
-| `74hc165` | 1 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7) |
+| `74hc165` | 3 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7), `1 lastClk`, `2 lastLoad` (0 or 1: CP's and /PL's levels at the last live evaluation, 0 before one; P0-IC appended them, classic's whole `getIcState` record) |
 | `cd4017`, `74ls161` | 1 | `0 count` |
 | `74hc74` | 3 | `0 q1`, `1 q1n`, `2 q2` (0 or 1) |
 | `74ls173` | 4 | `0 q1` .. `3 q4` (0 or 1) |
@@ -1167,7 +1167,13 @@ kind:
   cycle, where classic stamps it a step later (R172 (iv)): the record at
   core time `t` is classic's after the step ending at `t + h`
   (`test/core/ic-state-classic.test.ts`). Classic's clock histories and
-  output delay slots are not in these layouts.
+  output delay slots are not in these layouts, except the 165's: P0-IC
+  appended its `lastClk` and `lastLoad` (with `last_load` added to
+  `Hc165State` and its W2c carry, `[shift, last_clk, last_load]`), because
+  `mcu-165-readback`'s no-MCU case digests classic's whole record every
+  step. With them the core's 165 matches classic there bit for bit (netV,
+  digitalState and icState at all 50 steps of 100 us); the 595's
+  `lastSRCLK`/`lastRCLK` stay out, as no case reads them.
 - Every battery value is projected to the current time without committing
   it (Rails point 6; in exact mode, the held current over the time since
   the last committed step, Rails point 9), so a collect never changes the
