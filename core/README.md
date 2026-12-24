@@ -173,7 +173,7 @@ is dispatched; a code without a record layout is reserved and rejected as
 
 | Block | Codes |
 |---|---|
-| Passives and switches | 1 `resistor`, 3 `capacitor`, 4 `switch`, 5 `push_button`, 6 `spdt_switch`, 7 `dip_switch`, 8 `potentiometer`, 9 `trimmer`, 10 `fuse`, 11 `ldr`, 12 `thermistor`, 13 `ptc_fuse` |
+| Passives and switches | 1 `resistor`, 3 `capacitor`, 4 `switch`, 5 `push_button`, 6 `spdt_switch`, 7 `dip_switch`, 8 `potentiometer`, 9 `trimmer`, 10 `fuse`, 11 `ldr`, 12 `thermistor`, 13 `ptc_fuse`, 15 `inductor`, 16 `resistor_array`, 17 `coupled_inductor`, 18 `push_dpdt` |
 | Sources | 2 `voltage_source` (kept from v1), 20 `battery_pack`, 21 `bench_psu`, 22 `clock`, 23 `clock_gen`, 24 `pulse_source`, 25 `pulse_gen`, 26 `section_anchor` (synthetic: emitted by the compiler, never a component kind) |
 | LEDs and displays | 30 `led`, 31 `rgb_led`, 32 `bicolor_led`, 33 `seg7_cc`, 34 `seg7_ca` |
 | Timers | 40 `ne555` |
@@ -182,7 +182,7 @@ is dispatched; a code without a record layout is reserved and rejected as
 | Memories | 80 `74ls189`, 81 `28c16`, 82 `28c256` |
 | Slow physics | 90 `rating`, 91 `thermal` (both synthetic: emitted by the compiler, never a component kind) |
 | MCU boards | 100 `arduino_uno`, 101 `arduino_nano` (block 100-109; 102-109 reserved; cargo feature `avr`) |
-| Transistors | 110 `bjt_npn`, 111 `bjt_pnp` (W3-T1, the device kernel's first catalog kinds; block 110-119), 112 `nmos`, 113 `pmos` (W3-T2, promoted W3-T4) |
+| Transistors | 110 `bjt_npn`, 111 `bjt_pnp` (W3-T1, the device kernel's first catalog kinds; block 110-119), 112 `nmos`, 113 `pmos` (W3-T2, promoted W3-T4); also in the block, without a supply range: 114 `tl431` (W3-C2), 115 `linear_reg`, 116 `lm317` (W3-R), 117 `dcdc_converter` (W3-X) |
 | W3-F kernels | 120 `njfet`, 121 `pjfet`, 122 `opto_npn`, 123 `scr`, 124 `triac`, 125 `analog_switch` (outside the IC block: no supply range; 115 and 116 are W3-R's) |
 | Audio and ranging (W4-A) | 126 `buzzer`, 127 `speaker`, 128 `hcsr04` (W4-A numbered them 120-122; they moved to 126-128 at INT3 because W3-F's 120-125 had landed first) |
 
@@ -231,8 +231,12 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 7 | `dip_switch` | `a1, b1, ..., ak, bk` (by id) | `[k, sw1..sw8]`: `k` is `positions` rounded and clamped to `[2, 8]` as classic does; `sw_i = Number(params["sw"+i] ?? 0) !== 0 ? 1 : 0`, inert past `k` | empty | W1b; live params 1-8 |
 | 10 | `fuse` | `pins[0]`, `pins[1]` (positional, PA:695-696) | `[rNormal, iRating]` (Fuse and PTC records below) | empty | W1g |
 | 13 | `ptc_fuse` | `pins[0]`, `pins[1]` (positional, PA:760-761) | `[rNormal, iHold]` (Fuse and PTC records below) | empty | W1g |
+| 12 | `thermistor` | `pins[0]`, `pins[1]` (positional) | `[rNominal, beta, dissipationFactor, thermalTau, ambientC]` (classic `thermistorModel`: `rNominal ?? 10000`, `beta ?? 3950` raw; dissipation factor and time constant floored at 1e-6, `?? 0.007`, `?? 15`; `ambientC` is `environment.temperatureC ?? params.tempC ?? 25`; non-finite or `rNominal <= 0` declines; compile/variable.ts) | empty | W1h H4c; promoted P0MAG2 (the stepped solver carries the body temperature, P0-MAG-2) |
+| 15 | `inductor` | `pins[0]`, `pins[1]` (positional) | `[L, dcr, coreLossResistance]` (`L = max(1e-12, inductance ?? 1e-3)`; `dcr` and the core loss by the exact-uid `modelParam` rule, finite and `> 0` or 0 for none; compile/magnetics.ts) | empty | W1h H4a; stepped by P0-MAG |
+| 17 | `coupled_inductor` | `a1`, `b1`, `a2`, `b2` (by id; an absent id reads the reference node) | `[l1, l2, k, dcr1, dcr2]` (classic `coupledInductorParams`: both L floored at 1e-12, `k = min(0.9999, max(0, k ?? 0.98))`; Rust derives `M = k sqrt(l1 l2)`; compile/magnetics.ts) | empty | W1h H4a; promoted P0MAG4 (P0-MAG-3) |
 | 126 | `buzzer` | `p1`, `p2` | `[resistance, passive]` (Buzzer and speaker records below) | empty | W4-A |
 | 127 | `speaker` | `p1`, `p2` | `[resistance]` (Buzzer and speaker records below) | empty | W4-A |
+| 128 | `hcsr04` | reserved: no record layout yet (the ranger's state machine is `devices::hcsr04`; nothing compiles it, so the circuit stays on classic) | none | empty | W4-A |
 | 20 | `battery_pack` | `pos`, `neg` (by id, SO:146-150) | the 9 battery params (Battery record below) | the OCV table `[n, (soc, volts) x n]` | W1f |
 | 21 | `bench_psu` | `pins[0]` (+), `pins[1]` (−) (positional, SO:226-227, 276-281) | `[V, iLimit]` (Bench PSU record) | empty | W1f |
 | 22, 23 | `clock`, `clock_gen` | `pins[0]` (+), `pins[1]` (−) (positional) | `[freq, duty, vHigh, vLow, delay]` | `[slotBase]`, 1 digital slot | W1f |
@@ -261,6 +265,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 91 | `thermal` (synthetic) | none | `[device, rThetaJA, tauS, hasShutdown, tripC, restartC]` (Thermal record below) | empty | W1g |
 | 100, 101 | `arduino_uno`, `arduino_nano` | `5v`, `gnd`, then `d0..d13 a0..a5` (Uno, `L` 20), plus `a6 a7` (Nano, `L` 22; analog-only, no driver) | `[vcc, usbPower, idleCurrent]`; `usbPower` (1) is live | `[slotBase, pinFlags x L, word x W]`, `W <= 16384` program words, each in `[0, 65535]` (MCU boards below) | W4-AVR P2 |
 | 114 | `tl431` | `ref`, `anode`, `cathode` (by id, SC:1073-1075); cathode on the ground net declined (Q-W3-62) | `[ambient_c]` (the load-time ambient, classic `junctionVt`) | empty | W3-C2 (smooth kernel, `devices::shunt_ref`; outside 40-89, no `vcc_range`) |
+| 115, 116 | `linear_reg`, `lm317` | `in`, then `gnd` (`linear_reg`) or `adj` (`lm317`), then `out` (by id), then the datum (node 0, where the LM317's 100 kohm adjust pull-down returns), then `X`, the branch unknown on an internal node (W3R3) | `[vreg, vdropout, iLimit, iq, r_pull]` (`vreg` from `vout` ?? 5.0 or `vref` ?? 1.25; `vdropout ?? 2.0`; `iLimit ?? 1.0` or `?? 1.5`; `iq` classic's `regulatorQuiescentCurrent`; `r_pull` 0 or 1e5; nothing clamped, non-finite declines; compile/regulators.ts) | empty | W3-R (regime kernel, `devices::regulator`; promoted R174, W3R7) |
 | 117 | `dcdc_converter` | `in_pos`, `in_neg`, `out_pos`, `out_neg` (by id), then `X`, the branch unknown on an internal node (W3R3 pattern); IN-/OUT- are one net (graph.ts union) | `[vout, eta, iLimit, vinMin, vinMax, vdropout, hysteresis]` (classic amps-regulators.ts reads; `vdropout` -1 = legacy, `hysteresis` = `vout`, decision 8 (a)) | empty | W3-X (regime kernel, `devices::dcdc`; promoted by W3X5) |
 | 120, 121 | `njfet`, `pjfet` | `d`, `g`, `s` (by id) | `[vto, idss, lambda, Is]` (classic's `jfetParams` clamps: `vto = -max(0.05, |vto|)`, `idss >= 1e-9`, `lambda >= 0`, `Is >= 1e-30`; compile/w3f.ts) | empty | W3-F (smooth kernel, `devices::jfet`: the Shichman-Hodges channel and two guarded gate junctions; the reported current is the channel less the gate-drain junction's) |
 | 122 | `opto_npn` | `led_a`, `led_k`, `c`, `e` (by id), then `b`: the internal base node the compiler allocates (compile/topology.ts, classic's `internalNodes`) | `[ctr, betaF, vf, iRated, Is]` (`ctr >= 0`, `betaF >= 1`) | empty | W3-F (smooth kernel, `devices::opto`: classic's LED junction, Ebers-Moll NPN on `(b, c, e)`, photocurrent `(ctr / betaF) I_led` from `c` into `b` in the same solve, Q-W3-F1; the reported current is the LED's) |
