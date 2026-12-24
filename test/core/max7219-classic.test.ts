@@ -197,7 +197,7 @@ describe("a MAX7219 on a board's pins, core vs classic (W4AVR-39)", () => {
     });
   }
 
-  it("power loss: below its window the chip hears nothing, shows its raw registers dark and draws nothing; back up it shows them, as classic", () => {
+  it("power loss: below its window the chip hears nothing, shows its raw registers dark and draws nothing; below 2 V it forgets them and comes back at power-on, as classic", () => {
     // Powered at 3.5 V (below 4) through the sketch's setup: nothing decoded, and 5 V at step 100 finds the reset state.
     const late = runBoth(mxCircuit("arduino_uno", { supplyV: 3.5 }), 0.03, [{ at: 100, circuit: mxCircuit("arduino_uno", { supplyV: 5 }) }]);
     expect(shown(late.classic[50]!)).toEqual(RESET);
@@ -205,16 +205,19 @@ describe("a MAX7219 on a board's pins, core vs classic (W4AVR-39)", () => {
     expect(late.core[50]!.elementI.MX1).toBe(0);
     expect(shown(late.classic.at(-1)!)).toEqual(RESET);
     expectAligned(late, SILENT);
-    // Written at 5 V, then an outage and a return: the raw rows dark, then the frame again (classic keeps the registers).
+    // Written at 5 V, then an outage to 0 V and a return. MEMLOSS1 (ruling A, classic 8f120b00): below its forget level
+    // (2.0 V) every register goes back to its power-on 0, so the raw rows are dark and empty, and the return finds the
+    // chip at power-on (shut down) with nothing to show, as the sketch writes its frame only once.
     const outage = runBoth(mxCircuit("arduino_uno", { supplyV: 5 }), 0.03, [
       { at: 100, circuit: mxCircuit("arduino_uno", { supplyV: 0 }) },
       { at: 200, circuit: mxCircuit("arduino_uno", { supplyV: 5 }) },
     ]);
-    const dark = { ...FRAME, on: false };
-    expect(shown(outage.classic[150]!)).toEqual(dark);
-    expect(shown(outage.core[150]!)).toEqual(dark);
-    expect(shown(outage.classic.at(-1)!)).toEqual(FRAME);
-    expectAligned(outage);
+    expect(shown(outage.classic[90]!)).toEqual(FRAME);
+    expect(shown(outage.classic[150]!)).toEqual(RESET);
+    expect(shown(outage.core[150]!)).toEqual(RESET);
+    expect(shown(outage.classic.at(-1)!)).toEqual(RESET);
+    // The frame as on a powered chip; both forget at the outage's own step (the edit lands on both at once).
+    expectAligned(outage, [...FRAME_EDGES, [100, 100, RESET]]);
   });
 
   it("GATE37: GND with no supply return (a loose resistor leg): the chip reads unpowered, decodes nothing and draws nothing on both, W0 elsewhere", () => {

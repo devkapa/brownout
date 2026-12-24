@@ -241,7 +241,7 @@ describe("an HD44780 on a board's pins, core vs classic (W4AVR-38)", () => {
     });
   }
 
-  it("power loss: below its window the LCD hears nothing, shows dark and draws nothing; back up it shows its DDRAM, as classic", () => {
+  it("power loss: below its window the LCD hears nothing, shows dark and draws nothing; below 1.5 V it forgets its DDRAM and comes back blank and off, as classic", () => {
     // Powered at 4 V (below 4.5) through the start of the sketch's init: nothing decoded. 5 V at step 600, mid-init: the
     // rest of the init lands out of step (a nibble short), so the LCD shows garbage, dark, on both engines alike.
     const late = runBoth(lcdCircuit("arduino_uno", { supplyV: 4 }), 0.15, [{ at: 600, circuit: lcdCircuit("arduino_uno", { supplyV: 5 }) }]);
@@ -250,14 +250,18 @@ describe("an HD44780 on a board's pins, core vs classic (W4AVR-38)", () => {
     expect(shown(late.classic.at(-1)!)).not.toEqual(HELLO);
     expect(shown(late.classic.at(-1)!)).not.toEqual(DARK);
     expectAligned(late, LATE_EDGES);
-    // Printed at 5 V, then an outage and a return: the text comes back on both (classic keeps the DDRAM).
+    // Printed at 5 V, then an outage to 0 V and a return. MEMLOSS1 (ruling A, classic 8f120b00): below its forget level
+    // (1.5 V) the controller goes back to power-on (DDRAM blank, display off), and the sketch prints only once, so the
+    // return shows it blank and off on both.
     const outage = runBoth(lcdCircuit("arduino_uno", { supplyV: 5 }), 0.15, [
       { at: 1200, circuit: lcdCircuit("arduino_uno", { supplyV: 0 }) },
       { at: 1400, circuit: lcdCircuit("arduino_uno", { supplyV: 5 }) },
     ]);
+    expect(shown(outage.classic[1100]!)).toEqual(HELLO);
     expect(shown(outage.classic[1300]!)).toEqual(DARK);
     expect(shown(outage.core[1300]!)).toEqual(DARK);
-    expect(shown(outage.classic.at(-1)!)).toEqual(HELLO);
+    expect(shown(outage.classic.at(-1)!)).toEqual(DARK);
+    expect(shown(outage.core.at(-1)!)).toEqual(DARK);
     expectAligned(outage);
   });
 
