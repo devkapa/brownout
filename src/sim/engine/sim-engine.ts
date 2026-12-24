@@ -2212,6 +2212,9 @@ export class SimEngine {
   // voltage it had when its supply was found floating. Replaced, never
   // mutated, so snapshots share it.
   private _heldReturns: ReadonlyMap<number, number> = new Map();
+  // Set by _solveLoadSeed around load()'s seed solves: a loose return found
+  // floating there is held even when the solve converges (see _solve).
+  private _holdingFloatingAtSeed = false;
   // Supply-gated parts with no supply return (see
   // _compileIsolatedSectionAnchors), read as unpowered. Empty whenever every
   // such part has one, which keeps those solves bit-identical.
@@ -3973,7 +3976,12 @@ export class SimEngine {
     // _beNextStep anyway, and its accepted update refreshes both maps.
     const initializedCapsI = new Map(this.state.capsI);
     const initializedIndsV = new Map(this.state.indsV);
-    this._solve(1e-12);
+    this._holdingFloatingAtSeed = true;
+    try {
+      this._solve(1e-12);
+    } finally {
+      this._holdingFloatingAtSeed = false;
+    }
     // A Pico regulator's or a bench supply's let-go regime is decided on a
     // converged solve, so a supply back-feeding it is only seen after the
     // seed solve; solve the seed again from the authored initial conditions
@@ -8542,6 +8550,25 @@ export class SimEngine {
     this.lastConverged = result.converged && linearSolveHealthy;
 
     let x = result.x;
+    // A supply joined to the reference only by paths that do not conduct is
+    // held where it was from load() on, whether or not the seed converges
+    // without the hold: a converged seed leaves it wherever the node shunts
+    // balance, which depends on every unloaded output on its rails (with
+    // open TTL inputs read high, two boards that share a signal wire settled
+    // the second board's GND at -1.25 V, its inverter's input inside the
+    // undefined band, instead of failing over to the hold at 0 V). Holds
+    // that carry real current are let go as on a failed solve.
+    if (this.lastConverged && this._holdingFloatingAtSeed && this._heldReturns.size === 0 && this._looseReturnRows.length > 0) {
+      const held = this._solveHoldingFloatingSupplies(h, xInit);
+      if (held) {
+        x = held;
+        // The balance check below reads the factorization in this.mna.
+        if (this._hasTransistors) {
+          const again = this._runNewton(h, x);
+          if (again.converged) x = again.x;
+        }
+      }
+    }
     let heldOff = false;
     if (!this.lastConverged && readings !== null && [...readings.values()].some((reading) => reading.flips >= 2)) {
       const held = this._solveHoldingUnholdableOff(h, xInit, readings);
