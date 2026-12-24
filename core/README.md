@@ -3369,6 +3369,13 @@ their own, and the source KCL does with W1a point 2's branch fold.
    40; otherwise a 555 pin inside the generic band `(max(0.8, 0.3 vS),
    max(2.0, 0.6 vS))` (every astable's timing node, most of each period)
    would schedule a bucket event every 10 ms and wake the 555 for nothing.
+   Perf note (FLOATB, not changed): since b6ddc6cf an open TTL
+   `FLOATING_INPUT` pin (not `OPEN_HIGH`) reads HIGH in every bucket, yet
+   `any_powered_ic_needs_bucket_watch` and `bucket_boundary` still count it,
+   so a TTL part with an open input (a 74LS245's open bus pins) costs one
+   Bucket event and a re-solve of its partition every 10 ms for nothing.
+   Readings are unaffected. Skipping TTL pins there would move the SAP-1's
+   op counts, so it is left for a perf item of its own.
 6. **Floating pulls** (§1.6): while powered, each `OPEN` pin with
    `FLOATING_INPUT` and not `OPEN_HIGH` gets `g = 1/(TTL ? 1e6 : 1e7)` toward
    `V(gnd) + (high ? vS : 0)`, `high` the open-pin read of point 4 (1 on a
