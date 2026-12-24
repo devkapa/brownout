@@ -70,7 +70,9 @@ describe("engine-alias: which module answers a suite file's import", () => {
     const modules = suiteModules(ROOT, ["test/sim/engine/mcu-slow-clock-once.test.ts"]);
     expect(modules).toContain("test/sim/engine/uno-chips.ts");
     expect(modules).toContain(AVR_RUNNING_ENGINE);
-    expect(valueImports(ROOT, "test/sim/engine/uno-chips.ts")).toEqual(expect.arrayContaining([SIM_ENGINE, HEADLESS]));
+    expect(valueImports(ROOT, "test/sim/engine/uno-chips.ts")).toEqual(expect.arrayContaining([SIM_ENGINE, AVR_RUNNING_ENGINE]));
+    // UNJUDGED1: uno-chips builds its host runner through avrRunningRunner(), so the classic helper is what imports the host.
+    expect(valueImports(ROOT, AVR_RUNNING_ENGINE)).toEqual(expect.arrayContaining([SIM_ENGINE, HEADLESS]));
   });
 
   it("leaves every other module alone", () => {
