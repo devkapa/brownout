@@ -100,7 +100,10 @@ const TEST_NAME_PATTERN = new RegExp(`^(?:${PORTABLE_NAMES.map(escapeRegExp).joi
 // stand-in), held by engine-alias.test.ts.
 // The suite files and the test-tree helpers they import: a helper's classic import would otherwise run a
 // case on classic. The replaced AVR helper itself is never loaded under this project.
-const ALLOWLISTED_IMPORTERS = new Set(suiteModules(ROOT, SUITE_FILES).map((file) => path.resolve(ROOT, file)));
+/** The importers the alias plugin rewrites for a set of suite files: the files and the test-tree helpers they reach. */
+function allowlistedImporters(suiteFiles: readonly string[]): ReadonlySet<string> {
+  return new Set(suiteModules(ROOT, [...suiteFiles]).map((file) => path.resolve(ROOT, file)));
+}
 
 // W6-A1: classic's linear backends (dense MNA, SparseMNA, AMD and the
 // backend factory) are replaced by the core's (core/src/full, through the
@@ -152,7 +155,12 @@ interface MinimalPlugin {
   ): Promise<string | null>;
 }
 
-function engineAliasPlugin(): MinimalPlugin {
+/**
+ * The engine alias for `suiteFiles` (and the helpers they import). Exported for vitest.core-notyet.config.ts
+ * (NOTYET1), which runs the not-yet cases through the same alias with the adapter's route audit on.
+ */
+export function engineAliasPlugin(suiteFiles: readonly string[] = SUITE_FILES): MinimalPlugin {
+  const ALLOWLISTED_IMPORTERS = allowlistedImporters(suiteFiles);
   return {
     name: "core-suites-engine-alias",
     enforce: "pre",

@@ -8,7 +8,7 @@
  */
 import { HeadlessRunner as Host, type HeadlessRunnerOptions } from "../../../src/host/headless.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
-import { CoreSuiteFellBackError, SimEngine } from "./adapter.js";
+import { CoreSuiteFellBackError, SimEngine, coreSuiteRouteAuditOn, recordCoreSuiteRoute } from "./adapter.js";
 
 export * from "../../../src/host/headless.js";
 
@@ -17,8 +17,12 @@ export class HeadlessRunner extends Host {
   private _view: SimEngine | undefined;
 
   constructor(options?: HeadlessRunnerOptions) {
-    const engine = options?.engine ?? "core";
-    super({ ...options, engine, coreSupportedKinds: options?.coreSupportedKinds ?? CORE_IMPLEMENTED_KINDS });
+    // NOTYET1's route audit: a runner whose engine the case left open routes as the app's does ("auto" over
+    // HeadlessRunner's own default kinds); the core-suites gate never turns the audit on.
+    const audit = coreSuiteRouteAuditOn();
+    const engine = options?.engine ?? (audit && !options?.avrRunning ? "auto" : "core");
+    const kinds = options?.coreSupportedKinds ?? (audit ? undefined : CORE_IMPLEMENTED_KINDS);
+    super({ ...options, engine, ...(kinds ? { coreSupportedKinds: kinds } : {}) });
     this._onCore = engine === "core";
   }
 
@@ -28,12 +32,14 @@ export class HeadlessRunner extends Host {
 
   override load(...args: Parameters<Host["load"]>): ReturnType<Host["load"]> {
     const out = super.load(...args);
+    recordCoreSuiteRoute("load", this);
     this._refuseFallback();
     return out;
   }
 
   override run(...args: Parameters<Host["run"]>): ReturnType<Host["run"]> {
     const out = super.run(...args);
+    if (this.activeEngine !== "core") recordCoreSuiteRoute("run", this);
     this._refuseFallback();
     return out;
   }

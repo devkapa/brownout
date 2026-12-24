@@ -101,6 +101,43 @@ import type { DisplayInfo } from "../../../src/sim/messages.js";
 export type SimCircuit = RealSimCircuit;
 
 /**
+ * NOTYET1: one load (or a run that left the core) as the not-yet route audit records it
+ * (vitest.core-notyet.config.ts, notyet-rule.ts). `engine` is the runner's `activeEngine` right after the call.
+ */
+export interface CoreSuiteRoute {
+  at: "load" | "run";
+  engine: string;
+  reasons: string[];
+}
+
+/**
+ * NOTYET1's audit mode, off unless notyet-setup.ts turns it on: every runner this file (and headless.ts beside it)
+ * builds uses `engine: "auto"` with HeadlessRunner's OWN default kinds (CORE_SUPPORTED_KINDS), so a case is routed
+ * exactly as the app routes its board, and every route lands in `log`. The core-suites gate never sets it.
+ */
+let routeAudit: { log: CoreSuiteRoute[]; onDecline?: () => void } | undefined;
+
+/**
+ * Turns the not-yet route audit on (with the log new routes go to) or off (undefined). `onDecline` runs when a load
+ * or a run leaves the core, before the adapter throws CoreSuiteFellBackError: notyet-setup.ts skips the test there,
+ * so a decline the routing proves does not fail the run (only the rule decides that).
+ */
+export function setCoreSuiteRouteAudit(log: CoreSuiteRoute[] | undefined, onDecline?: () => void): void {
+  routeAudit = log === undefined ? undefined : { log, onDecline };
+}
+
+/** Whether the route audit is on (headless.ts's stand-in asks, so its own runners route the same way). */
+export function coreSuiteRouteAuditOn(): boolean {
+  return routeAudit !== undefined;
+}
+
+/** Records one route in the audit log, when the audit is on. */
+export function recordCoreSuiteRoute(at: CoreSuiteRoute["at"], runner: HeadlessRunner): void {
+  routeAudit?.log.push({ at, engine: runner.activeEngine, reasons: [...runner.engineFallbackReasons] });
+  if (runner.activeEngine !== "core") routeAudit?.onDecline?.();
+}
+
+/**
  * Thrown by `load()`/`coldLoad()` when the circuit did not actually run on
  * the core. This is the adapter's no-silent-fallback detector: a test that
  * would otherwise have quietly exercised classic instead fails loudly here,
@@ -230,12 +267,15 @@ export class SimEngine implements EngineReadout {
   }
 
   private _freshRunner(): HeadlessRunner {
+    // An AVR start-up seed needs engine "core" (HeadlessRunner refuses it under "auto"); its load routes as auto's.
+    if (routeAudit) return new HeadlessRunner({ engine: this._avrRunning ? "core" : "auto", avrRunning: this._avrRunning });
     return new HeadlessRunner({ engine: "core", coreSupportedKinds: this._coreSupportedKinds, avrRunning: this._avrRunning });
   }
 
   /** Shared by load()/coldLoad(): drive the runner, then refuse a silent fallback. */
   private _loadOnCore(circuit: SimCircuit): void {
     this._runner.load(circuit);
+    recordCoreSuiteRoute("load", this._runner);
     if (this._runner.activeEngine !== "core") {
       throw new CoreSuiteFellBackError(this._runner.engineFallbackReasons);
     }
@@ -323,6 +363,7 @@ export class SimEngine implements EngineReadout {
     this._deliverEdits();
     this._runner.run({ durationS: h, integrationMethod: this._pendingIntegrationMethod });
     if (this._runner.activeEngine !== "core") {
+      recordCoreSuiteRoute("run", this._runner);
       throw new CoreSuiteFellBackError(this._runner.engineFallbackReasons);
     }
   }
