@@ -217,6 +217,11 @@ export class SimEngine implements EngineReadout {
     this._runner = this._freshRunner();
   }
 
+  /** Whether this engine's loads carry the AVRLEAD seed (CoreSuiteEngineOptions.avrRunning). */
+  get avrRunning(): boolean {
+    return this._avrRunning;
+  }
+
   /** The same read and step surface over a runner a suite drives itself (headless.ts). */
   static over(runner: HeadlessRunner): SimEngine {
     const view = new SimEngine();

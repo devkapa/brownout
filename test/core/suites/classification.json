@@ -18317,6 +18317,35 @@
           "disposition": "classic-internal"
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/mcu-decoupling-count.test.ts",
+      "cases": [
+        {
+          "describe": "a chip on the board's 5 V with a decoupling capacitor",
+          "name": "counts every pulse with 100 nF across the supply",
+          "status": "portable",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "DECAP1: the count of mcu-slow-clock-once's decoupling case without classic's solve count; runs on the core."
+        },
+        {
+          "describe": "a chip on the board's 5 V with a decoupling capacitor",
+          "name": "counts every pulse with 10 uF across the supply",
+          "status": "portable",
+          "kinds": [
+            "74ls161",
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "DECAP1: the count of mcu-slow-clock-once's decoupling case without classic's solve count; runs on the core."
+        }
+      ]
     }
   ],
   "unwired": [
@@ -34878,7 +34907,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
+          "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read. DECAP1: its count runs on the core in mcu-decoupling-count.test.ts.",
           "disposition": "classic-internal"
         },
         {

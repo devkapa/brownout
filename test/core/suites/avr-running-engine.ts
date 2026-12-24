@@ -23,3 +23,15 @@ import { SimEngine } from "./adapter.js";
 export function avrRunningEngine(): SimEngine {
   return new SimEngine({ avrRunning: true });
 }
+
+/**
+ * The stand-in for classic's `passAvrStartUp(engine)`, which clears each board's start-up hold right after a load
+ * of an engine it did not build. The core's seed is load-time only (option key 8, rejected after the load), so
+ * this cannot clear a hold after the fact: for an engine whose loads already carry the seed (avrRunningEngine()
+ * above) it has nothing left to do, as classic's has nothing left after its own wrapped load; for any other it
+ * throws rather than let a case run with the board still in its start-up.
+ */
+export function passAvrStartUp(engine: SimEngine): void {
+  if (engine instanceof SimEngine && engine.avrRunning) return;
+  throw new Error("passAvrStartUp: the core seeds a board's start-up at the load only (option key 8); build the engine with avrRunningEngine() or HeadlessRunner({ avrRunning: true })");
+}
