@@ -2569,9 +2569,9 @@ impl StaticPartitionSolver {
             let size = sizes[k];
             let slopes = slopes && self.holds_free_ic_supply[p];
             if self.kernels_in(p).is_some() {
-                self.stamp_iterate::<WithKernels>(p, size, a, b, now, drivers, x, slopes)?;
+                self.stamp_iterate::<WithKernels, false>(p, size, a, b, now, drivers, x, slopes, &[])?;
             } else {
-                self.stamp_iterate::<NoKernels>(p, size, a, b, now, drivers, x, slopes)?;
+                self.stamp_iterate::<NoKernels, false>(p, size, a, b, now, drivers, x, slopes, &[])?;
             }
             self.apply_pin(p, size, a, b);
             Ok(())
@@ -2599,7 +2599,6 @@ impl StaticPartitionSolver {
         Ok((out, solved.iterations))
     }
 
-    /// The pinned row of a `size`-wide Jacobian term (`extra`) cleared.
     /// W6-A2's stability screen: each block of `parts` (as [`Self::full_solve`]
     /// takes them) stamped about the present voltages, as one dense
     /// block-diagonal row-major matrix over the returned nodes.
@@ -2614,9 +2613,9 @@ impl StaticPartitionSolver {
             let x: Vec<f64> = self.partitions[p].iter().map(|&node| self.voltages[node]).collect();
             let (mut a, mut b) = (vec![0.0; size * size], vec![0.0; size]);
             if self.kernels_in(p).is_some() {
-                self.stamp_iterate::<WithKernels>(p, size, &mut a, &mut b, now, drivers, &x, false)?;
+                self.stamp_iterate::<WithKernels, false>(p, size, &mut a, &mut b, now, drivers, &x, false, &[])?;
             } else {
-                self.stamp_iterate::<NoKernels>(p, size, &mut a, &mut b, now, drivers, &x, false)?;
+                self.stamp_iterate::<NoKernels, false>(p, size, &mut a, &mut b, now, drivers, &x, false, &[])?;
             }
             self.apply_pin(p, size, &mut a, &mut b);
             for r in 0..size {
@@ -2648,6 +2647,7 @@ impl StaticPartitionSolver {
         written
     }
 
+    /// The pinned row of a `size`-wide Jacobian term (`extra`) cleared.
     fn clear_pin_row(&self, p: usize, size: usize, extra: &mut [f64]) {
         if let Some(pin) = self.pin.filter(|pin| pin.p == p) {
             extra[pin.row * size..(pin.row + 1) * size].fill(0.0);

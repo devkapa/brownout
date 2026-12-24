@@ -1070,7 +1070,7 @@ mod tests {
     }
 
     fn bjt(c: usize, b: usize, e: usize) -> Device {
-        dev(kinds::BJT_NPN, &[c, b, e], vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0])
+        dev(kinds::BJT_NPN, &[c, b, e], vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0, 0.0])
     }
 
     /// dc-homotopy-pathological "bistable BJT latch": 5 V, rc 1k / 1.01k,

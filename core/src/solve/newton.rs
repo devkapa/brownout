@@ -399,7 +399,7 @@ where
     if !linear {
         hooks::record_initial_guess(x_init);
     }
-    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { NEWTON_MAX };
+    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { newton_cap() };
     let mut x = x_init.to_vec();
     if !linear {
         limit(&mut x, None);
