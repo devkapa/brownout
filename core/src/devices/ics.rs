@@ -1942,6 +1942,12 @@ impl DeviceEvaluator for IcEvaluator {
         self.latch_flips.clear();
     }
 
+    /// W6A2e: a 555 (its flip-flop) or a part with Schmitt inputs (their
+    /// hysteresis) keeps state of its own; a plain gate does not.
+    fn holds_latch(&self, reader: DeviceId) -> bool {
+        self.position(reader.0 as usize).is_some_and(|at| matches!(self.ics[at].family, Family::Ne555(_)) || self.ics[at].record.schmitt.is_some())
+    }
+
     /// Contract point 10 ("Readouts") for the combinational family: a
     /// digital slot holds the pin's committed level while driven (1.0 HIGH,
     /// 0.0 LOW — an `OPEN_COLLECTOR` pin released HIGH reads exactly like a

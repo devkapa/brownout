@@ -8347,6 +8347,39 @@ Recorded at the W1g integration. None changes a rule above until it lands.
    and every device that reads such a pin gets an event at each bucket
    boundary.
 
+## DC operating point (W6-A2)
+
+`full::dcop::dc_operating_point` is classic's ladder on the core: a. direct
+(the DC program: capacitors open, inductors shorted), b. gmin stepping, c.
+source stepping, d. pseudo-transient on the program's own companions. A
+converged point is committed to the live engine with its clock kept, so a
+`.tran` from the OP is the live engine's next advance from that point.
+
+- **A regime still cycling at the instant (W6-A2d, narrowed by W6-A2e).** An
+  astable has no DC point: with its capacitor open its latch chases itself,
+  and the direct rung's load is a delta livelock (`-7`). The ladder stops at
+  stage a, as classic's capped regime settle does (method direct, regime
+  iterations at the cap), and the OP is the transient's own state at `t`
+  (SPICE's UIC start), the live engine untouched. Only a livelock that a
+  part with latched or hysteretic state owns takes this exit (a 555's
+  flip-flop, a Schmitt input; `DeviceEvaluator::holds_latch`). The owner is
+  found from the cycle, not from the error code: a failed load holds every
+  such part still at its present state and settles the rest
+  (`Kernel::settle`, `kernel::take_latched_livelock`); if the rest settles,
+  the cycle ran through a latch. Any other livelock (a plain gate chasing
+  itself, a ring, an analog regime) is a failed rung and the ladder goes on.
+  The 555's OP is an R172 exception: classic's point is its caps-open
+  picture in whichever phase the parity of its regime cap leaves, which is
+  no DC point either, so the core's OP is judged against its own state at
+  `t` (test/core/dcop-555-no-dc-point.test.ts), never against classic's.
+- **No load-seed rescue.** Classic's `_rescueSeedOperatingPoint` (gmin then
+  source ladder at a failed seed's own stamping, then a warm re-solve) has
+  no reachable success leg (dc-homotopy-pathological.test.ts), and the one
+  row that reaches it ("impossible parallel sources") is refused at the
+  core's load as a topology, not a failed seed. The core does not port it: a
+  `.tran` from the OP already starts from the committed point on the live
+  engine, and a declined OP leaves the live engine as it was.
+
 ## Equivalence harness rules
 
 Under scripted stimuli (gate 2d) a scripted circuit has no

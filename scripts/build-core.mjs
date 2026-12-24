@@ -6,8 +6,14 @@
 // lean on anything from node_modules.
 //
 // Usage:
-//   node scripts/build-core.mjs          # -> src/core/brownout-core.wasm
-//   node scripts/build-core.mjs --dist   # also -> dist/core/brownout-core.wasm
+//   node scripts/build-core.mjs              # -> src/core/brownout-core.wasm
+//   node scripts/build-core.mjs --dist       # also -> dist/core/brownout-core.wasm
+//   node scripts/build-core.mjs --full-test  # -> src/core/brownout-core.full-test.wasm
+//
+// `--full-test` builds the test-only module the core-suites run classic's
+// linear-backend suites on (W6-A1: the `full-test` feature, core/src/full/
+// abi.rs). It is never shipped (`--dist` never copies it) and leaves the
+// shipped module alone: its own cargo profile, its own artifact.
 
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -26,6 +32,42 @@ const distCoreDir = path.join(repoRoot, "dist", "core");
 const distWasmDest = path.join(distCoreDir, "brownout-core.wasm");
 
 const toDist = process.argv.includes("--dist");
+const fullTest = process.argv.includes("--full-test");
+if (fullTest && toDist) {
+  // The test module must never reach dist/.
+  console.error("\nbuild-core: --full-test and --dist do not combine: the full-test module is never shipped.\n");
+  process.exit(1);
+}
+const fullTestWasm = path.join(coreDir, "target", "wasm32-unknown-unknown", "full-test", "brownout_core.wasm");
+const srcFullTestDest = path.join(srcCoreDir, "brownout-core.full-test.wasm");
+
+// The `full-test` feature's exports (core/src/full/abi.rs): all present in
+// the test module, none in the shipped one (the shipped check below allows
+// only EXPECTED_FUNCTION_EXPORTS).
+const FULL_TEST_EXPORTS = [
+  "full_amd_order",
+  "full_engine_solve",
+  "full_engine_error_ptr",
+  "full_engine_error_len",
+  "full_sparse_threshold",
+  "full_sys_create",
+  "full_sys_destroy",
+  "full_sys_backend",
+  "full_sys_clear",
+  "full_sys_add",
+  "full_sys_add_b",
+  "full_sys_capture_base",
+  "full_sys_reset_to_base",
+  "full_sys_pattern_checkpoint",
+  "full_sys_restore_pattern_checkpoint",
+  "full_sys_invalidate_factorization",
+  "full_sys_solve",
+  "full_sys_solve_rhs",
+  "full_sys_x_ptr",
+  "full_sys_info",
+  "full_sys_error_ptr",
+  "full_sys_error_len",
+];
 
 // rustc exports these two linker globals from every wasm32-unknown-unknown
 // cdylib and no linker flag drops them. They are inert (no host reads them),
@@ -87,6 +129,11 @@ const EXPECTED_FUNCTION_EXPORTS = [
   // W2c: load carry-forward (core/README.md, "Carry").
   "bo_engine_carry_take",
   "bo_engine_carry_ptr",
+  // W6-A2: the DC operating point (core/README.md, "DC operating point").
+  "bo_engine_dc_operating_point",
+  "bo_engine_dc_op_ptr",
+  // W6A2c: a snapshot restored onto a twin engine (classic's restoreState).
+  "bo_engine_restore_from",
   // W2b: the observer (core/README.md, "Acquisition").
   "bo_engine_acquire",
   "bo_engine_acquire_take",
@@ -203,9 +250,12 @@ function buildWasm() {
   const childEnv = { ...process.env, CARGO_ENCODED_RUSTFLAGS: buildCargoEncodedRustflags() };
   delete childEnv.RUSTFLAGS;
 
+  const args = fullTest
+    ? ["build", "--profile", "full-test", "--target", "wasm32-unknown-unknown", "--features", "full-test"]
+    : ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "avr,rp2040"];
   const result = spawnSync(
     "cargo",
-    ["build", "--release", "--target", "wasm32-unknown-unknown", "--features", "avr,rp2040"],
+    args,
     {
       // rustup resolves the toolchain pin from the current directory (and its
       // parents), not from --manifest-path — so this has to run with cwd set
@@ -238,8 +288,9 @@ function buildWasm() {
     fail("`cargo build` failed (see output above).");
   }
 
-  if (!fs.existsSync(builtWasm)) {
-    fail(`cargo reported success but the expected artifact is missing: ${builtWasm}`);
+  const artifact = fullTest ? fullTestWasm : builtWasm;
+  if (!fs.existsSync(artifact)) {
+    fail(`cargo reported success but the expected artifact is missing: ${artifact}`);
   }
 }
 
@@ -297,10 +348,39 @@ function copyInto(destDir, dest, bytes) {
   fs.writeFileSync(dest, bytes);
 }
 
+// The test module: the host clock as its only import and every `full-test`
+// export present. Its other exports are the crate's without the MCU
+// features; nothing pins them, since nothing ships it.
+function validateFullTestWasm(bytes) {
+  let mod;
+  try {
+    mod = new WebAssembly.Module(bytes);
+  } catch (err) {
+    fail(`the built full-test artifact is not a valid wasm module: ${err.message}`);
+  }
+  const imports = WebAssembly.Module.imports(mod);
+  const unexpected = imports.filter((i) => !(i.module === "env" && i.name === "bo_host_now_ms" && i.kind === "function"));
+  if (unexpected.length > 0) {
+    const names = unexpected.map((i) => `${i.module}.${i.name}`).join(", ");
+    fail(`the full-test module's only import may be env.bo_host_now_ms, but found: ${names}`);
+  }
+  const exportNames = new Set(WebAssembly.Module.exports(mod).map((e) => e.name));
+  const missing = FULL_TEST_EXPORTS.filter((name) => !exportNames.has(name));
+  if (missing.length > 0) fail(`the full-test module lacks: ${missing.join(", ")}`);
+}
+
 function main() {
   checkCargoIsInstalled();
   checkToolchain();
   buildWasm();
+
+  if (fullTest) {
+    const testBytes = fs.readFileSync(fullTestWasm);
+    validateFullTestWasm(testBytes);
+    copyInto(srcCoreDir, srcFullTestDest, testBytes);
+    console.log(`build-core: wrote ${path.relative(repoRoot, srcFullTestDest)} (${testBytes.length.toLocaleString()} bytes)`);
+    return;
+  }
 
   const bytes = fs.readFileSync(builtWasm);
   validateWasm(bytes);

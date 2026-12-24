@@ -80,6 +80,7 @@ import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
 import { liveParamDiff } from "../../../src/core/edit.js";
 import type { EngineReadout } from "../../../src/core/surface.js";
 import type {
+  DcOperatingPointResult,
   BatteryRuntimeReadout,
   SimCircuit as RealSimCircuit,
   ServoEngineState,
@@ -169,6 +170,17 @@ export interface CoreSuiteSnapshot {
   readonly servos: Map<string, ServoEngineState>;
   /** Classic's `snapshot.failureStress` for `resistor_overload` (W3R7): `CoreEngine.getFailureStress()` at the save. */
   readonly failureStress: Map<string, number>;
+  /**
+   * Classic's integrator maps (W6-A2), read off the published frame: per
+   * capacitor its terminal voltage (`caps`) and current (`capsI`), per
+   * inductor its current (`inds`) and terminal voltage (`indsV`).
+   */
+  readonly caps: Map<string, number>;
+  readonly capsI: Map<string, number>;
+  /** Classic's `capCurrents` (each capacitor's terminal current, pin 0 to pin 1): the published element current, as `capsI`. */
+  readonly capCurrents: Map<string, number>;
+  readonly inds: Map<string, number>;
+  readonly indsV: Map<string, number>;
 }
 
 export interface CoreSuiteEngineOptions {
@@ -494,7 +506,37 @@ export class SimEngine implements EngineReadout {
       }),
       servos: this._servoStates(core),
       failureStress: core.getFailureStress(),
+      ...this._integratorMaps(core),
     };
+  }
+
+  private _integratorMaps(core: CoreEngine): Pick<CoreSuiteSnapshot, "caps" | "capsI" | "capCurrents" | "inds" | "indsV"> {
+    const netOf = new Map<string, string>();
+    for (const net of core.nets) for (const [component, pin] of net.pins) netOf.set(`${component}\u0000${pin}`, net.id);
+    const netV = core.getNetV();
+    const elementI = core.getElementI();
+    const across = (id: string, pins: { id: string }[]): number => {
+      const v = (pin: { id: string } | undefined): number => (pin ? (netV[netOf.get(`${id}\u0000${pin.id}`) ?? ""] ?? 0) : 0);
+      return v(pins[0]) - v(pins[1]);
+    };
+    const maps = { caps: new Map<string, number>(), capsI: new Map<string, number>(), capCurrents: new Map<string, number>(), inds: new Map<string, number>(), indsV: new Map<string, number>() };
+    for (const component of this._delivered?.components ?? []) {
+      if (component.kind === "capacitor") {
+        maps.caps.set(component.id, across(component.id, component.pins));
+        maps.capsI.set(component.id, elementI[component.id] ?? 0);
+        maps.capCurrents.set(component.id, elementI[component.id] ?? 0);
+      } else if (component.kind === "inductor") {
+        maps.inds.set(component.id, elementI[component.id] ?? 0);
+        maps.indsV.set(component.id, across(component.id, component.pins));
+      }
+    }
+    return maps;
+  }
+
+  /** Classic `SimEngine.dcOperatingPoint` (W6-A2): the core's own (`CoreEngine.dcOperatingPoint`). */
+  dcOperatingPoint(options?: { maxOuterRegimeIters?: number }): DcOperatingPointResult {
+    this._deliverEdits();
+    return this._coreEngine("dcOperatingPoint").dcOperatingPoint(options);
   }
 
   /** Every servo of the delivered circuit the core gives a state for, by component id (classic's `snapshot.servos`). */
@@ -513,9 +555,13 @@ export class SimEngine implements EngineReadout {
     return this._coreEngine("getServoState").getServoState(componentId);
   }
 
-  /** Classic `SimEngine.restoreState(snapshot)`, the pair of {@link saveState}. */
+  /**
+   * Classic `SimEngine.restoreState(snapshot)`, the pair of {@link saveState}.
+   * Classic's snapshot is data a twin engine takes too (W6A2c), so this is
+   * the core's opt-in `restoreTwinState` (W6A2d).
+   */
   restoreState(snapshot: CoreSuiteSnapshot): void {
-    this._coreEngine("restoreState").restoreState(snapshot.core);
+    this._coreEngine("restoreState").restoreTwinState(snapshot.core);
     this._delivered = structuredClone(snapshot.delivered);
   }
 

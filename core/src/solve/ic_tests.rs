@@ -789,7 +789,7 @@ fn h_inverter_output_driving_an_rc_matches_the_exact_closed_form_with_r_plus_r_o
 /// node, never touching this partition (vcc/gnd fixed: "no IC pin joins
 /// anything" beyond the plain R union, README's own point 2). Returns
 /// `(program, x_node, ic_device_index, y_output_logic_index)`.
-fn hc14_oscillator_program(force_stepped: bool) -> (Program, usize, usize, usize) {
+pub(crate) fn hc14_oscillator_program(force_stepped: bool) -> (Program, usize, usize, usize) {
     let (r, c) = (10_000.0, 100e-9);
     let mut opts = Options::default();
     opts.force_stepped = force_stepped;
@@ -2463,4 +2463,51 @@ fn a_static_supply_that_is_re_solved_brings_the_partitions_holding_its_ics_watch
     let (mut cf, mut st) = (Vec::new(), Vec::new());
     s.add_watch_dependent_partitions(&[PartitionId(rc3 as u32)], &mut cf, &mut st);
     assert!(cf.is_empty() && st.is_empty());
+}
+
+/// W6A2e: [`hc14_oscillator_program`]'s topology on a plain 74LS04 (no
+/// Schmitt input): output through R to its own input, C to ground. With the
+/// capacitor open (a DC program) the gate chases itself at the instant with
+/// no latched or hysteretic state of its own.
+pub(crate) fn ls04_oscillator_program() -> Program {
+    let mut p = program(9, vec![
+        source(0, 1, 0, 5.0),
+        resistor(1, 2, 3, 10_000.0),
+        capacitor(2, 3, 0, 100e-9, 0.0, 0.0),
+        ls04(3, 1, 0, [3, 2, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8], [false; 12], [0; 12], 0.008, 10e-9),
+    ]);
+    p.options.force_stepped = true;
+    p.digital_slot_count = 6;
+    p
+}
+
+/// W6A2e: a three-gate 74LS04 RC ring oscillator (each stage R in series, C
+/// to ground), plus, with `idle_555`, a 555 that holds its state (TRIG and
+/// THR at 2.5 V from a divider, between its thresholds): a part with a
+/// latch on the board that is not in the ring.
+pub(crate) fn ls04_ring_program(idle_555: bool) -> Program {
+    let mut devices = vec![
+        source(0, 1, 0, 5.0),
+        resistor(1, 3, 4, 10_000.0),
+        capacitor(2, 4, 0, 10e-9, 0.0, 0.0),
+        resistor(3, 5, 6, 10_000.0),
+        capacitor(4, 6, 0, 10e-9, 0.0, 0.0),
+        resistor(5, 7, 2, 10_000.0),
+        capacitor(6, 2, 0, 10e-9, 0.0, 0.0),
+        ls04(7, 1, 0, [2, 3, 4, 5, 6, 7, 0, 8, 0, 9, 0, 10], [false; 12], [0; 12], 0.008, 10e-9),
+    ];
+    if idle_555 {
+        devices.extend([
+            resistor(8, 1, 11, 10_000.0),
+            resistor(9, 11, 0, 10_000.0),
+            resistor(10, 12, 0, 1000.0),
+            capacitor(11, 13, 0, 10e-9, 0.0, 0.0),
+            resistor(12, 1, 14, 1000.0),
+            ne555_dev(13, 1, 0, [11, 12, 1, 13, 11, 14]),
+        ]);
+    }
+    let mut p = program(if idle_555 { 15 } else { 11 }, devices);
+    p.options.force_stepped = true;
+    p.digital_slot_count = 8;
+    p
 }

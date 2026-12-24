@@ -36,6 +36,21 @@ use crate::solve::PartitionSolver;
 /// rather than left uncapped or given an arbitrary smaller number.
 pub const DELTA_CAP: u32 = 1000;
 
+thread_local! {
+    /// W6A2e: the last [`Kernel::settle`]'s livelock was a latch's own
+    /// cycle ([`Kernel::settle`], [`take_latched_livelock`]).
+    static LATCHED_LIVELOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// W6A2e: whether the last load on this thread failed with a livelock that
+/// is the own cycle of a part with latched or hysteretic state (a 555's
+/// flip-flop, a Schmitt input), cleared as it is read. The DC operating
+/// point takes such a livelock as a regime still cycling at the instant;
+/// any other stays a failed rung.
+pub fn take_latched_livelock() -> bool {
+    LATCHED_LIVELOCK.with(|l| l.replace(false))
+}
+
 /// The no-progress guard (coordinator ruling R6 (a)): completed instants
 /// each within this of the one before form a run, and inside a run each is
 /// judged by what it did to the state ([`NO_PROGRESS_MAX`]). Time alone
@@ -412,6 +427,14 @@ pub trait DeviceEvaluator {
     /// [`Self::zero_delay_loop`] starts afresh. Default: nothing kept.
     fn new_latch_baseline(&mut self) {}
 
+    /// W6A2e: whether `reader` keeps latched or hysteretic state of its own
+    /// (a 555's flip-flop, a Schmitt input): the parts whose own cycle has
+    /// no DC point. [`Kernel::settle`] holds them still to find whose cycle
+    /// a load's livelock is. Default: none.
+    fn holds_latch(&self, _reader: DeviceId) -> bool {
+        false
+    }
+
     /// An owned copy of every piece of state this evaluator would need to
     /// undo a failed instant (core/README.md, "A failed advance") — Schmitt
     /// per-pin hysteresis state, register contents, anything else an
@@ -630,6 +653,10 @@ impl DeviceEvaluator for Box<dyn DeviceEvaluator> {
 
     fn new_latch_baseline(&mut self) {
         (**self).new_latch_baseline()
+    }
+
+    fn holds_latch(&self, reader: DeviceId) -> bool {
+        (**self).holds_latch(reader)
     }
 
     fn snapshot(&self) -> Box<dyn std::any::Any> {
@@ -2353,6 +2380,24 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         }
     }
 
+    /// W6A2c: re-solves `dirty` as ONE event at the current time, from
+    /// whatever warm start the solver holds (the operating point's commit
+    /// seeds the point first), in the envelope of
+    /// [`Self::apply_params_as_event`]; a failure rolls the instant back.
+    pub fn resolve_as_event(&mut self, dirty: Vec<PartitionId>) -> Result<(), KernelError> {
+        let window = self.open_window();
+        if let Err(e) = self.run_deltas(dirty, Vec::new(), true) {
+            self.roll_back(window);
+            return Err(e);
+        }
+        self.close_window(window);
+        self.stalled = 0;
+        self.host_step = None;
+        self.publish_settled();
+        self.solver.reobserve_at(self.time);
+        Ok(())
+    }
+
     /// `bo_engine_reset_failures` (README W1g point 13) as ONE event at the
     /// current time, the envelope of [`Self::apply_params_as_event`]: the
     /// solver clears every latch, stress integrator, PTC and `output_sag`
@@ -2642,7 +2687,34 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     ///    zero-delay passes and register as a spurious edge; a real,
     ///    nonzero delay lets the ordinary inertial FSM swallow that same
     ///    glitch, exactly as it does after load (decision 2).
+    ///
+    /// W6A2e: a load that livelocks asks whose cycle it is
+    /// ([`Self::latch_owns_livelock`]) and leaves the answer for
+    /// [`take_latched_livelock`]; the error is the same either way.
     pub fn settle(&mut self, now: f64, all_partitions: &[PartitionId], all_readers: &[DeviceId]) -> Result<(), KernelError> {
+        LATCHED_LIVELOCK.with(|l| l.set(false));
+        let result = self.settle_steps(now, all_partitions, all_readers);
+        if matches!(result, Err(KernelError::Livelock { .. })) && self.latch_owns_livelock(all_partitions, all_readers) {
+            LATCHED_LIVELOCK.with(|l| l.set(true));
+        }
+        result
+    }
+
+    /// W6A2e: whether a load's livelock is the own cycle of a part with
+    /// latched or hysteretic state ([`DeviceEvaluator::holds_latch`]), told
+    /// from its owner by holding every such part still at its present state
+    /// and settling the rest (frozen, no delays, as step 1): if the rest
+    /// settles, the cycle ran through a latch (an astable's flip-flop, a
+    /// Schmitt oscillator) and has no DC point; if it still cycles, it is
+    /// some other part's (an inverter ring, an analog regime) and is not a
+    /// latch's. A board with no such part has no latch to own it. Runs only
+    /// on a failed load, whose kernel is dropped after it.
+    fn latch_owns_livelock(&mut self, all_partitions: &[PartitionId], all_readers: &[DeviceId]) -> bool {
+        let free: Vec<DeviceId> = all_readers.iter().copied().filter(|&r| !self.evaluator.holds_latch(r)).collect();
+        free.len() < all_readers.len() && self.run_to_fixed_point(all_partitions, &free, false, true).is_ok()
+    }
+
+    fn settle_steps(&mut self, now: f64, all_partitions: &[PartitionId], all_readers: &[DeviceId]) -> Result<(), KernelError> {
         self.time = now;
         self.run_to_fixed_point(all_partitions, all_readers, false, true)?;
 

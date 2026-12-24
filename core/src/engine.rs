@@ -158,6 +158,10 @@ impl DeviceEvaluator for WithSources {
         self.inner.new_latch_baseline()
     }
 
+    fn holds_latch(&self, reader: DeviceId) -> bool {
+        self.inner.holds_latch(reader)
+    }
+
     fn snapshot(&self) -> Box<dyn std::any::Any> {
         self.inner.snapshot()
     }
@@ -358,6 +362,88 @@ impl Engine {
     /// appended after the program's, which no reader names.
     pub fn voltages(&self) -> &[f64] {
         &self.kernel.solver().voltages()[..self.node_count]
+    }
+
+    /// The full path's solve of the present state (`full::assemble`), one
+    /// value per node as [`Self::voltages`] (`NaN` where a node is not an
+    /// unknown of the full system: fixed, or in a stepped, closed-form or
+    /// hub partition), and the iterations run. Reads the engine's state and
+    /// changes none of it.
+    #[cfg(any(test, feature = "full-test"))]
+    pub fn full_solve(&self, cold: bool) -> Result<(Vec<f64>, u32), String> {
+        let (mut x, iterations) =
+            self.kernel
+                .solver()
+                .full_solve(self.kernel.time(), self.kernel.drivers(), cold)?;
+        x.truncate(self.node_count);
+        Ok((x, iterations))
+    }
+
+    /// W6-A2: the static partitions' Newton Jacobian about the present
+    /// voltages, `(nodes, dense row-major matrix)`, for the operating
+    /// point's stability screen. Changes nothing.
+    /// W6A2c: `program` (the one this engine was loaded from) with every
+    /// live param at the value this engine holds now: `set_params` moves
+    /// them after the load, and the host keeps only the load-time program.
+    /// A device or param the solver does not report keeps its value.
+    pub fn with_live_params(&self, program: &Program) -> Program {
+        let mut out = program.clone();
+        let solver = self.kernel.solver();
+        for (index, device) in out.devices.iter_mut().enumerate().take(self.device_count) {
+            let Some(shape) = crate::kinds::shape(device.kind) else { continue };
+            for &param in shape.live_params {
+                if let (Some(v), Some(slot)) = (solver.param_value(index, param), device.params.get_mut(param)) {
+                    *slot = v;
+                }
+            }
+        }
+        out
+    }
+
+    /// W6A2c: publishes `currents` (one per device, from device 0) as the
+    /// present readout's element currents; the state is unchanged, and the
+    /// next solve publishes its own. The DC operating point's commit
+    /// publishes the point's (classic's `elementI` after the commit).
+    pub fn publish_currents(&mut self, currents: &[f64]) {
+        let solver = self.kernel.solver_mut();
+        solver.prepare_readout();
+        let (v, mut c) = solver.snapshot();
+        let n = currents.len().min(self.device_count).min(c.len());
+        c[..n].copy_from_slice(&currents[..n]);
+        solver.restore((v, c));
+    }
+
+    pub fn dc_jacobian(&self) -> Result<(Vec<usize>, Vec<f64>), String> {
+        self.kernel.solver().dc_jacobian(self.kernel.time(), self.kernel.drivers())
+    }
+
+    /// W6-A2: `v` (one value per node) as the static partitions' next warm
+    /// start; the caller re-solves (a parameter event) after it.
+    pub fn dc_seed(&mut self, v: &[f64]) -> Result<(), String> {
+        let mut full = self.kernel.solver().voltages().to_vec();
+        full[..v.len().min(self.node_count)].copy_from_slice(&v[..v.len().min(self.node_count)]);
+        self.kernel.solver_mut().dc_seed(&full)
+    }
+
+    /// W6A2c: `v` (one value per node) seeded as [`Self::dc_seed`] does,
+    /// then every static partition re-solved from it as one event at the
+    /// present instant (a failure rolls it back). The operating point's
+    /// commit holds its point this way: a reload re-solves cold, and a
+    /// circuit with several roots (a latch) can walk to another.
+    pub fn dc_resolve(&mut self, v: &[f64]) -> Result<(), BoError> {
+        let before = self.snapshot();
+        if let Err(e) = self.dc_seed(v) {
+            return Err(BoError::invalid_argument(e));
+        }
+        clear_search_runaway();
+        let dirty = self.kernel.solver().static_partitions();
+        let result = self.kernel.resolve_as_event(dirty);
+        self.apply_digital_writes();
+        self.finish_readout();
+        if result.is_err() {
+            self.restore(&before);
+        }
+        searched(result.map_err(map_kernel_error))
     }
 
     /// One current per device of the program as read, the record's own
@@ -1061,11 +1147,19 @@ impl Engine {
     /// busy clock ([`Kernel::rebase_after_restore`]).
     pub fn restore(&mut self, snapshot: &Engine) {
         debug_assert!(self.kernel.is_quiescent(), "a restore runs between calls");
+        self.adopt(snapshot.clone());
+    }
+
+    /// Takes `state`'s state as [`Self::restore`] takes a snapshot's: this
+    /// engine keeps its identity (stats reading on, R86's busy clock, the
+    /// host's RAM baselines). W6A2c: the DC operating point's commit adopts
+    /// the engine it reloaded at the point.
+    pub fn adopt(&mut self, state: Engine) {
         let published: Vec<f64> = (0..STAT_COUNT as u32).map(|i| self.stat(i)).collect();
         let busy_ms = self.kernel.busy_ms();
         // RAMUPD: the reported baselines are the host's, not the simulation's.
         let baselines = self.kernel.evaluator().ram_baselines();
-        *self = snapshot.clone();
+        *self = state;
         self.kernel.evaluator_mut().set_ram_baselines(&baselines);
         clear_search_runaway();
         for (i, before) in published.into_iter().enumerate() {

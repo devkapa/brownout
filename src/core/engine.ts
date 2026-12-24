@@ -76,6 +76,7 @@ import type { McuBusEvent, McuDebugSnapshot, PinDriveState } from "../sim/engine
 import { BOARD_KINDS, MCU_BOARD_KINDS, PICO_LOGIC_PINS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
+  DcOperatingPointResult,
   SimCircuit,
   SimFailure,
   ServoEngineState,
@@ -1544,6 +1545,48 @@ export class CoreEngine implements EngineReadout {
   }
 
   /**
+   * W6-A2: classic `SimEngine.dcOperatingPoint` (R172: within W0 of
+   * classic). The ladder (direct, gmin, source stepping, pseudo-transient,
+   * each acceptance screened for stability) runs Rust-side on scratch
+   * engines (`bo_engine_dc_operating_point`); on success this engine is
+   * reloaded at the point with its clock kept, its snapshots still valid,
+   * and the readouts republished; on failure nothing changes and `netV` is
+   * the present frame. A build without the export throws
+   * `CoreUnsupportedError`.
+   */
+  dcOperatingPoint(options?: { maxOuterRegimeIters?: number }): DcOperatingPointResult {
+    const compiled = this._requireLoaded();
+    const program = compiled.program;
+    const raw = coreCall((exports) => {
+      if (typeof exports.bo_engine_dc_operating_point !== "function" || typeof exports.bo_engine_dc_op_ptr !== "function") {
+        throw new CoreUnsupportedError(["dcOperatingPoint: this core build has no DC operating point"]);
+      }
+      const ptr = exports.bo_alloc(program.length) >>> 0;
+      try {
+        new Float64Array(exports.memory.buffer, ptr, program.length).set(program);
+        const len = exports.bo_engine_dc_operating_point(this._handle, ptr, program.length, options?.maxOuterRegimeIters ?? Number.NaN);
+        if (len < 0) throw new Error(`bo_engine_dc_operating_point failed (code ${String(len)}): ${readCoreErrorMessage(exports)}`);
+        return copyF64(exports, exports.bo_engine_dc_op_ptr() >>> 0, len);
+      } finally {
+        exports.bo_free(ptr, program.length);
+      }
+    });
+    const converged = raw[0] === 1;
+    const methods = ["direct", "gmin", "source", "pseudo-transient"] as const;
+    if (converged) {
+      this._lastConverged = true;
+      this._publishReadouts();
+    }
+    return {
+      converged,
+      method: methods[raw[1] ?? 3] ?? "pseudo-transient",
+      iterations: raw[2] ?? 0,
+      regimeIterations: raw[3] ?? 0,
+      netV: { ...this._netV },
+    };
+  }
+
+  /**
    * Rebuilt from the digital slots after every load()/advance()
    * (readout.ts's `buildDigitalState`). W1c's 11 combinational ICs
    * (core/README.md) are the first kind whose compiled program claims a
@@ -2173,7 +2216,8 @@ export class CoreEngine implements EngineReadout {
    * Puts `snapshot` back: every readout, the clock, the convergence flag and
    * the warnings are the snapshot's again, and the run from here is bit for
    * bit the one that followed {@link saveState}. Throws for a snapshot of
-   * another engine, a disposed one, or one taken before the last `load()`.
+   * another engine (a twin's included: that takes {@link restoreTwinState}),
+   * a disposed one, or one taken before the last `load()`.
    */
   restoreState(snapshot: CoreSnapshot): void {
     this._requireLoaded();
@@ -2200,6 +2244,57 @@ export class CoreEngine implements EngineReadout {
     this._warnings = state.warnings.copy();
     // The observer and the charge are engine state: the core's came back
     // with the snapshot, so their arming does too.
+    this._acquired = state.acquired;
+    this._charged = state.charged;
+    this._publishReadouts();
+  }
+
+  /**
+   * Classic's `restoreState`, whose snapshot is plain data any engine
+   * loaded from the same circuit takes (the classic suites' "fresh engine
+   * restored to the same state", W6A2c): {@link restoreState} for this
+   * engine's own snapshot, else a twin's, taken on another live engine of
+   * this core instance whose loaded program is this one's, value for value.
+   * The core copies that snapshot across handles (`bo_engine_restore_from`);
+   * everything else is as {@link restoreState}. Any other engine's snapshot
+   * throws as {@link restoreState} does. Opt-in, so {@link restoreState}
+   * keeps refusing every other engine's snapshot (W2a, W6A2d).
+   */
+  restoreTwinState(snapshot: CoreSnapshot): void {
+    this._requireLoaded();
+    const state = snapshotState.get(snapshot);
+    if (!state || state.engine === this) {
+      this.restoreState(snapshot);
+      return;
+    }
+    const other = state.engine;
+    const mine = this._compiled?.program;
+    const theirs = other._compiled?.program;
+    const same =
+      mine !== undefined &&
+      theirs !== undefined &&
+      mine.length === theirs.length &&
+      mine.every((v, i) => Object.is(v, theirs[i])) &&
+      !state.disposed &&
+      state.loadSerial === other._loadSerial &&
+      state.generation === this._generation &&
+      other.isCurrent();
+    if (!same) {
+      throw new Error("CoreEngine.restoreState: this snapshot was taken on another engine.");
+    }
+    coreCall((exports) => {
+      if (typeof exports.bo_engine_restore_from !== "function") {
+        throw new Error("CoreEngine.restoreState: this snapshot was taken on another engine (this core build restores no twin's).");
+      }
+      const code = exports.bo_engine_restore_from(this._handle, other._handle, state.id);
+      if (code !== 0) {
+        throw new CoreLoadError(`bo_engine_restore_from failed (code ${code}): ${readCoreErrorMessage(exports)}`);
+      }
+    });
+    this._simTime = state.simTime;
+    this._lastConverged = state.lastConverged;
+    this._lastAdvanceFailure = null;
+    this._warnings = state.warnings.copy();
     this._acquired = state.acquired;
     this._charged = state.charged;
     this._publishReadouts();

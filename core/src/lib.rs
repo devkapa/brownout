@@ -11,6 +11,8 @@
 //! - [`engine`]: load orchestration.
 //! - [`partition`]: fixed nodes, partitioning and partition classes.
 //! - [`solve`]: partition solvers. [`lu`] is dense LU in LINPACK layout.
+//! - [`full`]: W6-A1's full-matrix linear backends (dense and sparse LU,
+//!   AMD); nothing on the partitioned transient calls them.
 //! - [`devices`]: per-kind stamps and currents for the passive and switch
 //!   kinds.
 //! - [`readout`]: digital and channel slots and the harness trace.
@@ -26,6 +28,7 @@ pub mod drivers;
 pub mod engine;
 pub mod error;
 pub mod events;
+pub mod full;
 pub mod kernel;
 pub mod kinds;
 pub mod lu;

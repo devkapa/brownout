@@ -97,6 +97,25 @@ const TEST_NAME_PATTERN = new RegExp(`^(?:${PORTABLE_NAMES.map(escapeRegExp).joi
 // stand-in), held by engine-alias.test.ts.
 const ALLOWLISTED_IMPORTERS = new Set(SUITE_FILES.map((file) => path.resolve(ROOT, file)));
 
+// W6-A1: classic's linear backends (dense MNA, SparseMNA, AMD and the
+// backend factory) are replaced by the core's (core/src/full, through the
+// test-only `full-test` module) for the four W6-A1 suite files only, by
+// the same importer-scoped rule as the engine alias above.
+const LINEAR_IMPORTERS = new Set(
+  [
+    "test/sim/engine/amd-ordering.test.ts",
+    "test/sim/engine/sparse-mna.test.ts",
+    "test/sim/engine/sparse-refactor.test.ts",
+    "test/sim/engine/linear-backend-equivalence.test.ts",
+  ].map((file) => path.resolve(ROOT, file)),
+);
+const LINEAR_STAND_INS = new Map(
+  ["amd-ordering", "mna", "sparse-mna", "linear-system"].map((name) => [
+    path.resolve(ROOT, `src/sim/engine/${name}.ts`),
+    path.resolve(ROOT, `test/core/suites/linear/${name}.ts`),
+  ]),
+);
+
 function stripQuery(id: string): string {
   const index = id.indexOf("?");
   return index === -1 ? id : id.slice(0, index);
@@ -142,8 +161,13 @@ function engineAliasPlugin(): MinimalPlugin {
       // resolveId from that sub-resolution, so it cannot recurse into itself).
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
+      const resolvedPath = path.resolve(stripQuery(resolved.id));
+      if (LINEAR_IMPORTERS.has(importerPath)) {
+        const standIn = LINEAR_STAND_INS.get(resolvedPath);
+        if (standIn) return standIn;
+      }
       const rel = (file: string) => path.relative(ROOT, file).split(path.sep).join("/");
-      const target = aliasTarget(rel(importerPath), rel(path.resolve(stripQuery(resolved.id))));
+      const target = aliasTarget(rel(importerPath), rel(resolvedPath));
       return target === null ? null : path.resolve(ROOT, target);
     },
   };
@@ -158,7 +182,7 @@ export default defineConfig({
     // Builds the wasm binary fresh before any test file (same shared setup
     // the root vitest.config.ts uses) -- reused verbatim, not forked, so
     // there stays exactly one place that knows how to build/validate the core.
-    globalSetup: ["test/setup/build-core.ts"],
+    globalSetup: ["test/setup/build-core.ts", "test/setup/build-core-full-test.ts"],
     // Awaits initCore() inside EVERY allowlisted suite file's own worker
     // context, before that file's (synchronous, unedited) `new SimEngine()`
     // calls can run -- see setup.ts's own header comment.

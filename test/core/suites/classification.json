@@ -7468,19 +7468,14 @@
         {
           "describe": "Wave A3 bit identity — load()+step trajectories",
           "name": "diode-led: seed converges (rescue gate untaken) and the trajectory is bitwise reproducible",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "diode",
             "led",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:diode). The diode-led fixture pairs a led with a plain diode; diode is not in the W1 plan's kind table at all.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A2"
-          ]
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
         },
         {
           "describe": "Wave A3 bit identity — load()+step trajectories",
@@ -7500,39 +7495,30 @@
         },
         {
           "name": "Wave A3 dcOperatingPoint — no simTime advance rc-ladder: simTime is bitwise unchanged at t=0 and mid-run",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: the rc-ladder loads, and the case fails with TypeError: engine.dcOperatingPoint is not a function. A DC operating point without advancing time is not part of the core yet (W6-A2).",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — no simTime advance",
           "name": "diode-led: simTime is bitwise unchanged at t=0 and mid-run",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "diode",
             "led",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:diode). The diode-led fixture pairs a led with a plain diode; diode is not in the W1 plan's kind table at all. The case also calls dcOperatingPoint(), which the adapter does not implement.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A2"
-          ]
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — no simTime advance",
           "name": "555-chaser: simTime is bitwise unchanged at t=0 and mid-run",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74ls161",
             "bench_psu",
@@ -7543,48 +7529,34 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "Verified by running against the core (W1f): the circuit loads now (bench_psu is implemented), and the case fails with TypeError: engine.dcOperatingPoint is not a function. A DC operating point without advancing time is not part of the core's ABI or the adapter (the small-signal and OP analyses are W6).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point. An R172 exception: classic's own OP lands on different phases at regime caps 7 and 8 (no DC point either), so the divergence row is test/core/dcop-555-no-dc-point.test.ts, which judges the core's OP against its own state at t (exactly, at 0 and 25 ms) and compares no 555 OP voltage between the engines (W6-A2e)."
         },
         {
           "name": "Wave A3 dcOperatingPoint — stamping controls fully reset rc-ladder: the step after an OP call matches a fresh engine restored to the same state",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: the rc-ladder loads, and the case fails with TypeError: engine.dcOperatingPoint is not a function. A DC operating point without advancing time is not part of the core yet (W6-A2).",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the adapter's restoreState goes over CoreEngine.restoreTwinState (W6-A2d)."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — stamping controls fully reset",
           "name": "diode-led: the step after an OP call matches a fresh engine restored to the same state",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "diode",
             "led",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: load() throws CoreSuiteFellBackError (reasons: unsupported-kind:diode). The diode-led fixture pairs a led with a plain diode; diode is not in the W1 plan's kind table at all. The case also calls dcOperatingPoint() and saveState()/restoreState(), which the adapter does not implement.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A2"
-          ]
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the adapter's restoreState goes over CoreEngine.restoreTwinState (W6-A2d)."
         },
         {
           "describe": "Wave A3 dcOperatingPoint — stamping controls fully reset",
           "name": "555-chaser: the step after an OP call matches a fresh engine restored to the same state",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "74ls161",
             "bench_psu",
@@ -7595,11 +7567,7 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "Verified by running against the core (W1f): the circuit loads, and the case fails with TypeError: engine.dcOperatingPoint is not a function; it also restores with saveState()/restoreState(). DC operating point is W6; state save and restore (rollback through the host) is W2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
+          "reason": "W6-A2d: runs on the core and passes. The 555 astable has no DC point (its latch cycles with the capacitor open: the DC program's load is a delta livelock); the core accepts at stage a, as classic's capped regime settle does, with the transient's own state at t (SPICE's UIC start) as the point. An R172 exception: classic's own OP lands on different phases at regime caps 7 and 8 (no DC point either), so the divergence row is test/core/dcop-555-no-dc-point.test.ts, which judges the core's OP against its own state at t (exactly, at 0 and 25 ms) and compares no 555 OP voltage between the engines (W6-A2e)."
         }
       ]
     },
@@ -15235,6 +15203,956 @@
       ]
     },
     {
+      "file": "test/sim/engine/amd-ordering.test.ts",
+      "cases": [
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "returns an empty order for the empty graph",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "orders a singleton",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "permutes a path",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "permutes a cycle",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "permutes a star hub with 500 leaves",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "permutes the clique K30",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "permutes two disconnected blocks",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "permutes 20 seeded random sparse graphs up to n=400",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder permutation validity",
+          "name": "permutes a graph with an isolated vertex alongside a dense row",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder determinism",
+          "name": "returns the identical order for the same random input twice",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder determinism",
+          "name": "returns the identical order for the star hub twice",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder fill quality",
+          "name": "orders a 500-node ladder with zero fill",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder fill quality",
+          "name": "keeps 20x20 grid fill under the loose AMD-class bound",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder fill quality",
+          "name": "defers the star hub to the last position and produces zero fill",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder fill quality",
+          "name": "orders the clique K30 with zero fill",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder supervariable behavior",
+          "name": "collapses 10 indistinguishable twins and emits them consecutively",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "amdOrder adversarial input",
+          "name": "tolerates duplicate edges under the always-on bijectivity postcondition",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/linear-backend-equivalence.test.ts",
+      "cases": [
+        {
+          "describe": "test:sparse lane wiring",
+          "name": "honours SIMCORE_LINEAR_BACKEND below the auto threshold (lane requests sparse: unset)",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 3: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 4: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 5: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 6: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 7: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 8: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 9: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 10: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 11: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 12: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 13: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 14: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 15: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 16: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 17: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 18: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 19: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 20: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 21: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 22: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 23: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 24: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 25: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 26: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 27: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 28: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 29: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 30: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 31: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 32: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 33: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 34: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 35: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 36: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 37: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 38: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 39: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 40: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 130: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
+          "name": "size 300: 5 seeded systems agree",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "factorization/reuse counters track between backends",
+          "name": "size 6: identical restamp reuses, jittered restamp refactorizes, in lockstep",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "factorization/reuse counters track between backends",
+          "name": "size 14: identical restamp reuses, jittered restamp refactorizes, in lockstep",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "factorization/reuse counters track between backends",
+          "name": "size 33: identical restamp reuses, jittered restamp refactorizes, in lockstep",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "factorization/reuse counters track between backends",
+          "name": "size 130: identical restamp reuses, jittered restamp refactorizes, in lockstep",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "engine trajectory equivalence — forced dense vs forced sparse",
+          "name": "RC ladder: probe voltages diverge at most 1e-6 V across 400 steps",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Steps a whole circuit under a forced dense and a forced sparse backend and compares the trajectories. The core's transient solves by partition and never calls the full-matrix backends (core/src/full), so on the core both runs would be the same partitioned run and the comparison vacuous. Runs when the full-matrix transient lands (W6-D, full/transient.rs).",
+          "package": "W6-D",
+          "blockedBy": [
+            "W6-D"
+          ]
+        },
+        {
+          "describe": "engine trajectory equivalence — forced dense vs forced sparse",
+          "name": "diode-terminated RC ladder: probe voltages diverge at most 1e-6 V across 400 steps",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "diode",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Steps a whole circuit under a forced dense and a forced sparse backend and compares the trajectories. The core's transient solves by partition and never calls the full-matrix backends (core/src/full), so on the core both runs would be the same partitioned run and the comparison vacuous. Runs when the full-matrix transient lands (W6-D, full/transient.rs).",
+          "package": "W6-D",
+          "blockedBy": [
+            "W6-D"
+          ]
+        },
+        {
+          "describe": "engine trajectory equivalence — forced dense vs forced sparse",
+          "name": "tiny divider under forced sparse matches forced dense (small-n sparse path)",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Steps a whole circuit under a forced dense and a forced sparse backend and compares the trajectories. The core's transient solves by partition and never calls the full-matrix backends (core/src/full), so on the core both runs would be the same partitioned run and the comparison vacuous. Runs when the full-matrix transient lands (W6-D, full/transient.rs).",
+          "package": "W6-D",
+          "blockedBy": [
+            "W6-D"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/sparse-mna.test.ts",
+      "cases": [
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "solves mixed-scale rows without discarding a valid tiny conductance",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "reuses the factorisation for a separate probe RHS",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "reuses LU only when a fresh stamp rebuilds the exact same matrix",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "factorises a voltage-source bordered block with a structural-zero diagonal",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "reports a singular matrix instead of silently presenting it as healthy",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "flags a duplicate-constraint system without throwing and keeps output finite",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "solves an all-zero matrix as fully singular with a zero vector",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "handles size 0 without factorising",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "rejects an RHS whose length does not match the matrix size",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA equilibrated solver contract",
+          "name": "reports non-finite coefficients and residuals",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA base/overlay snapshot contract",
+          "name": "erases overlay slots appended after captureBase on resetToBase",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA base/overlay snapshot contract",
+          "name": "recaptures a grown pattern so later resets keep the new slots' values",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA vs dense MNA cross-check",
+          "name": "matches the dense backend on a 300-unknown ladder",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/sparse-refactor.test.ts",
+      "cases": [
+        {
+          "describe": "SparseMNA refactorization fast path — Newton-like jitter sequences",
+          "name": "replays the stored pivot order for 50 value-only restamps and matches a full factorization each time",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA refactorization guard trips",
+          "name": "falls back to fresh pivoting when a stored pivot degrades by 1e12, stays correct, then re-arms",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA refactorization guard trips",
+          "name": "keeps singular-flag parity with a fresh instance when values go singular mid-sequence, then recovers",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA refactorization guard trips",
+          "name": "reports non-finite values without throwing and recovers on the next clean restamp",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA pattern growth mid-sequence",
+          "name": "takes the full symbolic path for a new nonzero coupling slot, then replays on the grown pattern",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA base/overlay interplay with refactorization",
+          "name": "matches a fresh base-only instance after every resetToBase across overlay cycles",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        },
+        {
+          "describe": "SparseMNA existing reuse/refactorize contract",
+          "name": "still reuses the LU on an exact restamp and refactorizes on a jitter",
+          "status": "portable",
+          "kinds": [],
+          "reason": "W6-A1: runs on the core's full-matrix linear backends (core/src/full: dense and sparse LU, AMD) through the test-only full-test module; vitest.core-suites.config.ts aliases classic's amd-ordering, mna, sparse-mna and linear-system modules to test/core/suites/linear/ for this file only."
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/dc-homotopy-pathological.test.ts",
+      "cases": [
+        {
+          "describe": "pathological cold start — bistable BJT latch",
+          "name": "dcOperatingPoint converges on the latch at some ladder stage",
+          "status": "portable",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "pathological cold start — bistable BJT latch",
+          "name": "the accepted point is one of the two stable states, not the saddle",
+          "status": "portable",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the commit holds the escaped point on the live engine (W6-A2c)."
+        },
+        {
+          "describe": "pathological cold start — bistable BJT latch",
+          "name": "repeated cold runs from fresh engines land on the identical point",
+          "status": "portable",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
+          "name": "dcOperatingPoint converges on the NMOS latch at some ladder stage",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
+          "name": "the accepted point is one of the two stable states, not the saddle",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
+          "name": "repeated cold runs from fresh engines land on the identical point",
+          "status": "not-yet",
+          "kinds": [
+            "nmos",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds nmos, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-T",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — three-diode chain through 1 milliohm",
+          "name": "converges with wiring-bounded current and 0.6-0.8 V per junction",
+          "status": "portable",
+          "kinds": [
+            "diode",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
+          "name": "+5 uV lands at the high rail without regime oscillation",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds lm358, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-O",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
+          "name": "-5 uV lands at the low rail without regime oscillation",
+          "status": "not-yet",
+          "kinds": [
+            "lm358",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds lm358, not on the core yet.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W3-O",
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "pathological cold start — zener shunt regulator on the breakdown knee",
+          "name": "lands cleanly on the knee with a self-consistent branch current",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "voltage_source",
+            "zener_diode"
+          ],
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the commit publishes the point's own frame (W6-A2c)."
+        },
+        {
+          "describe": "Wave A3 rescue at load()",
+          "name": "load() must not report a converged seed on a frame violating the junction law",
+          "status": "portable",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "Wave A3 rescue at load()",
+          "name": "impossible parallel sources fail cleanly through the whole ladder",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "test/sim/engine/dc-operating-point.test.ts",
+      "cases": [
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "puts the full source voltage on a series cap with no divider current",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the commit publishes the point's currents (W6-A2c)."
+        },
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "settles a cap across the bottom of a divider at the divider voltage",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "treats an inductor as a short bounded by its winding resistance",
+          "status": "portable",
+          "kinds": [
+            "inductor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint true-OP semantics",
+          "name": "keeps a declared capacitor leakage path conducting at the point",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint IC vs OP distinction",
+          "name": "commits the OP solution, not a preloaded initial condition",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint method reporting",
+          "name": "solves an easy linear circuit directly with sensible counters",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: every ladder solve counts an iteration (W6-A2c)."
+        },
+        {
+          "describe": "dcOperatingPoint option sanitisation",
+          "name": "treats non-finite outer-iteration budgets as the default",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint state commitment",
+          "name": "normalises trap histories and keeps stepping in trap mode",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "inductor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2c: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes: the commit publishes the point's currents (W6-A2c)."
+        },
+        {
+          "describe": "dcOperatingPoint state commitment",
+          "name": "keeps stepping in backward-Euler mode after an OP commit",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "inductor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint failure isolation",
+          "name": "reports failure and leaves the engine exactly as it was",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "dcOperatingPoint reentrancy",
+          "name": "gives identical results and committed state on back-to-back calls",
+          "status": "portable",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: runs on the core (CoreEngine.dcOperatingPoint over bo_engine_dc_operating_point) and passes."
+        },
+        {
+          "describe": "dcOperatingPoint reentrancy",
+          "name": "does not poison ordinary stepping or a later load after a failed call",
+          "status": "not-yet",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "W6-A2b: dcOperatingPoint now runs on the core (bo_engine_dc_operating_point), and this case still fails against it; an open W6-A2 item (the reload publishes its own frame, not classic's OP currents, and saveState/restoreState across the reload).",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/regulator-cc-exit.test.ts",
       "cases": [
         {
@@ -20525,582 +21443,6 @@
       ]
     },
     {
-      "file": "test/sim/engine/amd-ordering.test.ts",
-      "cases": [
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "returns an empty order for the empty graph",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "orders a singleton",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "permutes a path",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "permutes a cycle",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "permutes a star hub with 500 leaves",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "permutes the clique K30",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "permutes two disconnected blocks",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "permutes 20 seeded random sparse graphs up to n=400",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder permutation validity",
-          "name": "permutes a graph with an isolated vertex alongside a dense row",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder determinism",
-          "name": "returns the identical order for the same random input twice",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder determinism",
-          "name": "returns the identical order for the star hub twice",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder fill quality",
-          "name": "orders a 500-node ladder with zero fill",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder fill quality",
-          "name": "keeps 20x20 grid fill under the loose AMD-class bound",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder fill quality",
-          "name": "defers the star hub to the last position and produces zero fill",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder fill quality",
-          "name": "orders the clique K30 with zero fill",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder supervariable behavior",
-          "name": "collapses 10 indistinguishable twins and emits them consecutively",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "amdOrder adversarial input",
-          "name": "tolerates duplicate edges under the always-on bijectivity postcondition",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/dc-homotopy-pathological.test.ts",
-      "cases": [
-        {
-          "describe": "pathological cold start — bistable BJT latch",
-          "name": "dcOperatingPoint converges on the latch at some ladder stage",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — bistable BJT latch",
-          "name": "the accepted point is one of the two stable states, not the saddle",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — bistable BJT latch",
-          "name": "repeated cold runs from fresh engines land on the identical point",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
-          "name": "dcOperatingPoint converges on the NMOS latch at some ladder stage",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
-          "name": "the accepted point is one of the two stable states, not the saddle",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — cross-coupled NMOS inverter pair",
-          "name": "repeated cold runs from fresh engines land on the identical point",
-          "status": "not-yet",
-          "kinds": [
-            "nmos",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds nmos, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — three-diode chain through 1 milliohm",
-          "name": "converges with wiring-bounded current and 0.6-0.8 V per junction",
-          "status": "not-yet",
-          "kinds": [
-            "diode",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds diode, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
-          "name": "+5 uV lands at the high rail without regime oscillation",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-O",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — LM358 open-loop comparator at microvolt offsets",
-          "name": "-5 uV lands at the low rail without regime oscillation",
-          "status": "not-yet",
-          "kinds": [
-            "lm358",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-O",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "pathological cold start — zener shunt regulator on the breakdown knee",
-          "name": "lands cleanly on the knee with a self-consistent branch current",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "voltage_source",
-            "zener_diode"
-          ],
-          "reason": "Builds zener_diode, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-D2",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "Wave A3 rescue at load()",
-          "name": "load() must not report a converged seed on a frame violating the junction law",
-          "status": "not-yet",
-          "kinds": [
-            "bjt_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds bjt_npn, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "Wave A3 rescue at load()",
-          "name": "impossible parallel sources fail cleanly through the whole ladder",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/dc-operating-point.test.ts",
-      "cases": [
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "puts the full source voltage on a series cap with no divider current",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "settles a cap across the bottom of a divider at the divider voltage",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "treats an inductor as a short bounded by its winding resistance",
-          "status": "not-yet",
-          "kinds": [
-            "inductor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "P0-MAG",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint true-OP semantics",
-          "name": "keeps a declared capacitor leakage path conducting at the point",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint IC vs OP distinction",
-          "name": "commits the OP solution, not a preloaded initial condition",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint method reporting",
-          "name": "solves an easy linear circuit directly with sensible counters",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint option sanitisation",
-          "name": "treats non-finite outer-iteration budgets as the default",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint state commitment",
-          "name": "normalises trap histories and keeps stepping in trap mode",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "inductor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "P0-MAG",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint state commitment",
-          "name": "keeps stepping in backward-Euler mode after an OP commit",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "inductor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds inductor, not on the core yet.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "P0-MAG",
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint failure isolation",
-          "name": "reports failure and leaves the engine exactly as it was",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint reentrancy",
-          "name": "gives identical results and committed state on back-to-back calls",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        },
-        {
-          "describe": "dcOperatingPoint reentrancy",
-          "name": "does not poison ordinary stepping or a later load after a failed call",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Asks for the DC operating point (dcOperatingPoint, the 4-rung ladder), which only classic runs until W6-A2.",
-          "package": "W6-A2",
-          "blockedBy": [
-            "W6-A2"
-          ]
-        }
-      ]
-    },
-    {
       "file": "test/sim/engine/device-registry.test.ts",
       "cases": [
         {
@@ -21410,552 +21752,6 @@
           "kinds": [],
           "reason": "Drives HeadlessRunner, an analysis driver or the part library, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); aliasing SimEngine would test the adapter, not the host. Rewritten for the single engine at W6-C.",
           "disposition": "host-selects-engine"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/linear-backend-equivalence.test.ts",
-      "cases": [
-        {
-          "describe": "test:sparse lane wiring",
-          "name": "honours SIMCORE_LINEAR_BACKEND below the auto threshold (lane requests sparse: unset)",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 3: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 4: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 5: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 6: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 7: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 8: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 9: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 10: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 11: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 12: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 13: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 14: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 15: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 16: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 17: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 18: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 19: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 20: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 21: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 22: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 23: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 24: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 25: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 26: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 27: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 28: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 29: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 30: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 31: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 32: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 33: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 34: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 35: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 36: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 37: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 38: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 39: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 40: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 130: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "matrix property equivalence — identical stamps into MNA and SparseMNA",
-          "name": "size 300: 5 seeded systems agree",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "factorization/reuse counters track between backends",
-          "name": "size 6: identical restamp reuses, jittered restamp refactorizes, in lockstep",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "factorization/reuse counters track between backends",
-          "name": "size 14: identical restamp reuses, jittered restamp refactorizes, in lockstep",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "factorization/reuse counters track between backends",
-          "name": "size 33: identical restamp reuses, jittered restamp refactorizes, in lockstep",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "factorization/reuse counters track between backends",
-          "name": "size 130: identical restamp reuses, jittered restamp refactorizes, in lockstep",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "engine trajectory equivalence — forced dense vs forced sparse",
-          "name": "RC ladder: probe voltages diverge at most 1e-6 V across 400 steps",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "engine trajectory equivalence — forced dense vs forced sparse",
-          "name": "diode-terminated RC ladder: probe voltages diverge at most 1e-6 V across 400 steps",
-          "status": "not-yet",
-          "kinds": [
-            "capacitor",
-            "diode",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W3-D1",
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "engine trajectory equivalence — forced dense vs forced sparse",
-          "name": "tiny divider under forced sparse matches forced dense (small-n sparse path)",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
         }
       ]
     },
@@ -22920,236 +22716,6 @@
           "kinds": [],
           "reason": "Builds no circuit of a device kind through SimEngine.",
           "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/sparse-mna.test.ts",
-      "cases": [
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "solves mixed-scale rows without discarding a valid tiny conductance",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "reuses the factorisation for a separate probe RHS",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "reuses LU only when a fresh stamp rebuilds the exact same matrix",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "factorises a voltage-source bordered block with a structural-zero diagonal",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "reports a singular matrix instead of silently presenting it as healthy",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "flags a duplicate-constraint system without throwing and keeps output finite",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "solves an all-zero matrix as fully singular with a zero vector",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "handles size 0 without factorising",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "rejects an RHS whose length does not match the matrix size",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA equilibrated solver contract",
-          "name": "reports non-finite coefficients and residuals",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA base/overlay snapshot contract",
-          "name": "erases overlay slots appended after captureBase on resetToBase",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA base/overlay snapshot contract",
-          "name": "recaptures a grown pattern so later resets keep the new slots' values",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA vs dense MNA cross-check",
-          "name": "matches the dense backend on a 300-unknown ladder",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/sparse-refactor.test.ts",
-      "cases": [
-        {
-          "describe": "SparseMNA refactorization fast path — Newton-like jitter sequences",
-          "name": "replays the stored pivot order for 50 value-only restamps and matches a full factorization each time",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA refactorization guard trips",
-          "name": "falls back to fresh pivoting when a stored pivot degrades by 1e12, stays correct, then re-arms",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA refactorization guard trips",
-          "name": "keeps singular-flag parity with a fresh instance when values go singular mid-sequence, then recovers",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA refactorization guard trips",
-          "name": "reports non-finite values without throwing and recovers on the next clean restamp",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA pattern growth mid-sequence",
-          "name": "takes the full symbolic path for a new nonzero coupling slot, then replays on the grown pattern",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA base/overlay interplay with refactorization",
-          "name": "matches a fresh base-only instance after every resetToBase across overlay cycles",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
-        },
-        {
-          "describe": "SparseMNA existing reuse/refactorize contract",
-          "name": "still reuses the LU on an exact restamp and refactorizes on a jitter",
-          "status": "not-yet",
-          "kinds": [],
-          "reason": "Exercises classic's linear backends (dense and sparse LU, AMD ordering); the plan ports exactly these to the core's full-matrix path (W6-A1).",
-          "package": "W6-A1",
-          "blockedBy": [
-            "W6-A1"
-          ]
         }
       ]
     },

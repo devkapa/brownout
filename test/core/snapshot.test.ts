@@ -187,6 +187,24 @@ describe("CoreEngine snapshots: lifetime", () => {
     b.dispose();
   });
 
+  it("only restoreTwinState takes a twin's snapshot, and only a twin's (W6A2d)", () => {
+    const a = engineOn29();
+    const twin = engineOn29();
+    const other = new CoreEngine();
+    const loaded = loadSyntheticCorpus().find((e) => e.entry.name.startsWith("01-"))!;
+    other.load(withFirstPhase(loaded));
+    a.advance(1e-6);
+    const snapshot = a.saveState();
+    expect(() => twin.restoreState(snapshot)).toThrow(/another engine/);
+    expect(() => other.restoreTwinState(snapshot)).toThrow(/another engine/);
+    twin.restoreTwinState(snapshot);
+    expect(seen(twin)).toBe(seen(a));
+    a.restoreTwinState(snapshot);
+    expect(seen(a)).toBe(seen(twin));
+    snapshot.dispose();
+    for (const engine of [a, twin, other]) engine.dispose();
+  });
+
   it("disposing the engine first leaves the snapshot's dispose a quiet no-op", () => {
     const engine = engineOn29();
     const snapshot = engine.saveState();
