@@ -385,10 +385,11 @@ fn n2_each_remaining_kernel_decline_fires_its_own_branch() {
     // 3. Every pin fixed, one on the cell's rail: a direct rail device,
     // built for a memoryless kernel since N11 (`n11_a_memoryless_direct_
     // kernel_on_a_battery_rail...`), and for a charged one since N13 (its
-    // charge follows the cell's algebraic rail); on a bench supply's rail a
-    // charged one still declines.
+    // charge follows the cell's algebraic rail); on a bench supply's rail
+    // one since PSUNL2 (item 2.2: its current the rail Newton's direct
+    // draw, its charge a rail capacitor).
     let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![5.0, 0.5], blob: vec![] };
-    declines_with(&program(3, vec![psu, source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)]), KERNEL_DECLINE_DIRECT);
+    assert!(Engine::load(&program(3, vec![psu, source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)])).is_ok());
     assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), charged_diode(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2, 1e-9)])).is_ok());
     assert!(Engine::load(&program(3, vec![battery(0, 1, 0, 5.0, 0.5), source(1, 2, 0, 3.0), kernel_diode_like(&Device { pins: vec![pin(1), pin(2)], ..led.clone() }, 2)])).is_ok());
     // The same placements without the decline's cause load: a memoryless
@@ -1462,12 +1463,12 @@ fn n9_a_kernel_from_a_cc_rail_to_ground_never_reaches_the_static_walk() {
     twin.advance(0.4e-3).expect("advances");
     assert!(twin.voltages()[1] > 1.0 && twin.voltages()[1] < 15.0, "the twin's CC rail ramps: {}", twin.voltages()[1]);
     // N14 item 1: a plain capacitor kernel there is one of the rail
-    // capacitors, as its twin (never the static walk); any other charge
-    // still declines DIRECT.
+    // capacitors, as its twin (never the static walk); PSUNL (N21 item
+    // 2.1): a nonlinear charge-only pair there too, at its `dq/dv`.
     assert!(Engine::load(&board(psu(), true)).is_ok(), "a capacitor kernel on a bench supply's rail loads (N14)");
     let nonlinear = program(2, vec![psu(), resistor(1, 1, 0, 1e3), Device { kind: TEST_CHARGE_KIND, component_index: 2, pins: vec![pin(1), pin(0)], params: vec![1e-6, 2e-7], blob: vec![] }]);
-    declines_with(&nonlinear, KERNEL_DECLINE_DIRECT);
-    println!("N9 item 2: CC rail: the capacitor kernel loads, a nonlinear charge declines DIRECT");
+    Engine::load(&nonlinear).expect("a nonlinear charge-only pair on a bench supply's rail loads (PSUNL)").advance(0.3e-3).expect("advances");
+    println!("N9 item 2: CC rail: the capacitor kernel and a nonlinear charge-only pair load");
     // N13 item 1: on a cell's rail it is a direct device whose charge
     // current is `C du/dt` of the rail (`kernel_rail_rate`), not the static
     // walk's held arm.
@@ -2437,12 +2438,468 @@ fn n14_a_capacitor_kernel_on_a_bench_supplys_rail_carries_across_a_reload_as_its
     }
 }
 
+/// PSUNL (N21 item 2.1): the R174 fine reference for a charge-only pair
+/// kernel `q = c v + c1 v^2` from a bench supply's rail (`v` setpoint, 20 mA
+/// limit, 1 kohm and the node shunt to ground) to `vf` (ground, or a 3 V
+/// source): RK4 at 1 ns of `C(vd) dvd/dt = I_lim - G (vd + vf)`, `C(vd) = c
+/// + 2 c1 vd`, from `vd0` at `t0` (the load's discharged 0 at 0), the rail held at the
+/// setpoint once it reaches it (CV, no charge current), the step that
+/// reaches it cut by bisection to the crossing's instant. Returns `(rail,
+/// kernel current)` at each of `stops` (ascending), and the crossing's
+/// instant (infinite when it is not reached by the last stop).
+fn psu_rail_charge_truth(v: f64, vf: f64, c: f64, c1: f64, (vd0, t0): (f64, f64), stops: &[f64]) -> (Vec<(f64, f64)>, f64) {
+    psu_rail_charge_truth_with(v, vf, c, c1, &|_| 0.0, (vd0, t0), stops)
+}
+
+/// PSUNL2 (N21 item 2.2): `psu_rail_charge_truth` with the kernel's own
+/// current `ij(vd)` (a junction law) beside its charge: `C(vd) dvd/dt =
+/// I_lim - G (vd + vf) - ij(vd)`, the kernel's current `C f + ij` in CC and
+/// `ij(v - vf)` once the rail holds.
+fn psu_rail_charge_truth_with(v: f64, vf: f64, c: f64, c1: f64, ij: &dyn Fn(f64) -> f64, (vd0, t0): (f64, f64), stops: &[f64]) -> (Vec<(f64, f64)>, f64) {
+    let (i_lim, g) = (0.02, 1.0 / 1e3 + NODE_RSHUNT_G);
+    let f = |vd: f64| (i_lim - g * (vd + vf) - ij(vd)) / (c + 2.0 * c1 * vd);
+    let rk4 = |vd: f64, dt: f64| {
+        let k1 = f(vd);
+        let k2 = f(vd + 0.5 * dt * k1);
+        let k3 = f(vd + 0.5 * dt * k2);
+        let k4 = f(vd + dt * k3);
+        vd + dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    };
+    // 1 ns to 1 ms (the 2.1 runs); a longer run (PSUNL3) steps 1e-6 of it:
+    // 0.2 us to 0.2 s, under 1e-3 of the 0.25 ms the fastest ramp (5 V at
+    // 20 mA into 1 uF) takes, and RK4's error goes as that ratio's 4th power.
+    let h = stops.last().map_or(1e-9, |&s| (s * 1e-6).max(1e-9));
+    let (mut t, mut vd, mut t_cv) = (t0, vd0, f64::INFINITY);
+    let mut out = Vec::with_capacity(stops.len());
+    for &s in stops {
+        while t < s && t_cv.is_infinite() {
+            let dt = h.min(s - t);
+            let next = rk4(vd, dt);
+            if next + vf >= v {
+                let (mut lo, mut hi) = (0.0, dt);
+                for _ in 0..80 {
+                    let mid = 0.5 * (lo + hi);
+                    if rk4(vd, mid) + vf >= v {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                t_cv = t + hi;
+            } else {
+                (vd, t) = (next, t + dt);
+            }
+        }
+        out.push(if s >= t_cv { (v, ij(v - vf)) } else { (vd + vf, (c + 2.0 * c1 * vd) * f(vd) + ij(vd)) });
+    }
+    (out, t_cv)
+}
+
 #[test]
-fn n14_a_nonlinear_charge_on_a_bench_supplys_rail_still_declines() {
-    // N14 item 1 (what is left): a charge that is not a plain capacitor
-    // (here `c1` 0.2 uF/V) on a bench supply's rail would load the rail's
-    // Newton and its CC segment, not yet built.
-    declines_with(&psu_rail_charge_board(true, 50.0, 0, 2e-7), KERNEL_DECLINE_DIRECT);
+fn psunl_a_nonlinear_charge_on_a_bench_supplys_rail_follows_its_fine_reference() {
+    // N21 item 2.1 (N14 item 1's rest): a charge that is not a plain
+    // capacitor (`c1` 0.2 uF/V: `C` from 1 uF to 9 uF over 20 V) on a bench
+    // supply's rail declined (`KERNEL_DECLINE_DIRECT`). It is one of the
+    // rail capacitors at `C(v)`: in CC the segment is aimed at its `dq/dv`
+    // and aimed again before `C` moves a W0 share, in CV the rail holds.
+    // Against the RK4 fine reference (R174) at six host cadences, the
+    // supply at 50 V (CC throughout) and at 5 V (CC, then CV), the charge to
+    // ground and to a 3 V source: the rail within W0 (1e-4 V + 1e-3) and
+    // the kernel's current within W0's (1e-9 A + 1e-3), and its heat
+    // `(v1 - vf) i` at each stop of the 50 V board.
+    let (c, c1) = (1e-6, 2e-7);
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    for (v, to) in [(50.0, 0), (5.0, 0), (50.0, 2), (5.0, 2)] {
+        let vf = if to == 2 { 3.0 } else { 0.0 };
+        let p = psu_rail_charge_board(true, v, to, c1);
+        for host in HOST_CADENCES {
+            let (trace, _) = run_trace(&p, host, 1e-3);
+            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+            let (truth, t_cv) = psu_rail_charge_truth(v, vf, c, c1, (0.0, 0.0), &stops);
+            // The CC -> CV switch steps the charge current to 0: a stop
+            // within the time the rail takes to move W0 there (its slope
+            // `i / C`) reads either side of it.
+            let i_cc = 0.02 - (1.0 / 1e3 + NODE_RSHUNT_G) * v;
+            let w0_t = (1e-4 + 1e-3 * v) * (c + 2.0 * c1 * (v - vf)) / i_cc;
+            for ((t, vs, is), (u, i)) in trace.iter().zip(&truth) {
+                let i_err = |i: f64| (is[2] - i).abs() / (1e-9 + 1e-3 * i.abs());
+                let ei = if (t - t_cv).abs() <= w0_t { i_err(*i).min(i_err(if *t < t_cv { 0.0 } else { i_cc })) } else { i_err(*i) };
+                let eu = (vs[1] - u).abs() / (1e-4 + 1e-3 * u.abs());
+                worst = (worst.0.max(eu), worst.1.max(ei));
+                assert!(eu <= 1.0, "{v} V to node {to}, host {host:e}, at {t:e}: rail {} against the reference's {u} ({eu} W0)", vs[1]);
+                assert!(ei <= 1.0, "{v} V to node {to}, host {host:e}, at {t:e}: kernel {:e} against the reference's {i:e} ({ei} W0)", is[2]);
+            }
+        }
+    }
+    println!("PSUNL 2.1 vs RK4: worst W0 shares (rail, current) {worst:?}");
+    let mut e = Engine::load(&psu_rail_charge_board(true, 50.0, 0, c1)).expect("the nonlinear charge on a bench supply's rail loads");
+    for t in [0.05e-3, 0.137e-3, 0.3e-3, 0.5e-3, 0.77e-3, 1e-3] {
+        e.advance(t).expect("advances");
+        let (u, i) = (e.voltages()[1], e.currents()[2]);
+        let p = thermal_power(&mut e, 2, t).expect("the kernel heats");
+        assert!((p - u * i).abs() <= 1e-9 * (u * i).abs() + 1e-15, "at {t:e}: heat {p:e} against v i {:e}", u * i);
+    }
+}
+
+/// PSUNL2 (N21 item 2.1, the secant): each of the four `psu_rail_charge_board`
+/// runs (50 V and 5 V, to ground and to the 3 V source) at each host cadence
+/// against the RK4 reference (`psu_rail_charge_truth`), `q = c v + c1 v^2`:
+/// `((v, to, host), worst rail share of W0, worst current share)`, judged as
+/// `psunl_a_nonlinear_charge_on_a_bench_supplys_rail_follows_its_fine_reference`
+/// judges them (a stop within W0's time of the CC -> CV switch reads either
+/// side of it).
+fn psu_rail_charge_shares(c: f64, c1: f64) -> Vec<((f64, usize, f64), f64, f64)> {
+    psu_rail_charge_shares_with(c, c1, None, &[(50.0, 0), (5.0, 0), (50.0, 2), (5.0, 2)])
+}
+
+/// PSUNL2 (N21 item 2.2): `psu_rail_charge_shares` with a Shockley junction
+/// law `(vtn, is, vsat)` in the kernel beside its charge (params `[c, vtn,
+/// is, vsat, c1]`), on the `(setpoint, far node)` boards given.
+fn psu_rail_charge_shares_with(c: f64, c1: f64, law: Option<(f64, f64, f64)>, boards: &[(f64, usize)]) -> Vec<((f64, usize, f64), f64, f64)> {
+    let ij = |vd: f64| law.map_or(0.0, |(vtn, is, vsat)| led::JunctionLaw::shockley(vtn, is, vsat).current(vd) + led::GMIN_D * vd);
+    let mut out = Vec::new();
+    for &(v, to) in boards {
+        let vf = if to == 2 { 3.0 } else { 0.0 };
+        let mut p = psu_rail_charge_board(true, v, to, c1);
+        if let Some((vtn, is, vsat)) = law {
+            p.devices[2].params = vec![c, vtn, is, vsat, c1];
+        }
+        for host in HOST_CADENCES {
+            let (trace, _) = run_trace(&p, host, PSU_RAIL_T_END);
+            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+            let (truth, t_cv) = psu_rail_charge_truth_with(v, vf, c, c1, &ij, (0.0, 0.0), &stops);
+            // The CC -> CV switch steps the charge current to 0: a stop
+            // within the time the rail takes to move W0 there (its slope
+            // `i / C`) reads either side of it.
+            let i_cc = 0.02 - (1.0 / 1e3 + NODE_RSHUNT_G) * v;
+            let w0_t = (1e-4 + 1e-3 * v) * (c + 2.0 * c1 * (v - vf)) / (i_cc - ij(v - vf));
+            let (mut eu_max, mut ei_max) = (0.0_f64, 0.0_f64);
+            for ((t, vs, is), (u, i)) in trace.iter().zip(&truth) {
+                let i_err = |i: f64| (is[2] - i).abs() / (1e-9 + 1e-3 * i.abs());
+                let other = if *t < t_cv { ij(v - vf) } else { i_cc };
+                let ei = if (t - t_cv).abs() <= w0_t { i_err(*i).min(i_err(other)) } else { i_err(*i) };
+                eu_max = eu_max.max((vs[1] - u).abs() / (1e-4 + 1e-3 * u.abs()));
+                ei_max = ei_max.max(ei);
+            }
+            out.push(((v, to, host), eu_max, ei_max));
+        }
+    }
+    out
+}
+
+#[test]
+fn psunl2_a_quadratic_rail_charge_moves_by_its_secant() {
+    // N21 item 2.1, refined (PSUNL2 item 1): the segment held the pair's
+    // tangent `C(vc)` across its band, so the charge each band moved erred
+    // by `c1 dv^2` of `q`, the same sign every band: 0.033 W0 of the rail
+    // at 50 V by the end. Aimed at the secant `(q(vc + dv) - q(vc)) / dv`
+    // across the band the segment travels, the charge a band moves is
+    // exactly `q`'s for a quadratic `q`, and the rail's error is the
+    // segment's shape inside the band only. PSUNL3, to 0.2 s, worst over
+    // the cadences: rail 2.9e-4 W0 (the tangent's 0.033), current 0.090
+    // (0.171). The rail is the better at every cadence, the finest included
+    // (a band ends at an event, so a host stop rarely cuts one short of its
+    // secant's end); the current too but at 1e-5 s (0.090 against 0.088).
+    let shares = psu_rail_charge_shares(1e-6, 2e-7);
+    for s in &shares {
+        println!("PSUNL2 secant vs RK4 {:?}: rail {:.4} W0, current {:.4} W0", s.0, s.1, s.2);
+    }
+    let worst = shares.iter().fold((0.0_f64, 0.0_f64), |w, s| (w.0.max(s.1), w.1.max(s.2)));
+    println!("PSUNL2 secant vs RK4: worst W0 shares (rail, current) {worst:?}");
+    assert!(worst.0 <= RAIL_SECANT_SHARES.0 && worst.1 <= RAIL_SECANT_SHARES.1, "worst W0 shares (rail, current) {worst:?} against {RAIL_SECANT_SHARES:?}");
+}
+
+#[test]
+fn psunl2_a_junction_law_with_its_charge_on_a_bench_supplys_rail_follows_its_fine_reference() {
+    // N21 item 2.2: a kernel with a junction law and a charge (`i(v)` and
+    // `q(v)`, here Shockley at `vtn` 1 V, `is` 1 uA, `vsat` 8 V beside `q =
+    // c v + c1 v^2`) on a bench supply's rail declined DIRECT. Its current
+    // is the rail Newton's direct draw (`Hub::direct_kernels`) and its
+    // charge one of the rail capacitors (2.1's). Against the RK4 reference
+    // with the law's current in it, at six host cadences: at 50 V the rail
+    // stays in CC and settles where the 20 mA meets the 1 kohm and the law;
+    // at 5 V it reaches CV (the law draws 148 uA there). To ground and to
+    // the 3 V source.
+    let shares = psu_rail_charge_shares_with(1e-6, 2e-7, Some((1.0, 1e-6, 8.0)), &[(50.0, 0), (5.0, 0), (50.0, 2), (5.0, 2)]);
+    let worst = shares.iter().fold((0.0_f64, 0.0_f64), |w, s| (w.0.max(s.1), w.1.max(s.2)));
+    for s in &shares {
+        println!("PSUNL2 2.2 vs RK4 {:?}: rail {:.4} W0, current {:.4} W0", s.0, s.1, s.2);
+    }
+    println!("PSUNL2 2.2 vs RK4: worst W0 shares (rail, current) {worst:?}");
+    for s in &shares {
+        // PSUNL3: measured rail 1.5e-4 W0, current 0.050 W0 worst.
+        assert!(s.1 <= RAIL_SECANT_SHARES.0 && s.2 <= RAIL_SECANT_SHARES.1, "{:?}: rail {} W0, current {} W0", s.0, s.1, s.2);
+    }
+}
+
+#[test]
+fn psunl2_a_three_terminal_charge_on_a_bench_supplys_rail_follows_its_fine_reference() {
+    // N21 item 2.3: a charged kernel of three terminals with one on a bench
+    // supply's rail and the others on still fixed nodes declined DIRECT.
+    // Its rail row `c_rr` (`dq_r/dv_r`, the others held) is the rail
+    // capacitor; the pair between the two still nodes moves no charge.
+    // TestTriangle from the rail (pin 0) to ground (pin 1) and the 3 V
+    // source (pin 2), `c01` 1 uF, `c12` 0.5 uF, `c20` 2 uF: 3 uF on the
+    // rail. Against the RK4 reference at six host cadences, 50 V (CC
+    // throughout) and 5 V (CC, then CV): the rail and pin 0's current (its
+    // element current) within W0.
+    let (c01, c12, c20) = (1e-6, 5e-7, 2e-6);
+    let c = c01 + c20;
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    // PSUNL3: and with the rail on its third terminal (pins ground, 3 V,
+    // rail; the same three capacitors on the same node pairs), placed from
+    // the rail to its first terminal: pin 0 is then ground's, `-c20 du/dt`,
+    // -2/3 of the rail's charge current.
+    let placements = [(vec![pin(1), pin(0), pin(2)], vec![c01, c12, c20], 1.0), (vec![pin(0), pin(2), pin(1)], vec![c12, c01, c20], -c20 / c)];
+    for (v, (pins, params, f)) in [50.0, 5.0].into_iter().flat_map(|v| placements.iter().map(move |pl| (v, pl))) {
+        let mut p = psu_rail_charge_board(true, v, 0, 0.0);
+        p.devices[2] = Device { kind: TEST_TRIANGLE_KIND, component_index: 2, pins: pins.clone(), params: params.clone(), blob: vec![] };
+        for host in HOST_CADENCES {
+            let (trace, _) = run_trace(&p, host, PSU_RAIL_T_END);
+            let stops: Vec<f64> = trace.iter().map(|s| s.0).collect();
+            let (truth, t_cv) = psu_rail_charge_truth(v, 0.0, c, 0.0, (0.0, 0.0), &stops);
+            let i_cc = 0.02 - (1.0 / 1e3 + NODE_RSHUNT_G) * v;
+            let w0_t = (1e-4 + 1e-3 * v) * c / i_cc;
+            for ((t, vs, is), (u, i)) in trace.iter().zip(&truth) {
+                let i_err = |i: f64| (is[2] - f * i).abs() / (1e-9 + 1e-3 * (f * i).abs());
+                let ei = if (t - t_cv).abs() <= w0_t { i_err(*i).min(i_err(if *t < t_cv { 0.0 } else { i_cc })) } else { i_err(*i) };
+                let eu = (vs[1] - u).abs() / (1e-4 + 1e-3 * u.abs());
+                worst = (worst.0.max(eu), worst.1.max(ei));
+                // PSUNL3: a constant `C` moves exactly; measured rail
+                // 1.3e-9 W0, current 2.7e-5 W0 worst.
+                assert!(eu <= 1e-4 && ei <= 1e-4, "{v} V, host {host:e}, at {t:e}: rail {} against {u} ({eu} W0), pin 0 {:e} against {:e} ({ei} W0)", vs[1], is[2], f * i);
+            }
+        }
+    }
+    println!("PSUNL2 2.3 vs RK4: worst W0 shares (rail, current) {worst:?}");
+}
+
+#[test]
+fn psunl4_a_three_terminal_charge_on_a_bench_supplys_rail_carries_across_a_reload_and_a_snapshot_bit_for_bit() {
+    // PSUNL4 (next to 2.1's carry test): TestTriangle with the rail on
+    // terminal 0 and on terminal 2 (the `rail_pair_terminals` path). Its
+    // family 11 record, taken, loaded back and taken again, is the same
+    // bits; a snapshot restore runs on to the same bits as the run; and the
+    // reload goes on as the run that never reloaded, within W0.
+    let (c01, c12, c20) = (1e-6, 5e-7, 2e-6);
+    let placements = [(vec![pin(1), pin(0), pin(2)], vec![c01, c12, c20]), (vec![pin(0), pin(2), pin(1)], vec![c12, c01, c20])];
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for (v, t) in [(50.0, 0.3e-3), (5.0, 0.6e-3)] {
+        for (pins, params) in &placements {
+            let mut p = psu_rail_charge_board(true, v, 0, 0.0);
+            p.devices[2] = Device { kind: TEST_TRIANGLE_KIND, component_index: 2, pins: pins.clone(), params: params.clone(), blob: vec![] };
+            let mut run = Engine::load(&p).expect("loads");
+            run.advance(t).expect("advances");
+            let mut fork = run.snapshot();
+            let carry = run.carry_take().expect("a carry").to_vec();
+            assert!(crate::carry::records(&carry).unwrap().iter().any(|r| r.device == 2 && r.family == crate::carry::FAMILY_KERNEL_CHARGE), "{v} V: the kernel's record");
+            let mut warm = p.clone();
+            warm.carry = carry.clone();
+            warm.options.start_time = t;
+            let mut wk = Engine::load(&warm).expect("the carried program loads");
+            let back = wk.carry_take().expect("a carry").to_vec();
+            let (r0, r1) = (crate::carry::records(&carry).unwrap(), crate::carry::records(&back).unwrap());
+            assert_eq!(r0.len(), r1.len(), "{v} V: the records");
+            for (a, b) in r0.iter().zip(&r1) {
+                assert_eq!((a.device, a.family), (b.device, b.family));
+                if (a.device, a.family) != (2, crate::carry::FAMILY_KERNEL_CHARGE) {
+                    continue;
+                }
+                // The still terminals and the kind come back to the bit;
+                // the rail terminal is the reloaded CC segment's `at(now)`,
+                // which the plain two-terminal kernel (2.1's) reads a few
+                // ulp off too: within 4 ulp of the run's.
+                let rail = pins.iter().position(|q| q.node == 1).expect("the rail terminal") + 2;
+                for (n, (x, y)) in a.values.iter().zip(b.values.iter()).enumerate() {
+                    if n == rail {
+                        assert!((x - y).abs() <= 4.0 * f64::EPSILON * x.abs(), "{v} V {pins:?}: rail terminal {x:e} reloads as {y:e}");
+                    } else {
+                        assert_eq!(x.to_bits(), y.to_bits(), "{v} V {pins:?}: record value {n} reloads to the same bits");
+                    }
+                }
+            }
+            for s in [t + 0.01e-3, t + 0.1e-3, t + 0.4e-3, 1.5e-3] {
+                run.advance(s).expect("advances");
+                fork.advance(s).expect("the fork advances");
+                wk.advance(s).expect("advances");
+                assert_eq!(bits(fork.voltages()), bits(run.voltages()), "{v} V at {s:e}: snapshot voltages");
+                assert_eq!(bits(fork.currents()), bits(run.currents()), "{v} V at {s:e}: snapshot currents");
+                for (node, (x, y)) in wk.voltages().iter().zip(run.voltages()).enumerate() {
+                    assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "{v} V {pins:?} at {s:e}: node {node}: {x:e} against the run's {y:e}");
+                }
+                for (d, (x, y)) in wk.currents().iter().zip(run.currents()).enumerate() {
+                    assert!((x - y).abs() <= 1e-9 + 1e-3 * y.abs(), "{v} V {pins:?} at {s:e}: device {d}: {x:e} against the run's {y:e}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn psunl2_a_charge_on_a_bench_supplys_rail_to_a_moving_node_still_declines() {
+    // N21 item 2.4, pinned: a charge pair from a bench supply's rail to a
+    // node a waveform moves (a 100 Hz sine) would add `c_rf dv_f/dt` to the
+    // rail's draw. The CC segment holds a draw that is constant or a line
+    // (`CapSeg::ramp`), not a sine's, and `classify_hub` refuses even the
+    // plain twin capacitor there, so neither side of it is built yet: it
+    // declines DIRECT, the two-terminal pair and the three-terminal one.
+    // PSUNL3: building it depends on RAMP13 item 2's exponential-plus-linear
+    // drive form for the CC rail segment (wip/ramp, not on this branch), so
+    // it is left declined.
+    use crate::kinds::signal_gen_param as sg;
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = 1.0;
+    params[sg::FREQUENCY] = 100.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 3, pins: vec![pin(2), pin(0)], params, blob: vec![0.0] };
+    let mut p = psu_rail_charge_board(true, 5.0, 2, 2e-7);
+    p.devices[3] = sine.clone();
+    declines_with(&p, KERNEL_DECLINE_DIRECT);
+    p.devices[2] = Device { kind: TEST_TRIANGLE_KIND, component_index: 2, pins: vec![pin(1), pin(0), pin(2)], params: vec![1e-6, 5e-7, 2e-6], blob: vec![] };
+    declines_with(&p, KERNEL_DECLINE_DIRECT);
+    // The same boards with the far node still (the 3 V source) load.
+    let mut still = psu_rail_charge_board(true, 5.0, 2, 2e-7);
+    assert!(Engine::load(&still).is_ok());
+    still.devices[2] = p.devices[2].clone();
+    assert!(Engine::load(&still).is_ok());
+}
+
+/// PSUNL5 (N21 item 2.4, a ramping far node): the reference for the charge
+/// pair `q = c v + c1 v^2` from the bench supply's rail (50 V, 20 mA: CC
+/// throughout) to node 2, which a pulse source with resolved ramps moves
+/// (`vf(t)`, piecewise linear): direct stepping of `C(vd) dvd/dt = I_lim -
+/// G (vd + vf)` (the pair carries `I_lim - G u`; the rail `u = vd + vf` is
+/// what gains `vf'`) by RK4 at `h` and `h / 2`, cut at every ramp
+/// corner, Richardson-extrapolated (`(16 y_h/2 - y_h) / 15`). Returns
+/// `(rail, kernel current)` at each stop and the largest `|y_h - y_h/2|`.
+fn psu_rail_ramp_truth(params: &[f64], c: f64, c1: f64, stops: &[f64]) -> (Vec<(f64, f64)>, f64) {
+    let (i_lim, g) = (0.02, 1.0 / 1e3 + NODE_RSHUNT_G);
+    let pulse = crate::devices::sources::Pulse::from_params(params);
+    let vf = |t: f64| pulse.voltage_at(t);
+    let corners: Vec<f64> = {
+        let (td, tr, tf, pw, per) = (params[2], params[3], params[4], params[5], params[6]);
+        let mut out = Vec::new();
+        let mut k = 0.0;
+        while td + k * per <= *stops.last().unwrap() {
+            let b = td + k * per;
+            out.extend([b, b + tr, b + tr + pw, b + tr + pw + tf]);
+            k += 1.0;
+        }
+        out
+    };
+    let run = |h: f64| {
+        let (mut t, mut vd) = (0.0f64, 0.0f64);
+        let mut out = Vec::new();
+        let mut ends: Vec<f64> = corners.iter().chain(stops).copied().filter(|&x| x > 0.0).collect();
+        ends.sort_by(f64::total_cmp);
+        ends.dedup();
+        for &end in &ends {
+            // Smooth between corners: `vf` is one line here.
+            let f = |t: f64, vd: f64| (i_lim - g * (vd + vf(t))) / (c + 2.0 * c1 * vd);
+            let n = ((end - t) / h).ceil().max(1.0);
+            let dt = (end - t) / n;
+            for _ in 0..n as usize {
+                let k1 = f(t, vd);
+                let k2 = f(t + 0.5 * dt, vd + 0.5 * dt * k1);
+                let k3 = f(t + 0.5 * dt, vd + 0.5 * dt * k2);
+                let k4 = f(t + dt, vd + dt * k3);
+                vd += dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+                t += dt;
+            }
+            t = end;
+            if stops.contains(&end) {
+                let u = vd + vf(t);
+                out.push((u, i_lim - g * u));
+            }
+        }
+        out
+    };
+    let (a, b) = (run(2e-7), run(1e-7));
+    let spread = a.iter().zip(&b).map(|(x, y)| (x.0 - y.0).abs().max((x.1 - y.1).abs())).fold(0.0, f64::max);
+    (a.iter().zip(&b).map(|(x, y)| ((16.0 * y.0 - x.0) / 15.0, (16.0 * y.1 - x.1) / 15.0)).collect(), spread)
+}
+
+#[test]
+fn psunl5_a_charge_on_a_bench_supplys_rail_to_a_ramping_node_follows_direct_stepping() {
+    // N21 item 2.4 for a far node a resolved ramp moves (PSUNL5): a pulse
+    // source (0 to 3 V, 0.2 ms ramps, 1 ms period) on the charge pair's far
+    // pin. The pair adds `C(vd) vf'` to the rail's CC drive (up to 15 mA of
+    // the 20 mA limit), so the rail is an exponential onto a shifted level
+    // and the pair's voltage an exponential onto a line, segment by segment
+    // (`ramp_seg_volts`). Before PSUNL5 it declined DIRECT. Judged against
+    // direct fine stepping (`psu_rail_ramp_truth`) within W0 at host stops
+    // 1 ms, 1/60 s and 0.1 s to 0.2 s, rail and kernel current; the kernel
+    // heats by `vd i` at each stop. The 2.2 junction-law board and the
+    // three-terminal one stay to a still node (not built for a ramp).
+    let pulse_params = vec![0.0, 3.0, 1e-4, 2e-4, 2e-4, 2e-4, 1e-3];
+    let mut p = psu_rail_charge_board(true, 50.0, 2, 2e-7);
+    p.devices[3] = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: pulse_params.clone(), blob: vec![0.0] };
+    p.digital_slot_count = 1;
+    let t_end = 0.2;
+    let mut worst = (0.0f64, 0.0f64);
+    for host in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut stops = Vec::new();
+        let mut t = 0.0f64;
+        while t < t_end {
+            t = (t + host).min(t_end);
+            stops.push(t);
+        }
+        let (truth, spread) = psu_rail_ramp_truth(&pulse_params, 1e-6, 2e-7, &stops);
+        assert!(spread < 1e-6, "host {host:e}: the reference's own spread {spread:e}");
+        let mut e = Engine::load(&p).expect("a charge pair to a ramping node on a bench supply's rail loads");
+        for (&s, &(u, i)) in stops.iter().zip(&truth) {
+            e.advance(s).expect("advances");
+            let (got_u, got_i) = (e.voltages()[1], e.currents()[2]);
+            let (wu, wi) = ((got_u - u).abs() / (1e-4 + 1e-3 * u.abs()), (got_i - i).abs() / (1e-9 + 1e-3 * i.abs()));
+            worst = (worst.0.max(wu), worst.1.max(wi));
+            assert!(wu <= 1.0 && wi <= 1.0, "host {host:e} at {s:e}: rail {got_u} against {u}, kernel {got_i:e} against {i:e}");
+            let vd = got_u - e.voltages()[2];
+            let heat = thermal_power(&mut e, 2, s).expect("the kernel heats");
+            assert!((heat - vd * got_i).abs() <= 1e-9 * (vd * got_i).abs() + 1e-12, "host {host:e} at {s:e}: heat {heat:e} against vd i {:e}", vd * got_i);
+        }
+    }
+    println!("PSUNL5 2.4 ramp: worst W0 shares (rail, current) {worst:?}");
+}
+
+/// PSUNL3: the PSUNL2 runs go to 0.2 s, so the 1/60 s and 0.1 s host
+/// cadences stop past the 1 ms the 2.1 runs end at (12 and 2 stops).
+const PSU_RAIL_T_END: f64 = 0.2;
+
+/// PSUNL3: the shares of W0 a nonlinear rail charge's rail and current stay
+/// within against the RK4 reference on the PSUNL2 boards to 0.2 s, at every
+/// host cadence. Measured (PSUNL3, secant): rail 2.9e-4 W0 (the tangent's
+/// 0.033), so 1e-3. The current reads the band's `C` against `dq/dv` where
+/// the rail stands, which the band holds within `RAIL_CHARGE_C_SHARE` (1e-4,
+/// 0.1 W0): measured 0.090 W0 (the tangent's 0.171), so that 0.1.
+const RAIL_SECANT_SHARES: (f64, f64) = (1e-3, 0.1);
+
+#[test]
+fn psunl_a_nonlinear_charge_on_a_bench_supplys_rail_carries_across_a_reload() {
+    // N21 item 2.1, the carry: reloaded from its carry in CC at 0.3 ms (50
+    // V) and in CV at 0.6 ms (5 V), the kernel's family 11 record seeds its
+    // rail charge (`vc`, from which `q` and `C` follow): the reload goes on
+    // as the run that never reloaded, within W0.
+    for (v, t) in [(50.0, 0.3e-3), (5.0, 0.6e-3)] {
+        let p = psu_rail_charge_board(true, v, 0, 2e-7);
+        let mut run = Engine::load(&p).expect("loads");
+        run.advance(t).expect("advances");
+        let mut warm = p.clone();
+        warm.carry = run.carry_take().expect("a carry").to_vec();
+        warm.options.start_time = t;
+        let mut wk = Engine::load(&warm).expect("the carried program loads");
+        for s in [t + 0.01e-3, t + 0.1e-3, t + 0.4e-3, 1.5e-3] {
+            run.advance(s).expect("advances");
+            wk.advance(s).expect("advances");
+            for (node, (x, y)) in wk.voltages().iter().zip(run.voltages()).enumerate() {
+                assert!((x - y).abs() <= 1e-4 + 1e-3 * y.abs(), "{v} V at {s:e}: node {node}: {x:e} against the run's {y:e}");
+            }
+            for (d, (x, y)) in wk.currents().iter().zip(run.currents()).enumerate() {
+                assert!((x - y).abs() <= 1e-9 + 1e-3 * y.abs(), "{v} V at {s:e}: device {d}: {x:e} against the run's {y:e}");
+            }
+        }
+    }
 }
 
 #[test]

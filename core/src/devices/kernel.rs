@@ -185,6 +185,16 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn constant_charge(&self) -> bool {
         false
     }
+    /// PSUNL (N21 item 2.1): a two-terminal kind whose charge is a
+    /// conserved pair, pin 0's `q(v0 - v1)` and pin 1's `-q(v0 - v1)`, `q`
+    /// any smooth function: on a bench supply's hub rail it is one of the
+    /// rail capacitors at its `dq/dv` (`charge_pair`). PSUNL2 (item 2.2): a
+    /// current `i(v0 - v1)` beside it (a junction law) is the rail Newton's
+    /// direct draw, as a memoryless kernel's is. `false` unless the kind
+    /// says so.
+    fn charge_pair(&self) -> bool {
+        false
+    }
     /// Classic's `elementI` for the kind, from the terminal voltages and an
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
@@ -1290,6 +1300,57 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
     }
 }
 
+/// PSUNL (N21 item 2.1): whether `device` is a kernel whose charges are
+/// conserved pairs between its terminals ([`DeviceKernel::charge_pair`]),
+/// linear or not: two terminals (PSUNL2 item 2.2: with a current beside its
+/// charge, too) or (item 2.3) more. On a bench supply's hub rail, every
+/// other terminal on a still fixed node, such a kernel joins the rail
+/// capacitors at its rail row `dq_r/dv_r` (a plain capacitor's constant `c`,
+/// [`capacitor_kernel`]), re-read as the rail moves
+/// ([`KernelSet::rail_charge`]).
+pub(crate) fn charge_pair(device: &Device) -> bool {
+    #[allow(dead_code)]
+    fn pair_of<K: DeviceKernel>(k: K) -> bool {
+        K::T >= 2 && K::INTERNAL == 0 && K::DYNAMIC && k.charge_pair()
+    }
+    #[allow(unused_variables)]
+    let params = &device.params;
+    match family_of(device.kind) {
+        #[cfg(test)]
+        Some(KernelFamily::TestCharge) => pair_of(TestCharge::from_params(params)),
+        #[cfg(test)]
+        Some(KernelFamily::TestTriangle) => pair_of(TestTriangle::from_params(params)),
+        #[allow(unreachable_patterns)]
+        _ => false,
+    }
+}
+
+/// PSUNL (N21 item 2.1): a [`charge_pair`] kernel's rail row `dq_r/dv_r`
+/// with every terminal at 0 V (the load's discharged state), terminal `r`
+/// the rail's, from its record, before any placement: `None` for any other
+/// record.
+pub(crate) fn pair_capacitance_of(device: &Device, r: usize) -> Option<f64> {
+    #[allow(dead_code)]
+    fn c_of<K: DeviceKernel>(k: K, r: usize) -> Option<f64> {
+        if K::T < 2 || K::INTERNAL != 0 || !K::DYNAMIC || !k.charge_pair() || r >= K::T {
+            return None;
+        }
+        let mut e = Eval::ZERO;
+        k.eval(&[0.0; MAX_T][..K::T], &K::State::default(), 0, Want { jacobian: true, charge: true }, &mut e);
+        Some(e.c[r][r])
+    }
+    #[allow(unused_variables)]
+    let params = &device.params;
+    match family_of(device.kind)? {
+        #[cfg(test)]
+        KernelFamily::TestCharge => c_of(TestCharge::from_params(params), r),
+        #[cfg(test)]
+        KernelFamily::TestTriangle => c_of(TestTriangle::from_params(params), r),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
+
 /// Whether `kind`'s kernel has charges (its partition steps).
 #[allow(dead_code)] // no dynamic family yet; N2's classification reads it
 pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
@@ -1770,6 +1831,25 @@ impl KernelSet {
         });
     }
 
+    /// PSUNL (N21 item 2.1, PSUNL2 items 1 and 2.3): a [`charge_pair`] kernel's
+    /// charge into its terminal on `rail` and its rail row `dq_r/dv_r`, the
+    /// rail at `x` and every other terminal at `voltages`: `(q_r, c_rr)`.
+    pub(crate) fn rail_charge(&self, device: usize, voltages: &[f64], rail: usize, x: f64) -> Option<(f64, f64)> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.dynamic() && p.device as usize == device {
+                if let Some(r) = (0..p.t()).find(|&t| p.pins[t].node == rail) {
+                    let mut v = p.voltages_global(voltages);
+                    v[r] = x;
+                    let mut e = Eval::ZERO;
+                    p.eval_k(&v[..p.t()], &p.state, p.regime, Want { jacobian: true, charge: true }, &mut e);
+                    out = Some((e.q[r], e.c[r][r]));
+                }
+            }
+        });
+        out
+    }
+
     /// Dynamic device `device`'s terminal charges at terminal voltages `v`,
     /// by its own law (a carried record's seed, N6 item 4).
     pub(crate) fn charges_at(&self, device: usize, v: &[f64]) -> Option<[f64; MAX_T]> {
@@ -2190,7 +2270,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 #[cfg(test)]
                 Some(KernelFamily::TestPole) => v.test_poles.push(Placed::new(d, device, TestPole::from_params(&device.params), &resolve)),
                 #[cfg(test)]
-                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle { c: [device.params[0], device.params[1], device.params[2]], declared: device.params.get(3).map_or(0, |&f| f as u8) }, &resolve)),
+                Some(KernelFamily::TestTriangle) => v.test_triangles.push(Placed::new(d, device, TestTriangle::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestClamp) => v.test_clamps.push(Placed::new(d, device, TestClamp::from_params(&device.params), &resolve)),
                 #[cfg(test)]
@@ -2583,6 +2663,11 @@ impl DeviceKernel for TestCharge {
     fn constant_charge(&self) -> bool {
         self.c1 == 0.0 && self.skew_w == 0.0
     }
+    /// No skew and no charge to the datum: `q = c v + c1 v^2` across its
+    /// pins (PSUNL2: its junction law's current, if any, beside it).
+    fn charge_pair(&self) -> bool {
+        self.skew == 0.0 && self.cg == 0.0
+    }
     /// Pairs only, `skew` or not (N9 item 3: a kind whose topology claims
     /// what its matrix does not hold); pin 0 to the datum where `datum`
     /// declares it (N10 item 3).
@@ -2615,6 +2700,14 @@ pub(crate) struct TestTriangle {
 }
 
 #[cfg(test)]
+impl TestTriangle {
+    /// `[c01, c12, c20]`, then `declared` (N11 item 3), 0 when absent.
+    fn from_params(p: &[f64]) -> Self {
+        TestTriangle { c: [p[0], p[1], p[2]], declared: p.get(3).map_or(0, |&f| f as u8) }
+    }
+}
+
+#[cfg(test)]
 impl DeviceKernel for TestTriangle {
     const PINS: usize = 3;
     const INTERNAL: usize = 0;
@@ -2644,6 +2737,11 @@ impl DeviceKernel for TestTriangle {
     }
     fn constant_charge(&self) -> bool {
         true
+    }
+    /// PSUNL2 (N21 item 2.3): three conserved pairs, every pair declared
+    /// (a kind declaring fewer than its matrix couples stays off the rail).
+    fn charge_pair(&self) -> bool {
+        self.declared == 0
     }
     fn charge_couples(&self, t: usize, u: Option<usize>) -> bool {
         let bit = match (t.min(u.unwrap_or(t)), t.max(u.unwrap_or(t))) {

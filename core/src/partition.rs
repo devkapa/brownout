@@ -81,7 +81,7 @@
 use crate::devices;
 use crate::devices::battery::{clamp_soc, BatteryModel};
 use crate::devices::led::{self, Junction};
-use crate::devices::sources::{Clock, Pulse};
+use crate::devices::sources::{Clock, Pulse, RampMode};
 use crate::digital;
 use crate::error::BoError;
 use crate::kinds;
@@ -294,6 +294,16 @@ fn is_sine(device: &Device) -> bool {
 /// with one, and since W1h H3b an ideal `signal_gen` whose shape is linear
 /// between its events (triangle, ramp, a PWL of two points or more, a pulse
 /// with a resolved ramp).
+/// PSUNL5: a pulse source whose rise and fall are both resolved ramps,
+/// so its node never steps (a step-mode edge, or a pulse between equal
+/// levels, reads as a step).
+fn continuous_ramps(device: &Device) -> bool {
+    matches!(device.kind, kinds::PULSE_SOURCE | kinds::PULSE_GEN) && {
+        let p = Pulse::from_params(&device.params);
+        p.rise_mode() == RampMode::Resolved && p.fall_mode() == RampMode::Resolved
+    }
+}
+
 fn has_resolved_ramp(device: &Device) -> bool {
     match device.kind {
         kinds::PULSE_SOURCE | kinds::PULSE_GEN => Pulse::from_params(&device.params).has_resolved_ramp(),
@@ -349,7 +359,7 @@ pub(crate) const KERNEL_DECLINE_SLIDING: &str = "a kernel beside a chip whose su
 /// W3-G: regimes are held, located and committed by the stepped solver
 /// only; a regime kind elsewhere would keep the regime it loaded with.
 pub(crate) const KERNEL_DECLINE_REGIME: &str = "a regime kernel outside a stepped partition (static, or every pin fixed) holds no regime yet";
-pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a plain capacitor to a node nothing moves, loads the rail's Newton, not yet built";
+pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin fixed and one on a bench supply's hub rail, other than a charge pair whose other pins are on nodes nothing moves, loads the rail's Newton, not yet built";
 
 /// N14 item 1, N16 item 2 (d): whether kernel `device` is a plain
 /// capacitor kernel (`capacitor_kernel`: two terminals, linear, no
@@ -358,17 +368,27 @@ pub(crate) const KERNEL_DECLINE_DIRECT: &str = "a charged kernel with every pin 
 /// partition: one of the rail capacitors, as its catalog twin. BATRAIL18
 /// (N13 ruling): a cell's rail too, now that R124 gives a cell's rail
 /// capacitors a segment (its `C` in `c_rail`, its current its share of the
-/// segment's capacitor current, its charge carried with the rail's). The one
-/// decision the DIRECT guard (`build`) and the placement
-/// (`PartitionedSolver::build`, from [`PartitionBuild::rail_capacitor_kernels`])
-/// both read.
-fn rail_capacitor_kernel(device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool) -> bool {
+/// segment's capacitor current, its charge carried with the rail's). PSUNL
+/// (N21 item 2.1), on a bench supply's rail only: or a nonlinear
+/// charge-only pair there (`charge_pair`: `q(v)` across its pins), one of
+/// the rail capacitors at its `dq/dv`, which the hub re-reads as the rail
+/// moves; PSUNL2: with a current beside it (item 2.2, the rail Newton's
+/// direct draw), or of three or more terminals, every other one on a still
+/// node (item 2.3, its rail row). The one decision the DIRECT guard
+/// (`build`) and the placement (`PartitionedSolver::build`, from
+/// [`PartitionBuild::rail_capacitor_kernels`]) both read.
+///
+/// PSUNL5 (N21 item 2.4), on a bench supply's rail only: a two-terminal
+/// pair's far pin may be on a node resolved ramps alone move (`smooth`):
+/// the hub adds its `C m` to the CC segment's drive between the ramps'
+/// corners, where the rail solves again.
+fn rail_capacitor_kernel(program: &Program, device: &Device, rail: Option<RailTopology>, local_index: &[Option<(usize, usize)>], moving: &dyn Fn(usize) -> bool, smooth: &dyn Fn(usize) -> bool) -> bool {
     let Some(t) = rail.filter(|t| !t.exact) else { return false };
-    devices::kernel::capacitor_kernel(device).is_some()
-        && device.pins.len() == 2
+    let psu = program.devices[t.device].kind != kinds::BATTERY_PACK;
+    (devices::kernel::capacitor_kernel(device).is_some() && device.pins.len() == 2 || psu && devices::kernel::charge_pair(device))
         && device.pins.iter().all(|pin| local_index[pin.node].is_none())
         && device.pins.iter().filter(|pin| pin.node == t.rail).count() == 1
-        && device.pins.iter().all(|pin| pin.node == t.rail || !moving(pin.node))
+        && device.pins.iter().all(|pin| pin.node == t.rail || !moving(pin.node) || (psu && device.pins.len() == 2 && smooth(pin.node)))
 }
 
 pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
@@ -713,11 +733,17 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // sources move each node (the sine's crossing search needs it alone).
     let mut sine_node = vec![false; n];
     let mut waves_above = vec![0u32; n];
+    // PSUNL5 (N21 item 2.4): the nodes every waveform source above moves
+    // continuously, by resolved ramps alone (a pulse whose rise and fall are
+    // both resolved): piecewise linear, so a rail charge pair's far pin
+    // there adds a constant `C m` to the rail's CC drive between corners.
+    let mut smooth_node = vec![true; n];
     for r in &resolved {
         let device = &program.devices[r.device_index];
         if rail.is_some_and(|t| t.device == r.device_index) {
             continue;
         }
+        smooth_node[r.child_node] = smooth_node[r.parent_node] && (!is_waveform(device.kind) || continuous_ramps(device));
         live[r.child_node] = live[r.parent_node] || is_waveform(device.kind);
         ramp_node[r.child_node] = ramp_node[r.parent_node] || has_resolved_ramp(device);
         sine_node[r.child_node] = sine_node[r.parent_node] || is_sine(device);
@@ -962,6 +988,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // chip, its supply's own included.
     let on_rail = |node: usize| rail.is_some_and(|t| t.rail == node);
     let moving = |node: usize| live[node] || ramp_node[node] || on_rail(node);
+    let smooth = |node: usize| !on_rail(node) && smooth_node[node];
     let mut beside_sliding = vec![false; partitions.len()];
     if program.devices.iter().any(|d| devices::kernel::is_kernel_kind(d.kind)) {
         for device in program.devices.iter().filter(|d| digital::is_ic(d.kind)) {
@@ -1000,9 +1027,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                 // bench supply's rail a plain capacitor kernel to a node
                 // nothing moves is one of the rail capacitors, as its twin
                 // (`capacitor_kernel`; `solve` places it beside them, and
-                // `classify_hub` refuses the twin to a waveform's node); any
-                // other charge there is still to build (its charge loads
-                // the rail's Newton, a segment in CC).
+                // `classify_hub` refuses the twin to a waveform's node).
+                // PSUNL (N21 item 2.1): a nonlinear charge-only pair there
+                // too, at its `dq/dv` (`charge_pair`); PSUNL2: with a
+                // current beside it (2.2) or three or more terminals (2.3).
+                // Still to build: a far pin that moves (2.4), a charge that
+                // is not conserved pairs (skew, a datum's).
                 None => {
                     // N17 item 4: no pin of a kernel here is in a partition,
                     // and in exact mode the rail always is (`classify_hub`
@@ -1013,7 +1043,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                     // never declines a kernel the guard before N16 accepted.
                     debug_assert!(rail.is_none_or(|t| !t.exact || device.pins.iter().all(|pin| pin.node != t.rail)), "an exact-mode rail pin outside every partition");
                     let psu_rail = rail.is_some_and(|t| program.devices[t.device].kind != kinds::BATTERY_PACK);
-                    if rail_capacitor_kernel(device, rail, &local_index, &moving) {
+                    if rail_capacitor_kernel(program, device, rail, &local_index, &moving, &smooth) {
                         rail_capacitor_kernels.push(d);
                     }
                     (devices::kernel::is_dynamic_kind(device.kind) && device.pins.iter().any(|pin| on_rail(pin.node)) && psu_rail && !rail_capacitor_kernels.contains(&d)).then_some(KERNEL_DECLINE_DIRECT)

@@ -3695,6 +3695,13 @@ pub struct PartitionedSolver {
     /// `partition::build` excludes these from every partition, so this is
     /// the only place anything ever publishes their current.
     fixed_pair_capacitors: Vec<FixedPairCapacitor>,
+    /// PSUNL (N21 item 2.1): the nonlinear charge-only pair kernels placed
+    /// as rail capacitors, `(fixed-pair index, device)`: their `c` is their
+    /// `dq/dv` at their charge, re-read at each rail solve
+    /// (`refresh_rail_charge_pairs`). Empty without one (every catalog
+    /// build). PSUNL2: with the half-width `dv` of the band that solve
+    /// aimed it across (`rail_charge_band`), 0 before the first.
+    rail_charge_pairs: Vec<(u32, u32, f64)>,
     /// Every inductor across two fixed, distinct nodes (W1h H4b, R56 6).
     fixed_pair_inductors: Vec<FixedPairInductor>,
     /// Every thermistor across two fixed, distinct nodes (P0-MAG).
@@ -4374,10 +4381,26 @@ impl PartitionedSolver {
         // kernel's (`kcl_kernels`, `with_kernel_charge`).
         // N16 item 2 (d): `partition::build` decides which (the same
         // predicate as its DIRECT guard, `rail_capacitor_kernel`).
+        // PSUNL (N21 item 2.1): a nonlinear charge-only pair there too, at
+        // its `dq/dv` at the load's discharged `vc = 0` (a carry's seed and
+        // every rail solve read it again, `refresh_rail_charge_pairs`).
+        let mut rail_charge_pairs: Vec<(u32, u32, f64)> = Vec::new();
+        // PSUNL2 (item 2.3): one of three or more terminals is placed from
+        // its first two terminals when the rail is one of them, else from
+        // the rail to its first (every other terminal is still, so the pair
+        // stands for its rail row; the carry reads the same two).
         for &d in &rail_capacitor_kernels {
             let device = &program.devices[d];
-            let (u, w) = (device.pins[0].node, device.pins[1].node);
-            let c = devices::kernel::capacitor_kernel(device).expect("a rail capacitor kernel is a plain capacitor");
+            let rail_node = rail.map(|t| t.rail);
+            let r = device.pins.iter().position(|pin| Some(pin.node) == rail_node).expect("a rail charge kernel has a pin on the rail");
+            let (u, w) = if r < 2 { (device.pins[0].node, device.pins[1].node) } else { (device.pins[r].node, device.pins[0].node) };
+            let c = match devices::kernel::capacitor_kernel(device) {
+                Some(c) => c,
+                None => {
+                    rail_charge_pairs.push((fixed_pair_capacitors.len() as u32, d as u32, 0.0));
+                    devices::kernel::pair_capacitance_of(device, r).expect("a rail charge kernel is a charge pair")
+                }
+            };
             fixed_pair_capacitors.push(FixedPairCapacitor {
                 device_index: d,
                 nodes: (u, w),
@@ -4448,6 +4471,7 @@ impl PartitionedSolver {
             live_params,
             cap_devices: cap_devices.into(),
             fixed_pair_capacitors: fixed_pair_capacitors.into(),
+            rail_charge_pairs,
             fixed_pair_inductors: fixed_pair_inductors.into(),
             fixed_pair_thermistors,
             coupled_devices: coupled_devices.into(),
@@ -8907,6 +8931,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.live_params, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cap_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fixed_pair_capacitors, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_charge_pairs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fixed_pair_inductors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fixed_pair_thermistors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.coupled_devices, w); }

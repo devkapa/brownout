@@ -33,6 +33,15 @@ const TIE_STEPS: u32 = 8;
 /// regrow to 10 us, and cold 757 tpl 0's chase re-crosses in 11 to 13.
 const CHASE_REGROWTH: u32 = 16;
 
+/// PSUNL (N21 item 2.1): how far a nonlinear rail charge's `dq/dv` may move
+/// from the value its CC segment was aimed at, as a share of it, before the
+/// rail solves and aims the segment again (`rail_charge_band`). The segment
+/// holds `C` at its aim: the charge current errs by about half this share
+/// of itself, and the rail's charge by half of it over its travel (the
+/// segment integrates `C(u0) du` where the charge moved `C(u0) du + C'
+/// du^2 / 2`), 0.05 of W0's 1e-3 each.
+const RAIL_CHARGE_C_SHARE: f64 = 1e-4;
+
 /// Whether a draining cell's closed-form hub partitions advance on their
 /// coupled path (`rails::cell_modes`, ruling R16 (B)) rather than each on
 /// its own pull and the drain's line, the others' first order.
@@ -1427,6 +1436,153 @@ impl PartitionedSolver {
         q / hub.c_rail
     }
 
+    /// PSUNL (N21 item 2.1): each nonlinear charge-only pair on the rail
+    /// (`rail_charge_pairs`) takes a capacitance from its charge as it
+    /// stands at `now` (in CC the segment's rail, esr 0; otherwise its
+    /// anchor), and the rail's `C_rail` and `esr_eff` follow, before the rail
+    /// solve aims its segment. Every catalog build has none.
+    ///
+    /// PSUNL2: the band `x ± dv` of the rail `x` where its `dq/dv` stays
+    /// within `RAIL_CHARGE_C_SHARE` of its value at `x` is kept
+    /// (`rail_charge_band` watches its ends), and in CC the capacitance is
+    /// the secant `(q(x + s dv) - q(x)) / (s dv)` across the half the rail
+    /// was travelling into (`s`, the ending segment's direction): a segment
+    /// that runs to the band's end moves exactly `q`'s charge for a
+    /// quadratic `q` (the tangent at `x` moved `c1 dv^2` less each band, the
+    /// same sign every band). With no segment ending here (a CC entry, CV)
+    /// it is the tangent.
+    /// The band and the secant are in the rail's own voltage: the pair's
+    /// rail row `dq_r/dv_r` (`KernelSet::rail_charge`), so a kernel of
+    /// three or more terminals reads the same way (item 2.3).
+    /// PSUNL6 (item 2.4): with its other pins where they stand, that is the
+    /// pair's own voltage; a far pin a ramp moves turns the secant's
+    /// direction to the pair's (`travel`) and its band to a watch of its own
+    /// (`rail_charge_band`).
+    fn refresh_rail_charge_pairs(&mut self, now: f64) -> Result<(), String> {
+        if self.rail_charge_pairs.is_empty() {
+            return Ok(());
+        }
+        let Some(hub) = self.hub.as_ref() else { return Ok(()) };
+        let seg = hub.state.cap_seg.as_ref().filter(|_| hub.state.reg == Regime::Cc);
+        let seg_u = seg.map(|s| s.at(now));
+        let rate = seg.map(|s| s.charge_slope_at(now));
+        let node = hub.node;
+        for j in 0..self.rail_charge_pairs.len() {
+            let (k, d, _) = self.rail_charge_pairs[j];
+            let cap = &self.fixed_pair_capacitors[k as usize];
+            // PSUNL6 (N21 item 2.4): the direction the pair's own voltage
+            // travelled, the rail's less its far pin's (a ramp's slope over
+            // the step ending here; 0 on a still node).
+            let travel = rate.map_or(0.0, |r| {
+                let far = if cap.nodes.0 == node { cap.nodes.1 } else { cap.nodes.0 };
+                let r = r - self.wave.node_rate_ending(far, now);
+                if r > 0.0 { 1.0 } else if r < 0.0 { -1.0 } else { 0.0 }
+            });
+            // The rail where the pair's charge stands (PSUNL2 item 2.3: its
+            // rail terminal's; every other terminal is still).
+            let x = seg_u.unwrap_or_else(|| {
+                let vc = cap.charge(now);
+                if cap.nodes.0 == node { self.voltages[cap.nodes.1] + vc } else { self.voltages[cap.nodes.0] - vc }
+            });
+            let at = |x: f64| self.kernels.rail_charge(d as usize, &self.voltages, node, x);
+            let tangent = at(x).map_or(f64::NAN, |a| a.1);
+            if !(tangent > 0.0 && tangent.is_finite()) {
+                return Err(format!("a nonlinear charge on the bench supply's rail (device {d}) has dq/dv {tangent:e} at {x} V: no rail capacitor"));
+            }
+            let held = |x: f64| at(x).is_some_and(|a| (a.1 - tangent).abs() <= RAIL_CHARGE_C_SHARE * tangent);
+            let mut dv = x.abs().max(1.0);
+            for _ in 0..64 {
+                if held(x - dv) && held(x + dv) {
+                    break;
+                }
+                dv *= 0.5;
+            }
+            let q = |x: f64| at(x).map_or(f64::NAN, |a| a.0);
+            let secant = (q(x + travel * dv) - q(x)) / (travel * dv);
+            let c = if travel != 0.0 && secant > 0.0 && secant.is_finite() { secant } else { tangent };
+            self.fixed_pair_capacitors[k as usize].c = c;
+            self.rail_charge_pairs[j].2 = dv;
+        }
+        let caps: Vec<(u32, f64)> = self.hub.as_ref().unwrap().caps.iter().map(|&(k, _)| (k, self.fixed_pair_capacitors[k as usize].c)).collect();
+        let c_rail: f64 = caps.iter().map(|(_, c)| c).sum();
+        let esr_eff = if c_rail > 0.0 { caps.iter().map(|&(k, c)| self.fixed_pair_capacitors[k as usize].esr * c * c).sum::<f64>() / (c_rail * c_rail) } else { 0.0 };
+        let hub = self.hub.as_mut().unwrap();
+        (hub.caps, hub.c_rail, hub.esr_eff) = (caps, c_rail, esr_eff);
+        Ok(())
+    }
+
+    /// PSUNL2 (N21 item 2.3): a kernel rail capacitor's two nodes as its
+    /// own terminals `(ta, tb)` (its carry record's order): `(0, 1)` but for
+    /// a kernel of three or more terminals placed from a later rail one.
+    pub(super) fn rail_pair_terminals(&self, cap: &FixedPairCapacitor) -> (usize, usize) {
+        if !self.rail_charge_pairs.iter().any(|&(_, d, _)| d as usize == cap.device_index) {
+            return (0, 1);
+        }
+        let terminals = self.kernels.device_terminals();
+        let Some((_, nodes)) = terminals.iter().find(|(d, _)| *d as usize == cap.device_index) else { return (0, 1) };
+        match (nodes.iter().position(|&n| n == cap.nodes.0), nodes.iter().position(|&n| n == cap.nodes.1)) {
+            (Some(a), Some(b)) if a != b => (a, b),
+            _ => (0, 1),
+        }
+    }
+
+    /// PSUNL (N21 item 2.1): the rails `u ± dv` past which a nonlinear
+    /// charge-only pair's `dq/dv` has moved `RAIL_CHARGE_C_SHARE` of its
+    /// value where its CC segment was aimed (`refresh_rail_charge_pairs`
+    /// keeps `dv`; PSUNL2: the secant's band ends there): a threshold of
+    /// the segment's watch, where the rail solves again.
+    ///
+    /// PSUNL6 (N21 item 2.4): the band is in the pair's own voltage `vd = u
+    /// - vf` (`dv` was found with its far pin where it stands). A pair whose
+    /// far pin a resolved ramp moves (`m`, [`Self::rail_cap_far_slope`])
+    /// has `vd` the segment's motion less `m τ`, an exponential onto a line:
+    /// its band is a watch of its own on that path (`band`), not rail
+    /// thresholds.
+    fn rail_charge_band(&self, now: f64, seg: &CapSeg, u: f64, th: &mut Vec<f64>, band: &mut Vec<Watch>) {
+        for &(k, _, dv) in &self.rail_charge_pairs {
+            if dv > 0.0 {
+                let m = self.rail_cap_far_slope(k as usize, now);
+                if m == 0.0 {
+                    th.push(u + dv);
+                    th.push(u - dv);
+                } else {
+                    let mut modes = seg.modes_at(now);
+                    modes.push((0.0, -m));
+                    band.push(Watch { value: 0.0, thresholds: vec![dv, -dv], cap: None, terms: vec![Motion::Path(Rc::new(RailModes::new(modes, 0.0, None)))] });
+                }
+            }
+        }
+    }
+
+    /// PSUNL6 (N21 item 2.4): the slope a resolved ramp moves rail
+    /// capacitor `k`'s far pin at from `now` (`from <= now < until`), 0 on a
+    /// still node. Only a kernel pair reaches a moving far pin
+    /// (`partition::rail_capacitor_kernel`), and the ramp's corners
+    /// solve the rail again (`direct_nodes`).
+    fn rail_cap_far_slope(&self, k: usize, now: f64) -> f64 {
+        let Some(hub) = self.hub.as_ref() else { return 0.0 };
+        let cap = &self.fixed_pair_capacitors[k];
+        let far = if cap.nodes.0 == hub.node { cap.nodes.1 } else { cap.nodes.0 };
+        match self.wave.node_ramp_span(far) {
+            Some((slope, from, until)) if from <= now && now < until => slope,
+            _ => 0.0,
+        }
+    }
+
+    /// PSUNL6 (N21 item 2.4): `sum C_k m_k` over the PSU rail's capacitors
+    /// whose far pin a ramp moves: each carries `C_k (du/dt - m_k)`, so the
+    /// rail's drive gains the constant `C_k m_k` until the next corner, and
+    /// the rail is an exponential onto a shifted level there (in CV, the
+    /// supply delivers `-C_k m_k` more). 0 without a running ramp, and for
+    /// every catalog build (no rail capacitor reaches a moving node).
+    fn rail_cap_ramp_drive(&self, now: f64) -> f64 {
+        let Some(hub) = self.hub.as_ref().filter(|h| h.psu().is_some()) else { return 0.0 };
+        if hub.caps.is_empty() || !self.wave.any_ramping() {
+            return 0.0;
+        }
+        hub.caps.iter().map(|&(k, _)| self.fixed_pair_capacitors[k as usize].c * self.rail_cap_far_slope(k as usize, now)).sum()
+    }
+
     fn rail_cap_ends(&self) -> impl Iterator<Item = (usize, f64, usize)> + '_ {
         let hub = self.hub.as_ref().expect("a hub");
         hub.caps.iter().map(move |&(k, _)| {
@@ -1705,11 +1861,16 @@ impl PartitionedSolver {
             }
             hub.state.t_last = now;
         }
+        self.refresh_rail_charge_pairs(now)?;
         // A stepped hub partition that stepped the rail capacitors with it
         // (ruling R68, `sync_stepped_cc`) and committed now hands over their
         // charge; the segment held its draw linearised over the step.
         let handed = self.stepped.take_rail_charge(now);
         let (a_p, g_p, terms, cf_parts) = self.partition_totals(now);
+        // PSUNL6 (N21 item 2.4): a rail capacitor to a ramping node adds
+        // `C m` to the drive, in CC and in the regime rules alike.
+        let ramp_drive = self.rail_cap_ramp_drive(now);
+        let a_p = if ramp_drive != 0.0 { a_p - ramp_drive } else { a_p };
         // A CC rail capacitor's segment held the closed-form draws where they
         // stood when it was aimed; the charge their motion took since is
         // known in closed form, and comes off the capacitors' charge here.
@@ -3401,6 +3562,8 @@ impl PartitionedSolver {
         let hub = self.hub.as_ref().unwrap();
         let u = hub.state.u;
         let (a_p, g_p, terms, _) = self.partition_totals(now);
+        let ramp_drive = self.rail_cap_ramp_drive(now);
+        let a_p = if ramp_drive != 0.0 { a_p - ramp_drive } else { a_p };
         let (i_d, g_d) = self.direct_at(u);
         let (a0, g) = (a_p + (i_d - g_d * u), g_p + g_d);
         let draw = a0 + g * u;
@@ -3616,6 +3779,7 @@ impl PartitionedSolver {
                         th.push(*v);
                         th.push(hub.state.u_scan + rails::RAIL_SCAN_V);
                         th.push(hub.state.u_scan - rails::RAIL_SCAN_V);
+                        self.rail_charge_band(now, seg, u, &mut th, &mut watches);
                         let mut rails_p = Vec::new();
                         let rule = hub.resolve_band();
                         self.static_solver.nonlinear_hub_rails(rule, &mut rails_p);
