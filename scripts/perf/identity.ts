@@ -50,6 +50,10 @@
  *   - a fixture declined by design loads;
  *   - a build answers two reads of the same state differently;
  *   - no circuit with readings was compared at all.
+ * A board the base's engine cannot load for a kind it predates ("unknown kind
+ * code", promoted since the base was built) is not compared and not failed:
+ * it is listed on a "not compared" line, and fails only when the candidate
+ * errors on it or takes no readings (GATE3J).
  * The last line reads "N compared, K declined, F failed".
  *
  * OPTIONS
@@ -416,6 +420,8 @@ async function main(): Promise<void> {
   let sap1Runs = 0;
   const missed: string[] = [];
   const declinedSeen = new Set<string>();
+  // GATE3J: runs of a kind the base's engine predates (a kind promoted since the base was built).
+  const newKindRuns: string[] = [];
 
   for (const job of jobs) {
     const { spec } = job;
@@ -461,7 +467,15 @@ async function main(): Promise<void> {
       process.stdout.write(`FAIL ${text}\n`);
     };
 
-    if (cmp.difference) {
+    // GATE3J: the base's engine predates a kind on this board ("unknown kind code", a kind promoted since the base
+    // was built), so there is nothing to compare: listed on its own line, not failed. The candidate must load it
+    // and take its readings without an error; the promotion's own judging (skeletons, R174 fine references) is the check.
+    const basePredates = base.error?.label === "load" && /unknown kind code \d+/.test(base.error.message);
+    if (basePredates && !candidate.error && candidate.frames.length > 0) {
+      newKindRuns.push(spec.name);
+    } else if (basePredates) {
+      fail(`${spec.name}: the base predates a kind here (${base.error!.message.slice(0, 120)}), and the candidate ${candidate.error ? `failed too: ${candidate.error.message.slice(0, 200)}` : "took no readings"}`);
+    } else if (cmp.difference) {
       fail(describeDifference(cmp.difference));
     } else if (base.declined !== undefined) {
       // Identical on both sides, and so far vacuous: only a decline the sidecar promised is acceptable.
@@ -511,6 +525,10 @@ async function main(): Promise<void> {
   process.stdout.write(
     `\n${failures === 0 ? "IDENTICAL" : "DIFFERENT"}: ${String(total.compared)} compared, ${String(total.declined)} declined${declinedSeen.size > 0 ? ` (by design: ${[...declinedSeen].map((n) => n.replace(/@.*$/, "")).filter((n, i, all) => all.indexOf(n) === i).join(", ")})` : ""}, ${String(total.failed)} failed; ${String(frames)} readings compared (${baseCpu.toFixed(0)} ms base, ${candidateCpu.toFixed(0)} ms candidate CPU)\n`,
   );
+  if (newKindRuns.length > 0) {
+    const boards = newKindRuns.map((n) => n.replace(/@.*$/, "")).filter((n, i, all) => all.indexOf(n) === i);
+    process.stdout.write(`not compared: ${String(newKindRuns.length)} run(s) of a kind the base predates, loaded and read by the candidate (${boards.join(", ")})\n`);
+  }
   if (nanPayload > 0) process.stdout.write(`warning: ${String(nanPayload)} value(s) differ only in a NaN's payload (Object.is equal; not counted as a difference)\n`);
   if (args.candidateAdvanceFor !== undefined) process.stdout.write(`candidate advances yielded ${String(advanceForYieldCount())} times (bo_engine_advance_for, ${String(args.candidateAdvanceFor)} ms on a fake 1 us-a-read clock)\n`);
   if (statChanged > 0 && !args.stats) process.stdout.write(`note: ${String(statChanged)} run(s) changed a stat counter (--stats lists them; counters do not fail the check)\n`);
