@@ -83,6 +83,10 @@ mod w3c_tests;
 #[cfg(test)]
 mod w3o_tests;
 #[cfg(test)]
+mod hubreg_tests;
+#[cfg(test)]
+mod floorflip_tests;
+#[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
 mod overload_tests;
@@ -718,6 +722,14 @@ pub trait PartitionSolver {
         None
     }
 
+    /// FLOORFLIP2: a key of every regime device's committed regime and hold
+    /// (`None` without one), which a located flip or a hold changes. The
+    /// kernel's no-progress guard judges an instant that changed it by it,
+    /// not by its nodes ([`crate::kernel::NO_PROGRESS_MAX`]).
+    fn regime_key(&self) -> Option<u64> {
+        None
+    }
+
     // ---- W1g: thermal, failures and warnings --------------------------------
     //
     // Default-provided like every hook above (README W1g point 17): a solver
@@ -1110,6 +1122,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn rail_node(&self) -> Option<usize> {
         (**self).rail_node()
+    }
+
+    fn regime_key(&self) -> Option<u64> {
+        (**self).regime_key()
     }
 
     fn slow_settle(&mut self, now: f64, drivers: &[Driver]) -> Result<Option<Vec<PartitionId>>, String> {
@@ -4010,11 +4026,15 @@ impl PartitionedSolver {
         let self_fed = hold::self_fed(program, &ics, &fixed.iter().map(|f| f.is_some()).collect::<Vec<_>>());
         // Ruling R92: the ICs that may slide in the partition solvers' own
         // hold procedures, device-indexed: not a self-fed one (R97 (b)), not
-        // one on the hub rail (the rail loop's slide, `hold_on_rail`, owns
-        // it), and none in exact mode, whose chips are held as before.
+        // one on the hub rail outside exact mode (the rail loop's slide,
+        // `hold_on_rail`, owns it), and none in the user's exact mode
+        // (`NO_RAIL_SHORTCUT`), whose chips are held as before. HUBREG2
+        // (ruling R184 (Q1)): a hub HUBREG forces exact (a regime kernel on
+        // its rail) keeps every chip's slide; its rail is a free node of the
+        // rail's partition, so a chip on it slides there.
         let slide_ok: crate::shared::Shared<[bool]> = {
             let mut ok = vec![false; device_count];
-            let on_rail = |ic: &digital::IcRecord| rail.is_some_and(|r| ic.vcc.node == r.rail || ic.gnd.node == r.rail);
+            let on_rail = |ic: &digital::IcRecord| rail.is_some_and(|r| !r.exact && (ic.vcc.node == r.rail || ic.gnd.node == r.rail));
             if !program.options.no_rail_shortcut {
                 for (pos, (d, ic)) in ics.iter().enumerate() {
                     ok[*d] = !self_fed[pos] && !on_rail(ic);
@@ -7169,6 +7189,10 @@ impl PartitionSolver for PartitionedSolver {
 
     fn rail_node(&self) -> Option<usize> {
         self.hub.as_ref().map(|h| h.node)
+    }
+
+    fn regime_key(&self) -> Option<u64> {
+        self.stepped.regime_key()
     }
 
     fn slow_settle(&mut self, now: f64, drivers: &[Driver]) -> Result<Option<Vec<PartitionId>>, String> {

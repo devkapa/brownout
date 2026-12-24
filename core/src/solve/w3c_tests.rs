@@ -17,7 +17,7 @@ use crate::devices::w3c_golden::{LM393_ROWS, TL431_ROWS};
 use crate::engine::Engine;
 use crate::kinds;
 use crate::program::{Device, Options, PinRecord, Program};
-use crate::solve::stepped::REGIME_LOG;
+use crate::solve::stepped::{REGIME_HOLD_LOG, REGIME_LOG};
 
 fn pin(node: usize) -> PinRecord {
     PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 }
@@ -32,7 +32,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 const HOST_CADENCES: [f64; 6] = [1e-5, 1e-4, 1e-3, 1.0 / 60.0, 0.1, 0.0];
-const LM393_PARAMS: [f64; 3] = [2.0, 36.0, 0.016];
+const LM393_PARAMS: [f64; 4] = [2.0, 36.0, 0.016, 0.0];
 
 #[test]
 fn w3c_tl431_kernel_matches_classics_stamp_and_reported_current() {
@@ -236,7 +236,7 @@ fn schmitt_a(t: f64, edges: &[(f64, f64, bool)]) -> (f64, bool) {
 }
 
 #[test]
-fn w3c_lm393_schmitt_oscillator_against_its_closed_form_at_six_cadences_within_w0_only_at_10_us() {
+fn w3c3_lm393_schmitt_oscillator_against_its_closed_form_within_w0_at_six_cadences() {
     let edges = schmitt_truth(5);
     let t_end = edges[3].0 + 0.5 * (edges[4].0 - edges[3].0);
     let mut worst_edge: f64 = 0.0;
@@ -264,8 +264,13 @@ fn w3c_lm393_schmitt_oscillator_against_its_closed_form_at_six_cadences_within_w
             worst_edge = worst_edge.max(off.abs());
             assert_eq!(r & 1 != 0, s, "host {host}: edge {k} commits the closed form's state");
             edge_fail.get_or_insert_with(Vec::new);
-            if off.abs() > 1e-3 {
-                edge_fail.as_mut().unwrap().push(format!("host {host}: edge {k} at {tf:e}, the closed form's {te:e} ({off:+e} of its phase)"));
+            // W3-C3: an edge's lateness read as `a`'s distance from its
+            // crossing (the slope there, in the regime before the edge): at
+            // most W0 of the crossing.
+            let ((a_inf, tau), a_star) = phase(!s);
+            let miss = (tf - te).abs() * (a_inf - a_star).abs() / tau;
+            if miss > w0(a_star) {
+                edge_fail.as_mut().unwrap().push(format!("host {host}: edge {k} at {tf:e}, the closed form's {te:e} ({off:+e} of its phase, {:.3} W0 of a)", miss / w0(a_star)));
             }
         }
         let mut skipped = 0;
@@ -289,18 +294,17 @@ fn w3c_lm393_schmitt_oscillator_against_its_closed_form_at_six_cadences_within_w
         println!("host {host}: worst level {host_level:.3} W0, edges {:?}", flips.iter().take(4).zip(edges.iter()).map(|(f, e)| (f.0 - e.0) / e.0).collect::<Vec<_>>());
         println!("host {host}: {} samples, {skipped} between an edge pair, {} regime cuts", samples.len(), crate::solve::stepped::REGIME_CUT_LOG.with(|l| l.borrow().len()));
     }
-    // Measured (W3-C, 3817591 + this package): the 10 us cadence is within
-    // W0 everywhere (edges <= 2.2e-5 of their phase, levels 0.027 W0); every
-    // coarser cadence drifts: levels up to 2.46 W0 and edges up to 2.7e-2 of
-    // their phase by the fourth edge (each edge is an algebraic jump of `o`,
-    // so the step after it is BE; the error compounds over the edges). The
-    // lm393 is NOT promoted (R174: every sample within W0). The bounds below
-    // pin that measurement so a regression shows; the W0 assertion is the
-    // promotion criterion, kept for the 10 us cadence only.
+    // W3-C measured every cadence coarser than 10 us drifting (levels up to
+    // 2.46 W0, edges up to 2.7e-2 of their phase by the fourth edge): the
+    // step after each flip was backward Euler, its local error up to the
+    // tolerance itself, compounding over the edges. W3-C3: the flip instant
+    // carries the capacitor currents of the flipped regime, so the step after
+    // it is the trapezoid's (TR-BDF2's) like any other (`regime_instant`).
+    // R174: every sample within W0 at every cadence, every edge within W0
+    // of `a` at its crossing.
     let fails = edge_fail.unwrap_or_default();
-    assert!(!fails.iter().any(|f| f.starts_with("host 0.00001:")), "the 10 us cadence's edges: {fails:#?}");
-    assert!(fine_level <= 1.0, "the 10 us cadence's levels: {fine_level:.3} W0");
-    assert!(worst_level <= 3.0 && worst_edge <= 3.5e-2, "regression: levels {worst_level:.3} W0, edges {worst_edge:e} of their phase");
+    assert!(fails.is_empty(), "edges: {fails:#?}");
+    assert!(fine_level <= 1.0 && worst_level <= 1.0, "levels: worst {worst_level:.3} W0 (10 us: {fine_level:.3} W0)");
     println!("W3-C schmitt: worst edge {worst_edge:e} of its phase, worst level {worst_level:.3} W0, six cadences");
 }
 
@@ -363,8 +367,205 @@ fn w3c2_kind_codes_lm393_44_in_the_ic_block_and_tl431_114_outside_it() {
     // W3-T2's MOSFETs, 41-43 W3-O's op-amps). 45 is free again.
     assert_eq!((kinds::LM393, kinds::TL431), (44, 114));
     let l = kinds::shape(44).expect("lm393 has a shape");
-    assert_eq!((l.name, l.pins, l.params), ("lm393", 8, 3));
+    // W3-C4: a fourth param, `no_return` (classic's `_noSupplyReturnIds`).
+    assert_eq!((l.name, l.pins, l.params), ("lm393", 8, 4));
     let t = kinds::shape(114).expect("tl431 has a shape");
     assert_eq!((t.name, t.pins, t.params), ("tl431", 3, 1));
     assert!(kinds::shape(45).is_none(), "code 45 is unassigned after the move");
+}
+
+/// W3-C3 item 2: ls47-released-segment-sag's "does the same for an LM393
+/// output": OUT1 sinking into a 20 ohm pull-up from 5 V sits at
+/// `5 R_out / (20 + R_out)`, above the 1.5 V `vil` of its supply (classic's
+/// `thresholdsFor` without a family or `v_input`: `max(0.8, 0.3 vS)`), and
+/// latches `output_sag` LOW on pin `1` (record pin 0), as classic's
+/// `_drivenOutputTargets` does for a sinking unit (SE `case "lm393"`). A
+/// released unit is no target (open collector): nothing.
+#[test]
+fn w3c3_lm393_sinking_output_latches_output_sag_and_a_released_one_none() {
+    let board = |vp: f64| program(5, vec![vsrc(0, 1, 5.0), vsrc(1, 2, vp), vsrc(2, 3, 2.0), res(3, 1, 4, 20.0), lm393(4, 4, 3, 2, 1)]);
+    let r_out = (5.0f64 / (0.016 * 4.0)).clamp(50.0, 1000.0);
+    let v_out = 5.0 * r_out / (20.0 + r_out);
+    for host in HOST_CADENCES {
+        for (vp, sinks) in [(1.0, true), (3.0, false)] {
+            let mut e = Engine::load(&board(vp)).expect("the board loads");
+            let mut t = 0.0;
+            for _ in 0..5 {
+                t = if host > 0.0 { t + host } else { e.next_event_time().min(5e-4).max(t + 1e-6) };
+                e.advance(t).expect("the board advances");
+            }
+            let recs: Vec<f64> = e.records(0).expect("channel 0").to_vec();
+            let sags: Vec<&[f64]> = recs.chunks_exact(7).filter(|r| r[1] == 4.0).collect();
+            if !sinks {
+                assert!(sags.is_empty(), "host {host}: a released output reports no sag: {sags:?}");
+                continue;
+            }
+            assert_eq!(sags.len(), 1, "host {host}: one output_sag, on OUT1: {recs:?}");
+            let r = sags[0];
+            assert_eq!((r[0], r[2], r[6]), (4.0, 0.0, 0.0), "host {host}: device 4, pin 0 (\"1\"), LOW: {r:?}");
+            assert!((r[4] - v_out).abs() <= w0(v_out), "host {host}: value {} V, want {v_out} V", r[4]);
+            assert!((r[5] - 1.5).abs() <= 1e-12, "host {host}: limit {} V, want vil 1.5 V", r[5]);
+        }
+    }
+}
+
+/// W3-C3 item 3: classic's `suppliesConnected` (SE `_icPowerInfo`): an lm393
+/// whose VCC (pin 8) or GND (pin 4) is unwired is unpowered whatever its
+/// supply nodes read: both outputs released (the 10k pull-up reads 5 V), no
+/// `output_sag`, though its inputs ask it to sink. The open pin is on a node
+/// of its own, as compile gives one.
+#[test]
+fn w3c3_lm393_with_an_open_supply_pin_is_unpowered() {
+    for open in [VCC_PIN, GND_PIN] {
+        let mut chip = lm393(4, 4, 3, 2, 1);
+        chip.pins[open] = PinRecord { node: 5, flags: crate::program::PIN_FLAG_OPEN, open_hash: 0, dead_hash: 0 };
+        let p = program(6, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 1.0), vsrc(2, 3, 3.0), res(3, 1, 4, 1e4), chip]);
+        for host in HOST_CADENCES {
+            let mut e = Engine::load(&p).expect("the board loads");
+            let mut t = 0.0;
+            for _ in 0..10 {
+                t = if host > 0.0 { t + host } else { e.next_event_time().min(0.01).max(t + 1e-6) };
+                e.advance(t).expect("the board advances");
+                let o = e.voltages()[4];
+                assert!((o - 5.0).abs() <= w0(5.0), "open pin {open}, host {host}: OUT1 {o} V at {t:e}, want 5 V (released)");
+            }
+            let sags = e.records(0).expect("channel 0").chunks_exact(7).filter(|r| r[1] == 4.0).count();
+            assert_eq!(sags, 0, "open pin {open}, host {host}: no output_sag");
+        }
+    }
+}
+
+/// W3-C4: classic's no-supply-return gating (`_noSupplyReturnIds`): both
+/// supply pins wired, GND only on a 1 kohm resistor whose far leg is loose
+/// (node 5), so compile sets `no_return` 1. IN1+ 1 V < IN1- 3 V would sink
+/// OUT1; the chip is unpowered, so it releases and the pull-up holds OUT1 at
+/// 5 V, with no output_sag. `no_return` 0 reads the supply window as before,
+/// and a value other than 0 or 1 does not load.
+#[test]
+fn w3c4_lm393_with_no_supply_return_is_unpowered() {
+    let board = |flag: f64| {
+        let mut chip = lm393(5, 4, 3, 2, 1);
+        chip.pins[GND_PIN] = pin(5);
+        chip.params[crate::devices::comparator::param::NO_RETURN] = flag;
+        program(7, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 1.0), vsrc(2, 3, 3.0), res(3, 1, 4, 1e4), res(4, 5, 6, 1e3), chip])
+    };
+    for host in HOST_CADENCES {
+        let mut e = Engine::load(&board(1.0)).expect("the board loads");
+        let mut t = 0.0;
+        for _ in 0..10 {
+            t = if host > 0.0 { t + host } else { e.next_event_time().min(0.01).max(t + 1e-6) };
+            e.advance(t).expect("the board advances");
+            let o = e.voltages()[4];
+            assert!((o - 5.0).abs() <= w0(5.0), "host {host}: OUT1 {o} V at {t:e}, want 5 V (released)");
+        }
+        let sags = e.records(0).expect("channel 0").chunks_exact(7).filter(|r| r[1] == 5.0).count();
+        assert_eq!(sags, 0, "host {host}: no output_sag");
+    }
+    assert!(crate::devices::comparator::check(0, &[2.0, 36.0, 0.016, 0.5], &[]).is_err(), "no_return 0.5 is rejected");
+    assert!(crate::devices::comparator::Lm393::from_device(&board(1.0).devices[5]).lo.is_infinite());
+    assert!(crate::devices::comparator::Lm393::from_device(&board(0.0).devices[5]).lo.is_finite());
+}
+
+const VCC_PIN: usize = crate::devices::comparator::VCC;
+const GND_PIN: usize = crate::devices::comparator::GND;
+
+/// W3-C5 item 1 (lm393-power-chatter.test.ts, the 1 kohm board): 9 V through
+/// 1 kohm charges 10 nF on the rail an lm393 sits on, IN1- and OUT1 on the
+/// rail, IN1+ on ground, unit 2's pins open (as compile gives them). At the
+/// power-on level 0.9 vcc_min = 1.8 V (-10 us ln 0.8 = 2.231 us by hand)
+/// unit 1 sinks the rail through 50 ohm (36 mA against the 7.2 mA the
+/// resistor feeds), which takes the rail back under that level; unpowered it
+/// releases. The kernel stamped `R_out` only on an iterate inside its window,
+/// so no Newton converged past the flip at any step: the core stopped at the
+/// floor there (an advance in one call reported the start of the step that
+/// located the flip, 1.27 us). The window is the regime's (`regime_of`,
+/// switching 2 and 3): the core runs on, the rail held at that level.
+/// FLOORFLIP2: the alternation there is the CHATTER run, held on the power
+/// edge (the hold fits switching 2, `Lm393::hold_boundary`).
+#[test]
+fn w3c5_lm393_on_a_rail_that_powers_up_runs_on_at_its_power_on_level() {
+    let mut chip = lm393(3, 2, 2, 0, 2);
+    for (k, n) in [(4usize, 3usize), (5, 4), (6, 5)] {
+        chip.pins[k] = PinRecord { node: n, flags: crate::program::PIN_FLAG_OPEN, open_hash: 0, dead_hash: 0 };
+    }
+    let p = program(6, vec![
+        vsrc(0, 1, 9.0),
+        res(1, 1, 2, 1e3),
+        Device { kind: kinds::CAPACITOR, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-8, 0.0, 0.0], blob: vec![] },
+        chip,
+    ]);
+    let on = -10e-6 * 0.8f64.ln();
+    for host in [20e-6, 1e-5, 1e-6, 1e-7] {
+        REGIME_LOG.with(|l| l.borrow_mut().clear());
+        REGIME_HOLD_LOG.with(|l| l.borrow_mut().clear());
+        let mut e = Engine::load(&p).expect("the board loads");
+        let mut t = 0.0f64;
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        while t < 20e-6 - 1e-15 {
+            t = (t + host).min(20e-6);
+            e.advance(t).unwrap_or_else(|err| panic!("host {host}: the advance to {t:e} s failed at {:e} s: {err:?}", e.time()));
+            let v = e.voltages()[2];
+            if t >= 1.5 * on {
+                (lo, hi) = (lo.min(v), hi.max(v));
+            }
+            // A host instant may fall between a power-on crossing and its
+            // location: within 10 mV of the level.
+            assert!(v <= 1.81, "host {host}: the rail {v} V at {t:e} s passes the power-on level");
+            if t >= 5e-6 {
+                assert!(v >= 1.7, "host {host}: the rail {v} V at {t:e} s falls from the power-on level");
+            }
+        }
+        let flips = REGIME_LOG.with(|l| l.borrow().clone());
+        println!("w3c5 host {host}: the rail after the power-up {lo:.6}-{hi:.6} V, {} flips", flips.len());
+        assert!(flips.len() >= 2, "host {host}: it sinks and releases at the power-on level: {flips:?}");
+        let holds = REGIME_HOLD_LOG.with(|l| l.borrow().clone());
+        assert!(holds.iter().any(|h| h.1 == 3 && h.2.duty > 0.0 && h.2.duty < 1.0 && h.2.regime & h.2.to == 0), "host {host}: the alternation is held: {holds:?}");
+        assert_eq!((flips[0].1, flips[0].2), (3, 1), "host {host}: unit 1 sinks first");
+        assert!((flips[0].0 - on).abs() <= 1e-3 * on, "host {host}: first sinks at {:e} s, want {on:e} s", flips[0].0);
+    }
+}
+
+/// W3-C5 item 3: classic's `rail_ic_power_chatter` for the lm393 on the 1
+/// kohm board above: the chip alternates at its power-on level, which
+/// classic stops at and names (lm393-power-chatter.test.ts). The core runs
+/// on there (the regime's chatter, as a chip's power hold slides) and
+/// latches one record from the power-up the alternation began at: device 3,
+/// code 3, pin -1, since that power-up, the floor 1.8 V, no limit (no bench
+/// supply), aux 0. Fed through 100 ohm (72 mA at 1.8 V against the 36 mA
+/// sink) the chip powers up and stays up: no record.
+#[test]
+fn w3c5_lm393_alternating_at_its_power_on_level_latches_rail_ic_power_chatter_once() {
+    let board = |r: f64| {
+        let mut chip = lm393(3, 2, 2, 0, 2);
+        for (k, n) in [(4usize, 3usize), (5, 4), (6, 5)] {
+            chip.pins[k] = PinRecord { node: n, flags: crate::program::PIN_FLAG_OPEN, open_hash: 0, dead_hash: 0 };
+        }
+        program(6, vec![
+            vsrc(0, 1, 9.0),
+            res(1, 1, 2, r),
+            Device { kind: kinds::CAPACITOR, component_index: 2, pins: vec![pin(2), pin(0)], params: vec![1e-8, 0.0, 0.0], blob: vec![] },
+            chip,
+        ])
+    };
+    let on = -10e-6 * 0.8f64.ln();
+    for host in [20e-6, 1e-6, 1e-7] {
+        for (r, chatters) in [(1e3, true), (100.0, false)] {
+            let mut e = Engine::load(&board(r)).expect("the board loads");
+            let mut t = 0.0f64;
+            while t < 20e-6 - 1e-15 {
+                t = (t + host).min(20e-6);
+                e.advance(t).expect("the board advances");
+            }
+            let recs: Vec<f64> = e.records(1).expect("channel 1").to_vec();
+            if !chatters {
+                assert!(recs.is_empty(), "host {host}, {r} ohm: powered for good, no warning: {recs:?}");
+                continue;
+            }
+            assert_eq!(recs.len(), 7, "host {host}: one record: {recs:?}");
+            assert_eq!((recs[0], recs[1], recs[2], recs[6]), (3.0, 3.0, -1.0, 0.0), "host {host}: {recs:?}");
+            assert!((recs[3] - on).abs() <= 1e-3 * on, "host {host}: since {:e} s, want the power-up at {on:e} s", recs[3]);
+            assert_eq!(recs[4], 0.9 * 2.0, "host {host}: the floor");
+            assert!(recs[5].is_nan(), "host {host}: no limit: {}", recs[5]);
+        }
+    }
 }

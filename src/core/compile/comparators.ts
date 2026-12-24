@@ -12,9 +12,9 @@
  * kernel's `R_out = max(50, min(1000, vS / (4 io_max)))` is classic's
  * `outputResistance`; classic falls back to 50 ohm when `io_max` is absent or
  * not positive, a case no catalog lm393 has, so it is declined here rather
- * than given a sentinel. An open VCC or GND pin is declined: classic reads it
- * as `suppliesConnected` false (unpowered, both outputs released), which the
- * kernel, reading only the two node voltages, does not reproduce.
+ * than given a sentinel. An open VCC or GND pin is compiled with its open
+ * flag (W3-C3): classic reads it as `suppliesConnected` false (unpowered, both
+ * outputs released), and so does the kernel from the flag (W3-C2 declined it).
  *
  * `tl431`: pins `[ref, anode, cathode]` by id (SC:1073-1075); one param, the
  * ambient (classic's `ctx.junctionVt()` is `thermalVoltage(ambient)`), so the
@@ -30,7 +30,7 @@
 import type { SimCircuit } from "../../sim/engine/sim-engine.js";
 import { specsForComponent } from "../../sim/engine/sim-engine.js";
 import type { ProgramPinInput } from "../format.js";
-import { buildPinRecord, corePinKey, isOpenPin, type CoreNodeBuild } from "./topology.js";
+import { buildPinRecord, corePinKey, type CoreNodeBuild } from "./topology.js";
 
 type SimComponent = SimCircuit["components"][number];
 
@@ -52,7 +52,12 @@ function missingPin(component: SimComponent, order: readonly string[]): string |
   return order.find((id) => !ids.has(id));
 }
 
-export function compileLm393(built: CoreNodeBuild, openKeys: ReadonlySet<string>, component: SimComponent): ComparatorCompileResult {
+export function compileLm393(
+  built: CoreNodeBuild,
+  openKeys: ReadonlySet<string>,
+  component: SimComponent,
+  noSupplyReturn = false,
+): ComparatorCompileResult {
   const missing = missingPin(component, LM393_PIN_ORDER);
   if (missing !== undefined) {
     return { ok: false, reason: `malformed:${component.id}:missing-pin-${missing}` };
@@ -67,15 +72,15 @@ export function compileLm393(built: CoreNodeBuild, openKeys: ReadonlySet<string>
   if (!Number.isFinite(ioMax) || ioMax <= 0) {
     return { ok: false, reason: `unsupported-feature:lm393-no-io-max:${component.id}` };
   }
-  for (const supply of ["8", "4"]) {
-    if (isOpenPin(openKeys, built.pinNode, component.id, supply)) {
-      return { ok: false, reason: `unsupported-feature:lm393-open-supply:${component.id}` };
-    }
-  }
+  // W3-C3: an unwired VCC (pin 8) or GND (pin 4) is compiled with its open
+  // flag; the kernel reads it as classic's suppliesConnected false (unpowered,
+  // both outputs released, no output_sag): core/src/devices/comparator.rs
+  // `supply_open`. W3-C2 declined it. W3-C4: both pins wired but no supply return outside the chip (classic's
+  // `_noSupplyReturnIds`, compile/sources.ts noSupplyReturnIds) is the same unpowered chip, carried as param 3.
   return {
     ok: true,
     pins: LM393_PIN_ORDER.map((id) => buildPinRecord(built, openKeys, component.kind, component.id, id)),
-    params: [vccMin, vccMax, ioMax],
+    params: [vccMin, vccMax, ioMax, noSupplyReturn ? 1 : 0],
   };
 }
 

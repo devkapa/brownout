@@ -834,6 +834,11 @@ pub struct Kernel<S: PartitionSolver, E: DeviceEvaluator> {
     /// each node's last move in the run: -1, 1, or 0 for none yet.
     run_before: Vec<f64>,
     run_moves: Vec<i8>,
+    /// FLOORFLIP2: the solver's regime key after the last completed instant
+    /// (`PartitionSolver::regime_key`), and every key the present run has
+    /// been in.
+    last_regime: Option<u64>,
+    run_regimes: std::collections::HashSet<u64>,
     /// Whether the instant in progress handled a live `Rail` event, and any
     /// other event: a `Rail`-only instant progresses only if it moved the
     /// rail ([`NO_PROGRESS_MAX`]).
@@ -908,6 +913,8 @@ impl<S: PartitionSolver + Clone, E: DeviceEvaluator + Clone> Clone for Kernel<S,
             stalled: self.stalled.clone(),
             run_before: self.run_before.clone(),
             run_moves: self.run_moves.clone(),
+            last_regime: self.last_regime,
+            run_regimes: self.run_regimes.clone(),
             instant_rail: self.instant_rail.clone(),
             instant_other: self.instant_other.clone(),
             instant_redrive: self.instant_redrive.clone(),
@@ -990,6 +997,8 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             stalled: 0,
             run_before: Vec::new(),
             run_moves: Vec::new(),
+            last_regime: None,
+            run_regimes: std::collections::HashSet::new(),
             instant_rail: false,
             instant_other: false,
             instant_redrive: false,
@@ -2091,14 +2100,29 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 return Err(e);
             }
             self.close_window(window);
+            let regime = self.solver.regime_key();
             if !in_run {
                 self.stalled = 0;
                 self.run_moves.clear();
+                self.run_regimes.clear();
             } else if self.instant_source {
                 // A source edge turns its node and, after it, whatever it
                 // drives: each node's direction starts afresh from here. The
                 // count stands, so a livelock elsewhere on the board still
                 // accumulates between edges.
+                self.run_moves.iter_mut().for_each(|m| *m = 0);
+            } else if regime != self.last_regime {
+                // FLOORFLIP2: an instant that committed a located flip or
+                // hold is judged by the regime state, not by its nodes: a
+                // state the run has not been in is progress (the stepped
+                // solver locates flips to `regime::H_SUB`, so a board's
+                // legitimate flips can come picoseconds apart and each turns
+                // the node its output drives); a return to one is a cycle's
+                // turn and counts. Each node's direction starts afresh, as
+                // after a source edge: the law changed under it.
+                if regime.is_some_and(|k| self.run_regimes.contains(&k)) {
+                    self.stalled += 1;
+                }
                 self.run_moves.iter_mut().for_each(|m| *m = 0);
             } else if !self.progressed() && !(self.instant_redrive && !self.instant_other && !self.instant_rail) {
                 // An instant that only re-anchored slow drives (W1g ruling
@@ -2107,6 +2131,10 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 // so they cannot make a run of their own.
                 self.stalled += 1;
             }
+            if let Some(k) = regime {
+                self.run_regimes.insert(k);
+            }
+            self.last_regime = regime;
             self.last_instant = t;
             if let Some(r) = reads.as_mut() {
                 r.ran = true;
@@ -3956,6 +3984,9 @@ mod tests {
         static CRAWLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         /// Host steps a crawler's solver was told of (`begin_host_step`).
         static HOST_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// FLOORFLIP2: the crawler's regime key at its `done`-th instant
+        /// (`PartitionSolver::regime_key`); `None`: no regime device.
+        static REGIME_WAVE: std::cell::Cell<Option<fn(u64) -> u64>> = const { std::cell::Cell::new(None) };
     }
     fn crawled() -> u64 {
         CRAWLED.with(|c| c.get())
@@ -4010,6 +4041,9 @@ mod tests {
         }
         fn rail_node(&self) -> Option<usize> {
             self.rail.then_some(0)
+        }
+        fn regime_key(&self) -> Option<u64> {
+            REGIME_WAVE.with(|r| r.get()).map(|f| f(self.done))
         }
         fn take_scheduled(&mut self) -> Vec<(f64, EventKind)> {
             std::mem::take(&mut self.scheduled)
@@ -4373,6 +4407,39 @@ mod tests {
         let mut k = waver(|n| [4.99, n as f64 * 1e-11], false);
         k.advance(1e-3 + 5e-10).unwrap();
         assert!(k.solver.done > 9 * NO_PROGRESS_MAX as u64, "{}", k.solver.done);
+    }
+
+    #[test]
+    fn located_flips_picoseconds_apart_are_progress_and_a_regime_cycle_or_a_stall_still_declines() {
+        // FLOORFLIP2: the stepped solver locates a flip to `regime::H_SUB`
+        // (10 ps), so a board's flips can come 10-30 ps apart, each turning
+        // the node its output drives. An instant that reached a regime state
+        // the run has not been in progressed, whatever its nodes did.
+        struct Wave;
+        impl Drop for Wave {
+            fn drop(&mut self) {
+                REGIME_WAVE.with(|r| r.set(None));
+            }
+        }
+        let _reset = Wave;
+        let turning = |n: u64| [(n % 2) as f64, 0.0];
+        REGIME_WAVE.with(|r| r.set(Some(|n| n)));
+        let mut k = waver(turning, false);
+        k.advance(1e-3 + 5e-10).unwrap();
+        assert!(k.solver.done > 9 * NO_PROGRESS_MAX as u64, "{}", k.solver.done);
+        // A cycle of regime states (a chatter no hold takes) flips back at
+        // every instant: each return to a state the run was in counts, from
+        // the third instant on.
+        REGIME_WAVE.with(|r| r.set(Some(|n| n % 2)));
+        let mut k = waver(turning, false);
+        assert_eq!(k.advance(T_END).unwrap_err(), KernelError::SolveFailed(crate::rails::loop_unsettled()));
+        assert_eq!(k.solver.done, NO_PROGRESS_MAX as u64 + 2);
+        // A stall with a regime device that does not flip is judged by its
+        // nodes, as before: a crawl that moves nothing counts every instant.
+        REGIME_WAVE.with(|r| r.set(Some(|_| 7)));
+        let mut k = waver(|_| [4.99, 0.0833], false);
+        assert_eq!(k.advance(T_END).unwrap_err(), KernelError::SolveFailed(crate::rails::loop_unsettled()));
+        assert_eq!(k.solver.done, NO_PROGRESS_MAX as u64 + 1);
     }
 
     #[test]

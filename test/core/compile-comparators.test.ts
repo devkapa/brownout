@@ -6,8 +6,10 @@
  * core/src/kinds.rs (comparator.rs, shunt_ref.rs).
  */
 import { afterEach, describe, expect, it } from "vitest";
-import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { compileCircuit } from "../../src/core/compile/index.js";
+import { findSectionAnchors, noSupplyReturnIds } from "../../src/core/compile/sources.js";
+import { buildCoreNodes } from "../../src/core/compile/topology.js";
 import { decodeProgram } from "../../src/core/format.js";
 import { CORE_IMPLEMENTED_KINDS, CORE_KIND_CODES } from "../../src/core/kinds.js";
 import { resetPartLibrary } from "../../src/parts/part-library.js";
@@ -85,17 +87,80 @@ describe("compileLm393", () => {
     expect(r.kindCode).toBe(44);
     expect(r.pins).toHaveLength(8);
     expect(r.blob).toEqual([]);
-    expect(r.params).toEqual([2, 36, 0.016]);
+    expect(r.params).toEqual([2, 36, 0.016, 0]);
     // OUT1 = rp.b, GND (pin 4) = the datum, VCC (pin 8) = v1.pos.
     expect(r.pins[3]).toBe(0);
     expect(r.pins[7]).not.toBe(0);
     expect(r.pins[0]).not.toBe(r.pins[7]);
   });
 
-  it("declines an open supply pin (classic reads it as unpowered)", () => {
-    expect(reasons(lm393Circuit({ openVcc: true }))).toContain("unsupported-feature:lm393-open-supply:u1");
+  it("compiles an open supply pin with its open flag (W3-C3: the kernel reads it as classic's unpowered chip)", () => {
+    expect(reasons(lm393Circuit({ openVcc: true }))).toEqual([]);
+    const result = compileCircuit(lm393Circuit({ openVcc: true }));
+    if (!result.ok) throw new Error("declined");
+    const index = lm393Circuit({ openVcc: true }).components.findIndex((c) => c.id === "u1");
+    const device = decodeProgram(result.compiled.program).devices.find((d) => d.componentIndex === index)!;
+    expect(device.pins[7]!.open).toBe(true);
+    expect(device.pins[3]!.open).toBe(false);
+  });
+
+  it("carries classic's no-supply-return verdict as param 3 and leaves the chip out of the section union (W3-C4)", () => {
+    const circuit = noReturnCircuit(false);
+    expect(record(circuit, "u1").params).toEqual([2, 36, 0.016, 1]);
+    expect(record(noReturnCircuit(true), "u1").params).toEqual([2, 36, 0.016, 0]);
+    // Classic anchors the loose island (pin 4 and rg) and unit 2's three unwired pins (5, 6, 7) each on their own;
+    // joined through the chip they would have none.
+    const result = compileCircuit(circuit);
+    if (!result.ok) throw new Error("declined");
+    expect(result.compiled.devices.filter((d) => d.kind === "section_anchor")).toHaveLength(4);
+    const withReturn = compileCircuit(noReturnCircuit(true));
+    if (!withReturn.ok) throw new Error("declined");
+    expect(withReturn.compiled.devices.filter((d) => d.kind === "section_anchor")).toHaveLength(0);
+  });
+
+  it("noSupplyReturnIds and the section anchors are classic's, chains of gated chips included", () => {
+    const boards: SimCircuit[] = [lm393Circuit(), lm393Circuit({ openVcc: true }), noReturnCircuit(false), noReturnCircuit(true), chainCircuit(false), chainCircuit(true)];
+    for (const circuit of boards) {
+      const engine = new SimEngine();
+      engine.load(circuit);
+      const internals = engine as unknown as { _noSupplyReturnIds: ReadonlySet<string>; _isolatedSectionAnchorRows: readonly number[] };
+      const built = buildCoreNodes(circuit);
+      expect([...noSupplyReturnIds(circuit, built)].sort()).toEqual([...internals._noSupplyReturnIds].sort());
+      // Classic's anchor row r is core node r + 1 (compile/sources.ts findSectionAnchors). Equal unless a waiting part
+      // is of a kind the core does not gate (chainCircuit(false)'s 74LS00 still joins: NO_RETURN_GATED_KINDS).
+      const ungatedWaiting = [...internals._noSupplyReturnIds].some((id) => circuit.components.find((c) => c.id === id)?.kind !== "lm393");
+      if (ungatedWaiting) continue;
+      expect(findSectionAnchors(circuit, built).map((a) => a.node)).toEqual([...internals._isolatedSectionAnchorRows].map((r) => r + 1).sort((a, b) => a - b));
+    }
+    expect([...noSupplyReturnIds(chainCircuit(false), buildCoreNodes(chainCircuit(false)))].sort()).toEqual(["g1", "u1"]);
+    expect([...noSupplyReturnIds(chainCircuit(true), buildCoreNodes(chainCircuit(true)))]).toEqual([]);
   });
 });
+
+/** wave4's no-return case: VCC on the 5 V rail, GND (pin 4) only on rg, whose far leg is loose unless `returned`. */
+function noReturnCircuit(returned: boolean): SimCircuit {
+  const circuit = lm393Circuit();
+  circuit.components.push(res("rg", 1000));
+  circuit.wires = circuit.wires.filter((x) => !(x.to_component === "u1" && x.to_pin === "4"));
+  circuit.wires.push(w("u1", "4", "rg", "a"));
+  if (returned) circuit.wires.push(w("rg", "b", "v1", "neg"));
+  return circuit;
+}
+
+/**
+ * A chain: the lm393's GND reaches the rail's return only through a 74LS00 (its input 1a), whose own gnd is on the
+ * rail's return and whose vcc is on rg. With rg's far leg on the rail the 74LS00 joins, and on the next pass the lm393
+ * (earlier in circuit order) joins through it; with that leg loose both wait.
+ */
+function chainCircuit(returned: boolean): SimCircuit {
+  const circuit = noReturnCircuit(false);
+  const pins = ["1a", "1b", "1y", "2a", "2b", "2y", "gnd", "3y", "3a", "3b", "4y", "4a", "4b", "vcc"];
+  circuit.components.push({ id: "g1", kind: "74ls00", pins: pins.map((id) => ({ id })), params: {} });
+  circuit.wires = circuit.wires.filter((x) => !(x.from_component === "u1" && x.from_pin === "4"));
+  circuit.wires.push(w("u1", "4", "g1", "1a"), w("g1", "gnd", "v1", "neg"), w("g1", "vcc", "rg", "a"));
+  if (returned) circuit.wires.push(w("rg", "b", "v1", "pos"));
+  return circuit;
+}
 
 describe("compileTl431", () => {
   it("emits [ref, anode, cathode] and the load-time ambient", () => {

@@ -372,6 +372,61 @@ describe("LM393 — unpowered: output released (hi-Z), no sink", () => {
   });
 });
 
+// ─── LM393 — no supply return → unpowered ────────────────────────────────────
+
+describe("LM393 — supply wired with no return path: unpowered, output released", () => {
+  /**
+   * VCC (pin 8) on the 5 V rail; GND (pin 4) wired, but only to a resistor
+   * whose far leg is loose, so the chip's supply has no return outside the
+   * chip itself. Both pins are wired (neither is open), yet classic reads the
+   * chip unpowered: _compileIsolatedSectionAnchors leaves it waiting for a
+   * supply return (_noSupplyReturnIds), and _icPowerInfo's suppliesConnected
+   * is false. IN1+ (1 V) < IN1- (3 V) would sink OUT1 if powered; unpowered
+   * it releases, so the 10 kOhm pull-up holds OUT1 at the rail: 5 V.
+   */
+  function noReturn(gndToRail: boolean): SimCircuit {
+    return {
+      components: [
+        { id: "vext", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5 } },
+        { id: "rpu", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 10000 } },
+        { id: "rg", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } },
+        { id: "vp", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 1.0 } },
+        { id: "vm", kind: "voltage_source", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 3.0 } },
+        { id: "cmp", kind: "lm393", pins: [
+          { id: "1" }, { id: "2" }, { id: "3" }, { id: "4" },
+          { id: "5" }, { id: "6" }, { id: "7" }, { id: "8" },
+        ], params: {} },
+      ],
+      wires: [
+        { from_component: "vext", from_pin: "pos", to_component: "cmp", to_pin: "8" },
+        { from_component: "cmp", from_pin: "4", to_component: "rg", to_pin: "a" },
+        ...(gndToRail ? [{ from_component: "rg", from_pin: "b", to_component: "vext", to_pin: "neg" }] : []),
+        { from_component: "vp", from_pin: "pos", to_component: "cmp", to_pin: "3" },
+        { from_component: "vp", from_pin: "neg", to_component: "vext", to_pin: "neg" },
+        { from_component: "vm", from_pin: "pos", to_component: "cmp", to_pin: "2" },
+        { from_component: "vm", from_pin: "neg", to_component: "vext", to_pin: "neg" },
+        { from_component: "vext", from_pin: "pos", to_component: "rpu", to_pin: "a" },
+        { from_component: "rpu", from_pin: "b", to_component: "cmp", to_pin: "1" },
+      ],
+    };
+  }
+
+  it("an LM393 whose GND reaches only a loose resistor leg releases OUT1 to its pull-up", () => {
+    const eng = runEngine(noReturn(false));
+    expect(eng.lastConverged).toBe(true);
+    expect(netVoltage(eng, "cmp", "1")).toBeGreaterThan(4.99);
+  });
+
+  it("the same LM393 with the resistor's far leg on the rail's return sinks OUT1", () => {
+    // Control: the return exists (1 kOhm to 0 V), so the chip is powered and
+    // sinks: R_out = max(50, min(1000, vS / (4 io_max))) with io_max 16 mA, in
+    // series with rg. OUT1 = 5 (R_out + 1000) / (10000 + R_out + 1000) < 1 V.
+    const eng = runEngine(noReturn(true));
+    expect(eng.lastConverged).toBe(true);
+    expect(netVoltage(eng, "cmp", "1")).toBeLessThan(1);
+  });
+});
+
 // ─── TL431 — canonical adjustable shunt (R1=R2=10k) ──────────────────────────
 
 describe("TL431 — adjustable shunt regulator Vout = Vref*(1+R1/R2)", () => {

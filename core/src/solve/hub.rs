@@ -224,6 +224,11 @@ pub(super) struct ExactHub {
     pub t_last: f64,
     pub held: f64,
     pub w_saved: Option<(Regime, crate::devices::battery::BatteryState, f64, f64)>,
+    /// FLOORFLIP3: the supply-gated regime devices (the lm393) whose VCC pin
+    /// is the rail node itself, ascending: the ones a bench supply in CC
+    /// names its limit for (classic's `_latchPowerChatter` reads the chip's
+    /// vcc net); one fed through a series part is not here.
+    pub vcc_fed: Vec<u32>,
 }
 
 impl ExactHub {
@@ -669,7 +674,8 @@ impl PartitionedSolver {
                 HubKind::Battery(m) => crate::devices::battery::BatteryState::initial(m),
                 HubKind::Psu { .. } => crate::devices::battery::BatteryState { soc: 1.0, discharged: 0.0, rejected: 0.0 },
             };
-            self.exact = Some(Box::new(ExactHub { node: t.rail, device: t.device, kind, partition, local, reg: Regime::Cv, battery, t_last: start, held: 0.0, w_saved: None }));
+            let vcc_fed = (0..program.devices.len()).filter(|&d| crate::devices::comparator::supply_node(&program.devices[d]) == Some(t.rail)).map(|d| d as u32).collect();
+            self.exact = Some(Box::new(ExactHub { node: t.rail, device: t.device, kind, partition, local, reg: Regime::Cv, battery, t_last: start, held: 0.0, w_saved: None, vcc_fed }));
             self.push_exact_stamp();
             return;
         }
@@ -5267,6 +5273,7 @@ impl crate::snapshot::HeapBytes for ExactHub {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.t_last, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.w_saved, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vcc_fed, w); }
         n
     }
 }

@@ -4,14 +4,15 @@
 //!
 //! Record (kind `kinds::LM393`): eight positional pins in catalog order
 //! `1..8` = `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC`; params
-//! `[vcc_min, vcc_max, io_max]` (the catalog's `vcc_range` and `io_max`,
-//! classic's `icPowerInfo` window `[min 0.9, max 1.1]` and its sink
-//! `R_out = max(50, min(1000, vSupply / (io_max 4)))`).
+//! `[vcc_min, vcc_max, io_max, no_return]` (the catalog's `vcc_range` and
+//! `io_max`, classic's `icPowerInfo` window `[min 0.9, max 1.1]` and its sink
+//! `R_out = max(50, min(1000, vSupply / (io_max 4)))`; W3-C4: `no_return` 1
+//! when classic's `_noSupplyReturnIds` holds the chip, else 0).
 //!
 //! Regime: bit `u` set = unit `u + 1` SINKING (classic `outN = 0`); regime 0
 //! (both released) is classic's `NaN` start. The held regime stamps `R_out`
-//! from each sinking unit's output to GND while the iterate is powered, and
-//! nothing otherwise (classic's stamp returns when `!powered`). `regime_of` is
+//! from each sinking unit's output to GND (classic's stamp returns when
+//! `!powered`: here the window is the regime's, see `eval`). `regime_of` is
 //! classic's `commitState`: unpowered releases both; else `d > +1 mV`
 //! releases, `d < -1 mV` sinks, inside the band keeps. The framework locates
 //! the crossing and commits there (Q-W3-52: zero delay, where classic lags
@@ -37,7 +38,10 @@ pub mod param {
     pub const VCC_MIN: usize = 0;
     pub const VCC_MAX: usize = 1;
     pub const IO_MAX: usize = 2;
-    pub const COUNT: usize = 3;
+    /// W3-C4: 1 when the chip's supply has no return outside itself
+    /// (classic's `_noSupplyReturnIds`, compile/sources.ts), else 0.
+    pub const NO_RETURN: usize = 3;
+    pub const COUNT: usize = 4;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,6 +54,20 @@ pub(crate) struct Lm393 {
 impl Lm393 {
     pub(crate) fn from_params(p: &[f64]) -> Self {
         Lm393 { lo: p[param::VCC_MIN] * 0.9, hi: p[param::VCC_MAX] * 1.1, io4: p[param::IO_MAX] * 4.0 }
+    }
+
+    /// W3-C3: classic's `suppliesConnected` (`_icPowerInfo`, SE:7010): an
+    /// unwired VCC or GND pin (`PIN_FLAG_OPEN` on its record) leaves the chip
+    /// unpowered whatever its supply nodes read, so its window starts at
+    /// `+inf`: it stamps nothing and releases both units. W3-C4: so does a
+    /// supply with no return outside the chip (`param::NO_RETURN`, classic's
+    /// `_noSupplyReturnIds` in the same `suppliesConnected`).
+    pub(crate) fn from_device(d: &crate::program::Device) -> Self {
+        let mut k = Self::from_params(&d.params);
+        if supply_open(d) {
+            k.lo = f64::INFINITY;
+        }
+        k
     }
 
     fn powered(&self, vs: f64) -> bool {
@@ -90,8 +108,14 @@ impl DeviceKernel for Lm393 {
     const REGIMES: u8 = 4;
     type State = ();
     fn eval(&self, v: &[f64], _st: &(), regime: u8, want: Want, out: &mut Eval) {
+        // W3-C5: no per-iterate power gate. The window is the regime's:
+        // `regime_of` releases both units unpowered and switching 2 and 3
+        // locate its edges, so a sinking regime is a powered one. Gated per
+        // iterate, a unit whose own sink takes its supply under the power-on
+        // level alternated inside one Newton at every step size, and the core
+        // stopped at the floor on a plain power-up (lm393-power-chatter).
         let vs = v[VCC] - v[GND];
-        if regime == 0 || !self.powered(vs) {
+        if regime == 0 {
             return;
         }
         let (r, dr) = self.r_out(vs);
@@ -137,19 +161,63 @@ impl DeviceKernel for Lm393 {
         out[2] = vs - self.lo;
         out[3] = self.hi - vs;
     }
+    /// FLOORFLIP2: a hold between two powered regimes sits on the input
+    /// band of the unit they differ in; one between a sinking regime and 0
+    /// on that unit's band or on the power edge (`switching` 2 or 3),
+    /// whichever is nearer (regime 0 is both "released" and "unpowered").
+    /// A unit held on its band sits at `d = +-HYST`, where `unit_of` keeps
+    /// either side, so the law cannot tell them apart; the distances can:
+    /// the hold's own is driven to 0.
+    fn hold_boundary(&self, v: &[f64], st: &(), from: u8, to: u8) -> usize {
+        let diff = from ^ to;
+        if from != 0 && to != 0 {
+            return diff.trailing_zeros().min(1) as usize;
+        }
+        let mut d = [0.0; 4];
+        self.switching(v, st, from, &mut d);
+        let mut best = diff.trailing_zeros().min(1) as usize;
+        for k in (0..2).filter(|&u| diff & (1 << u) != 0).chain([2, 3]) {
+            if d[k].abs() < d[best].abs() {
+                best = k;
+            }
+        }
+        best
+    }
+    fn supply_edge(&self) -> Option<usize> {
+        self.lo.is_finite().then_some(2)
+    }
+    fn supply_floor(&self, v: &[f64]) -> Option<(f64, f64)> {
+        self.lo.is_finite().then(|| (v[VCC] - v[GND], self.lo))
+    }
     fn element_current(&self, _v: &[f64], e: &Eval) -> f64 {
         // Unit 1 only, positive into OUT1 (Q-W3-56).
         e.i[OUT1]
     }
 }
 
+/// FLOORFLIP3: the node an lm393 record's VCC pin sits on; `None` for any
+/// other kind (the lm393 is the only supply-gated regime kind).
+pub(crate) fn supply_node(d: &crate::program::Device) -> Option<usize> {
+    (d.kind == crate::kinds::LM393).then(|| d.pins.get(VCC).map(|r| r.node)).flatten()
+}
+
 /// The reader's check: finite, ordered window, positive `io_max`.
+/// W3-C3: whether the record's VCC or GND pin is unwired, or (W3-C4) its
+/// supply has no return outside the chip: classic's `suppliesConnected` false.
+pub(crate) fn supply_open(d: &crate::program::Device) -> bool {
+    d.params.get(param::NO_RETURN).is_some_and(|&f| f != 0.0)
+        || [VCC, GND].iter().any(|&p| d.pins.get(p).is_some_and(|r| r.flags & crate::program::PIN_FLAG_OPEN != 0))
+}
+
 pub fn check(_: usize, p: &[f64], _: &[f64]) -> Result<(), String> {
     if !(p[param::VCC_MIN].is_finite() && p[param::VCC_MAX].is_finite() && p[param::VCC_MIN] > 0.0 && p[param::VCC_MAX] >= p[param::VCC_MIN]) {
         return Err(format!("params[{}..{}]: vcc range {:?} is not a finite positive window", param::VCC_MIN, param::VCC_MAX + 1, &p[..2]));
     }
     if !(p[param::IO_MAX].is_finite() && p[param::IO_MAX] > 0.0) {
         return Err(format!("params[{}]: io_max {} is not finite and positive", param::IO_MAX, p[param::IO_MAX]));
+    }
+    if p[param::NO_RETURN] != 0.0 && p[param::NO_RETURN] != 1.0 {
+        return Err(format!("params[{}]: no_return {} is not 0 or 1", param::NO_RETURN, p[param::NO_RETURN]));
     }
     Ok(())
 }

@@ -117,6 +117,17 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     }
     /// One signed distance per regime boundary, for the crossing search.
     fn switching(&self, _v: &[f64], _st: &Self::State, _regime: u8, _out: &mut [f64]) {}
+    /// FLOORFLIP2: the [`Self::switching`] slot (in regime `from`) that a
+    /// hold between `from` and `to` sits on, the one its fit drives to 0.
+    /// The first by default (a kind with one boundary).
+    fn hold_boundary(&self, _v: &[f64], _st: &Self::State, _from: u8, _to: u8) -> usize {
+        0
+    }
+    /// FLOORFLIP2: the [`Self::switching`] slot of the power-on level
+    /// ([`Self::supply_floor`]), for a supply-gated kind; `None` otherwise.
+    fn supply_edge(&self) -> Option<usize> {
+        None
+    }
     fn commit(&self, _v: &[f64], _st: &mut Self::State, _regime: u8) {}
     /// `k` with `|f''| <= k |f'|` (the hub's curvature band); `None` keeps
     /// `NARROWEST_BAND` (R120 question 9 (a)).
@@ -151,6 +162,13 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// evaluation there. Takes `v` beside the design's `e`: a junction's
     /// `elementI` excludes the GMIN its terminal current carries.
     fn element_current(&self, v: &[f64], e: &Eval) -> f64;
+    /// W3-C5: a supply-gated regime kind's supply (`vcc - gnd`) at `v` and
+    /// its power-on level (classic's `_icPowerInfo` floor), for the
+    /// power-edge chatter (`rail_ic_power_chatter`); `None` for a kind with
+    /// no supply window, or one that can never power up.
+    fn supply_floor(&self, _v: &[f64]) -> Option<(f64, f64)> {
+        None
+    }
     /// Its charge network's topology, voltage-free (N8 item 3): whether a
     /// capacitance can couple terminal `t` to terminal `u > t` (`None`: to
     /// the datum, a row of `C` that does not sum to zero) at some voltage. A
@@ -584,13 +602,30 @@ impl<K: DeviceKernel> Placed<K> {
         self.k.switching(&v[..K::T], &self.state, self.regime, out);
     }
 
-    /// W3-G2: the first boundary distance at `x` whatever the hold (the
-    /// hold's fit drives it to 0).
-    pub(crate) fn distance_at(&self, x: &[f64], bnd: &Bnd) -> f64 {
+    /// FLOORFLIP2: whether a hold `from` -> `to` at `x` sits on the
+    /// power-on level ([`DeviceKernel::supply_edge`]): the chip alternating
+    /// at its power edge, held.
+    pub(crate) fn holds_supply_edge(&self, x: &[f64], bnd: &Bnd, from: u8, to: u8) -> bool {
+        let v = self.voltages(x, bnd);
+        self.k.supply_edge().is_some_and(|k| k == self.k.hold_boundary(&v[..K::T], &self.state, from, to))
+    }
+
+    /// W3-C5: [`DeviceKernel::supply_floor`] at the iterate `x`.
+    pub(crate) fn supply_floor_at(&self, x: &[f64], bnd: &Bnd) -> Option<(f64, f64)> {
+        let v = self.voltages(x, bnd);
+        self.k.supply_floor(&v[..K::T])
+    }
+
+    /// W3-G2: the boundary distance of a hold `from` -> `to` at `x`
+    /// whatever the duty (the hold's fit drives it to 0). FLOORFLIP2: the
+    /// slot the kind names ([`DeviceKernel::hold_boundary`]); the first
+    /// slot read the lm393's unit 1 input for a hold at its power edge,
+    /// which no duty moves, so every such hold was released at once.
+    pub(crate) fn distance_at(&self, x: &[f64], bnd: &Bnd, from: u8, to: u8) -> f64 {
         let v = self.voltages(x, bnd);
         let mut out = [0.0; SWITCHING_MAX];
-        self.k.switching(&v[..K::T], &self.state, self.regime, &mut out);
-        out[0]
+        self.k.switching(&v[..K::T], &self.state, from, &mut out);
+        out[self.k.hold_boundary(&v[..K::T], &self.state, from, to)]
     }
 
     /// W3-G: the regime the law takes at the iterate `x` from the held one
@@ -1886,14 +1921,41 @@ impl KernelSet {
         });
     }
 
-    /// W3-G2: regime device `device`'s first boundary distance at `x` and
-    /// the regime its law takes there from `from`.
-    pub(crate) fn distance_of(&self, device: u32, x: &[f64], bnd: &Bnd, from: u8) -> Option<(f64, u8)> {
+    /// W3-G2: regime device `device`'s distance at `x` to the boundary its
+    /// hold `h` sits on (FLOORFLIP2: [`DeviceKernel::hold_boundary`]) and the
+    /// regime its law takes there from `h.regime`.
+    pub(crate) fn distance_of(&self, device: u32, x: &[f64], bnd: &Bnd, h: crate::solve::regime::Held) -> Option<(f64, u8)> {
         #[allow(unused_mut)]
         let mut out = None;
         for_each_kernel!(self, p => {
             if is_regime(p) && p.device == device {
-                out = Some((p.distance_at(x, bnd), p.regime_from(x, bnd, from)));
+                out = Some((p.distance_at(x, bnd, h.regime, h.to), p.regime_from(x, bnd, h.regime)));
+            }
+        });
+        out
+    }
+
+    /// FLOORFLIP2: whether regime device `device`'s hold `h` at `x` sits on
+    /// its power-on level.
+    pub(crate) fn holds_supply_edge_of(&self, device: u32, x: &[f64], bnd: &Bnd, h: crate::solve::regime::Held) -> bool {
+        #[allow(unused_mut)]
+        let mut out = false;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = p.holds_supply_edge(x, bnd, h.regime, h.to);
+            }
+        });
+        out
+    }
+
+    /// W3-C5: regime device `device`'s supply and power-on level at `x`
+    /// ([`DeviceKernel::supply_floor`]).
+    pub(crate) fn supply_floor_of(&self, device: u32, x: &[f64], bnd: &Bnd) -> Option<(f64, f64)> {
+        #[allow(unused_mut)]
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.device == device {
+                out = p.supply_floor_at(x, bnd);
             }
         });
         out
@@ -2015,7 +2077,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestClamp) => v.test_clamps.push(Placed::new(d, device, TestClamp::from_params(&device.params), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestComparator) => v.test_comparators.push(Placed::new(d, device, TestComparator::from_params(&device.params), &resolve)),
-                Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_params(&device.params), &resolve)),
+                Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_device(device), &resolve)),
                 Some(KernelFamily::Tl431) => v.tl431.push(Placed::new(d, device, Tl431::from_params(&device.params), &resolve)),
                 Some(KernelFamily::OpAmp) => v.opamp.push(Placed::new(d, device, OpAmp::from_params(device.kind, &device.params), &resolve)),
                 None => {}

@@ -34,6 +34,19 @@ pub(crate) const LAND: f64 = 1e-3;
 /// needs a second, tiny step to cross).
 pub(crate) const OVERSHOOT: f64 = 5e-4;
 
+/// FLOORFLIP (R174): a crossing nearer a step's start than the floor step
+/// (`h_floor`, the stepped solver's `2 H_MIN`) is located inside it: the
+/// step is cut this far past the secant estimate (a sliver under `H_MIN`,
+/// as a watch's crossing refinement lands one), and that trial lands
+/// wherever the crossing falls in it. Cutting to the floor step instead
+/// flipped the regime at that step's end, up to 20 ns late (40 mV at 2e6
+/// V/s), and a floor step planned after a flip (`H_MIN`) landed its
+/// crossing at its end. The margin covers the secant's error over the
+/// sliver (a cut short of the crossing commits a step without the flip,
+/// which breaks a chatter's run of flips at consecutive commits); a flip is
+/// at most about this late.
+pub(crate) const H_SUB: f64 = 1e-11;
+
 /// W3-G2: at most this many flips at one instant (the landing trial's end
 /// re-solved under each), D-K 1.5's "at most 8 flips"; past it the devices
 /// still proposing ping-pong and are held ([`Held::duty`]).
@@ -111,7 +124,16 @@ pub(crate) struct Fit<R> {
 /// capacitor's that the step was too short to bring back); past it too,
 /// the hold is released into that side. The others are fitted again
 /// without it. `root` is that keeping duty, where the release is located.
-pub(crate) fn fit_holds<R, E>(w0: &[f64], still: &[f64], mut eval: impl FnMut(&[f64], &[Option<bool>]) -> Result<(Vec<f64>, R), E>) -> Result<Fit<R>, E> {
+///
+/// FLOORFLIP2: with `release` false (the flip instant's fit, `SEED_H` with
+/// the charges held) a root past `[0, 1]` neither saturates nor releases:
+/// the hold keeps its duty `w0`, as one under [`GAIN_MIN`] does. The
+/// instant cannot move a capacitor's boundary, whatever its gain over
+/// `SEED_H` (3.6e-6 V per unit duty for the lm393 sinking a bench supply's
+/// 10 nF rail, over `GAIN_MIN`), and the next trial's located crossing
+/// releases a hold (`regime_instant`); released here, each CHATTER hold of
+/// that rail flipped instead, every 20 ps.
+pub(crate) fn fit_holds<R, E>(w0: &[f64], still: &[f64], release: bool, mut eval: impl FnMut(&[f64], &[Option<bool>]) -> Result<(Vec<f64>, R), E>) -> Result<Fit<R>, E> {
     const EPS: f64 = 1e-9;
     let k = w0.len();
     let mut w: Vec<f64> = w0.iter().map(|x| x.clamp(0.0, 1.0)).collect();
@@ -187,6 +209,11 @@ pub(crate) fn fit_holds<R, E>(w0: &[f64], still: &[f64], mut eval: impl FnMut(&[
             return Ok(Fit { w, root, released, r });
         }
         for j in out {
+            if !release {
+                fixed[j] = true;
+                w[j] = w0[j].clamp(0.0, 1.0);
+                continue;
+            }
             if inside(keep[j]) {
                 fixed[j] = true;
             } else {
@@ -254,8 +281,10 @@ pub(crate) fn crossing_fraction(d0: f64, d1: f64) -> Option<f64> {
 
 /// Reads the distances at a step's start `d0` and end `d1` (one entry per
 /// boundary, the same layout) for a trial of length `h`: [`Crossing::Cut`]
-/// at the earliest crossing (not under `h_floor`) unless it is in the last
-/// `LAND` share, the step is at `h_floor` or `cuts` reached [`REGIME_CUTS`].
+/// at the earliest crossing (one under `h_floor` from the start, or in a
+/// trial no longer than `h_floor`, [`H_SUB`] past it) unless it is in the
+/// last `LAND` share or within `H_SUB` of the end, or `cuts` reached
+/// [`REGIME_CUTS`].
 pub(crate) fn classify(d0: &[f64], d1: &[f64], h: f64, h_floor: f64, cuts: u32) -> Crossing {
     debug_assert_eq!(d0.len(), d1.len(), "one distance per boundary at each end");
     let earliest = d0.iter().zip(d1).filter_map(|(&a, &b)| crossing_fraction(a, b)).fold(f64::INFINITY, f64::min);
@@ -263,14 +292,20 @@ pub(crate) fn classify(d0: &[f64], d1: &[f64], h: f64, h_floor: f64, cuts: u32) 
         return Crossing::None;
     }
     let f = (earliest * (1.0 + OVERSHOOT)).min(1.0);
-    // W3-G3: a crossing nearer the start than the floor step cuts to the
+    // W3-G3: a crossing nearer the start than the floor step cut to the
     // floor (W3-G landed the whole step there: a flip back right after a
-    // flip, the chatter's, went a whole host step unlocated).
-    if earliest >= 1.0 - LAND || cuts >= REGIME_CUTS || h <= h_floor * (1.0 + 1e-9) {
-        Crossing::Landed
-    } else {
-        Crossing::Cut(f.max(h_floor / h))
+    // flip, the chatter's, went a whole host step unlocated). FLOORFLIP: it
+    // cuts to the crossing itself, `H_SUB` past it, as does a trial no
+    // longer than the floor step (a floor step planned after a flip landed
+    // its crossing at its end); a crossing within `H_SUB` of the end lands.
+    if earliest >= 1.0 - LAND || (1.0 - earliest) * h <= H_SUB || cuts >= REGIME_CUTS {
+        return Crossing::Landed;
     }
+    if earliest * h < h_floor || h <= h_floor * (1.0 + 1e-9) {
+        let cut = earliest * (1.0 + OVERSHOOT) + H_SUB / h;
+        return if cut < 1.0 { Crossing::Cut(cut) } else { Crossing::Landed };
+    }
+    Crossing::Cut(f)
 }
 
 /// The partition's committed and pending regimes, as a journal entry and a
@@ -283,6 +318,27 @@ pub(crate) struct RegimeRecord {
     pub pending: Vec<(u32, Held)>,
     /// W3-G3: each device's last flip (the chatter detector's streaks).
     pub chatter: Vec<Chatter>,
+    /// W3-C5: the pending trial's power-edge flips (`Partition::pend_power`).
+    pub pend_power: Vec<(u32, bool, f64)>,
+    /// W3-C5: each supply-gated device's power edge (`PowerEdge`).
+    pub power: Vec<PowerEdge>,
+}
+
+/// W3-C5: a supply-gated regime device's power edge (classic's
+/// `rail_ic_power_chatter`, SUPPLY_GATED_KINDS): `on` the commit that last
+/// took it from released to a sinking regime, `starved` whether a release
+/// since read its supply under its power-on level `floor` (its own draw, or
+/// another's, took the supply out of its window), and `since` the power-up a starved release followed, when a power-up follows it
+/// in turn: the chip alternates at its power edge, which classic stops at
+/// and warns of. `since` (`None` until then) stays until a flip that is not
+/// a starved release.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PowerEdge {
+    pub device: u32,
+    pub on: f64,
+    pub starved: bool,
+    pub since: Option<f64>,
+    pub floor: f64,
 }
 
 #[cfg(test)]
@@ -299,7 +355,15 @@ mod tests {
         assert_eq!(classify(&[-1.0], &[1.0], 1e-3, 1e-12, REGIME_CUTS), Crossing::Landed, "out of cuts");
         assert_eq!(classify(&[-1.0], &[1.0], 1e-11, 1e-11, 0), Crossing::Landed, "at the floor");
         assert_eq!(classify(&[1.0], &[2.0], 1e-3, 1e-12, 0), Crossing::None);
-        assert_eq!(classify(&[-1e-6], &[1.0], 1e-6, 1e-8, 0), Crossing::Cut(1e-2), "a crossing under the floor cuts to the floor");
+        // FLOORFLIP: a crossing under the floor step cuts to it, H_SUB past;
+        // a cut trial no longer than the floor step lands.
+        match classify(&[-1e-6], &[1.0], 1e-6, 1e-8, 0) {
+            Crossing::Cut(f) => assert!((f * 1e-6 - (1e-12 * (1.0 + OVERSHOOT) + H_SUB)).abs() < 1e-6 * H_SUB, "{f}"),
+            c => panic!("a crossing under the floor cuts to it: {c:?}"),
+        }
+        assert!(matches!(classify(&[-1.0], &[1.0], 1e-8, 2e-8, 0), Crossing::Cut(_)), "a planned floor step cuts to its crossing");
+        assert!(matches!(classify(&[-1.0], &[1.0], 1e-8, 2e-8, 1), Crossing::Cut(_)), "a cut trial at the floor step cuts to its crossing");
+        assert_eq!(classify(&[-1.0], &[1e-3], 1e-8, 2e-8, 1), Crossing::Landed, "a crossing within H_SUB of the end lands");
     }
 
     #[test]
@@ -309,7 +373,7 @@ mod tests {
             let w: Vec<f64> = w.iter().zip(rel).map(|(&x, r)| r.map_or(x, |b| if b { 1.0 } else { 0.0 })).collect();
             Ok((vec![2.0 * (w[0] - 0.25) + 0.5 * (w[1] - 0.6), 0.3 * (w[0] - 0.25) + 1.0 * (w[1] - 0.6)], ()))
         };
-        let fit = fit_holds(&[0.5, 0.5], &[], f).unwrap();
+        let fit = fit_holds(&[0.5, 0.5], &[], true, f).unwrap();
         assert!((fit.w[0] - 0.25).abs() < 1e-12 && (fit.w[1] - 0.6).abs() < 1e-12, "{:?}", fit.w);
         // Root (1.4, 0.2) jointly: the first is released at 1, the second
         // refitted alone with it there.
@@ -317,13 +381,13 @@ mod tests {
             let w: Vec<f64> = w.iter().zip(rel).map(|(&x, r)| r.map_or(x, |b| if b { 1.0 } else { 0.0 })).collect();
             Ok((vec![(w[0] - 1.4) + 0.5 * (w[1] - 0.2), 0.5 * (w[0] - 1.4) + (w[1] - 0.2)], ()))
         };
-        let fit = fit_holds(&[0.5, 0.5], &[], g).unwrap();
+        let fit = fit_holds(&[0.5, 0.5], &[], true, g).unwrap();
         assert_eq!(fit.released, vec![Some(true), None]);
         assert!((fit.root[0] - 1.4).abs() < 1e-12 && (fit.w[1] - 0.4).abs() < 1e-12, "{:?} {:?}", fit.root, fit.w);
         // Kept, saturated: the root is 1.4 but the duty that holds the
         // distance at its start's 0.5 is 0.9 (inside): held at 1, not released.
         let h = |w: &[f64], _: &[Option<bool>]| -> Result<(Vec<f64>, ()), ()> { Ok((vec![w[0] - 1.4], ())) };
-        let fit = fit_holds(&[0.5], &[-0.5], h).unwrap();
+        let fit = fit_holds(&[0.5], &[-0.5], true, h).unwrap();
         assert_eq!((fit.released.clone(), fit.w.clone()), (vec![None], vec![1.0]));
         assert!((fit.root[0] - 0.9).abs() < 1e-12, "{:?}", fit.root);
     }
@@ -385,6 +449,21 @@ impl crate::snapshot::HeapBytes for RegimeRecord {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chatter, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_power, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.power, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for PowerEdge {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.on, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.starved, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.floor, w); }
         n
     }
 }

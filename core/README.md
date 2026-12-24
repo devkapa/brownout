@@ -234,7 +234,7 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 41 | `lm358` | `1..8` positional in catalog order: `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC` (AR:759-1017) | `[vcc_min, vcc_max, gain, r_out, i_src, i_snk, i_q, gbw, slew]` (catalog `vcc_range`, `quiescent_current_a`; classic's defaults and `params` overrides, AR:75-137) | empty | W3-O..O4 (regime kernel, `devices::opamp`, a pole node per unit with the slew clamp, two internal unknowns; promoted W3-O4) |
 | 42 | `mcp6002` | as `lm358` | as `lm358` | empty | W3-O (as `lm358`) |
 | 43 | `lm386` | `1..8` positional: `GAIN, IN-, IN+, GND, OUT, VS, BYPASS, GAIN` (AR:1019-1174; 1, 7, 8 stamp nothing) | as `lm358`, `gain` = `params.gain ?? 20` | empty | W3-O (as `lm358`) |
-| 44 | `lm393` | `1..8` positional in catalog order: `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC` (by id, AR:1200-1235) | `[vcc_min, vcc_max, io_max]` (catalog `vcc_range`, `io_max`; compile/comparators.ts) | empty | W3-C (regime kernel, `devices::comparator`; not promoted) |
+| 44 | `lm393` | `1..8` positional in catalog order: `OUT1, IN1-, IN1+, GND, IN2+, IN2-, OUT2, VCC` (by id, AR:1200-1235) | `[vcc_min, vcc_max, io_max, no_return]` (catalog `vcc_range`, `io_max`; `no_return` 0 or 1: classic's `_noSupplyReturnIds`, compile/sources.ts `noSupplyReturnIds`; compile/comparators.ts) | empty | W3-C (regime kernel, `devices::comparator`); promoted W3-C3 (an open VCC or GND pin is unpowered; output_sag on OUT1 and OUT2); W3-C4: `no_return` 1 is unpowered too, and that chip joins no isolated section |
 | 50-59, 61 | the 11 combinational ICs: `74ls00`, `74ls04`, `74ls08`, `74ls32`, `74ls86`, `74ls157`, `74ls283`, `74hc138`, `74hc14`, `74ls47`, `74ls245` | `vcc`, `gnd` (the pins classic's `supplyPinsForComponent` resolves), then the kind's logic pins in `icPinMap(kind)` order, by id (table below) | the 13 IC params below, then the kind's delay tail (74ls157: 2 pairs since R167, 74ls245: 2 pairs, the other nine: none) | `[slotBase, pinFlags x L]`, `L` the logic-pin count | W1c; tail W1d |
 | 70-72 | `74ls161`, `74ls173`, `74hc74` | `vcc`, `gnd`, then the kind's logic pins by id (sequential table below) | the 13 IC params, then the kind's delay tail | `[slotBase, pinFlags x L]` | W1d |
 | 80 | `74ls189` | `vcc`, `gnd`, then the memory logic pins by id (memory table below) | the 13 IC params, then the kind's delay tail | `[slotBase, pinFlags x L]`, or that and `nibble x 16` (RAM preload below) | W1d |
@@ -2520,8 +2520,9 @@ their own, and the source KCL does with W1a point 2's branch fold.
    (`hold::reenter_slides`). A slide is no hold: stats 25 and 26 do not
    count it. It is dropped with
    every hold at a `set_params`, `seed_memory` or `resetFailures`, and rolls
-   back with a failed instant. Exact mode does not slide yet: its chips
-   are held as before.
+   back with a failed instant. Exact mode (`NO_RAIL_SHORTCUT`) does not
+   slide yet: its chips are held as before. A hub forced exact by a regime
+   kernel on its rail (HUBREG) keeps the slide (HUBREG2, R184 (Q1)).
 
    **Two states beside a slide** (ruling R103 (b); `static_part.rs`,
    `two_state_view`). The averaged stamp is Filippov's average for what
@@ -5942,6 +5943,25 @@ Constants, all from P3:35-38 unless marked new:
 9. **Exact mode** (`NO_RAIL_SHORTCUT = 1`, load-time only, W1f Q10;
    orchestrator lock: "merges hub-coupled partitions with the rail node as
    an unknown"; kept as locked, W1f Q3).
+   - **A regime kernel on the rail** (HUBREG, ruling R182 (2)): a hub whose
+     rail carries a pin of a regime kind (`is_regime_kind`, the lm393 today)
+     is classified in exact mode whatever `NO_RAIL_SHORTCUT` says
+     (`partition::classify_hub`). The rail loop has no regime code: in the
+     rail's stepped partition the kernel's regime is decided, located,
+     flipped, held and journaled by the stepped solver's own (`regime.rs`,
+     `regime_instant`), its carry and snapshot with it. Before HUBREG such a
+     kernel declined at load. A regime kernel reading the rail only through
+     other parts steps against the rail's line as before. The power-edge
+     chatter warning (`power_edges`, `rail_ic_power_chatter`) is the
+     lm393's only (`stepped.rs` reads `kinds::LM393`, the one supply-gated
+     regime kind); on a bench supply in CC it names the limit. HUBREG2
+     (ruling R184 (Q1)): the forced exact mode keeps every chip's slide
+     (R92, R113 (3); only `NO_RAIL_SHORTCUT` turns it off), so a chip on a
+     series-fed supply elsewhere on the board slides and warns as without
+     the lm393. A chip whose supply is the lm393's rail (or sits in the
+     rail's partition) still declines at load (`KERNEL_DECLINE_SLIDING`: a
+     kernel beside a chip whose supply moves has no two-state view yet,
+     N1V item 1), slide or not; the app runs such a board on classic.
    - The rail node is a free node. Every partition that reads it, and every
      direct device, joins one partition with it, classified by the usual
      rules (on the SAP-1 it holds nearly the whole board and is stepped),

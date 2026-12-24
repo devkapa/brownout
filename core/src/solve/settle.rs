@@ -104,6 +104,14 @@ pub(super) struct SagIc {
     /// Its power when both supplies are constant fixed nodes (neither free
     /// nor live): the same at every scan, so computed once at load.
     pub const_power: Option<IcPower>,
+    /// W3-C3: a kernel device's cells (an lm393's two open-collector
+    /// outputs; `pos` is `usize::MAX`, `outputs` its pin records, no
+    /// drivers): its `(vcc, gnd)` nodes and `[vcc_min, vcc_max]` (`vcc_min`
+    /// `+inf` for an unwired supply pin or, W3-C4, no supply return:
+    /// `comparator::supply_open`), from which
+    /// [`PartitionedSolver::sag_power`] judges it as classic's
+    /// `_icPowerInfo` does.
+    pub kernel: Option<(usize, usize, f64, f64)>,
 }
 
 /// One `output_sag` cell's facts: its IC (index in `sag_ics`), its pin's
@@ -1061,7 +1069,45 @@ impl PartitionedSolver {
                 }
             }
             model.sag_of_device[*d] = k;
-            model.sag_ics.push(SagIc { device: *d, pos, first, outputs, const_power });
+            model.sag_ics.push(SagIc { device: *d, pos, first, outputs, const_power, kernel: None });
+        }
+        // W3-C3: each lm393's two open-collector outputs (pin records `1`
+        // and `7`), a target while its unit sinks (classic's
+        // `_drivenOutputTargets`, `case "lm393"`), on its own power
+        // (`sag_power`): always read live.
+        for (d, dev) in program.devices.iter().enumerate().filter(|(_, dv)| dv.kind == crate::kinds::LM393) {
+            use crate::devices::comparator::{GND, OUT1, OUT2, VCC};
+            let (vcc, gnd) = (dev.pins[VCC].node, dev.pins[GND].node);
+            let outputs = vec![OUT1, OUT2];
+            let k = model.sag_ics.len() as u32;
+            let first = cells.len();
+            cells.extend(outputs.iter().map(|&li| SagCell { device: d, pin: li, state: SagState::Ok }));
+            if [vcc, gnd].into_iter().chain(outputs.iter().map(|&li| dev.pins[li].node)).any(|n| self.local_index[n].is_none() && live[n]) {
+                model.live_sag.push(k);
+            }
+            let mut supply_parts: Vec<usize> = [vcc, gnd].into_iter().filter_map(part_of).collect();
+            supply_parts.sort_unstable();
+            supply_parts.dedup();
+            for p in supply_parts {
+                model.part_sag[p].push(k);
+            }
+            for n in [vcc, gnd] {
+                if !node_supply[n].contains(&k) {
+                    node_supply[n].push(k);
+                }
+            }
+            for &li in &outputs {
+                let node = dev.pins[li].node;
+                let cell = model.cells.len() as u32;
+                let cf = part_of(node).is_some_and(|p| self.partition_kinds[p] == PartitionKind::ClosedForm);
+                model.cells.push(CellInfo { k, node: node as u32, driver: u32::MAX, cf, power: POWER_LIVE, v_gnd: f64::NAN, vih: f64::NAN, vil: f64::NAN });
+                node_cells[node].push(cell);
+                if let Some(p) = part_of(node) {
+                    model.part_cells[p].push(cell);
+                }
+            }
+            model.sag_of_device[d] = k;
+            model.sag_ics.push(SagIc { device: d, pos: usize::MAX, first, outputs, const_power: None, kernel: Some((vcc, gnd, if crate::devices::comparator::supply_open(dev) { f64::INFINITY } else { dev.params[0] }, dev.params[1])) });
         }
         self.slow.init_sag(cells);
 
@@ -2788,6 +2834,9 @@ impl PartitionedSolver {
     /// supplies are constant.
     fn sag_power(&self, k: usize, now: f64) -> IcPower {
         let e = &self.slow_model.sag_ics[k];
+        if let Some((vcc, gnd, lo, hi)) = e.kernel {
+            return self.kernel_sag_power(vcc, gnd, lo, hi, now);
+        }
         let (device, ic) = &self.ics[e.pos];
         // A hold overrides even a constant supply's power (W1c point 1a): the
         // hold procedure never holds such an IC, but a hold is a verdict, not
@@ -2806,11 +2855,39 @@ impl PartitionedSolver {
         power
     }
 
+    /// W3-C3: an lm393's power as classic's `_icPowerInfo` judges it
+    /// (SE:6960-7016): powered in `[0.9 vcc_min, 1.1 vcc_max]`, the
+    /// thresholds `thresholdsFor` gives a part with no logic family and no
+    /// `v_input` (`vil = max(0.8, 0.3 vS)`, `vih = max(2, 0.6 vS)`), its
+    /// `R_out` the comparator kernel's (`devices::comparator`).
+    #[cold]
+    #[inline(never)]
+    fn kernel_sag_power(&self, vcc: usize, gnd: usize, lo: f64, hi: f64, now: f64) -> IcPower {
+        let (v_vcc, v_gnd) = (self.slow_voltage(vcc, now), self.slow_voltage(gnd, now));
+        let raw = v_vcc - v_gnd;
+        let vs = raw.max(0.0);
+        IcPower { powered: raw >= lo * 0.9 && raw <= hi * 1.1, v_gnd, vs, r_out: f64::NAN, vil: (0.3 * vs).max(0.8), vih: (0.6 * vs).max(2.0), schmitt: None, weight: 1.0 }
+    }
+
+    /// W3-C3: a kernel cell's commanded direction: LOW while its unit sinks
+    /// on a powered chip (the comparator's regime bit `c` for its `c`-th
+    /// output), else none (an open collector released is no target).
+    fn kernel_sag_target(&self, cell: usize, power: &IcPower) -> Option<sag::Dir> {
+        let e = &self.slow_model.sag_ics[self.slow_model.cells[cell].k as usize];
+        e.kernel?;
+        let unit = cell - e.first;
+        let regime = self.stepped.regime_of_device(e.device as u32)?;
+        (power.powered && regime >> unit & 1 == 1).then_some(sag::Dir::Low)
+    }
+
     /// Cell `cell`'s commanded direction, if a target, and its pin's voltage
     /// at `now`.
     fn sag_read(&self, cell: usize, power: &IcPower, now: f64, drivers: &[Driver]) -> (Option<sag::Dir>, f64) {
         let info = self.slow_model.cells[cell];
-        let target = drivers.get(info.driver as usize).and_then(|d| sag::driver_target(d, power.powered));
+        let target = match drivers.get(info.driver as usize) {
+            Some(d) => sag::driver_target(d, power.powered),
+            None => self.kernel_sag_target(cell, power),
+        };
         let v = if info.cf { self.slow_voltage(info.node as usize, now) } else { self.voltages[info.node as usize] };
         (target, v)
     }
@@ -2834,7 +2911,7 @@ impl PartitionedSolver {
         let mut by_driver = vec![u32::MAX; driver_count];
         let m = &mut *self.slow_model;
         m.cells.iter_mut().for_each(|c| c.driver = u32::MAX);
-        for e in &m.sag_ics {
+        for e in m.sag_ics.iter().filter(|e| e.kernel.is_none()) {
             for (c, &id) in self.ic_driver_ids[e.pos].iter().enumerate().take(e.outputs.len()) {
                 if let Some(slot) = by_driver.get_mut(id as usize) {
                     *slot = (e.first + c) as u32;
@@ -2868,6 +2945,9 @@ impl PartitionedSolver {
         let info = self.slow_model.cells[cell];
         let driver = drivers.get(info.driver as usize);
         let k = info.k as usize;
+        if driver.is_none() && self.slow_model.sag_ics[k].kernel.is_some() {
+            return self.kernel_sag_observe(cell, now, memo);
+        }
         // Most observations leave an `Ok` cell `Ok` (30,000 a second on the
         // SAP-1): a driver that commands no level is no target whatever the
         // voltage or the power (`sag::target`), and a commanded pin that does
@@ -2939,6 +3019,44 @@ impl PartitionedSolver {
         if let Some(t) = tr.schedule {
             // An IC's token never moves: every window it schedules stays
             // live, and the event checks which of its cells are due.
+            let token = self.slow.token(device);
+            self.pending_schedule.push((t, EventKind::Slow { device: DeviceId(device as u32), token: token & !crate::events::SLOW_ANCHOR }));
+        }
+    }
+
+    /// W3-C3: [`Self::sag_observe`] for a kernel device's cell (no driver):
+    /// its target from the committed regime (`kernel_sag_target`), the same
+    /// window transitions.
+    #[cold]
+    #[inline(never)]
+    fn kernel_sag_observe(&mut self, cell: usize, now: f64, memo: &mut Option<(usize, IcPower)>) {
+        let info = self.slow_model.cells[cell];
+        let k = info.k as usize;
+        let power = match *memo {
+            Some((at, p)) if at == k => p,
+            _ => {
+                let p = self.sag_power(k, now);
+                *memo = Some((k, p));
+                p
+            }
+        };
+        let target = self.kernel_sag_target(cell, &power);
+        let v = if info.cf { self.slow_voltage(info.node as usize, now) } else { self.voltages[info.node as usize] };
+        let observed = sag::observed(target, v, &power);
+        self.slow_scratch.cell_gate[cell] = GATE_ANY;
+        let before = self.slow.sag_cell(cell).state;
+        let mut after = before;
+        let tr = after.observe(now, observed);
+        if after == before {
+            return;
+        }
+        let device = self.slow_model.sag_ics[k].device;
+        *self.sw().sag_state_mut(cell) = after;
+        if tr.publish == Publish::Unlatched {
+            let pin = self.slow.sag_cell(cell).pin as i32;
+            self.sw().clear_latch(LatchKey { device: device as u32, code: FailureKind::OutputSag as u32, pin });
+        }
+        if let Some(t) = tr.schedule {
             let token = self.slow.token(device);
             self.pending_schedule.push((t, EventKind::Slow { device: DeviceId(device as u32), token: token & !crate::events::SLOW_ANCHOR }));
         }
@@ -3126,10 +3244,13 @@ impl PartitionedSolver {
     fn sag_projection(&self, r: &LatchRecord, now: f64) -> Option<LatchRecord> {
         let k = *self.slow_model.sag_of_device.get(r.device as usize).filter(|&&k| k != u32::MAX)? as usize;
         let e = &self.slow_model.sag_ics[k];
-        let c = e.outputs.iter().position(|&li| li + 2 == r.pin as usize)?;
+        // W3-C3: a kernel cell's pin is its pin record (an IC's logic pin
+        // `li` is record `li + 2`).
+        let off = if e.kernel.is_some() { 0 } else { 2 };
+        let c = e.outputs.iter().position(|&li| li + off == r.pin as usize)?;
         let SagState::Latched { dir } = self.slow.sag_cell(e.first + c).state else { return None };
         let power = self.sag_power(k, now);
-        let node = self.ics[e.pos].1.logic[e.outputs[c]].node;
+        let node = self.slow_model.cells[e.first + c].node as usize;
         let reading = sag::read(dir, self.slow_voltage(node, now), &power)?;
         Some(LatchRecord { since: now, value: reading.actual, limit: reading.limit, aux: dir.aux(), ..*r })
     }
@@ -3553,6 +3674,7 @@ impl crate::snapshot::HeapBytes for SagIc {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.first, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.outputs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.const_power, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.kernel, w); }
         n
     }
 }

@@ -943,6 +943,10 @@ impl PartitionSolver for MultiHubSolver {
         self.parts[0].rail_node()
     }
 
+    fn regime_key(&self) -> Option<u64> {
+        self.parts.iter().filter_map(|p| p.regime_key()).reduce(|a, b| a.rotate_left(17) ^ b)
+    }
+
     fn slow_settle(&mut self, now: f64, drivers: &[Driver]) -> Result<Option<Vec<PartitionId>>, String> {
         let mut out: Option<Vec<PartitionId>> = None;
         for s in 0..self.parts.len() {

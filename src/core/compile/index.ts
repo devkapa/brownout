@@ -68,6 +68,7 @@ import {
   compilePulseSource,
   duplicateComponentIds,
   findSectionAnchors,
+  noSupplyReturnIds,
   unknownComponentIds,
   type CompiledBatteryInfo,
 } from "./sources.js";
@@ -372,6 +373,8 @@ export function compileCircuit(
 
   const built = buildCoreNodes(circuit);
   const openKeys = computeOpenPinKeys(circuit, built.nets);
+  // W3-C4: classic's supply-gated parts with no supply return (`_noSupplyReturnIds`), read unpowered.
+  const noReturn = noSupplyReturnIds(circuit, built);
 
   // A net no existing component owns cannot take a section anchor's
   // `componentIndex`: decline it here, where the nets are first read, so the
@@ -788,7 +791,7 @@ export function compileCircuit(
       case "tl431": {
         const result =
           component.kind === "lm393"
-            ? compileLm393(built, openKeys, component)
+            ? compileLm393(built, openKeys, component, noReturn.has(component.id))
             : // A non-finite ambient is already a reason above; the placeholder keeps the record finite.
               compileTl431(built, openKeys, component, Number.isFinite(ambientC) ? ambientC : AMBIENT_DEFAULT_C);
         if (!result.ok) {

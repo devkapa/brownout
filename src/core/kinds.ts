@@ -273,8 +273,7 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   "max7219",
   // W3-C2 (R174): every sample within W0 of its references: the bisected closed forms at six cadences
   // (core/src/solve/w3c_tests.rs), an ngspice B-source deck of classic's law (test/core/tl431-ngspice.test.ts, worst
-  // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
-  // (test/core/equivalence/unpromoted-kinds.ts).
+  // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases.
   "tl431",
   // W3-O4 (R174): every sample within W0 of its references: the closed forms at six cadences and the pole, slew and
   // rail laws (core/src/solve/w3o_tests.rs), ngspice B-source decks of classic's law (test/core/opamp-ngspice.test.ts:
@@ -288,6 +287,12 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // W3-T2g: the bipolar transistors; fixtures 127 and 128 and the six-cadence cases agree with classic within W0 (R172).
   "bjt_npn",
   "bjt_pnp",
+  // W3-C3 (R174): every sample within W0 of the Schmitt relaxation oscillator's piecewise closed form at six cadences
+  // (worst 0.211 W0, every edge within W0 of IN1- at its crossing; core/src/solve/w3c_tests.rs), an ngspice B-source
+  // deck of classic's law (test/core/lm393-ngspice.test.ts, RMS at most 0.0072 % of the swing), and classic on its
+  // skeleton, the wave4 cases (the unpowered one included) and ls47's output_sag case. W3-C4: classic's no-supply-return
+  // gating (_noSupplyReturnIds: compile/sources.ts, the record's no_return param; wave4's no-return cases).
+  "lm393",
 ]);
 
 /**
@@ -750,9 +755,9 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   [CORE_KIND_CODES.seg7_ca, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   // NE555: pins `8 1 2 3 4 5 6 7`, the 13 IC params with 7-9, 11 and 12 forced to 0, blob `[slotBase, 0 x 6]`.
-  // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max]`; tl431 pins `[ref, anode, cathode]`,
+  // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max, no_return]` (W3-C4 added no_return); tl431 pins `[ref, anode, cathode]`,
   // params `[ambient_c]`. No blob, no slots.
-  [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 4, blob: { exact: 0 }, liveParams: [] }],
   // W3-O: op-amp pins `1..8` positional, params `[vcc_min, vcc_max, gain, r_out, i_src, i_snk, i_q, gbw, slew]`.
   [CORE_KIND_CODES.lm358, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.mcp6002, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
