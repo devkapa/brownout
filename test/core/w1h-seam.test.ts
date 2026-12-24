@@ -56,10 +56,12 @@ const PROMOTED: ReadonlySet<string> = new Set([
   "ldr", "push_dpdt", "current_source", "ferrite_bead", "potentiometer", "trimmer", "resistor_array", "signal_gen",
   // Slice 2 (P0-IC), promoted after a verifier's pass: cd4511, 74hc595, 74hc165, cd4017, cd4060 (74ls153 is not a W1h kind).
   "cd4511", "74hc595", "74hc165", "cd4017", "cd4060",
+  // P0-MAG (P0MAG2, P0MAG4, R174): the thermistor and the coupled inductor.
+  "thermistor", "coupled_inductor",
 ]);
 
-/** W1h kinds whose item has landed and are not promoted: slice 3's magnetics and the thermistor (P0-MAG). */
-const LANDED_UNPROMOTED: ReadonlySet<string> = new Set(["inductor", "coupled_inductor", "crystal", "thermistor"]);
+/** W1h kinds whose item has landed and are not promoted: the inductor and the crystal (P0-MAG). */
+const LANDED_UNPROMOTED: ReadonlySet<string> = new Set(["inductor", "crystal"]);
 const LANDED: ReadonlySet<string> = new Set([...PROMOTED, ...LANDED_UNPROMOTED]);
 
 
