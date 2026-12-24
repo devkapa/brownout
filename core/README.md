@@ -184,6 +184,7 @@ is dispatched; a code without a record layout is reserved and rejected as
 | MCU boards | 100 `arduino_uno`, 101 `arduino_nano` (block 100-109; 102-109 reserved; cargo feature `avr`) |
 | Transistors | 110 `bjt_npn`, 111 `bjt_pnp` (W3-T1, the device kernel's first catalog kinds; block 110-119), 112 `nmos`, 113 `pmos` (W3-T2, promoted W3-T4) |
 | W3-F kernels | 120 `njfet`, 121 `pjfet`, 122 `opto_npn`, 123 `scr`, 124 `triac`, 125 `analog_switch` (outside the IC block: no supply range; 115 and 116 are W3-R's) |
+| Audio and ranging (W4-A) | 126 `buzzer`, 127 `speaker`, 128 `hcsr04` (W4-A numbered them 120-122; they moved to 126-128 at INT3 because W3-F's 120-125 had landed first) |
 
 The W1e rows and sections cite classic by file and line at `3b22a3e`: `SE`
 `src/sim/engine/sim-engine.ts`, `SC` `src/sim/engine/devices/semiconductors.ts`,
@@ -230,6 +231,8 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
 | 7 | `dip_switch` | `a1, b1, ..., ak, bk` (by id) | `[k, sw1..sw8]`: `k` is `positions` rounded and clamped to `[2, 8]` as classic does; `sw_i = Number(params["sw"+i] ?? 0) !== 0 ? 1 : 0`, inert past `k` | empty | W1b; live params 1-8 |
 | 10 | `fuse` | `pins[0]`, `pins[1]` (positional, PA:695-696) | `[rNormal, iRating]` (Fuse and PTC records below) | empty | W1g |
 | 13 | `ptc_fuse` | `pins[0]`, `pins[1]` (positional, PA:760-761) | `[rNormal, iHold]` (Fuse and PTC records below) | empty | W1g |
+| 126 | `buzzer` | `p1`, `p2` | `[resistance, passive]` (Buzzer and speaker records below) | empty | W4-A |
+| 127 | `speaker` | `p1`, `p2` | `[resistance]` (Buzzer and speaker records below) | empty | W4-A |
 | 20 | `battery_pack` | `pos`, `neg` (by id, SO:146-150) | the 9 battery params (Battery record below) | the OCV table `[n, (soc, volts) x n]` | W1f |
 | 21 | `bench_psu` | `pins[0]` (+), `pins[1]` (−) (positional, SO:226-227, 276-281) | `[V, iLimit]` (Bench PSU record) | empty | W1f |
 | 22, 23 | `clock`, `clock_gen` | `pins[0]` (+), `pins[1]` (−) (positional) | `[freq, duty, vHigh, vLow, delay]` | `[slotBase]`, 1 digital slot | W1f |
@@ -1034,6 +1037,24 @@ the shape; `battery_check` checks the values. `kinds.ts` mirrors every shape.
 No format version bump and no ABI version change for W1f: a v3 reader
 rejected codes 20-26 as `-2`.
 
+**Buzzer and speaker records** (codes 126 and 127; W4-A, w4-classic-semantics.md
+sections 6 and 7). Two-terminal, `p1` then `p2`. The compiler applies classic's
+`max(1, Number(params.resistance ?? 32))` (8 for a speaker; a NaN takes the
+default) and writes `passive` 1 for `type: "passive"`, else 0; the reader
+refuses a resistance below 1 or a `passive` other than 0 or 1. To the solver
+each is that fixed resistance (`devices::linear` `Fixed`, a contact-sum
+current). Its detector (`devices::audio::Bank`) is an observer: the engine
+wraps the evaluator in `WithTelemetry` only when the program holds one, and
+the kernel's once-per-completed-instant `on_settled_into` (never for a
+rolled-back instant; once more for the horizon clamp) commits each detector
+with `V(p1) - V(p2)` as that instant left it. A crossing seen at an instant is
+timed at it: the core lands an instant on every source edge and MCU pin edge
+and holds a node between instants, so a logic-driven tone's period is exact
+(W4A-D1); an analog drive is read at each instant the run has, with no extra
+step grid. The speaker's 5 ms window includes its closing sample (W4A-D2).
+State: `bo_engine_device_state` (`sounding`, `detectedHz` / `peakToPeak`);
+carry family 14.
+
 **Fuse and PTC records** (codes 10 and 13; W1g Q3). Both are two-terminal
 and read `pins[0]` and `pins[1]` by position, as `fuseModel` and
 `ptcFuseModel` do. Params come from `comp.params` only, with classic's own
@@ -1296,6 +1317,8 @@ kind:
 | `linear_reg`, `lm317` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-R) |
 | `linear_reg`, `lm317` with a code 91 record | 4 | `0 reg`, then the thermal row: `1 temperatureC`, `2 dissipatedPowerW`, `3 thermalShutdown` (W3R6) |
 | `dcdc_converter` | 1 | `0 reg`: the committed regime (0 REG, 1 DROPOUT, 2 CC, 3 OFF) (W3-X) |
+| `buzzer` | 2 | `0 sounding` (0 or 1), `1 detectedHz` (0 without a tone; always 0 active) (W4-A) |
+| `speaker` | 2 | `0 sounding` (0 or 1), `1 peakToPeak` (V, the last closed 5 ms window) (W4-A) |
 | `74hc595` | 2 | `0 shift`, `1 latch` (W4AVR-47: classic `getIcState`'s registers, bit 0 `qa`) |
 | `74hc165` | 3 | `0 shift` (bit `i` is `d<i>`, `q7` bit 7), `1 lastClk`, `2 lastLoad` (0 or 1: CP's and /PL's levels at the last live evaluation, 0 before one; P0-IC appended them, classic's whole `getIcState` record) |
 | `cd4017`, `74ls161` | 1 | `0 count` |
@@ -1637,6 +1660,7 @@ nets' fingerprint, each kind-gated), and the new program's `CARRY` block
   | 5 slow | `failed, stress, temperature, shutdown, ptc_tripped, ptc_stress, ptc_rt, t_hold` |
   | 6 latch | `code, pin, since, value, limit, aux`, one per latched failure |
   | 7 output_sag windows | `n, (state, dir, t_s) x n` per output pin: 0 none, 1 pending since `t_s`, 2 latched |
+  | 14 audio (W4-A) | `kind, last`, then a buzzer's `lastSign, lastCrossT, prevCrossT, envHi, envLo, detectedHz` or a speaker's `vPeak, vTrough, windowStart, peakToPeak`; seeded onto its own kind only |
 
   `NaN` is a quantity the device has none of; times are absolute. A
   capacitor's charge is the running solver's: a `cc_switch` partition's

@@ -133,6 +133,15 @@ pub const ARDUINO_NANO: u32 = 101;
 /// W7-R7 P2: the Raspberry Pi Pico (`Family::Pico`, `mcu::rp2040`). Only with
 /// both `avr` (the board machinery) and `rp2040` (the machine).
 pub const RASPBERRY_PI_PICO: u32 = 102;
+/// W4-A: the telemetry-only audio parts and the ranger (block 126-128,
+/// core/README.md "Kind codes and records"; W4-A numbered them 120-122, and
+/// they moved at INT3 since W3-F's 120-125 landed first). A buzzer and a speaker stamp a
+/// fixed resistance and report through `devices::audio::Bank`, an observer of
+/// the committed trajectory that loads nothing (W4A2 ruling 1).
+pub const BUZZER: u32 = 126;
+pub const SPEAKER: u32 = 127;
+/// The HC-SR04 ranger (`devices::hcsr04`).
+pub const HCSR04: u32 = 128;
 
 /// W3-C2: the tl431 shunt reference, a device kernel (`devices::shunt_ref`;
 /// D-K). It has no supply range, so it is outside the 40-89 IC block, where
@@ -1079,6 +1088,41 @@ pub mod fuse_param {
     pub const COUNT: usize = 2;
 }
 
+/// `buzzer` params: `[resistance, passive]`. The compiler applies classic's
+/// rule (`max(1, resistance ?? 32)`, `devices::audio::buzzer_resistance`), so
+/// the stamp's `1/R` is finite; `passive` is 0 (active) or 1 (passive).
+pub mod buzzer_param {
+    pub const R: usize = 0;
+    pub const PASSIVE: usize = 1;
+    pub const COUNT: usize = 2;
+}
+
+/// `speaker` params: `[resistance]`, `max(1, resistance ?? 8)` from the compiler.
+pub mod speaker_param {
+    pub const R: usize = 0;
+    pub const COUNT: usize = 1;
+}
+
+fn audio_r_check(name: &str, r: f64) -> Result<(), String> {
+    if !(r >= 1.0 && r.is_finite()) {
+        return Err(format!("{name} resistance must be finite and >= 1, got {r}"));
+    }
+    Ok(())
+}
+
+fn buzzer_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    audio_r_check("buzzer", params[buzzer_param::R])?;
+    let passive = params[buzzer_param::PASSIVE];
+    if passive != 0.0 && passive != 1.0 {
+        return Err(format!("buzzer passive must be 0 or 1, got {passive}"));
+    }
+    Ok(())
+}
+
+fn speaker_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    audio_r_check("speaker", params[speaker_param::R])
+}
+
 /// `ptc_fuse` params: `[rNormal, iHold]`, both floored by the compiler.
 pub mod ptc_param {
     pub const R_NORMAL: usize = 0;
@@ -1497,6 +1541,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: SWITCH, name: "switch", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: single_switch_check, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: PUSH_BUTTON, name: "push_button", pins: 2, pins_max: 2, params: 1, blob: BlobShape::Exact(0), check: single_switch_check, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: SPDT_SWITCH, name: "spdt_switch", pins: 3, pins_max: 3, params: 1, blob: BlobShape::Exact(0), check: single_switch_check, live_params: &[0], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: BUZZER, name: "buzzer", pins: 2, pins_max: 2, params: buzzer_param::COUNT, blob: BlobShape::Exact(0), check: buzzer_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: SPEAKER, name: "speaker", pins: 2, pins_max: 2, params: speaker_param::COUNT, blob: BlobShape::Exact(0), check: speaker_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: FUSE, name: "fuse", pins: 2, pins_max: 2, params: fuse_param::COUNT, blob: BlobShape::Exact(0), check: fuse_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: PTC_FUSE, name: "ptc_fuse", pins: 2, pins_max: 2, params: ptc_param::COUNT, blob: BlobShape::Exact(0), check: ptc_fuse_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: DIP_SWITCH, name: "dip_switch", pins: 4, pins_max: 16, params: 9, blob: BlobShape::Exact(0), check: dip_switch_check, live_params: &[1, 2, 3, 4, 5, 6, 7, 8], digital_slots: no_slots, channel_slots: no_slots },

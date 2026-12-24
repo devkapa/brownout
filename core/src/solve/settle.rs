@@ -592,6 +592,9 @@ pub(super) fn voltage_span_bound(program: &Program, resolved: &[partition::Resol
                     | kinds::RESISTOR_ARRAY
                     | kinds::LDR
                     | kinds::PUSH_DPDT
+                    // W4-A: a buzzer's or speaker's coil, a fixed resistance.
+                    | kinds::BUZZER
+                    | kinds::SPEAKER
                     // W1h H4c: a resistor at its body temperature's R.
                     | kinds::THERMISTOR
             );

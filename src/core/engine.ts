@@ -233,6 +233,10 @@ const IC_STATE_LAYOUT: Readonly<Record<string, DeviceStateLayout>> = {
   "74ls173": ["q1", "q2", "q3", "q4"],
   // RAMUPD: a RAM's words, true sense (classic's other keys, lastWE and the preload slots, are not read through it).
   "74ls189": Array.from({ length: 16 }, (_, a) => `mem${a}`),
+  // W4A2: the audio parts' detectors as the core observed them by the engine's time (core/src/devices/audio.rs
+  // `Bank::state`), under classic's keys; its other keys (the envelope, the crossing times, the window) are not read.
+  buzzer: ["sounding", "detectedHz"],
+  speaker: ["sounding", "peakToPeak"],
 };
 /** A `resistor` or `led` with a code 91 record (W1g point 3); `thermalShutdown` is 0 or 1. */
 const THERMAL_STATE_LAYOUT = ["temperatureC", "dissipatedPowerW", "thermalShutdown"] as const;

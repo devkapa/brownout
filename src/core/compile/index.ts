@@ -34,6 +34,7 @@ import {
 import {
   compileCapacitor,
   compileDipSwitch,
+  compileAudio,
   compileFuse,
   compilePtcFuse,
   compileSpdtSwitch,
@@ -597,6 +598,23 @@ export function compileCircuit(
         }
         addComponentDevice(component, {
           kindCode: CORE_KIND_CODES.dip_switch,
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
+
+      // `buzzer` and `speaker` (codes 126 and 127, W4A2): a fixed resistance; the core observes the detector.
+      case "buzzer":
+      case "speaker": {
+        const result = compileAudio(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
           componentIndex,
           pins: result.pins,
           params: result.params,

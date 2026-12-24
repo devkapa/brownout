@@ -87,6 +87,11 @@ pub const FAMILY_BOARD: u32 = 12;
 /// regime it alternates with and the duty in `(0, 1)`, and is held from the
 /// load; a two-value record is a pure regime, as before.
 pub const FAMILY_KERNEL_REGIME: u32 = 13;
+/// A buzzer's or speaker's detector (W4A2, `devices::audio::Bank`): `[kind,
+/// last, state..]`, the core kind it was written by, the time of the bank's
+/// last committed instant and the detector's words (`Bank::carry_take`).
+/// Seeded onto the same kind only, as classic's `icState` by id.
+pub const FAMILY_AUDIO: u32 = 14;
 
 /// Every family's current layout version.
 pub const VERSION: u32 = 1;
@@ -368,6 +373,7 @@ fn min_len(family: u32) -> Option<usize> {
         FAMILY_KERNEL_CHARGE => 2,
         FAMILY_BOARD => 1,
         FAMILY_KERNEL_REGIME => 2,
+        FAMILY_AUDIO => 2,
         _ => return None,
     })
 }
@@ -443,6 +449,9 @@ pub fn validate(devices: &[crate::program::Device], block: &[f64]) -> Result<(),
             FAMILY_INDUCTOR => d.kind == kinds::INDUCTOR && v[0].is_finite(),
             FAMILY_COUPLED => d.kind == kinds::COUPLED_INDUCTOR && v[0].is_finite() && v[1].is_finite(),
             FAMILY_THERMISTOR => d.kind == kinds::THERMISTOR && v[0].is_finite(),
+            // A kind code and a time, then the detector's words (NaN for a
+            // crossing or window not yet seen); onto its own kind only.
+            FAMILY_AUDIO => v[0] == d.kind as f64 && matches!(d.kind, kinds::BUZZER | kinds::SPEAKER) && v[1].is_finite() && v.iter().all(|&x| finite_or_none(x)),
             // A kind code, a terminal count and that many finite voltages
             // (a longer tail is a later layout's, as every family's). On any
             // device: one whose kind or `T` is not the record's loads cold
