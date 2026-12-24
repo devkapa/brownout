@@ -382,7 +382,7 @@ describe("an isolated section's ideal source loads from its section anchor (core
 
 describe("unsupported kind -> CoreUnsupportedError with an unsupported-kind: reason", () => {
   it("reports the kind name", () => {
-    const c = circuit([part("d1", "speaker", ["a", "k"])]);
+    const c = circuit([part("d1", "dc_motor", ["a", "k"])]);
     const core = new CoreEngine();
     let caught: CoreUnsupportedError | undefined;
     try {
@@ -391,7 +391,7 @@ describe("unsupported kind -> CoreUnsupportedError with an unsupported-kind: rea
       caught = err as CoreUnsupportedError;
     }
     expect(caught).toBeInstanceOf(CoreUnsupportedError);
-    expect(caught!.reasons).toEqual(["unsupported-kind:speaker"]);
+    expect(caught!.reasons).toEqual(["unsupported-kind:dc_motor"]);
   });
 });
 
@@ -740,7 +740,7 @@ describe("a failed load() clears the previously loaded circuit's readouts", () =
       [part("vsrc", "voltage_source", ["pos", "neg"], { voltage: 5 }), part("r1", "resistor", ["a", "b"], { resistance: 100 })],
       [wire("vsrc", "pos", "r1", "a"), wire("r1", "b", "vsrc", "neg")],
     );
-    const bad = circuit([part("d1", "speaker", ["a", "k"])]);
+    const bad = circuit([part("d1", "dc_motor", ["a", "k"])]);
 
     const core = new CoreEngine();
     core.load(good);
@@ -786,7 +786,7 @@ describe("a failed load() clears the previously loaded circuit's readouts", () =
       [part("vsrc", "voltage_source", ["pos", "neg"], { voltage: 5 }), part("r1", "resistor", ["a", "b"], { resistance: 100 })],
       [wire("vsrc", "pos", "r1", "a"), wire("r1", "b", "vsrc", "neg")],
     );
-    const bad = circuit([part("d1", "speaker", ["a", "k"])]);
+    const bad = circuit([part("d1", "dc_motor", ["a", "k"])]);
 
     const core = new CoreEngine();
     core.load(good);
