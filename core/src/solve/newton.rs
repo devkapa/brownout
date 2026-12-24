@@ -63,13 +63,25 @@ fn iterate<F>(size: usize, x: &[f64], hub: Option<usize>, stamp: &mut F) -> Resu
 where
     F: FnMut(&[f64], &mut [f64], &mut [f64]),
 {
-    let mut a = vec![0.0; size * size];
-    let mut b = vec![0.0; size];
+    // RAMP6: the matrix, pivots and right-hand side come from the spares a
+    // finished iterate left ([`recycle`]), zeroed as `vec!` would give them:
+    // the same bits, without an allocation per iteration.
+    let (mut a, piv, mut b) = SPARE.with(|s| {
+        let mut s = s.borrow_mut();
+        (std::mem::take(&mut s.0), std::mem::take(&mut s.1), std::mem::take(&mut s.2))
+    });
+    a.clear();
+    a.resize(size * size, 0.0);
+    b.clear();
+    b.resize(size, 0.0);
     stamp(x, &mut a, &mut b);
     let fail = |_| "singular or non-finite pivot in a Newton iteration".to_string();
     let factors = match hub.and_then(|h| lu::lu_factor_hub(&a, size, h)) {
-        Some(f) => f,
-        None => lu::lu_factor(a, size).map_err(fail)?,
+        Some(f) => {
+            recycle_parts(a, piv, Vec::new());
+            f
+        }
+        None => lu::lu_factor_with(a, size, piv).map_err(fail)?,
     };
     factors.solve(&mut b).map_err(fail)?;
     let solved = b;
@@ -80,6 +92,33 @@ where
         return Err("non-finite entry in a Newton iterate".to_string());
     }
     Ok((solved, factors))
+}
+
+thread_local! {
+    /// RAMP6: one spare matrix, pivot and vector buffer for [`iterate`].
+    static SPARE: std::cell::RefCell<(Vec<f64>, Vec<usize>, Vec<f64>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+}
+
+/// Keeps the larger of each buffer as the spare.
+fn recycle_parts(a: Vec<f64>, piv: Vec<usize>, b: Vec<f64>) {
+    SPARE.with(|s| {
+        let mut s = s.borrow_mut();
+        if a.capacity() > s.0.capacity() {
+            s.0 = a;
+        }
+        if piv.capacity() > s.1.capacity() {
+            s.1 = piv;
+        }
+        if b.capacity() > s.2.capacity() {
+            s.2 = b;
+        }
+    });
+}
+
+/// Hands an iterate's factors and its superseded vector back as spares.
+fn recycle(factors: lu::LuFactorization, x: Vec<f64>) {
+    let (a, piv) = factors.into_buffers().unwrap_or_default();
+    recycle_parts(a, piv, x);
 }
 
 /// Solves `A(x) x = b(x)` starting from `x_init`, re-stamping via `stamp` on
@@ -156,22 +195,28 @@ where
                 converged = false;
             }
         }
-        x = solved;
+        let old = std::mem::replace(&mut x, solved);
 
         if linear {
+            recycle_parts(Vec::new(), Vec::new(), old);
             return Ok((NewtonResult { x, iterations, converged: true }, factors));
         }
         if converged {
             if polish {
                 iterations += 1;
+                recycle(factors, old);
                 let (polished, polish_factors) = iterate(size, &x, hub, &mut stamp)?;
+                recycle_parts(Vec::new(), Vec::new(), x);
                 return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
             }
+            recycle_parts(Vec::new(), Vec::new(), old);
             return Ok((NewtonResult { x, iterations, converged: true }, factors));
         }
         if iterations >= max_iterations {
+            recycle_parts(Vec::new(), Vec::new(), old);
             return Ok((NewtonResult { x, iterations, converged: false }, factors));
         }
+        recycle(factors, old);
     }
 }
 
@@ -216,22 +261,28 @@ where
                 converged = false;
             }
         }
-        x = solved;
+        let old = std::mem::replace(&mut x, solved);
         if linear {
+            recycle_parts(Vec::new(), Vec::new(), old);
             return Ok((NewtonResult { x, iterations, converged: true }, factors));
         }
         if converged {
             if polish {
                 iterations += 1;
+                recycle(factors, old);
                 let (mut polished, polish_factors) = iterate(size, &x, hub, &mut stamp)?;
                 limit(&mut polished, Some(&x));
+                recycle_parts(Vec::new(), Vec::new(), x);
                 return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
             }
+            recycle_parts(Vec::new(), Vec::new(), old);
             return Ok((NewtonResult { x, iterations, converged: true }, factors));
         }
         if iterations >= max_iterations {
+            recycle_parts(Vec::new(), Vec::new(), old);
             return Ok((NewtonResult { x, iterations, converged: false }, factors));
         }
+        recycle(factors, old);
     }
 }
 

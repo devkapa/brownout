@@ -728,6 +728,12 @@ impl PartitionedSolver {
                 return cap.c * self.cell_cap_rate(cap, a) + cap.leak_g * cap.d_v;
             }
         }
+        if cap.slope != 0.0 {
+            // RAMP6 (R178): on a resolved ramp's line (an interval ends at
+            // its corners), `C dvc` and the leakage at the mean `dV`.
+            let series = if cap.esr > 0.0 { cap.c * (cap.vc_at(b) - cap.vc_at(a)) / dt } else { cap.c * cap.slope };
+            return series + cap.leak_g * 0.5 * (cap.dv_at(a) + cap.dv_at(b));
+        }
         let series = if cap.esr > 0.0 { cap.c * (cap.vc_at(b) - cap.vc_at(a)) / dt } else { 0.0 };
         series + cap.leak_g * cap.d_v
     }

@@ -404,9 +404,8 @@ const NGSPICE_ZENER_SHUNT: &[(f64, f64)] = &[
 /// The ngspice cross-check: the core's zener shunt regulator on ngspice's own
 /// time points at four host cadences, RMS error under the junction envelope
 /// (5 % of the swing, spice-ngspice-crossval's TRAN_JUNCTION_PCT), and the
-/// regulated level against ngspice's. The pulse's width and period keep its
-/// 10 ms rise resolved (`T_ev` 30 ms): see
-/// `n1_first_pulse_rise_is_a_midpoint_step_at_the_ratio_bound`.
+/// regulated level against ngspice's (a59ec3f's width and period; the
+/// original pulse is `n1_original_pulse_follows_its_ramp`).
 #[test]
 fn n1_zener_shunt_regulator_matches_ngspice_tran() {
     let p = program(3, vec![pulse(0, 1, 0.0, 12.0, 0.01, 0.03, 0.02, 0.1), resistor(1, 1, 2, 470.0), part(kinds::ZENER_DIODE, 2, 0, 2, [0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]), resistor(3, 2, 0, 1000.0)]);
@@ -437,45 +436,93 @@ fn n1_zener_shunt_regulator_matches_ngspice_tran() {
     assert!((last - ours).abs() < 1e-3);
 }
 
-/// PULSE: n1's first pulse (rise 10 ms, width 1 s, fall 10 ms, period 4 s:
-/// the ngspice PWL up to 20 ms) held the source at 0 V for 5 ms, then stepped
-/// it to 12 V. Its event timescale `T_ev = min(pw, per - tr - pw - tf)` is
-/// 1 s, so the 10 ms rise is exactly `RAMP_STEP_RATIO * T_ev` and README
-/// Sources point 3 makes it a midpoint step at `tr / 2` (v(out) RMS 1.16 V
-/// against ngspice, 24 % of the swing; classic and ngspice ramp). The
-/// schedule is right: outside the ramps the source is `pulseVoltage` over two
-/// periods, and a width of 0.99 s (`T_ev` under 1 s) resolves the ramps.
+/// Classic (`SimEngine`, 10 us steps) on n1 with its original pulse (rise
+/// 10 ms, width 1 s, fall 10 ms, period 4 s): `(t, v(in), v(out))`
+/// (ship-logs/ramp/classic-probe.log).
+const CLASSIC_N1_ORIGINAL: &[(f64, f64, f64)] = &[
+    (0.001, 1.2, 0.816326530043),
+    (0.0025, 3.0, 2.04081632518),
+    (0.004, 4.8, 3.26530612031),
+    (0.0049, 5.88, 3.99999999740),
+    (0.0051, 6.12, 4.16326530341),
+    (0.006, 7.2, 4.89735882907),
+    (0.0075, 9.0, 5.08879663690),
+    (0.009, 10.8, 5.10864709452),
+    (0.0099, 11.88, 5.11587746848),
+    (0.0101, 12.0, 5.11656926783),
+    (0.012, 12.0, 5.11656926783),
+    (0.016, 12.0, 5.11656926783),
+    (0.02, 12.0, 5.11656926783),
+];
+
+/// R175 (2026-12-13): n1's original pulse (rise 10 ms, width 1 s, fall
+/// 10 ms, period 4 s) follows its ramp. Under the retired midpoint-step rule
+/// its rise sat on the `RAMP_STEP_RATIO` bound and held the source at 0 V for
+/// 5 ms, then stepped it to 12 V (v(out) RMS 1.16 V against ngspice, 24 % of
+/// the swing). Now every ramp is a piecewise-linear segment: v(out) is within
+/// 5 % RMS of ngspice's samples (the PWL up to 20 ms) at four host cadences,
+/// within W0 of classic at 10 us, and v(in) is `pulseVoltage` over two
+/// periods, inside the ramps too.
 #[test]
-fn n1_first_pulse_rise_is_a_midpoint_step_at_the_ratio_bound() {
-    use crate::devices::sources::{Pulse, RampMode, RAMP_STEP_RATIO};
-    let source = |pw: f64, per: f64| program(3, vec![pulse(0, 1, 0.0, 12.0, 0.01, pw, 0.01, per), resistor(1, 1, 2, 470.0), part(kinds::ZENER_DIODE, 2, 0, 2, [0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]), resistor(3, 2, 0, 1000.0)]);
-    let modes = |pw: f64, per: f64| {
-        let p = Pulse::from_params(&[0.0, 12.0, 0.0, 0.01, 0.01, pw, per]);
-        (p.rise_mode(), p.fall_mode())
-    };
-    assert_eq!(0.01, RAMP_STEP_RATIO * 1.0, "the rise sits on the bound");
-    assert_eq!(modes(1.0, 4.0), (RampMode::Step, RampMode::Step));
-    assert_eq!(modes(0.99, 4.0), (RampMode::Resolved, RampMode::Resolved));
-    assert_eq!(modes(0.03, 0.1), (RampMode::Resolved, RampMode::Resolved));
-    // Outside the ramps the stepped source is pulseVoltage, over two periods.
-    let mut e = Engine::load(&source(1.0, 4.0)).expect("loads");
-    for t in [0.004, 0.006, 0.02, 0.5, 1.0, 1.014, 1.016, 1.03, 2.0, 3.99, 4.004, 4.006, 4.02, 5.0, 5.03] {
-        e.advance(t).expect("advances");
-        let tc = t % 4.0;
-        let want = if tc < 0.01 {
-            if tc < 0.005 { 0.0 } else { 12.0 }
-        } else if (1.01..1.02).contains(&tc) {
-            if tc < 1.015 { 12.0 } else { 0.0 }
-        } else {
-            pulse_at(t, (0.0, 12.0, 0.01, 1.0, 0.01, 4.0))
-        };
-        assert_eq!(e.voltages()[1], want, "v(in) at {t}");
+fn n1_original_pulse_follows_its_ramp() {
+    use crate::devices::sources::{Pulse, RampMode};
+    let p = program(3, vec![pulse(0, 1, 0.0, 12.0, 0.01, 1.0, 0.01, 4.0), resistor(1, 1, 2, 470.0), part(kinds::ZENER_DIODE, 2, 0, 2, [0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]), resistor(3, 2, 0, 1000.0)]);
+    let modes = Pulse::from_params(&[0.0, 12.0, 0.0, 0.01, 0.01, 1.0, 4.0]);
+    assert_eq!((modes.rise_mode(), modes.fall_mode()), (RampMode::Resolved, RampMode::Resolved));
+    let swing = NGSPICE_ZENER_SHUNT.iter().fold(0.0f64, |m, s| m.max(s.1)) - NGSPICE_ZENER_SHUNT.iter().fold(f64::INFINITY, |m, s| m.min(s.1));
+    for host in [1e-5, 1e-4, 1e-3, 0.0] {
+        let mut e = Engine::load(&p).expect("loads");
+        let (mut sq, mut worst) = (0.0, 0.0f64);
+        for &(t, want) in NGSPICE_ZENER_SHUNT {
+            if host > 0.0 {
+                let mut now = e.time();
+                while now + host < t {
+                    now += host;
+                    e.advance(now).expect("advances");
+                }
+            }
+            e.advance(t).expect("advances");
+            let d = e.voltages()[2] - want;
+            sq += d * d;
+            worst = worst.max(d.abs());
+        }
+        let rms = (sq / NGSPICE_ZENER_SHUNT.len() as f64).sqrt();
+        println!("n1 original host {host:e}: v(out) RMS {rms:.3e} V = {:.4} % of {swing:.4} V swing, worst {worst:.3e} V", 100.0 * rms / swing);
+        assert!(rms / swing < 0.05, "host {host}: RMS {rms} of {swing}");
     }
-    // A width a hair shorter resolves the rise: the source ramps as classic's.
-    let mut e = Engine::load(&source(0.99, 4.0)).expect("loads");
-    for t in [0.001, 0.004, 0.0049, 0.0051, 0.006, 0.01, 0.02, 1.005, 1.015, 4.004] {
+    // Within W0 (100 uV + 1e-3 |v|) of classic at 10 us, v(in) and v(out).
+    let mut e = Engine::load(&p).expect("loads");
+    let mut worst = 0.0f64;
+    for &(t, vin, vout) in CLASSIC_N1_ORIGINAL {
         e.advance(t).expect("advances");
-        let want = pulse_at(t, (0.0, 12.0, 0.01, 0.99, 0.01, 4.0));
+        for (got, want) in [(e.voltages()[1], vin), (e.voltages()[2], vout)] {
+            let w = (got - want).abs() / (1e-4 + 1e-3 * want.abs());
+            worst = worst.max(w);
+            assert!(w <= 1.0, "at {t}: core {got} classic {want} ({w:.3} W0)");
+        }
+    }
+    println!("n1 original vs classic at 10 us: worst {worst:.4} W0");
+    // v(in) is pulseVoltage over two periods, inside the ramps as well.
+    let mut e = Engine::load(&p).expect("loads");
+    for t in [0.001, 0.004, 0.0049, 0.0051, 0.006, 0.01, 0.02, 0.5, 1.0, 1.014, 1.016, 1.03, 2.0, 3.99, 4.004, 4.006, 4.02, 5.0, 5.015, 5.03] {
+        e.advance(t).expect("advances");
+        let want = pulse_at(t, (0.0, 12.0, 0.01, 1.0, 0.01, 4.0));
         assert!((e.voltages()[1] - want).abs() <= 1e-12 * 12.0, "v(in) at {t}: {} vs {want}", e.voltages()[1]);
+    }
+}
+
+/// R175: a stepped partition's trial that ends on the very corner a ramp's
+/// `Source` event catches it up to is committed by the catch-up; its `Step`
+/// event at that instant went on current with nothing pending and committed
+/// an empty trial (`debug_assert` in `commit`). n1 with a59ec3f's pulse
+/// (width 30 ms, period 100 ms) met it at 4 s, the 41st rise's start corner.
+#[test]
+fn a_trial_ending_on_a_ramp_corner_is_committed_once() {
+    let p = program(3, vec![pulse(0, 1, 0.0, 12.0, 0.01, 0.03, 0.02, 0.1), resistor(1, 1, 2, 470.0), part(kinds::ZENER_DIODE, 2, 0, 2, [0.7, 1.0, 0.1, 5.1, 0.005, 0.0, 0.0]), resistor(3, 2, 0, 1000.0)]);
+    let mut e = Engine::load(&p).expect("loads");
+    for t in [0.5, 1.0, 2.0, 3.99, 4.004, 4.006, 4.02, 5.0] {
+        e.advance(t).expect("advances");
+        let want = pulse_at(t, (0.0, 12.0, 0.01, 0.03, 0.02, 0.1));
+        assert!((e.voltages()[1] - want).abs() <= 1e-9, "v(in) at {t}: {} vs {want}", e.voltages()[1]);
     }
 }

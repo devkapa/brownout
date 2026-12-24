@@ -682,6 +682,599 @@ fn re_anchors_never_come_closer_than_two_nanoseconds() {
 }
 
 #[test]
+fn a_cc_rail_segment_under_a_load_ramp_re_drives_only_at_its_ends() {
+    // RAMP8 (50-psu's board without its chip): 5 V, 0.1 A into 100 uF, and a
+    // 20 ohm to a pulse that falls 5 -> 0 V in 1 us at 10 ms, the rail
+    // charged by then. At 3 V on the fall the load reaches 0.1 A and the
+    // rail goes CC with the ramp still running (`seg.ramp != 0`), a segment
+    // with no exact form for the resistor's voltage. Its drive is held over
+    // the segment and re-driven where the segment ends (the ramp's end, or a
+    // regime change), not every 2 ns of it: 298 re-anchors in the window on
+    // f4ad132. Held, its thermal state stayed within 1.5e-7 C of the
+    // re-anchored one on 50-psu with a thermal record (RAMP8 slowstate),
+    // 6.5e-6 C from the fine reference.
+    let window = |p_max: f64| {
+        let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![5.0, 0.0, 1e-2, 1e-6, 1e-6, 3e-3, 1e-2], blob: vec![0.0] };
+        let p = program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, rating(2, p_max, 20.0)]);
+        let mut e = Engine::load(&p).unwrap();
+        e.advance(1e-2).unwrap();
+        let before = e.stat(22);
+        let clock = std::time::Instant::now();
+        e.advance(1e-2 + 1e-6).unwrap();
+        let n = e.stat(22) - before;
+        eprintln!("rated {p_max} W: {n} re-anchors in the 1 us window, {:?}", clock.elapsed());
+        assert!(e.voltages()[1] < 4.9999, "the rail went CC in the window: {}", e.voltages()[1]);
+        n
+    };
+    // Rated 1.27 W (|V| 5.04 V, over anything the board can put across it,
+    // yet not cold, R38 (a)): under its rating the stress drive is a
+    // threshold (RAMP10): re-driven only where its bound could reach the
+    // rating, so a handful in the window, not one per 2 ns.
+    let n = window(1.27);
+    assert!(n <= 12.0, "{n} re-anchors in the 1 us window, under the rating");
+    // RAMP11 (0a): rated 0.1 W (|V| 1.41 V, crossed on the fall) it is over
+    // its rating for most of the window, where its stress integral is its
+    // time to failure. Held, its rate had to be re-anchored to R29's
+    // tolerance there, about one per floor step (357 on acafdd53). RAMP22:
+    // the segment's exact path (`StressDrive::ExpLin`) needs none.
+    let n = window(0.1);
+    assert!(n <= 12.0, "{n} re-anchors in the 1 us window, over the rating");
+}
+
+/// RAMP9: the long-ramp board: 5 V, 0.1 A into 100 uF, a 20 ohm with a
+/// thermal record (100 C/W, 10 ms) to a pulse that falls 2.5 -> 0 V over 50
+/// ms from 10 ms and rises back over 50 ms (a slow triangle). The load wants
+/// more than 0.1 A at every point of it, so the rail is CC throughout (4.5 V
+/// before the ramp) and one segment the ramp moves spans each 50 ms side.
+fn long_ramp_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, thermal(2, 100.0, 1e-2)])
+}
+
+/// The R174 fine reference for [`long_ramp_board`]'s resistor temperature at
+/// `checks`: the one-pole (`T_inf = T_amb + R_theta P`, tau) taken exactly
+/// over a power linear between host stops `h` apart, `P = (v1 - v2)^2 / R`
+/// from the published nets (readings, within W0 of classic, R172), not from
+/// the slow model's own drive. Richardson over `h` and `h/2` by the caller.
+fn long_ramp_reference(h: f64, checks: &[f64]) -> Vec<f64> {
+    one_pole_reference(&long_ramp_board(), h, checks)
+}
+
+/// [`long_ramp_reference`] for any board whose device 2 is a 20 ohm from
+/// net 1 to net 2 with a 100 C/W, 10 ms thermal record.
+fn one_pole_reference(board: &Program, h: f64, checks: &[f64]) -> Vec<f64> {
+    let (r_theta, tau, r) = (100.0, 1e-2, 20.0);
+    let mut e = Engine::load(board).unwrap();
+    let ambient = e.device_state(2).unwrap()[0];
+    let power = |e: &Engine| (e.voltages()[1] - e.voltages()[2]).powi(2) / r;
+    let (mut temp, mut p0, mut k, mut out) = (ambient, power(&e), 0u64, Vec::new());
+    for &check in checks {
+        while (k as f64) * h < check - 0.5 * h {
+            k += 1;
+            e.advance(k as f64 * h).unwrap();
+            let p1 = power(&e);
+            // T' = (T_amb + R_theta P(t) - T) / tau, P linear over the stop.
+            // Exactly: T1 = a T0 + (1 - a - l) U0 + l U1, a = e^-x, x = h/tau,
+            // l = 1 - (1 - a)/x, U = T_amb + R_theta P.
+            let x = h / tau;
+            let one_minus_a = -(-x).exp_m1();
+            let a = 1.0 - one_minus_a;
+            let l = 1.0 - one_minus_a / x;
+            let (u0, u1) = (ambient + r_theta * p0, ambient + r_theta * p1);
+            temp = a * temp + (one_minus_a - l) * u0 + l * u1;
+            p0 = p1;
+        }
+        out.push(temp);
+    }
+    out
+}
+
+#[test]
+fn a_cc_rail_segment_under_a_long_load_ramp_re_drives_its_thermal_part_to_r130() {
+    // RAMP9: a long CC ramp segment holds a thermal device's drive no longer
+    // than its power stays within its share of R130's tolerance. On 82637bd
+    // the drive was held over the whole segment (the ramp's window): the
+    // power the segment opened with (0.2 W at 0.1 A) where, the rail falling
+    // with the ramp, the resistor carries 0.11 A (C du/dt = 1e-4 * 100 V/s =
+    // 10 mA more) once the rail's 2 ms lag has settled.
+    let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
+    let (coarse, fine) = (long_ramp_reference(4e-6, &checks), long_ramp_reference(2e-6, &checks));
+    let reference: Vec<f64> = coarse.iter().zip(&fine).map(|(c, f)| 2.0 * f - c).collect();
+    let ambient = Engine::load(&long_ramp_board()).unwrap().device_state(2).unwrap()[0];
+    for stop in [1e-3, 1.0 / 60.0, 0.11] {
+        let mut e = Engine::load(&long_ramp_board()).unwrap();
+        let mut t = 0.0f64;
+        for (c, &check) in checks.iter().enumerate() {
+            while t < check {
+                t = (t + stop).min(check);
+                e.advance(t).unwrap();
+            }
+            let got = e.device_state(2).unwrap()[0];
+            let rise = reference[c] - ambient;
+            eprintln!("stops of {stop} s, T at {check} s: {:+.3e} C, {} re-anchors so far", got - reference[c], e.stat(22));
+            // RAMP22: the segment's exact path (`PowerDrive::ExpLin`): within
+            // 4.8e-7 C at every stop size, with no re-anchor (acafdd53, held
+            // and re-anchored to R130: -1.98e-3 C, 851 re-anchors by 0.11 s).
+            close(got, reference[c], 1e-5 + 1e-6 * rise.abs(), &format!("T at {check} s, stops of {stop} s (Richardson {}, h {})", reference[c], fine[c]));
+            assert!(e.stat(22) <= 4.0, "{} re-anchors by {check} s", e.stat(22));
+        }
+    }
+}
+
+/// RAMP10: [`long_ramp_board`] with no thermal record, its resistor rated
+/// `p_max` (`rPower` = R, so its limit is `|V| = sqrt(R pMax)`): a
+/// stress-only drive on the CC ramp segment.
+fn long_ramp_rated_board(p_max: f64) -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, rating(2, p_max, 20.0)])
+}
+
+#[test]
+fn a_stress_only_drive_on_a_long_cc_ramp_raises_its_stress_where_it_crosses_its_rating() {
+    // RAMP10 A: CC throughout, the resistor carries 0.1 A (2 V) before the
+    // ramp and `0.1 A + C |p'|` = 0.105 A (2.1 V) once the rail's 2 ms lag
+    // has settled on the 50 V/s fall: `V = 2.1 - 0.1 e^(-(t - 10 ms)/2 ms)`.
+    // Rated for 2.05 V (0.2101 W), it crosses at 11.92 ms (the fine
+    // reference), inside the segment (10..60 ms), and its stress must start
+    // rising there (within one 2 ns floor step). On a9d197c the stress-only
+    // drive was held at the segment's start (2 V, under the rating) to the
+    // segment's end.
+    let level: f64 = 2.05;
+    let p_max = level * level / 20.0;
+    // Fine reference: the published device voltage at 1 us stops, the
+    // crossing interpolated linearly between the two around it.
+    let mut e = Engine::load(&long_ramp_rated_board(p_max)).unwrap();
+    e.advance(1.1e-2).unwrap();
+    let dv = |e: &Engine| e.voltages()[1] - e.voltages()[2];
+    let (mut t, mut v0, mut t_ref) = (1.1e-2, dv(&e), f64::NAN);
+    while t < 1.25e-2 {
+        let t1 = t + 1e-6;
+        e.advance(t1).unwrap();
+        let v1 = dv(&e);
+        if v0 < level && v1 >= level {
+            t_ref = t + (level - v0) / (v1 - v0) * 1e-6;
+            break;
+        }
+        (t, v0) = (t1, v1);
+    }
+    eprintln!("crossing: fine reference {t_ref:.9e} s");
+    assert!(t_ref > 1.1e-2 && t_ref < 1.25e-2, "the device crosses its rating mid-segment: {t_ref}");
+    // The engine's: the first end time `T` of one advance at which the
+    // stress is over 0 (bisected, a fresh engine each time).
+    let raised = |t_end: f64| {
+        let mut e = Engine::load(&long_ramp_rated_board(p_max)).unwrap();
+        e.advance(t_end).unwrap();
+        e.debug_solver().slow.stress(2).map_or(0.0, |s| s.value_at(t_end)) > 0.0
+    };
+    assert!(!raised(t_ref - 1e-6), "no stress before the crossing");
+    let (mut lo, mut hi) = (t_ref - 1e-6, 1.25e-2);
+    if raised(hi) {
+        while hi - lo > 1e-10 {
+            let mid = 0.5 * (lo + hi);
+            if raised(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+    }
+    eprintln!("stress raised from {hi:.9e} s ({:.3e} s after the reference)", hi - t_ref);
+    assert!(hi >= t_ref - 1e-9 && hi <= t_ref + 2.0 * crate::kernel::NO_PROGRESS_DT + 1e-9, "the stress rises at {hi} s, the device crosses its rating at {t_ref} s");
+}
+
+/// RAMP11 (0a): [`long_ramp_board`] with a 20 ohm fuse rated 35 mA in the
+/// resistor's place: CC throughout, it carries 0.1 A before the ramp
+/// (rate (0.1/0.035)^2 - 1 = 7.2 /s) and 0.105 A once the rail's 2 ms lag
+/// has settled on the fall (8.0 /s), so it blows (0.3) mid-segment.
+fn long_ramp_fuse_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), fuse(2, 1, 2, 20.0, 0.035), pulse])
+}
+
+/// The fine reference for [`long_ramp_fuse_board`]'s blow time: the fuse's
+/// integrator (`S' = (I/Ir)^2 - 1` while positive, else `-0.3`, floored at
+/// 0) run on the published nets at stops `h` apart (readings within W0 of
+/// classic, R172), `I^2` linear over a stop, the 0.3 crossing interpolated.
+fn fuse_blow_reference(h: f64) -> f64 {
+    let (r, ir) = (20.0, 0.035);
+    let mut e = Engine::load(&long_ramp_fuse_board()).unwrap();
+    let rate = |e: &Engine| ((e.voltages()[1] - e.voltages()[2]) / r / ir).powi(2) - 1.0;
+    let (mut s, mut q0, mut k) = (0.0f64, rate(&e), 0u64);
+    loop {
+        k += 1;
+        e.advance(k as f64 * h).unwrap();
+        let q1 = rate(&e);
+        // Exact for a rate linear over the stop, both ends positive (the
+        // fuse stays above its rating once the rail has charged).
+        let ds = if q0 > 0.0 && q1 > 0.0 { 0.5 * (q0 + q1) * h } else { -0.3 * h };
+        if s + ds >= 0.3 {
+            // Where the trapezoid reaches 0.3: solve q0 x + (q1 - q0) x^2 / (2h) = 0.3 - s.
+            let (need, a) = (0.3 - s, 0.5 * (q1 - q0) / h);
+            let x = if a.abs() < 1e-300 { need / q0 } else { 2.0 * need / (q0 + (q0 * q0 + 4.0 * a * need).sqrt()) };
+            return (k - 1) as f64 * h + x;
+        }
+        s = (s + ds).max(0.0);
+        q0 = q1;
+    }
+}
+
+#[test]
+fn a_fuse_over_its_rating_on_a_long_cc_ramp_blows_at_the_fine_reference_time() {
+    // RAMP11 (0a): above its rating a stress drive's integral is the time to
+    // failure, so it is tracked to R29's tolerance, not held until |V| has
+    // moved by its distance from the rating (1.3 V here: the whole segment,
+    // 0.7 V at 2 V and 2.1 V, ~11 % of the rate). Reference: Richardson over
+    // 2 and 1 us stops.
+    let (coarse, fine) = (fuse_blow_reference(2e-6), fuse_blow_reference(1e-6));
+    let t_ref = 2.0 * fine - coarse;
+    eprintln!("fuse blow: reference {t_ref:.9e} s (h 1 us {fine:.9e}, 2 us {coarse:.9e})");
+    assert!(t_ref > 1.2e-2 && t_ref < 6e-2, "it blows mid-segment: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&long_ramp_fuse_board()).unwrap();
+        let mut t = 0.0f64;
+        while t < 0.1 {
+            t = (t + stop).min(0.1);
+            e.advance(t).unwrap();
+        }
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 2.0).map(|c| c[3]).expect("the fuse blows");
+        eprintln!("stops of {stop} s: blow {got:.9e} s ({:+.3e} s)", got - t_ref);
+        // RAMP22: the segment's exact path (`StressDrive::ExpLin`), no longer
+        // a drive held to R29's tolerance and re-anchored (1f33125: +1.35e-3
+        // of the blow time, acafdd53 +2.8e-5 under a 1e-4 bound): 1e-6 of
+        // it (-2.0e-7 measured at all three stop sizes; the reference's two
+        // estimates differ by 9e-10 relative).
+        close(got, t_ref, 1e-6 * t_ref, &format!("blow time, stops of {stop} s"));
+    }
+}
+
+/// RAMP23: a stress integrator's latch time from the published nets at stops
+/// `h` apart (readings within W0 of classic, R172), as
+/// [`fuse_blow_reference`]: `S' = q - zero` while positive, else
+/// `-recovery`, floored at 0, `q` linear over a stop, the crossing of
+/// `threshold` interpolated. Richardson over `h` and `h/2` by the caller.
+fn latch_reference(board: &Program, q: &dyn Fn(&[f64]) -> f64, zero: f64, recovery: f64, threshold: f64, h: f64) -> f64 {
+    let mut e = Engine::load(board).unwrap();
+    let rate = |e: &Engine| q(e.voltages()) - zero;
+    let (mut s, mut q0, mut k) = (0.0f64, rate(&e), 0u64);
+    loop {
+        k += 1;
+        assert!((k as f64) * h < 1.0, "no latch within 1 s");
+        e.advance(k as f64 * h).unwrap();
+        let q1 = rate(&e);
+        let ds = if q0 > 0.0 && q1 > 0.0 { 0.5 * (q0 + q1) * h } else { -recovery * h };
+        if s + ds >= threshold {
+            let (need, a) = (threshold - s, 0.5 * (q1 - q0) / h);
+            let x = if a.abs() < 1e-300 { need / q0 } else { 2.0 * need / (q0 + (q0 * q0 + 4.0 * a * need).sqrt()) };
+            return (k - 1) as f64 * h + x;
+        }
+        s = (s + ds).max(0.0);
+        q0 = q1;
+    }
+}
+
+/// RAMP23: [`long_ramp_board`] with a rated pot in the resistor's place: cw
+/// on the rail, the wiper on the pulse, ccw on ground, 20 + 20 ohm rated 15
+/// mW (each segment's share 7.5 mW). The ccw segment (the pulse's own line,
+/// 2.5 V) is the larger ratio until the pulse falls under the cw segment's
+/// ~2.1 V (the rail's exponential onto the pulse's line), ~8 ms into the
+/// fall; it latches (1.0) after that crossover, mid-segment.
+fn long_ramp_pot_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    let pot = Device { kind: kinds::POTENTIOMETER, component_index: 2, pins: vec![pin(1), pin(2), pin(0)], params: vec![20.0, 20.0, 0.015], blob: vec![] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), pot, pulse])
+}
+
+#[test]
+fn a_rated_pot_on_a_long_cc_ramp_latches_at_the_fine_reference_time() {
+    // RAMP23: the pot's larger ratio over a CC segment a running ramp moves,
+    // against its integrator run on the published nets (Richardson over 2
+    // and 1 us stops).
+    let q = |v: &[f64]| crate::slow::failures::pot_q(v[1] - v[2], v[2] - v[0], 20.0, 20.0, 0.015);
+    let board = long_ramp_pot_board();
+    let (coarse, fine) = (latch_reference(&board, &q, 1.0, 1.0, 1.0, 2e-6), latch_reference(&board, &q, 1.0, 1.0, 1.0, 1e-6));
+    let t_ref = 2.0 * fine - coarse;
+    eprintln!("pot latch: reference {t_ref:.9e} s (h 1 us {fine:.9e}, 2 us {coarse:.9e})");
+    assert!(t_ref > 2.0e-2 && t_ref < 6e-2, "it latches mid-segment, past the crossover: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let mut t = 0.0f64;
+        while t < 0.1 {
+            t = (t + stop).min(0.1);
+            e.advance(t).unwrap();
+        }
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 2.0).map(|c| c[3]).expect("the pot latches");
+        eprintln!("stops of {stop} s: latch {got:.9e} s ({:+.3e} s), {} re-anchors", got - t_ref, e.stat(22));
+        close(got, t_ref, 1e-6 * t_ref, &format!("latch time, stops of {stop} s"));
+        assert!(e.stat(22) <= 4.0, "{} re-anchors by 0.1 s, stops of {stop} s", e.stat(22));
+    }
+}
+
+/// RAMP23: a CC rail (5 V, 0.1 A, 100 uF) feeding a 20 ohm to a pulse that
+/// falls 2.5 -> 0 V over 1 s from 10 ms and holds 0 V for 5 s, and a PTC
+/// (20 ohm, iHold 25 mA) to ground. Untripped the PTC carries ~0.11 A
+/// (rail ~2.25 V) and trips (`3 iHold^2 0.1`) ~6 ms into the fall; tripped
+/// (4 kohm) the rail rides ~2 V over the pulse, and the PTC turns cool where
+/// the rail falls under `cool_current_limit * 4 kohm` (2.236 V), ~0.9 s in,
+/// on the same segment, and recovers 2 s later.
+fn long_ramp_ptc_board(ptc_dev: Device) -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![2.5, 0.0, 1e-2, 1.0, 1.0, 5.0, 20.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 0.1), capacitor(1, 1, 0, 1e-4), ptc_dev, pulse, resistor(4, 1, 2, 20.0)])
+}
+
+/// Where the published rail of [`long_ramp_ptc_board`] with a fixed 4 kohm
+/// in the tripped PTC's place first falls under `level`, stops `h` apart,
+/// linear over the stop (the tripped stamp's own nets; the 20 ohm phase
+/// before the trip has decayed e^-450 by then).
+fn ptc_cool_reference(level: f64, h: f64) -> f64 {
+    let mut e = Engine::load(&long_ramp_ptc_board(resistor(2, 1, 0, 4000.0))).unwrap();
+    let (mut v0, mut k) = (e.voltages()[1], 0u64);
+    loop {
+        k += 1;
+        assert!((k as f64) * h < 1.5, "never cool");
+        e.advance(k as f64 * h).unwrap();
+        let v1 = e.voltages()[1];
+        if v1 < level && v0 >= level && (k as f64) * h > 0.1 {
+            return (k - 1) as f64 * h + h * (v0 - level) / (v0 - v1);
+        }
+        v0 = v1;
+    }
+}
+
+#[test]
+fn a_ptc_on_a_long_cc_ramp_trips_and_turns_cool_at_the_fine_reference_times() {
+    // RAMP23: the PTC's stress (untripped) and its cool window (tripped)
+    // over a CC segment a running ramp moves, against the published nets
+    // (Richardson over 2 and 1 us stops): the trip on the 20 ohm stamp, the
+    // recovery 2 s after the rail crosses the cool level on the 4 kohm one.
+    let params = crate::slow::stress::PtcParams { r_normal: 20.0, i_hold: 0.025 };
+    let q = |v: &[f64]| (v[1] / 20.0).powi(2);
+    let untripped = long_ramp_ptc_board(resistor(2, 1, 0, 20.0));
+    let ref_of = |h: f64| latch_reference(&untripped, &q, params.i_hold * params.i_hold, params.bleed_rate(), params.trip_threshold(), h);
+    let trip_ref = 2.0 * ref_of(1e-6) - ref_of(2e-6);
+    let level = params.cool_current_limit() * params.resistance(true);
+    let cool_ref = 2.0 * ptc_cool_reference(level, 1e-6) - ptc_cool_reference(level, 2e-6);
+    let recover_ref = cool_ref + crate::slow::stress::PTC_RECOVERY_TIME_S;
+    eprintln!("ptc: trip reference {trip_ref:.9e} s, cool from {cool_ref:.9e} s, recovery {recover_ref:.9e} s");
+    assert!(trip_ref > 1e-2 && trip_ref < 3e-2 && cool_ref > 0.5 && cool_ref < 1.0, "trip {trip_ref}, cool {cool_ref}");
+    let board = long_ramp_ptc_board(ptc(2, 1, 0, 20.0, 0.025));
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let (mut t, mut trip) = (0.0f64, None);
+        // Up to just before the recovery; the tripped entry's next event is
+        // then the recovery its cool window gives.
+        let end = recover_ref - 5e-3;
+        while t < end {
+            t = (t + stop).min(end);
+            e.advance(t).unwrap();
+            // The trip's record (channel 2) carries its instant (`since`).
+            let rec = e.records(2).unwrap().to_vec();
+            if rec.len() == 7 && trip.is_none() {
+                trip = Some(rec[3]);
+            }
+        }
+        let entry = e.debug_solver().slow.ptc(2).copied().expect("a PTC");
+        assert!(entry.tripped, "still tripped at {end} s");
+        let recover = match entry.next_event() {
+            Some((t, crate::slow::stress::PtcEvent::Recover)) => Some(t),
+            _ => None,
+        };
+        let (trip, recover) = (trip.expect("it trips"), recover.expect("it recovers"));
+        eprintln!("stops of {stop} s: trip {trip:.9e} s ({:+.3e} s), recovery {recover:.9e} s ({:+.3e} s), {} re-anchors", trip - trip_ref, recover - recover_ref, e.stat(22));
+        close(trip, trip_ref, 1e-6 * trip_ref, &format!("trip time, stops of {stop} s"));
+        close(recover, recover_ref, 1e-7 * recover_ref, &format!("recovery time, stops of {stop} s"));
+        assert!(e.stat(22) <= 4.0, "{} re-anchors by {end} s, stops of {stop} s", e.stat(22));
+    }
+}
+
+/// RAMP10 B: a CV rail (5 V, 1 A: at most 0.25 A is drawn) and a 20 ohm
+/// with a thermal record (100 C/W, 10 ms) from it to a pulse that falls 5 ->
+/// 0 V over 50 ms from 10 ms and rises back over 50 ms: the rail is fixed,
+/// so no CC segment carries the resistor's motion, and its power goes 0 ->
+/// 1.25 W with the ramp.
+fn cv_ramp_board() -> Program {
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(2), pin(0)], params: vec![5.0, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    program(3, vec![psu(0, 1, 0, 5.0, 1.0), capacitor(1, 1, 0, 1e-4), resistor(2, 1, 2, 20.0), pulse, thermal(2, 100.0, 1e-2)])
+}
+
+#[test]
+fn a_static_thermal_device_on_a_ramping_node_under_a_cv_rail_is_re_driven_to_r130() {
+    // RAMP10 B: on a9d197c the drive was held between host stops (no
+    // publish between them, and nothing re-drove it): 0.18 C off at 1 ms
+    // stops. Reference as RAMP9's (one-pole over the published nets, 4 and
+    // 2 us stops, Richardson).
+    let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
+    let (coarse, fine) = (one_pole_reference(&cv_ramp_board(), 4e-6, &checks), one_pole_reference(&cv_ramp_board(), 2e-6, &checks));
+    let reference: Vec<f64> = coarse.iter().zip(&fine).map(|(c, f)| 2.0 * f - c).collect();
+    let ambient = Engine::load(&cv_ramp_board()).unwrap().device_state(2).unwrap()[0];
+    for stop in [1e-3, 1.0 / 60.0, 0.11] {
+        let mut e = Engine::load(&cv_ramp_board()).unwrap();
+        let mut t = 0.0f64;
+        let mut worst: f64 = 0.0;
+        for (c, &check) in checks.iter().enumerate() {
+            while t < check {
+                t = (t + stop).min(check);
+                e.advance(t).unwrap();
+            }
+            assert!(e.voltages()[1] > 4.999, "CV at {t} s: {}", e.voltages()[1]);
+            let got = e.device_state(2).unwrap()[0];
+            let rise = reference[c] - ambient;
+            worst = worst.max((got - reference[c]).abs());
+            close(got, reference[c], 1e-3 + 1e-3 * rise.abs(), &format!("T at {check} s, stops of {stop} s (Richardson {}, h {})", reference[c], fine[c]));
+        }
+        eprintln!("stops of {stop} s: worst |T - ref| {worst:.3e} C");
+    }
+}
+
+#[test]
+fn a_fuse_on_a_pin_ramp_over_its_rating_blows_at_the_closed_form_time_with_a_handful_of_re_anchors() {
+    // RAMP12 (0b's root): a fuse (20 ohm, 35 mA: rating at 0.7 V) straight
+    // across a pulse that rises 0 -> 5 V over 50 ms from 1 ms. Its voltage is
+    // the ramp itself, V = 100 (t - 1 ms) V/s, so with x = V / 0.7 the stress
+    // S = (x^3/3 - x + 2/3) / alpha past the crossing, alpha = dx/dt =
+    // 142.857/s, and it blows where S reaches 0.3, mid-ramp. a1baf5b re-drove
+    // the held drive at R29's width above the rating, one re-anchor per
+    // 1e-4 of |V| (about 19,000 over this ramp, ~25,000 on each edge of 2575
+    // tpl 2, where the budget-split run then tripped R86 (c)'s progress
+    // floor). The ramp's line, integrated exactly, needs none of them.
+    let pulse = Device { kind: kinds::PULSE_SOURCE, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![0.0, 5.0, 1e-3, 5e-2, 5e-2, 1.0, 2.0], blob: vec![0.0] };
+    let board = program(2, vec![pulse, fuse(1, 1, 0, 20.0, 0.035)]);
+    let alpha = 5.0 / (0.7 * 5e-2);
+    let mut x = 5.0f64;
+    for _ in 0..200 {
+        x -= (x * x * x / 3.0 - x + 2.0 / 3.0 - 0.3 * alpha) / (x * x - 1.0);
+    }
+    let t_ref = 1e-3 + 0.7 * x / 100.0;
+    assert!(t_ref > 0.02 && t_ref < 0.05, "it blows mid-ramp: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let mut t = 0.0f64;
+        while t < 0.1 {
+            t = (t + stop).min(0.1);
+            e.advance(t).unwrap();
+        }
+        // Records are `[component, ...]`: the fuse is component 1.
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 1.0).map(|c| c[3]).expect("the fuse blows");
+        let slow = e.stat(22);
+        eprintln!("stops of {stop} s: blow {got:.12e} s ({:+.3e} s vs the closed form {t_ref:.12e}), {slow} slow events", got - t_ref);
+        close(got, t_ref, 1e-9 * t_ref, &format!("blow time, stops of {stop} s"));
+        assert!(slow <= 12.0, "stops of {stop} s: {slow} slow events");
+    }
+}
+
+#[test]
+fn a_fuse_on_a_running_sine_blows_at_the_reference_time_whatever_the_host_stop() {
+    // RAMP13 1 (stress): a fuse (20 ohm, 35 mA: rating at 0.7 V) straight
+    // across a 50 Hz sine, 0.2 V + 1.0 V sin. Its voltage is the sine
+    // itself, so `S' = (V/0.7)^2 - 1` above the rating, else the bleed,
+    // floored at 0; the reference integrates that directly here (midpoint,
+    // 0.2 us steps). The held drive took the sine's value at each host stop.
+    use crate::kinds::signal_gen_param as sg;
+    use crate::slow::failures::{FUSE_I2T_THRESHOLD, FUSE_RECOVERY};
+    let (offset, amp, f) = (0.2, 1.0, 50.0);
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = amp;
+    params[sg::OFFSET] = offset;
+    params[sg::FREQUENCY] = f;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    let sine = Device { kind: kinds::SIGNAL_GEN, component_index: 0, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
+    let board = program(2, vec![sine, fuse(1, 1, 0, 20.0, 0.035)]);
+    let rate = |t: f64| {
+        let v: f64 = offset + amp * (2.0 * std::f64::consts::PI * f * t).sin();
+        let r = (v / 0.7) * (v / 0.7) - 1.0;
+        if r > 0.0 { r } else { -FUSE_RECOVERY }
+    };
+    let (h, mut s, mut t, mut t_ref) = (2e-7, 0.0f64, 0.0f64, f64::NAN);
+    while t < 2.0 {
+        let next = (s + h * rate(t + 0.5 * h)).max(0.0);
+        if next >= FUSE_I2T_THRESHOLD {
+            t_ref = t + h * (FUSE_I2T_THRESHOLD - s) / (next - s);
+            break;
+        }
+        (s, t) = (next, t + h);
+    }
+    assert!(t_ref > 0.1 && t_ref < 2.0, "it blows after several periods: {t_ref}");
+    for stop in [1e-3, 1.0 / 60.0, 0.1] {
+        let mut e = Engine::load(&board).unwrap();
+        let mut t = 0.0f64;
+        while t < 2.0 {
+            t = (t + stop).min(2.0);
+            e.advance(t).unwrap();
+        }
+        let got = e.records(0).unwrap().chunks(7).find(|c| c[0] == 1.0).map(|c| c[3]).expect("the fuse blows");
+        eprintln!("stops of {stop} s: blow {got:.12e} s ({:+.3e} s vs the reference {t_ref:.12e})", got - t_ref);
+        close(got, t_ref, 1e-6 * t_ref, &format!("blow time, stops of {stop} s"));
+    }
+}
+
+/// RAMP12 0d: [`cv_ramp_board`] with its resistor's far end moved by
+/// something B (1f33125) does not re-drive: a sine (`sine`), the pulse
+/// through a second 20 ohm (`divider`, net 3), or the pulse on the cathode
+/// of an LED fed from the rail through 100 ohm (`led`: device 2 is the LED,
+/// its anode net 3). Device 2 keeps the 100 C/W, 10 ms record. RAMP14:
+/// `divider_sine` is `divider` with the sine in the pulse's place, from
+/// the pulse's 10 ms delay: at load the CC rail charges the capacitor, and
+/// a sine and that segment together have no one closed form (held there).
+fn uncovered_ramp_board(case: &str) -> Program {
+    let pulse = |node: usize| Device { kind: kinds::PULSE_SOURCE, component_index: 3, pins: vec![pin(node), pin(0)], params: vec![5.0, 0.0, 1e-2, 5e-2, 5e-2, 0.0, 1.0], blob: vec![0.0] };
+    let (rail, cap) = (psu(0, 1, 0, 5.0, 1.0), capacitor(1, 1, 0, 1e-4));
+    let sine = |node: usize, delay: f64| {
+        use crate::kinds::signal_gen_param as sg;
+        let mut params = vec![0.0; sg::COUNT];
+        params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+        params[sg::AMPLITUDE] = 2.5;
+        params[sg::OFFSET] = 2.5;
+        params[sg::FREQUENCY] = 10.0;
+        params[sg::DUTY] = 0.5;
+        params[sg::ENABLED] = 1.0;
+        params[sg::DELAY] = delay;
+        Device { kind: kinds::SIGNAL_GEN, component_index: 3, pins: vec![pin(node), pin(0)], params, blob: vec![0.0] }
+    };
+    match case {
+        "sine" => program(3, vec![rail, cap, resistor(2, 1, 2, 20.0), sine(2, 0.0), thermal(2, 100.0, 1e-2)]),
+        "divider" => program(4, vec![rail, cap, resistor(2, 1, 2, 20.0), pulse(3), thermal(2, 100.0, 1e-2), resistor(5, 2, 3, 20.0)]),
+        "divider_sine" => program(4, vec![rail, cap, resistor(2, 1, 2, 20.0), sine(3, 1e-2), thermal(2, 100.0, 1e-2), resistor(5, 2, 3, 20.0)]),
+        "led" => {
+            let led = Device { kind: kinds::LED, component_index: 2, pins: vec![pin(3), pin(2)], params: vec![2.0, 2.0, 0.02, 0.0, 0.0, 0.0], blob: vec![] };
+            program(4, vec![rail, cap, led, pulse(2), thermal(2, 100.0, 1e-2), resistor(5, 1, 3, 100.0)])
+        }
+        _ => cv_ramp_board(),
+    }
+}
+
+#[test]
+fn a_sine_pin_a_divider_node_and_an_led_on_a_ramp_track_the_fine_reference_between_host_stops() {
+    // RAMP12 0d, by test; RAMP13 item 1. B re-drives a resistor, fuse, pot
+    // or PTC whose own pin a pulse ramp moves (`ramp_pin_volts`); RAMP13
+    // gives a resistor on a running sine the sine's closed form
+    // (`PowerDrive::Sine`). Reference: the engine itself at 10 and 5 us
+    // stops, Richardson (a held drive's error is first order in the stop).
+    // At 1 ms, 1/60 s and 0.1 s stops a covered case agrees with it within
+    // R130's 1e-3 C + 1e-3 of the rise at every check. `HELD` lists the
+    // cases still held between host stops (a node the ramp moves through a
+    // divider, an LED's junction): their asserts are the other way round,
+    // and flip when one is covered. RAMP14 1 covers a divider node (the
+    // partition's sensitivity to the source's node), by ramp and by sine;
+    // RAMP14 2 an LED's junction (re-solved along the step).
+    const HELD: [&str; 0] = [];
+    let checks = [0.02, 0.035, 0.06, 0.085, 0.11];
+    let temps = |board: &Program, stop: f64| -> Vec<f64> {
+        let mut e = Engine::load(board).unwrap();
+        let (mut t, mut out) = (0.0f64, Vec::new());
+        for &check in &checks {
+            while t < check - 1e-12 {
+                t = (t + stop).min(check);
+                e.advance(t).unwrap_or_else(|er| panic!("{} at {t}", er.message));
+            }
+            out.push(e.device_state(2).unwrap()[0]);
+        }
+        out
+    };
+    for case in ["control", "sine", "divider", "divider_sine", "led"] {
+        let board = uncovered_ramp_board(case);
+        let ambient = Engine::load(&board).unwrap().device_state(2).unwrap()[0];
+        let (coarse, fine) = (temps(&board, 1e-5), temps(&board, 5e-6));
+        let reference: Vec<f64> = coarse.iter().zip(&fine).map(|(c, f)| 2.0 * f - c).collect();
+        let (mut worst, mut past) = (0.0f64, 0usize);
+        for stop in [1e-3, 1.0 / 60.0, 0.1] {
+            let got = temps(&board, stop);
+            for c in 0..checks.len() {
+                let d = (got[c] - reference[c]).abs();
+                worst = worst.max(d);
+                past += usize::from(d > 1e-3 + 1e-3 * (reference[c] - ambient).abs());
+            }
+        }
+        eprintln!("{case}: 1 ms, 1/60 s and 0.1 s stops, worst |T - ref| {worst:.3e} C, {past} of {} checks past R130 (ref {reference:.4?})", 3 * checks.len());
+        if HELD.contains(&case) {
+            assert!(past > 0, "{case}: held between host stops (worst {worst:.3e} C)");
+        } else {
+            assert_eq!(past, 0, "{case}: off the fine reference by {worst:.3e} C");
+        }
+    }
+}
+
+#[test]
 fn the_re_anchor_deadlines_are_the_bounds_own_roots() {
     // R21's deadline is the largest δ inside the bound; each case's root is
     // solved here by hand. A linear segment: `|a| S δ + |dx| W min(δ²/2,

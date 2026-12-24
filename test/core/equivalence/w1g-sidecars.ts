@@ -260,7 +260,7 @@ function ledHeatCurve(circuit: SimCircuit, check: Extract<SlowCheck, { check: "l
  *   `u = (E/r + s/R + 0)/(1/r + 1/R + g)`, with `E` and `r` from classic's own
  *   model at the authored charge (the drain over a fixture's milliseconds
  *   moves `E` by microvolts), and the pulse as the model's pieces, whose
- *   fast ramps are midpoint steps (Sources point 3).
+ *   ramps are linear segments (Sources point 3, R175).
  */
 function railSagRail(
   circuit: SimCircuit,
@@ -438,10 +438,16 @@ export function slowEvents(circuit: SimCircuit, model: SlowSidecarModel): SlowEx
         if (nodeOf(built, enable.id, enable.pins[0]!.id) !== nodeOf(built, ic.id, "/oe")) throw new Error("slow sidecar: enable-sag expects the pulse on the IC's /oe");
         const p = pulseParamsOf(enable);
         if (!(p.v1 > p.v2)) throw new Error("slow sidecar: enable-sag expects /oe to fall from v1 (disabled) to v2 (enabled)");
-        // The enable is read at the modelled pulse's step (Sources point 3), which needs a ramp within RAMP_STEP_RATIO of the flat stretch.
-        const step = pulseModelPieces(p, model.horizonS).find((pc) => pc.t0 > 0 && pc.v0 === p.v2 && pc.v1 === p.v2);
-        if (!step || step.t0 !== p.td + p.tr / 2) throw new Error("slow sidecar: enable-sag needs the enable's fall to be a modelled step");
+        // The enable is read on the pulse's first ramp (Sources point 3, R175: a linear segment): /oe enables the
+        // output where the line falls through the chip's VIL (RAMP6; the midpoint, where the slot flips, was the
+        // retired step's instant). Fine reference (R174): classic at fixed 1e-10 s steps flags the sag at td + 8.5 ns
+        // on the fixture, the first step past the line's 0.8 V crossing at td + 8.4 ns (ship-logs/ramp/sagprobe-classic.mts).
+        const ramp = pulseModelPieces(p, model.horizonS).find((pc) => pc.t0 === p.td && pc.v0 === p.v1 && pc.v1 === p.v2);
+        if (!ramp || !(ramp.t1 - ramp.t0 <= 1e-6)) throw new Error("slow sidecar: enable-sag needs the enable's fall to be a ramp of 1 us or less");
         const specs = specsForComponent(ic);
+        const { vil } = thresholdsFor(specs, vS);
+        if (!(vil < p.v1 && vil > p.v2)) throw new Error("slow sidecar: enable-sag needs /oe's fall to cross VIL");
+        const step = { t0: ramp.t0 + ((p.v1 - vil) / (p.v1 - p.v2)) * (ramp.t1 - ramp.t0) };
         const tpzh = specs?.switching_ns?.oe?.tpzh;
         if (typeof tpzh !== "number" || !(tpzh >= 0)) throw new Error(`slow sidecar: ${ic.id} has no catalog tPZH on its oe path`);
         const ioMax = specs?.io_max;

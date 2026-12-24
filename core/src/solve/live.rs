@@ -339,6 +339,31 @@ impl RampEval {
         slope
     }
 
+    /// RAMP14: [`Self::node_rate_ending`] with where that slope began: the
+    /// latest start of the ramps it sums, `-inf` when none does. A ramp
+    /// stack whose slope changed between (one of its ramps ended) is not
+    /// told apart; a corner re-solves the partitions reading the node.
+    pub(crate) fn node_rate_since(&self, node: usize, t: f64) -> (f64, f64) {
+        let Some(&k) = self.fixer.get(node).filter(|&&k| k != u32::MAX) else { return (0.0, f64::NEG_INFINITY) };
+        // RAMP16: `sine_term` is `None` off a `ramping` node, read here
+        // before the call (a visit nothing moves walks the path with none).
+        if self.ramping.get(node).copied().unwrap_or(false) && self.sine_term(node).is_some() {
+            return (self.node_rate(node, t), f64::NEG_INFINITY);
+        }
+        let r = &self.resolved[k as usize];
+        let (mut slope, mut start) = self.node_rate_since(r.parent_node, t);
+        if let Some(src) = self.wave_of.get(r.device_index).filter(|&&w| w != u32::MAX).map(|&w| &self.sources[w as usize]) {
+            let running = src.ramp.filter(|ramp| t > ramp.t0 && t <= ramp.t0 + ramp.len);
+            let ended = src.ended.filter(|ramp| t > ramp.t0 && t <= src.ended_at.min(ramp.t0 + ramp.len));
+            if let Some(ramp) = running.or(ended) {
+                let s = (ramp.v_to - ramp.v_from) / ramp.len;
+                slope += if r.parent_is_pos { -s } else { s };
+                start = start.max(ramp.t0);
+            }
+        }
+        (slope, start)
+    }
+
     /// The running sine that moves `node`, as `(source, sign)`: the node is a
     /// constant plus `sign` times that source's value (W1h H3b). The solver
     /// declines a sine with any other waveform source above or below it on
@@ -353,6 +378,24 @@ impl RampEval {
             Some(w) if self.sources[w as usize].sine => Some((w as usize, if r.parent_is_pos { -1.0 } else { 1.0 })),
             _ => self.sine_term(r.parent_node),
         }
+    }
+
+    /// RAMP13: how a running sine moves `node` from `t` on, as `(b, omega,
+    /// d, phi)`: past its delay `d` the node is a constant plus `b sin(omega
+    /// (s - d) + phi)` ([`Self::sine_term`]'s sign in `b`), classic's own
+    /// phase form. `None` when no sine moves it, or before its delay (it
+    /// holds its `t' = 0` value there, and the delay's edge re-drives).
+    #[inline]
+    pub(crate) fn sine_motion(&self, node: usize, t: f64) -> Option<(f64, f64, f64, f64)> {
+        use crate::kinds::signal_gen_param as sg;
+        let (w, sign) = self.sine_term(node)?;
+        let Schedule::SignalGen(g) = &self.sources[w].schedule else { return None };
+        let p = &g.params;
+        if p[sg::WAVEFORM] as u32 != sg::SHAPE_SINE || t < p[sg::DELAY] {
+            return None;
+        }
+        let pi = std::f64::consts::PI;
+        Some((sign * p[sg::AMPLITUDE], 2.0 * pi * p[sg::FREQUENCY], p[sg::DELAY], (p[sg::PHASE_DEG] * pi) / 180.0))
     }
 
     /// A forest source's value at `t`.

@@ -129,6 +129,70 @@ impl ExpVoltage {
     }
 }
 
+/// RAMP13: a voltage a running sine moves, `V(t) = k + b sin(omega (t - d)
+/// + phi)` in classic's own phase form (`waveform::signal_gen_voltage`'s
+/// sine past its delay `d`), with `k` the held pins' share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SineVoltage {
+    pub k: f64,
+    pub b: f64,
+    pub omega: f64,
+    pub d: f64,
+    pub phi: f64,
+}
+
+impl SineVoltage {
+    /// The sine's phase at `t`.
+    pub fn theta(&self, t: f64) -> f64 {
+        self.omega * (t - self.d) + self.phi
+    }
+
+    /// `V(t)`.
+    pub fn at(&self, t: f64) -> f64 {
+        self.k + self.b * self.theta(t).sin()
+    }
+}
+
+/// RAMP22: an exponential onto a line, `V(t) = e(t) + m (t - e.t_seg)`: a
+/// CC rail segment a running ramp moves (`CapSeg::ramp != 0`), `u0 + A
+/// phi_k(s) + ramp s`, seen across a device whose other pin is held or on
+/// the ramp's own line. `e` carries the exponential (a ramp form where its
+/// asymptote lies far out, `ExpVoltage`'s doc), `m` the line's slope.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExpLinVoltage {
+    pub e: ExpVoltage,
+    pub m: f64,
+}
+
+impl ExpLinVoltage {
+    /// `V` at `s` past `e.t_seg`.
+    pub fn at_offset(&self, s: f64) -> f64 {
+        let e = match self.e.constant_value() {
+            Some(v) => v,
+            None => self.e.at_offset(s),
+        };
+        e + self.m * s
+    }
+
+    /// `V(t)`.
+    pub fn at(&self, t: f64) -> f64 {
+        self.at_offset(t - self.e.t_seg)
+    }
+
+    /// `dV/dt` at `s` past `e.t_seg`.
+    pub fn slope_offset(&self, s: f64) -> f64 {
+        match self.e.constant_value() {
+            Some(_) => self.m,
+            None => -self.e.b / self.e.tau * (-s / self.e.tau).exp() + self.m,
+        }
+    }
+
+    /// The same function from a later origin `t`.
+    pub fn rebased(&self, t: f64) -> ExpLinVoltage {
+        ExpLinVoltage { e: self.e.rebased(t).offset(-self.m * (t - self.e.t_seg)), m: self.m }
+    }
+}
+
 /// A table whose writes are journaled per instant (point 15): between
 /// [`Self::begin`] and [`Self::end`] or [`Self::rollback`], the first write to
 /// an entry saves its pre-image, once, so a completed instant pays for the
@@ -803,6 +867,14 @@ mod tests {
             match d {
                 StressDrive::Constant { rate, recovery, zero, .. } => out.extend([1, rate.to_bits(), recovery.to_bits(), zero.to_bits()]),
                 StressDrive::Segment(g) => out.extend([2, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.a.to_bits(), g.v.b.to_bits(), g.v.tau.to_bits(), g.v.t_seg.to_bits()]),
+                StressDrive::Sine(g) => out.extend([4, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.k.to_bits(), g.v.b.to_bits(), g.v.omega.to_bits(), g.v.d.to_bits(), g.v.phi.to_bits()]),
+                StressDrive::ExpLin(g) => out.extend([5, g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.e.a.to_bits(), g.v.e.b.to_bits(), g.v.e.tau.to_bits(), g.v.e.t_seg.to_bits(), g.v.e.v0.to_bits(), g.v.m.to_bits()]),
+                StressDrive::MaxExpLin(m) => {
+                    out.push(6);
+                    for g in &m.segs {
+                        out.extend([g.k.to_bits(), g.c.to_bits(), g.recovery.to_bits(), g.v.e.a.to_bits(), g.v.e.b.to_bits(), g.v.e.tau.to_bits(), g.v.e.t_seg.to_bits(), g.v.e.v0.to_bits(), g.v.m.to_bits()]);
+                    }
+                }
                 StressDrive::Max(m) => {
                     out.push(3);
                     for g in &m.segs {
@@ -832,6 +904,9 @@ mod tests {
                     match t.drive {
                         PowerDrive::Constant(p) => out.extend([1, p.to_bits()]),
                         PowerDrive::Squared { gain, v } => out.extend([2, gain.to_bits(), v.a.to_bits(), v.b.to_bits(), v.tau.to_bits(), v.t_seg.to_bits()]),
+                        PowerDrive::Sine { gain, v } => out.extend([3, gain.to_bits(), v.k.to_bits(), v.b.to_bits(), v.omega.to_bits(), v.d.to_bits(), v.phi.to_bits()]),
+                        PowerDrive::Line { p, slope, t } => out.extend([4, p.to_bits(), slope.to_bits(), t.to_bits()]),
+                        PowerDrive::ExpLin { gain, v } => out.extend([5, gain.to_bits(), v.e.a.to_bits(), v.e.b.to_bits(), v.e.tau.to_bits(), v.e.t_seg.to_bits(), v.e.v0.to_bits(), v.m.to_bits()]),
                     }
                 }
             }
@@ -1511,6 +1586,29 @@ impl crate::snapshot::HeapBytes for ExpVoltage {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.t_seg, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.v0, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for SineVoltage {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.k, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.b, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.omega, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.d, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.phi, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for ExpLinVoltage {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.e, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.m, w); }
         n
     }
 }

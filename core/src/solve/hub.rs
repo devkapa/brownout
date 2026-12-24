@@ -654,6 +654,15 @@ impl PartitionedSolver {
         self.wave = Rc::new(wave);
         self.sync_wave_state();
         self.sync_ramps();
+        // RAMP6 (R178): a rule-2a capacitor across a ramp running at load
+        // follows its line from `START_TIME` (its anchor's instant).
+        for k in 0..self.fixed_pair_capacitors.len() {
+            let (a, b) = self.fixed_pair_capacitors[k].nodes;
+            let slope = self.pair_slope(a, b);
+            if slope != 0.0 {
+                self.fixed_pair_capacitors[k].slope = slope;
+            }
+        }
         // A source that loads inside a resolved ramp watches its readers'
         // thresholds from `START_TIME` on (Sources points 3 and 4).
         for w in 0..self.wave.sources.len() {
@@ -2316,8 +2325,20 @@ impl PartitionedSolver {
             let idx = self.node_caps[node][k] as usize;
             let (a, b) = self.fixed_pair_capacitors[idx].nodes;
             let d_v = self.voltages[a] - self.voltages[b];
-            self.fixed_pair_capacitors[idx].reaim(now, d_v);
+            let slope = self.pair_slope(a, b);
+            self.fixed_pair_capacitors[idx].reaim(now, d_v, slope);
         }
+    }
+
+    /// RAMP6 (R178): the rate `V(a) - V(b)` moves at under the running
+    /// resolved ramps, 0 where none moves either (a sine never reaches a
+    /// rule-2a capacitor: `partition::build` declines it).
+    fn pair_slope(&self, a: usize, b: usize) -> f64 {
+        if !self.wave.any_ramping() {
+            return 0.0;
+        }
+        let rate = |n: usize| self.wave.node_ramp_span(n).map_or(0.0, |(s, _, _)| s);
+        rate(a) - rate(b)
     }
 
     /// The rail loop (Rails point 3), at the end of every publishing call:
@@ -3734,12 +3755,23 @@ impl PartitionedSolver {
                         hub.dirty = true;
                     }
                 }
+            } else if edge.moves_boundary && ramp_changed {
+                // RAMP6 (R178): a corner where only the slope changes (a
+                // ramp's start, or an end the reads already published)
+                // re-aims a rule-2a capacitor on the node all the same.
+                self.reaim_fixed_pair_caps(node, now);
+                // RAMP10 (B): and re-drives the slow devices on it.
+                self.note_ramp_corner(node, now);
             }
         }
         // A ramp corner changes the slope the stepped partitions follow: they
         // restart there as after any discontinuity (Sources point 3).
         if edge.moves_boundary && (was_ramping || edge.ramp.is_some() || edge.sine) {
-            dirty.extend(self.wave_parts[w].iter().map(|&p| PartitionId(p as u32)));
+            // RAMP6: a static reader solves at instants, so a corner that
+            // leaves every value where it was (a ramp's start) gives it
+            // nothing to solve; one whose node moved is dirty above.
+            let kinds = &self.partition_kinds;
+            dirty.extend(self.wave_parts[w].iter().filter(|&&p| kinds[p as usize] != PartitionKind::Static).map(|&p| PartitionId(p as u32)));
             // A PSU's rail follows a ramp on a direct device's far node
             // (`direct_ramp`, R99 (3)), so it solves again where the slope
             // changes, the value there unchanged or not.
@@ -3935,7 +3967,8 @@ impl PartitionedSolver {
                 let (a, b) = self.fixed_pair_capacitors[k].nodes;
                 if moved[a] || moved[b] {
                     let d_v = self.voltages[a] - self.voltages[b];
-                    self.fixed_pair_capacitors[k].reaim(now, d_v);
+                    let slope = self.pair_slope(a, b);
+                    self.fixed_pair_capacitors[k].reaim(now, d_v, slope);
                 }
             }
             for (p, nodes) in self.fixed_reads.iter().enumerate() {
