@@ -5588,16 +5588,12 @@
         {
           "describe": "thermistor voltage divider — environment.temperatureC",
           "name": "models first-order electrical self-heating and snapshot rollback",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "thermistor",
             "voltage_source"
           ],
-          "reason": "Ran through the adapter: the core declines it (topology: the thermistor straight across the voltage source has no free pin to hold its body temperature, R56 5's port of W1h H4c; P = V^2 / R(T) has no closed form). The four thermistor cases beside it, behind a series resistor, are portable.",
-          "package": "P0-MAG",
-          "blockedBy": [
-            "P0-MAG"
-          ]
+          "reason": "P0-MAG: a thermistor across two fixed nodes integrates its body for the pair's constant voltage on its own (solve::FixedPairThermistor, RK4 on a grid of tau/64, re-anchored at an edit), carried across a reload and saved in snapshots. Ran through the adapter and passed."
         },
         {
           "describe": "thermistor voltage divider — environment.temperatureC",
@@ -12533,17 +12529,12 @@
         {
           "describe": "coupled inductor — transformer turns ratio at 1 kHz (transient)",
           "name": "open secondary follows k*sqrt(l2/l1) within 2%",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "coupled_inductor",
             "signal_gen"
           ],
-          "reason": "Ran through the adapter: the core declines it (topology: a coupled_inductor across a fixed pair that moves, R56 6: the signal_gen drives winding 1 directly, so its response is a closed form of a moving pair, not ported). The loaded case beside it, with a series resistor, is portable.",
-          "package": "P0-MAG",
-          "blockedBy": [
-            "P0-SG",
-            "P0-MAG"
-          ]
+          "reason": "P0-MAG: a coupled inductor with a free pin is stepped state of that pin's partition whatever moves its other winding (partition::build); the signal_gen sine across winding 1 is read at each step's instant. Ran through the adapter and passed (core/src/solve/magnetics_tests.rs, a_coupled_inductor_whose_primary_a_sine_fixes_steps_its_free_secondary)."
         },
         {
           "describe": "coupled inductor — transformer turns ratio at 1 kHz (transient)",
@@ -12623,10 +12614,11 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds crystal, not on the core yet.",
-          "package": "P0-MAG",
+          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. P0MAG2: loadedComponents is not the only gap: runSmallSignalAc goes on to engine.dcOperatingPoint(), matrixDimensions(), netRow(), acDeviceContext() and isolatedSectionAnchorRows() (src/sim/engine/ac-analysis.ts:265-289), classic's MNA internals with no core counterpart, so the adapter was not given loadedComponents. Waits for the core's AC analysis (W6-B).",
+          "package": "W6-B",
           "blockedBy": [
-            "P0-MAG"
+            "P0-MAG",
+            "W6-B"
           ]
         },
         {
@@ -12638,10 +12630,11 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds crystal, not on the core yet.",
-          "package": "P0-MAG",
+          "reason": "Ran through the adapter (P0-MAG): the crystal loads on the core, but the case calls runSmallSignalAc (src/sim/engine/ac-analysis.ts), which reads engine.loadedComponents(); the adapter has no small-signal surface (TypeError: engine.loadedComponents is not a function), as for every other runSmallSignalAc row. P0MAG2: loadedComponents is not the only gap: runSmallSignalAc goes on to engine.dcOperatingPoint(), matrixDimensions(), netRow(), acDeviceContext() and isolatedSectionAnchorRows() (src/sim/engine/ac-analysis.ts:265-289), classic's MNA internals with no core counterpart, so the adapter was not given loadedComponents. Waits for the core's AC analysis (W6-B).",
+          "package": "W6-B",
           "blockedBy": [
-            "P0-MAG"
+            "P0-MAG",
+            "W6-B"
           ]
         },
         {
@@ -12678,17 +12671,13 @@
         {
           "describe": "coupled inductor — transient winding equations",
           "name": "an open secondary follows v2 = (M / L1) v1 at every step",
-          "status": "not-yet",
+          "status": "portable",
           "kinds": [
             "voltage_source",
             "resistor",
             "coupled_inductor"
           ],
-          "reason": "Ran through the adapter and fails its own 1 uV bound by 0.1 %: |v2 - 1.6 v1| is 1.1541e-6 V at every step, sign flipping once (1.1509e-6 at step 34 against 1.1509e-6 allowed). The t = 0 seed step lets the node shunt (1e-12 S) put 7e-12 A into the open winding; the trapezoid then keeps that leakage-mode offset undamped (L2 (1 - k^2) di2/dt), alternating step to step. 100x inside W0 (100 uV); the test is not loosened (reported to the orchestrator).",
-          "package": "P0-MAG",
-          "blockedBy": [
-            "P0-MAG"
-          ]
+          "reason": "P0MAG2: ran through the adapter and passed. The floor step after the load seed landed the node shunt's 8 pA through the open winding in one backward Euler solve (L2 (1 - k^2) di / h = 1.15e-6 V, kept by the trapezoid at every step); a winding partition's floor step now commits its two backward Euler halves (core/README.md, Registered divergences, P0-MAG)."
         },
         {
           "describe": "coupled inductor — transient winding equations",

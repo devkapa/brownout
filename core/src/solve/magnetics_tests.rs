@@ -275,6 +275,100 @@ fn a_coupled_inductor_with_no_free_pin_or_a_pin_on_the_hub_rail_declines() {
     assert_eq!(Engine::load(&on_rail).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
 }
 
+/// A 1 V, 1 kHz sine `signal_gen` with no source resistance (an ideal source
+/// fixing its node, W1h H3b), `pos` on `node`, `neg` on ground.
+fn sine_source(ci: usize, node: usize) -> Device {
+    use crate::kinds::signal_gen_param as sg;
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_SINE as f64;
+    params[sg::AMPLITUDE] = 1.0;
+    params[sg::FREQUENCY] = 1000.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::TR] = 1e-6;
+    params[sg::TF] = 1e-6;
+    params[sg::PW] = 5e-4;
+    params[sg::SEED] = 1.0;
+    params[sg::ENABLED] = 1.0;
+    Device { kind: kinds::SIGNAL_GEN, component_index: ci, pins: vec![pin(node), pin(0)], params, blob: vec![0.0] }
+}
+
+#[test]
+fn a_coupled_inductor_whose_primary_a_sine_fixes_steps_its_free_secondary() {
+    // P0-MAG (magnetics-crystal's turns-ratio case): winding 1 (1 mH) straight
+    // across an ideal 1 V, 1 kHz sine, winding 2 (4 mH, k = 0.8) open on node
+    // 2. Only winding 2 has a free pin, so the coupled pair is stepped state
+    // of node 2's partition, which reads the sine at each step's instant. The
+    // node shunt (1e-12 S) is all that loads the secondary, so i2 is about 0
+    // and the winding equations give, from rest at t = 0,
+    //   v2 = (M / L1) v1 = 1.6 sin(wt),  i1 = (1 - cos(wt)) / (w L1).
+    let p = program(3, vec![sine_source(0, 1), dev(kinds::COUPLED_INDUCTOR, 1, &[1, 0, 2, 0], vec![1e-3, 4e-3, 0.8, 0.0, 0.0])], Options::default());
+    let mut e = Engine::load(&p).expect("a coupled inductor with a free winding loads whatever moves its fixed one");
+    let w = 2.0 * std::f64::consts::PI * 1000.0;
+    for k in 1..=40 {
+        let t = k as f64 * 0.1e-3;
+        e.advance(t).unwrap();
+        w0_v(&format!("node 1 (the sine) at {t:e}"), e.voltages()[1], (w * t).sin());
+        w0_v(&format!("v2 at {t:e}"), e.voltages()[2], 1.6 * (w * t).sin());
+        let state = e.device_state(1).unwrap().to_vec();
+        w0_i(&format!("i2 state at {t:e}"), state[1], 0.0);
+        exact(&format!("elementI is winding 1's current at {t:e}"), e.currents()[1], state[0]);
+        // The sine carries winding 1's current (KCL at node 1).
+        exact(&format!("the sine's current at {t:e}"), e.currents()[0], -state[0]);
+        // P0MAG2: winding 1's current is its fixed winding's flux, the sine's
+        // integral over L1 (less M/L1 of winding 2's move), so it is held to
+        // W0 of the closed form, where the truth is 0 at each period's end
+        // (W0 1 nA) as everywhere else. The step controller's integral was
+        // 6.3e-4 of the swing off (1.2e5 W0 at 3 ms).
+        let i1 = (1.0 - (w * t).cos()) / (w * 1e-3);
+        w0_i(&format!("i1 at {t:e}"), state[0], i1);
+    }
+}
+
+/// P0MAG2: the same primary fed through the headless runner's host steps
+/// (every 50 us for 3 ms, magnetics-crystal's sampling), so the stepped
+/// partition's own step control sets the steps: winding 1's current is W0 of
+/// `(1 - cos wt) / (w L1)` at every sample, its zero crossings included.
+#[test]
+fn a_sine_driven_primarys_current_is_within_w0_at_every_host_sample() {
+    let w = 2.0 * std::f64::consts::PI * 1000.0;
+    for options in [Options::default(), trap()] {
+        let p = program(3, vec![sine_source(0, 1), dev(kinds::COUPLED_INDUCTOR, 1, &[1, 0, 2, 0], vec![1e-3, 4e-3, 0.8, 0.0, 0.0])], options);
+        let mut e = Engine::load(&p).unwrap();
+        for k in 1..=60 {
+            let t = k as f64 * 50e-6;
+            e.advance(t).unwrap();
+            let state = e.device_state(1).unwrap().to_vec();
+            let i1 = (1.0 - (w * t).cos()) / (w * 1e-3);
+            w0_i(&format!("i1 at {t:e} (integration {})", options.integration), state[0], i1);
+            w0_v(&format!("v2 at {t:e} (integration {})", options.integration), e.voltages()[2], 1.6 * (w * t).sin());
+        }
+    }
+}
+
+/// coupled-inductor-transient's open secondary on the core (P0MAG2): 5 V
+/// through 200 ohm into winding 1 (1 mH), winding 2 (4 mH, k 0.8) open, so
+/// only the node shunt loads it and `v2 = (M / L1) v1` at every step, held
+/// to the TS case's own `1e-6 + 1e-6 |v1|`. The floor step after the load
+/// seed landed the shunt's 8 pA in one backward Euler solve, `L' di / h` =
+/// 1.15e-6 V on the winding, which the trapezoid kept at every step. At load
+/// (P0MAG3) the seed's own 1 ps step read the same 8 pA as flux, `L' di /
+/// SEED_H` = 1.15e-2 V low on `v2` (1.4 W0).
+#[test]
+fn an_open_secondary_follows_m_over_l1_of_the_primary_from_load() {
+    for options in [Options::default(), trap()] {
+        let p = program(4, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 200.0), dev(kinds::COUPLED_INDUCTOR, 2, &[2, 0, 3, 0], vec![1e-3, 4e-3, 0.8, 0.0, 0.0])], options);
+        let mut e = Engine::load(&p).unwrap();
+        let (v1, v2) = (e.voltages()[2], e.voltages()[3]);
+        assert!((v2 - 1.6 * v1).abs() <= 1e-6 + 1e-6 * v1.abs(), "at load (integration {}): v1 = {v1:e}, v2 = {v2:e}, off {:e}", options.integration, v2 - 1.6 * v1);
+        w0_v("v1 at load", v1, 5.0);
+        for k in 1..=40 {
+            e.advance(k as f64 * 5e-7).unwrap();
+            let (v1, v2) = (e.voltages()[2], e.voltages()[3]);
+            assert!((v2 - 1.6 * v1).abs() <= 1e-6 + 1e-6 * v1.abs(), "step {k} (integration {}): v1 = {v1:e}, v2 = {v2:e}, off {:e}", options.integration, v2 - 1.6 * v1);
+        }
+    }
+}
+
 // ---- P0-MAG: the line's machinery (capacitor-current work, snapshot, carry) --
 
 fn capacitor(ci: usize, a: usize, b: usize, c: f64) -> Device {
@@ -328,7 +422,6 @@ fn an_undriven_lc_tanks_energy_never_grows_over_1e5_periods() {
 }
 
 #[test]
-#[ignore = "P0-MAG finding, reported, not loosened: the step-doubling controller's per-step tolerance accumulates to 2.40 W0 by the 7th extreme (0.47, 0.93, 1.37, 1.77, 2.11, 2.34, 2.40, 2.30 W0 at extremes 1-8, ~25 steps a half period); needs a ruling (ship-logs/p0-mag/NOTES.md)"]
 fn a_series_rlc_ringdown_matches_its_closed_form_at_every_peak() {
     // 1 uF charged to 5 V (carried) discharging through 10 ohm and 1 mH:
     // alpha = R / 2L = 5000 /s, w0 = 1/sqrt(LC) = 31623 rad/s, wd =
@@ -588,14 +681,149 @@ fn a_thermistor_follows_a_live_ambient() {
 }
 
 #[test]
-fn a_thermistor_partition_is_stepped_and_one_across_a_fixed_pair_declines() {
+fn a_thermistor_partition_is_stepped_and_one_across_a_moving_pair_declines() {
     let mut e = Engine::load(&thermistor_divider(3950.0, 25.0)).unwrap();
     e.advance(1.0).unwrap();
     assert!(e.stat(10) > 0.0, "stepped steps");
-    let across = program(2, vec![source(0, 1, 0, 5.0), thermistor(1, 1, 0, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
-    assert_eq!(Engine::load(&across).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
-    let shorted = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), resistor(2, 2, 0, 1000.0), thermistor(3, 2, 2, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
-    assert_eq!(Engine::load(&shorted).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY), "a self-shorted thermistor has no free pin of its own");
+    // P0-MAG: across a fixed pair a clock moves, its body is integrated for a
+    // constant voltage only.
+    let clock = Device { kind: kinds::CLOCK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1000.0, 0.5, 5.0, 0.0, 0.0], blob: vec![0.0] };
+    let moving = Program { node_count: 2, options: Options::default(), digital_slot_count: 1, channel_slot_count: 0, devices: vec![clock, thermistor(1, 1, 0, 1000.0, 3950.0, 0.007, 15.0, 25.0)], carry: Vec::new() };
+    assert_eq!(Engine::load(&moving).err().map(|e| e.code), Some(ERR_UNSUPPORTED_TOPOLOGY));
+}
+
+// ---- P0-MAG: a thermistor across two fixed nodes (`solve::FixedPairThermistor`)
+
+/// A thermistor (1 kohm, 7 mW/K, 15 s) straight across a 5 V source.
+fn thermistor_across(beta: f64, options: Options) -> Program {
+    program(2, vec![source(0, 1, 0, 5.0), thermistor(1, 1, 0, 1000.0, beta, 0.007, 15.0, 25.0)], options)
+}
+
+/// R130's thermal tolerance: 1e-3 C plus 1e-3 of the rise.
+#[track_caller]
+fn thermal(what: &str, got: f64, want: f64, rise: f64) {
+    assert!((got - want).abs() <= 1e-3 + 1e-3 * rise.abs(), "{what}: T {got}, want {want}");
+}
+
+#[test]
+fn a_thermistor_across_a_source_self_heats_as_its_closed_form_at_three_host_cadences() {
+    // beta 0 holds R at 1 kohm, so the body sees a constant 25 mW and
+    // T(t) = 25 + (P/d)(1 - exp(-t/tau)), the rise 3.57 K: no partition holds
+    // the thermistor, and its body runs on its own (it declined before P0-MAG).
+    let rise = 25e-3 / 0.007;
+    for host in [0.01, 0.25, 7.0] {
+        let mut e = Engine::load(&thermistor_across(0.0, Options::default())).unwrap();
+        exact("at load", e.device_state(1).unwrap()[0], 25.0);
+        exact("elementI at load", e.currents()[1], 5e-3);
+        for t in [1.5, 15.0, 63.0] {
+            advance_fine(&mut e, t, host);
+            let want = 25.0 + rise * -(-t / 15.0f64).exp_m1();
+            let got = e.device_state(1).unwrap()[0];
+            assert!((got - want).abs() <= 1e-9 * want, "T at {t} s (host step {host}): got {got}, want {want}");
+            exact(&format!("elementI at {t}"), e.currents()[1], 5e-3);
+            exact(&format!("the source carries it at {t}"), e.currents()[0], -5e-3);
+        }
+    }
+}
+
+#[test]
+fn a_self_heating_ntc_across_a_source_follows_an_independent_rk4_to_its_fixed_point() {
+    // beta 3950: the warming body lowers R, so the power grows as it warms.
+    // Truth: the ODE dT/dt = (25 + V^2 / (R(T) d) - T) / tau by RK4 at tau/4000
+    // (h and h/2 agree to 1e-12 here), and its fixed point by bisection.
+    let f = |t: f64| (25.0 + 25.0 / r_of(1000.0, 3950.0, t) / 0.007 - t) / 15.0;
+    let truth = |t_end: f64| {
+        let h: f64 = 15.0 / 4000.0;
+        let (mut t, mut temp) = (0.0, 25.0);
+        while t < t_end - 1e-12 {
+            let hh = h.min(t_end - t);
+            let k1 = f(temp);
+            let k2 = f(temp + 0.5 * hh * k1);
+            let k3 = f(temp + 0.5 * hh * k2);
+            let k4 = f(temp + hh * k3);
+            temp += hh / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            t += hh;
+        }
+        temp
+    };
+    let (mut lo, mut hi) = (25.0, 40.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) > 0.0 {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let rise = lo - 25.0;
+    let mut e = Engine::load(&thermistor_across(3950.0, Options::default())).unwrap();
+    for t in [0.5, 5.0, 20.0, 60.0, 300.0] {
+        advance_fine(&mut e, t, 0.1);
+        let want = truth(t);
+        let got = e.device_state(1).unwrap()[0];
+        thermal(&format!("T at {t} s"), got, want, rise);
+        w0_i(&format!("elementI at {t} s"), e.currents()[1], 5.0 / r_of(1000.0, 3950.0, want));
+        exact(&format!("elementI is V / R(T) at {t} s"), e.currents()[1], 5.0 / r_of(1000.0, 3950.0, got));
+    }
+    thermal("settled at the fixed point", e.device_state(1).unwrap()[0], lo, rise);
+}
+
+#[test]
+fn a_thermistor_across_a_source_follows_a_live_ambient_and_a_live_supply() {
+    // beta 0: the body relaxes from where it was toward the new target, after
+    // an ambient write (setEnvironment's route, live param 4) at 30 s and a
+    // supply edit (5 V -> 2 V) at 45 s. The edit re-anchors the trajectory at
+    // its own instant, whatever the host steps around it.
+    let mut e = Engine::load(&thermistor_across(0.0, Options::default())).unwrap();
+    advance_fine(&mut e, 30.0, 0.5);
+    let rise5 = 25e-3 / 0.007;
+    let t30 = 25.0 + rise5 * -(-30.0 / 15.0f64).exp_m1();
+    let before = e.device_state(1).unwrap()[0];
+    assert!((before - t30).abs() <= 1e-9 * t30, "before the ambient move: {before} against {t30}");
+    e.set_params(&[(1, 4, 40.0)]).unwrap();
+    advance_fine(&mut e, 45.0, 0.7);
+    let target = 40.0 + rise5;
+    let t45 = target + (before - target) * (-15.0 / 15.0f64).exp();
+    let got = e.device_state(1).unwrap()[0];
+    assert!((got - t45).abs() <= 1e-9 * t45, "after the ambient move: got {got}, want {t45}");
+    e.set_params(&[(0, 0, 2.0)]).unwrap();
+    exact("elementI right after the supply edit", e.currents()[1], 2e-3);
+    advance_fine(&mut e, 60.0, 0.3);
+    let target = 40.0 + 4e-3 / 0.007;
+    let want = target + (t45 - target) * (-15.0 / 15.0f64).exp();
+    let got = e.device_state(1).unwrap()[0];
+    assert!((got - want).abs() <= 1e-9 * want, "after the supply edit: got {got}, want {want}");
+    exact("elementI after the supply edit", e.currents()[1], 2e-3);
+}
+
+#[test]
+fn a_thermistor_across_a_source_restores_from_a_snapshot_and_carries_its_body_onto_a_reload() {
+    let p = thermistor_across(3950.0, Options::default());
+    let mut e = Engine::load(&p).unwrap();
+    advance_fine(&mut e, 2.0, 0.05);
+    let snap = e.snapshot();
+    let (t2, i2) = (e.device_state(1).unwrap()[0], e.currents()[1]);
+    assert!(t2 > 25.4, "the body has warmed: {t2}");
+    advance_fine(&mut e, 9.0, 0.05);
+    let (t9, i9) = (e.device_state(1).unwrap()[0], e.currents()[1]);
+    // The snapshot puts the body back, and the run from it replays bit for bit.
+    e.restore(&snap);
+    assert_eq!(e.device_state(1).unwrap()[0].to_bits(), t2.to_bits(), "the body at the snapshot");
+    assert_eq!(e.currents()[1].to_bits(), i2.to_bits());
+    advance_fine(&mut e, 9.0, 0.05);
+    assert_eq!(e.device_state(1).unwrap()[0].to_bits(), t9.to_bits(), "the replay");
+    assert_eq!(e.currents()[1].to_bits(), i9.to_bits());
+    // A reload that keeps it carries the body (classic's `thermalTemps` by id),
+    // and goes on along the same curve: the ODE is autonomous.
+    let (mut on, mut back) = reloaded(&p, 2.0);
+    exact("the carried body", back.device_state(1).unwrap()[0], on.device_state(1).unwrap()[0]);
+    for t in [3.0, 9.0, 40.0] {
+        advance_fine(&mut on, t, 0.05);
+        advance_fine(&mut back, t, 0.05);
+        let rise = on.device_state(1).unwrap()[0] - 25.0;
+        thermal(&format!("reloaded body at {t} s"), back.device_state(1).unwrap()[0], on.device_state(1).unwrap()[0], rise);
+        w0_i(&format!("reloaded elementI at {t} s"), back.currents()[1], on.currents()[1]);
+    }
 }
 
 #[test]
@@ -796,6 +1024,132 @@ fn a_cc_rail_seed_counts_the_winding_on_its_capacitor_cluster() {
         w0_v(&format!("rail at {t:e}"), u, u_x);
         w0_v(&format!("node 2 at {t:e}"), v2, v2_x);
         w0_i(&format!("winding at {t:e}"), i, i_x);
+    }
+}
+
+
+/// The R174 fine reference of the thermistor skeleton (fine-reference.ts
+/// `thermistorDividerReference`, P0MAG2): the body's lag ODE `dT/dt =
+/// (ambient + V(T)^2 / (R(T) d) - T) / tau`, `V(T)` the divider's node, by
+/// RK4 at `h`, the ambient stepping at `edges`; the body at each `samples`.
+fn divider_body_rk4(v: f64, rf: f64, rn: f64, beta: f64, d: f64, tau: f64, ambients: &[f64], edges: &[f64], samples: &[f64], h: f64) -> Vec<f64> {
+    let r = |t: f64| r_of(rn, beta, t);
+    let node = |t: f64| v * r(t) / (rf + r(t));
+    let slope = |amb: f64, t: f64| (amb + node(t) * node(t) / r(t) / d - t) / tau;
+    let (mut time, mut temp) = (0.0f64, ambients[0]);
+    let mut out = Vec::new();
+    for &s in samples {
+        while time < s - 1e-15 {
+            let next_edge = edges.iter().copied().find(|&e| e > time + 1e-15).unwrap_or(f64::INFINITY);
+            let tn = (time + h).min(s).min(next_edge);
+            let hh = tn - time;
+            let amb = ambients[edges.iter().filter(|&&e| tn > e + 1e-15).count()];
+            let k1 = slope(amb, temp);
+            let k2 = slope(amb, temp + 0.5 * hh * k1);
+            let k3 = slope(amb, temp + 0.5 * hh * k2);
+            let k4 = slope(amb, temp + hh * k3);
+            temp += hh / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            time = tn;
+        }
+        out.push(temp);
+    }
+    out
+}
+
+/// P0MAG2: the thermistor skeleton on the core against its R174 fine
+/// reference: 5 V through 10 k into an NTC (10 k, beta 3950, d 1 mW/C, tau
+/// 3 ms), the ambient 25, 60, -10, 25 C at 10 ms intervals, sampled every
+/// 0.1 ms. The divider node, the thermistor's current and the series
+/// resistor's (the tighter: W0 of 0.1 mA is 1.1e-7 A, 1.1 mV of the node)
+/// are each within W0 of the reference at every sample. The stepped body
+/// stamped `R` at its committed temperature, a step behind the node it
+/// solved, which left rf's current 3.10 W0 off at 30.1 ms.
+#[test]
+fn the_thermistor_skeleton_is_within_w0_of_its_fine_reference_at_every_sample() {
+    let (v, rf, rn, beta, d, tau) = (5.0, 10_000.0, 10_000.0, 3950.0, 0.001, 0.003);
+    let ambients = [25.0, 60.0, -10.0, 25.0];
+    let edges = [0.01, 0.02, 0.03];
+    let samples: Vec<f64> = (1..=400).map(|k| k as f64 * 1e-4).collect();
+    let body = divider_body_rk4(v, rf, rn, beta, d, tau, &ambients, &edges, &samples, tau / 800.0);
+    let coarse = divider_body_rk4(v, rf, rn, beta, d, tau, &ambients, &edges, &samples, tau / 400.0);
+    let p = program(3, vec![source(0, 1, 0, v), resistor(1, 1, 2, rf), thermistor(2, 2, 0, rn, beta, d, tau, ambients[0])], Options::default());
+    let mut e = Engine::load(&p).unwrap();
+    let mut worst = [(0.0f64, 0.0f64); 3];
+    for (k, &t) in samples.iter().enumerate() {
+        if let Some(j) = edges.iter().position(|&x| (x - e.time()).abs() < 1e-12) {
+            e.set_params(&[(2, 4, ambients[j + 1])]).unwrap();
+        }
+        e.advance(t).unwrap();
+        let r = r_of(rn, beta, body[k]);
+        let n1 = v * r / (rf + r);
+        let rc = r_of(rn, beta, coarse[k]);
+        assert!((n1 - v * rc / (rf + rc)).abs() <= 1e-3 * (100e-6 + 1e-3 * n1), "the reference agrees with itself at h/2 at {t:e}");
+        let i = n1 / r;
+        let got = [e.voltages()[2], e.currents()[2], e.currents()[1]];
+        let w0 = [100e-6 + 1e-3 * n1, 1e-9 + 1e-3 * i, 1e-9 + 1e-3 * i];
+        let want = [n1, i, i];
+        for q in 0..3 {
+            let ratio = (got[q] - want[q]).abs() / w0[q];
+            if ratio > worst[q].0 {
+                worst[q] = (ratio, t);
+            }
+        }
+    }
+    eprintln!("thermistor skeleton worst W0: n1 {:.3} at {:e}, th1 {:.3} at {:e}, rf {:.3} at {:e}", worst[0].0, worst[0].1, worst[1].0, worst[1].1, worst[2].0, worst[2].1);
+    for (q, name) in ["n1", "th1's current", "rf's current"].iter().enumerate() {
+        assert!(worst[q].0 <= 1.0, "{name}: {:.3} W0 at {:e}", worst[q].0, worst[q].1);
+    }
+}
+
+/// P0MAG2: a self-shorted thermistor loads, on a free node (its partition's
+/// stepped state) and on a fixed one (a fixed pair with `V = 0`). It has no
+/// voltage, so it carries no current, leaves the divider it sits on as it
+/// was, and its body relaxes from where it is to a moved ambient as
+/// `T = amb + (T0 - amb) exp(-t / tau)`. It declined before (no free pin).
+#[test]
+fn a_self_shorted_thermistor_carries_nothing_and_relaxes_to_its_ambient() {
+    let free = program(3, vec![source(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), resistor(2, 2, 0, 1000.0), thermistor(3, 2, 2, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
+    let fixed = program(2, vec![source(0, 1, 0, 5.0), resistor(1, 1, 0, 1000.0), thermistor(2, 1, 1, 1000.0, 3950.0, 0.007, 15.0, 25.0)], Options::default());
+    for (p, th, node, v) in [(free, 3usize, 2usize, 2.5), (fixed, 2, 1, 5.0)] {
+        let mut e = Engine::load(&p).expect("a self-shorted thermistor loads");
+        advance_fine(&mut e, 2.0, 0.25);
+        exact(&format!("node {node} before"), e.voltages()[node], v);
+        exact("no current before", e.currents()[th], 0.0);
+        exact("body at its ambient before", e.device_state(th as u32).unwrap()[0], 25.0);
+        e.set_params(&[(th as u32, 4, 60.0)]).unwrap();
+        for t in [5.0, 17.0, 40.0] {
+            advance_fine(&mut e, t, 0.25);
+            let want = 60.0 + (25.0 - 60.0) * (-(t - 2.0) / 15.0f64).exp();
+            let got = e.device_state(th as u32).unwrap()[0];
+            assert!((got - want).abs() <= 1e-9 * want, "component {th}: T at {t}: got {got}, want {want}");
+            exact(&format!("node {node} at {t}"), e.voltages()[node], v);
+            exact(&format!("no current at {t}"), e.currents()[th], 0.0);
+        }
+    }
+}
+
+/// P0MAG4: a winding's decaying tail at the host's 1 ms horizons, held to W0
+/// of RK4 at every sample. The step controller held each step's winding
+/// current to `REL_TOL` of itself, so the trapezoid's per-step loss on a
+/// decay (`(h lambda)^3 / 12` of the current, all one sign) summed along it:
+/// the secondary's tail (tau about 0.5 ms behind the 100 ohm load) was 1.72,
+/// 3.90, 5.78, 7.37, 6.06 W0 off at 1 to 5 ms in 76 steps, 0.06 W0 at
+/// horizons of 10 us (the coupled_inductor skeleton's 2.5 to 6.3 W0 tails).
+#[test]
+fn a_secondarys_decaying_tail_stays_within_w0_at_host_horizons() {
+    let r2 = 1.0 / (1.0 / 1000.0 + 1.0 / 111.111);
+    for options in [Options::default(), trap()] {
+        let p = transformer(0.01, 0.04, 0.9, 100.0, r2, options);
+        let mut e = Engine::load(&p).unwrap();
+        for k in 1..=8 {
+            let t = k as f64 * 1e-3;
+            e.advance(t).unwrap();
+            let (i1, i2) = transformer_reference(0.01, 0.04, 0.9, 100.0, r2, t);
+            let s = e.device_state(2).unwrap().to_vec();
+            eprintln!("tail integration {} at {t:e}: i2 {:e} want {i2:e} ({:.3} W0), steps {}", options.integration, s[1], (s[1] - i2).abs() / (1e-9 + 1e-3 * i2.abs()), e.stat(10));
+            w0_i(&format!("i1 at {t:e} (integration {})", options.integration), s[0], i1);
+            w0_i(&format!("i2 at {t:e} (integration {})", options.integration), s[1], i2);
+        }
     }
 }
 

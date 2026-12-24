@@ -636,11 +636,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     for device in &program.devices {
         match device.kind {
             kinds::INDUCTOR => {
+                // P0MAG2: a self-shorted one on a free node is its
+                // partition's stepped state too (no voltage, its body relaxes
+                // to the ambient).
                 let (u, w) = (device.pins[0].node, device.pins[1].node);
-                if u != w {
-                    if let Some((p, _)) = local_index[u].or(local_index[w]) {
-                        state_device[p] = true;
-                    }
+                if let Some((p, _)) = local_index[u].or(local_index[w]) {
+                    state_device[p] = true;
                 }
             }
             // Both windings carry state whatever either's pins are (`M`
@@ -653,11 +654,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             // W1h H4c (R56 5): the thermistor's body temperature is a
             // stepped state too; where it has no partition it declines below.
             kinds::THERMISTOR => {
+                // P0MAG2: a self-shorted one on a free node is its
+                // partition's stepped state too (no voltage, its body relaxes
+                // to the ambient).
                 let (u, w) = (device.pins[0].node, device.pins[1].node);
-                if u != w {
-                    if let Some((p, _)) = local_index[u].or(local_index[w]) {
-                        state_device[p] = true;
-                    }
+                if let Some((p, _)) = local_index[u].or(local_index[w]) {
+                    state_device[p] = true;
                 }
             }
             _ => {}
@@ -778,10 +780,15 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         _ => vec![false; partitions.len()],
     };
     // W1h H4b (R56 6): a winding on the hub rail is not ported (the rail's
-    // segment and CC step carry no inductive state), nor one across a fixed
-    // pair whose voltage moves after load (a ramp, a waveform, the rail): its
-    // closed form holds only for a constant `V`. A coupled inductor with no
-    // free pin has nowhere to keep its two currents. All fall back to classic.
+    // segment and CC step carry no inductive state), nor an inductor across a
+    // fixed pair whose voltage moves after load (a ramp, a waveform, the
+    // rail): it belongs to no partition, and its closed form
+    // (`solve::FixedPairInductor`) holds only for a constant `V`. A coupled
+    // inductor with no free pin has nowhere to keep its two currents. All fall
+    // back to classic. A coupled inductor with a free pin is stepped state of
+    // that pin's partition whatever moves its other winding (P0-MAG): the
+    // partition reads every fixed pin of it (`partition_reads`), so it is
+    // stepped and each step reads that winding's voltage at its own instant.
     for device in &program.devices {
         if device.kind == kinds::COUPLED_INDUCTOR && device.pins.iter().all(|p| fixed[p.node].is_some()) {
             return Err(BoError::unsupported_topology(format!("coupled_inductor (component {}) with every pin on a fixed node: not ported", device.component_index)));
@@ -794,26 +801,36 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             if rail.is_some_and(|t| u == t.rail || w == t.rail) {
                 return Err(BoError::unsupported_topology(format!("{name} (component {}) with a pin on the hub rail: not ported (R56 6)", device.component_index)));
             }
-            if fixed[u].is_some() && fixed[w].is_some() && (live[u] || live[w] || ramp_node[u] || ramp_node[w]) {
+            if device.kind == kinds::INDUCTOR && fixed[u].is_some() && fixed[w].is_some() && (live[u] || live[w] || ramp_node[u] || ramp_node[w]) {
                 return Err(BoError::unsupported_topology(format!("{name} (component {}) across a fixed pair that moves: its response is not ported (R56 6)", device.component_index)));
             }
         }
     }
     // W1h H4c: a thermistor's body temperature is stepped state with no
-    // closed form (`P = V^2 / R(T)`), so one with no partition (both pins
-    // fixed, or one node) is not ported; nor one in a partition on the hub
-    // rail, in either rail mode, whose band bounds (`solve::curvature`) read
-    // no partition state. Both fall back to classic.
+    // closed form (`P = V^2 / R(T)`). One with no partition across two
+    // fixed, distinct nodes integrates it on its own for a constant `V`
+    // (P0-MAG, `solve::FixedPairThermistor`), so it declines only where that
+    // pair moves after load (a ramp, a waveform, the rail). A self-shorted one
+    // (one node) has no voltage whatever moves its node, so its body relaxes
+    // to the ambient as a fixed pair's with `V = 0` on a fixed node, or as
+    // its partition's stepped state on a free one (P0MAG2). One in a
+    // partition on the hub rail, in
+    // either rail mode, whose band bounds (`solve::curvature`) read no
+    // partition state. All fall back to classic.
     for device in program.devices.iter().filter(|d| d.kind == kinds::THERMISTOR) {
         let (u, w) = (device.pins[0].node, device.pins[1].node);
-        let part = local_index[u].or(local_index[w]).map(|(p, _)| p).filter(|_| u != w);
+        let part = local_index[u].or(local_index[w]).map(|(p, _)| p);
         let on_rail = |p: usize| match rail {
             Some(t) if t.exact => partitions[p].contains(&t.rail) || reads[p].binary_search(&t.rail).is_ok(),
             Some(_) => hub[p],
             None => false,
         };
         match part {
-            None => return Err(BoError::unsupported_topology(format!("thermistor (component {}) with no free pin: its body temperature has no closed form (R56 5)", device.component_index))),
+            None if u == w => {}
+            None if live[u] || live[w] || ramp_node[u] || ramp_node[w] => {
+                return Err(BoError::unsupported_topology(format!("thermistor (component {}) across a fixed pair that moves: its body temperature is integrated for a constant voltage only (R56 5)", device.component_index)))
+            }
+            None => {}
             Some(p) if on_rail(p) => return Err(BoError::unsupported_topology(format!("thermistor (component {}) on the hub rail's partition: not ported", device.component_index))),
             Some(_) => {}
         }

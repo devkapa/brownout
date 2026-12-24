@@ -154,6 +154,23 @@ impl Method {
 /// current's tolerance in the step-doubling comparison (R77: the capacitor
 /// series-current history in a trapezoidal run, classic's `capsI`).
 pub const ABS_CURRENT: f64 = 10e-9;
+/// P0MAG4: a winding current's step-doubling error held, besides
+/// `ABS_CURRENT + REL_TOL |i|`, under this share of the step's own move
+/// `|i - i_prev|` (plus [`WINDING_MOVE_ABS`]). Held to `REL_TOL |i|` alone, a
+/// decay's per-step losses all fall one way and sum: a transformer's secondary
+/// tail ended 7.37 W0 off its exact law 4 ms (8 tau) into the decay at 1 ms
+/// host horizons, in 76 steps (`magnetics_tests.rs`). An error made at `t`
+/// decays with the mode, so against the move the tail's relative error at `T`
+/// grows with the decay's e-folds `lambda T` times this share, not with the
+/// step count: at `REL_TOL / 8` that tail is 0.83 W0 off at worst (5 ms, where
+/// the absolute floor governs), in 371 steps to 8 ms; the series RLC ringdown
+/// is 0.15 W0 at its 7th extreme (was 2.40). Only partitions holding a winding
+/// read it: every other partition's comparison is unchanged.
+pub const WINDING_MOVE_TOL: f64 = REL_TOL / 8.0;
+/// P0MAG4: [`WINDING_MOVE_TOL`]'s absolute part, W0's 1 nA. `ABS_CURRENT`
+/// (10 nA, classic's) let a tail under a few uA take 10 nA a step (1.93 W0
+/// at 4 ms); 1e-10 cut a long tail into thousands of steps to no gain.
+pub const WINDING_MOVE_ABS: f64 = 1e-9;
 
 fn next_step_factor(ratio: f64, method: Method) -> f64 {
     if !ratio.is_finite() {
@@ -1019,11 +1036,32 @@ fn take_trbdf2(
     let nk = kernel_charge_slot(shape);
     vh[nt..nk].copy_from_slice(&a.vc[nt..nk]);
     let h_2 = h * (1.0 - g) / (2.0 - g);
-    let mut b = solve_step(shape, live_params, h_2, &vh, &a.x, &a.i, Method::Be, newton_iters, ic_ctx, at, POLISH.with(|f| f.get()))?;
+    let staged = !shape.thermistors.is_empty();
+    if staged {
+        THERM_STAGE_H.with(|c| c.set(Some((1.0 - g) * h)));
+    }
+    let b = solve_step(shape, live_params, h_2, &vh, &a.x, &a.i, Method::Be, newton_iters, ic_ctx, at, POLISH.with(|f| f.get()));
+    if staged {
+        THERM_STAGE_H.with(|c| c.set(None));
+    }
+    let mut b = b?;
     for (j, th) in shape.thermistors.iter().enumerate() {
         let slot = nt + j;
         let params = live_params.get(&th.device_index).unwrap_or(&th.params);
-        b.vc[slot] = thermistor_next(params, a.vc[slot], b.i[slot], (1.0 - g) * h);
+        let stamped = thermistor_stamp_temp(params, a.vc[slot], a.i[slot], (1.0 - g) * h);
+        b.vc[slot] = thermistor_next_at(params, a.vc[slot], b.i[slot], (1.0 - g) * h, stamped);
+    }
+    // P0MAG2: a winding a moving source fixes ends at its flux over the
+    // second stage's real interval `(1 - g) h` from the first stage's end
+    // currents, as the first stage's did over `g h`; the BDF2 history `vh`
+    // is no current at an instant to start a flux from.
+    let nl = shape.capacitors.len() + shape.inductors.len();
+    if !shape.coupled.is_empty() {
+        let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, at);
+        for (j, m) in shape.coupled.iter().enumerate() {
+            let slot = nl + 2 * j;
+            fixed_winding_by_flux(m, (1.0 - g) * h, &a.vc[slot..slot + 2], &bnd, &mut b.vc[slot..slot + 2]);
+        }
     }
     b.stage = Some(Box::new(TrBdf2Stage { h_g: g * h, x_g: a.x, i_g: a.i, h_2, vh, u_g: a.u }));
     Ok(b)
@@ -2917,6 +2955,35 @@ fn stamp_coupled(size: usize, a: &mut [f64], b: &mut [f64], pins: &[DynPin; 4], 
     }
 }
 
+/// P0MAG2: a coupled inductor's winding whose two pins a moving source fixes
+/// (a sine or pulse straight across it) ends the step at its flux, not at
+/// the companion's quadrature of its voltage: `v_w = L_w di_w/dt + M di_o/dt`
+/// with no winding resistance integrates exactly to `i_w = i_w0 + (flux /
+/// L_w) - (M / L_w) (i_o - i_o0)`, the flux the sources' own integral over
+/// the step ([`Bnd::moving_fixed_flux`]), `i_o` the other winding's end
+/// current the step solved. The companion's trapezoid of `v_w` was 6.3e-4 of
+/// the swing off under a 1 kHz sine (1.2e5 W0 at a zero crossing, P0-MAG-1);
+/// the flux carries no error of its own, and none accumulates. A winding
+/// with resistance (its current is no flux alone), one the solve sets, and
+/// one across a constant pair (each companion integrates that exactly) keep
+/// the companion's current. `from` and `end` are the pair's winding-current
+/// slots at the step's start and end.
+pub(crate) fn fixed_winding_by_flux(m: &DynCoupled, h: f64, from: &[f64], bnd: &Bnd, end: &mut [f64]) {
+    use crate::kinds::coupled_param as cp;
+    let mutual = passives::coupled_mutual(&m.params);
+    for (w, l, dcr) in [(0, m.params[cp::L1], m.params[cp::DCR1]), (1, m.params[cp::L2], m.params[cp::DCR2])] {
+        // As the companions read them: a winding under 1e-12 H is 1e-12 H, a
+        // non-finite or negative resistance none.
+        let l = l.max(1e-12);
+        if dcr.is_finite() && dcr > 0.0 {
+            continue;
+        }
+        let Some(flux) = bnd.moving_fixed_flux(&m.pins[2 * w], &m.pins[2 * w + 1], h) else { continue };
+        let o = 1 - w;
+        end[w] = from[w] + flux / l - (mutual / l) * (end[o] - from[o]);
+    }
+}
+
 /// Every state device past the capacitors (W1h H4b, H4c) over a step of `h`
 /// from `(vc_from, i_prev)`: each inductor's companion (its core-loss shunt is
 /// in the linear base, `solve::shunts`), each coupled inductor's 2x2, and each
@@ -2926,7 +2993,7 @@ fn stamp_coupled(size: usize, a: &mut [f64], b: &mut [f64], pins: &[DynPin; 4], 
 /// seed's charge balance ([`ChargeBalance::row`]) all take them, so a winding
 /// is one of its nodes' branches wherever KCL is read.
 #[allow(clippy::too_many_arguments)]
-fn stamp_state_devices(shape: &DynShape, _live_params: &HashMap<usize, Vec<f64>>, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], bnd: &Bnd) {
+fn stamp_state_devices(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h: f64, vc_from: &[f64], i_prev: &[f64], method: Method, size: usize, a: &mut [f64], b: &mut [f64], bnd: &Bnd) {
     let nc = shape.capacitors.len();
     for (k, ind) in shape.inductors.iter().enumerate() {
         let contrib = inductor_companion(ind, h, vc_from[nc + k], i_prev[nc + k], method);
@@ -2940,9 +3007,34 @@ fn stamp_state_devices(shape: &DynShape, _live_params: &HashMap<usize, Vec<f64>>
     }
     let nt = thermistor_slot(shape, 0);
     for (k, th) in shape.thermistors.iter().enumerate() {
-        let r = thermistor_r(&th.params, vc_from[nt + k]);
+        let params = live_params.get(&th.device_index).unwrap_or(&th.params);
+        let r = thermistor_r(&th.params, thermistor_stamp_temp(params, vc_from[nt + k], i_prev[nt + k], h));
         stamp_two_terminal(size, a, b, &th.pins[0], &th.pins[1], 1.0 / r, 0.0, bnd);
     }
+}
+
+thread_local! {
+    /// P0MAG2: the real interval of TR-BDF2's second stage, `(1 - g) h`, while
+    /// it is solved over its BDF2 step `h_2` (`take_trbdf2`): the interval a
+    /// thermistor's stamp predicts its body over. `None` elsewhere.
+    static THERM_STAGE_H: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// P0MAG2: the body temperature a thermistor is stamped at over a step of
+/// `h` from its committed `t_prev`: the lag's end over the step
+/// ([`thermistor_next`]) driven by `v_prev`, the terminal voltage its last
+/// step ended on, so the divider the step solves sits at about the body the
+/// step ends in. Stamped at `t_prev` (classic's `R(T_prev)`) the node lagged
+/// the body by a step: 3.10 W0 on the skeleton's series current 0.1 ms after
+/// an ambient move (P0-MAG). The step's end temperature is still the lag
+/// driven by the end voltage it solved; only the stamp moves. A seed
+/// (`SEED_H`) stamps the committed body.
+fn thermistor_stamp_temp(params: &[f64], t_prev: f64, v_prev: f64, h: f64) -> f64 {
+    if h == SEED_H {
+        return t_prev;
+    }
+    let h = THERM_STAGE_H.with(|c| c.get()).unwrap_or(h);
+    thermistor_next(params, t_prev, v_prev, h)
 }
 
 /// The state past the capacitors that a step of `h` from `(vc_from, i_prev)`
@@ -2975,6 +3067,9 @@ fn state_device_ends(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h
         let (i1, i2) = cc.winding_currents(v1, v2);
         vc[slot] = i1;
         vc[slot + 1] = i2;
+        if h != SEED_H {
+            fixed_winding_by_flux(m, h, &vc_from[slot..slot + 2], bnd, &mut vc[slot..slot + 2]);
+        }
         i[slot] = v1;
         i[slot + 1] = v2;
     }
@@ -2987,7 +3082,8 @@ fn state_device_ends(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, h
     for (k, th) in shape.thermistors.iter().enumerate() {
         let params = live_params.get(&th.device_index).unwrap_or(&th.params);
         let v = pin_voltage(&th.pins[0], x, bnd) - pin_voltage(&th.pins[1], x, bnd);
-        vc[nt + k] = thermistor_next(params, vc_from[nt + k], v, h);
+        let stamped = thermistor_stamp_temp(params, vc_from[nt + k], i_prev[nt + k], h);
+        vc[nt + k] = thermistor_next_at(params, vc_from[nt + k], v, h, stamped);
         i[nt + k] = v;
     }
     // N4 item 2: each dynamic kernel terminal's charge at the solved `x`
@@ -3035,9 +3131,19 @@ pub(crate) fn thermistor_r(params: &[f64], t_c: f64) -> f64 {
 /// `[-272.15, 1000]` (a non-finite result is the ambient). `params` are the
 /// live ones (the ambient moves with `setEnvironment`).
 pub(crate) fn thermistor_next(params: &[f64], t_prev: f64, v: f64, h: f64) -> f64 {
+    thermistor_next_at(params, t_prev, v, h, t_prev)
+}
+
+/// [`thermistor_next`] with the power read through `R(t_stamped)`, the
+/// resistance the step stamped (P0MAG2, [`thermistor_stamp_temp`]): the
+/// power the solved network put into the body, `v^2 / R` of the same `R`
+/// that set `v`. Read through `R(t_prev)` beside a `v` solved at the
+/// predicted body, the power was another resistor's, and at a 5 ms host
+/// cadence the body ran 0.088 K off its ODE.
+pub(crate) fn thermistor_next_at(params: &[f64], t_prev: f64, v: f64, h: f64, t_stamped: f64) -> f64 {
     use crate::kinds::thermistor_param::{AMBIENT_C, DISSIPATION, TAU};
     let ambient = params[AMBIENT_C];
-    let power = v * v / thermistor_r(params, t_prev).max(1.0);
+    let power = v * v / thermistor_r(params, t_stamped).max(1.0);
     let target = ambient + power / params[DISSIPATION].max(1e-6);
     let next = target + (t_prev - target) * (-h / params[TAU].max(1e-6)).exp();
     if next.is_finite() {
@@ -3201,7 +3307,58 @@ fn solve_initial_x(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc:
 fn seed_noting(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f64], x_from: &[f64], ic_ctx: &IcStampCtx, noting: Option<Noting>) -> Result<StepResult, StepError> {
     let i_prev = vec![0.0; state_slots(shape)]; // BE never reads `i_prev`; only trap does.
     let mut newton_iters = 0u64;
-    solve_step_noting(shape, live_params, SEED_H, vc, x_from, &i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, noting)
+    let seed = solve_step_noting(shape, live_params, SEED_H, vc, x_from, &i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, noting)?;
+    if shape.coupled.is_empty() {
+        return Ok(seed);
+    }
+    Ok(seed_windings_unstepped(shape, live_params, vc, &i_prev, ic_ctx, seed))
+}
+
+/// P0MAG3: a seed of a partition holding a coupled inductor, solved from
+/// winding currents the network already draws, so the seed's 1 ps step does
+/// not read that draw as flux. A winding's committed current can be one the
+/// network cannot carry: an open secondary's only path is the node shunt
+/// (1e-12 S), which draws 8 pA under 8 V through a winding at rest. The
+/// seed's backward Euler step lands it over `SEED_H` as flux, `L2 (1 - k^2)
+/// di / SEED_H` = 1.15e-2 V on `v2` (1.4 W0 off `(M / L1) v1`): the residual
+/// `tau / SEED_H` of the leakage-and-shunt mode (`tau = L' G` = 1.4 fs) from
+/// its whole 8 V. Each further seed from the end currents of the last leaves
+/// that residual's `tau / SEED_H` again, while the network's real rate moves
+/// every winding by the same `h r` each time: two further seeds, then one
+/// from the start less those `h r` moves, leave `3 (tau / SEED_H)^3` of the
+/// 8 V (7e-8 V) and a single `h r`, as the one seed did. Only the published
+/// node voltages and winding voltages move: the committed winding currents
+/// stay at rest (the floor step after a seed lands the draw in two backward
+/// Euler halves), and a seed whose network draws nothing through a winding
+/// solves to the one seed's voltages. A further seed that fails keeps the
+/// last that solved.
+fn seed_windings_unstepped(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, vc: &[f64], i_prev: &[f64], ic_ctx: &IcStampCtx, seed: StepResult) -> StepResult {
+    const PASSES: usize = 2;
+    let nl = shape.capacitors.len() + shape.inductors.len();
+    let slots = nl..nl + 2 * shape.coupled.len();
+    let solve = |from: &[f64], x_from: &[f64]| {
+        let mut newton_iters = 0u64;
+        solve_step_noting(shape, live_params, SEED_H, from, x_from, i_prev, Method::Be, &mut newton_iters, ic_ctx, ic_ctx.now, ic_ctx.keep_lu, None).ok()
+    };
+    let mut start = vc.to_vec();
+    let mut last = seed;
+    for _ in 0..PASSES {
+        let mut next = start.clone();
+        next[slots.clone()].copy_from_slice(&last.vc[slots.clone()]);
+        let Some(solved) = solve(&next, &last.x) else { return last };
+        start = next;
+        last = solved;
+    }
+    // `start` holds the committed currents plus every pass's move but the
+    // last's; each pass's real-rate move is about the last's.
+    let mut from = vc.to_vec();
+    for s in slots {
+        from[s] = start[s] - PASSES as f64 * (last.vc[s] - start[s]);
+    }
+    match solve(&from, &last.x) {
+        Some(solved) => solved,
+        None => last,
+    }
 }
 
 /// Both modes (default mode's retry `PartitionedSolver::retry_stepped_holds`,
@@ -9005,6 +9162,12 @@ fn compare_pair(coarse: &StepResult, mid: &StepResult, fine: &StepResult, vc0: &
         let r = (coarse.vc[i] - fine.vc[i]).abs() / (ABS_CURRENT + REL_TOL * coarse.vc[i].abs().max(fine.vc[i].abs()));
         ratio = ratio.max(r);
         rest = rest.max(r);
+        // P0MAG4: and against WINDING_MOVE_TOL of the step's own move, so a
+        // decay's per-step losses (one sign, each up to REL_TOL of the
+        // current) cannot sum past W0 along it ([`WINDING_MOVE_TOL`]).
+        let moved = (coarse.vc[i] - fine.vc[i]).abs() / (WINDING_MOVE_ABS + WINDING_MOVE_TOL * (fine.vc[i] - vc0[i]).abs());
+        ratio = ratio.max(moved);
+        rest = rest.max(moved);
         if trap_run {
             let ri = rel_error(coarse.i[i], fine.i[i]);
             ratio = ratio.max(ri);
@@ -9237,8 +9400,22 @@ fn attempt_step(
     if let Some(c) = coarse_x {
         c.extend_from_slice(&coarse.x);
     }
-    if at_floor {
+    // P0MAG2: a floor step of a partition holding a winding commits its two
+    // backward Euler halves, not the one plain step. A seed leaves each
+    // winding's current at rest while the network it solved draws a node
+    // shunt's current through it (an open secondary's 1e-12 S: 8 pA under
+    // 8 V); the floor step after the seed lands that current, and one
+    // backward Euler solve puts the landing on the winding as its end
+    // voltage, `L' di / h` (1.15e-6 V on coupled-inductor-transient's open
+    // secondary, L' = L2 (1 - k^2), 8 pA over 10 ns), which the trapezoid,
+    // undamped on that mode, then kept at every step. The second half starts
+    // from the landed current, so its end voltage is the network's: the
+    // landing is gone in one L-stable solve.
+    if at_floor && !(method == Method::Be && (!shape.inductors.is_empty() || !shape.coupled.is_empty())) {
         return Ok((coarse, ratio, None, ringing, rest));
+    }
+    if at_floor {
+        return Ok((fine, ratio, Some(mid), ringing, rest));
     }
     // CAPERR2 (R136): a linear trapezoid step commits the Richardson
     // extrapolation of the two solves it already made, where the stability

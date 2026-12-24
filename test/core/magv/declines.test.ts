@@ -48,7 +48,10 @@ const rows: [string, (n: Net) => void, "load" | "decline", string][] = [
   ["L across a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "decline", MOVES],
   ["L across an ideal signal_gen", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "decline", MOVES],
   ["L across a Norton signal_gen", (n) => { n.add("g", "signal_gen", sine(50), "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "load", ""],
-  ["transformer primary across an ideal signal_gen", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); n.add("rl", "resistor", { resistance: 100 }, "s", "0"); }, "decline", MOVES],
+  ["transformer primary across an ideal signal_gen", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); n.add("rl", "resistor", { resistance: 100 }, "s", "0"); }, "load", ""],
+  // P0-MAG: the secondary's partition holds both winding currents and reads the sine at each step's instant.
+  ["transformer primary across an ideal signal_gen, secondary open", (n) => { n.add("g", "signal_gen", sine(0), "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); }, "load", ""],
+  ["transformer primary across a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "s", "0"); n.add("rl", "resistor", { resistance: 100 }, "s", "0"); }, "load", ""],
   ["L behind R from a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("l1", "inductor", L, "a", "0"); }, "load", ""],
   ["L on a battery rail", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("l1", "inductor", L, "in", "0"); }, "decline", HUB],
   ["L behind R on a battery rail", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("l1", "inductor", L, "a", "0"); }, "load", ""],
@@ -56,9 +59,14 @@ const rows: [string, (n: Net) => void, "load" | "decline", string][] = [
   ["L behind R on a bench_psu rail", (n) => { n.add("b", "bench_psu", { voltage: 5, iLimit: 0.2 }, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("l1", "inductor", L, "a", "0"); }, "load", ""],
   ["coupled with every pin fixed", (n) => { src(n); n.add("tx", "coupled_inductor", K, "in", "0", "in", "0"); }, "decline", "every pin on a fixed node"],
   ["coupled across two sources", (n) => { src(n); n.add("v2", "voltage_source", { voltage: 3 }, "q", "0"); n.add("tx", "coupled_inductor", K, "in", "0", "q", "0"); }, "decline", "every pin on a fixed node"],
-  ["thermistor across a source", (n) => { src(n); n.add("th", "thermistor", T, "in", "0"); }, "decline", "no free pin"],
+  // P0-MAG: across a constant fixed pair the body is integrated on its own (solve::FixedPairThermistor).
+  ["thermistor across a source", (n) => { src(n); n.add("th", "thermistor", T, "in", "0"); }, "load", ""],
+  ["thermistor across a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("th", "thermistor", T, "in", "0"); }, "decline", MOVES],
+  ["thermistor on a battery rail", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("th", "thermistor", T, "in", "0"); }, "decline", MOVES],
   ["thermistor on a battery rail's partition", (n) => { n.add("b", "battery_pack", { __catalog: cell }, "in", "0"); n.add("r", "resistor", { resistance: 10 }, "in", "a"); n.add("th", "thermistor", T, "a", "0"); }, "decline", "hub rail's partition"],
-  ["thermistor self-shorted (declines: no free pin; not one of the brief's three rules)", (n) => { src(n); n.add("r", "resistor", { resistance: 100 }, "in", "a"); n.add("th", "thermistor", T, "a", "a"); }, "decline", "no free pin"],
+  // P0MAG2: a self-shorted thermistor has no voltage; its body relaxes to the ambient (stepped state on a free node).
+  ["thermistor self-shorted", (n) => { src(n); n.add("r", "resistor", { resistance: 100 }, "in", "a"); n.add("th", "thermistor", T, "a", "a"); }, "load", ""],
+  ["thermistor self-shorted on a fixed node", (n) => { src(n); n.add("th", "thermistor", T, "in", "in"); }, "load", ""],
   ["L self-shorted", (n) => { src(n); n.add("r", "resistor", { resistance: 100 }, "in", "a"); n.add("l1", "inductor", { inductance: 1e-3 }, "a", "a"); n.add("r2", "resistor", { resistance: 100 }, "a", "0"); }, "load", ""],
   ["crystal across a source (its internal node is free)", (n) => { src(n); n.add("xt", "crystal", X, "in", "0"); }, "load", ""],
   ["crystal across a pulse source", (n) => { n.add("p", "pulse_source", pulse, "in", "0"); n.add("xt", "crystal", X, "in", "0"); }, "load", ""],

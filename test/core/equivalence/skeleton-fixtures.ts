@@ -24,7 +24,7 @@ import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import rawCatalog from "../../helpers/catalog.js";
 import { kindsOf } from "./kinds-of.js";
 import { detectOpenInput } from "./open-input.js";
-import { diodeRectifierReference, opAmpUnitReference, type FineReferenceSpec } from "./fine-reference.js";
+import { coupledTransformerReference, diodeRectifierReference, opAmpUnitReference, seriesCrystalReference, seriesInductorReference, thermistorDividerReference, type FineReferenceSpec } from "./fine-reference.js";
 import type { StimulusPhase } from "./stimuli.js";
 import type { CorpusEntry } from "./types.js";
 
@@ -246,24 +246,50 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     parts: [PULSE("vs", { v2: 5, per: 4e-3, pw: 2e-3 }), R("r1", 100), ["l1", "inductor", { inductance: 0.01, dcr: 5 }], ["sx", "switch", { closed: 0 }], R("rx", 88.679)],
     nets: [["vs.pos", "r1.a", "sx.a"], ["r1.b", "l1.a", "rx.b"], ["sx.b", "rx.a"], ["l1.b", "vs.neg", "gnd"]],
     phases: [settle(0.01), set("sx", { closed: 1 }, 0.01), set("sx", { closed: 0 }, 0.01)], // rx across r1 takes it from 100 to 47 ohm
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic steps across the pulse's 1 us rise (1180 W0 off on l1's current inside it, its 400 us steps 6 to 289000 W0 off after the edges); the reference is the circuit's exact solution, exp(A h) of the RL law with the input linear between the pulse's corners (fine-reference.ts).",
+      evaluate: seriesInductorReference({ source: "vs", series: "r1", magnetic: "l1", switch: "sx", shunt: "rx", closedPhases: [1], edgesS: [0.01, 0.02] }),
+    },
   },
   {
     kind: "coupled_inductor", pkg: "P0-MAG", cite: `${LS}magnetics-crystal.test.ts: coupled inductor, transformer turns ratio (a 50 Hz square here: the harness steps at 1 ms)`,
     parts: [["sg", "pulse_source", { v1: -1, v2: 1, per: 0.02, pw: 0.01, tr: 1e-4, tf: 1e-4 }], R("rs", 100), ["tx", "coupled_inductor", { l1: 0.01, l2: 0.04, k: 0.9 }], R("rl", 1000), ["sx", "switch", { closed: 1 }], R("rx", 111.11)],
     nets: [["sg.pos", "rs.a"], ["rs.b", "tx.a1"], ["tx.b1", "sg.neg", "gnd"], ["tx.a2", "rl.a", "sx.a"], ["rl.b", "tx.b2", "rx.b", "gnd"], ["sx.b", "rx.a"]],
     phases: [settle(0.01), set("sx", { closed: 0 }, 0.01), set("sx", { closed: 1 }, 0.01)], // rx across rl: 100 ohm closed, 1 k open
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic steps across the pulse's 100 us rise (n1 325 W0 off at 99.99 us); the reference is the circuit's exact solution, exp(A h) of the winding equations with the input linear between the pulse's corners (fine-reference.ts).",
+      evaluate: coupledTransformerReference({ source: "sg", series: "rs", magnetic: "tx", load: "rl", switch: "sx", shunt: "rx", closedPhases: [0, 2], edgesS: [0.01, 0.02] }),
+    },
   },
   {
     kind: "crystal", pkg: "P0-MAG", cite: `${LS}magnetics-crystal.test.ts: crystal xt (fSeries, q, rs, c0) driven through a series resistor (a slow square: the harness steps at 1 ms, far above the 1 MHz series resonance, so this exercises the c0 and motional branch transients, not the resonance)`,
     parts: [["sg", "pulse_source", { v1: 0, v2: 1, per: 0.02, pw: 0.01, tr: 1e-5, tf: 1e-5 }], R("rs", 100), ["xt", "crystal", { fSeries: 1e6, q: 50000, rs: 50, c0: 5 }], R("rl", 1000), ["sx", "switch", { closed: 0 }], R("rx", 111.11)],
     nets: [["sg.pos", "rs.a"], ["rs.b", "xt.a"], ["xt.b", "rl.a", "sx.a"], ["rl.b", "sg.neg", "rx.b", "gnd"], ["sx.b", "rx.a"]],
     phases: [settle(1e-3), set("sx", { closed: 1 }, 1e-3), set("sx", { closed: 0 }, 1e-3)], // rx across rl: 1 k open, 100 ohm closed
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic steps across the pulse's 10 us rise and the 1 MHz motional ring; the reference is the circuit's exact solution, exp(A h) of classic's crystal decomposition (Cs + rs, Ls, C0) with the input linear between the pulse's corners (fine-reference.ts).",
+      evaluate: seriesCrystalReference({ source: "sg", series: "rs", magnetic: "xt", load: "rl", switch: "sx", shunt: "rx", closedPhases: [1], edgesS: [1e-3, 2e-3] }),
+    },
   },
   {
     kind: "thermistor", pkg: "P0-MAG", cite: `${LS}environment.test.ts: thermistor voltage divider (params.tempC, the per-part stimulus)`,
     parts: [V("vcc", 5), R("rf", 10000), ["th1", "thermistor", { rNominal: 10000, beta: 3950, tempC: 25, dissipationFactor: 0.001, thermalTau: 0.003 }]],
     nets: [["vcc.pos", "rf.a"], ["rf.b", "th1.a"], ["th1.b", "vcc.neg", "gnd"]],
     phases: [settle(0.01), set("th1", { tempC: 60 }, 0.01), set("th1", { tempC: -10 }, 0.01), set("th1", { tempC: 25 }, 0.01)],
+    // R174 (P0-MAG): classic stamps the body committed a step earlier, so its divider lags each ambient move by a whole
+    // 1 ms step (n1 255 W0 at 11 ms); the core is judged against the RK4 reference of the body's lag ODE.
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic stamps the thermistor at the body temperature committed before the step, so its divider lags each ambient move by a whole 1 ms host step (n1 255 W0, th1's current 268 W0, at 11 ms); the reference is the body's lag ODE, dT/dt = (ambient + P(T)/d - T)/tau, by RK4 at tau/400 and tau/800 (fine-reference.ts).",
+      evaluate: thermistorDividerReference({ source: "vcc", fixed: "rf", thermistor: "th1", ambientByPhase: [25, 60, -10, 25], edgesS: [0.01, 0.02, 0.03] }),
+    },
   },
 
   // ---- W3: diodes -----------------------------------------------------------------------------

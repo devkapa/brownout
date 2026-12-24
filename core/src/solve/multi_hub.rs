@@ -24,7 +24,7 @@
 //! sensitivity the one-hub path takes too) feed `rails::settle_rails` in the
 //! rail graph's dependency order, and the sources are set to its answer until
 //! the draws agree with the linear model. A joint component needing a
-//! closed-form or stepped partition, a capacitor or inductor between fixed
+//! closed-form or stepped partition, a capacitor, inductor or thermistor between fixed
 //! nodes, an IC or a stacked return declines naming "W3-H stage 2".
 
 use std::cell::Cell;
@@ -184,8 +184,8 @@ impl JointRails {
         if solver.partition_kinds.iter().any(|&k| k != PartitionKind::Static) {
             return Err(partition::joint_decline("a closed-form or stepped partition"));
         }
-        if !solver.fixed_pair_capacitors.is_empty() || !solver.fixed_pair_inductors.is_empty() {
-            return Err(partition::joint_decline("a capacitor or inductor between fixed nodes (a rail capacitor)"));
+        if !solver.fixed_pair_capacitors.is_empty() || !solver.fixed_pair_inductors.is_empty() || !solver.fixed_pair_thermistors.is_empty() {
+            return Err(partition::joint_decline("a capacitor, inductor or thermistor between fixed nodes (a rail capacitor)"));
         }
         Ok(())
     }

@@ -575,17 +575,16 @@ describe("P0-MAG, R134 (3) (a): the inductor's counterpart is the closed form (a
   const fixture100 = loadSyntheticCorpus().find((e) => e.entry.name === "100-inductor-rl")!;
   const times = sampleTimesFor(fixture100.entry.durationS ?? DEFAULT_DURATION_S);
 
-  it("explains classic's winding-current mismatches as the core's closed form, and leaves n1, where the core is 1.6 W0 off, failing", () => {
+  it("explains classic's mismatches as the core's closed form, n1 included (P0MAG4: the core is within W0 of it)", () => {
     const cmp = compareSamples(collectClassicSamples(fixture100.circuit, times), collectCoreSamples(fixture100.circuit, times));
     expect(cmp.mismatches.length, "the plain comparison must fail here, or there is nothing for the closed form to explain").toBeGreaterThan(0);
     const { explained, remaining } = explainAnalyticMismatches(fixture100.entry, fixture100.circuit, cmp.mismatches);
     expect(explained.length).toBeGreaterThan(0);
-    for (const hit of explained) {
-      expect(hit.divergenceId).toBe("analytic:rl");
-      expect(hit.mismatch.category).toBe("elementI");
-    }
-    // The core's n1 is farther than W0 from the closed form at 250 us and 500 us: not explained, not hidden.
-    expect(remaining.map((m) => `${m.category}:${m.id}@${m.sampleTime.toFixed(5)}`)).toEqual(["netV:n1@0.00025", "netV:n1@0.00050"]);
+    for (const hit of explained) expect(hit.divergenceId).toBe("analytic:rl");
+    expect(explained.some((hit) => hit.mismatch.category === "elementI")).toBe(true);
+    // P0MAG4: n1 = 5 - 100 i was 1.6 W0 off the closed form at 250 us (the winding current's trapezoid error read
+    // 100x); with the winding's step error held to its move the core is within W0 there, so classic's n1 is explained.
+    expect(remaining.map((m) => `${m.category}:${m.id}@${m.sampleTime.toFixed(5)}`)).toEqual([]);
   });
 
   it("does not explain away a core winding current moved off the closed form (the detector still fires)", () => {

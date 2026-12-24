@@ -1403,6 +1403,35 @@ impl<'a> Bnd<'a> {
         self.values[node]
     }
 
+    /// P0MAG2: the flux `integral of (v_a - v_b) dt` over the `h` that ends
+    /// at the instant [`Self::at_time`] named, when both pins are fixed
+    /// (neither is a local unknown nor the hub rail's line) and a running
+    /// ramp or waveform moves at least one: by 5-point Gauss-Legendre on the
+    /// sources' own values, exact to degree 9 (a sine's step error is
+    /// `(w h)^10`). `None` otherwise, where a fixed pair is constant over the
+    /// step and every companion already integrates it exactly.
+    pub(crate) fn moving_fixed_flux(&self, a: &DynPin, b: &DynPin, h: f64) -> Option<f64> {
+        if self.local(a).is_some() || self.local(b).is_some() {
+            return None;
+        }
+        if self.lin.is_some_and(|(n, ..)| n == a.node || n == b.node) {
+            return None;
+        }
+        let (ramps, t) = self.ramps?;
+        if ramps.value(a.node, t, self.values).is_none() && ramps.value(b.node, t, self.values).is_none() {
+            return None;
+        }
+        const X: [f64; 5] = [0.0, -0.538_469_310_105_683_1, 0.538_469_310_105_683_1, -0.906_179_845_938_664, 0.906_179_845_938_664];
+        const W: [f64; 5] = [0.568_888_888_888_888_9, 0.478_628_670_499_366_5, 0.478_628_670_499_366_5, 0.236_926_885_056_189_1, 0.236_926_885_056_189_1];
+        let at = |node: usize, s: f64| ramps.value(node, s, self.values).unwrap_or(self.values[node]);
+        let mid = t - 0.5 * h;
+        let flux = X.iter().zip(&W).map(|(&x, &w)| {
+            let s = mid + 0.5 * h * x;
+            w * (at(a.node, s) - at(b.node, s))
+        });
+        Some(0.5 * h * flux.sum::<f64>())
+    }
+
     /// `pin`'s local index, the rail's included when it is stamped as an
     /// unknown.
     #[inline]
@@ -1870,8 +1899,9 @@ pub(crate) fn compile_dyn_shape(p_idx: usize, nodes: &[usize], local_index: &[Op
                 let pin = |i: usize| resolve(device.pins[i].node);
                 coupled.push(DynCoupled { device_index: d, pins: [pin(0), pin(1), pin(2), pin(3)], params: device.params.clone() });
             }
-            // W1h H4c: `partition::build` declines a self-shorted thermistor
-            // (it has no free pin to hold its temperature).
+            // W1h H4c: a self-shorted thermistor on a free node stamps
+            // nothing (its `1/R` cancels on the one node) and its body
+            // relaxes to the ambient at `v = 0` (P0MAG2).
             Some(Placement::Thermistor) => {
                 thermistors.push(DynThermistor { device_index: d, pins: [resolve(device.pins[0].node), resolve(device.pins[1].node)], params: device.params.clone() });
             }
@@ -3032,6 +3062,148 @@ impl FixedPairInductor {
     }
 }
 
+/// The anchor a [`FixedPairThermistor`]'s trajectory starts from: the body
+/// temperature `temp0` at `t0`, under the terminal voltage `d_v` and the
+/// record `params` it was anchored with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ThermistorAnchor {
+    t0: f64,
+    temp0: f64,
+    d_v: f64,
+    params: [f64; kinds::thermistor_param::COUNT],
+}
+
+/// A thermistor across two fixed, distinct nodes (P0-MAG, R56 5's fixed-pair
+/// case; the ordinary self-heating thermistor straight across a supply). It
+/// belongs to no partition, and its body temperature solves, for a constant
+/// terminal voltage `V`, the limit of classic's lag (`stepped::thermistor_next`
+/// as its step goes to 0):
+///
+///   dT/dt = (ambient + V^2 / (R(T) d) - T) / tau,  R(T) = `stepped::thermistor_r`,
+///
+/// which has no closed form. It is integrated by the classical Runge-Kutta
+/// rule on a grid of `tau / GRID_PER_TAU` anchored at `t0`, the last partial
+/// step from the grid point at or below the read: a read at `t` is the same
+/// number whatever reads came before it. A fixed pair that moves after load (a
+/// ramp, a waveform, a rail) declines (`partition::build`); a host edit of the
+/// voltage or of the ambient re-anchors it at the instant of the edit, the
+/// first publish after it (both `ThermistorAnchor` fields, compared each
+/// publish).
+#[derive(Debug, Clone)]
+struct FixedPairThermistor {
+    device_index: usize,
+    /// `(pins[0], pins[1])`'s nodes.
+    nodes: (usize, usize),
+    anchor: std::cell::Cell<ThermistorAnchor>,
+    /// The last grid point integrated: `(k, T(t0 + k h))`, a cache only (a
+    /// read below it starts again from the anchor).
+    reached: std::cell::Cell<(u64, f64)>,
+}
+
+impl FixedPairThermistor {
+    /// RK4 steps per thermal time constant: the rule's error per unit time is
+    /// `(h / tau)^4 / tau` times the slope's derivatives, 1e-10 of the rise
+    /// at 64 on a constant-power body.
+    const GRID_PER_TAU: f64 = 64.0;
+
+    fn new(device_index: usize, nodes: (usize, usize), t0: f64, d_v: f64, params: &[f64]) -> Self {
+        let mut p = [0.0; kinds::thermistor_param::COUNT];
+        p.copy_from_slice(&params[..kinds::thermistor_param::COUNT]);
+        let temp0 = p[kinds::thermistor_param::AMBIENT_C];
+        FixedPairThermistor { device_index, nodes, anchor: std::cell::Cell::new(ThermistorAnchor { t0, temp0, d_v, params: p }), reached: std::cell::Cell::new((0, temp0)) }
+    }
+
+    fn slope(a: &ThermistorAnchor, temp: f64) -> f64 {
+        use crate::kinds::thermistor_param::{AMBIENT_C, DISSIPATION, TAU};
+        let power = a.d_v * a.d_v / stepped::thermistor_r(&a.params, temp).max(1.0);
+        (a.params[AMBIENT_C] + power / a.params[DISSIPATION].max(1e-6) - temp) / a.params[TAU].max(1e-6)
+    }
+
+    /// One RK4 step of `h` from `temp`, clamped as classic clamps its body
+    /// (`[-272.15, 1000]`, a non-finite result the ambient).
+    fn rk4(a: &ThermistorAnchor, temp: f64, h: f64) -> f64 {
+        let k1 = Self::slope(a, temp);
+        let k2 = Self::slope(a, temp + 0.5 * h * k1);
+        let k3 = Self::slope(a, temp + 0.5 * h * k2);
+        let k4 = Self::slope(a, temp + h * k3);
+        let next = temp + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+        if next.is_finite() {
+            next.clamp(-272.15, 1000.0)
+        } else {
+            a.params[kinds::thermistor_param::AMBIENT_C]
+        }
+    }
+
+    fn grid_h(a: &ThermistorAnchor) -> f64 {
+        a.params[kinds::thermistor_param::TAU].max(1e-6) / Self::GRID_PER_TAU
+    }
+
+    /// The body temperature at `t >= t0` on the current anchor.
+    fn temperature_at(&self, t: f64) -> f64 {
+        let a = self.anchor.get();
+        let h = Self::grid_h(&a);
+        let span = t - a.t0;
+        if span <= 0.0 {
+            return a.temp0;
+        }
+        let k_end = (span / h).floor() as u64;
+        let (mut k, mut temp) = self.reached.get();
+        if k > k_end {
+            (k, temp) = (0, a.temp0);
+        }
+        while k < k_end {
+            let next = Self::rk4(&a, temp, h);
+            k += 1;
+            if next == temp {
+                // A fixed point to the last bit: every later grid step returns it too.
+                k = k_end;
+            }
+            temp = next;
+        }
+        self.reached.set((k, temp));
+        let rest = span - k as f64 * h;
+        if rest > 0.0 {
+            Self::rk4(&a, temp, rest)
+        } else {
+            temp
+        }
+    }
+
+    /// Re-anchors at `now` when a host edit changed the terminal voltage
+    /// (`voltages`) or the record (`live`, the ambient), then returns the
+    /// body temperature at `now`.
+    fn sync(&self, now: f64, voltages: &[f64], live: Option<&Vec<f64>>) -> f64 {
+        let a = self.anchor.get();
+        let d_v = voltages[self.nodes.0] - voltages[self.nodes.1];
+        let params_moved = live.is_some_and(|p| p.iter().zip(&a.params).any(|(x, y)| x.to_bits() != y.to_bits()));
+        if d_v.to_bits() == a.d_v.to_bits() && !params_moved {
+            return self.temperature_at(now);
+        }
+        let temp = self.temperature_at(now);
+        let mut params = a.params;
+        if let Some(p) = live {
+            params.copy_from_slice(&p[..kinds::thermistor_param::COUNT]);
+        }
+        self.anchor.set(ThermistorAnchor { t0: now, temp0: temp, d_v, params });
+        self.reached.set((0, temp));
+        temp
+    }
+
+    /// Its published current `a -> b` at body temperature `temp`.
+    fn current(&self, temp: f64) -> f64 {
+        let a = self.anchor.get();
+        a.d_v / stepped::thermistor_r(&a.params, temp).max(1.0)
+    }
+
+    /// A carried body temperature, onto the anchor at load.
+    fn seed(&self, temp: f64) {
+        let mut a = self.anchor.get();
+        a.temp0 = temp;
+        self.anchor.set(a);
+        self.reached.set((0, temp));
+    }
+}
+
 /// A capacitor across two FIXED, distinct nodes (core/README.md's rule 2a —
 /// the ordinary decoupling capacitor straight across an ideal supply).
 /// Belongs to no partition at all (`partition::build` excludes it from every
@@ -3502,6 +3674,8 @@ pub struct PartitionedSolver {
     fixed_pair_capacitors: Vec<FixedPairCapacitor>,
     /// Every inductor across two fixed, distinct nodes (W1h H4b, R56 6).
     fixed_pair_inductors: Vec<FixedPairInductor>,
+    /// Every thermistor across two fixed, distinct nodes (P0-MAG).
+    fixed_pair_thermistors: Vec<FixedPairThermistor>,
     /// Every coupled inductor, `(device, [a1, b1, a2, b2])`, for the KCL walk.
     coupled_devices: Vec<(usize, [usize; 4])>,
     /// `program.options.start_time` (owner decision 8/option key 7): every
@@ -3998,6 +4172,7 @@ impl PartitionedSolver {
         let mut cap_devices = Vec::new();
         let mut fixed_pair_capacitors = Vec::new();
         let mut fixed_pair_inductors = Vec::new();
+        let mut fixed_pair_thermistors = Vec::new();
         let mut coupled_devices = Vec::new();
 
         for (d, device) in program.devices.iter().enumerate() {
@@ -4088,10 +4263,20 @@ impl PartitionedSolver {
                 // capacitor's does, and its ambient is a live param, routed
                 // to its stepped partition (`partition::build` declines one
                 // with no partition).
+                // P0-MAG: across two fixed, distinct nodes it is a
+                // `FixedPairThermistor`, which reads its ambient edits from
+                // `live_params` itself (`apply_params` routes them nowhere).
                 Some(Placement::Thermistor) => {
-                    cap_devices.push((d, device.pins[0].node, device.pins[1].node));
+                    let (u, w) = (device.pins[0].node, device.pins[1].node);
+                    cap_devices.push((d, u, w));
                     switches.insert(d, SwitchInfo { kind: device.kind, pin_count: device.pins.len(), owner: owner_of(device) });
                     live_params.insert(d, device.params.clone());
+                    // P0MAG2: a self-shorted one on a fixed node is a fixed
+                    // pair with `V = 0`.
+                    if local_index[u].is_none() && local_index[w].is_none() {
+                        let d_v = fixed[u].expect("a fixed node always carries a voltage") - fixed[w].expect("a fixed node always carries a voltage");
+                        fixed_pair_thermistors.push(FixedPairThermistor::new(d, (u, w), program.options.start_time, d_v, &device.params));
+                    }
                 }
                 // Junctions, ICs and sources have their own lists below; a
                 // record or an unrouted kind (`placement`) carries no current.
@@ -4183,7 +4368,8 @@ impl PartitionedSolver {
                 slope: 0.0,
             });
         }
-        let fixed_pair_device: BTreeSet<usize> = fixed_pair_capacitors.iter().map(|c| c.device_index).chain(fixed_pair_inductors.iter().map(|l| l.device_index)).collect();
+        let fixed_pair_device: BTreeSet<usize> =
+            fixed_pair_capacitors.iter().map(|c| c.device_index).chain(fixed_pair_inductors.iter().map(|l| l.device_index)).chain(fixed_pair_thermistors.iter().map(|th| th.device_index)).collect();
         let partition_cap_devices: Vec<usize> = cap_devices.iter().map(|&(d, _, _)| d).filter(|d| !fixed_pair_device.contains(d)).collect();
         let channel_slot_count = program.channel_slot_count;
         let readout_term_count = node_count + device_count + 4 * program.devices.iter().map(|d| d.pins.len()).sum::<usize>();
@@ -4209,6 +4395,7 @@ impl PartitionedSolver {
         }
         let mut derived_devices: Vec<usize> = fixed_pair_capacitors.iter().map(|c| c.device_index).collect();
         derived_devices.extend(fixed_pair_inductors.iter().map(|l| l.device_index));
+        derived_devices.extend(fixed_pair_thermistors.iter().map(|th| th.device_index));
         derived_devices.extend(resolved.iter().map(|r| r.device_index));
         derived_devices.extend(ics.iter().filter(|(_, ic)| digital::is_ne555(ic.kind)).map(|(d, _)| *d));
         derived_devices.extend(led_devices.iter().map(|e| e.device_index));
@@ -4239,6 +4426,7 @@ impl PartitionedSolver {
             cap_devices: cap_devices.into(),
             fixed_pair_capacitors: fixed_pair_capacitors.into(),
             fixed_pair_inductors: fixed_pair_inductors.into(),
+            fixed_pair_thermistors,
             coupled_devices: coupled_devices.into(),
             start_time: program.options.start_time,
             ics: ics.into(),
@@ -5076,6 +5264,10 @@ impl PartitionedSolver {
         for l in &self.fixed_pair_inductors {
             currents[l.device_index] = l.current_at(now);
         }
+        for th in &self.fixed_pair_thermistors {
+            let temp = th.sync(now, &self.voltages, self.live_params.get(&th.device_index));
+            currents[th.device_index] = th.current(temp);
+        }
         // While a PSU with a rail capacitor is in CC, each rail capacitor
         // carries its share `C dq/dt` of the capacitors' current, `q` their
         // charge in the rail's closed form (Rails point 4).
@@ -5439,6 +5631,10 @@ impl PartitionedSolver {
             out.push(t);
             return Some(out.len());
         }
+        if let Some(th) = self.fixed_pair_thermistors.iter().find(|th| th.device_index == device) {
+            out.push(th.sync(now, &self.voltages, self.live_params.get(&device)));
+            return Some(out.len());
+        }
         // A self-shorted inductor (both pins one node) has no state: 0 A at 0 V.
         if self.device_kinds.get(device) == Some(&kinds::INDUCTOR) {
             out.extend([0.0, 0.0]);
@@ -5672,7 +5868,9 @@ impl PartitionedSolver {
     fn compute_lazy_static_ok(&self, term_count: usize) -> bool {
         // A fixed-pair inductor with no winding resistance ramps without
         // bound, and no load-time bound covers its current at a later read.
-        if term_count > LAZY_TERM_LIMIT || !self.fixed_pair_inductors.is_empty() {
+        // A fixed-pair thermistor's current moves with its body temperature
+        // between reads, which no load-time bound follows either.
+        if term_count > LAZY_TERM_LIMIT || !self.fixed_pair_inductors.is_empty() || !self.fixed_pair_thermistors.is_empty() {
             return false;
         }
         // A Norton drive's injection moves at its events, past any bound its
@@ -6637,6 +6835,11 @@ impl PartitionSolver for PartitionedSolver {
         for &(device_index, param_index, value) in triples {
             if let Some(params) = self.live_params.get_mut(&device_index) {
                 params[param_index] = value;
+            }
+            // P0-MAG: a fixed-pair thermistor re-anchors at the publish that
+            // follows (`FixedPairThermistor::sync`); no solver holds it.
+            if self.fixed_pair_thermistors.iter().any(|th| th.device_index == device_index) {
+                continue;
             }
             if let Some(info) = self.switches.get(&device_index) {
                 match info.owner {
@@ -8551,6 +8754,30 @@ impl crate::snapshot::HeapBytes for FixedPairInductor {
     }
 }
 
+impl crate::snapshot::HeapBytes for ThermistorAnchor {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.t0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.temp0, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.d_v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.params, w); }
+        n
+    }
+}
+
+impl crate::snapshot::HeapBytes for FixedPairThermistor {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.device_index, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nodes, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.anchor, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reached, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for FixedPairCapacitor {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -8649,6 +8876,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cap_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fixed_pair_capacitors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fixed_pair_inductors, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fixed_pair_thermistors, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.coupled_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.start_time, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ics, w); }

@@ -36,9 +36,15 @@ function sameReadings(core: CoreEngine, classic: HeadlessRunner, what: string): 
   for (const [id, i] of Object.entries(snap.elementI)) close(core.getElementI()[id], i, `${what} elementI ${id}`, "I");
 }
 
-/** Brings both engines to `t`: classic by its adaptive run, the core by one advance. */
-function runTo(classic: HeadlessRunner, core: CoreEngine, t: number): void {
-  const result = classic.run({ durationS: t - classic.snapshot().simTime });
+/**
+ * Brings both engines to `t`, the core by one advance; classic at a fixed step of `fineS` (default 10 ns), converged
+ * (R134 (3) (a), R174), or by its adaptive run when `fineS` is 0. Classic's adaptive run holds each step's winding
+ * current to 1e-3 of itself and its losses along a decay sum past W0 (the series RL at 0.3 tau: 0.69 mV under
+ * `5 exp(-3)` where the core is 0.05 mV off), the controller error the core holds under W0 since P0MAG4.
+ */
+function runTo(classic: HeadlessRunner, core: CoreEngine, t: number, fineS = 1e-8): void {
+  const durationS = t - classic.snapshot().simTime;
+  const result = fineS > 0 ? classic.run({ durationS, adaptive: false, fixedStepS: fineS }) : classic.run({ durationS });
   expect(result.hitMinStep || result.hitStepCap, `classic reached ${t}`).toBe(false);
   core.advance(t);
 }
@@ -223,10 +229,35 @@ describe("inductor on the core against classic", () => {
       // controller's own phase drift (both runs sit 4x off a converged trapezoid at 20 cycles), which W0's
       // 1 nA + 1e-3 on that current cannot absorb; the frequency is held to fSeries in crystal-transient.test.ts.
       for (const t of [1e-7, 1e-6, 5e-6, 2e-5]) {
-        runTo(classic, core, t);
+        runTo(classic, core, t, 0);
         const snap = classic.snapshot();
         for (const [net, v] of Object.entries(snap.netV)) close(core.getNetV()[net], v, `${method} crystal at ${t} net ${net}`, "V");
       }
     }
+  });
+});
+
+describe("coupled inductor at load on the core (P0-MAG-3)", () => {
+  it("an open secondary reads v2 = (M / L1) v1 at load, where classic is 1.15e-2 V low", () => {
+    // R174 (P0MAG4): core-only, classic's coupled-inductor-transient case reads only after its steps. 5 V through
+    // 200 ohm into 1 mH : 4 mH (k 0.8), the secondary open: M / L1 = 1.6, so v2 = 8 V at load. Classic's load reads
+    // 7.988495 (its 1 ps seed lands the node shunt's 8 pA through the winding as flux); the core.Engine seed is held
+    // to the case's own 1e-6 + 1e-6 |v1| in core/src/solve/magnetics_tests.rs, and this path through CoreEngine too.
+    const circuit: SimCircuit = {
+      components: [
+        part("vs", "voltage_source", ["pos", "neg"], { voltage: 5 }),
+        part("r1", "resistor", ["a", "b"], { resistance: 200 }),
+        part("tx", "coupled_inductor", ["a1", "b1", "a2", "b2"], { l1: 1e-3, l2: 4e-3, k: 0.8 }),
+      ],
+      wires: [wire("vs", "pos", "r1", "a"), wire("r1", "b", "tx", "a1"), wire("tx", "b1", "vs", "neg"), wire("tx", "b2", "vs", "neg")],
+    };
+    const core = new CoreEngine();
+    core.load(circuit, GATE);
+    engines.push(core);
+    const v = (pin: string) => core.getNetV()[core.getNetIdForPin("tx", pin)!] ?? Number.NaN;
+    const v1 = v("a1") - v("b1");
+    const v2 = v("a2") - v("b2");
+    close(v1, 5, "v1 at load", "V");
+    expect(Math.abs(v2 - 1.6 * v1), `at load: v1 = ${v1}, v2 = ${v2}`).toBeLessThanOrEqual(1e-6 + 1e-6 * Math.abs(v1));
   });
 });

@@ -4102,6 +4102,7 @@ impl PartitionedSolver {
             }
         }
         windings.extend(self.fixed_pair_inductors.iter().map(|l| (l.device_index, crate::carry::FAMILY_INDUCTOR, vec![l.winding_at(now)])));
+        windings.extend(self.fixed_pair_thermistors.iter().map(|th| (th.device_index, crate::carry::FAMILY_THERMISTOR, vec![th.sync(now, &self.voltages, self.live_params.get(&th.device_index))])));
         windings.sort_by_key(|w| w.0);
         for (d, family, values) in windings {
             crate::carry::push(out, d, family, &values);
@@ -4233,6 +4234,8 @@ impl PartitionedSolver {
                     if !self.stepped.seed_winding(d, v) {
                         if let Some(l) = self.fixed_pair_inductors.iter_mut().find(|l| l.device_index == d) {
                             l.i0 = v[0];
+                        } else if let Some(th) = self.fixed_pair_thermistors.iter().find(|th| th.device_index == d) {
+                            th.seed(v[0]);
                         }
                     }
                 }
