@@ -145,6 +145,32 @@ pub(crate) fn board_release_level(ic: &IcRecord) -> f64 {
 /// (W4AVR-14; pinned by the kernel test on the board's window).
 pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x4007_c71c_71c7_1c73);
 
+/// MEMLOSS1: the supply (VCC to GND, floored at 0) below which an unpowered
+/// chip forgets what it holds and powers up afresh, as classic's
+/// `FORGET_LEVELS_V` (sim-engine.ts, 8f120b00). Above it, up to the working
+/// minimum, the chip drives nothing but remembers. No catalog data sheet
+/// gives a retention figure for these parts (MEMLOSS1 NOTES), so these are
+/// classic's levels. `None`: the chip never forgets (the EEPROMs, and every
+/// kind with no volatile state).
+pub fn forget_level(kind: u32) -> Option<f64> {
+    use crate::kinds;
+    match kind {
+        kinds::IC_74LS161 | kinds::IC_74LS173 | kinds::IC_74LS189 => Some(2.5),
+        kinds::IC_74HC74 | kinds::IC_74HC595 | kinds::IC_74HC165 => Some(1.0),
+        kinds::IC_CD4017 | kinds::IC_CD4060 | kinds::IC_CD4511 => Some(1.5),
+        kinds::NE555 => Some(2.5),
+        kinds::HD44780 => Some(1.5),
+        kinds::MAX7219 => Some(2.0),
+        _ => None,
+    }
+}
+
+/// MEMLOSS1: whether an unpowered chip of `kind` at these supply voltages
+/// has dropped below its [`forget_level`].
+pub fn forgets(kind: u32, v_vcc: f64, v_gnd: f64) -> bool {
+    forget_level(kind).is_some_and(|level| (v_vcc - v_gnd).max(0.0) < level)
+}
+
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
 /// digital-slot readout asks it of every IC at every completed instant) skips
