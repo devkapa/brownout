@@ -64,6 +64,24 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     ruling: "R177",
     reason: "Implemented by W3-T2 with nmos's law at the opposite polarity; its overcurrent warning matches classic's (W3-T2c); waits for the start-up window with nmos.",
   },
+  {
+    kind: "njfet",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-F: its four extended-semis cases and the ngspice self-biased .op (within W0) pass on CoreEngine (w3f-suites.test.ts, w3f_tests.rs) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
+  },
+  {
+    kind: "pjfet",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-F: the mirrored law; its skeleton passes against classic (0.006 ppm). Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
+  },
+  {
+    kind: "opto_npn",
+    ruling: "R174",
+    reason:
+      "Implemented by W3-F: its three extended-semis cases pass on CoreEngine (w3f-suites.test.ts) and its skeleton passes against classic. Every classic suite case that builds it calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2), so it has no portable row and the coverage floor cannot count it: promotion waits for the adapter's operating point or a ruling.",
+  },
   // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
   // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
   {
@@ -80,7 +98,7 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
  * part (the Pico's are the 3V3 back-fed regulator, W7-R7g), and a corpus board is not a suite case, so the coverage floor
  * (classification-totals.test.ts and gate-reporter.ts) does not ask them for one. Delete the kind from here when it lands.
  */
-export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico"]);
+export const BLOCKED_NO_SUITE_CASE_KINDS: ReadonlySet<string> = new Set(["raspberry_pi_pico", "njfet", "pjfet", "opto_npn"]);
 
 /** The kinds the unpromoted rows name, as a set. */
 export const UNPROMOTED_KIND_NAMES: ReadonlySet<string> = new Set(UNPROMOTED_KINDS.map((k) => k.kind));

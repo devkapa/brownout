@@ -89,6 +89,8 @@ mod floorflip_tests;
 #[cfg(test)]
 mod w3r_tests;
 #[cfg(test)]
+mod w3f_tests;
+#[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
 mod overload_tests;

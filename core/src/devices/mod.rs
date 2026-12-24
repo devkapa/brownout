@@ -38,6 +38,7 @@
 //!   junctions can land in several partitions, so the solver places and
 //!   stamps them by node.
 
+pub(crate) mod analog_switch;
 pub mod battery;
 pub mod comparator;
 pub mod breakdown;
@@ -45,15 +46,18 @@ pub(crate) mod bjt;
 pub mod opamp;
 pub mod diode;
 pub mod ics;
+pub(crate) mod jfet;
 pub(crate) mod kernel;
 pub mod led;
 pub(crate) mod mosfet;
+pub(crate) mod opto;
 pub mod passives;
 pub mod seg7;
 pub mod shunt_ref;
 pub mod regulator;
 pub mod sources;
 pub mod switches;
+pub(crate) mod thyristor;
 pub mod variable;
 /// W3-C goldens from classic (`scripts/gen-w3c-golden.ts`).
 #[cfg(test)]

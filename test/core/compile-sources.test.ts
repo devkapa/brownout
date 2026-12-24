@@ -1176,16 +1176,43 @@ describe("section_anchor records", () => {
     expect(expectAnchorsMatchClassic(control).anchors).toHaveLength(2);
   });
 
-  it("of the kinds the compiler emits, only the coupled inductor declares galvanicGroups, which findSectionAnchors honours", () => {
+  it("of the kinds the compiler emits, only the coupled inductor and the optocoupler declare galvanicGroups, which findSectionAnchors honours", () => {
     // Every other kind is one group: all its pins one section. The coupled inductor's windings are two (W1h H4a,
     // `findSectionAnchors` joins by classic's `galvanicGroups`), so a floating secondary gets an anchor of its own.
+    // The optocoupler (W3-F, compiled since 4009254a) is the second: classic declares its LED and its phototransistor
+    // as separate groups (the photocurrent is driven by the committed LED current, so the sides share no conductive
+    // path), and the compiler reads classic's own declaration, so the core anchors them the way classic does.
+    const DECLARING = new Set(["coupled_inductor", "opto_npn"]);
     for (const kind of WITH_SOURCES) {
-      if (kind === "coupled_inductor") {
+      if (DECLARING.has(kind)) {
         expect(getDeviceModel(kind)?.galvanicGroups, kind).toBeTypeOf("function");
         continue;
       }
       expect(getDeviceModel(kind)?.galvanicGroups, kind).toBeUndefined();
     }
+  });
+
+  it("an optocoupler's floating LED side gets an anchor of its own, the rows classic anchors", () => {
+    // bat1 -> r1 -> the phototransistor side; bat2 -> r2 -> the LED side. Only the optocoupler joins them, and
+    // classic's galvanicGroups say it does not, so the LED side is a second isolated section.
+    const c = circuit(
+      [
+        part("bat1", "battery_pack", ["pos", "neg"], { voltage: 5 }),
+        part("r1", "resistor", ["a", "b"], { resistance: 200 }),
+        part("bat2", "battery_pack", ["pos", "neg"], { voltage: 5 }),
+        part("r2", "resistor", ["a", "b"], { resistance: 383.6 }),
+        part("oc1", "opto_npn", ["led_a", "led_k", "c", "e"], { ctr: 1, betaF: 100, vf: 1.2, iRated: 0.02 }),
+      ],
+      [
+        wire("bat1", "pos", "r1", "a"),
+        wire("r1", "b", "oc1", "c"),
+        wire("oc1", "e", "bat1", "neg"),
+        wire("bat2", "pos", "r2", "a"),
+        wire("r2", "b", "oc1", "led_a"),
+        wire("oc1", "led_k", "bat2", "neg"),
+      ],
+    );
+    expect(expectAnchorsMatchClassic(c).anchors.length).toBeGreaterThanOrEqual(1);
   });
 });
 

@@ -46,6 +46,376 @@
   ],
   "suites": [
     {
+      "file": "test/sim/engine/extended-semis.test.ts",
+      "cases": [
+        {
+          "describe": "njfet — Shichman-Hodges channel physics",
+          "name": "conducts idss at vGS = 0 in saturation, within 1%",
+          "status": "not-yet",
+          "kinds": [
+            "njfet",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "njfet — Shichman-Hodges channel physics",
+          "name": "pinches off below vto: only leakage-scale current remains",
+          "status": "not-yet",
+          "kinds": [
+            "njfet",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "njfet — Shichman-Hodges channel physics",
+          "name": "saturation transfer curve matches beta*(vGS-vto)^2*(1+lambda*vDS) within 1%",
+          "status": "not-yet",
+          "kinds": [
+            "njfet",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "njfet — Shichman-Hodges channel physics",
+          "name": "forward gate drive conducts through the physical gate junctions",
+          "status": "not-yet",
+          "kinds": [
+            "njfet",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "njfet — Shichman-Hodges channel physics",
+          "name": "common-source small-signal gain equals gm*RL within 2%",
+          "status": "not-yet",
+          "kinds": [
+            "njfet",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Builds njfet, not on the core yet.",
+          "package": "W6-B",
+          "blockedBy": [
+            "W3-F",
+            "W6-B"
+          ]
+        },
+        {
+          "describe": "scr — latching thyristor lifecycle",
+          "name": "blocks, fires on gate, latches after gate removal, drops out below ih, re-blocks",
+          "status": "portable",
+          "kinds": [
+            "pulse_source",
+            "resistor",
+            "scr"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "scr — latching thyristor lifecycle",
+          "name": "the full lifecycle trajectory is bitwise deterministic across two fresh runs",
+          "status": "portable",
+          "kinds": [
+            "pulse_source",
+            "resistor",
+            "scr"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "scr — latching thyristor lifecycle",
+          "name": "does not fire at half the rated gate current",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "scr",
+            "voltage_source"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "scr — latching thyristor lifecycle",
+          "name": "fires with an authored vgt of 2.5 V (above the generic 80*n*Vt exponential cap)",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "scr",
+            "voltage_source"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "scr — latching thyristor lifecycle",
+          "name": "a maintained gate sustains conduction below the holding current without chatter",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "scr",
+            "voltage_source"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "scr — latching thyristor lifecycle",
+          "name": "publishes the stamped-regime current on flip steps (series KCL holds on every step)",
+          "status": "portable",
+          "kinds": [
+            "pulse_source",
+            "resistor",
+            "scr"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "scr — dcOperatingPoint and runSmallSignalAc",
+          "name": "dcOperatingPoint settles the latch into conduction, bit-identically across runs",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "scr",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "scr — dcOperatingPoint and runSmallSignalAc",
+          "name": "conducting small-signal model is 1/ron on the principal path plus the gate junction slope",
+          "status": "not-yet",
+          "kinds": [
+            "resistor",
+            "scr",
+            "voltage_source"
+          ],
+          "reason": "Builds scr, not on the core yet.",
+          "package": "W6-B",
+          "blockedBy": [
+            "W3-F",
+            "W6-B"
+          ]
+        },
+        {
+          "describe": "scr — dcOperatingPoint and runSmallSignalAc",
+          "name": "a same-id kind swap (scr -> triac) starts from the fresh kind's cold latch",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "scr",
+            "triac",
+            "voltage_source"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "triac — bidirectional latching",
+          "name": "with a held gate it conducts BOTH mains polarities with the correct sign",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "signal_gen",
+            "triac",
+            "voltage_source"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "P0-SG",
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "triac — bidirectional latching",
+          "name": "latches through the half-cycle after the gate pulse, then commutates at the zero crossing",
+          "status": "portable",
+          "kinds": [
+            "pulse_source",
+            "resistor",
+            "signal_gen",
+            "triac"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "P0-SG",
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "triac — bidirectional latching",
+          "name": "a driven gate cannot latch an unbiased MT pair into a phantom vtm rail",
+          "status": "portable",
+          "kinds": [
+            "resistor",
+            "triac",
+            "voltage_source"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        },
+        {
+          "describe": "opto_npn — current-transfer ratio and isolation",
+          "name": "transfers ctr * iLed to the collector within 5% at 10 mA drive",
+          "status": "not-yet",
+          "kinds": [
+            "opto_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "opto_npn — current-transfer ratio and isolation",
+          "name": "is dark with the LED unpowered",
+          "status": "not-yet",
+          "kinds": [
+            "opto_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "opto_npn — current-transfer ratio and isolation",
+          "name": "has no DC input-output path: a 100 V common-mode tie carries only shunt leakage",
+          "status": "not-yet",
+          "kinds": [
+            "opto_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "analog_switch — transmission gate",
+          "name": "ctrl high passes the divider through ron within 1%",
+          "status": "not-yet",
+          "kinds": [
+            "analog_switch",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "analog_switch — transmission gate",
+          "name": "ctrl low isolates the channel",
+          "status": "not-yet",
+          "kinds": [
+            "analog_switch",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "analog_switch — transmission gate",
+          "name": "an authored roff of 0 fails toward isolation, not toward a conducting off-state",
+          "status": "not-yet",
+          "kinds": [
+            "analog_switch",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Calls SimEngine.dcOperatingPoint, which the gate-1 adapter does not offer (W6-A2); W3-F ports it case for case onto CoreEngine in test/core/w3f-suites.test.ts, where it passes.",
+          "package": "W6-A2",
+          "blockedBy": [
+            "W6-A2"
+          ]
+        },
+        {
+          "describe": "analog_switch — transmission gate",
+          "name": "a mid-run ctrl flip replays bitwise after a snapshot rollback",
+          "status": "portable",
+          "kinds": [
+            "analog_switch",
+            "pulse_source",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Ran and passed on the core through the gate-1 adapter (W3-F).",
+          "package": "W3-F",
+          "blockedBy": [
+            "W3-F"
+          ]
+        }
+      ]
+    },
+    {
       "file": "test/sim/engine/physics-reference-benchmarks.test.ts",
       "cases": [
         {
@@ -20967,376 +21337,6 @@
           "kinds": [],
           "reason": "classic's pulse functions called directly; no circuit. Nothing for gate 1 to run; the case stays in `pnpm test` as written.",
           "disposition": "engine-independent"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/extended-semis.test.ts",
-      "cases": [
-        {
-          "describe": "njfet — Shichman-Hodges channel physics",
-          "name": "conducts idss at vGS = 0 in saturation, within 1%",
-          "status": "not-yet",
-          "kinds": [
-            "njfet",
-            "voltage_source"
-          ],
-          "reason": "Builds njfet, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "njfet — Shichman-Hodges channel physics",
-          "name": "pinches off below vto: only leakage-scale current remains",
-          "status": "not-yet",
-          "kinds": [
-            "njfet",
-            "voltage_source"
-          ],
-          "reason": "Builds njfet, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "njfet — Shichman-Hodges channel physics",
-          "name": "saturation transfer curve matches beta*(vGS-vto)^2*(1+lambda*vDS) within 1%",
-          "status": "not-yet",
-          "kinds": [
-            "njfet",
-            "voltage_source"
-          ],
-          "reason": "Builds njfet, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "njfet — Shichman-Hodges channel physics",
-          "name": "forward gate drive conducts through the physical gate junctions",
-          "status": "not-yet",
-          "kinds": [
-            "njfet",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds njfet, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "njfet — Shichman-Hodges channel physics",
-          "name": "common-source small-signal gain equals gm*RL within 2%",
-          "status": "not-yet",
-          "kinds": [
-            "njfet",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds njfet, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-F",
-            "W6-B"
-          ]
-        },
-        {
-          "describe": "scr — latching thyristor lifecycle",
-          "name": "blocks, fires on gate, latches after gate removal, drops out below ih, re-blocks",
-          "status": "not-yet",
-          "kinds": [
-            "pulse_source",
-            "resistor",
-            "scr"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "scr — latching thyristor lifecycle",
-          "name": "the full lifecycle trajectory is bitwise deterministic across two fresh runs",
-          "status": "not-yet",
-          "kinds": [
-            "pulse_source",
-            "resistor",
-            "scr"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "scr — latching thyristor lifecycle",
-          "name": "does not fire at half the rated gate current",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "scr",
-            "voltage_source"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "scr — latching thyristor lifecycle",
-          "name": "fires with an authored vgt of 2.5 V (above the generic 80*n*Vt exponential cap)",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "scr",
-            "voltage_source"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "scr — latching thyristor lifecycle",
-          "name": "a maintained gate sustains conduction below the holding current without chatter",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "scr",
-            "voltage_source"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "scr — latching thyristor lifecycle",
-          "name": "publishes the stamped-regime current on flip steps (series KCL holds on every step)",
-          "status": "not-yet",
-          "kinds": [
-            "pulse_source",
-            "resistor",
-            "scr"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "scr — dcOperatingPoint and runSmallSignalAc",
-          "name": "dcOperatingPoint settles the latch into conduction, bit-identically across runs",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "scr",
-            "voltage_source"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "scr — dcOperatingPoint and runSmallSignalAc",
-          "name": "conducting small-signal model is 1/ron on the principal path plus the gate junction slope",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "scr",
-            "voltage_source"
-          ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-F",
-            "W6-B"
-          ]
-        },
-        {
-          "describe": "scr — dcOperatingPoint and runSmallSignalAc",
-          "name": "a same-id kind swap (scr -> triac) starts from the fresh kind's cold latch",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "scr",
-            "triac",
-            "voltage_source"
-          ],
-          "reason": "Builds scr, triac, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "triac — bidirectional latching",
-          "name": "with a held gate it conducts BOTH mains polarities with the correct sign",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "signal_gen",
-            "triac",
-            "voltage_source"
-          ],
-          "reason": "Builds signal_gen, triac, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "P0-SG",
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "triac — bidirectional latching",
-          "name": "latches through the half-cycle after the gate pulse, then commutates at the zero crossing",
-          "status": "not-yet",
-          "kinds": [
-            "pulse_source",
-            "resistor",
-            "signal_gen",
-            "triac"
-          ],
-          "reason": "Builds signal_gen, triac, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "P0-SG",
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "triac — bidirectional latching",
-          "name": "a driven gate cannot latch an unbiased MT pair into a phantom vtm rail",
-          "status": "not-yet",
-          "kinds": [
-            "resistor",
-            "triac",
-            "voltage_source"
-          ],
-          "reason": "Builds triac, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "opto_npn — current-transfer ratio and isolation",
-          "name": "transfers ctr * iLed to the collector within 5% at 10 mA drive",
-          "status": "not-yet",
-          "kinds": [
-            "opto_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds opto_npn, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "opto_npn — current-transfer ratio and isolation",
-          "name": "is dark with the LED unpowered",
-          "status": "not-yet",
-          "kinds": [
-            "opto_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds opto_npn, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "opto_npn — current-transfer ratio and isolation",
-          "name": "has no DC input-output path: a 100 V common-mode tie carries only shunt leakage",
-          "status": "not-yet",
-          "kinds": [
-            "opto_npn",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds opto_npn, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "analog_switch — transmission gate",
-          "name": "ctrl high passes the divider through ron within 1%",
-          "status": "not-yet",
-          "kinds": [
-            "analog_switch",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds analog_switch, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "analog_switch — transmission gate",
-          "name": "ctrl low isolates the channel",
-          "status": "not-yet",
-          "kinds": [
-            "analog_switch",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds analog_switch, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "analog_switch — transmission gate",
-          "name": "an authored roff of 0 fails toward isolation, not toward a conducting off-state",
-          "status": "not-yet",
-          "kinds": [
-            "analog_switch",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds analog_switch, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
-        },
-        {
-          "describe": "analog_switch — transmission gate",
-          "name": "a mid-run ctrl flip replays bitwise after a snapshot rollback",
-          "status": "not-yet",
-          "kinds": [
-            "analog_switch",
-            "pulse_source",
-            "resistor",
-            "voltage_source"
-          ],
-          "reason": "Builds analog_switch, not on the core yet.",
-          "package": "W3-F",
-          "blockedBy": [
-            "W3-F"
-          ]
         }
       ]
     },

@@ -23,21 +23,23 @@ beforeAll(async () => {
 
 describe("decline census", () => {
   it("counts the known pair of boards: one accepted, one declined for its diode and its BJT", () => {
+    // The declined board holds a kind the core does not take. It was a JFET until W3-F compiled the JFETs (4009254a),
+    // then a relay (W4-E, not started): pick a kind of a plan package that is not near promotion.
     const result = runCensusOn({ fixtures: false, boardDirs: [PAIR_DIR] });
     expect(result.circuits).toBe(2);
     expect(result.accepted).toBe(1);
     expect(result.declined).toBe(1);
     expect(result.byReason).toEqual([
-      { key: "unsupported-kind:njfet", circuits: 1 },
+      { key: "unsupported-kind:relay", circuits: 1 },
       { key: "unsupported-kind:speaker", circuits: 1 },
     ]);
     expect(result.byMissingKind).toEqual([
-      { key: "njfet", circuits: 1 },
+      { key: "relay", circuits: 1 },
       { key: "speaker", circuits: 1 },
     ]);
     expect(result.byPackage).toEqual([
-      { key: "W3-F", circuits: 1 },
       { key: "W4-A", circuits: 1 },
+      { key: "W4-E", circuits: 1 },
     ]);
     expect(result.bySource).toEqual([{ source: `boards:${PAIR_DIR}`, circuits: 2, accepted: 1 }]);
     expect(result.declinedList.map((d) => d.id)).toEqual(["declines-diode-and-bjt"]);
@@ -49,7 +51,7 @@ describe("decline census", () => {
     const result = runCensus([bad, { ...bad, id: "again" }, ...boards.filter((b) => b.id === "accepts-divider")]);
     expect(result.circuits).toBe(3);
     expect(result.byReason.map((r) => r.circuits)).toEqual([2, 2]);
-    expect(result.byReason.map((r) => r.key)).toEqual(["unsupported-kind:njfet", "unsupported-kind:speaker"]);
+    expect(result.byReason.map((r) => r.key)).toEqual(["unsupported-kind:relay", "unsupported-kind:speaker"]);
   });
 
   it("merges two results by adding the counts", () => {
@@ -80,7 +82,7 @@ describe("decline census", () => {
     const parsed = JSON.parse(run.stdout) as CensusResult;
     expect(parsed.circuits).toBe(2);
     expect(parsed.byReason).toEqual([
-      { key: "unsupported-kind:njfet", circuits: 1 },
+      { key: "unsupported-kind:relay", circuits: 1 },
       { key: "unsupported-kind:speaker", circuits: 1 },
     ]);
   }, 130_000);

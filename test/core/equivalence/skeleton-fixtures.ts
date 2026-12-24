@@ -24,7 +24,7 @@ import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import rawCatalog from "../../helpers/catalog.js";
 import { kindsOf } from "./kinds-of.js";
 import { detectOpenInput } from "./open-input.js";
-import { coupledTransformerReference, diodeRectifierReference, opAmpUnitReference, seriesCrystalReference, seriesInductorReference, thermistorDividerReference, type FineReferenceSpec } from "./fine-reference.js";
+import { coupledTransformerReference, diodeRectifierReference, opAmpUnitReference, seriesCrystalReference, seriesInductorReference, thermistorDividerReference, triacLoadReference, type FineReferenceSpec } from "./fine-reference.js";
 import type { StimulusPhase } from "./stimuli.js";
 import type { CorpusEntry } from "./types.js";
 
@@ -435,6 +435,16 @@ export const SKELETONS: readonly SkeletonSpec[] = [
     parts: [["sg", "pulse_source", { v1: -10, v2: 10, per: 0.02, pw: 0.01, tr: 1e-4, tf: 1e-4 }], R("rl", 100), ["tr1", "triac", { vgt: 0.7, igt: 0.005, ih: 0.005, vtm: 1.2, ron: 0.1 }], V("gate", 0), R("rg", 220)],
     nets: [["sg.pos", "rl.a"], ["rl.b", "tr1.mt2"], ["tr1.mt1", "sg.neg", "gnd"], ["gate.pos", "rg.a"], ["rg.b", "tr1.g"], ["gate.neg", "gnd"]],
     phases: [settle(0.02), set("gate", { voltage: 5 }, 0.04), set("gate", { voltage: 0 }, 0.04)],
+    // R174 (W3-F3, Q-W3-28): classic commits the latch at a step's end, one change per step, so the sample just before
+    // each edge's end has it in the old quadrant and the sample at the end blocking (0.0201 s: n1 -1.18881 V and then
+    // 9.99999 V where the truth is +1.20879 V); the core lands every commutation. Explained only from each commutation
+    // to the end of the accepted step after the one it falls in.
+    fineReference: {
+      ruling: "R174",
+      reason:
+        "Classic flips the triac's latch one accepted step late (Q-W3-28): at 0.0201 s its n1 is 9.99999 V and at 0.02009999 s -1.18881 V where the truth is +1.20879 V (1832 W0); the reference is the latch's closed form per regime, the commutations located on a 10 ns and 5 ns grid (fine-reference.ts).",
+      evaluate: triacLoadReference({ source: "sg", load: "rl", triac: "tr1", gateResistor: "rg", gateVolts: [0, 5, 0], edgesS: [0.02, 0.06] }),
+    },
   },
   {
     kind: "analog_switch", pkg: "W3-F", cite: `${LS}extended-semis.test.ts: analogSwitchCircuit, a 5 V source through 1 k, the switch, and 1 k to ground, control stepped`,

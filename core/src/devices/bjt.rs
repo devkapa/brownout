@@ -45,7 +45,7 @@ pub(crate) struct Bjt {
 }
 
 /// Classic's `vCritFor` (sim-engine.ts).
-fn vcrit_for(is: f64, vtn: f64) -> f64 {
+pub(crate) fn vcrit_for(is: f64, vtn: f64) -> f64 {
     vtn * (vtn / (is.max(1e-30) * std::f64::consts::SQRT_2)).ln()
 }
 

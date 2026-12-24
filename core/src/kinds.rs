@@ -149,6 +149,22 @@ pub const TL431: u32 = 114;
 pub const LINEAR_REG: u32 = 115;
 pub const LM317: u32 = 116;
 
+// W3-F: the JFETs, the optocoupler, the thyristors and the analog switch,
+// device kernels outside the 40-89 IC block (no supply range). 115 and 116
+// are W3-R's regulators; 117-119 stay free.
+/// `njfet` (`devices::jfet`): pins `[d, g, s]` by id, `jfet::param`.
+pub const NJFET: u32 = 120;
+/// `pjfet`: as `njfet`, the mirrored law.
+pub const PJFET: u32 = 121;
+/// `opto_npn` (`devices::opto`): pins `[led_a, led_k, c, e, b]` by id, `b` the compiler's internal node.
+pub const OPTO_NPN: u32 = 122;
+/// `scr` (`devices::thyristor`): pins `[a, k, g]` by id, `thyristor::param`.
+pub const SCR: u32 = 123;
+/// `triac` (`devices::thyristor`): pins `[mt1, mt2, g]` by id, `thyristor::param`.
+pub const TRIAC: u32 = 124;
+/// `analog_switch` (`devices::analog_switch`): pins `[a, b, ctrl]` by id, `analog_switch::param`.
+pub const ANALOG_SWITCH: u32 = 125;
+
 /// A board part's electrical side (W4AVR-30, block 94-99 under the boards'
 /// 100, which `digital::power::is_board` reads as one compare): the DHT11 or
 /// DHT22 module, an IC-family record `[vcc, gnd, data]` whose params are the
@@ -1502,6 +1518,12 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: LM386, name: "lm386", pins: 8, pins_max: 8, params: crate::devices::opamp::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::opamp::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: NMOS, name: "nmos", pins: 3, pins_max: 3, params: mos_param::COUNT, blob: BlobShape::Exact(0), check: mos_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: PMOS, name: "pmos", pins: 3, pins_max: 3, params: mos_param::COUNT, blob: BlobShape::Exact(0), check: mos_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: NJFET, name: "njfet", pins: 3, pins_max: 3, params: crate::devices::jfet::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::jfet::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: PJFET, name: "pjfet", pins: 3, pins_max: 3, params: crate::devices::jfet::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::jfet::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: OPTO_NPN, name: "opto_npn", pins: 5, pins_max: 5, params: crate::devices::opto::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::opto::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: SCR, name: "scr", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: TRIAC, name: "triac", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ANALOG_SWITCH, name: "analog_switch", pins: 3, pins_max: 3, params: crate::devices::analog_switch::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::analog_switch::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },

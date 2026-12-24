@@ -32,6 +32,11 @@ const R174_REF =
 export interface FineReferenceValues {
   readonly netV: ReadonlyMap<string, readonly number[]>;
   readonly elementI: ReadonlyMap<string, readonly number[]>;
+  /**
+   * When set, a classic-against-core mismatch is explained only at a sample inside one of these windows (closed at
+   * both ends); outside them it is left to the ordinary judging. Every core sample is held to the reference either way.
+   */
+  readonly windows?: readonly { readonly fromS: number; readonly untilS: number }[];
 }
 
 export interface FineReferenceSpec {
@@ -289,6 +294,156 @@ export function thermistorDividerReference(parts: ThermistorDividerParts): FineR
   };
 }
 
+
+/** The triac skeleton's parts, by component id: the source drives the load into mt2, mt1 is the source's return. */
+export interface TriacLoadParts {
+  readonly source: string;
+  readonly load: string;
+  readonly triac: string;
+  readonly gateResistor: string;
+  /** The gate drive's voltage in each phase (its sets land at the phases' starts). */
+  readonly gateVolts: readonly number[];
+  /** The instants the gate drive changes (the phase boundaries), which the integration lands on. */
+  readonly edgesS: readonly number[];
+}
+
+/** Classic's `THYRISTOR_BLOCKING_G` (model-families.ts): the blocking leak, mt1 to mt2. */
+const TRIAC_BLOCKING_G = 1e-9;
+
+/**
+ * Q-W3-28 (W3-F): the triac skeleton's truth. The circuit has no storage, so at every instant the load node is a closed
+ * form of the source and the latch: blocking `n1 = vs / (1 + R gOff)`, conducting `n1 = (vs / R - pol vtm / ron) /
+ * (1 / R + 1 / ron)` (`pol = +1` for mt1 -> mt2, the reverse quadrant here, where `n1 < 0`). The latch is the triac's
+ * law (w3-classic-semantics: classic's `commitState`, the trigger and drop-out rules the core's `regime_of` reads) applied
+ * continuously: walked on a grid of h and h/2, each point settled to the regime the law holds there, so a commutation
+ * lands within h of its closed-form instant (|vs| = vtm on an edge with the gate driven, the reverse current under ih
+ * without it). The gate's operating point is the anti-parallel guarded Shockley pair through its resistor, per phase.
+ *
+ * The windows: from each commutation to the end of the accepted step after the one it falls in. Classic commits a latch
+ * at the end of a step, one change per step, so the step a commutation falls in is solved under the old regime and,
+ * where a drop-out and a refire share that step, the next accepted step blocks. Outside them classic must agree.
+ */
+export function triacLoadReference(parts: TriacLoadParts): FineReferenceSpec["evaluate"] {
+  return (circuit, samples) => {
+    const comp = (id: string) => {
+      const c = circuit.components.find((x) => x.id === id);
+      if (!c) throw new Error(`fine reference: no component "${id}"`);
+      return c;
+    };
+    const tp = (comp(parts.triac).params ?? {}) as Record<string, unknown>;
+    // Classic's thyristorParams floors and defaults.
+    const vgt = Math.max(0.3, num(tp.vgt, 0.7));
+    const igt = Math.max(1e-6, num(tp.igt, 0.005));
+    const ih = Math.max(1e-6, num(tp.ih, 0.005));
+    const vtm = Math.max(0.1, num(tp.vtm, 1.2));
+    const ron = Math.max(1e-3, num(tp.ron, 0.1));
+    const ambient = circuit.environment?.temperatureC ?? 25;
+    const vt = BOLTZMANN_OVER_Q * (ambient + 273.15);
+    const isG = igt * Math.exp(-vgt / vt);
+    const vsatG = Math.min(Math.max(40 * vt, vgt + 5 * vt), 700 * vt);
+    const jg = (v: number) => {
+      const e = Math.exp(Math.min(v, vsatG) / vt);
+      return isG * (e - 1) + ((isG * e) / vt) * Math.max(0, v - vsatG);
+    };
+    const rGate = num((comp(parts.gateResistor).params as Record<string, unknown>)?.resistance, NaN);
+    // The gate's operating point by bisection: (vDrive - vg) / rGate = jg(vg) - jg(-vg), monotone in vg.
+    const driven = parts.gateVolts.map((vDrive) => {
+      let lo = Math.min(0, vDrive);
+      let hi = Math.max(0, vDrive);
+      for (let it = 0; it < 200; it++) {
+        const mid = (lo + hi) / 2;
+        if ((vDrive - mid) / rGate - (jg(mid) - jg(-mid)) > 0) lo = mid;
+        else hi = mid;
+      }
+      const vg = (lo + hi) / 2;
+      const ig = jg(vg) - jg(-vg);
+      return Math.abs(ig) >= igt && Math.abs(vg) >= vgt;
+    });
+    const sp = (comp(parts.source).params ?? {}) as Record<string, unknown>;
+    const [v1, v2, td, tr, tf, pw, per] = [num(sp.v1, 0), num(sp.v2, 5), num(sp.td, 0), num(sp.tr, 0), num(sp.tf, 0), num(sp.pw, 0), num(sp.per, 0)];
+    const vs = (t: number) => {
+      if (t < td) return v1;
+      const tc = per > 0 ? (t - td) % per : t - td;
+      if (tc < tr) return v1 + ((v2 - v1) * tc) / tr;
+      if (tc < tr + pw) return v2;
+      if (tc < tr + pw + tf) return v2 - ((v2 - v1) * (tc - tr - pw)) / tf;
+      return v1;
+    };
+    const rLoad = num((comp(parts.load).params as Record<string, unknown>)?.resistance, NaN);
+    const pol = (regime: number) => (regime === 2 ? -1 : 1);
+    // n1 (mt2; mt1 is the datum) under `regime`, and the principal current mt1 -> mt2.
+    const n1Of = (v: number, regime: number) =>
+      regime === 0 ? v / (1 + rLoad * TRIAC_BLOCKING_G) : (v / rLoad - (pol(regime) * vtm) / ron) / (1 / rLoad + 1 / ron);
+    const principal = (n1: number, regime: number) => (regime === 0 ? -n1 * TRIAC_BLOCKING_G : (-n1 - pol(regime) * vtm) / ron);
+    const settle = (t: number, gate: boolean, from: number) => {
+      let regime = from;
+      for (let it = 0; it < 4; it++) {
+        const n1 = n1Of(vs(t), regime);
+        let next = regime;
+        if (regime === 0) {
+          if (gate && Math.abs(n1) > vtm) next = -n1 >= 0 ? 1 : 2;
+        } else {
+          const pi = pol(regime) * principal(n1, regime);
+          if (pi < ih && !(gate && pi > 0)) next = 0;
+        }
+        if (next === regime) return regime;
+        regime = next;
+      }
+      throw new Error(`fine reference: the triac's latch does not settle at t=${t}`);
+    };
+    const edges = [...parts.edgesS].sort((a, b) => a - b);
+    const phaseAt = (t: number) => edges.filter((e) => t > e + 1e-15).length;
+    const run = (h: number) => {
+      const order = samples.map((_, k) => k).sort((a, b) => samples[a]!.simTime - samples[b]!.simTime);
+      const regimes = samples.map(() => 0);
+      const commutations: number[] = [];
+      let t = 0;
+      let regime = settle(0, driven[0]!, 0);
+      for (const k of order) {
+        const s = samples[k]!;
+        while (t < s.simTime - 1e-15) {
+          const nextEdge = edges.find((e) => e > t + 1e-15) ?? Infinity;
+          const tn = Math.min(t + h, s.simTime, nextEdge);
+          const next = settle(tn, driven[phaseAt(tn)]!, regime);
+          if (next !== regime) commutations.push(tn);
+          regime = next;
+          t = tn;
+        }
+        // At the sample, the latch in the sample's own phase (a sample on an edge reads the phase it was taken in).
+        regimes[k] = settle(t, driven[s.phaseIndex]!, regime);
+      }
+      return { regimes, commutations };
+    };
+    const fine = run(1e-8);
+    const half = run(5e-9);
+    fine.regimes.forEach((r, k) => {
+      if (r !== half.regimes[k]) throw new Error(`fine reference: h and h/2 disagree on the triac's regime at t=${samples[k]!.simTime}`);
+    });
+    if (fine.commutations.length !== half.commutations.length || fine.commutations.some((t, i) => Math.abs(t - half.commutations[i]!) > 1e-8)) {
+      throw new Error("fine reference: h and h/2 disagree on the triac's commutations");
+    }
+    const n1 = samples.map((s, k) => n1Of(vs(s.simTime), half.regimes[k]!));
+    const it = samples.map((s, k) => principal(n1[k]!, half.regimes[k]!));
+    const built = buildCoreNodes(circuit);
+    const node = built.pinNode.get(corePinKey(parts.triac, "mt2"));
+    const net = node === undefined ? null : built.netIdOfNode[node];
+    if (!net) throw new Error(`fine reference: ${parts.triac}.mt2 does not resolve to a net`);
+    const times = [...new Set(samples.map((s) => s.simTime))].sort((a, b) => a - b);
+    const windows = half.commutations.map((c) => {
+      const j = times.findIndex((t) => t >= c - 1e-15);
+      return { fromS: c, untilS: j < 0 ? c : times[Math.min(j + 1, times.length - 1)]! };
+    });
+    const iLoad = samples.map((s, k) => (vs(s.simTime) - n1[k]!) / rLoad);
+    const netV = new Map<string, number[]>([[net, n1]]);
+    const elementI = new Map<string, number[]>([
+      [parts.triac, it],
+      [parts.load, iLoad],
+      [parts.source, iLoad.map((i) => -i)],
+    ]);
+    return { netV, elementI, windows };
+  };
+}
+
 function tolerances(category: "netV" | "elementI"): [number, number] {
   return category === "netV" ? [VOLT_ABS_TOL, VOLT_REL_TOL] : [AMP_ABS_TOL, AMP_REL_TOL];
 }
@@ -326,7 +481,8 @@ export function judgeFineReference(
   for (const m of mismatches) {
     const values = m.category === "netV" || m.category === "elementI" ? ref[m.category].get(m.id) : undefined;
     const k = at.get(`${m.phaseIndex}\u0000${m.sampleTime}`);
-    if (!values || k === undefined || typeof m.coreValue !== "number" || typeof m.classicValue !== "number") {
+    const inWindow = !ref.windows || ref.windows.some((w) => m.sampleTime >= w.fromS && m.sampleTime <= w.untilS);
+    if (!values || k === undefined || !inWindow || typeof m.coreValue !== "number" || typeof m.classicValue !== "number") {
       remaining.push(m);
       continue;
     }
