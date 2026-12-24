@@ -4,9 +4,8 @@
  */
 import { expect } from "vitest";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
-import { HeadlessRunner } from "../../../src/host/headless.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
-import { avrRunningEngine, passAvrStartUp } from "../../helpers/avr-running-engine.js";
+import { avrRunningEngine, avrRunningRunner } from "../../helpers/avr-running-engine.js";
 
 type Component = SimCircuit["components"][number];
 type Wire = SimCircuit["wires"][number];
@@ -139,9 +138,8 @@ export const toggle = (id: string, clk: string, over: Record<string, string> = {
 
 /** The same circuit in the steps a host that adapts them takes. */
 export function onAdaptiveSteps(circuit: SimCircuit, durationS: number): SimEngine {
-  const runner = new HeadlessRunner();
+  const runner = avrRunningRunner();
   runner.load(circuit);
-  passAvrStartUp(runner.engine);
   runner.run({ durationS });
   return runner.engine;
 }

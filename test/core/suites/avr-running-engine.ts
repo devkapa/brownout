@@ -19,6 +19,8 @@
  * load() only).
  */
 import { SimEngine } from "./adapter.js";
+import { HeadlessRunner } from "./headless.js";
+import type { HeadlessRunnerOptions } from "../../../src/host/headless.js";
 
 export function avrRunningEngine(): SimEngine {
   return new SimEngine({ avrRunning: true });
@@ -34,4 +36,13 @@ export function avrRunningEngine(): SimEngine {
 export function passAvrStartUp(engine: SimEngine): void {
   if (engine instanceof SimEngine && engine.avrRunning) return;
   throw new Error("passAvrStartUp: the core seeds a board's start-up at the load only (option key 8); build the engine with avrRunningEngine() or HeadlessRunner({ avrRunning: true })");
+}
+
+/**
+ * The stand-in for classic's avrRunningRunner() (UNJUDGED1): the runner's loads carry the core's start-up seed
+ * (HeadlessRunner `avrRunning`, option key 8), the counterpart of classic's hold cleared after each load. The
+ * stand-in runner then runs on the core (avrRunning needs engine "core"), and a fallback throws.
+ */
+export function avrRunningRunner(options?: HeadlessRunnerOptions): HeadlessRunner {
+  return new HeadlessRunner({ ...options, avrRunning: true });
 }

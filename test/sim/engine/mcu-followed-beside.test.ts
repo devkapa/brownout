@@ -6,7 +6,7 @@
  * circuit again, so a pulse the first solve had shown a chip behind a gate must be shown to it again, and a pair of
  * transistors that switched over must get through that instant a second time.
  */
-import { avrRunningEngine, passAvrStartUp } from "../../helpers/avr-running-engine.js";
+import { avrRunningEngine, avrRunningRunner } from "../../helpers/avr-running-engine.js";
 import { describe, expect, it } from "vitest";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { advanceFixedStep } from "../../../src/sim/fixed-step.js";
@@ -364,9 +364,8 @@ describe("a board beside two transistors that switch each other over", () => {
     const chips = [counter("u", { "/load": "1" }), capacitor("c", "p0", 1e-9), ...BLINKER];
     for (const [first, high, low] of [[900, 5, 20], [931, 8, 33], [1024, 17, 32], [1086, 23, 58]] as const) {
       const edges = [edge(1, 1, first), ...Array.from({ length: 111 }, () => [edge(0, 1, high), edge(0, 0, low)]).flat()];
-      const runner = new HeadlessRunner();
+      const runner = avrRunningRunner();
       runner.load(unoCircuit(chips, edges));
-      passAvrStartUp(runner.engine);
       expect(runner.run({ durationS: duration(edges) + 1e-3 }).hitMinStep).toBe(false);
       expect.soft(held(runner.engine, chips), `${high} us high, ${low} us low`).toMatchObject({ u: { count: 111 % 16 } });
     }

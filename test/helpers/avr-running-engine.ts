@@ -1,4 +1,5 @@
 import { SimEngine } from "../../src/sim/engine/sim-engine.js";
+import { HeadlessRunner, type HeadlessRunnerOptions } from "../../src/host/headless.js";
 
 /**
  * EDGEIC5 test seed: a classic engine whose Arduino boards are already past the ATmega328P's start-up from reset
@@ -32,4 +33,21 @@ export function passAvrStartUp(engine: SimEngine): void {
     e._mcuBootSimTime.set(id, e.simTime);
     mcu.holdStartUp?.(0);
   }
+}
+
+/**
+ * UNJUDGED1: the same seed for a host run, as one constructor, so the core-suites stand-in can answer it with the
+ * core's load-time seed (HeadlessRunner `avrRunning`, option key 8) instead of a hold cleared after the fact, which
+ * the core cannot do. Every load of the runner clears the start-up of the boards that load booted, as
+ * avrRunningEngine() does for an engine.
+ */
+export function avrRunningRunner(options?: HeadlessRunnerOptions): HeadlessRunner {
+  const runner = new HeadlessRunner(options);
+  const load = runner.load.bind(runner);
+  runner.load = (...args: Parameters<HeadlessRunner["load"]>): ReturnType<HeadlessRunner["load"]> => {
+    const out = load(...args);
+    passAvrStartUp(runner.engine);
+    return out;
+  };
+  return runner;
 }

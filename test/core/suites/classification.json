@@ -32831,7 +32831,7 @@
             "arduino_uno",
             "push_button"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33286,7 +33286,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33371,7 +33371,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(); judged on the core: core-differs (AssertionError: expected 9874 to be less than 9402.4), a silent wrong answer of SILENT1 item (f)'s family (RC timing read by the sketch ~21 % long).",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34071,7 +34071,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34087,7 +34087,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34103,7 +34103,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34119,7 +34119,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34134,7 +34134,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34149,7 +34149,7 @@
             "arduino_uno",
             "cd4017"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34165,7 +34165,7 @@
             "74ls173",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34181,7 +34181,7 @@
             "74hc74",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34196,7 +34196,7 @@
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "P0-IC",
@@ -34213,7 +34213,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34229,7 +34229,7 @@
             "arduino_uno",
             "cd4017"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34245,7 +34245,7 @@
             "74hc74",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34260,7 +34260,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34277,7 +34277,7 @@
             "arduino_uno",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "P0-IC",
@@ -34294,7 +34294,7 @@
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34353,7 +34353,7 @@
             "capacitor",
             "cd4017"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "P0-IC",
@@ -34376,7 +34376,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34393,7 +34393,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34410,7 +34410,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34427,7 +34427,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34444,7 +34444,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34461,7 +34461,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34478,7 +34478,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34495,7 +34495,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34512,7 +34512,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34529,7 +34529,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34547,7 +34547,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34565,7 +34565,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34583,7 +34583,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34600,7 +34600,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34657,7 +34657,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34776,7 +34776,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34793,7 +34793,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34810,7 +34810,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -34827,7 +34827,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -36264,7 +36264,7 @@
             "arduino_uno",
             "capacitor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(), whose core stand-in seeds the start-up at the load (option key 8); judged on the core under the not-yet audit: core-agrees.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",

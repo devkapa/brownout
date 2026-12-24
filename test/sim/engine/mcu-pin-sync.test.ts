@@ -10,11 +10,10 @@
  * avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for the Uno.
  */
 import { AVR_START_UP_S } from "../../../src/sim/engine/arduino.js";
-import { avrRunningEngine, passAvrStartUp } from "../../helpers/avr-running-engine.js";
+import { avrRunningEngine, avrRunningRunner } from "../../helpers/avr-running-engine.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HeadlessRunner } from "../../../src/host/headless.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 import { type MicrocontrollerCore, setMcuFirmware, setRp2040Module } from "../../../src/sim/engine/mcu.js";
 import { SOLVES_PER_100US } from "../../../src/sim/engine/pin-sync.js";
@@ -91,9 +90,8 @@ describe("a push-button matrix scanned with no wait", () => {
   }
 
   it("names the button in a host run", () => {
-    const runner = new HeadlessRunner();
+    const runner = avrRunningRunner();
     runner.load(matrix("6"));
-    passAvrStartUp(runner.engine);
     let serial = "";
     runner.run({
       durationS: 0.01,
@@ -226,9 +224,8 @@ describe("a line read straight after a drive, over many steps", () => {
     const circuit = edges(2);
     circuit.components.push(part("clk", "clock", ["out", "gnd"], { frequency: 20_000 }), part("rl", "resistor", ["a", "b"], { resistance: 1000 }));
     circuit.wires.push(wire("clk", "out", "rl", "a"), wire("rl", "b", "uno", "gnd"), wire("clk", "gnd", "uno", "gnd"));
-    const runner = new HeadlessRunner();
+    const runner = avrRunningRunner();
     runner.load(circuit);
-    passAvrStartUp(runner.engine);
     let serial = "";
     runner.run({ durationS: 0.075, onSample: () => void (serial += runner.engine.drainSerialOutput().uno ?? "") });
     expect(lineOf(serial, "edges")).toBe("10 20 10");
@@ -293,9 +290,8 @@ describe("drives whose timing is read later", () => {
   }
 
   it("does so in a host run, with a clock on wiring of its own", () => {
-    const runner = new HeadlessRunner();
+    const runner = avrRunningRunner();
     runner.load(timing(2000));
-    passAvrStartUp(runner.engine);
     let serial = "";
     runner.run({ durationS: 0.345, onSample: () => void (serial += runner.engine.drainSerialOutput().uno ?? "") });
     expectFalls(serial);
