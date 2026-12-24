@@ -4,10 +4,13 @@
  * (`topology:ic-pins:<id>` when the declared pins are not exactly vcc, gnd and the kind's logic pins), the
  * 13-value `icBaseParams` block, then the delay tail (`resolveDelayTail`) with the package delay as the fallback.
  *
- * SCHMITT. The cd4017 reads every pin plainly (Schmitt params 0). The cd4060 reads `clk_in` through a Schmitt
- * trigger and nothing else (classic's explicit `schmittLogicHigh(clk_in)`), so its record carries `schmitt = 1`
- * with the catalog's `v_t_plus` / `v_t_minus` and classic's own fallbacks when the catalog has none (2.7 and 1.6,
- * `_schmittLogicHigh`); the core scales them by the supply over the nominal and applies them to that pin only.
+ * SCHMITT. Each counter reads its clock (the cd4017's `clk`, the cd4060's `clk_in`) through a Schmitt trigger and
+ * nothing else (classic's explicit `schmittLogicHigh`; the cd4017's since c27bac28, TI SCHS027's "Schmitt trigger
+ * action in the CLOCK input circuit"), so its record carries `schmitt = 1` with the catalog's `v_t_plus` /
+ * `v_t_minus` and classic's own fallbacks when the catalog has none (2.7 and 1.6, `_schmittLogicHigh`); the core
+ * scales them by the supply over the nominal and applies them to that pin only. The cd4017 catalog pair (2.9 / 1.9
+ * V at 5 V) is a stand-in: SCHS027 publishes no thresholds, so it is the typical pair of TI's CD40106B Schmitt
+ * inverter (SCHS097F), the same CMOS-4000B family.
  *
  * PINS follow the catalog (`CORE_W1H_IC_PINS`): classic's `icPinMap("cd4060")` names the unpinned stages `q3 q2
  * q1` where the catalog and classic's own stamp use `q9 q8 q10`, so pin ids are looked up by id and never by that
@@ -35,8 +38,8 @@ import type { KindCompileContext, SimComponent } from "./seam.js";
 export const COUNTER_KINDS: ReadonlySet<string> = new Set(["cd4017", "cd4060"]);
 
 /** classic's `_schmittLogicHigh` fallbacks for a catalog without `v_t_plus` / `v_t_minus`. */
-const CD4060_VT_PLUS_FALLBACK = 2.7;
-const CD4060_VT_MINUS_FALLBACK = 1.6;
+const VT_PLUS_FALLBACK = 2.7;
+const VT_MINUS_FALLBACK = 1.6;
 
 /** The digital-slot keys, in slot order: the count, then each driven pin (derived from the same tables as the Rust `OUT_*`). */
 function counterDigitalSlotKeys(kind: string, componentId: string): string[] {
@@ -64,15 +67,9 @@ export function compileCounterIc(ctx: KindCompileContext, component: SimComponen
 
   const specs = specsForComponent(component);
   const params = icBaseParams(component);
-  if (kind === "cd4060") {
-    params[CORE_IC_PARAM.schmitt] = 1;
-    params[CORE_IC_PARAM.vtPlus] = specs?.v_input?.v_t_plus ?? CD4060_VT_PLUS_FALLBACK;
-    params[CORE_IC_PARAM.vtMinus] = specs?.v_input?.v_t_minus ?? CD4060_VT_MINUS_FALLBACK;
-  } else {
-    params[CORE_IC_PARAM.schmitt] = 0;
-    params[CORE_IC_PARAM.vtPlus] = 0;
-    params[CORE_IC_PARAM.vtMinus] = 0;
-  }
+  params[CORE_IC_PARAM.schmitt] = 1;
+  params[CORE_IC_PARAM.vtPlus] = specs?.v_input?.v_t_plus ?? VT_PLUS_FALLBACK;
+  params[CORE_IC_PARAM.vtMinus] = specs?.v_input?.v_t_minus ?? VT_MINUS_FALLBACK;
   params.push(...resolveDelayTail(kind, specs, params[CORE_IC_PARAM.delay]!));
 
   const part = resolveComponentPart(component);

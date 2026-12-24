@@ -718,9 +718,10 @@ impl IcEvaluator {
 
         // Every logic pin's read, in pin order (W1c contract point 4).
         // Schmitt hysteresis state only exists for the combinational
-        // family and the cd4060's `clk_in` (`kinds::seq_check` rejects
-        // `schmitt = 1` on every other sequential/memory kind), so those read
-        // through a throwaway per-pin scratch slot instead of a stored one.
+        // family and the counters' clocks (the cd4060's `clk_in`, the
+        // cd4017's `clk`; `kinds::seq_check` rejects `schmitt = 1` on every
+        // other sequential/memory kind), so those read through a throwaway
+        // per-pin scratch slot instead of a stored one.
         let levels = &mut self.levels;
         levels.clear();
         if power.schmitt.is_none() {
@@ -737,6 +738,18 @@ impl IcEvaluator {
             let at = digital::counters::CD4060_SCHMITT_PIN;
             let clk_in = &ic.logic[at];
             levels[at] = digital::levels::read(ic, &power, clk_in, voltages[clk_in.node], now, &mut state.schmitt);
+        } else if let Family::Sequential(digital::sequential::SeqState::Cd4017(state)) = &mut entry.family {
+            // CD4017C: the cd4017's `schmitt` params belong to `clk` alone (TI SCHS027:
+            // Schmitt action on CLOCK only), as in classic (c27bac28). The level it holds
+            // between the thresholds is the counter's own `last_clk`, which
+            // `evaluate_cd4017` moves at every live evaluation, so the read works on a
+            // copy: no second state, and the carry and snapshot layouts stay as they are.
+            let plain = IcPower { schmitt: None, ..power };
+            digital::levels::read_plain_into(ic, &plain, voltages, now, levels);
+            let at = digital::counters::CD4017_SCHMITT_PIN;
+            let clk = &ic.logic[at];
+            let mut held = state.last_clk;
+            levels[at] = digital::levels::read(ic, &power, clk, voltages[clk.node], now, &mut held);
         } else {
             levels.extend(ic.logic.iter().map(|p| {
                 let mut scratch = false;
@@ -3751,6 +3764,84 @@ mod tests {
             engine.advance(engine.time() + 1e-6).unwrap();
             assert_eq!(engine.digital_slots()[0], expected as f64, "the falling edge holds it");
         }
+    }
+
+    /// CD4017C: a powered cd4017 on a 5 V rail, every logic pin on its own node
+    /// (`2 + i`: `clk` node 2, `clkinh` node 3, `reset` node 4), with the
+    /// catalog's CMOS thresholds and Schmitt pair (2.9 and 1.9, the CD40106B
+    /// stand-in).
+    fn cd4017_program() -> Program {
+        let mut params = w1d_params(3, &[]);
+        params[ic_param::VCC_MIN] = 3.0;
+        params[ic_param::VCC_MAX] = 15.0;
+        params[ic_param::FAM_FLAGS] = kinds::FAM_CMOS_RATIO as f64;
+        params[ic_param::VIL_FIXED] = 0.0;
+        params[ic_param::VIH_FIXED] = 0.0;
+        params[ic_param::SCHMITT] = 1.0;
+        params[ic_param::VT_PLUS] = 2.9;
+        params[ic_param::VT_MINUS] = 1.9;
+        let mut device = w1d_ic(kinds::IC_CD4017, 1, 1, 0, 14, params, 0);
+        for i in 0..14 {
+            device.pins[2 + i] = pin(2 + i);
+        }
+        // `clkinh` and `reset` in their plain dead band are coin flips keyed by their dead
+        // hashes: pick keys that read LOW, so the tests see the read rule and not the coin.
+        let low = (0u32..).find(|&h| !digital::floating::floating_high(h, 1e-6, false)).unwrap();
+        device.pins[3].dead_hash = low;
+        device.pins[4].dead_hash = low;
+        program(16, 12, vec![source(0, 1, 0, 5.0), device])
+    }
+
+    fn cd4017_state(evaluator: &IcEvaluator) -> digital::counters::Cd4017State {
+        match &evaluator.ics[0].family {
+            Family::Sequential(digital::sequential::SeqState::Cd4017(st)) => *st,
+            other => panic!("not a cd4017: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_cd4017_reads_clk_through_its_schmitt_holding_last_clk_and_every_other_pin_plainly() {
+        let (mut kernel, ..) = build(&cd4017_program());
+        let evaluator = kernel.evaluator_mut();
+        let reader = evaluator.reader_ids()[0];
+        let mut volts = vec![0.0; 16];
+        volts[1] = 5.0;
+        let mut now = 0.0;
+        let mut requests = Vec::new();
+        let mut eval = |evaluator: &mut IcEvaluator, volts: &[f64]| {
+            now += 1e-6;
+            requests.clear();
+            evaluator.evaluate_impl(reader, now, true, volts, &[], None, &mut requests);
+            cd4017_state(evaluator)
+        };
+        let st = eval(evaluator, &volts);
+        assert!(!st.last_clk && st.count == 0);
+        // 2.7 V and 3.0 V are both inside the plain dead band (1.5 .. 3.5 V); only the
+        // second is past v_t_plus.
+        volts[2] = 2.7;
+        assert!(!eval(evaluator, &volts).last_clk, "low into the band: still low");
+        volts[2] = 3.0;
+        let st = eval(evaluator, &volts);
+        assert!(st.last_clk && st.count == 1, "past v_t_plus: high, and the rise counted");
+        // Back into the band from above holds high, so a second climb counts nothing.
+        volts[2] = 2.0;
+        assert!(eval(evaluator, &volts).last_clk, "high into the band: still high");
+        volts[2] = 3.0;
+        assert_eq!(eval(evaluator, &volts).count, 1, "no fall below v_t_minus, so no second rise");
+        volts[2] = 1.8;
+        assert!(!eval(evaluator, &volts).last_clk, "below v_t_minus: low");
+        volts[2] = 3.0;
+        assert_eq!(eval(evaluator, &volts).count, 2, "a second rise");
+        // `clkinh` and `reset` are no Schmitt inputs: 3 V is past the pair but inside their plain band.
+        volts[2] = 0.0;
+        eval(evaluator, &volts);
+        volts[3] = 3.0;
+        volts[2] = 3.0;
+        assert_eq!(eval(evaluator, &volts).count, 3, "3 V on clkinh does not inhibit");
+        volts[4] = 3.0;
+        assert_eq!(eval(evaluator, &volts).count, 3, "3 V on reset is not a reset");
+        volts[4] = 4.0;
+        assert_eq!(eval(evaluator, &volts).count, 0, "4 V is");
     }
 
     /// A powered cd4060 on a 5 V rail, every logic pin on its own node

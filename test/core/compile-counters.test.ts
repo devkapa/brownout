@@ -95,9 +95,11 @@ function deviceOf(kind: (typeof KINDS)[number]) {
 }
 
 describe("the Schmitt params", () => {
-  it("are 0 on the cd4017, which reads every pin plainly", () => {
+  it("are the catalog's v_t_plus and v_t_minus on the cd4017, whose clk alone reads through them (CD4017C)", () => {
+    const specs = specsForComponent(icFor("cd4017"))!;
+    expect([specs.v_input!.v_t_plus, specs.v_input!.v_t_minus]).toEqual([2.9, 1.9]);
     const dev = deviceOf("cd4017");
-    expect([dev.params[CORE_IC_PARAM.schmitt], dev.params[CORE_IC_PARAM.vtPlus], dev.params[CORE_IC_PARAM.vtMinus]]).toEqual([0, 0, 0]);
+    expect([dev.params[CORE_IC_PARAM.schmitt], dev.params[CORE_IC_PARAM.vtPlus], dev.params[CORE_IC_PARAM.vtMinus]]).toEqual([1, 2.9, 1.9]);
   });
 
   it("are the catalog's v_t_plus and v_t_minus on the cd4060 (unscaled: the core scales by Vs / nominal)", () => {
@@ -111,15 +113,17 @@ describe("the Schmitt params", () => {
 
   afterEach(() => resetPartLibrary());
 
-  it("fall back to classic's 2.7 and 1.6 for a cd4060 whose catalog entry has no pair", () => {
-    const base = BUNDLED_DEFAULT_PARTS.find((p) => p.kind === "cd4060")!;
-    const stripped = { ...base, electrical_specs: { ...base.electrical_specs, v_input: { v_il_max: 1.5, v_ih_min: 3.5 } } };
-    setPartLibrary([stripped]);
-    const result = compileCircuit(powered(icFor("cd4060")));
-    if (!result.ok) throw new Error(result.reasons.join(", "));
-    const dev = decodeProgram(result.compiled.program).devices.find((d) => d.kindCode === CORE_KIND_CODE.cd4060)!;
-    expect([dev.params[CORE_IC_PARAM.schmitt], dev.params[CORE_IC_PARAM.vtPlus], dev.params[CORE_IC_PARAM.vtMinus]]).toEqual([1, 2.7, 1.6]);
-  });
+  for (const kind of KINDS) {
+    it(`fall back to classic's 2.7 and 1.6 for a ${kind} whose catalog entry has no pair`, () => {
+      const base = BUNDLED_DEFAULT_PARTS.find((p) => p.kind === kind)!;
+      const stripped = { ...base, electrical_specs: { ...base.electrical_specs, v_input: { v_il_max: 1.5, v_ih_min: 3.5 } } };
+      setPartLibrary([stripped]);
+      const result = compileCircuit(powered(icFor(kind)));
+      if (!result.ok) throw new Error(result.reasons.join(", "));
+      const dev = decodeProgram(result.compiled.program).devices.find((d) => d.kindCode === CORE_KIND_CODE[kind])!;
+      expect([dev.params[CORE_IC_PARAM.schmitt], dev.params[CORE_IC_PARAM.vtPlus], dev.params[CORE_IC_PARAM.vtMinus]]).toEqual([1, 2.7, 1.6]);
+    });
+  }
 });
 
 describe("the cd4060 pin ids follow the catalog, not icPinMap", () => {

@@ -18264,6 +18264,217 @@
           "reason": "DECAP1: the count of mcu-slow-clock-once's decoupling case without classic's solve count; runs on the core."
         }
       ]
+    },
+    {
+      "file": "test/sim/engine/cd4017-slow-clock.test.ts",
+      "cases": [
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 1 uF, 1000 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 1 uF, 100 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 3.3 uF, 1000 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 3.3 uF, 100 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 10 uF, 1000 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 10 uF, 100 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 25 uF, 1000 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 25 uF, 100 us steps",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 10 uF on a 3.3 V supply",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 10 uF on a 10 V supply",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts 20 pulses through 1 kohm into 10 uF on a 15 V supply",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen",
+            "resistor",
+            "capacitor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - a slow clock edge counts once",
+          "name": "counts ramps that take a second to rise and a second to fall",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017",
+            "pulse_gen"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - CLK trigger thresholds",
+          "name": "at 5 V rises at 2.9 V and re-arms at 1.9 V",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - CLK trigger thresholds",
+          "name": "at 10 V rises at 5.9 V and re-arms at 3.9 V",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - CLK trigger thresholds",
+          "name": "at 15 V rises at 8.8 V and re-arms at 5.8 V",
+          "status": "portable",
+          "kinds": [
+            "voltage_source",
+            "cd4017"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - CLK driven by a microcontroller",
+          "name": "counts one rise when D12 lets go inside the band and drives high again",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "cd4017",
+            "resistor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        },
+        {
+          "describe": "CD4017 - CLK driven by a microcontroller",
+          "name": "counts every pulse of a few microseconds",
+          "status": "portable",
+          "kinds": [
+            "arduino_uno",
+            "cd4017",
+            "resistor"
+          ],
+          "reason": "Runs on the core since CD4017C: the core reads the cd4017's clk through the catalog's v_t_plus and v_t_minus, as classic does (c27bac28) and as the cd4060's clk_in already did."
+        }
+      ]
     }
   ],
   "unwired": [
@@ -34805,288 +35016,6 @@
           ],
           "reason": "Counts classic's re-run and look-ahead solves. The core has none: its boards run ahead to each edge and each read.",
           "disposition": "classic-internal"
-        }
-      ]
-    },
-    {
-      "file": "test/sim/engine/cd4017-slow-clock.test.ts",
-      "cases": [
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 1 uF, 1000 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 1 uF, 100 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 3.3 uF, 1000 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 3.3 uF, 100 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 10 uF, 1000 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 10 uF, 100 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 25 uF, 1000 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 25 uF, 100 us steps",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 10 uF on a 3.3 V supply",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 10 uF on a 10 V supply",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts 20 pulses through 1 kohm into 10 uF on a 15 V supply",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen",
-            "resistor",
-            "capacitor"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - a slow clock edge counts once",
-          "name": "counts ramps that take a second to rise and a second to fall",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017",
-            "pulse_gen"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - CLK trigger thresholds",
-          "name": "at 5 V rises at 2.9 V and re-arms at 1.9 V",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - CLK trigger thresholds",
-          "name": "at 10 V rises at 5.9 V and re-arms at 3.9 V",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - CLK trigger thresholds",
-          "name": "at 15 V rises at 8.8 V and re-arms at 5.8 V",
-          "status": "not-yet",
-          "kinds": [
-            "voltage_source",
-            "cd4017"
-          ],
-          "reason": "The core reads the cd4017's clk plainly (compile/counters.ts sends schmitt 0), so it can count a slow edge twice, as classic did. Runs on the core once clk reads through the catalog's v_t_plus and v_t_minus there, as the cd4060's clk_in does.",
-          "package": "P0-IC",
-          "blockedBy": [
-            "P0-IC"
-          ]
-        },
-        {
-          "describe": "CD4017 - CLK driven by a microcontroller",
-          "name": "counts one rise when D12 lets go inside the band and drives high again",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "cd4017",
-            "resistor"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet, and needs the cd4017's clk to read through its Schmitt thresholds there.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
-        },
-        {
-          "describe": "CD4017 - CLK driven by a microcontroller",
-          "name": "counts every pulse of a few microseconds",
-          "status": "not-yet",
-          "kinds": [
-            "arduino_uno",
-            "cd4017",
-            "resistor"
-          ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
         }
       ]
     },

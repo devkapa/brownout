@@ -2798,6 +2798,14 @@ pub(crate) fn ic_pull_target(ic: &digital::IcRecord, power: &digital::power::IcP
     digital::floating::pull(ic, power, pin, t)
 }
 
+/// Whether `pin` reads through `power`'s Schmitt pair, so never through the
+/// floating model in its band: every pin of a Schmitt part, except that a
+/// counter's pair belongs to its clock alone and its other pins read plainly
+/// (`digital::levels::reads_through_schmitt`; CD4017C).
+fn reads_its_schmitt(ic: &digital::IcRecord, power: &digital::power::IcPower, pin: &digital::IcPin) -> bool {
+    power.schmitt.is_some() && digital::levels::reads_through_schmitt(ic, pin)
+}
+
 /// Whether ANY powered IC in `ics` currently holds an open `FLOATING_INPUT`
 /// pin, or reads a non-Schmitt pin in its dead band (contract point 5/6):
 /// the condition that makes the solver schedule (or keep scheduled) a
@@ -2825,7 +2833,7 @@ pub(crate) fn any_powered_ic_needs_bucket_watch(ics: &[(usize, digital::IcRecord
             if pin.open && pin.floating_input && !pin.open_high {
                 return true;
             }
-            if !pin.open && power.schmitt.is_none() {
+            if !pin.open && !reads_its_schmitt(ic, &power, pin) {
                 let v = voltages[pin.node] - power.v_gnd;
                 if v > power.vil && v < power.vih {
                     return true;
@@ -7579,7 +7587,7 @@ impl PartitionSolver for PartitionedSolver {
                     if let Some((p, _)) = self.local_index.get(pin.node).copied().flatten() {
                         dirty.insert(PartitionId(p as u32));
                     }
-                } else if !pin.open && power.schmitt.is_none() {
+                } else if !pin.open && !reads_its_schmitt(ic, &power, pin) {
                     let v = self.voltages[pin.node] - power.v_gnd;
                     if v > power.vil && v < power.vih {
                         needs_reader = true;

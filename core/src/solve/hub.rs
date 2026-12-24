@@ -2597,9 +2597,12 @@ impl PartitionedSolver {
         match power.schmitt {
             None => digital::levels::read_plain_into(ic, &power, v, self.derived_now, &mut out),
             Some(_) => {
+                // A counter's pair belongs to its clock alone (CD4017C): its other pins read plainly.
+                let plain = digital::power::IcPower { schmitt: None, ..power };
                 for pin in &ic.logic {
                     let mut state = false;
-                    out.push(digital::levels::read(ic, &power, pin, v[pin.node], self.derived_now, &mut state));
+                    let p = if digital::levels::reads_through_schmitt(ic, pin) { &power } else { &plain };
+                    out.push(digital::levels::read(ic, p, pin, v[pin.node], self.derived_now, &mut state));
                 }
             }
         }

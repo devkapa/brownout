@@ -570,7 +570,11 @@ Bit 0 of every bus is its first pin. The compiler declines exactly as for a
 W1c IC (`topology:ic-pins:<componentId>`). For codes 70-82:
 - params `7 schmitt`, `8 vtPlus`, `9 vtMinus` are 0 whatever the catalog says,
   because classic reads these kinds through `logicHigh`/`logicHighH`, never
-  its Schmitt branch. The reader rejects `schmitt = 1` here;
+  its Schmitt branch. The reader rejects `schmitt = 1` here, except on the two
+  counters: classic reads the cd4060's `clk_in` and (since c27bac28) the
+  cd4017's `clk` through `schmittLogicHigh`, so those records carry
+  `schmitt = 1` and the catalog pair, which the core applies to that pin alone
+  (`counters::schmitt_pin`);
 - `OPEN_COLLECTOR` is never set (classic drives them push-pull through
   `stampDigitalOutput`), and the reader rejects it;
 - `FLOATING_INPUT` for the kinds with no `icPinMap` roles is the catalog

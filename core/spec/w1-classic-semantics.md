@@ -348,7 +348,8 @@ unpowered for as long as it is wired that way.
   - It visits every pin of the part in order: an open-high pin that is open
     reads 1; otherwise, if the part's specs have `v_input.v_t_plus`, it uses
     Schmitt; otherwise `_logicHigh`.
-  - Only 74hc14 (2.7/1.6) and cd4060 (2.75/2.25) carry Schmitt pairs.
+  - Only 74hc14 (2.7/1.6), cd4060 (2.75/2.25) and, since c27bac28, cd4017
+    (2.9/1.9, the CD40106B stand-in) carry Schmitt pairs.
   - cd4060 is not a combinational kind. It reads `clk_in` with an explicit
     `ctx.schmittLogicHigh(..., true)` (`digital-ics.ts:969`) and reads `reset`
     with plain `logicHigh` (`:964`).
@@ -1668,7 +1669,8 @@ Edge detection for every clocked kind compares the committed previous level
 with the current level. For example, `rising = clkNow && !st.lastClk`, where
 `clkNow` is `logicHigh` on the converged `x` and the stored slot is rewritten
 every step. No clock pin in this area is read through `logicHighH`, and only
-cd4060 uses a Schmitt read.
+cd4060 (`clk_in`) and, since c27bac28, cd4017 (`clk`, its held level its own
+`lastClk`) use a Schmitt read.
 
 #### 4.2.1 `74ls173`: quad D register, 3-state (DI:399-450)
 

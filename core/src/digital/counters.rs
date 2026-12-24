@@ -8,12 +8,14 @@
 //! drives it: `rtc = !RS`, `ctc = RS`), Q-O61 (the 4017 ignores an edge on
 //! `clkinh`), R56 10 (datasheet delays).
 //!
-//! The one new IC mechanism is the 4060's Schmitt read of `clk_in`: params 7-9
-//! carry the thresholds (the catalog's `v_t_plus`/`v_t_minus`, scaled by
+//! The one new IC mechanism is the Schmitt read of each counter's clock (the
+//! 4060's `clk_in`, and since CD4017C the 4017's `clk`, [`schmitt_pin`]): params
+//! 7-9 carry the thresholds (the catalog's `v_t_plus`/`v_t_minus`, scaled by
 //! `Vs / nominal`) and apply to that pin only; every other pin reads plainly.
-//! The hysteresis state lives in [`Cd4060State`] so it rolls back with the family
-//! state; `devices::ics` does the read (one hunk in `evaluate_impl`) and
-//! `levels::watch_thresholds` keeps `reset`'s crossing watch at the plain
+//! The 4060's hysteresis state lives in [`Cd4060State`] so it rolls back with the
+//! family state; the 4017's held level is its own `last_clk`, as in classic
+//! (c27bac28). `devices::ics` does the read (in `evaluate_impl`) and
+//! `levels::watch_thresholds` keeps the other pins' crossing watches at the plain
 //! thresholds. Divergence rows in `w1h-h2b-divergences.md`.
 //!
 //! TRAP for H2b: `icPinMap("cd4060")` in classic's `digital.ts` lists the
@@ -30,7 +32,8 @@ pub fn handles(kind: u32) -> bool {
     matches!(kind, kinds::IC_CD4017 | kinds::IC_CD4060)
 }
 
-/// `cd4017` logic pins after `vcc`, `gnd`: `clk clkinh reset` (read), then
+/// `cd4017` logic pins after `vcc`, `gnd`: `clk clkinh reset` (read; `clk`
+/// through the Schmitt), then
 /// `q0 .. q9 co` (driven). Digital slots: `<id>` (the count, a bare key) then
 /// the eleven driven pins, 12 in all.
 pub const PINS_CD4017: [&str; 14] = ["clk", "clkinh", "reset", "q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "co"];
@@ -44,6 +47,20 @@ pub const PINS_CD4060: [&str; 14] = ["clk_in", "reset", "q4", "q5", "q6", "q7", 
 pub const OUT_CD4060: [usize; 12] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 /// The index of `clk_in` in [`PINS_CD4060`], the only pin read through the Schmitt.
 pub const CD4060_SCHMITT_PIN: usize = 0;
+/// The index of `clk` in [`PINS_CD4017`], the only pin read through the Schmitt
+/// (TI SCHS027: "Schmitt trigger action in the CLOCK input circuit"; `clkinh` and
+/// `reset` read plainly, as in classic, c27bac28).
+pub const CD4017_SCHMITT_PIN: usize = 0;
+
+/// The one logic pin of a counter that reads through its Schmitt thresholds,
+/// `None` for any other kind (every pin of a Schmitt part reads through them).
+pub fn schmitt_pin(kind: u32) -> Option<usize> {
+    match kind {
+        kinds::IC_CD4017 => Some(CD4017_SCHMITT_PIN),
+        kinds::IC_CD4060 => Some(CD4060_SCHMITT_PIN),
+        _ => None,
+    }
+}
 
 /// Delay-tail pair order. 4017: `clkQ` (325 ns), `clrQ` (265 ns, the datasheet's
 /// RESET to either output), `clkCo` (CLK to carry out, 300 ns). 4060: `clkQ`
@@ -62,9 +79,10 @@ pub fn output_capable(kind: u32) -> &'static [usize] {
     }
 }
 
-/// `cd4017` reader check: the register family's.
+/// `cd4017` reader check: the register family's, except that `schmitt` may be 1
+/// (then `vtPlus > vtMinus`).
 pub(crate) fn check_cd4017(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
-    kinds::seq_check(pin_count, params, blob)
+    kinds::seq_check_with(pin_count, params, blob, true)
 }
 
 /// `cd4060` reader check: the register family's, except that `schmitt` may be 1
@@ -306,6 +324,10 @@ mod tests {
         let driven: Vec<&str> = OUT_CD4060.iter().map(|&i| PINS_CD4060[i]).collect();
         assert_eq!(driven, ["q4", "q5", "q6", "q7", "q8", "q9", "q10", "q12", "q13", "q14", "rtc", "ctc"]);
         assert_eq!(PINS_CD4060[CD4060_SCHMITT_PIN], "clk_in");
+        assert_eq!(PINS_CD4017[CD4017_SCHMITT_PIN], "clk");
+        assert_eq!(schmitt_pin(kinds::IC_CD4017), Some(CD4017_SCHMITT_PIN));
+        assert_eq!(schmitt_pin(kinds::IC_CD4060), Some(CD4060_SCHMITT_PIN));
+        assert_eq!(schmitt_pin(kinds::IC_74HC14), None);
         let driven: Vec<&str> = OUT_CD4017.iter().map(|&i| PINS_CD4017[i]).collect();
         assert_eq!(driven, ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "co"]);
     }
