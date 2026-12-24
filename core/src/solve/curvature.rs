@@ -294,11 +294,12 @@ impl Port {
             let w = self.dv.abs().max(self.alpha) * b;
             (self.v - w, self.v + w)
         };
-        let (g_lo, g_hi) = self.law.slope_range(lo, hi);
+        // PERF3: one form test for the slopes and the floor, so a Shockley
+        // law's floor shares its slopes' `exp` (as before W3-D2).
+        let (g_lo, g_hi, i_min) = self.law.slope_range_floor(lo, hi);
         let a2 = self.alpha * self.alpha;
         let k_v = self.node_scale * a2 * phi_sup(self.r_min * g_lo, self.r_max * g_hi) / self.law.curve_vtn();
         let k_a = a2 * psi_sup(g_lo, g_hi, self.r_psi) / self.law.curve_vtn();
-        let i_min = self.law.current_floor(lo, hi);
         PortBound { k_v, k_a, g_hi, i_min }
     }
 }
@@ -1777,9 +1778,8 @@ impl SupplyBound {
                     let f = el.forms[0];
                     let (v0, span) = (self.forms[f].c0, span0[f]);
                     let (lo, hi) = (v0 - span, v0 + span);
-                    let g_hi = law.slope_range(lo, hi).1;
+                    let (_, g_hi, i_min) = law.slope_range_floor(lo, hi);
                     eta.push(g_hi / law.curve_vtn() * y1[f] * y1[f]);
-                    let i_min = law.current_floor(lo, hi);
                     junction_at.push((g_hi, i_min));
                 }
                 ElemKind::Driver(curve) => {

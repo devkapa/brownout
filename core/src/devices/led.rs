@@ -188,11 +188,61 @@ impl JunctionLaw {
 
     /// `dI/dv` (GMIN excluded) at `v`: the exponentials' slopes, held at
     /// their guards (the tangents beyond).
+    #[inline(always)]
     pub fn slope(&self, v: f64) -> f64 {
         match self.form {
             LawForm::Shockley => self.is * (v.min(self.vsat) / self.vtn).exp() / self.vtn,
-            _ => self.breakdown_eval(v).1,
+            _ => self.breakdown_slope(v),
         }
+    }
+
+    /// PERF3: the breakdown forms' arms, out of line, so the Shockley arm of
+    /// each hot method inlines into its callers as before W3-D2 (a board of
+    /// LEDs and diodes runs the same code and `exp` calls it did).
+    #[inline(never)]
+    fn breakdown_slope(&self, v: f64) -> f64 {
+        self.breakdown_eval(v).1
+    }
+
+    #[inline(never)]
+    fn breakdown_current(&self, v: f64) -> f64 {
+        self.breakdown_eval(v).0
+    }
+
+    #[inline(never)]
+    fn breakdown_slope_range(&self, lo: f64, hi: f64) -> (f64, f64) {
+        match self.form {
+            LawForm::Breakdown(k) => {
+                let (gf_lo, gf_hi) = (self.forward(lo).1, self.forward(hi).1);
+                let (gr_lo, gr_hi) = (k.eval(-(hi + k.vz)).1, k.eval(-(lo + k.vz)).1);
+                (gf_lo + gr_lo, gf_hi + gr_hi)
+            }
+            LawForm::Symmetric(k) => {
+                let (gp_lo, gp_hi) = (k.eval(lo - k.vz).1, k.eval(hi - k.vz).1);
+                let (gn_lo, gn_hi) = (k.eval(-(hi + k.vz)).1, k.eval(-(lo + k.vz)).1);
+                (gp_lo + gn_lo, gp_hi + gn_hi)
+            }
+            LawForm::Shockley => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn breakdown_current_floor(&self, lo: f64, hi: f64) -> f64 {
+        let (i_lo, i_hi) = (self.current(lo), self.current(hi));
+        if i_lo >= 0.0 {
+            i_lo
+        } else if i_hi <= 0.0 {
+            -i_hi
+        } else {
+            0.0
+        }
+    }
+
+    #[inline(never)]
+    fn breakdown_companion(&self, v_prev: f64) -> (f64, f64) {
+        // Classic's `g = gFwd + gRev + GMIN_D`, `ieq = id - (gFwd + gRev) v`.
+        let (id, gd) = self.breakdown_eval(v_prev);
+        (gd + GMIN_D, id - gd * v_prev)
     }
 
     /// Whether the slope rises with `v` everywhere (the Shockley law); a
@@ -204,42 +254,47 @@ impl JunctionLaw {
     /// Bounds on the slope over `[lo, hi]` (`lo <= hi`). The forward and the
     /// `+vz` knee slopes rise with `v` and the `-vz` knee's falls, so each
     /// part's bound is at an end (W3-D2 Q-W3-10).
+    #[inline(always)]
     pub fn slope_range(&self, lo: f64, hi: f64) -> (f64, f64) {
         match self.form {
             LawForm::Shockley => (self.slope(lo), self.slope(hi)),
-            LawForm::Breakdown(k) => {
-                let (gf_lo, gf_hi) = (self.forward(lo).1, self.forward(hi).1);
-                let (gr_lo, gr_hi) = (k.eval(-(hi + k.vz)).1, k.eval(-(lo + k.vz)).1);
-                (gf_lo + gr_lo, gf_hi + gr_hi)
-            }
-            LawForm::Symmetric(k) => {
-                let (gp_lo, gp_hi) = (k.eval(lo - k.vz).1, k.eval(hi - k.vz).1);
-                let (gn_lo, gn_hi) = (k.eval(-(hi + k.vz)).1, k.eval(-(lo + k.vz)).1);
-                (gp_lo + gn_lo, gp_hi + gn_hi)
-            }
+            _ => self.breakdown_slope_range(lo, hi),
         }
     }
 
     /// The least `|I|` over `[lo, hi]` (`lo <= hi`): the law rises with `v`,
     /// so it is at an end, or 0 when the interval spans the zero crossing.
+    #[inline(always)]
     pub fn current_floor(&self, lo: f64, hi: f64) -> f64 {
-        if matches!(self.form, LawForm::Shockley) {
-            return if lo >= 0.0 {
-                self.current(lo)
-            } else if hi <= 0.0 {
-                -self.current(hi)
-            } else {
-                0.0
-            };
+        if !matches!(self.form, LawForm::Shockley) {
+            return self.breakdown_current_floor(lo, hi);
         }
-        let (i_lo, i_hi) = (self.current(lo), self.current(hi));
-        if i_lo >= 0.0 {
-            i_lo
-        } else if i_hi <= 0.0 {
-            -i_hi
+        if lo >= 0.0 {
+            self.current(lo)
+        } else if hi <= 0.0 {
+            -self.current(hi)
         } else {
             0.0
         }
+    }
+
+    /// [`Self::slope_range`] and [`Self::current_floor`] together (PERF3):
+    /// one form test, so the Shockley arm's floor reuses its slopes' `exp`.
+    #[inline(always)]
+    pub fn slope_range_floor(&self, lo: f64, hi: f64) -> (f64, f64, f64) {
+        if !matches!(self.form, LawForm::Shockley) {
+            let (g_lo, g_hi) = self.breakdown_slope_range(lo, hi);
+            return (g_lo, g_hi, self.breakdown_current_floor(lo, hi));
+        }
+        let (g_lo, g_hi) = (self.slope(lo), self.slope(hi));
+        let i_min = if lo >= 0.0 {
+            self.current(lo)
+        } else if hi <= 0.0 {
+            -self.current(hi)
+        } else {
+            0.0
+        };
+        (g_lo, g_hi, i_min)
     }
 
     /// The voltage scale of the law's curvature: `|I''| <= |I'| / curve_vtn`
@@ -265,9 +320,10 @@ impl JunctionLaw {
     /// `I(v)`, anode to cathode, GMIN excluded: the exponential below
     /// `vsat`, its tangent above (classic's `shockleyDiodeCurrent`,
     /// EL:772-786).
+    #[inline(always)]
     pub fn current(&self, v: f64) -> f64 {
         if !matches!(self.form, LawForm::Shockley) {
-            return self.breakdown_eval(v).0;
+            return self.breakdown_current(v);
         }
         let c = v.min(self.vsat);
         let e = (c / self.vtn).exp();
@@ -300,11 +356,10 @@ impl JunctionLaw {
     /// `(g, ieq)` about `v_prev`: `g` includes [`GMIN_D`], `ieq` does not
     /// (classic's `stampDiodeShockley`, EL:693-742). The branch current
     /// anode to cathode is `g * (vA - vK) + ieq`.
+    #[inline(always)]
     pub fn companion(&self, v_prev: f64) -> (f64, f64) {
         if !matches!(self.form, LawForm::Shockley) {
-            // Classic's `g = gFwd + gRev + GMIN_D`, `ieq = id - (gFwd + gRev) v`.
-            let (id, gd) = self.breakdown_eval(v_prev);
-            return (gd + GMIN_D, id - gd * v_prev);
+            return self.breakdown_companion(v_prev);
         }
         let v = if v_prev > self.vsat { self.vsat } else { v_prev };
         let e = (v / self.vtn).exp();
