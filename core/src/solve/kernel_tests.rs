@@ -2083,7 +2083,7 @@ fn cell_rail_charge_hand_at(to: usize, c: f64, c1: f64, h: f64, times: &[f64]) -
 }
 
 #[test]
-#[ignore = "floor step BE at H_MIN; needs W3T's second-order floor (wip/w3t3), re-enable in int3"]
+#[ignore = "red on int3 with W3-T3's floor (ship-logs/int3 NOTES, INT3d): the nonlinear charge's exact rail misses the hand model by up to 6.5 W0 (W3T8 keeps exact mode's hub partition off the second-order floor), and force_stepped the kernel's cell current is 2.45e-4 A at 1 ms against the twin's 3.52e-4 A"]
 fn n13_a_charged_direct_kernel_on_a_cell_rail_reads_as_its_rail_capacitor_twin() {
     // N13 item 1, the cell: a charged kernel with every pin fixed and one on
     // a cell's hub rail (the rail to ground, and the rail to a 3 V source)
