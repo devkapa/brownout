@@ -92,18 +92,14 @@
         {
           "describe": "njfet — Shichman-Hodges channel physics",
           "name": "common-source small-signal gain equals gm*RL within 2%",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "njfet",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds njfet, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-F",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (extended-semis.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "scr — latching thyristor lifecycle",
@@ -213,18 +209,14 @@
         {
           "describe": "scr — dcOperatingPoint and runSmallSignalAc",
           "name": "conducting small-signal model is 1/ron on the principal path plus the gate junction slope",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "resistor",
             "scr",
             "voltage_source"
           ],
-          "reason": "Builds scr, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-F",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (extended-semis.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "scr — dcOperatingPoint and runSmallSignalAc",
@@ -7055,7 +7047,7 @@
         {
           "describe": "small-signal AC — transient isolation (Wave A5)",
           "name": "555 chaser: cold-reload trajectory is bit-identical across a 20-point sweep",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls161",
             "bench_psu",
@@ -7066,16 +7058,13 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "Verified by running against the core (W1f): the circuit loads, and the case fails with TypeError: engine.saveState is not a function. It sweeps runSmallSignalAc (AC, W6) between saveState() snapshots (W2).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-isolation.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — transient isolation (Wave A5)",
           "name": "555 chaser: stepping continues bit-identically after the sweep vs after a plain OP",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls161",
             "bench_psu",
@@ -7086,12 +7075,8 @@
             "resistor",
             "spdt_switch"
           ],
-          "reason": "Verified by running against the core (W1f): the circuit loads, and the case fails with TypeError: opOnly.dcOperatingPoint is not a function. It runs runSmallSignalAc and dcOperatingPoint (AC and OP, W6).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-isolation.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "device registry — acStamp coverage census",
@@ -7144,32 +7129,26 @@
         {
           "describe": "small-signal AC — RC lowpass and CR highpass against closed forms",
           "name": "RC lowpass magnitude and phase match 1/(1 + jwRC) within 1e-9 relative",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface (verified: fails with TypeError: engine.loadedComponents is not a function).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — RC lowpass and CR highpass against closed forms",
           "name": "CR highpass magnitude and phase match jwRC/(1 + jwRC) within 1e-9 relative",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface (verified: fails with TypeError: engine.loadedComponents is not a function).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — series RLC bandpass resonance",
@@ -7191,17 +7170,14 @@
         {
           "describe": "small-signal AC — lossy capacitor and inductor asymptotes",
           "name": "capacitor ESR + leakage matches the lossy closed form and both asymptotes",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface (verified: fails with TypeError: engine.loadedComponents is not a function).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — lossy capacitor and inductor asymptotes",
@@ -7222,127 +7198,97 @@
         {
           "describe": "small-signal AC — BJT common-emitter gain from the engine's own OP",
           "name": "matches -gm*(Rc || ro) computed from the committed operating point within 2%",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "bjt_npn",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface; it also builds bjt_npn, not on the core yet and reads the engine's own committed operating point (DC OP, W6-A2).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-T",
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — MOSFET common-source Miller pole",
           "name": "places the -3 dB point within 5% of the analytic Miller pole",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "nmos",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface; it also builds nmos, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-T",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — op-amp inverting amplifier",
           "name": "holds -R2/R1 flat and rolls off at GBW/(noise gain) within 5%",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "lm358",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface; it also builds lm358, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-O",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — op-amp inverting amplifier",
           "name": "reports ~zero AC gain when the committed OP is rail-saturated",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "lm358",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface; it also builds lm358, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-O",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — op-amp inverting amplifier",
           "name": "passes rail ripple through the rail-saturated stage at RL/(RL+Rout)",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "lm358",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface; it also builds lm358, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-O",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — committed output stages and open-collector release",
           "name": "ne555 committed OUT stage loads a probed net with its 20 ohm Thevenin",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "ne555",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Verified by running against the core: the ne555 circuit loads on the core, then runSmallSignalAc fails with 'TypeError: engine.loadedComponents is not a function'. Small-signal AC is W6 and the adapter has no AC surface; ne555 loads and is not what blocks it.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — committed output stages and open-collector release",
           "name": "a released open-collector output stays hi-Z in the AC system",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls47",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface (verified: fails with TypeError: engine.loadedComponents is not a function).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — non-designated sources are AC-zeroed",
           "name": "keeps the output bit-identical when the second source's DC value changes",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface (verified: fails with TypeError: engine.loadedComponents is not a function).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "small-signal AC — backend parity and determinism",
@@ -7359,17 +7305,14 @@
         {
           "describe": "small-signal AC — backend parity and determinism",
           "name": "two runs of the same fixture are bitwise identical",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Needs a small-signal AC sweep (runSmallSignalAc), which the core does not offer yet; the adapter has no AC surface (verified: fails with TypeError: engine.loadedComponents is not a function).",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-small-signal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         }
       ]
     },
@@ -12168,17 +12111,13 @@
         {
           "describe": "current_source drives its current out of pos",
           "name": "injects the small-signal unit drive with the transient polarity",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "current_source",
             "resistor"
           ],
-          "reason": "Builds current_source, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (current-source-polarity.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "SPICE I cards keep the SPICE convention",
@@ -12411,18 +12350,14 @@
         {
           "describe": "ferrite_bead overload",
           "name": "takes the same DC resistance in the small-signal analysis when it has no rDc",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "ferrite_bead",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds ferrite_bead, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ferrite-bead-overload.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "ferrite_bead overload",
@@ -12498,18 +12433,14 @@
         {
           "describe": "ferrite_bead overload",
           "name": "stays open in the small-signal analysis once it has failed",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "ferrite_bead",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds ferrite_bead, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ferrite-bead-overload.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         }
       ]
     },
@@ -13189,18 +13120,14 @@
         {
           "describe": "coupled inductor — k=0.5 AC transfer against the two-loop closed form",
           "name": "matches jwM*RL/((RL+jwL2)(Rs+jwL1)+(wM)^2) at 10 kHz within 1%",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "coupled_inductor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Builds coupled_inductor, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-MAG",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (magnetics-crystal.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "coupled inductor — lossless pair energy conservation (trap)",
@@ -15167,19 +15094,15 @@
         {
           "describe": "74HC595 QH' small-signal stage",
           "name": "stamps the same Thevenin rolloff at QH' as at an enabled output",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc595",
             "capacitor",
             "pulse_source",
             "voltage_source"
           ],
-          "reason": "Builds 74hc595, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-IC",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (hc595-qh2-daisy-chain.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         }
       ]
     },
@@ -20859,18 +20782,14 @@
         {
           "describe": "runSmallSignalAcSweep",
           "name": "produces bit-identical results to a single runSmallSignalAc call",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "signal_gen"
           ],
-          "reason": "Builds signal_gen, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAcSweep and runSmallSignalAc (run-small-signal-ac-sweep.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "runSmallSignalAcSweep",
@@ -22646,68 +22565,49 @@
         {
           "describe": "A5 cross-validation — linear RC divider, DFT vs small-signal",
           "name": "magnitudes agree within 1 dB and phases within 5 degrees at every shared frequency",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "signal_gen"
           ],
-          "reason": "Builds signal_gen, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-cross-validation.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "A5 divergence — diode clipper at high drive",
           "name": "small-signal gain equals the analytic gd divider at the committed OP",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "diode",
             "resistor",
             "signal_gen"
           ],
-          "reason": "Builds diode, signal_gen, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W3-D1",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-cross-validation.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "A5 divergence — diode clipper at high drive large-signal DFT reflects clipping and departs from the linearization by",
           "name": "6 dB",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "diode",
             "resistor",
             "signal_gen"
           ],
-          "reason": "Builds diode, signal_gen, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "P0-SG",
-            "W3-D1",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-cross-validation.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "A5 OP interplay",
           "name": "op-amp follower: regime-settled OP produces a converged unity-gain AC run",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "lm358",
             "voltage_source"
           ],
-          "reason": "Builds lm358, not on the core yet.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W3-O",
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-cross-validation.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "A5 OP interplay",
@@ -22739,18 +22639,14 @@
         {
           "describe": "A5 committed digital output default — 74hc14",
           "name": "output stage shows the documented Thevenin output-resistance rolloff into a capacitor",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74hc14",
             "capacitor",
             "voltage_source"
           ],
-          "reason": "Runs the small-signal AC analysis, which only classic has until W6-B.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSmallSignalAc (ac-cross-validation.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "A5 sweep pattern reuse — 100 points over a 30-node ladder",
@@ -27092,18 +26988,14 @@
         {
           "describe": "[classic engine] runSpice .ac — RC lowpass equals native runSmallSignalAc",
           "name": "matches the native driver bitwise-close (1e-12) at every frequency",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Runs the small-signal AC analysis, which only classic has until W6-B.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSpice .ac against the native runSmallSignalAc (spice-run.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "[classic engine] runSpice .ac — RC lowpass equals native runSmallSignalAc",
@@ -27368,18 +27260,14 @@
         {
           "describe": "[auto engine] runSpice .ac — RC lowpass equals native runSmallSignalAc",
           "name": "matches the native driver bitwise-close (1e-12) at every frequency",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "capacitor",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Runs the small-signal AC analysis, which only classic has until W6-B.",
-          "package": "W6-B",
-          "blockedBy": [
-            "W6-A2",
-            "W6-B"
-          ]
+          "reason": "UNJUDGED1 (c): drives runSpice .ac against the native runSmallSignalAc (spice-run.test.ts; threw TypeError engine.loadedComponents is not a function inside it on the adapter): the core has no small-signal AC path (W6-B), and every production route to it builds a classic engine: runSmallSignalAc takes classic SimEngine and reads its MNA rows and AC stamps (src/sim/engine/ac-analysis.ts:213-290: loadedComponents, matrixDimensions, netRow, acDeviceContext), runSmallSignalAcSweep builds new SimEngine() (src/analysis/run-small-signal-ac-sweep.ts:137) and runSpice solves .ac on classic regardless of its engine option (src/sim/engine/spice/run.ts:142-144). Under auto no AC answer can come from the core, so no silent wrong answer is possible; W6-B brings these back.",
+          "disposition": "host-selects-engine"
         },
         {
           "describe": "[auto engine] runSpice .ac — RC lowpass equals native runSmallSignalAc",
