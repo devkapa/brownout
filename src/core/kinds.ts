@@ -147,6 +147,11 @@ export const CORE_IMPLEMENTED_KINDS: ReadonlySet<string> = new Set([
   // kernel (compile/transistors.ts, core/src/devices/bjt.rs).
   "bjt_npn",
   "bjt_pnp",
+  // W3-O: the op-amps (codes 41-43, one regime kernel with a pole node per unit), compile/opamps.ts,
+  // core/src/devices/opamp.rs.
+  "lm358",
+  "mcp6002",
+  "lm386",
 ]);
 
 /**
@@ -267,6 +272,15 @@ export const CORE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
   // 0.035 W0), and classic on fixture 127, its skeleton and the three wave4 cases. The lm393 is not promoted
   // (test/core/equivalence/unpromoted-kinds.ts).
   "tl431",
+  // W3-O4 (R174): every sample within W0 of its references: the closed forms at six cadences and the pole, slew and
+  // rail laws (core/src/solve/w3o_tests.rs), ngspice B-source decks of classic's law (test/core/opamp-ngspice.test.ts:
+  // five .op within 2.2e-7 W0, four .tran within 1.1e-4 of the swing RMS), their skeletons (the lm358 and mcp6002
+  // against the unit's fine reference, classic's 1 ms backward Euler on the pole being off it) and the wave4-opamps and
+  // opamp-dynamics suite cases on the core (16 portable; worst 0.78 W0 of classic, and 1.13 W0 where classic's backward
+  // Euler is 2.4 mV off the settled pole after a reload). No board fixture holds an op-amp.
+  "lm358",
+  "mcp6002",
+  "lm386",
 ]);
 
 /**
@@ -323,6 +337,10 @@ export const CORE_KIND_CODES = {
   bjt_npn: 110,
   bjt_pnp: 111,
   ne555: 40,
+  // W3-O: the op-amps, in the IC block (each has a VCC pin and a catalog `vcc_range`).
+  lm358: 41,
+  mcp6002: 42,
+  lm386: 43,
   // W3-C: the comparator stays in the IC block (it has a VCC pin; 41-43 are W3-O's op-amps).
   lm393: 44,
   "74ls00": 50,
@@ -720,6 +738,10 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max]`; tl431 pins `[ref, anode, cathode]`,
   // params `[ambient_c]`. No blob, no slots.
   [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 3, blob: { exact: 0 }, liveParams: [] }],
+  // W3-O: op-amp pins `1..8` positional, params `[vcc_min, vcc_max, gain, r_out, i_src, i_snk, i_q, gbw, slew]`.
+  [CORE_KIND_CODES.lm358, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.mcp6002, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
+  [CORE_KIND_CODES.lm386, { pins: 8, pinsMax: 8, params: 9, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.tl431, { pins: 3, pinsMax: 3, params: 1, blob: { exact: 0 }, liveParams: [] }],
   [CORE_KIND_CODES.ne555, { pins: 8, pinsMax: 8, params: CORE_IC_PARAM_COUNT, blob: { exact: 7 }, liveParams: [], digitalSlots: 1 }],
   [CORE_KIND_CODES["74ls00"], icShape(12, 4, 1)],

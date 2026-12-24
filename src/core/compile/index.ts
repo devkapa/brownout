@@ -48,6 +48,7 @@ import { compileMemoryIc } from "./memories.js";
 import { compileBreakdownDiode, compileDiode } from "./diodes.js";
 import { compileLm393, compileTl431 } from "./comparators.js";
 import { compileBjt } from "./transistors.js";
+import { compileOpAmp } from "./opamps.js";
 import { compileBicolorLed, compileLed, compileRgbLed, compileSeg7 } from "./leds.js";
 import { compileNe555 } from "./ne555.js";
 import { BOARD_KINDS, MCU_BOARD_KINDS, compileBmp280Kind, compileBoardKind, compileDhtKind, compilePicoKind, compileHd44780Kind, compileMax7219Kind, compileServoKind, compileSsd1306Kind } from "./boards.js";
@@ -744,6 +745,24 @@ export function compileCircuit(
         return;
       }
 
+      // `lm358`, `mcp6002`, `lm386` (codes 41-43), W3-O: the op-amp kernel
+      // record (compile/opamps.ts). No slots.
+      case "lm358":
+      case "mcp6002":
+      case "lm386": {
+        const result = compileOpAmp(built, openKeys, component);
+        if (!result.ok) {
+          reasons.add(result.reason);
+          return;
+        }
+        addComponentDevice(component, {
+          kindCode: CORE_KIND_CODES[component.kind],
+          componentIndex,
+          pins: result.pins,
+          params: result.params,
+        });
+        return;
+      }
       // `lm393` (code 44) and `tl431` (code 114), W3-C: the comparator's and
       // the shunt reference's kernel records (compile/comparators.ts). No
       // slots; the tl431 carries the load-time ambient.

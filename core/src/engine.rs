@@ -368,6 +368,13 @@ impl Engine {
         &self.kernel.solver().currents()[..self.device_count]
     }
 
+    /// Every voltage the solver holds, the internal nodes past the program's
+    /// included (a kernel's internal unknowns, a Thevenin drive's node).
+    #[cfg(test)]
+    pub(crate) fn all_voltages(&self) -> &[f64] {
+        self.kernel.solver().voltages()
+    }
+
     /// Counters (core/README.md, "Stat indices"). Indices 0-3 and 15 are the
     /// load-time snapshot (partition classification never changes after
     /// load); 4, 5, 6 and 13 (events processed, delta passes, maximum delta

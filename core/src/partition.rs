@@ -1298,6 +1298,29 @@ pub(crate) fn expand_moving_drives(program: &Program) -> Result<Option<(Program,
     Ok(Some((expanded, pairs)))
 }
 
+/// W3-O2: each kernel device with internal unknowns (`DeviceKernel::INTERNAL`,
+/// an op-amp's pole node) gets that many nodes of its own, appended after
+/// the program's and after its pins in its record, so every solver resolves,
+/// stamps, solves and integrates them as nodes. No device index moves and no
+/// other record changes; the engine publishes the program's own nodes alone
+/// (`Engine::voltages`), as it does a Thevenin drive's internal node. `None`
+/// when no device has one.
+pub(crate) fn expand_kernel_internals(program: &Program) -> Option<Program> {
+    let extra = |d: &Device| if devices::kernel::is_kernel_kind(d.kind) { devices::kernel::internal_count(d.kind) } else { 0 };
+    if !program.devices.iter().any(|d| extra(d) > 0) {
+        return None;
+    }
+    let mut devices = program.devices.clone();
+    let mut node_count = program.node_count;
+    for device in devices.iter_mut() {
+        for _ in 0..extra(device) {
+            device.pins.push(crate::program::PinRecord { node: node_count, flags: 0, open_hash: 0, dead_hash: 0 });
+            node_count += 1;
+        }
+    }
+    Some(Program { node_count, options: program.options, digital_slot_count: program.digital_slot_count, channel_slot_count: program.channel_slot_count, devices, carry: program.carry.clone() })
+}
+
 /// A Norton `signal_gen` whose drive moves between its events runs as its
 /// Thevenin equivalent ([`expand_moving_drives`], which `solve::PartitionedSolver::build`
 /// applies first); the drive channel holds a level between events only, so

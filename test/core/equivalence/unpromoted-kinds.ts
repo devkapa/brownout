@@ -93,6 +93,7 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "3V3 back-fed regulator not ported (W7-R7g); blocked on N1V-K (charged kernels on a sliding supply). Implemented by W7-R7d (kind 102; the corpus boards agree with classic, 5 of 5), but it is not promoted until the regulator lands: its skeleton, a bench supply on the 3V3 pin with USB off, is declined with topology:ic-pins:u.",
   },
+  // W3-O4: the op-amps (codes 41-43) are promoted (src/core/kinds.ts CORE_SUPPORTED_KINDS has the evidence).
 ];
 
 /**

@@ -33,11 +33,12 @@ use crate::shared::Shared;
 use crate::solve::{pin_voltage, Bnd, DynPin};
 use crate::devices::comparator::Lm393;
 use crate::devices::shunt_ref::Tl431;
+use crate::devices::opamp::OpAmp;
 
 /// Terminals of one device: its pins plus its internal unknowns (an
 /// op-amp's pole node). One fixed size (R120 question 3 (a)) keeps a single
 /// [`Eval`] type.
-pub(crate) const MAX_T: usize = 8;
+pub(crate) const MAX_T: usize = 10;
 
 /// One evaluation of a kernel at its terminal voltages. `i[k]` is the current
 /// INTO the device at terminal `k` (leaving node `k` through the device),
@@ -76,8 +77,9 @@ impl Want {
 pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     /// Record pins, in catalog order.
     const PINS: usize;
-    /// Extra unknowns after the pins (an op-amp's pole node). N1 places
-    /// only `INTERNAL = 0` (`Placed::new` asserts it); N2 grows `n` by it.
+    /// Extra unknowns after the pins (an op-amp's pole node): nodes of the
+    /// solver's own past the program's (`partition::expand_kernel_internals`),
+    /// never published as nets.
     const INTERNAL: usize;
     /// Has charges: its partition steps (never `ClosedForm`).
     const DYNAMIC: bool;
@@ -158,6 +160,16 @@ pub(crate) trait DeviceKernel: Copy + std::fmt::Debug {
     fn charge_couples(&self, _t: usize, _u: Option<usize>) -> bool {
         Self::DYNAMIC
     }
+    /// W3-O2: terminal `t`'s charge starts at rest, not uncharged: at the
+    /// load's seed solve, while its slot holds no charge (nothing carried),
+    /// its charge current is left out of its KCL row (the seed solves it at
+    /// its operating point) and the slot commits the law's charge there.
+    /// Only for a terminal whose charge couples to itself and the datum
+    /// alone (an op-amp's pole node: classic's state `u` starts at the
+    /// operating point, AR:785-790, where a capacitor starts uncharged).
+    fn rests_at_seed(&self, _t: usize) -> bool {
+        false
+    }
 }
 
 /// One placed device: its terminals resolved against the partition that
@@ -202,8 +214,11 @@ impl<K: DeviceKernel> crate::snapshot::HeapBytes for Placed<K> {
 
 impl<K: DeviceKernel> Placed<K> {
     fn new(device: usize, device_rec: &Device, k: K, resolve: &impl Fn(usize) -> DynPin) -> Self {
-        assert_eq!(K::INTERNAL, 0, "internal unknowns are N2's: a partition does not yet grow by them");
-        assert_eq!(device_rec.pins.len(), K::PINS, "a kernel record has its kind's pin count");
+        // W3-O2: a kind's internal unknowns are nodes of their own, appended
+        // to the record's pins by `partition::expand_kernel_internals` before
+        // anything places it, so they resolve, stamp, solve and integrate as
+        // any node does.
+        assert_eq!(device_rec.pins.len(), K::T, "a kernel record has its kind's pin count, its internal nodes appended");
         let mut pins = [DynPin { local: None, node: 0 }; MAX_T];
         for (slot, pin) in pins.iter_mut().zip(&device_rec.pins) {
             *slot = resolve(pin.node);
@@ -690,7 +705,7 @@ impl<K: DeviceKernel> Placed<K> {
     /// 1 uV) read it as 9e-4 S of draw, and a battery's seed rail sat 1.2 uV
     /// above the capacitor twin's, whose companion's right-hand side is its
     /// history alone.
-    pub(crate) fn stamp_charge(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+    pub(crate) fn stamp_charge(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], seed: bool) {
         let v = self.voltages(x, bnd);
         let want = Want { jacobian: false, charge: true };
         let mut e = Eval::ZERO;
@@ -710,6 +725,9 @@ impl<K: DeviceKernel> Placed<K> {
         }
         for k in 0..K::T {
             let Some(lk) = bnd.local(&self.pins[k]) else { continue };
+            if seed && hist[k] == 0.0 && self.k.rests_at_seed(k) {
+                continue;
+            }
             let mut rhs = alpha * if constant { q_fixed[k] } else { e.q[k] } + hist[k];
             for l in 0..K::T {
                 if let Some(ll) = bnd.local(&self.pins[l]) {
@@ -726,13 +744,14 @@ impl<K: DeviceKernel> Placed<K> {
 
     /// Each terminal's charge at the solved `x` into `q`, and its charge
     /// current `alpha q + hist` into `i`.
-    pub(crate) fn charge_end(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+    pub(crate) fn charge_end(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64], seed: bool) {
         let v = self.voltages(x, bnd);
         let mut e = Eval::ZERO;
         self.eval_k(&v[..K::T], &self.state, self.regime, Want { jacobian: false, charge: true }, &mut e);
         for k in 0..K::T {
             q[k] = e.q[k];
-            i[k] = alpha * e.q[k] + hist[k];
+            let rest = seed && hist[k] == 0.0 && self.k.rests_at_seed(k);
+            i[k] = if rest { 0.0 } else { alpha * e.q[k] + hist[k] };
         }
     }
 
@@ -911,6 +930,8 @@ pub(crate) enum KernelFamily {
     /// W3-C: the lm393 (a regime kind) and the tl431 (smooth).
     Lm393,
     Tl431,
+    /// W3-O: the lm358, mcp6002 and lm386 (smooth, one family).
+    OpAmp,
 }
 
 impl Clone for KernelFamily {
@@ -970,6 +991,7 @@ pub(crate) struct KernelSet {
     pub test_comparators: Shared<[Placed<TestComparator>]>,
     pub lm393: Shared<[Placed<Lm393>]>,
     pub tl431: Shared<[Placed<Tl431>]>,
+    pub opamp: Shared<[Placed<OpAmp>]>,
 }
 
 /// Runs `$body` once per placed device of every family in `$set`, with
@@ -992,6 +1014,7 @@ macro_rules! for_each_kernel {
         }
         for $p in _set.lm393.iter() $body
         for $p in _set.tl431.iter() $body
+        for $p in _set.opamp.iter() $body
     }};
 }
 
@@ -1016,6 +1039,7 @@ macro_rules! for_each_regime_mut {
         }
         regime_family_mut(&mut _set.lm393, |$p| $body);
         regime_family_mut(&mut _set.tl431, |$p| $body);
+        regime_family_mut(&mut _set.opamp, |$p| $body);
     }};
 }
 
@@ -1067,6 +1091,7 @@ pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
         TEST_COMPARATOR_KIND => Some(KernelFamily::TestComparator),
         crate::kinds::LM393 => Some(KernelFamily::Lm393),
         crate::kinds::TL431 => Some(KernelFamily::Tl431),
+        crate::kinds::LM358 | crate::kinds::MCP6002 | crate::kinds::LM386 => Some(KernelFamily::OpAmp),
         _ => None,
     }
 }
@@ -1127,6 +1152,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::Lm393) => Lm393::REGIMES > 1,
         Some(KernelFamily::Tl431) => Tl431::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
+        Some(KernelFamily::OpAmp) => OpAmp::REGIMES > 1,
         None => false,
     }
 }
@@ -1154,6 +1180,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::Lm393) => Lm393::REGIMES,
         Some(KernelFamily::Tl431) => Tl431::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
+        Some(KernelFamily::OpAmp) => OpAmp::REGIMES,
         None => 1,
     }
 }
@@ -1181,6 +1208,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::Lm393) => Lm393::DYNAMIC,
         Some(KernelFamily::Tl431) => Tl431::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
+        Some(KernelFamily::OpAmp) => OpAmp::DYNAMIC,
         None => false,
     }
 }
@@ -1209,6 +1237,42 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::Lm393 => Some(Lm393::T),
         KernelFamily::Tl431 => Some(Tl431::T),
         KernelFamily::Bjt => Some(Bjt::T),
+        KernelFamily::OpAmp => Some(OpAmp::T),
+    }
+}
+
+/// W3-O2: a kind's internal unknown count (`DeviceKernel::INTERNAL`), 0
+/// for every kind that is not a kernel.
+pub(crate) fn internal_count(kind: u32) -> usize {
+    match terminal_count(kind) {
+        Some(t) => t - pin_count(kind),
+        None => 0,
+    }
+}
+
+fn pin_count(kind: u32) -> usize {
+    match family_of(kind) {
+        #[cfg(test)]
+        Some(KernelFamily::TestDiode) => TestDiode::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestVccs) => TestVccs::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestExp) => TestExpDiode::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestCharge) => TestCharge::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestPole) => TestPole::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestTriangle) => TestTriangle::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestClamp) => TestClamp::PINS,
+        #[cfg(test)]
+        Some(KernelFamily::TestComparator) => TestComparator::PINS,
+        Some(KernelFamily::Lm393) => Lm393::PINS,
+        Some(KernelFamily::Tl431) => Tl431::PINS,
+        Some(KernelFamily::OpAmp) => OpAmp::PINS,
+        Some(KernelFamily::Bjt) => Bjt::PINS,
+        None => 0,
     }
 }
 
@@ -1262,6 +1326,9 @@ impl KernelSet {
         for (i, p) in self.tl431.iter().enumerate() {
             out.push((KernelFamily::Tl431, i as u32, p.pins[..Tl431::T].iter().map(|q| q.node).collect()));
         }
+        for (i, p) in self.opamp.iter().enumerate() {
+            out.push((KernelFamily::OpAmp, i as u32, p.pins[..OpAmp::T].iter().map(|q| q.node).collect()));
+        }
         out
     }
 
@@ -1289,6 +1356,7 @@ impl KernelSet {
             KernelFamily::Lm393 => self.lm393[index as usize].terminal_current(t, voltages),
             KernelFamily::Tl431 => self.tl431[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
+            KernelFamily::OpAmp => self.opamp[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -1454,11 +1522,12 @@ impl KernelSet {
 
     /// Stamps every dynamic device's charge companion about `x`: slot `s`'s
     /// history `hist[s]`, every slot's `alpha`.
-    pub(crate) fn stamp_charges(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64]) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stamp_charges(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], seed: bool) {
         let mut s = 0;
         for_each_kernel!(self, p => {
             if p.dynamic() {
-                p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()], seed);
                 s += p.t();
             }
         });
@@ -1467,12 +1536,12 @@ impl KernelSet {
     /// [`Self::stamp_charges`] of the devices `keep` takes (by device
     /// index), the others' slots skipped.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn stamp_charges_where(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], keep: &dyn Fn(usize) -> bool) {
+    pub(crate) fn stamp_charges_where(&self, size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], keep: &dyn Fn(usize) -> bool, seed: bool) {
         let mut s = 0;
         for_each_kernel!(self, p => {
             if p.dynamic() {
                 if keep(p.device as usize) {
-                    p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()]);
+                    p.stamp_charge(size, a, b, x, bnd, alpha, &hist[s..s + p.t()], seed);
                 }
                 s += p.t();
             }
@@ -1579,13 +1648,33 @@ impl KernelSet {
         out
     }
 
+    /// W3-O2: the charge slots whose terminal rests at the seed
+    /// (`DeviceKernel::rests_at_seed`).
+    pub(crate) fn rest_slots(&self) -> Vec<usize> {
+        #[allow(unused_mut)]
+        let mut out = Vec::new();
+        let mut s = 0;
+        for_each_kernel!(self, p => {
+            if p.dynamic() {
+                for t in 0..p.t() {
+                    if p.k.rests_at_seed(t) {
+                        out.push(s + t);
+                    }
+                }
+                s += p.t();
+            }
+        });
+        out
+    }
+
     /// Every charge slot's charge and charge current at the solved `x`.
-    pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64]) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn charge_ends(&self, x: &[f64], bnd: &Bnd, alpha: f64, hist: &[f64], q: &mut [f64], i: &mut [f64], seed: bool) {
         let mut s = 0;
         for_each_kernel!(self, p => {
             if p.dynamic() {
                 let t = p.t();
-                p.charge_end(x, bnd, alpha, &hist[s..s + t], &mut q[s..s + t], &mut i[s..s + t]);
+                p.charge_end(x, bnd, alpha, &hist[s..s + t], &mut q[s..s + t], &mut i[s..s + t], seed);
                 s += t;
             }
         });
@@ -1809,6 +1898,25 @@ impl KernelSet {
         });
     }
 
+    /// W3-O2: `(device, regime)` for every free regime device that is
+    /// outside its held regime at `x` (a boundary distance negative) and
+    /// whose law there takes another.
+    pub(crate) fn outside_at(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(u32, u8)>) {
+        out.clear();
+        for_each_kernel!(self, p => {
+            if is_regime(p) && p.duty == 0.0 {
+                let mut d = [0.0; SWITCHING_MAX];
+                p.switching_at(x, bnd, &mut d);
+                if d.iter().any(|&v| v < 0.0) {
+                    let r = p.regime_at(x, bnd);
+                    if r != p.regime {
+                        out.push((p.device, r));
+                    }
+                }
+            }
+        });
+    }
+
     /// W3-G: `(device, regime)` for every regime device whose law at the
     /// iterate `x` leaves its held regime ([`DeviceKernel::regime_of`]).
     pub(crate) fn proposals_at(&self, x: &[f64], bnd: &Bnd, out: &mut Vec<(u32, u8)>) {
@@ -1848,6 +1956,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         test_comparators: Vec<Placed<TestComparator>>,
         lm393: Vec<Placed<Lm393>>,
         tl431: Vec<Placed<Tl431>>,
+        opamp: Vec<Placed<OpAmp>>,
     }
     #[allow(unused_mut)]
     let mut v = Vecs::default();
@@ -1873,14 +1982,15 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
                 Some(KernelFamily::TestComparator) => v.test_comparators.push(Placed::new(d, device, TestComparator::from_params(&device.params), &resolve)),
                 Some(KernelFamily::Lm393) => v.lm393.push(Placed::new(d, device, Lm393::from_params(&device.params), &resolve)),
                 Some(KernelFamily::Tl431) => v.tl431.push(Placed::new(d, device, Tl431::from_params(&device.params), &resolve)),
+                Some(KernelFamily::OpAmp) => v.opamp.push(Placed::new(d, device, OpAmp::from_params(device.kind, &device.params), &resolve)),
                 None => {}
             }
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
+    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into() };
+    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2663,8 +2773,8 @@ mod tests {
 
     #[test]
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
-        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs; every other kind waits for its package.
-        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP];
+        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-O the op-amps; every other kind waits for its package.
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LM358, crate::kinds::MCP6002, crate::kinds::LM386];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -2724,6 +2834,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_comparators, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lm393, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tl431, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.opamp, w); }
         n
     }
 }

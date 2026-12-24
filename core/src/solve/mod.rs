@@ -79,6 +79,8 @@ mod regime_tests;
 #[cfg(test)]
 mod w3c_tests;
 #[cfg(test)]
+mod w3o_tests;
+#[cfg(test)]
 mod psu_cold_tests;
 #[cfg(test)]
 mod overload_tests;
@@ -3762,6 +3764,9 @@ impl PartitionedSolver {
             Some((p, pairs)) => (p, pairs.iter().map(|t| (t.device, t.resistor, t.sign)).collect()),
             None => (program, Vec::new()),
         };
+        // W3-O2: a kernel's internal unknowns become nodes of their own.
+        let internal = partition::expand_kernel_internals(program);
+        let program = internal.as_ref().unwrap_or(program);
         let pb = partition::build(program)?;
         if let Some(message) = rail_guard::decline(program, &pb) {
             return Err(BoError::solve_failed(message));
