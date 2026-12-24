@@ -6,6 +6,7 @@ import { expect } from "vitest";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import { avrRunningEngine, passAvrStartUp } from "../../helpers/avr-running-engine.js";
 
 type Component = SimCircuit["components"][number];
 type Wire = SimCircuit["wires"][number];
@@ -120,7 +121,7 @@ export function held(engine: SimEngine, chips: Chip[]): Record<string, unknown> 
 export const duration = (edges: Edge[]): number => edges.reduce((sum, { waitUs }) => sum + (waitUs + 0.5) * 1e-6, 20e-6);
 
 export function onUno(chips: Chip[], edges: Edge[], h: number): SimEngine {
-  const engine = new SimEngine();
+  const engine = avrRunningEngine();
   engine.load(unoCircuit(chips, edges));
   for (let i = 0, steps = Math.ceil(duration(edges) / h) + 12; i < steps; i++) {
     engine.step(h);
@@ -140,6 +141,7 @@ export const toggle = (id: string, clk: string, over: Record<string, string> = {
 export function onAdaptiveSteps(circuit: SimCircuit, durationS: number): SimEngine {
   const runner = new HeadlessRunner();
   runner.load(circuit);
+  passAvrStartUp(runner.engine);
   runner.run({ durationS });
   return runner.engine;
 }

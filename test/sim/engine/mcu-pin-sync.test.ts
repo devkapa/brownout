@@ -9,6 +9,8 @@
  * shiftin_165_after_clock.hex, toggle_and_read.hex and toggle_bursts.hex are the .ino files beside them, built with
  * avr-gcc 7.3.0 against the Arduino AVR core 1.8.6 for the Uno.
  */
+import { AVR_START_UP_S } from "../../../src/sim/engine/arduino.js";
+import { avrRunningEngine, passAvrStartUp } from "../../helpers/avr-running-engine.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -62,7 +64,7 @@ function matrix(held: string, hex = MATRIX): SimCircuit {
 }
 
 function run(circuit: SimCircuit, h: number, durationS: number): { engine: SimEngine; serial: string } {
-  const engine = new SimEngine();
+  const engine = avrRunningEngine();
   engine.load(circuit);
   let serial = "";
   for (let i = 0; i < Math.round(durationS / h); i++) {
@@ -91,6 +93,7 @@ describe("a push-button matrix scanned with no wait", () => {
   it("names the button in a host run", () => {
     const runner = new HeadlessRunner();
     runner.load(matrix("6"));
+    passAvrStartUp(runner.engine);
     let serial = "";
     runner.run({
       durationS: 0.01,
@@ -225,6 +228,7 @@ describe("a line read straight after a drive, over many steps", () => {
     circuit.wires.push(wire("clk", "out", "rl", "a"), wire("rl", "b", "uno", "gnd"), wire("clk", "gnd", "uno", "gnd"));
     const runner = new HeadlessRunner();
     runner.load(circuit);
+    passAvrStartUp(runner.engine);
     let serial = "";
     runner.run({ durationS: 0.075, onSample: () => void (serial += runner.engine.drainSerialOutput().uno ?? "") });
     expect(lineOf(serial, "edges")).toBe("10 20 10");
@@ -291,6 +295,7 @@ describe("drives whose timing is read later", () => {
   it("does so in a host run, with a clock on wiring of its own", () => {
     const runner = new HeadlessRunner();
     runner.load(timing(2000));
+    passAvrStartUp(runner.engine);
     let serial = "";
     runner.run({ durationS: 0.345, onSample: () => void (serial += runner.engine.drainSerialOutput().uno ?? "") });
     expectFalls(serial);
@@ -301,7 +306,8 @@ describe("drives whose timing is read later", () => {
     const { engine } = run(timing(), 1e-4, 0.0022);
     engine.resetArduino("uno");
     let serial = "";
-    for (let i = 0; i < 3450; i++) {
+    // EDGEIC5: a reset board runs its sketch after the ATmega328P's start-up from reset (AVR_START_UP_S).
+    for (let i = 0; i < 3450 + Math.ceil(AVR_START_UP_S / 1e-4); i++) {
       engine.step(1e-4);
       serial += engine.drainSerialOutput().uno ?? "";
     }
@@ -310,7 +316,7 @@ describe("drives whose timing is read later", () => {
   });
 
   it("lets the line charge while the board is stopped at a breakpoint", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(timing());
     const mcu = (engine as unknown as { state: { arduinos: Map<string, { pinDriveState(pin: string): string; cpu: { pc: number } }> } }).state.arduinos.get("uno")!;
     while (mcu.pinDriveState("d12") !== "out-high") engine.step(1e-5);
@@ -431,7 +437,7 @@ describe("a Pico's pin read straight after a drive", () => {
 
   /** Runs until the program has printed what `got` looks for. */
   function printed(circuit: SimCircuit, got: RegExp): RegExpExecArray {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit);
     const serial = () => (engine as unknown as { state: { arduinos: Map<string, { _serialOut: string }> } }).state.arduinos.get("pico")!._serialOut;
     for (let i = 0; i < 1000 && !got.test(serial()); i++) engine.step(1e-3);
@@ -543,7 +549,7 @@ describe("a waveform on wiring the program drives", () => {
   it("is followed inside a step, not read once", () => {
     // The scan drives D2, a resistor from D8, and reads D8, which a 1 kHz sine through less resistance swings: two
     // edges a step. Read once a step, D8 would always show the same level.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load({
       components: [
         uno(MATRIX), part("r", "resistor", ["a", "b"], { resistance: 100_000 }), part("rg", "resistor", ["a", "b"], { resistance: 1000 }),
@@ -574,7 +580,7 @@ describe("drives and reads at set times", () => {
   const read = (t: number, pin: string): Ops[number] => ({ t, do: "read", pin, kind: "gate" });
 
   function scripted(circuit: SimCircuit, ops: Ops): { engine: SimEngine; board: ScriptedMcu } {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(circuit);
     const board = new ScriptedMcu([...ops].sort((a, b) => a.t - b.t), true);
     (engine as unknown as { state: { arduinos: Map<string, MicrocontrollerCore> } }).state.arduinos.set("uno", board);
@@ -712,7 +718,7 @@ describe("drives and reads at set times", () => {
       );
     }
     const count = (clocks: Record<string, number>): number => {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       engine.load({ components, wires });
       for (const [board, hz] of [["fast", 5e5], ["slow", 5e4]] as const) {
         const ops = [drive(1e-6, "d11", false)];
@@ -807,7 +813,7 @@ describe("drives and reads at set times", () => {
 describe("what the synchronising solves leave alone", () => {
   /** D5 toggles into 1k and 100 nF, read on D6; `synced` off runs the board as it ran before. */
   function toggling(synced: boolean, hex = TOGGLE, wires: SimCircuit["wires"] = [], load: "capacitor" | "resistor" = "capacitor"): SimEngine {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load({
       components: [uno(hex), part("r", "resistor", ["a", "b"], { resistance: 1000 }), part("c", load, ["a", "b"], { capacitance: 1e-7, resistance: 1000 })],
       wires: [wire("uno", "d5", "r", "a"), wire("r", "b", "uno", "d6"), wire("c", "a", "uno", "d6"), wire("c", "b", "uno", "gnd"), ...wires],
@@ -833,7 +839,7 @@ describe("what the synchronising solves leave alone", () => {
   it("puts the drives on a capacitor in the committed circuit where the program made them", () => {
     // 5 V into 1 ms from 300 us before the end of a 1 ms step on: 1.30 V there, where a drive that waits for the next
     // step leaves 0 V.
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load({
       components: [uno(BLINK), part("r", "resistor", ["a", "b"], { resistance: 10_000 }), part("c", "capacitor", ["a", "b"], { capacitance: 1e-7 })],
       wires: [wire("uno", "d5", "r", "a"), wire("r", "b", "uno", "d6"), wire("c", "a", "uno", "d6"), wire("c", "b", "uno", "gnd")],
@@ -879,7 +885,7 @@ describe("what the synchronising solves leave alone", () => {
   });
 
   it("adds no solve to a program that reads nothing it drives", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(matrix("5", BLINK));
     const before = engine.electricalSolveCount;
     for (let i = 0; i < 100; i++) engine.step(1e-4);
@@ -887,7 +893,7 @@ describe("what the synchronising solves leave alone", () => {
   });
 
   it("bounds the solves a scan with no wait adds to a step", () => {
-    const engine = new SimEngine();
+    const engine = avrRunningEngine();
     engine.load(matrix("5"));
     let worst = 0;
     for (let i = 0; i < 100; i++) {

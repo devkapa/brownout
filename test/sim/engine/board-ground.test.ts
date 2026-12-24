@@ -7,6 +7,7 @@
  * The programs are those of mcu-pin-sync.test.ts, on wiring that is lifted off the reference as a whole: what they
  * print must not change. pin_edges.hex, pin_loopback.hex and matrix_scan_no_delay.hex are the .ino files beside them.
  */
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -58,7 +59,7 @@ const coreOf = (engine: SimEngine, id: string): MicrocontrollerCore & { _serialO
   (engine as unknown as { state: { arduinos: Map<string, MicrocontrollerCore> } }).state.arduinos.get(id)!;
 
 function load(loaded: SimCircuit): SimEngine {
-  const engine = new SimEngine();
+  const engine = avrRunningEngine();
   engine.load(loaded);
   return engine;
 }

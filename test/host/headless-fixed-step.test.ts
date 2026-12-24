@@ -6,6 +6,7 @@
  * (test/sim/engine/transistor-blinker.test.ts). Before, the runner retried the
  * same failing step until maxSteps and the others gave up at the first flip.
  */
+import { passAvrStartUp } from "../helpers/avr-running-engine.js";
 import { describe, expect, it } from "vitest";
 import { AnalysisConvergenceError, stepAnalysisEngine } from "../../src/analysis/index.js";
 import { HeadlessRunner, type HeadlessSample } from "../../src/host/headless.js";
@@ -127,6 +128,7 @@ describe("HeadlessRunner, adaptive: false", () => {
     const runner = new HeadlessRunner();
     // `rjmp .-2`: the processor loops for ever.
     runner.load(blinker([part("uno", "arduino_uno", ["5v", "gnd", "d13"], { hex: ":02000000FFCF30\n:00000001FF\n", usb_power: 1 })]));
+    passAvrStartUp(runner.engine);
     const result = runner.run({ durationS: 0.2, adaptive: false, fixedStepS: 1e-4 });
     expect(result.failedSteps).toBeGreaterThan(0);
     const { cycles, hz } = processorClock(runner.engine);
@@ -163,6 +165,7 @@ describe("the analysis step", () => {
     const engine = new SimEngine();
     const uno = part("uno", "arduino_uno", ["5v", "gnd", "d13"], { hex: ":02000000FFCF30\n:00000001FF\n", usb_power: 1 });
     engine.coldLoad(blinker([uno]));
+    passAvrStartUp(engine);
     // Every part of the third point after its first 300 us fails.
     const step = engine.step.bind(engine);
     engine.step = (h) => {

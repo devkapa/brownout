@@ -6,6 +6,7 @@
  * circuit again, so a pulse the first solve had shown a chip behind a gate must be shown to it again, and a pair of
  * transistors that switched over must get through that instant a second time.
  */
+import { avrRunningEngine, passAvrStartUp } from "../../helpers/avr-running-engine.js";
 import { describe, expect, it } from "vitest";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { advanceFixedStep } from "../../../src/sim/fixed-step.js";
@@ -75,7 +76,7 @@ describe("a chip clocked through a gate", () => {
       ]).flat();
       ops.push(drive(1e-7, "d8", false), drive(1e-7, "d10", false));
       ops.sort((a, b) => a.t - b.t);
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       scripted(circuit, insideOf(engine), (c) => engine.load(c), ops);
       while (engine.simTime < 0.9e-3) engine.step(h);
       const before = engine.getIcState("u")!.count!;
@@ -91,7 +92,7 @@ describe("a chip clocked through a gate", () => {
     const cycle = 1 / 16e6;
     for (const h of [100e-6, 20e-6]) {
       const counts = (ops: Op[]): number[] => {
-        const engine = new SimEngine();
+        const engine = avrRunningEngine();
         scripted(circuit, insideOf(engine), (c) => engine.load(c), [drive(1e-7, "d8", false), drive(1e-7, "d10", false), ...ops]);
         for (let i = 0; i < 142; i++) engine.step(h);
         return ["u", "v"].map((id) => engine.getIcState(id)!.count!);
@@ -122,7 +123,7 @@ describe("a chip clocked through a gate", () => {
     const { components, wires } = unoCircuit(chips, []);
     const h = 20e-6;
     const counts = (ops: Op[]): number[] => {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       const low = ["d8", "d9", "d10"].map((pin) => drive(1e-7, pin, false));
       scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...ops]);
       for (let i = 0; i < 142; i++) engine.step(h);
@@ -150,7 +151,7 @@ describe("a chip clocked through a gate", () => {
     const circuit = { components: both.flatMap((c) => c.components), wires: [...both.flatMap((c) => c.wires), wire("a.uno", "gnd", "b.uno", "gnd")] };
     const h = 100e-6;
     const counts = (a: Op[], b: Op[]): number[] => {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       engine.load(circuit);
       const low = [drive(1e-7, "d8", false), drive(1e-7, "d10", false)];
       insideOf(engine).state.arduinos.set("a.uno", new ScriptedMcu([...low, ...a], true));
@@ -178,7 +179,7 @@ describe("a chip clocked through a gate", () => {
       const circuit = { components: boards.flatMap((c) => c.components), wires: [...boards.flatMap((c) => c.wires), wire("a.uno", "gnd", "b.uno", "gnd")] };
       const starts = Array.from({ length: 13 }, (_, i) => (100 + i * 4) * h);
       const counts = (slow: Op[], quick: Op[], [first, second]: readonly [string, string]): number[] => {
-        const engine = new SimEngine();
+        const engine = avrRunningEngine();
         engine.load(circuit);
         const ops = new Map<string, Op[]>([["a", []], ["b", []]]);
         for (const board of ["a", "b"]) ops.get(board)!.push(drive(1e-7, "d8", false), drive(1e-7, "d10", false));
@@ -208,7 +209,7 @@ describe("a chip clocked through a gate", () => {
     const chips = [INVERTER, gated, { ...INVERTER, id: "g2", in: { "1a": "p2" } }, counter("v", { clk: "g2.1y", "/load": "1" }), capacitor("c", "p0", 100e-12)];
     const { components, wires } = unoCircuit(chips, []);
     const counts = (ops: Op[]): number[] => {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       const low = [drive(1e-7, "d8", false), drive(1e-7, "d10", false)];
       scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...ops]);
       for (let i = 0; i < 142; i++) engine.step(h);
@@ -229,7 +230,7 @@ describe("a chip clocked through a gate", () => {
     const { components, wires } = unoCircuit(chips, []);
     const starts = Array.from({ length: 13 }, (_, i) => 100 + i * 3);
     const counts = (ops: Op[], failsIn: number[]): number[] => {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       const low = [drive(1e-7, "d8", false), drive(1e-7, "d10", false)];
       scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...ops]);
       engine.step(h);
@@ -265,7 +266,7 @@ describe("a chip clocked through a gate", () => {
     ];
     const { components, wires } = unoCircuit(chips, []);
     const counts = (pulses: Op[]): number[] => {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       const low = ["d8", "d9", "d10"].map((pin) => drive(1e-7, pin, false));
       scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), [...low, ...pulses]);
       for (let i = 0; i < 145 + 4 * 63; i++) engine.step(h);
@@ -292,7 +293,7 @@ describe("a chip clocked through a gate", () => {
       wires: [...wires, wire("v", "qa", "uno", "a5"), wire("uno", "a0", "k", "a"), wire("uno", "gnd", "k", "b")],
     } as SimCircuit;
     const sampled = (after: number, step: number): number => {
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       const board = scripted(circuit, insideOf(engine), (c) => engine.load(c), [
         drive(1e-7, "a0", false), drive(1e-7, "d10", false), drive(begins - 3 * h, "d10", true), drive(begins - 2.5 * h, "d10", false),
         { t: begins - 2 * h, do: "read", pin: "a5", kind: "counter" }, drive(begins + 5e-9, "a0", true), drive(begins + 280e-9, "d10", true),
@@ -320,7 +321,7 @@ describe("a chip clocked through a gate", () => {
           { t: at + 0.4 * h, do: "read", pin: "a5", kind: "counter" } as const,
         ];
       }).flat()];
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       scripted({ components, wires: [...wires, wire("v", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), ops);
       while (engine.simTime < 1.9e-3) engine.step(h);
       const before = engine.getIcState("v")!.count!;
@@ -343,7 +344,7 @@ describe("a chip clocked through a gate", () => {
         return [drive(at, "d10", true), drive(at + 0.5 / fastHz, "d10", false)];
       }).flat();
       const ops = [drive(1e-7, "d8", false), drive(1e-7, "d10", false), ...slow, ...fast].sort((a, b) => a.t - b.t);
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       const board = scripted({ components, wires: [...wires, wire("u", "qa", "uno", "a5")] }, insideOf(engine), (c) => engine.load(c), ops);
       while (engine.simTime < 7e-3) engine.step(100e-6);
       return { count: engine.getIcState("u")!.count, reads: board.reads.map(({ value }) => value), solves: engine.electricalSolveCount };
@@ -365,6 +366,7 @@ describe("a board beside two transistors that switch each other over", () => {
       const edges = [edge(1, 1, first), ...Array.from({ length: 111 }, () => [edge(0, 1, high), edge(0, 0, low)]).flat()];
       const runner = new HeadlessRunner();
       runner.load(unoCircuit(chips, edges));
+      passAvrStartUp(runner.engine);
       expect(runner.run({ durationS: duration(edges) + 1e-3 }).hitMinStep).toBe(false);
       expect.soft(held(runner.engine, chips), `${high} us high, ${low} us low`).toMatchObject({ u: { count: 111 % 16 } });
     }
@@ -399,7 +401,7 @@ describe("a board beside two transistors that switch each other over", () => {
           { t: at + 0.6 * periodS, do: "read", pin: "d3", kind: "rc" } as const,
         ];
       }).flat()];
-      const engine = new SimEngine();
+      const engine = avrRunningEngine();
       const board = scripted({ components, wires: [...wires, wire("uno", "d3", "r", "b")] }, insideOf(engine), (c) => engine.load(c), ops);
       while (engine.simTime < 12e-3) expect(advanceFixedStep(engine, h).converged).toBe(true);
       const label = `stepping ${h * 1e6} us, a pulse every ${periodS * 1e6} us`;

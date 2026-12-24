@@ -14,13 +14,17 @@
  */
 import { describe, expect, it } from "vitest";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { EEPROM_POWER_ON_DELAY_S } from "../../../src/sim/engine/devices/digital-ics.js";
 import {
   chipParts, counter, duration, edge, held, onAdaptiveSteps, onUno, OUTPUTS, PIN_COUNT, pulses, toggle, unoCircuit, wire,
   type Chip, type Edge,
 } from "./uno-chips.js";
 
-/** The same chips with a voltage source for each board pin, moved one edge at a time. */
-function onSources(chips: Chip[], edges: Edge[]): SimEngine {
+/**
+ * The same chips with a voltage source for each board pin, moved one edge at a time, after `leadInS` of the
+ * first circuit (an EEPROM ignores writes for its 5 ms power-on delay, EDGEIC5).
+ */
+function onSources(chips: Chip[], edges: Edge[], leadInS = 0): SimEngine {
   const levels: number[] = Array.from({ length: PIN_COUNT }, () => 0);
   const circuit = (): SimCircuit => {
     const { components, wires } = chipParts(chips, (name) => name === "0" ? ["rail", "n"] : name === "1" ? ["rail", "p"] : [name, "p"]);
@@ -38,6 +42,7 @@ function onSources(chips: Chip[], edges: Edge[]): SimEngine {
   engine.load(circuit());
   const settle = (): void => { for (let i = 0; i < 8; i++) engine.step(1e-6); };
   settle();
+  for (let i = 0; i < Math.ceil(leadInS / 1e-4); i++) engine.step(1e-4);
   for (const { pin, level } of edges) {
     levels[pin] = level;
     engine.load(circuit());
@@ -236,9 +241,11 @@ describe("a chip clocked by a chip an Uno clocks", () => {
       { id: "s", kind: "74hc595", in: { srclk: "p0", rclk: "p1", ser: "1", "/srclr": "1" } },
       { id: "rom", kind: "28c256", in: { ...Object.fromEntries([...bits("a", 15, 0x5555), ...bits("io", 8, 0xaa)]), "/oe": "1", "/we": "s.qa" } },
     ];
-    const edges = [...pulses(0, 1), ...pulses(1, 1)];
+    // EDGEIC5: past the 28C256's 5 ms power-on delay first (p0 is already low, so the lead-in moves nothing).
+    const lead = EEPROM_POWER_ON_DELAY_S + 1e-4;
+    const edges = [edge(0, 0, lead * 1e6), ...pulses(0, 1), ...pulses(1, 1)];
     const unlockStep = (engine: SimEngine): number | undefined => engine.saveState().eeproms.get("rom")?.sdpStep;
-    expect(unlockStep(onSources(chips, edges))).toBe(1);
+    expect(unlockStep(onSources(chips, edges, lead))).toBe(1);
     for (const h of [100e-6, 7e-6, 1e-6]) expect(unlockStep(onUno(chips, edges, h)), `stepping ${h * 1e6} us`).toBe(1);
   });
 

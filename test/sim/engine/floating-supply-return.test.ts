@@ -14,6 +14,7 @@
  * share a signal wire but no ground, a ground wired through an open button.
  * Such a supply is held where it was while nothing conducts.
  */
+import { avrRunningEngine } from "../../helpers/avr-running-engine.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { ARDUINO_NANO_PINS, cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 import { setLinearSystemBackendForTests } from "../../../src/sim/engine/linear-system.js";
@@ -65,7 +66,7 @@ const volts = (engine: SimEngine, pin: string): number => {
 };
 
 function load(loaded: SimCircuit): SimEngine {
-  const engine = new SimEngine();
+  const engine = avrRunningEngine();
   engine.load(loaded);
   return engine;
 }

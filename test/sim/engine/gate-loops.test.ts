@@ -10,6 +10,7 @@
  * did start, but its gates then switched in step at their 20 ns delay for
  * ever, and so did a ring that was gated on.
  */
+import { passAvrStartUp } from "../../helpers/avr-running-engine.js";
 import { describe, expect, it } from "vitest";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 import { HeadlessRunner } from "../../../src/host/headless.js";
@@ -267,6 +268,7 @@ describe("latches set, reset and hold", () => {
     circuit.components.push(uno);
     const runner = new HeadlessRunner();
     runner.load(circuit);
+    passAvrStartUp(runner.engine);
     const states: string[] = [];
     runner.run({
       durationS: 7e-3,

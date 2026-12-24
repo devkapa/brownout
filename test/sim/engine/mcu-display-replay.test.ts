@@ -328,7 +328,7 @@ describe("a display with a capacitor on its clock", () => {
   it("counts each MAX7219 clock once, and none that a large capacitor swallows", () => {
     for (const [capacitance, bits] of [[10e-12, 16], [100e-12, 16], [1e-6, 0]] as const) {
       for (const h of [100e-6, 7e-6, 1e-6]) {
-        const engine = new SimEngine();
+        const engine = avrRunningEngine();
         engine.load(withCapacitor(max7219Circuit(1), "d13", capacitance));
         for (let t = 0; t < 2.4e-3; t += h) engine.step(h);
         expect.soft(maxBits(engine), `${capacitance} F, ${h} s`).toBe(bits);
