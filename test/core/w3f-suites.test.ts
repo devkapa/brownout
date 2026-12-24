@@ -257,3 +257,47 @@ describe("SILENT1: dcOperatingPoint declines the latch kinds whose regime it can
     engine.dispose();
   });
 });
+
+// ── SILENT2: the same unsettled regime on the LM393 after an edit ──
+// Every production regime kind was probed (dcOperatingPoint after load, and after an edit that moves the point into
+// another regime). The lm393 read the regime it held: a unit sinking at in+ 2 V < in- 2.5 V, edited to in+ 3 V, read
+// 0.0388 V (its sink through the 10 k pull-up) where classic's carried and fresh operating points and the open
+// collector's closed form give 5 V. The transient re-latches it. So the lm393 joins the decline set.
+function lm393PullUpCircuit(vin: number): SimCircuit {
+  return {
+    components: [
+      voltageSource("v1", 5),
+      voltageSource("vin", vin),
+      voltageSource("vref", 2.5),
+      resistor("rp", 10_000),
+      { id: "u1", kind: "lm393", pins: ["1", "2", "3", "4", "5", "6", "7", "8"].map((id) => ({ id })), params: {} } as Comp,
+      { id: "gnd", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Comp,
+    ],
+    wires: [
+      wire("v1", "pos", "u1", "8"), wire("v1", "pos", "rp", "a"), wire("rp", "b", "u1", "1"),
+      wire("v1", "neg", "u1", "4"), wire("v1", "neg", "vin", "neg"), wire("v1", "neg", "vref", "neg"), wire("v1", "neg", "gnd", "gnd"),
+      wire("vin", "pos", "u1", "3"), wire("vref", "pos", "u1", "2"),
+    ],
+  } as SimCircuit;
+}
+
+describe("SILENT2: dcOperatingPoint declines the lm393, whose regime it does not settle after an edit", () => {
+  it("lm393 sinking, edited released: declined with dc-op-unsettled-regime:lm393, and the transient releases it", () => {
+    const engine = new CoreEngine();
+    engine.load(lm393PullUpCircuit(2));
+    engine.advance(0.01);
+    expect(nodeVoltage(engine, "u1", "1"), "sinking before the edit").toBeLessThan(0.1);
+    engine.setParams([{ componentId: "vin", params: { voltage: 3 } }]);
+    let thrown: unknown;
+    try {
+      engine.dcOperatingPoint();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown, "the operating point declines").toBeInstanceOf(CoreUnsupportedError);
+    expect((thrown as CoreUnsupportedError).reasons).toEqual(["dc-op-unsettled-regime:lm393"]);
+    engine.advance(0.02);
+    expectRel(nodeVoltage(engine, "u1", "1"), 5, 1e-3, "released after a step: the pull-up's 5 V");
+    engine.dispose();
+  });
+});
