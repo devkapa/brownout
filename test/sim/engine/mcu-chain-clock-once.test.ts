@@ -217,7 +217,63 @@ function randomChips(seed: number): { chips: Chip[]; edges: Edge[] } {
     levels[pin] = 1 - levels[pin]!;
     return edge(pin, levels[pin] as 0 | 1, pick([0, 0, 0, 3, 40, 150]));
   });
+  spaceFromChainedClocks(chips, edges);
   return { chips, edges };
+}
+
+/** CD4017 clock to decoded out at 5 V, the maximum (TI SCHS027C): the slowest stage in these chains. */
+const STAGE_DELAY_US = 0.65;
+
+/**
+ * A chip clocked by another chip is clocked a propagation delay after the
+ * board's write, so a board write on one of its inputs inside that time is a
+ * race on hardware, and the reference here (sources, no delays) has no answer
+ * for it. This lengthens the wait before such a write to the chain's maximum
+ * delay; it does not loosen what is compared. What the core does inside the
+ * delay is pinned by test/core/chain-clock-timing.test.ts (seed 40). One
+ * write that both clocks the chain and moves an input is left as it is.
+ */
+function spaceFromChainedClocks(chips: Chip[], edges: Edge[]): void {
+  const byId = new Map(chips.map((chip) => [chip.id, chip]));
+  const source = (from: string): Chip | undefined => byId.get(from.split(".")[0]!);
+  /** The board pins whose edges can move `chip`'s outputs, and the stages from the board to them. */
+  const movedBy = (chip: Chip, seen: Set<Chip>): { pins: string[]; stages: number } => {
+    seen.add(chip);
+    const { clocks, direct } = RANDOM_KINDS[chip.kind]!;
+    const pins: string[] = [];
+    let stages = 1;
+    for (const name of [...clocks, ...Object.keys(direct), "clkinh"]) {
+      const from = chip.in[name];
+      if (from === undefined) continue;
+      const upstream = source(from);
+      if (!upstream) pins.push(from);
+      else if (!seen.has(upstream)) {
+        const up = movedBy(upstream, seen);
+        pins.push(...up.pins);
+        stages = Math.max(stages, up.stages + 1);
+      }
+    }
+    return { pins, stages };
+  };
+  for (let j = 1; j < edges.length; j++) {
+    const written = `p${edges[j]!.pin}`;
+    for (const chip of chips) {
+      if (!Object.values(chip.in).includes(written)) continue;
+      for (const clock of RANDOM_KINDS[chip.kind]!.clocks) {
+        const upstream = source(chip.in[clock]!);
+        if (!upstream || upstream === chip) continue;
+        const { pins, stages } = movedBy(upstream, new Set([chip]));
+        const need = STAGE_DELAY_US * stages;
+        let since = 0;
+        for (let i = j - 1; i >= 0 && since < need; i--) {
+          since += 0.125 + edges[i]!.waitUs; // sbi / cbi, then the wait
+          if (since < need && pins.includes(`p${edges[i]!.pin}`)) {
+            edges[j - 1] = { ...edges[j - 1]!, waitUs: Math.max(edges[j - 1]!.waitUs, Math.ceil(need)) };
+          }
+        }
+      }
+    }
+  }
 }
 
 describe("a chip clocked by a chip an Uno clocks", () => {
