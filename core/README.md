@@ -253,6 +253,12 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   Datasheet (TI SLVS543S, rev. May 2024, p5): section 6.4 Recommended Operating Conditions, `VKA` Vref (min) to 36 V,
   `IKA` 1 to 100 mA; section 6.1 Absolute Maximum Ratings, `IKA` -100 to 150 mA, `VKA` 37 V (with respect to ANODE).
   The core mirrors classic (R172); a saturating kernel is the genuine fix, owner's call.
+- **R167/R180, 74LS47 and 74HC14 delays (core datasheet, classic catalog).** Classic waits the catalog's
+  `prop_delay_ns` (74LS47 35 ns, 74HC14 15 ns). The core's table (`src/parts/datasheet-delays.ts`) holds the verified
+  figures: 74LS47 100 ns (TI SDLS111 p11, MAX; no typical published), 74HC14 12 ns (TI SCLS085L p6, typical at 4.5 V).
+  Ruled R180 option A: accuracy wins. The two classic cases that observe the delay (wave2-combinational "74ls47 uses
+  catalog-declared prop_delay_ns=35", combinational-ics "74HC14 Schmitt inverter: a genuinely observed propagation
+  delay") are classic-only; `test/core/r167-divergence-delays.test.ts` holds the core to 100 ns and 12 ns.
 - **Q-W3-52, lm393 propagation delay (core zero, classic one accepted step).** Classic commits each unit's output in
   `commitState` after the step it crossed in, so the new output stamps from the next step: a lag of one accepted step,
   whatever its size. The core commits at the located crossing (zero delay). Datasheet (TI SLCS005AH, rev. April 2025,

@@ -2650,13 +2650,14 @@
         {
           "describe": "infrastructure — catalog prop_delay_ns override",
           "name": "74ls47 uses catalog-declared prop_delay_ns=35 — output delay observable",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "voltage_source",
             "resistor",
             "74ls47"
           ],
-          "reason": "W2i: portable since W2c's load carry-forward (core/README.md, Carry). The reload that changes the BCD input carries the 74ls47's committed outputs, so the new value is an ordinary transition that waits the catalog's 35 ns, and 25 ns after the reload digitalState still shows the old one. It failed before the carry (a reload was a first observation with zero delay)."
+          "reason": "Behaviour differs by design and is documented (R167 phase 2, ruled core only; R180 option A). Classic waits the catalog's prop_delay_ns=35 and the case reads the old output at 25 ns and the new one after 35 ns. The core honours the verified datasheet delay in src/parts/datasheet-delays.ts (74LS47 100 ns, TI SDLS111 p11, MAX; no typical is published), so it still shows 0 at 45 ns. Accuracy wins over the catalog figure. Core-side counterpart, stricter: test/core/r167-divergence-delays.test.ts (0 at 95 ns, 1 by 105 ns).",
+          "disposition": "classic-internal"
         }
       ]
     },
@@ -3071,14 +3072,15 @@
         {
           "describe": "gate 1 supplemental — 74HC14 Schmitt inverter: a genuinely observed propagation delay",
           "name": "the digital commit lands measurably AFTER 1a crosses the Schmitt threshold — neither immediate (0ns) nor absurdly late (us-scale)",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "voltage_source",
             "resistor",
             "capacitor",
             "74hc14"
           ],
-          "reason": "Review finding 15: the pre-existing 74hc14 prop_delay_ns=15 case (wave2-combinational.test.ts) loads with the input already at its final level, so its load-time settle (zero delay) resolves before any delay could be observed. A live RELOAD-based transition (the mechanism wave2-sequential.test.ts's 74HC74 edge tests use) is not usable either: a core reload re-runs decision 8's zero-delay t=0 settle with no per-id carry-forward yet (W2 scope — the same reason this file's own \"Schmitt commit semantics\"/prop_delay=35ns \"not-yet\" cases above are not portable), so the new input would commit with NO delay on the core only. This case instead feeds 1a from a plain RC network already present at load time — a genuine continuous analog crossing during ordinary step()s, with no second load() anywhere (the same mechanism fixture 19's relaxation oscillator uses) — and dynamically locates both the analog crossing and the digital commit, asserting the gap between them is bounded to the tens-of-ns ballpark the 15ns catalog value lives in, ruling out both \"skipped entirely\" and \"some unrelated us-scale mechanism\"."
+          "reason": "Behaviour differs by design and is documented (R167 phase 2, ruled core only; R180 option A). The case dates the commit against 1a > 3.0 V, which is 13.9 ns after the VT+ crossing on its RC ramp. Classic waits the catalog's 15 ns and passes; the core honours the datasheet figure in src/parts/datasheet-delays.ts (74HC14 12 ns typical at 4.5 V, TI SCLS085L p6, DLY2b), so its commit lands 12.0 ns after the VT+ crossing, before that proxy. Core-side counterpart, stricter: test/core/r167-divergence-delays.test.ts (commit minus the analytic crossing within [12, 13) ns).",
+          "disposition": "classic-internal"
         }
       ]
     },
