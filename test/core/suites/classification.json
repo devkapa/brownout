@@ -36399,6 +36399,121 @@
           ]
         }
       ]
+    },
+    {
+      "file": "test/host/decline-routing.test.ts",
+      "cases": [
+        {
+          "describe": "a board of core kinds alone",
+          "name": "runs on the core under auto and core, and on classic by default",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "one declined part sends the whole board to classic",
+          "name": "core kinds plus one <kind>: the whole board runs on classic, told only by engineFallbackReasons",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine",
+          "count": 3
+        },
+        {
+          "describe": "one declined part sends the whole board to classic",
+          "name": "the analyses' default (auto) runs it on classic and says so; an explicit core throws",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "topology declines (the Rust load, code -3)",
+          "name": "two ideal sources in parallel: classic, topology reason",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "topology declines (the Rust load, code -3)",
+          "name": "a source that reaches no datum: classic, topology reason",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "compile-time declines",
+          "name": "an IC whose declared pins are not its kind's: classic, topology:ic-pins",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "compile-time declines",
+          "name": "a duplicated component id: classic, malformed:<id>:duplicate-id",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "a kind neither engine knows",
+          "name": "loads on classic as an inert part on every engine choice, told only by engineFallbackReasons",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "every catalog kind, on its own beside core kinds",
+          "name": "<kind>: runs on auto and core wherever it runs on the default engine",
+          "status": "classic-only",
+          "kinds": [
+            "capacitor",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine (engine: \"classic\" | \"core\" | \"auto\"); DECLINE1 pins what each choice gives on a board the core declines, so aliasing SimEngine would test the adapter, not the host.",
+          "disposition": "host-selects-engine",
+          "count": 95
+        }
+      ]
     }
   ]
 }
