@@ -1545,3 +1545,44 @@ fn stepped_555_on_a_cell_high_phase_error_is_not_first_order_in_the_step() {
         assert!(first.abs() < 0.15e-9, "{name}: an OUT-high error first order in the step: {:+.3} ns at 10 us", first * 1e9);
     }
 }
+
+/// GATE3L: fixture 79 (`79-battery-555-monostable-button`), compiled (5 V cell,
+/// 2 ohm; cdec 22 uF, device 1, across the rail, node 1; a 555 monostable,
+/// R 100 kohm, C 1 uF, TRIG held up by 1 kohm, OUT into 1 kohm).
+const P79: &[f64] = &[1112490801.0, 3.0, 6.0, 12.0, 3.0, 1.0, 0.0, 5.0, 25.0, 7.0, 0.0, 1.0, 0.0, 20.0, 1.0, 2.0, 1.0, 0.0, 350104658.0, 3585718484.0, 0.0, 0.0, 1332659326.0, 1192844608.0, 9.0, 1.0, 2.0, 1.0, 0.5, 2.0, 0.05, 1.0, 1.0, 0.0, 5.0, 2.0, 0.0, 0.0, 1.0, 5.0, 3.0, 2.0, 2.0, 1.0, 0.0, 1731667923.0, 498246009.0, 0.0, 0.0, 3980015964.0, 2145395718.0, 3.0, 2.2e-05, 0.0, 0.0, 0.0, 40.0, 3.0, 8.0, 1.0, 0.0, 2704479849.0, 2384089727.0, 0.0, 0.0, 2806278396.0, 2074249638.0, 4.0, 0.0, 2705465587.0, 1408269849.0, 5.0, 0.0, 2671763254.0, 3054086136.0, 1.0, 0.0, 2840672277.0, 2641985739.0, 2.0, 0.0, 525213760.0, 4104203690.0, 3.0, 0.0, 692842855.0, 3745676589.0, 3.0, 0.0, 659140522.0, 1736052716.0, 13.0, 4.5, 16.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 4.0, 2.0, 2.0, 0.0, 1683608697.0, 2707765711.0, 0.0, 0.0, 1649612174.0, 3902657744.0, 3.0, 1e-08, 0.0, 0.0, 0.0, 1.0, 5.0, 2.0, 1.0, 0.0, 276867468.0, 955444982.0, 3.0, 0.0, 176054659.0, 1426200233.0, 1.0, 100000.0, 0.0, 3.0, 6.0, 2.0, 3.0, 0.0, 274301427.0, 1215391513.0, 0.0, 0.0, 375114236.0, 1881371302.0, 3.0, 1e-06, 0.0, 0.0, 0.0, 1.0, 7.0, 2.0, 1.0, 0.0, 2522506028.0, 3014457494.0, 4.0, 0.0, 2421693219.0, 163330761.0, 1.0, 1000.0, 0.0, 5.0, 8.0, 2.0, 4.0, 0.0, 2473765736.0, 544629522.0, 0.0, 0.0, 493859599.0, 493096789.0, 1.0, 0.0, 0.0, 1.0, 9.0, 2.0, 5.0, 0.0, 899472740.0, 4096629646.0, 0.0, 0.0, 798659931.0, 1220839233.0, 1.0, 1000.0, 0.0, 90.0, 5.0, 0.0, 3.0, 4.0, 0.25, 100000.0, 0.0, 90.0, 7.0, 0.0, 3.0, 6.0, 0.25, 1000.0, 0.0, 90.0, 9.0, 0.0, 3.0, 8.0, 0.25, 1000.0, 0.0, 1112490801.0];
+
+#[test]
+#[ignore = "GATE3L: release blocker 12 (board 79), a fault of its own, not C2 / blocker 1: the R124 segment holds the cell's EMF; not fixed yet"]
+fn a_cell_rail_capacitor_reads_c_du_dt_while_the_cell_drains_quietly() {
+    // Board 79 between its pulses (OUT low, the timing capacitor held empty):
+    // the rail falls only as the cell's EMF follows its SoC, 1.146e-7 V per
+    // 1/60 s stop, a straight line (the 555's ~5 mA idle draw on a 1 Ah, 2 ohm
+    // cell), so C dV/dt is the chord's 22 uF x -6.88e-6 V/s = -1.513e-10 A
+    // (the fine reference -1.427e-10, GATE3K's dump-79-cdec.log). The R124
+    // segment of the rail holds E at the solve's SoC: each stop's solve bills
+    // the drain, E steps by the drift, the asymptote with it, and the new
+    // segment relaxes over r C = 44 us; the capacitor's published current is
+    // the segment's slope at its start, C k (u_inf - u0) = dE / r =
+    // -5.731e-8 A (57 A0) at every stop, -2.29e-8 under forceStepped
+    // (blocker 6's figure). Its node voltage is right to 1e-9 V: the jump
+    // has relaxed by the next stop. Base 6d6d615 read R165's end slope with
+    // the drain's dE/dt, 1.5e-10.
+    for force in [false, true] {
+        let mut p = Program::parse(P79).unwrap();
+        p.options.force_stepped = force;
+        let mut e = Engine::load(&p).unwrap();
+        let h = 1.0 / 60.0;
+        let mut prev = 0.0;
+        for k in 1..=12 {
+            e.advance(k as f64 * h).unwrap();
+            let u = e.voltages()[1];
+            if k >= 9 {
+                let want = 22e-6 * (u - prev) / h;
+                let got = e.currents()[1];
+                let w0 = (got - want).abs() / (1e-9 + 1e-3 * want.abs());
+                assert!(w0 <= 1.0, "forceStepped {force}, t {:.4}: I(cdec) {got:e} against C dV/dt {want:e}: {w0:.2} A0", k as f64 * h);
+            }
+            prev = u;
+        }
+    }
+}
