@@ -10,15 +10,23 @@
  * durationS (or --seconds), its phases applied at their times on both (the core through setParams, classic through
  * load() of the changed circuit, which keeps its boards and element state) and its `serialIn` typed into U1 on both.
  *
- * THE JUDGE (R172 (iv): classic is the reference, its one-step MCU lag excepted). Classic stamps each step with the
- * drive state the previous step left, so a board edge shows one classic step late: core step k is held against
- * classic step k+1 (and classic runs one step more). Then, per board:
+ * THE JUDGE (R172 (iv): classic is the reference, its one-step MCU lag excepted). GATE3L (coordinator ruling): both
+ * engines are compared at the SAME step, core step k against classic step k (classic runs one step more). Where
+ * classic's recorded lag ("drives at most one step late; a servo's load switch can follow one step after that")
+ * makes a reading differ, the case is listed with its reason and the core is checked against the physical step:
+ *   - a frame outside W0 (or a logic level apart) whose every net and current is within W0 of classic's frame k + 1
+ *     (the step classic shows the core's step at) is a recorded-lag frame, counted and listed, not compared at k;
+ *   - a servo decode that differs at k and equals classic's at k + 1 likewise;
+ *   - every edge off the same step is listed with classic's own drive step (its pin event's cycle against its
+ *     step boundaries, `physicalSteps`): the core's step, or a later one where the two instruction streams drove
+ *     at different cycles, and how many steps after its drive classic shows it.
+ * No bound is wider than before; the frames that are neither go through the rules below. Per board:
  *   - every net voltage within W0 (100 uV + 1e-3 |v|) and every element current within 1 nA + 1e-3 |i|, over the
  *     aligned frames; a frame where some net sits a logic level (1 V) apart is skipped and counted (an input-answering
  *     edge can land in the same step on both, boards-classic.test.ts), and the skipped frames must stay within two
  *     per edge;
- *   - every board-pin net's 2.5 V crossings: the same number, each within one classic step of the aligned one
- *     (classic index - core index in {0, 1, 2});
+ *   - every board-pin net's 2.5 V crossings: the same number, classic index - core index in {0, 1, 2} (the window
+ *     kept from the one-step-lag judge; aligned is 0 now, and every edge off 0 is listed as above);
  *   - the serial output text and the bus events (without their time: `t` and `cycle`) equal, each event's time within
  *     2 h (a sketch that polls a changing input runs at a phase a few cycles apart on the two engines: the core reads
  *     at the read's own cycle, classic at its step boundary);
@@ -29,7 +37,7 @@
  *     the instant the move starts or arrives, classic on a later step: two steps apart, aligned one) are skipped
  *     for levels and currents as at a logic edge, and counted apart: at most four per switch, the same number of
  *     switches on both engines, each core switch zero to two steps before classic's.
- * IDENTICAL: every aligned reading bit-equal and every edge exactly one step later; AGREES: all of the above within
+ * IDENTICAL: every reading bit-equal at the same step, every edge at the same step, no recorded-lag case; AGREES: all of the above within
  * bounds; FAIL: anything else (or a load that throws on one engine only). DECLINED: the core declines the circuit
  * (a kind it does not implement; the sidecar's status "core-declined" says so, else a decline FAILs), shown with its
  * message. One line per board, then the timing table (ms of wall time
@@ -70,6 +78,8 @@ const ONLY = argOf("only");
 const SECONDS = argOf("seconds") !== undefined ? Number(argOf("seconds")) : undefined;
 const H = Number(argOf("h") ?? "1e-4");
 const TIMING = !argv.includes("--no-timing");
+// How many of a board's recorded-lag cases its line lists (GATE3L); the count is always printed.
+const LIST_LAG = Number(argOf("list-lag") ?? "3");
 // The overrun excuse's fail-first hook (EDGEIC5d): adds this many cycles to every cycle the core reports, so a board
 // whose core stands one cycle off classic's must FAIL where the excuse would otherwise apply. 0 in every real run.
 const SKEW_CORE_CYCLES = Number(argOf("skew-core-cycles") ?? "0");
@@ -183,6 +193,35 @@ function overrunExcuse(
   return { classicK: out, records };
 }
 
+/**
+ * GATE3L: the steps a pin's drive changed in physically, from classic's pin events (level and cycle): each event in
+ * the first step whose boundary cycle reaches it (`stepEnd[k]`, classic's boundary after step k).
+ */
+/** A board's recorded-lag cases as its line lists them: every case past the one-step lag, then LIST_LAG edges and frames. */
+function listLag(cases: readonly string[]): string {
+  const past = cases.filter((c) => c.includes("PAST"));
+  const edges = cases.filter((c) => !c.includes("PAST") && !c.startsWith("frame")).slice(0, LIST_LAG);
+  const frames = cases.filter((c) => c.startsWith("frame")).slice(0, LIST_LAG);
+  return [...past, ...edges, ...frames].join("; ");
+}
+
+function physicalSteps(events: readonly { k: number; cycle: number; level: 0 | 1 | null }[], stepEnd: readonly number[]): Map<number, 0 | 1 | null> {
+  const at = new Map<number, 0 | 1 | null>();
+  const stepOf = (ev: { k: number; cycle: number }): number => {
+    let j = ev.k;
+    while (j < stepEnd.length - 1 && !(stepEnd[j]! >= ev.cycle)) j++;
+    return j;
+  };
+  let level: 0 | 1 | null = 0;
+  for (let i = 0; i < events.length;) {
+    const j = stepOf(events[i]!);
+    const before: 0 | 1 | null = level;
+    while (i < events.length && stepOf(events[i]!) === j) level = events[i++]!.level;
+    if (level !== before) at.set(j, level);
+  }
+  return at;
+}
+
 function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   const board = circuit0.components.find((c) => c.kind === "arduino_uno" || c.kind === "arduino_nano")!;
   const seconds = SECONDS ?? sidecar.durationS ?? 2;
@@ -221,7 +260,9 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   let bitEqual = true;
   let compared = 0;
   let skipped = 0;
-  let prevCore: Frame | undefined;
+  // GATE3L (coordinator ruling): both engines are judged at the SAME step. Classic's frames are kept one step
+  // further (classic runs steps + 1) so a reading its recorded lag moves can be checked against the step it shows.
+  const classicAt: Frame[] = [];
   // W4AVR-41: the servos (getServoState on both engines). Their frames are judged after the run, once every load
   // switch is known, so a pair can be skipped for a switch on either side of it.
   const servos = circuit0.components.filter((c) => c.kind === "servo").map((c) => ({ id: c.id, maxSpeed: Number(c.params?.maxSpeedDegPerSecond ?? 600) }));
@@ -230,6 +271,7 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
     return st ? { ...st } : undefined;
   });
   const pairs: { k: number; c: Frame; o: Frame }[] = [];
+  const coreAt: Frame[] = [];
   const drain = (side: "classic" | "core", engine: SimEngine | CoreEngine): void => {
     const out = engine.drainSerialOutput();
     serial[side] += out[board.id] ?? "";
@@ -256,6 +298,9 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   const pinEvents = new Map<string, { k: number; cycle: number; level: 0 | 1 | null }[]>();
   for (const pin of drivenPins) pinEvents.set(pin, []);
   const stepCycles = new Map<number, { end: number; classic: number; core?: number }>();
+  // GATE3L: every classic step's boundary cycle, so a lagged edge can be put at its physical step (the step whose
+  // boundary first reaches the cycle of the drive change classic recorded).
+  const stepEnd: number[] = [];
   for (let k = 1; k <= steps + 1; k++) {
     let t0 = performance.now();
     classic.step(H);
@@ -274,20 +319,23 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
       driven.set(ev.pin, ev.level);
     }
     if (overran && mcu) stepCycles.set(k, { end, classic: mcu.cpu.cycles });
+    stepEnd[k] = end;
     const c: Frame = { netV: { ...classic.getNetV() }, elementI: { ...classic.getElementI() }, servos: servos.length ? servoStates(classic) : undefined };
     drain("classic", classic);
     crossings("classic", c.netV, k);
-    if (prevCore) pairs.push({ k, c, o: prevCore });
+    classicAt[k] = c;
     if (k % 1000 === 0 || k === steps + 1) displays.classic.push(JSON.stringify(classic.getDisplayState()));
     if (k > steps) break;
     t0 = performance.now();
     core.advance(k * H);
     tCore += performance.now() - t0;
-    prevCore = { netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, servos: servos.length ? servoStates(core) : undefined };
+    const o: Frame = { netV: { ...core.getNetV() }, elementI: { ...core.getElementI() }, servos: servos.length ? servoStates(core) : undefined };
+    coreAt[k] = o;
+    pairs.push({ k, c, o });
     const sc = stepCycles.get(k);
     if (sc) sc.core = (core.mcuDebugSnapshot(board.id)?.cycles ?? NaN) + SKEW_CORE_CYCLES;
     drain("core", core);
-    crossings("core", prevCore.netV, k);
+    crossings("core", o.netV, k);
     if ((k + 1) % 1000 === 0 || k === steps) displays.core.push(JSON.stringify(core.getDisplayState()));
     for (const item of work.get(k) ?? []) {
       if (item.set) {
@@ -301,9 +349,26 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
       }
     }
   }
-  // The servos' load switches (a change of loadResistance from the step before), per servo, on each engine, as
-  // classic step numbers (a core frame is paired with the classic step after it).
+  // The servos' load switches (a change of loadResistance from the step before), per servo, on each engine, as step
+  // numbers (GATE3L: a core frame is paired with the classic frame of the same step).
   const problems: string[] = [];
+  // GATE3L, classic's recorded lag (R172 (iv): "drives at most one step late; a servo's load switch can follow one
+  // step after that"): a same-step reading that differs is checked against the step classic shows it at, the core
+  // at k against classic at k + 1, within the SAME bounds (W0, the servo's equal decode). Each such case is listed.
+  const lagCases: string[] = [];
+  let lagFrames = 0;
+  let lagServo = 0;
+  const frameOut = (o: Frame, c: Frame): string | undefined => {
+    for (const [net, want] of Object.entries(c.netV)) {
+      const got = o.netV[net] ?? NaN;
+      if (!(w0V(got, want) <= 1)) return `${net} core ${got} classic ${want}`;
+    }
+    for (const [id, want] of Object.entries(c.elementI)) {
+      const got = o.elementI[id] ?? NaN;
+      if (!(w0I(got, want) <= 1)) return `I(${id}) core ${got} classic ${want}`;
+    }
+    return undefined;
+  };
   const near = new Set<number>();
   let servoSwitches = 0;
   let worstAngle = 0;
@@ -311,7 +376,7 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
     const at = { classic: [] as number[], core: [] as number[] };
     for (let p = 1; p < pairs.length; p++) {
       if (pairs[p]!.c.servos?.[n]?.loadResistance !== pairs[p - 1]!.c.servos?.[n]?.loadResistance) at.classic.push(pairs[p]!.k);
-      if (pairs[p]!.o.servos?.[n]?.loadResistance !== pairs[p - 1]!.o.servos?.[n]?.loadResistance) at.core.push(pairs[p]!.k - 1);
+      if (pairs[p]!.o.servos?.[n]?.loadResistance !== pairs[p - 1]!.o.servos?.[n]?.loadResistance) at.core.push(pairs[p]!.k);
     }
     servoSwitches += at.classic.length;
     if (at.core.length !== at.classic.length) problems.push(`${sv.id} load switches core ${at.core.length} classic ${at.classic.length}`);
@@ -319,17 +384,24 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
       const lead = at.classic[i]! - kc;
       if (lead < 0 || lead > 2) problems.push(`${sv.id} load switch ${i} at ${(kc * H).toFixed(4)} s: classic ${lead} steps later`);
     });
-    for (const s of [...at.classic, ...at.core.map((x) => x + 1)]) for (const d of [-1, 0, 1]) near.add(s + d);
+    for (const s of [...at.classic, ...at.core]) for (const d of [-1, 0, 1]) near.add(s + d);
     for (const { k, c, o } of pairs) {
       const want = c.servos?.[n];
       const got = o.servos?.[n];
       if (!want || !got) {
-        if (!!want !== !!got && problems.length < 8) problems.push(`${sv.id} state at t=${((k - 1) * H).toFixed(4)}: core ${!!got} classic ${!!want}`);
+        if (!!want !== !!got && problems.length < 8) problems.push(`${sv.id} state at t=${(k * H).toFixed(4)}: core ${!!got} classic ${!!want}`);
         continue;
       }
       const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9 || (Number.isNaN(a) && Number.isNaN(b));
-      if ((!same(got.pulseMs, want.pulseMs) || !same(got.targetAngle, want.targetAngle) || got.powered !== want.powered) && problems.length < 8) {
-        problems.push(`${sv.id} at t=${((k - 1) * H).toFixed(4)}: core pulse ${got.pulseMs} target ${got.targetAngle} powered ${got.powered}, classic ${want.pulseMs} ${want.targetAngle} ${want.powered}`);
+      const decoded = (g: ServoEngineState, w: ServoEngineState) => same(g.pulseMs, w.pulseMs) && same(g.targetAngle, w.targetAngle) && g.powered === w.powered;
+      if (!decoded(got, want)) {
+        const next = classicAt[k + 1]?.servos?.[n];
+        if (next && decoded(got, next)) {
+          lagServo++;
+          lagCases.push(`${sv.id} decode at t=${(k * H).toFixed(4)}: core pulse ${got.pulseMs} target ${got.targetAngle}, classic ${want.pulseMs} ${want.targetAngle}, classic at k+1 equal (classic's one-step lag)`);
+        } else if (problems.length < 8) {
+          problems.push(`${sv.id} at t=${(k * H).toFixed(4)}: core pulse ${got.pulseMs} target ${got.targetAngle} powered ${got.powered}, classic ${want.pulseMs} ${want.targetAngle} ${want.powered}`);
+        }
       }
       worstAngle = Math.max(worstAngle, Math.abs(got.angle - want.angle));
     }
@@ -341,6 +413,16 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
       servoSkipped++;
       continue;
     }
+    const out = frameOut(o, c);
+    if (out !== undefined) {
+      // Classic's recorded lag: the core at k against classic at k + 1, every net and current within W0.
+      const next = classicAt[k + 1];
+      if (next && frameOut(o, next) === undefined) {
+        lagFrames++;
+        lagCases.push(`frame t=${(k * H).toFixed(4)}: ${out}; core = classic at k+1 within W0`);
+        continue;
+      }
+    }
     if (Object.entries(c.netV).some(([net, want]) => Math.abs((o.netV[net] ?? NaN) - want) > 1)) {
       skipped++;
       continue;
@@ -350,21 +432,26 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
       const got = o.netV[net]!;
       if (!Object.is(got, want)) bitEqual = false;
       const r = w0V(got, want);
-      if (!(r <= worstV)) [worstV, whereV] = [r, `t=${((k - 1) * H).toFixed(4)} ${net}: core ${got} classic ${want}`];
+      if (!(r <= worstV)) [worstV, whereV] = [r, `t=${(k * H).toFixed(4)} ${net}: core ${got} classic ${want}`];
     }
     for (const [id, want] of Object.entries(c.elementI)) {
       const got = o.elementI[id]!;
       if (!Object.is(got, want)) bitEqual = false;
       const r = w0I(got, want);
-      if (!(r <= worstI)) [worstI, whereI] = [r, `t=${((k - 1) * H).toFixed(4)} I(${id}): core ${got} classic ${want}`];
+      if (!(r <= worstI)) [worstI, whereI] = [r, `t=${(k * H).toFixed(4)} I(${id}): core ${got} classic ${want}`];
     }
   }
-  // A switch skips the pair before and after it on each engine, the two two steps apart (aligned one): four pairs.
+  // A switch skips the pair before and after it on each engine, at most two steps apart: at most four pairs here
+  // (the bound kept from the one-step-lag judge; GATE3L lists any frame past it as classic's lag or fails it).
   if (servoSkipped > 4 * servoSwitches) problems.push(`${servoSkipped} frames skipped at ${servoSwitches} servo load switches`);
   // The edges, the serial text, the bus events and the displays.
   let edgeCount = 0;
   let worstLag = 0;
-  let allLagOne = true;
+  let allLagZero = true;
+  // GATE3L: of the lagged edges, how many classic drove in the core's own step, and how many classic shows more than
+  // one step after its own drive.
+  let coreAtPhysical = 0;
+  let classicPastLag = 0;
   const overrunLag: string[] = [];
   const edgeProblems = (pin: string, coreK: number[], classicK: number[]): string[] => {
     if (coreK.length !== classicK.length) {
@@ -393,10 +480,25 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
       classicK = excused.classicK;
       overrunLag.push(...excused.records);
     }
+    const physical = [...physicalSteps(pinEvents.get(pin) ?? [], stepEnd)].sort((x, y) => x[0] - y[0]);
     classicK.forEach((kc, i) => {
       const lag = kc - e.core[i]!;
-      if (lag !== 1) allLagOne = false;
-      if (Math.abs(lag - 1) > worstLag) worstLag = Math.abs(lag - 1);
+      if (lag !== 0) {
+        allLagZero = false;
+        // The physical step, from classic's own drive change (its cycle against its step boundaries): the latest one
+        // the same way at or before classic's crossing. Where it is the core's step, the core shows the edge at the physical step
+        // and classic `shown` steps after it; where it is later, the two instruction streams drove at different
+        // cycles (a polled input or millis() loop phase), and classic's lag is still `shown` after its own drive.
+        // Edge i rises when i is even (every net starts low); a drive to hi-Z (null) matches either way.
+        const j = physical.filter(([x, lv]) => x <= kc && (lv === null || lv === (i % 2 === 0 ? 1 : 0))).pop()?.[0];
+        const shown = j === undefined ? NaN : kc - j;
+        const where = j === undefined ? "no drive change of classic's (an input pin)"
+          : `classic drives in step ${j} (${j === e.core[i]! ? "the core's step" : `${j - e.core[i]!} after the core's`}) and shows it ${shown} later${shown > 1 ? " (PAST its recorded one-step lag)" : ""}`;
+        if (shown > 1) classicPastLag++;
+        if (j === e.core[i]!) coreAtPhysical++;
+        lagCases.push(`${pin} edge ${i} at ${(e.core[i]! * H).toFixed(4)} s: classic ${lag} step(s) later; ${where}`);
+      }
+      if (Math.abs(lag) > worstLag) worstLag = Math.abs(lag);
     });
   }
   if (serial.core !== serial.classic) problems.push(`serial core ${JSON.stringify(serial.core.slice(0, 60))} classic ${JSON.stringify(serial.classic.slice(0, 60))}`);
@@ -415,9 +517,10 @@ function judge(name: string, circuit0: SimCircuit, sidecar: Sidecar): Result {
   if (worstI > 1) problems.push(`I ${worstI.toFixed(2)} W0 (${whereI})`);
   const allowance = Math.max(edgeCount, drivenEdges);
   if (skipped > 2 * allowance + 2) problems.push(`${skipped} frames a logic level apart (edges ${edgeCount}, driven ${drivenEdges})`);
-  const verdict = problems.length > 0 ? "FAIL" : overrunLag.length === 0 && bitEqual && allLagOne && skipped === 0 && servoSkipped === 0 && worstAngle === 0 && worstBusDt === 0 ? "IDENTICAL" : "AGREES";
-  const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step off the lag), driven ${drivenEdges}, skipped ${skipped}/${compared + skipped}, serial ${serial.core.length} B, bus ${bus.core.length} (dt ${(worstBusDt * 1e6).toFixed(1)} us), displays ${displays.core.length}${servos.length ? `, servo switches ${servoSwitches} (skipped ${servoSkipped}), shaft ${worstAngle.toFixed(4)} deg` : ""}`;
-  const lagNote = overrunLag.length ? ` | R172 lag, classic's overrun: ${overrunLag.length} edge(s): ${overrunLag.slice(0, 3).join("; ")}` : "";
+  const verdict = problems.length > 0 ? "FAIL" : overrunLag.length === 0 && lagCases.length === 0 && bitEqual && allLagZero && skipped === 0 && servoSkipped === 0 && worstAngle === 0 && worstBusDt === 0 ? "IDENTICAL" : "AGREES";
+  const figures = `V ${worstV.toFixed(3)} W0, I ${worstI.toFixed(3)} W0, edges ${edgeCount} (worst ${worstLag} step(s) apart), driven ${drivenEdges}, skipped ${skipped}/${compared + skipped}, serial ${serial.core.length} B, bus ${bus.core.length} (dt ${(worstBusDt * 1e6).toFixed(1)} us), displays ${displays.core.length}${servos.length ? `, servo switches ${servoSwitches} (skipped ${servoSkipped}), shaft ${worstAngle.toFixed(4)} deg` : ""}`;
+  const lagNote = (overrunLag.length ? ` | R172 lag, classic's overrun: ${overrunLag.length} edge(s): ${overrunLag.slice(0, 3).join("; ")}` : "")
+    + (lagCases.length ? ` | classic's recorded lag: ${lagCases.length} case(s) (${lagFrames} frame(s), ${lagServo} servo decode(s), ${lagCases.length - lagFrames - lagServo} edge(s): ${coreAtPhysical} at classic's drive step, ${classicPastLag} shown past one step): ${listLag(lagCases)}` : "");
   const detail = verdict === "FAIL" ? `${problems.slice(0, 4).join("; ")} | ${figures}` : `${figures}${worstV > 0 ? ` | worst V ${whereV}` : ""}${lagNote}`;
   const result: Result = { name, board: board.kind, verdict, detail, classicMs: tClassic / seconds, coreMs: tCore / seconds };
   if (TIMING) {
