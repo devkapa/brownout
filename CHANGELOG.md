@@ -1,5 +1,59 @@
 # brownout
 
+## 0.10.0
+
+### Minor Changes
+
+- 0640716: Circuits with a loop of logic gates now start. An SR latch built from a 74LS00, a pair of cross-coupled inverters or a NOR latch used to leave the clock at 0; it now powers up on one fixed, documented side and sets, resets and holds. A loop with no stable state (an inverter fed back to itself, a ring of three) reads as its average voltage and raises the new `gate_loop_oscillation` warning with the frequency its gate delays give, and the rest of the circuit keeps running.
+- 89141e7: An Uno, Nano or Pico program that drives a pin and then reads one now reads the circuit as the drive left it. The board
+  used to sample its inputs once per engine step, so a button matrix or keypad scanned with no wait named the wrong
+  button, a pull-up read low just after it was turned on, and `analogRead` just after a `digitalWrite` returned the
+  voltage from before it. Such a read now solves the circuit up to its own cycle first, line capacitance and gate delays
+  included, whatever the step size. On wiring that remembers (capacitors, gates, counters) the step is solved again with
+  each drive at the moment the program made it, so a counter clocked through a gate no longer misses clocks,
+  and a circuit whose transistors switch each other over in that step gets through it a second time. Programs that
+  do not read what they drive run as before, and circuits with no board are untouched. A core can opt in through
+  `MicrocontrollerCore.setStepPinSync`.
+- 8f120b0: Latches, flip-flops, counters, registers, the 555, RAM, the HD44780 and the MAX7219 now forget what they held when their supply is lost during a run, and power up as they do in a new circuit. A sag that stops short of that, such as a 5 V rail pulled to 4 V by a motor, clears nothing. They used to come back exactly as they were even from 0 V. EEPROMs keep their contents.
+
+### Patch Changes
+
+- a76fa25: A chip on a wire with a capacitor counts each edge an Uno, Nano or Pico makes there once. A 74HC74 whose CLK had even 10 pF on it could toggle twice for one pulse: once when the board drove the wire, and again when the wire was seen to rise. Its edges are now found where the wire crosses the chip's threshold, so a pulse too short to charge the capacitor counts as none, a data line that lags its clock shifts in the bit it still holds, and a 74HC595, an HD44780 or a MAX7219 behind an RC filter sees what gets through. It covers every part that remembers (an inductor, a transistor's gate) and wires from one chip to the next. A board that clocks a chip this way takes more solves, about seven for each edge. A board with no such wire keeps the same results at the same cost.
+- c27bac2: On the classic engine, a CD4017 counts a slow clock edge that the circuit makes once. Its CLOCK input has a Schmitt trigger on the real chip (TI SCHS027: unlimited clock rise and fall times), but the engine read it as a plain input, whose level between VIL and VIH is redrawn every 10 ms, so a clock slowed by an RC or a slow ramp could count one pulse two or more times. CLOCK now rises at 0.58 and re-arms at 0.38 of the supply and holds its level in between. TI publishes no thresholds for the CD4017; these are the typical ones of its CD40106B Schmitt inverter, in the catalog as `v_t_plus` and `v_t_minus`. A host with its own part catalog should add the same two values (2.9 and 1.9); without them the engine uses 2.7 and 1.6 at the nominal supply. Fast clocks that swing past VIL and VIH (0.3 and 0.7 of the supply) count exactly as before; a clock that stops between them, such as 3.3 V logic into a 5 V CD4017, is now read by these thresholds instead of at random. Not changed: a board pin wired straight to CLOCK with a capacitor on the same wire can still count more than once, and the Rust/WASM core still reads CLOCK as a plain input.
+- 3087190: A clocked chip fed by a chip that an Uno, Nano or Pico clocks no longer counts one edge twice. A 74HC74 clocked by a 74LS161's QA toggled twice when a parallel load or a count raised QA, and could toggle when QA fell; ripple counters, ripple carries, shift registers that clock or load another chip, clears released by another chip, and an EEPROM's /WE behind a 74HC595 had the same fault. Circuits with no board, and boards with no such chain, keep identical results.
+- 48fdfcd: Fixed-step runs (`HeadlessRunner` with `adaptive: false`, the analysis runners and SPICE `.tran`) divide a step the engine cannot solve whole instead of giving up on it, so a two-transistor blinker now runs in them too. Samples stay on the caller's grid, `maxSteps` still counts grid steps, and a run whose steps all converge is unchanged. When no step size works, `HeadlessRunner` now stops at once with `hitMinStep` set; before, it retried the same step until `maxSteps` and reported `hitStepCap`. An analysis point rejected after part of it was solved is rolled back as before, except on a board with a microcontroller, whose processor cannot be: there the engine stays at the last instant solved.
+- 1e97ce8: A second supply that nothing really ties to the first no longer stops the clock. An MCU board on its own USB supply, wired to nothing else in the circuit, now has its 0 V reference at its GND; before, the reference could land on an unconnected input, the board's rails floated by volts, and logic on them could keep every step from converging. The same now holds for a supply joined to the rest only by a path that does not conduct (two boards that share a signal wire but no ground, a ground wired through an open button): when a step fails, such a supply is held where it was for as long as nothing conducts. Circuits whose supplies share one ground give the same results as before.
+- 23c5b63: The engine and its hosts now agree on which failed step is the last one. `HeadlessRunner` gives up on a failed step of up to 1.01 × 10 ns, but the engine held an unpowerable chip off only in steps of 10 ns or less, so a step between the two could stop the clock on a 555 or logic chip powering up. The limit is exported from `brownout/host` as `HOST_MIN_STEP_S` and `isAtHostFloor(h)`, for other step loops to use.
+- 2ba01e3: A two-transistor blinker or latch now starts when the board also has a digital chip on a supply of its own. Before, with the two grounds joined through 1 kΩ or more, or with the second supply too weak to run its chip, both transistors could rest half on for ever. A chip whose gates are wired to the pair could cause it with one supply too. A board without such a pair runs exactly as before, unless a step fails at the 10 ns floor, where the engine now gets some boards with a transistor and a digital chip going again that used to stop.
+- 7fcc17d: The Pico's four DMA pacing timers now run at X/Y of the system clock, as the RP2040 datasheet has it, so samples paced by
+  one play at the right speed. They ran at Y/X, which for any audio rate meant all at once.
+- 0dec142: A Pico pin interrupt now fires once for each edge. `Pin.irq(handler, Pin.IRQ_RISING)` on a pin that was simply held high
+  ran the handler again on every engine step, and a held low pin did the same for `IRQ_FALLING`; a five-pulse signal could
+  count hundreds. Turning on a pull-up just before the interrupt no longer counts as an edge, a level interrupt on a low
+  pin is raised from the start, and a pin the program drives reads back the level it drives, so
+  `led.value(not led.value())` toggles. On any board, a pin reading a 74HC165 the program clocks
+  no longer sees a false pair of edges after each change, and a PIO program waiting for that pin no longer overflows the
+  stack.
+- a3ae7e4: DMA paced by a Pico PWM slice now makes one transfer at each wrap, which is how a Pico plays sampled audio. Everything
+  after the first wrap was sent at once, so only the last sample was heard. A sleeping Pico no longer stops for good when an
+  edge that arrives between two steps wraps a slice that a DMA channel waits for.
+- 440d272: A Pico PWM slice can now count what is on its B pin. A slice set to count rising or falling edges, or to run while the
+  pin is high, never saw its input, so frequency counters, tachometers and pulse width or duty cycle meters built on one
+  read 0 or a stray number. Edge counts are divided by DIV, wrap at TOP, raise the wrap interrupt and drive the A output,
+  a gated slice keeps its part-counts from pulse to pulse, and only pins given to the PWM are heard. A slice that is
+  switched off no longer starts counting when its divider is set. Every edge the Pico makes itself is counted, whatever
+  the step size; a signal from elsewhere in the circuit is still sampled once per engine step.
+- f76149e: Pico PWM outputs and phase-correct mode now follow the RP2040 datasheet. A phase-correct slice whose TOP is 0 no longer
+  hangs the simulation. The output of a free-running phase-correct slice goes high while its count is below CC (it never
+  did), a phase-correct period is 2 x (TOP + 1) counts, and it raises one wrap interrupt. A free-running output is right from
+  the moment its slice is switched on, where it was low until the first wrap, and follows a write to the counter or to the
+  inversion bits at once. A gated slice no longer loses a wrap that is due as its gate closes. The EN register reads back,
+  so an atomic write that starts one slice no longer stops the others.
+- 411c2a3: An Arduino Uno, Nano or Pico reads its pins against its own GND. `digitalRead` and `analogRead` took a pin's voltage above the circuit's 0 V reference, so a board whose GND is not that reference (one on USB beside a battery with no shared ground, one stacked on a battery, one with resistance in its ground wire) read levels and voltages that were off by the difference. Boards whose GND is the circuit's reference read exactly as before.
+- 383e8b3: A latch built from two transistors keeps the side a button set after the button is let go, and pressing any button no longer flips a running two-transistor blinker over. Each press reloads the circuit, which used to solve these pairs from zero volts and put a latch back on the side it powers up on. They now go on from the voltages they had. Boards without such a pair load exactly as before.
+- 8a5f95f: In trapezoidal mode, a chip that an Uno, Nano or Pico clocks through a wire with a capacitor counts each pulse once. A 74LS161 with 1 nF on its clock could count 10 pulses of 14: the solve that starts each edge can be 1 ns long, and the trapezoidal rule then swung the wire between about 0 and 10 V. The solves placed at a board's edges now use backward Euler. The default mode is unchanged. In trapezoidal mode a circuit that should ring loses energy faster beside a board that keeps driving such a wire, or one its program reads back: a 503 Hz LC tank that starts at 2.0 V had 0.76 V left after 20 ms, against 1.90 V before.
+- 56ce41a: Circuits whose transistors switch each other over now run on the classic engine: the two-transistor blinker, the monostable and the resistor-coupled latch, with NPN, PNP or MOSFET transistors. Before, a blinker with matched halves sat for ever with both transistors half on, and with any mismatch the clock stopped at the first flip. Matched halves now start by themselves, the same way round every time, and a mismatched pair falls to the side its parts take it to. Periods are within 0.5 % of ngspice at the default step sizes (0.9 % with MOSFETs). Pairs are found in the wiring (the limits are in docs/physics-model-boundaries.md), so boards without one step exactly as before, unless a step fails at the 10 ns floor: with a transistor on the board the engine then looks for where the circuit jumps to before it gives up.
+
 ## 0.9.0
 
 ### Minor Changes
