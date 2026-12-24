@@ -63,6 +63,7 @@ import { compileShiftIc, SHIFT_LIVE_PARAM_SPECS } from "./shift.js";
 import { compileCounterIc, COUNTERS_LIVE_PARAM_SPECS } from "./counters.js";
 import { compileDecoderIc, DECODER_LIVE_PARAM_SPECS } from "./decoder.js";
 import { compileSlowRecords, slowPhysicsDeclines } from "./thermal.js";
+import { snapLoopDecline } from "./snap-loops.js";
 import type { ThermalDeviceProfile } from "../../sim/thermal-physics.js";
 import {
   compileBatteryPack,
@@ -404,6 +405,10 @@ export function compileCircuit(
   for (const componentId of duplicateComponentIds(circuit)) {
     reasons.add(`malformed:${componentId}:duplicate-id`);
   }
+  // SNAPDECL1: transistors that switch each other over need classic's balance test and snap-over march, which the
+  // core has not built; decline them in every mode rather than rest on the balance point (compile/snap-loops.ts).
+  const snapLoop = snapLoopDecline(circuit, built.nets);
+  if (snapLoop !== null) reasons.add(snapLoop);
 
   const rawAmbientC = circuit.environment?.temperatureC;
   const ambientC = rawAmbientC === undefined ? AMBIENT_DEFAULT_C : rawAmbientC;

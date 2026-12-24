@@ -2,16 +2,13 @@
  * The boards of test/sim/engine/floating-supply-transistors.test.ts (a transistor pair in a circuit with a supply that
  * nothing joins to the first) on the core, by the public host only.
  *
- * Those boards are declined: the open button joins bat1 to the inverter chain on bat2, so one section holds both
- * batteries' hub rails beside transistors and a chip, which the joint rail solve does not build (W3-H stage 2), and so
- * are their twins with the grounds joined through 1 Mohm. A host asked for the core or for either engine runs them on
- * classic and says why, so on the core they are classic-only cases.
- *
- * Boards the core does run, two batteries with no common return (no button), show what classic's fix was about: the
- * floating supply changes nothing on the core. Its readings there equal the grounded one-battery board's. What the
- * core does not do, on either board, is switch the pair over: it rests on the balance point and the blinker never
- * starts. That is classic's other remedy (the unstable balance and the snap-over march), which the core has not built;
- * transistor-blinker.test.ts's cases are "not-yet" in classification.json for it.
+ * Every board here is declined at compile (SNAPDECL1): its pair switches each other over, which needs classic's
+ * balance test and snap-over march (56ce41a3), not built on the core (compile/snap-loops.ts,
+ * `topology:transistor-snap-loop:q1+q2`). Before that decline, 355cb057's boards (the open button joins bat1 to the
+ * inverter chain on bat2) were declined by the Rust load for the joint hub rail (W3-H stage 2), and the core ran the
+ * boards without the button: there the floating supply changed nothing (readings equal to one grounded battery's,
+ * FLOATQ1), but the core rested on the balance point and the blinker never started. A host asked for the core or for
+ * either engine now runs all of them on classic and says why, with classic's readings.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { HeadlessRunner } from "../../src/host/headless.js";
@@ -100,8 +97,6 @@ function run(engine: "classic" | "core" | "auto", spec: Board) {
   };
 }
 
-const w0 = (v: number): number => 1e-4 + 1e-3 * Math.abs(v);
-
 beforeAll(async () => {
   await initCore();
 });
@@ -121,7 +116,7 @@ describe("355cb057's boards with a floating supply, on a host asked for the core
     for (const engine of ["core", "auto"] as const) {
       const got = run(engine, spec);
       expect(got.active).toBe("classic");
-      expect(got.reasons).toMatch(/^topology:a joint rail component with a bjt_npn \(device \d+\) \(W3-H stage 2\): not built$/);
+      expect(got.reasons).toBe("topology:transistor-snap-loop:q1+q2");
       expect(got.collectors).toEqual(classic.collectors);
       expect(got.rises).toBe(classic.rises);
     }
@@ -133,7 +128,7 @@ describe("355cb057's boards with a floating supply, on a host asked for the core
   it.each(BOARDS)("are declined with the grounds joined too: $pair on $supply with $rc", (spec) => {
     const got = run("core", { ...spec, grounds: 1e6 });
     expect(got.active).toBe("classic");
-    expect(got.reasons).toMatch(/^topology:a joint rail component with a bjt_npn \(device \d+\) \(W3-H stage 2\): not built$/);
+    expect(got.reasons).toBe("topology:transistor-snap-loop:q1+q2");
   });
 });
 
@@ -149,13 +144,11 @@ describe("a transistor pair on a supply that nothing joins to the first, on the 
     ["mos-latch", "bat2", [1012, 470]],
   ];
 
-  it.each(CASES)("reads as on one grounded battery: %s on %s with %j", (pair, supply, rc) => {
+  it.each(CASES)("is declined as on one grounded battery: %s on %s with %j", (pair, supply, rc) => {
     const alone = run("core", { pair, supply: "bat1", chain: "alone", rc });
     const apart = run("core", { pair, supply, chain: "apart", rc });
-    expect([alone.active, apart.active]).toEqual(["core", "core"]);
-    expect(apart.simulatedS).toBeCloseTo(alone.simulatedS, 9);
-    apart.collectors.forEach((volts, k) => expect(Math.abs(volts - alone.collectors[k]!)).toBeLessThan(w0(alone.collectors[k]!)));
-    expect(apart.rises).toBe(alone.rises);
+    expect([alone.active, apart.active]).toEqual(["classic", "classic"]);
+    expect([alone.reasons, apart.reasons]).toEqual(["topology:transistor-snap-loop:q1+q2", "topology:transistor-snap-loop:q1+q2"]);
   });
 
   it.each<[Supply, [number, number]]>([["bat1", [470, 1012]], ["bat2", [470, 1012]], ["bat2", [1012, 470]]])(
@@ -164,20 +157,26 @@ describe("a transistor pair on a supply that nothing joins to the first, on the 
       for (const spec of [{ pair: "latch", supply, chain: "apart", rc }, { pair: "latch", supply: "bat1", chain: "alone", rc }] as Board[]) {
         const auto = run("auto", spec);
         expect(auto.active).toBe("classic");
-        expect(auto.reasons).toMatch(/^solve-failed:partition \d+ \(4 node\(s\)\): Newton did not converge within 50 iterations$/);
+        expect(auto.reasons).toBe("topology:transistor-snap-loop:q1+q2");
         expect(auto.collectors).toEqual(run("classic", spec).collectors);
       }
     },
   );
 
-  // The core rests on the balance point and the blinker never starts, grounded or not: classic's remedy for a pair
-  // that switches each other over (56ce41a3) is not built on the core. Remove `.fails` when it is.
-  it.fails.each(CASES)("switches over as classic does: %s on %s with %j", (pair, supply, rc) => {
+  // The core would rest on the balance point and the blinker would never start (FLOATQ1's `it.fails`): classic's
+  // remedy for a pair that switches each other over (56ce41a3) is not built on the core, so the core declines the
+  // pair (SNAPDECL1) and classic switches it over. When the remedy lands, these go back to `active: "core"` within W0.
+  it.each(CASES)("switches over as classic does, on classic: %s on %s with %j", (pair, supply, rc) => {
     const spec: Board = { pair, supply, chain: "apart", rc };
-    const core = run("core", spec);
     const classic = run("classic", spec);
-    expect(core.active).toBe("core");
-    core.collectors.forEach((volts, k) => expect(Math.abs(volts - classic.collectors[k]!)).toBeLessThan(w0(classic.collectors[k]!)));
-    expect(core.rises).toBe(classic.rises);
+    for (const engine of ["core", "auto"] as const) {
+      const got = run(engine, spec);
+      expect(got.active, engine).toBe("classic");
+      expect(got.reasons, engine).toBe("topology:transistor-snap-loop:q1+q2");
+      expect(got.collectors, engine).toEqual(classic.collectors);
+      expect(got.rises, engine).toBe(classic.rises);
+    }
+    expect(Math.abs(classic.collectors[0]! - classic.collectors[1]!)).toBeGreaterThan(4);
+    if (pair === "blinker") expect(classic.rises).toBeGreaterThanOrEqual(4);
   });
 });
