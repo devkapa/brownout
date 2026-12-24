@@ -28,6 +28,7 @@
 #![cfg_attr(not(test), allow(dead_code, unused_variables, unused_mut))]
 
 use crate::devices::bjt::Bjt;
+use crate::devices::mosfet::Mos;
 use crate::program::Device;
 use crate::shared::Shared;
 use crate::solve::{pin_voltage, Bnd, DynPin};
@@ -911,6 +912,8 @@ impl KernelMode for WithKernels {
 pub(crate) enum KernelFamily {
     /// W3-T1: `bjt_npn` and `bjt_pnp` (one law, the kind sets its polarity).
     Bjt,
+    /// W3-T2: `nmos` and `pmos` (one law, the kind sets its polarity).
+    Mos,
     #[cfg(test)]
     TestDiode,
     #[cfg(test)]
@@ -973,6 +976,7 @@ impl ChargeAt<'_> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KernelSet {
     pub bjts: Shared<[Placed<Bjt>]>,
+    pub moss: Shared<[Placed<Mos>]>,
     #[cfg(test)]
     pub test_diodes: Shared<[Placed<TestDiode>]>,
     #[cfg(test)]
@@ -1001,6 +1005,7 @@ macro_rules! for_each_kernel {
     ($set:expr, $p:ident => $body:block) => {{
         let _set = $set;
         for $p in _set.bjts.iter() $body
+        for $p in _set.moss.iter() $body
         #[cfg(test)]
         {
             for $p in _set.test_diodes.iter() $body
@@ -1026,6 +1031,7 @@ macro_rules! for_each_regime_mut {
     ($set:expr, $p:ident => $body:block) => {{
         let _set = $set;
         regime_family_mut(&mut _set.bjts, |$p| $body);
+        regime_family_mut(&mut _set.moss, |$p| $body);
         #[cfg(test)]
         {
             regime_family_mut(&mut _set.test_diodes, |$p| $body);
@@ -1073,6 +1079,7 @@ pub(crate) use for_each_kernel;
 pub(crate) fn family_of(kind: u32) -> Option<KernelFamily> {
     match kind {
         crate::kinds::BJT_NPN | crate::kinds::BJT_PNP => Some(KernelFamily::Bjt),
+        crate::kinds::NMOS | crate::kinds::PMOS => Some(KernelFamily::Mos),
         #[cfg(test)]
         TEST_DIODE_KIND => Some(KernelFamily::TestDiode),
         #[cfg(test)]
@@ -1153,6 +1160,7 @@ pub(crate) fn is_regime_kind(kind: u32) -> bool {
         Some(KernelFamily::Tl431) => Tl431::REGIMES > 1,
         Some(KernelFamily::Bjt) => Bjt::REGIMES > 1,
         Some(KernelFamily::OpAmp) => OpAmp::REGIMES > 1,
+        Some(KernelFamily::Mos) => Mos::REGIMES > 1,
         None => false,
     }
 }
@@ -1181,6 +1189,7 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
         Some(KernelFamily::Tl431) => Tl431::REGIMES,
         Some(KernelFamily::Bjt) => Bjt::REGIMES,
         Some(KernelFamily::OpAmp) => OpAmp::REGIMES,
+        Some(KernelFamily::Mos) => Mos::REGIMES,
         None => 1,
     }
 }
@@ -1209,6 +1218,7 @@ pub(crate) fn is_dynamic_kind(kind: u32) -> bool {
         Some(KernelFamily::Tl431) => Tl431::DYNAMIC,
         Some(KernelFamily::Bjt) => Bjt::DYNAMIC,
         Some(KernelFamily::OpAmp) => OpAmp::DYNAMIC,
+        Some(KernelFamily::Mos) => Mos::DYNAMIC,
         None => false,
     }
 }
@@ -1238,6 +1248,7 @@ pub(crate) fn terminal_count(kind: u32) -> Option<usize> {
         KernelFamily::Tl431 => Some(Tl431::T),
         KernelFamily::Bjt => Some(Bjt::T),
         KernelFamily::OpAmp => Some(OpAmp::T),
+        KernelFamily::Mos => Some(Mos::T),
     }
 }
 
@@ -1272,6 +1283,7 @@ fn pin_count(kind: u32) -> usize {
         Some(KernelFamily::Tl431) => Tl431::PINS,
         Some(KernelFamily::OpAmp) => OpAmp::PINS,
         Some(KernelFamily::Bjt) => Bjt::PINS,
+        Some(KernelFamily::Mos) => Mos::PINS,
         None => 0,
     }
 }
@@ -1292,6 +1304,9 @@ impl KernelSet {
         let mut out = Vec::new();
         for (i, p) in self.bjts.iter().enumerate() {
             out.push((KernelFamily::Bjt, i as u32, p.pins[..Bjt::T].iter().map(|q| q.node).collect()));
+        }
+        for (i, p) in self.moss.iter().enumerate() {
+            out.push((KernelFamily::Mos, i as u32, p.pins[..Mos::T].iter().map(|q| q.node).collect()));
         }
         #[cfg(test)]
         {
@@ -1357,6 +1372,7 @@ impl KernelSet {
             KernelFamily::Tl431 => self.tl431[index as usize].terminal_current(t, voltages),
             KernelFamily::Bjt => self.bjts[index as usize].terminal_current(t, voltages),
             KernelFamily::OpAmp => self.opamp[index as usize].terminal_current(t, voltages),
+            KernelFamily::Mos => self.moss[index as usize].terminal_current(t, voltages),
         }
     }
 
@@ -1420,6 +1436,23 @@ impl KernelSet {
                 let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
                 let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
                 out = Some((0..p.t()).map(|t| v[t] * e.i[t]).sum());
+            }
+        });
+        out
+    }
+
+    /// Device `device`'s `elementI` at the published voltages, a dynamic
+    /// device's charge currents `charge(device)` included, as
+    /// [`Self::publish_element_currents_charged`] publishes it; `None` when
+    /// it is not in the set. W3-T2c: the transistors' overcurrent warning
+    /// reads it (classic's `ctx.elementCurrent`, SC:714).
+    pub(crate) fn device_element_current(&self, device: usize, voltages: &[f64], charge: &ChargeAt) -> Option<f64> {
+        let mut out = None;
+        for_each_kernel!(self, p => {
+            if p.device as usize == device {
+                let iq = if p.dynamic() { charge.of(p, voltages) } else { None };
+                let (v, e) = p.eval_global_with(voltages, iq.as_ref().map(|q| &q[..]));
+                out = Some(p.k.element_current(&v[..p.t()], &e));
             }
         });
         out
@@ -1938,6 +1971,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
     #[derive(Default)]
     struct Vecs {
         bjts: Vec<Placed<Bjt>>,
+        moss: Vec<Placed<Mos>>,
         #[cfg(test)]
         test_diodes: Vec<Placed<TestDiode>>,
         #[cfg(test)]
@@ -1964,6 +1998,7 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         if is_kernel_kind(device.kind) && owns(device) {
             match family_of(device.kind) {
                 Some(KernelFamily::Bjt) => v.bjts.push(Placed::new(d, device, Bjt::from_device(device, program.options.ambient_c), &resolve)),
+                Some(KernelFamily::Mos) => v.moss.push(Placed::new(d, device, Mos::from_device(device, program.options.ambient_c), &resolve)),
                 #[cfg(test)]
                 Some(KernelFamily::TestDiode) => v.test_diodes.push(Placed::new(d, device, TestDiode::from_params(&device.params), &resolve)),
                 #[cfg(test)]
@@ -1988,9 +2023,9 @@ pub(crate) fn place_all(program: &crate::program::Program, owns: impl Fn(&Device
         }
     }
     #[cfg(test)]
-    let set = KernelSet { bjts: v.bjts.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), test_diodes: v.test_diodes.into(), test_vccs: v.test_vccs.into(), test_exp: v.test_exp.into(), test_charges: v.test_charges.into(), test_poles: v.test_poles.into(), test_triangles: v.test_triangles.into(), test_clamps: v.test_clamps.into(), test_comparators: v.test_comparators.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
     #[cfg(not(test))]
-    let set = KernelSet { bjts: v.bjts.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
+    let set = KernelSet { bjts: v.bjts.into(), moss: v.moss.into(), lm393: v.lm393.into(), tl431: v.tl431.into(), opamp: v.opamp.into() };
     (!set.is_empty()).then(|| Box::new(set))
 }
 
@@ -2773,8 +2808,8 @@ mod tests {
 
     #[test]
     fn a_production_build_has_only_the_landed_kernel_kinds_in_the_catalog_range() {
-        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-O the op-amps; every other kind waits for its package.
-        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LM358, crate::kinds::MCP6002, crate::kinds::LM386];
+        // W3-C landed the lm393 and the tl431, W3-T1 the BJTs, W3-O the op-amps, W3-T2 the MOSFETs; every other kind waits for its package.
+        let landed = [crate::kinds::LM393, crate::kinds::TL431, crate::kinds::BJT_NPN, crate::kinds::BJT_PNP, crate::kinds::LM358, crate::kinds::MCP6002, crate::kinds::LM386, crate::kinds::NMOS, crate::kinds::PMOS];
         for kind in 0..1000u32 {
             assert_eq!(is_kernel_kind(kind), landed.contains(&kind), "kind {kind} must not be a kernel until its package lands");
         }
@@ -2824,6 +2859,7 @@ impl crate::snapshot::HeapBytes for KernelSet {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.bjts, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.moss, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_diodes, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_vccs, w); }
         #[cfg(test)] { n += crate::snapshot::HeapBytes::heap_bytes(&self.test_exp, w); }

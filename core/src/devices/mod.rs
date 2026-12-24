@@ -47,6 +47,7 @@ pub mod diode;
 pub mod ics;
 pub(crate) mod kernel;
 pub mod led;
+pub(crate) mod mosfet;
 pub mod passives;
 pub mod seg7;
 pub mod shunt_ref;

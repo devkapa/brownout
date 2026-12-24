@@ -62,10 +62,14 @@ pub const TVS_DIODE: u32 = 38;
 /// W3-T1: the bipolar transistors, the first catalog kinds on the device
 /// kernel (devices/bjt.rs, family `Bjt`): pins `[C, B, E]` positional,
 /// `bjt_param`, no blob. A transistor block 110-119 (40-89 is the IC range
-/// the compiler's slow scan reads, 100-109 the MCU boards'); 112 and 113 stay
-/// free for W3-T2's `nmos` and `pmos`.
+/// the compiler's slow scan reads, 100-109 the MCU boards'); 112 and 113 are
+/// W3-T2's `nmos` and `pmos`.
 pub const BJT_NPN: u32 = 110;
 pub const BJT_PNP: u32 = 111;
+/// W3-T2: the MOSFETs (devices/mosfet.rs, family `Mos`): pins `[D, G, S]`
+/// positional, `mos_param`, no blob.
+pub const NMOS: u32 = 112;
+pub const PMOS: u32 = 113;
 
 pub const NE555: u32 = 40;
 /// W3-C: the lm393 comparator, a device kernel (`devices::comparator`; D-K).
@@ -841,7 +845,10 @@ pub mod led_param {
 /// `bjt_npn` / `bjt_pnp` params (W3-T1), classic's `bjtModel` reads
 /// resolved by the compiler (w3-classic-semantics.md 3.1): `Is` at 25 C,
 /// the two betas and emission coefficients, the Early voltage (0 or less:
-/// none).
+/// none), and (W3-T2c) the overcurrent warning's `i_c_max` (A; 0: no rating,
+/// no warning), classic's `ctx.electricalSpecs(comp)?.i_c_max` (SC:712: the
+/// catalog part's `electrical_specs.i_c_max`, e.g. `bjt-npn` 0.6 A), as
+/// `mos_param::I_C_MAX` carries it.
 pub mod bjt_param {
     pub const IS: usize = 0;
     pub const BETA_F: usize = 1;
@@ -849,7 +856,25 @@ pub mod bjt_param {
     pub const N_F: usize = 3;
     pub const N_R: usize = 4;
     pub const EARLY: usize = 5;
-    pub const COUNT: usize = 6;
+    pub const I_C_MAX: usize = 6;
+    pub const COUNT: usize = 7;
+}
+
+/// `nmos` / `pmos` params (W3-T2), classic's `mosfetModel` reads resolved
+/// by the compiler (w3-classic-semantics.md 4.1): `vto` (a positive
+/// magnitude for both polarities), `k` (A/V^2), `lambda` (1/V), the gate
+/// capacitances `cgs` and `cgd` (F, `>= 0`), the body diode's `Vf` at 1 A
+/// and 25 C, and the overcurrent warning's `i_c_max` (A; 0: no rating, no
+/// warning).
+pub mod mos_param {
+    pub const VTO: usize = 0;
+    pub const K: usize = 1;
+    pub const LAMBDA: usize = 2;
+    pub const CGS: usize = 3;
+    pub const CGD: usize = 4;
+    pub const BODY_VF: usize = 5;
+    pub const I_C_MAX: usize = 6;
+    pub const COUNT: usize = 7;
 }
 
 /// `rgb_led` params.
@@ -944,6 +969,26 @@ fn bjt_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
     }
     if !(params[IS] >= 0.0) {
         return Err(format!("bjt is must be >= 0, got {}", params[IS]));
+    }
+    if !(params[I_C_MAX] >= 0.0 && params[I_C_MAX].is_finite()) {
+        return Err(format!("bjt i_c_max must be finite and >= 0, got {}", params[I_C_MAX]));
+    }
+    Ok(())
+}
+
+fn mos_check(_: usize, params: &[f64], _: &[f64]) -> Result<(), String> {
+    use mos_param::*;
+    for (name, i) in [("vto", VTO), ("k", K), ("lambda", LAMBDA), ("bodyDiodeVf", BODY_VF)] {
+        if !params[i].is_finite() {
+            return Err(format!("mos {name} must be finite, got {}", params[i]));
+        }
+    }
+    // Classic clamps each capacitance to `max(0, finite)`; the compiler
+    // writes the clamped value, so a record has one encoding per value.
+    for (name, i) in [("cgs", CGS), ("cgd", CGD), ("i_c_max", I_C_MAX)] {
+        if !(params[i] >= 0.0 && params[i].is_finite()) {
+            return Err(format!("mos {name} must be finite and >= 0, got {}", params[i]));
+        }
     }
     Ok(())
 }
@@ -1443,6 +1488,8 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: LM358, name: "lm358", pins: 8, pins_max: 8, params: crate::devices::opamp::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::opamp::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: MCP6002, name: "mcp6002", pins: 8, pins_max: 8, params: crate::devices::opamp::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::opamp::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: LM386, name: "lm386", pins: 8, pins_max: 8, params: crate::devices::opamp::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::opamp::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: NMOS, name: "nmos", pins: 3, pins_max: 3, params: mos_param::COUNT, blob: BlobShape::Exact(0), check: mos_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: PMOS, name: "pmos", pins: 3, pins_max: 3, params: mos_param::COUNT, blob: BlobShape::Exact(0), check: mos_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },

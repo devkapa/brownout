@@ -66,7 +66,7 @@ use crate::solve::newton;
 use crate::rails::{self, Contrib};
 use crate::solve::{
     collect_ics, compile_dyn_shape, ic_driver_branches, ic_pull_target, junction_branch_current, junction_partition, place_junction, rail_sensitivity,
-    pin_voltage, stamp_ics_into_dyn, stamp_junctions, stamp_linear_base, Bnd, DynJunction, DynPin, DynShape, PartitionSolver,
+    pin_voltage, stamp_ics_into_dyn, stamp_junctions, stamp_junctions_recording, stamp_linear_base, Bnd, DynJunction, DynPin, DynShape, PartitionSolver,
 };
 
 /// The rounding floor of a curved hub solve, against W0's tolerance for
@@ -623,6 +623,10 @@ pub struct StaticPartitionSolver {
     /// with none, so a partition solve tests one length and runs the
     /// `NoKernels` body (R120).
     part_kernels: crate::shared::Shared<[(u32, KernelSet)]>,
+    /// partition index -> the local rows a junction or kernel terminal
+    /// touches, ascending, built at load (W3-T2f): the only rows the
+    /// KCL-checked solve (`newton::solve_checked_on`) clears and tests.
+    kcl_rows: crate::shared::Shared<[Vec<u32>]>,
     /// Every device kernel this solver owns the current of (in a `Static`
     /// partition, or with every pin fixed), placed against the published
     /// array: the source KCL's `Term::Kernel` terms.
@@ -861,7 +865,7 @@ impl StaticPartitionSolver {
     /// Each table this solver shares with snapshots, by address (W2a tests).
     #[cfg(test)]
     pub(crate) fn shared_tables(&self) -> Vec<(&'static str, usize)> {
-        vec![("partitions", crate::shared::Shared::addr(&self.partitions)), ("local_index", crate::shared::Shared::addr(&self.local_index)), ("fixed", crate::shared::Shared::addr(&self.fixed)), ("resolved", crate::shared::Shared::addr(&self.resolved)), ("matrix_base", crate::shared::Shared::addr(&self.matrix_base)), ("rhs_base", crate::shared::Shared::addr(&self.rhs_base)), ("resistors", crate::shared::Shared::addr(&self.resistors)), ("switches", crate::shared::Shared::addr(&self.switches)), ("switch_index_by_device", crate::shared::Shared::addr(&self.switch_index_by_device)), ("ics", crate::shared::Shared::addr(&self.ics)), ("holds_free_ic_supply", crate::shared::Shared::addr(&self.holds_free_ic_supply)), ("junctions", crate::shared::Shared::addr(&self.junctions)), ("kcl_junctions", crate::shared::Shared::addr(&self.kcl_junctions)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers)), ("part_drivers", crate::shared::Shared::addr(&self.part_drivers)), ("ic_drivers", crate::shared::Shared::addr(&self.ic_drivers)), ("part_ics", crate::shared::Shared::addr(&self.part_ics)), ("ic_of_device", crate::shared::Shared::addr(&self.ic_of_device)), ("part_pulls", crate::shared::Shared::addr(&self.part_pulls)), ("stamps_by_node", crate::shared::Shared::addr(&self.stamps_by_node)), ("resolved_terms", crate::shared::Shared::addr(&self.resolved_terms)), ("live_rhs", crate::shared::Shared::addr(&self.live_rhs)), ("part_waves", crate::shared::Shared::addr(&self.part_waves)), ("stamp_of_device", crate::shared::Shared::addr(&self.stamp_of_device)), ("junction_full", crate::shared::Shared::addr(&self.junction_full)), ("junction_owner", crate::shared::Shared::addr(&self.junction_owner))]
+        vec![("partitions", crate::shared::Shared::addr(&self.partitions)), ("local_index", crate::shared::Shared::addr(&self.local_index)), ("fixed", crate::shared::Shared::addr(&self.fixed)), ("resolved", crate::shared::Shared::addr(&self.resolved)), ("matrix_base", crate::shared::Shared::addr(&self.matrix_base)), ("rhs_base", crate::shared::Shared::addr(&self.rhs_base)), ("resistors", crate::shared::Shared::addr(&self.resistors)), ("switches", crate::shared::Shared::addr(&self.switches)), ("switch_index_by_device", crate::shared::Shared::addr(&self.switch_index_by_device)), ("ics", crate::shared::Shared::addr(&self.ics)), ("holds_free_ic_supply", crate::shared::Shared::addr(&self.holds_free_ic_supply)), ("junctions", crate::shared::Shared::addr(&self.junctions)), ("kcl_junctions", crate::shared::Shared::addr(&self.kcl_junctions)), ("node_to_ic_readers", crate::shared::Shared::addr(&self.node_to_ic_readers)), ("part_drivers", crate::shared::Shared::addr(&self.part_drivers)), ("ic_drivers", crate::shared::Shared::addr(&self.ic_drivers)), ("part_ics", crate::shared::Shared::addr(&self.part_ics)), ("ic_of_device", crate::shared::Shared::addr(&self.ic_of_device)), ("part_pulls", crate::shared::Shared::addr(&self.part_pulls)), ("stamps_by_node", crate::shared::Shared::addr(&self.stamps_by_node)), ("resolved_terms", crate::shared::Shared::addr(&self.resolved_terms)), ("live_rhs", crate::shared::Shared::addr(&self.live_rhs)), ("part_waves", crate::shared::Shared::addr(&self.part_waves)), ("stamp_of_device", crate::shared::Shared::addr(&self.stamp_of_device)), ("junction_full", crate::shared::Shared::addr(&self.junction_full)), ("junction_owner", crate::shared::Shared::addr(&self.junction_owner)), ("kcl_rows", crate::shared::Shared::addr(&self.kcl_rows))]
     }
 }
 
@@ -903,6 +907,16 @@ impl StaticPartitionSolver {
                 }
             }
         }
+        let kcl_rows: Vec<Vec<u32>> = (0..partitions_len)
+            .map(|p| {
+                let size = partitions[p].len();
+                let kernel_pins = part_kernels.iter().filter(|(q, _)| *q as usize == p).flat_map(|(_, set)| set.pins());
+                let mut rows: Vec<u32> = partition_junctions[p].iter().flat_map(|j| [j.anode, j.cathode]).chain(kernel_pins).filter_map(|pin| pin.local.filter(|&l| l < size)).map(|l| l as u32).collect();
+                rows.sort_unstable();
+                rows.dedup();
+                rows
+            })
+            .collect();
         let kcl_kernels = crate::devices::kernel::place_all(
             program,
             |device| device.pins.iter().find_map(|pin| local_index[pin.node]).is_none_or(|(p, _)| partition_kinds[p] == PartitionKind::Static),
@@ -1180,6 +1194,7 @@ impl StaticPartitionSolver {
             junctions: partition_junctions.into(),
             kcl_junctions: kcl_junctions.into(),
             part_kernels: part_kernels.into(),
+            kcl_rows: kcl_rows.into(),
             kcl_kernels,
             newton_iterations: 0,
             node_to_ic_readers: node_to_ic_readers.into(),
@@ -2280,7 +2295,11 @@ impl StaticPartitionSolver {
     /// latest iterate with one Newton loop; this is that loop restricted to
     /// one partition (LEDs points 9 and 11).
     #[allow(clippy::too_many_arguments)]
-    fn stamp_iterate<M: KernelMode>(&self, p_idx: usize, size: usize, a: &mut [f64], b: &mut [f64], now: f64, drivers: &[Driver], x: &[f64], slopes: bool) -> Result<(), String> {
+    /// `REC` (W3-T2f, a KCL-checked solve's stamp): `rec` is cleared on the
+    /// partition's KCL rows and each junction's current recorded into it
+    /// (`stamp_junctions_recording`).
+    #[allow(clippy::too_many_arguments)]
+    fn stamp_iterate<M: KernelMode, const REC: bool>(&self, p_idx: usize, size: usize, a: &mut [f64], b: &mut [f64], now: f64, drivers: &[Driver], x: &[f64], slopes: bool, rec: &[std::cell::Cell<f64>]) -> Result<(), String> {
         a.copy_from_slice(&self.matrix_base[p_idx]);
         b.copy_from_slice(&self.rhs_base[p_idx]);
         self.stamp_live_rhs(p_idx, b);
@@ -2291,7 +2310,14 @@ impl StaticPartitionSolver {
         } else {
             self.stamp_ics_into::<false>(p_idx, size, a, b, now, drivers, x);
         }
-        stamp_junctions(&self.junctions[p_idx], size, a, b, x, &Bnd::new(&self.voltages));
+        if REC {
+            for &r in self.kcl_rows[p_idx].iter() {
+                rec[r as usize].set(-1.0);
+            }
+            stamp_junctions_recording(&self.junctions[p_idx], size, a, b, x, &Bnd::new(&self.voltages), rec);
+        } else {
+            stamp_junctions(&self.junctions[p_idx], size, a, b, x, &Bnd::new(&self.voltages));
+        }
         if M::ON {
             if let Some(set) = self.kernels_in(p_idx) {
                 set.stamp(size, a, b, x, &Bnd::new(&self.voltages));
@@ -2504,9 +2530,9 @@ impl StaticPartitionSolver {
             None => {
                 let (mut a, mut b) = (vec![0.0; n * n], vec![0.0; n]);
                 if self.kernels_in(p).is_some() {
-                    self.stamp_iterate::<WithKernels>(p, n, &mut a, &mut b, now, drivers, x, false)?;
+                    self.stamp_iterate::<WithKernels, false>(p, n, &mut a, &mut b, now, drivers, x, false, &[])?;
                 } else {
-                    self.stamp_iterate::<NoKernels>(p, n, &mut a, &mut b, now, drivers, x, false)?;
+                    self.stamp_iterate::<NoKernels, false>(p, n, &mut a, &mut b, now, drivers, x, false, &[])?;
                 }
                 let gross = (0..n).map(|j| (a[row * n + j] * x[j]).abs()).sum::<f64>() + b[row].abs();
                 Ok(((0..n).map(|j| a[row * n + j] * x[j]).sum::<f64>() - b[row], 0.0, gross))
@@ -3061,19 +3087,34 @@ impl StaticPartitionSolver {
         if self.kernels_in(p_idx).is_some() {
             return self.newton_in_kernels(p_idx, now, drivers, gated, flips);
         }
-        self.newton_in_m::<NoKernels>(p_idx, now, drivers, gated, flips)
+        if !self.junctions[p_idx].is_empty() {
+            return self.newton_in_junctions(p_idx, now, drivers, gated, flips);
+        }
+        self.newton_in_m::<NoKernels, false>(p_idx, now, drivers, gated, flips)
     }
 
     /// [`Self::newton_in`] for a partition holding a device kernel, kept out
     /// of line so the `NoKernels` body compiles as before (D-K section 6).
     #[inline(never)]
     fn newton_in_kernels(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
-        self.newton_in_m::<WithKernels>(p_idx, now, drivers, gated, flips)
+        self.newton_in_m::<WithKernels, true>(p_idx, now, drivers, gated, flips)
+    }
+
+    /// [`Self::newton_in`] for a partition holding a junction and no kernel,
+    /// out of line for the same reason (W3-T2e): with the KCL-checked solve
+    /// compiled into the `NoKernels` body the SAP-1 cost +0.35 % instructions
+    /// over 7c605c8 at the same iteration count, +0.22 % with it out of line.
+    #[inline(never)]
+    fn newton_in_junctions(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+        self.newton_in_m::<NoKernels, true>(p_idx, now, drivers, gated, flips)
     }
 
     /// [`Self::newton_in`]'s body, stamping kernels when `M` says so. A
     /// kernel partition is polished once, as a junction one is (D-K 1.3).
-    fn newton_in_m<M: KernelMode>(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], mut flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+    /// `CHECKED`: the partition holds a kernel or a junction, so its solve
+    /// converges on KCL at their rows too (W3-T2d); `false` only for one
+    /// holding neither, which runs the loop it always ran.
+    fn newton_in_m<M: KernelMode, const CHECKED: bool>(&mut self, p_idx: usize, now: f64, drivers: &[Driver], gated: &[u32], mut flips: Option<&mut crate::solve::hold::Flips>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
         let size = self.partitions[p_idx].len();
         let cold = std::mem::take(&mut self.cold_start[p_idx]);
         let x0: Vec<f64> = self.partitions[p_idx].iter().map(|&n| if cold { 0.0 } else { self.voltages[n] }).collect();
@@ -3090,6 +3131,21 @@ impl StaticPartitionSolver {
         // first try's verdicts only, as before.
         let slopes_too = self.holds_free_ic_supply[p_idx];
         let mut first_err: Option<String> = None;
+        // W3-T2f: a checked solve's stamp records each junction's current on
+        // its rows (`rec`), which `junction_currents` below reads as the KCL
+        // check's scale instead of evaluating the law again: the check runs
+        // on the stamp about the iterate it checks (`solve_checked_on`).
+        // Unchecked (`CHECKED` false), `rec` is empty and never touched.
+        let rows: &[u32] = if CHECKED { &self.kcl_rows[p_idx] } else { &[] };
+        let rec_stack: [std::cell::Cell<f64>; 8] = Default::default();
+        let rec_heap: Vec<std::cell::Cell<f64>> = if CHECKED && size > rec_stack.len() { vec![std::cell::Cell::new(-1.0); size] } else { Vec::new() };
+        let rec: &[std::cell::Cell<f64>] = if !CHECKED {
+            &[]
+        } else if size <= rec_stack.len() {
+            &rec_stack[..size]
+        } else {
+            &rec_heap
+        };
         for slopes in [false, true] {
             if slopes && !slopes_too {
                 break;
@@ -3112,7 +3168,7 @@ impl StaticPartitionSolver {
                         flips.note(k, digital::power::verdict(ic, self.read_node(ic.vcc.node, p_idx, x), self.read_node(ic.gnd.node, p_idx, x), hold));
                     }
                 }
-                if let Err(e) = self.stamp_iterate::<M>(p_idx, size, a, b, now, drivers, x, slopes) {
+                if let Err(e) = self.stamp_iterate::<M, CHECKED>(p_idx, size, a, b, now, drivers, x, slopes, rec) {
                     a.fill(0.0);
                     b.fill(0.0);
                     stamp_error = Some(e);
@@ -3121,10 +3177,34 @@ impl StaticPartitionSolver {
             };
             // N1V item 2: a kernel partition limits each iterate through its
             // kinds' `limit`; every other one runs the loop it always ran.
-            let result = if M::ON {
-                let set = self.kernels_in(p_idx).expect("a kernel partition");
+            // W3-T2d: a partition holding a kernel or a junction converges on
+            // KCL at those devices' rows too, not on the voltage step alone
+            // (`CHECKED`, constant per entry, so the IC-only body is as before).
+            debug_assert!(CHECKED || (!M::ON && self.junctions[p_idx].is_empty()));
+            let result = if CHECKED {
                 let bnd = Bnd::new(&self.voltages);
-                newton::solve_limited_on(size, size, &x0, false, polish, hub, stamp, |new, old| set.limit(new, old, &bnd))
+                // The stamp `solve_checked_on` just made about `x` recorded
+                // every junction's current there (`I(v) + GMIN_D v`).
+                let junction_currents = |_x: &[f64], scale: &mut [f64]| {
+                    for &r in rows {
+                        let r = r as usize;
+                        scale[r] = scale[r].max(rec[r].get());
+                    }
+                };
+                if M::ON {
+                    let set = self.kernels_in(p_idx).expect("a kernel partition");
+                    let currents = |x: &[f64], scale: &mut [f64]| {
+                        junction_currents(x, scale);
+                        set.for_each_terminal_at(x, &bnd, |pin, i, _| {
+                            if let Some(l) = pin.local.filter(|&l| l < scale.len()) {
+                                scale[l] = scale[l].max(i.abs());
+                            }
+                        });
+                    };
+                    newton::solve_checked_on(size, size, &x0, false, polish, hub, rows, stamp, |new, old| set.limit(new, old, &bnd), currents)
+                } else {
+                    newton::solve_checked_on(size, size, &x0, false, polish, hub, rows, stamp, |_, _| false, junction_currents)
+                }
             } else {
                 newton::solve_keeping_factors_on(size, size, &x0, false, polish, hub, stamp)
             };
@@ -4877,19 +4957,23 @@ mod tests {
     fn the_polish_lands_the_worst_probe_case_within_a_microvolt_of_the_fixed_point() {
         let (solver, worst) = solve_polish_case(&all_lit_seg7_at_minus_40());
         assert!(worst < 1e-6, "polished result is {worst:e} V from the fixed point");
-        // The probe's passing iterate came after 9 iterations, and the polish is the 10th.
-        assert_eq!(solver.newton_iterations(), 10.0);
+        // The probe's iterate passed the voltage test after 9 iterations; since
+        // W3-T2d (0fe9f31) it fails KCL there, so a 10th runs, and the polish
+        // is the 11th (the test below without the polish).
+        assert_eq!(solver.newton_iterations(), 11.0);
     }
 
     #[test]
-    fn with_the_polish_skipped_the_same_case_is_more_than_50_microvolts_off_so_the_test_can_fail() {
-        // The seeded fault: without the polish the passing iterate is the
-        // published one, 144 uV off (the probe measured 1.4418e-4 V).
+    fn with_the_polish_skipped_the_kcl_check_still_rejects_the_probes_144_microvolt_iterate() {
+        // Before W3-T2d (0fe9f31) this was the seeded fault: without the
+        // polish the iterate passing the voltage test after 9 iterations was
+        // published, 144 uV off (the probe measured 1.4418e-4 V). The KCL
+        // check now rejects that iterate, so the 10th is published, within a
+        // microvolt even without the polish (W3-T2f: 3.9e-7 V).
         let _guard = hooks::skip_polish();
         let (solver, worst) = solve_polish_case(&all_lit_seg7_at_minus_40());
-        assert!(worst > 50e-6, "the seeded fault should show: worst {worst:e} V");
-        assert!((worst - 1.4417515579179252e-4).abs() < 1e-9, "and it is the probe's own number: {worst:e}");
-        assert_eq!(solver.newton_iterations(), 9.0, "nine iterations to pass, no polish");
+        assert!(worst < 1e-6, "the KCL check should iterate past the 144 uV iterate: worst {worst:e} V");
+        assert_eq!(solver.newton_iterations(), 10.0, "nine iterations to pass the voltage test, a tenth for KCL, no polish");
     }
 
     #[test]
@@ -5262,6 +5346,7 @@ impl crate::snapshot::HeapBytes for StaticPartitionSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_junctions, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.part_kernels, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_rows, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_kernels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.newton_iterations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_to_ic_readers, w); }

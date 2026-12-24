@@ -69,6 +69,8 @@ mod diode_tests;
 #[cfg(test)]
 mod bjt_tests;
 #[cfg(test)]
+mod mos_tests;
+#[cfg(test)]
 mod knee_tests;
 #[cfg(test)]
 mod fineref_tests;
@@ -1621,6 +1623,24 @@ pub(crate) fn stamp_junctions(junctions: &[DynJunction], size: usize, a: &mut [f
         let v_prev = pin_voltage(&j.anode, x, bnd) - pin_voltage(&j.cathode, x, bnd);
         let (g, ieq) = j.law.companion(v_prev);
         stamp_two_terminal(size, a, b, &j.anode, &j.cathode, g, ieq, bnd);
+    }
+}
+
+/// [`stamp_junctions`], also raising `rec[l]` to each junction's branch
+/// current magnitude at `x` (`I(v) + GMIN_D v`, as `junction_branch_current`)
+/// on the local rows `l < rec.len()` of its pins (W3-T2f): the KCL check's
+/// current scale, read off the stamp about the iterate it checks.
+pub(crate) fn stamp_junctions_recording(junctions: &[DynJunction], size: usize, a: &mut [f64], b: &mut [f64], x: &[f64], bnd: &Bnd, rec: &[std::cell::Cell<f64>]) {
+    for j in junctions {
+        let v_prev = pin_voltage(&j.anode, x, bnd) - pin_voltage(&j.cathode, x, bnd);
+        let (g, ieq, id) = j.law.companion_and_current(v_prev);
+        stamp_two_terminal(size, a, b, &j.anode, &j.cathode, g, ieq, bnd);
+        let i = (id + led::GMIN_D * v_prev).abs();
+        for pin in [&j.anode, &j.cathode] {
+            if let Some(r) = pin.local.and_then(|l| rec.get(l)) {
+                r.set(r.get().max(i));
+            }
+        }
     }
 }
 

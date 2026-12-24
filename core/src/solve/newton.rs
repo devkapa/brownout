@@ -29,6 +29,20 @@ pub const NEWTON_ABS: f64 = 1e-6;
 pub const NEWTON_REL: f64 = 1e-3;
 pub const NEWTON_MAX: u32 = 50;
 
+/// W3-T2d: the current half of [`solve_checked_on`]'s convergence test, W0's
+/// current tolerance (R172: 1 nA + 1e-3 |i|) on each checked row's KCL
+/// residual, `|i|` the largest nonlinear device current into that row.
+pub const KCL_ABS: f64 = 1e-9;
+pub const KCL_REL: f64 = 1e-3;
+/// The residual of a stamped row rounds by ulps of its gross terms (`|A_ij
+/// x_j|` and `|b_i|`, a 12 V node's companions run to amperes), not of the
+/// currents it sums: this many ulps of them are added to the tolerance so a
+/// row the solve cannot round better never fails the test.
+const KCL_FLOOR_ULPS: f64 = 64.0;
+/// W3-T2f: a partition up to this many unknowns keeps the check's current
+/// scales on the stack; a larger one allocates them once, at its first check.
+const KCL_STACK: usize = 8;
+
 /// The result of a Newton solve.
 #[derive(Debug, Clone)]
 pub struct NewtonResult {
@@ -214,6 +228,173 @@ where
                 return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
             }
             return Ok((NewtonResult { x, iterations, converged: true }, factors));
+        }
+        if iterations >= max_iterations {
+            return Ok((NewtonResult { x, iterations, converged: false }, factors));
+        }
+    }
+}
+
+/// One dense solve of a stamped `a x = b`, with the factors it solved
+/// through ([`iterate`] after its stamp).
+fn factor_solve(size: usize, mut a: Vec<f64>, mut b: Vec<f64>, hub: Option<usize>) -> Result<(Vec<f64>, lu::LuFactorization), String> {
+    let fail = |_| "singular or non-finite pivot in a Newton iteration".to_string();
+    let factors = match hub.and_then(|h| lu::lu_factor_hub(&a, size, h)) {
+        Some(f) => f,
+        None => lu::lu_factor(std::mem::take(&mut a), size).map_err(fail)?,
+    };
+    factors.solve(&mut b).map_err(fail)?;
+    if b.iter().any(|v| !v.is_finite()) {
+        return Err("non-finite entry in a Newton iterate".to_string());
+    }
+    Ok((b, factors))
+}
+
+/// Whether `x` satisfies KCL on every checked row of the system `a`/`b`
+/// stamped about it. A companion stamped about `x` carries the law's own
+/// current at `x`, so row `i` of `a x - b` is the node's true current
+/// residual there. `currents(x, scale)` raises `scale[i]` (cleared to -1,
+/// "not checked") to the largest nonlinear device current into row `i`; a
+/// row it leaves negative holds no nonlinear device, satisfies KCL to the
+/// previous solve's rounding, and is not tested.
+///
+/// W3-T2f: only `rows` are cleared and tested, the rows a junction or kernel
+/// terminal touches (the caller's list, built at load), so `currents` must
+/// write no row outside them.
+#[allow(clippy::too_many_arguments)]
+fn kcl_within<C>(size: usize, a: &[f64], b: &[f64], x: &[f64], rows: &[u32], scale: &mut [f64], currents: &mut C) -> bool
+where
+    C: FnMut(&[f64], &mut [f64]),
+{
+    for &i in rows {
+        scale[i as usize] = -1.0;
+    }
+    currents(x, scale);
+    for &i in rows {
+        let i = i as usize;
+        let s = scale[i];
+        if s < 0.0 {
+            continue;
+        }
+        let (mut r, mut gross) = (-b[i], b[i].abs());
+        for (aij, xj) in a[i * size..(i + 1) * size].iter().zip(x) {
+            let t = aij * xj;
+            r += t;
+            gross += t.abs();
+        }
+        if r.abs() > KCL_ABS + KCL_REL * s + KCL_FLOOR_ULPS * f64::EPSILON * gross {
+            return false;
+        }
+    }
+    true
+}
+
+/// [`solve_limited_on`] whose convergence test also requires KCL (W3-T2d):
+/// an iterate passes when its voltage step passes (classic's `NEWTON_ABS +
+/// NEWTON_REL * |v|`, unlimited) AND, restamped about it, every row
+/// `currents` checks has a current residual within [`KCL_ABS`] + [`KCL_REL`]
+/// of its largest device current (see `kcl_within`). The voltage test alone
+/// is relative to the node's potential: at 12 V it passes a 12 mV step,
+/// and a saturated junction 12 mV short of its point carries tens of uA too
+/// many (fixture 128, 85 uA on 12 mA after the polish).
+///
+/// The restamp about the passing iterate is the stamp the polish (or the
+/// next iteration, when KCL fails) solves, so a solve whose first passing
+/// iterate also satisfies KCL runs the same stamps, factors and iterations
+/// as [`solve_limited_on`] and returns the same float; without `polish` it
+/// adds that one stamp. A passing step within [`NEWTON_ABS`] on every node
+/// is not checked (W3-T2e: its residual is second order in that step), so
+/// without `polish` it then adds nothing.
+///
+/// `rows` (W3-T2f): the rows `currents` raises, every one below `n`; no
+/// other row is cleared or tested.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_checked_on<F, L, C>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, rows: &[u32], mut stamp: F, mut limit: L, mut currents: C) -> Result<(NewtonResult, lu::LuFactorization), String>
+where
+    F: FnMut(&[f64], &mut [f64], &mut [f64]),
+    L: FnMut(&mut [f64], Option<&[f64]>) -> bool,
+    C: FnMut(&[f64], &mut [f64]),
+{
+    debug_assert!(n <= size);
+    debug_assert_eq!(x_init.len(), size);
+    let (forced_unconverged, polish) = test_overrides(linear, polish);
+    #[cfg(test)]
+    if !linear {
+        hooks::record_initial_guess(x_init);
+    }
+    let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { NEWTON_MAX };
+    let mut x = x_init.to_vec();
+    if !linear {
+        limit(&mut x, None);
+    }
+    debug_assert!(rows.iter().all(|&r| (r as usize) < n));
+    // The current scales, on the stack for a small partition (W3-T2f: an
+    // allocation per checked solve was a measurable share of the check's
+    // cost on the SAP-1's LED partitions); a large one sizes `heap` at its
+    // first check, and most solves pass on a step below `NEWTON_ABS` and
+    // never check (below).
+    let mut stack = [0.0f64; KCL_STACK];
+    let mut heap: Vec<f64> = Vec::new();
+    let mut iterations = 0u32;
+    // The factors of the iteration whose voltage step passed, `x` its
+    // iterate, and whether every node's step was within `NEWTON_ABS` alone.
+    let mut passed: Option<(lu::LuFactorization, bool)> = None;
+    loop {
+        let mut a = vec![0.0; size * size];
+        let mut b = vec![0.0; size];
+        stamp(&x, &mut a, &mut b);
+        if let Some((factors, small)) = passed.take() {
+            if small || {
+                let scale: &mut [f64] = if n <= KCL_STACK {
+                    &mut stack[..n]
+                } else {
+                    heap.resize(n, -1.0);
+                    &mut heap
+                };
+                kcl_within(size, &a, &b, &x, rows, scale, &mut currents)
+            } {
+                if polish {
+                    iterations += 1;
+                    let (mut polished, polish_factors) = factor_solve(size, a, b, hub)?;
+                    limit(&mut polished, Some(&x));
+                    return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
+                }
+                return Ok((NewtonResult { x, iterations, converged: true }, factors));
+            }
+            if iterations >= max_iterations {
+                return Ok((NewtonResult { x, iterations, converged: false }, factors));
+            }
+        }
+        iterations += 1;
+        let (mut solved, factors) = factor_solve(size, a, b, hub)?;
+        let limited = !linear && limit(&mut solved, Some(&x));
+        let mut converged = !forced_unconverged && !limited;
+        let mut small = true;
+        for k in 0..n {
+            let (new, old) = (solved[k], x[k]);
+            let step = (new - old).abs();
+            if step > NEWTON_ABS + NEWTON_REL * new.abs().max(old.abs()) {
+                converged = false;
+            }
+            small &= step <= NEWTON_ABS;
+        }
+        x = solved;
+        if linear {
+            return Ok((NewtonResult { x, iterations, converged: true }, factors));
+        }
+        if converged {
+            // W3-T2e: a passing step within `NEWTON_ABS` on every node needs no
+            // KCL check. The iterate solved the system linearised about the
+            // last one, so its residual is that linearisation's error, second
+            // order in the step: a junction's 0.5 i (dx / Vt)^2, 7e-10 i at
+            // 1 uV, far inside `KCL_REL` i. Only a step the relative term
+            // passed (0fe9f31's 10.6 mV at 11.3 V) is checked; the check run
+            // on every passing step cost +0.2 % of the SAP-1's instructions.
+            if small && !polish {
+                return Ok((NewtonResult { x, iterations, converged: true }, factors));
+            }
+            passed = Some((factors, small));
+            continue;
         }
         if iterations >= max_iterations {
             return Ok((NewtonResult { x, iterations, converged: false }, factors));
@@ -490,6 +671,29 @@ mod tests {
         assert_eq!(result.iterations, 1);
         assert!(result.converged);
         assert!((result.x[0] - 10.0).abs() < 1e-12);
+    }
+
+    /// W3-T2e: a passing step within `NEWTON_ABS` on every node is not KCL
+    /// checked (its residual is second order in the step), with or without
+    /// the polish; the answer is the one the voltage test alone gives.
+    #[test]
+    fn t2e_a_step_within_the_absolute_tolerance_runs_no_kcl_check() {
+        let stamp = |_x: &[f64], a: &mut [f64], b: &mut [f64]| {
+            a[0] = 1.0 / 1000.0;
+            b[0] = 10.0 / 1000.0;
+        };
+        for polish in [false, true] {
+            let checks = std::cell::Cell::new(0u32);
+            let currents = |_x: &[f64], scale: &mut [f64]| {
+                checks.set(checks.get() + 1);
+                scale[0] = 0.0;
+            };
+            // Nonlinear in name: iteration 1 steps 10 V, iteration 2 steps 0.
+            let (r, _) = solve_checked_on(1, 1, &[0.0], false, polish, None, &[0], stamp, |_, _| false, currents).unwrap();
+            assert!(r.converged && (r.x[0] - 10.0).abs() < 1e-12);
+            assert_eq!(r.iterations, 2 + u32::from(polish));
+            assert_eq!(checks.get(), 0, "polish {polish}: a 0 V step was KCL checked");
+        }
     }
 
     #[test]

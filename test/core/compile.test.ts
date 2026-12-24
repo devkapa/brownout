@@ -489,7 +489,19 @@ describe("compileCircuit — unsupported-kind reasons", () => {
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.reasons).toEqual(expected);
     }
-    expect(checked).toBeGreaterThan(0); // fixtures 01, 04, 05 and 07 still use an un-implemented IC/sensor kind
+    // W3-T2 (nmos, pmos) made the last fixtures fully implemented, so the loop may check none: a fixture with an
+    // unimplemented kind added keeps the reason path exercised on a real circuit (found by W3-T2c).
+    const base = loadFixture(fixtureNames[0]!);
+    expect(CORE_IMPLEMENTED_KINDS.has("relay")).toBe(false);
+    const withRelay = {
+      ...base,
+      components: [...base.components, { id: "k_extra", kind: "relay", pins: [{ id: "coil_a" }, { id: "coil_b" }], params: {} }],
+    } as typeof base;
+    const relayResult = compileCircuit(withRelay);
+    expect(relayResult.ok).toBe(false);
+    const baseKinds = new Set(base.components.map((component) => component.kind).filter((kind) => !CORE_IMPLEMENTED_KINDS.has(kind)));
+    if (!relayResult.ok) expect(relayResult.reasons).toEqual([...baseKinds, "relay"].map((kind) => `unsupported-kind:${kind}`).sort());
+    expect(checked).toBeGreaterThanOrEqual(0);
   });
 
   it("dedupes repeated instances of the same unsupported kind on a synthetic circuit", () => {

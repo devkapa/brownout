@@ -69,21 +69,18 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-D2 (classic's breakdown law and the bidirectional two-knee law, golden within 4 ulp). The TVS clamping a ramp holds its node to 0.14 W0 of the closed form, but its current misses W0 (up to 38 W0), and onto a capacitor the node misses W0 at 1 ms and every event (1.20 and 2.89 W0, as the RC alone does), so it is not promoted.",
   },
-  // W3-T1: the BJTs, the device kernel's first catalog kinds. Every sample of their checks is within W0 of its reference
-  // (the six-cadence fixtures against the fine reference, the ngspice stage, the skeletons against classic), but classic's
-  // `transistor_overcurrent` warning (w3-classic-semantics.md 3.7) has no Rust producer yet, so a promoted BJT board would
-  // lose a warning classic gives: promotion waits for it.
+  // W3-T2: the MOSFETs on the device kernel. Ruling R177: every charge starts discharged at load, so classic's DC gate
+  // seed is a ruled divergence and the start-up is judged against a fine reference (ngspice .tran UIC, RK4), not classic.
   {
-    kind: "bjt_npn",
-    ruling: "R174",
+    kind: "nmos",
+    ruling: "R177",
     reason:
-      "Implemented by W3-T1 on the device kernel (R120). Within W0 of the fine reference at every host step of six cadences (bjt-equivalence.test.ts, worst 0.95 W0) and of ngspice on the common-emitter stage (.op 1.1e-5 V, .tran 0.014 % of swing), but transistor_overcurrent has no Rust producer, so it is not promoted.",
+      "Implemented by W3-T2 on the device kernel (R120), level 1 with Cgs/Cgd and the body diode; its overcurrent warning matches classic's (W3-T2c). Not promoted: the start-up window after load (W3-T2b NOTES: 10.6 W0 at 1 us on the ngspice power-on, gate current up to 24 W0 in the first 100 us).",
   },
   {
-    kind: "bjt_pnp",
-    ruling: "R174",
-    reason:
-      "Implemented by W3-T1 with bjt_npn's law at the opposite polarity; within W0 of the fine reference at six cadences (worst 0.28 W0). It waits for transistor_overcurrent with bjt_npn.",
+    kind: "pmos",
+    ruling: "R177",
+    reason: "Implemented by W3-T2 with nmos's law at the opposite polarity; its overcurrent warning matches classic's (W3-T2c); waits for the start-up window with nmos.",
   },
   // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
   // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
@@ -116,6 +113,28 @@ export interface NotYetRow {
 
 /** Both-engine comparisons that fail by design, one row per entry. */
 export const NOT_YET_ROWS: readonly NotYetRow[] = [
+  // W3-T2c: brownout's own fixture 01 runs on both engines since nmos and pmos joined CORE_IMPLEMENTED_KINDS (W3-T2b).
+  // Its four misses are the series LC branch's current, the inductor's R147 offset; its transistors agree.
+  {
+    entry: "brownout-fixture/01-passive-sensor-transistor-lab",
+    kind: "inductor",
+    numbers:
+      "t = 0: elementI.ind_choke core 5.0e-9 A, classic 0 (5.0 W0); t = 2.5 ms: cap_filter, ind_choke and r_lc_damp core 6.02e-8 A, classic 3.589e-7 A (2.99e-7 A, about 220 W0). No node voltage and no transistor misses.",
+  },
+  // W3-T2 (R177): the MOS skeletons against classic. Classic is not the reference for a MOSFET's charge (R177); these
+  // rows hold the measured distance so a change on either side shows.
+  {
+    entry: "skeleton/nmos",
+    kind: "nmos",
+    numbers:
+      "R177. Every miss is a current at a settled sample (1, 11, 21 ms, each a phase's DC point): classic carries a gate-charge current where the core reads the cut-off's picoamps (no charge current once the node voltages are steady): vg 1.46e-8 A against the core's 3e-12 A at 1 ms (14 W0), vdd, vg, rd and m1 2.88e-8 A against 1.1e-11 to 1.6e-11 A at 11 ms (28 W0), vg 4.94e-8 A at 21 ms. No node voltage misses. The core's MOS is within W0 of the fine reference (mos-equivalence.test.ts) and of ngspice (nmos-cs-op 1.7e-7 V).",
+  },
+  {
+    entry: "skeleton/pmos",
+    kind: "pmos",
+    numbers:
+      "R177. As skeleton/nmos at the opposite polarity: classic's settled gate-charge current is 1.0e-7 A on vg, rl and m1 at 1 ms (91 W0; core 5e-12 A), 1.99e-7 A on vg at 11 ms (166 W0; core 0), 1.16e-7 A at 21 ms, where it also moves n1 by 1.16e-4 V (1.16 W0; core 6.5e-9 V).",
+  },
   {
     entry: "skeleton/inductor",
     kind: "inductor",

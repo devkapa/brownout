@@ -726,6 +726,27 @@ pub(super) fn led_never_stressed(v_safe: f64, if_max: f64, r_others: f64, inner:
 /// held to `1e-9` W, which only a visit keeps. PTCs (trip and recovery) and
 /// LEDs (their visits are already cheap below their safe voltages) stay as
 /// they are.
+/// W3-T2c: whether `kind` is a transistor with an overcurrent warning.
+fn is_transistor(kind: u32) -> bool {
+    matches!(kind, kinds::BJT_NPN | kinds::BJT_PNP | kinds::NMOS | kinds::PMOS)
+}
+
+/// A transistor record's `i_c_max` (A; 0: no rating, no warning), 0 for any
+/// other kind. Both records carry it at slot 6.
+fn transistor_i_c_max(kind: u32, record: &[f64]) -> f64 {
+    match kind {
+        kinds::BJT_NPN | kinds::BJT_PNP => record[kinds::bjt_param::I_C_MAX],
+        kinds::NMOS | kinds::PMOS => record[kinds::mos_param::I_C_MAX],
+        _ => 0.0,
+    }
+}
+
+/// The `transistor_overcurrent` key of program device `d` (classic's
+/// `warningKey(code, id)`, pin empty).
+fn overcurrent_key(d: usize) -> LatchKey {
+    LatchKey { device: d as u32, code: warnings::WarningKind::TransistorOvercurrent as u32, pin: -1 }
+}
+
 pub(super) fn never_stressed(kind: u32, record: &[f64], p_max: f64, r_power: f64, thermal: bool, v: f64) -> bool {
     if thermal {
         return false;
@@ -874,6 +895,9 @@ impl PartitionedSolver {
             let units: Vec<SlowUnit> = match device.kind {
                 kinds::RESISTOR if p_max > 0.0 || thermal[d].is_some() => vec![whole(p_max, r_power)],
                 kinds::FUSE | kinds::PTC_FUSE | kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED => vec![whole(p_max, r_power)],
+                // W3-T2c: a rated transistor integrates its overcurrent
+                // warning's dwell (and heats, with a thermal identity).
+                k if transistor_i_c_max(k, &device.params) > 0.0 => vec![whole(p_max, r_power)],
                 // N11 item 2: a device kernel with a thermal identity heats.
                 k if devices::kernel::is_kernel_kind(k) && thermal[d].is_some() => vec![whole(p_max, r_power)],
                 kinds::POTENTIOMETER | kinds::TRIMMER if device.params[kinds::pot_param::P_MAX] > 0.0 => vec![whole(device.params[kinds::pot_param::P_MAX], 0.0)],
@@ -918,6 +942,7 @@ impl PartitionedSolver {
                     kinds::RESISTOR | kinds::POTENTIOMETER | kinds::TRIMMER => (p_max > 0.0).then_some(failures::RESISTOR_DAMAGE_THRESHOLD),
                     kinds::FUSE => Some(failures::FUSE_I2T_THRESHOLD),
                     kinds::LED | kinds::RGB_LED | kinds::BICOLOR_LED => Some(failures::LED_DAMAGE_THRESHOLD),
+                    k if transistor_i_c_max(k, &record) > 0.0 => Some(warnings::TRANSISTOR_OVERCURRENT_DWELL),
                     _ => None,
                 };
                 if let Some(threshold) = threshold {
@@ -946,6 +971,9 @@ impl PartitionedSolver {
                             _ => false,
                         }
                     }
+                    // W3-T2c: no bound on a transistor's current from the
+                    // span alone; a rated one is never cold.
+                    k if transistor_i_c_max(k, &record) > 0.0 => false,
                     _ => {
                         let v = resistance_volts_bound(program, d, &pins_on, &devs_on, fixed, span, v_abs);
                         never_stressed(kind, &record, p_max, r_power, unit_thermal.is_some(), v)
@@ -2096,6 +2124,26 @@ impl PartitionedSolver {
                 if let Some(s) = self.sw().stress_mut(dev) {
                     s.close(now);
                 }
+                // W3-T2c: a transistor's latch is an advisory warning
+                // (channel 1): no failed flag, no stamp change, no re-solve;
+                // the revisit idles its drive. `since` where the integral
+                // crossed, `value` the current at `now` (classic: the
+                // committed step's, SC:726-728).
+                if is_transistor(self.slow_model.devs[i].kind) {
+                    // Classic drops the integrator at the latch
+                    // (`failureStress.delete`) and skips the warned part.
+                    if let Some(s) = self.sw().stress_mut(dev) {
+                        s.reset(now);
+                        s.drive = StressDrive::IDLE;
+                    }
+                    let sd = &self.slow_model.devs[i];
+                    let (d, limit) = (sd.program_device, transistor_i_c_max(sd.kind, &sd.record));
+                    let value = self.kernel_element_current(d, now).abs();
+                    let key = overcurrent_key(d);
+                    self.sw().latch_warning(LatchRecord { device: key.device, code: key.code, pin: key.pin, since, value, limit, aux: 0.0 });
+                    self.slow_scratch.revisit.push(i as u32);
+                    return;
+                }
                 let (code, value, limit) = self.latch_values(i, now);
                 // An array channel's record names its array, with the channel
                 // in `pin` (0-based: classic's `pinId` is `ch<pin + 1>`); its
@@ -2502,6 +2550,17 @@ impl PartitionedSolver {
         self.with_kernel_charge(now, |charge| self.kernels.device_power(device, &self.voltages, charge)).unwrap_or(0.0)
     }
 
+    /// Kernel `device`'s `elementI` at the published voltages, its committed
+    /// charge current included, as the readout publishes it
+    /// ([`KernelSet::device_element_current`]); 0 when absent.
+    ///
+    /// [`KernelSet::device_element_current`]: crate::devices::kernel::KernelSet::device_element_current
+    #[cold]
+    #[inline(never)]
+    fn kernel_element_current(&self, device: usize, now: f64) -> f64 {
+        self.with_kernel_charge(now, |charge| self.kernels.device_element_current(device, &self.voltages, charge)).unwrap_or(0.0)
+    }
+
     /// Device `i`'s drives from what was just published (points 3 and 5-10),
     /// each in classic's operation order.
     fn drives(&self, i: usize, now: f64) -> Drives {
@@ -2604,6 +2663,27 @@ impl PartitionedSolver {
                         }
                     }
                 });
+            }
+            kinds::BJT_NPN | kinds::BJT_PNP | kinds::NMOS | kinds::PMOS => {
+                // W3-T2c, classic's `commitTransistorOvercurrentWarning`
+                // (SC:706-731): `|elementI| > i_c_max` accrues at 1, else it
+                // bleeds at 0.25; once warned, nothing (`hasWarning`). `q`
+                // is the sentinel: the rate is a step in the ratio, not
+                // `q - zero`, so neither a stepped step's mean nor the
+                // planner's cut (R90 (a)) reads it, and a warning never moves
+                // a step.
+                let limit = transistor_i_c_max(sd.kind, &sd.record);
+                if limit > 0.0 {
+                    out.stress = Some(if self.slow.warnings().iter().any(|r| r.key() == overcurrent_key(sd.program_device)) {
+                        StressDrive::IDLE
+                    } else {
+                        let over = self.kernel_element_current(sd.program_device, now).abs() > limit;
+                        StressDrive::Constant { rate: if over { 1.0 } else { 0.0 }, recovery: warnings::TRANSISTOR_OVERCURRENT_RECOVERY, zero: 1.0, q: -1.0 }
+                    });
+                }
+                if sd.thermal {
+                    out.power = Some(PowerDrive::Constant(if failed { 0.0 } else { self.kernel_power(sd.program_device, now) }));
+                }
             }
             _ => {
                 let Some(e) = sd.led.map(|e| &self.led_devices[e]) else {
@@ -2942,7 +3022,9 @@ impl PartitionedSolver {
             }
         }
         if let Some((_, kind)) = next {
-            if stepped {
+            // W3-T2c: a transistor's latch changes no stamp, so its
+            // partitions are not brought to it (that would cut their step).
+            if stepped && !is_transistor(self.slow_model.devs[i].kind) {
                 // A latch inside a step: the device's stepped partitions come
                 // to it with the stamps they had, as a waveform edge brings
                 // the partitions it feeds (W1b rule 6), on the CC rail their
@@ -2966,6 +3048,14 @@ impl PartitionedSolver {
     /// each device whose stamp returns goes through the one entry point, and
     /// every IC is scanned afresh from this instant.
     pub(super) fn reset_slow(&mut self, now: f64) -> Result<Vec<PartitionId>, String> {
+        // W3-T2c: a warned transistor's integrator sits idle at 0, which the
+        // reset leaves alone; its warning goes, so it is driven again.
+        let warned: Vec<usize> = self.slow.warnings().iter().filter(|r| r.code == warnings::WarningKind::TransistorOvercurrent as u32).map(|r| r.device as usize).collect();
+        for dev in warned {
+            if let Some(i) = self.slow_index(dev) {
+                self.slow_scratch.revisit.push(i as u32);
+            }
+        }
         let effects = self.sw().reset_failures(now);
         self.probe_version += 1;
         for c in 0..self.slow.sag_len() {

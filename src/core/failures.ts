@@ -277,15 +277,43 @@ export function ptcTrippedFromRecords(records: readonly CoreSlowRecord[], names:
 }
 
 /**
- * One channel 1 record as classic's `SimWarning`, keyed by `warningKey`. Only
- * `rail_ic_power_chatter` has a Rust producer; a record of a reserved code
- * means the two halves were built from different contracts, so it throws.
- * `value` is the chip's floor (V), as classic R89 sets it; the record's
- * `limit` (A) is a supply's, not the floor's rating, so it is in the detail
- * line only.
+ * `transistor_overcurrent`'s text, classic's template (semiconductors.ts
+ * `commitTransistorOvercurrentWarning`, SC:729-730, built inline there): the
+ * terminal is the drain on `nmos` / `pmos`, the collector otherwise.
+ */
+export function transistorOvercurrentMessage(componentId: string, kind: string, value: number, limit: number): string {
+  const terminal = kind === "nmos" || kind === "pmos" ? "drain" : "collector";
+  return `${componentId} is carrying ${(value * 1000).toFixed(0)} mA of ${terminal} current against its ${(limit * 1000).toFixed(0)} mA rating.`;
+}
+
+/**
+ * One channel 1 record as classic's `SimWarning`, keyed by `warningKey`.
+ * `rail_ic_power_chatter` and (W3-T2c) `transistor_overcurrent` have Rust
+ * producers; a record of a reserved code (`missing_flyback`, which the facade
+ * derives) means the two halves were built from different contracts, so it
+ * throws. A chatter record's `value` is the chip's floor (V), as classic R89
+ * sets it; its `limit` (A) is a supply's, not the floor's rating, so it is in
+ * the detail line only. An overcurrent record carries classic's literal
+ * (SC:725-730): `componentId, code, since, value` (|I|, A), `limit`
+ * (`i_c_max`, A), `message`.
  */
 export function warningFromRecord(record: CoreSlowRecord, names: RecordNames): { key: string; warning: SimWarning } {
   const code = CORE_WARNING_CODE_BY_CODE.get(record.code);
+  if (code === "transistor_overcurrent") {
+    const componentId = deviceIdOf(names, record);
+    const kind = names.devices[record.device]?.kind ?? "";
+    return {
+      key: warningKey(code, componentId),
+      warning: {
+        componentId,
+        code,
+        since: record.since,
+        value: record.value,
+        limit: record.limit,
+        message: transistorOvercurrentMessage(componentId, kind, record.value, record.limit),
+      },
+    };
+  }
   if (code !== "rail_ic_power_chatter") {
     throw new Error(`records: warning code ${record.code} (${code ?? "unknown"}) has no Rust producer`);
   }

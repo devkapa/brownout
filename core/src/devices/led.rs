@@ -46,7 +46,7 @@ pub(crate) fn thermal_voltage(t_c: f64) -> f64 {
 
 /// Classic's `junctionForwardVoltage` (SE:162-168): the catalog `Vf` at 25 °C,
 /// linearly de-rated by the fixed tempco, floored at 50 mV.
-fn junction_forward_voltage(vf_at_25c: f64, t_c: f64) -> f64 {
+pub(crate) fn junction_forward_voltage(vf_at_25c: f64, t_c: f64) -> f64 {
     (vf_at_25c + DEFAULT_VF_TEMPCO * (t_c - NOMINAL_TEMP_C)).max(0.05)
 }
 
@@ -239,10 +239,11 @@ impl JunctionLaw {
     }
 
     #[inline(never)]
-    fn breakdown_companion(&self, v_prev: f64) -> (f64, f64) {
+    fn breakdown_companion(&self, v_prev: f64) -> (f64, f64, f64) {
         // Classic's `g = gFwd + gRev + GMIN_D`, `ieq = id - (gFwd + gRev) v`.
+        // INT3: the current rides along for W3-T2f's KCL check.
         let (id, gd) = self.breakdown_eval(v_prev);
-        (gd + GMIN_D, id - gd * v_prev)
+        (gd + GMIN_D, id - gd * v_prev, id)
     }
 
     /// Whether the slope rises with `v` everywhere (the Shockley law); a
@@ -358,6 +359,15 @@ impl JunctionLaw {
     /// anode to cathode is `g * (vA - vK) + ieq`.
     #[inline(always)]
     pub fn companion(&self, v_prev: f64) -> (f64, f64) {
+        let (g, ieq, _) = self.companion_and_current(v_prev);
+        (g, ieq)
+    }
+
+    /// [`Self::companion`] and the `I(v_prev)` it is built from (W3-T2f:
+    /// the KCL check reads a junction's current off the stamp about the
+    /// iterate instead of evaluating the law again).
+    #[inline(always)]
+    pub fn companion_and_current(&self, v_prev: f64) -> (f64, f64, f64) {
         if !matches!(self.form, LawForm::Shockley) {
             return self.breakdown_companion(v_prev);
         }
@@ -367,7 +377,7 @@ impl JunctionLaw {
         let id = self.current(v_prev);
         let g = gd + GMIN_D;
         let ieq = id - gd * v_prev;
-        (g, ieq)
+        (g, ieq, id)
     }
 }
 

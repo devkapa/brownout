@@ -82,6 +82,13 @@ export interface NgspiceCase {
   readonly analysis: NgspiceAnalysis;
   /** Packages the case waits on besides the kinds its circuit holds (analyses the core does not run yet). */
   readonly extraWaits: readonly string[];
+  /**
+   * Params written onto the parsed parts (by component id) that the SPICE importer does not map, so the core runs the
+   * deck's device: W3-T2's gate capacitances, which the deck carries as level-1 overlap caps (`cgso`, `cgdo` times W).
+   */
+  readonly coreParams?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** Extra ngspice `.options` for the reference run only (the importer takes no `.options` card). */
+  readonly ngspiceOptions?: string;
 }
 
 export const NGSPICE_CASES: readonly NgspiceCase[] = [
@@ -176,6 +183,48 @@ export const NGSPICE_CASES: readonly NgspiceCase[] = [
     extraWaits: [],
   },
   {
+    id: "nmos-cs-op",
+    cite: "W3-T2: an NMOS common-source stage with a resistive gate divider and source degeneration; .op within W0",
+    circuitLines: [
+      "w3t2: nmos common-source operating point",
+      "vdd vdd 0 12",
+      "rg1 vdd g 100k",
+      "rg2 g 0 33k",
+      "rd vdd d 2.2k",
+      "rs s 0 470",
+      "m1 d g s s nmos1 w=100u l=10u",
+      // W3-T2: level 1 with no tox (no Meyer gate charge), gamma 0 and the bulk on the source (no body effect): the
+      // importer's k = kp/2 * W/L = 1e-3 A/V^2, classic's Shichman-Hodges with lambda on both regions.
+      ".model nmos1 nmos(level=1 vto=1 kp=2e-4 lambda=0.02)",
+      ".temp 25",
+    ],
+    analysis: { kind: "op", nodes: ["g", "d", "s", "vdd"], envelope: OP_W0, linear: false },
+    extraWaits: [],
+  },
+  {
+    id: "nmos-cs-tran",
+    cite: "W3-T2: the same stage's power-on, ngspice .tran UIC with every capacitance at 0 V (R177: the core's load seed), Cgs 1 nF and Cgd 0.2 nF as overlap caps; RMS < 1 % of swing",
+    circuitLines: [
+      "w3t2: nmos common-source power-on transient",
+      "vdd vdd 0 12",
+      "rg1 vdd g 100k",
+      "rg2 g 0 33k",
+      "rd vdd d 2.2k",
+      "rs s 0 470",
+      "m1 d g s s nmos1 w=100u l=10u",
+      // W3-T2: Cgs = cgso W = 1 nF and Cgd = cgdo W = 0.2 nF, constant (no tox, so no Meyer charge); written onto the
+      // core's part below, as the importer maps only vto, kp, lambda and W/L.
+      ".model nmos1 nmos(level=1 vto=1 kp=2e-4 lambda=0.02 cgso=1e-5 cgdo=2e-6)",
+      ".temp 25",
+    ],
+    analysis: { kind: "tran", tstep: "1u", tstop: "300u", nodes: ["g", "d", "s"], pct: 1, uic: true, skipFirstSample: true },
+    extraWaits: [],
+    coreParams: { m1: { cgs: 1e-9, cgd: 0.2e-9 } },
+    // The power-on's fastest modes are the drain and source against the gate caps (rd Cgd, rs Cgs, about 0.45 us):
+    // ngspice's default tolerances leave its 1 us sample 7 % off its own 1 ns run; these agree with it to 1e-5 V.
+    ngspiceOptions: "reltol=1e-6 abstol=1e-12 vntol=1e-9",
+  },
+  {
     id: "rlc-ringdown-tran",
     cite: "spice-ngspice-crossval.test.ts case 5: series RLC ringdown from a capacitor initial condition .tran",
     circuitLines: ["crossval: series rlc ringdown", "c1 n1 0 100n ic=5", "l1 n1 n2 1m", "r1 n2 0 10"],
@@ -239,7 +288,7 @@ export function ngspiceDeckFor(testCase: NgspiceCase): { deck: string; files: Re
     files[`${testCase.id}_op.txt`] = [...a.opNodes];
     files[`${testCase.id}_ac.txt`] = [a.acNode];
   }
-  const deck = [...testCase.circuitLines, ".options tnom=25", ".control", ...control, "quit", ".endc", ".end", ""].join("\n");
+  const deck = [...testCase.circuitLines, `.options tnom=25${testCase.ngspiceOptions ? ` ${testCase.ngspiceOptions}` : ""}`, ".control", ...control, "quit", ".endc", ".end", ""].join("\n");
   return { deck, files };
 }
 
@@ -408,6 +457,11 @@ export function compareTran(
 /** Parses the case's deck and returns the circuit the core is given, plus the SPICE-node -> pin map. */
 export function buildCoreCircuit(testCase: NgspiceCase): { circuit: SimCircuit; nodeNets: ReadonlyMap<string, { componentId: string; pinId: string }> } {
   const parsed = parseSpiceNetlist(deckFor(testCase));
+  for (const [id, params] of Object.entries(testCase.coreParams ?? {})) {
+    const part = parsed.circuit.components.find((c) => c.id === id);
+    if (!part) throw new Error(`ngspice-deck: ${testCase.id} has no part ${id} for its coreParams`);
+    part.params = { ...part.params, ...params };
+  }
   return { circuit: parsed.circuit, nodeNets: parsed.nodeNets };
 }
 

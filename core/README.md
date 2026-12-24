@@ -1138,7 +1138,8 @@ since, value, limit, aux`.
   none (classic's `pinId` absent).
 - **Failure codes** (channels 0 and 3): `1 resistor_overload`,
   `2 fuse_tripped`, `3 led_failed`, `4 output_sag`. **Warning codes**
-  (channel 1): `1 transistor_overcurrent` (W3), `2 missing_flyback`
+  (channel 1): `1 transistor_overcurrent` (W3-T2c: `value` the BJT's or
+  MOSFET's `|elementI|` in A at the latch, `limit` its `i_c_max`), `2 missing_flyback`
   (reserved: the facade derives it, W1g point 11), `3
   rail_ic_power_chatter` (a chip sliding along its power floor, W1c point
   1a: `value` the floor in V, `limit` the PSU's limit in A or `NaN`). **PTC** (channel 2):
@@ -3531,6 +3532,18 @@ citations are at `3b22a3e` ("Kind codes and records").
       `maxIter: 50`); a partition that has not passed by then is `-4`
       ("Newton did not converge within 50 iterations"), and the instant
       rolls back (W1b point 7).
+      **KCL (W3-T2d).** In a static partition holding a junction or a
+      device kernel the voltage test is not enough: restamped about the
+      passing iterate, every row a junction or kernel terminal touches must
+      also meet KCL, `|(A x - b)_i| <= 1e-9 + 1e-3 * |i|max_i` plus 64 ulps of
+      the row's gross terms, `|i|max_i` the largest such device current into
+      the row (`newton::solve_checked_on`); else the solve iterates on from
+      that same stamp. The voltage test is relative to the node's potential:
+      at 12 V it passes a 12 mV step, and fixture 128's saturated PNP stopped
+      0.17 mV short with an 85 uA residual on 12 mA after the polish (7.1 W0
+      off classic). A solve whose first passing iterate meets KCL runs the
+      same stamps and returns the same float as before. Stepped partitions
+      keep the voltage test alone (stepped.rs is W3-D1's).
    4. **Polish.** When the test passes, the partition runs exactly one more
       iteration from the passing iterate and publishes its result. That
       iteration is not tested; only a pivot or a non-finite entry fails it.
@@ -7107,11 +7120,18 @@ Constants:
       cool, and it recovers 2.0 s after the trip, not after the later drop.
     - Readout: channel 2 and `bo_engine_device_state`.
 
-11. **Warnings** (§9.7). One Rust producer exists: `rail_ic_power_chatter`
+11. **Warnings** (§9.7). Two Rust producers exist: `rail_ic_power_chatter`
     (code 3), a chip sliding along its power floor (W1c point 1a, the
-    warning; ruling R92). The facade latches channel 1's records into its
+    warning; ruling R92), and `transistor_overcurrent` (code 1, W3-T2c): a
+    rated BJT or MOSFET (`i_c_max` > 0 in its record) is a slow device whose
+    stress integrator runs classic's rule (SC:690-731: `S' = 1` while
+    `|elementI| > i_c_max`, else `-0.25`, latched at 1e-4 s), latched with
+    `latch_warning`, so no stamp changes, no partition is brought to the
+    latch, and the trajectory is the same float as without a rating; `since`
+    is where the integral crosses (classic: the end of that step). The facade
+    latches channel 1's records into its
     ledger at each `getWarnings()` and `takeNewWarnings()`, as classic's
-    `_latchWarning` does. `transistor_overcurrent` is W3, and `missing_flyback` is a static
+    `_latchWarning` does. `missing_flyback` is a static
     topology check (SE:5581-5627) over nets, kinds and the inductance param,
     run at `load()` and `resetFailures()`. So the facade derives it with
     classic's own logic, through a pure helper exported from classic's
