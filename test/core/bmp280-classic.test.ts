@@ -27,16 +27,18 @@ function boardPins(kind: Board): string[] {
   return ["5v", "gnd", ...Array.from({ length: 14 }, (_, i) => `d${i}`), ...Array.from({ length: analog }, (_, i) => `a${i}`)];
 }
 
-function bmpCircuit(kind: Board, { sda = "a4", vcc = "5v" as string | null, params = {} as Record<string, number> } = {}): SimCircuit {
+function bmpCircuit(kind: Board, { sda = "a4", vcc = "5v" as string | null, params = {} as Record<string, number>, gndReturn = true } = {}): SimCircuit {
   return {
     components: [
       { id: "U1", kind, pins: boardPins(kind).map((id) => ({ id })), params: { vcc: 5, hex: HEX, usb_power: 1 } } as Part,
       { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part,
       { id: "B1", kind: "bmp280", pins: [{ id: "vcc" }, { id: "gnd" }, { id: "scl" }, { id: "sda" }], params } as Part,
+      // GATE37B: `gndReturn` false puts the module's GND on a 100 ohm resistor whose far leg is loose (no supply return).
+      ...(gndReturn ? [] : [{ id: "RG", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100 } } as Part]),
     ],
     wires: [
       wire("U1", "gnd", "G", "gnd"),
-      wire("U1", "gnd", "B1", "gnd"),
+      gndReturn ? wire("U1", "gnd", "B1", "gnd") : wire("B1", "gnd", "RG", "a"),
       ...(vcc ? [wire("U1", vcc, "B1", "vcc")] : []),
       wire("U1", "a5", "B1", "scl"),
       wire("U1", sda, "B1", "sda"),
@@ -161,6 +163,19 @@ describe("BMP280 on a board's I2C bus, core vs classic (W4AVR-33)", () => {
       }
     });
   }
+
+  it("GND with no supply return (a loose 100 ohm leg): the module reads unpowered and the sketch finds no BMP280, on both engines (GATE37B)", () => {
+    for (const kind of ["arduino_uno", "arduino_nano"] as const) {
+      const run = runBoth(bmpCircuit(kind, { gndReturn: false }), 0.1);
+      expect(run.classicSerial, `${kind} classic`).toContain("no BMP280");
+      expect(lines(run.coreSerial)).toEqual(lines(run.classicSerial));
+      expectSameBus(run);
+      const w = worstAligned(run);
+      expect(w.v, w.where).toBeLessThanOrEqual(1);
+      expect(w.i, w.where).toBeLessThanOrEqual(1);
+      expect(run.core.at(-2)!.elementI.B1, kind).toBeLessThan(2e-5);
+    }
+  });
 
   it("an ambient edit carries across the reload: the sensor keeps its setup and the next conversion reads it, as classic", () => {
     const before = bmpCircuit("arduino_uno", { params: { temperature: 20, pressure: 1013.25 } });

@@ -380,8 +380,8 @@ export interface SectionAnchor {
  * device registry: the coupled inductor's two windings are two groups, so a
  * floating secondary gets an anchor of its own; every other kind the core
  * implements declares none and is one group of all its declared pins), with node 0,
- * the reference net, as ground; an lm393 with no supply return (`noSupplyReturnIds`) joins none, as classic's waiting
- * parts do (W3-C4). Each section that does not contain node 0
+ * the reference net, as ground; a supply-gated part with no supply return (`noSupplyReturnIds`) joins none, as
+ * classic's waiting parts do (W3-C4 for the lm393, GATE37 for every gated kind). Each section that does not contain node 0
  * gets one anchor: the return pin (`sourceReturnPinId`, GR:56-59) of the
  * first source in circuit order that has one in the section, else the
  * section's lowest node. Classic's net row `r` is core node `r + 1` in both
@@ -406,11 +406,36 @@ export const SUPPLY_GATED_KINDS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
- * W3-C4: the gated kinds whose no-supply-return verdict the core carries (the lm393's record has a no-return param,
- * core/src/devices/comparator.rs). Only these leave the section union while waiting, as classic's do: a waiting part
- * of another gated kind still joins, since its kernel would still conduct across the two sections (not ported).
+ * The gated kinds whose no-supply-return verdict the core carries: W3-C4 the lm393 (its record's no-return param,
+ * core/src/devices/comparator.rs), GATE37 (ruling R182) every other SUPPLY_GATED_KINDS part, through its VCC and GND
+ * pin records flagged open (`withNoReturnSupplies`), which the IC records read as classic's unpowered chip. A waiting
+ * part of any of them leaves the section union, as classic's do.
  */
-export const NO_RETURN_GATED_KINDS: ReadonlySet<string> = new Set<string>(["lm393"]);
+export const NO_RETURN_GATED_KINDS: ReadonlySet<string> = SUPPLY_GATED_KINDS;
+
+/**
+ * GATE37: `openKeys` with the VCC and GND pin keys of every part classic leaves waiting for a supply return
+ * (`noReturn`, `noSupplyReturnIds`) added, so their records carry `PIN_FLAG_OPEN`: classic's `_icPowerInfo` reads
+ * `_noSupplyReturnIds` exactly as an open VCC or GND (`suppliesConnected` false), and the core's IC records
+ * (`IcRecord::plain`, `digital/power.rs powered`) read an open supply pin as unpowered. The keys are per component
+ * pin, so only that part's own records change. The lm393 is left out: its verdict is its record's no_return param
+ * (W3-C4), unchanged.
+ */
+export function withNoReturnSupplies(
+  circuit: SimCircuit,
+  openKeys: ReadonlySet<string>,
+  noReturn: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (noReturn.size === 0) return openKeys;
+  const keys = new Set(openKeys);
+  for (const component of circuit.components) {
+    if (!noReturn.has(component.id) || component.kind === "lm393") continue;
+    const { vccPin, gndPin } = supplyPinsForComponent(component);
+    if (vccPin !== null) keys.add(corePinKey(component.id, vccPin));
+    if (gndPin !== null) keys.add(corePinKey(component.id, gndPin));
+  }
+  return keys;
+}
 
 /** One gated part's union-find closure (classic's `join`, SE:4871-4887). */
 function joinComponent(
@@ -484,11 +509,7 @@ function supplyReturnUnion(
     }
     waiting = still;
   }
-  // W3-C4: a waiting part of a kind the core does not gate joins after all (its kernel conducts between its pins
-  // whatever classic's verdict), so the sections stay the ones the core has always built for it.
-  for (const part of waiting) {
-    if (!NO_RETURN_GATED_KINDS.has(part.component.kind)) joinComponent(part.component, nodeOf, find, parent);
-  }
+  // GATE37: every waiting part stays out of the union, as classic's (W3-C4 had only the lm393's stay out).
   return { parent, find, waiting: new Set(waiting.map((part) => part.component.id)) };
 }
 

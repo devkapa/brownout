@@ -47,10 +47,16 @@ const lcd = (id = "LCD1"): Part => ({ id, kind: "hd44780", catalogUid: "hd44780-
  */
 function lcdCircuit(
   kind: Board,
-  { bus = {} as Record<string, string | null>, supplyV = null as number | null, extra = false, hex = HEX } = {},
+  { bus = {} as Record<string, string | null>, supplyV = null as number | null, extra = false, hex = HEX, vssReturn = true } = {},
 ): SimCircuit {
   const components: Part[] = [board("U1", kind, hex), { id: "G", kind: "ground", pins: [{ id: "gnd" }], params: {} } as Part, lcd()];
-  const wires: Wire[] = [wire("U1", "gnd", "G", "gnd"), wire("U1", "gnd", "LCD1", "vss"), wire("U1", "gnd", "LCD1", "v0"), wire("U1", "gnd", "LCD1", "rw")];
+  const wires: Wire[] = [wire("U1", "gnd", "G", "gnd"), wire("U1", "gnd", "LCD1", "v0"), wire("U1", "gnd", "LCD1", "rw")];
+  // GATE37: `vssReturn` false puts VSS on a 100 ohm resistor whose far leg is loose (no supply return).
+  if (vssReturn) wires.push(wire("U1", "gnd", "LCD1", "vss"));
+  else {
+    components.push({ id: "RV", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 100 } } as Part);
+    wires.push(wire("LCD1", "vss", "RV", "a"));
+  }
   const lines: Record<string, string | null> = { rs: "d8", e: "d9", d4: "d4", d5: "d5", d6: "d6", d7: "d7", ...bus };
   for (const [line, pin] of Object.entries(lines)) if (pin) wires.push(wire("U1", pin, "LCD1", line));
   if (supplyV === null) wires.push(wire("U1", "5v", "LCD1", "vdd"));
@@ -200,6 +206,16 @@ describe("an HD44780 on a board's pins, core vs classic (W4AVR-38)", () => {
     expect(shown(outage.core[1300]!)).toEqual(DARK);
     expect(shown(outage.classic.at(-1)!)).toEqual(HELLO);
     expectAligned(outage);
+  });
+
+  it("GATE37: VSS with no supply return (a loose resistor leg): the LCD reads unpowered and stays dark on both, W0 elsewhere", () => {
+    // Classic's _noSupplyReturnIds: VDD on 5V, VSS only on a resistor with a loose far leg, so the LCD waits for a
+    // return, joins no section and reads unpowered (suppliesConnected false): it decodes nothing and draws nothing.
+    const run = runBoth(lcdCircuit("arduino_uno", { vssReturn: false }), 0.15);
+    expect(shown(run.classic.at(-1)!)).toEqual(DARK);
+    expect(shown(run.core.at(-1)!)).toEqual(DARK);
+    expect(run.classic.at(-1)!.elementI.LCD1 ?? 0).toBe(0);
+    expectAligned(run);
   });
 
   it("the controller is carried across a reload (a resistor added after the text), as classic", () => {

@@ -36,8 +36,13 @@ export type SimComponent = SimCircuit["components"][number];
 export interface KindCompileContext {
   readonly circuit: SimCircuit;
   readonly built: CoreNodeBuild;
-  /** `computeOpenPinKeys(circuit, built.nets)`. */
+  /**
+   * `computeOpenPinKeys(circuit, built.nets)`, with the VCC and GND keys of every supply-gated part classic leaves
+   * waiting for a supply return added (GATE37, compile/sources.ts `withNoReturnSupplies`): what a part's power reads.
+   */
   readonly openKeys: ReadonlySet<string>;
+  /** GATE37: `computeOpenPinKeys(circuit, built.nets)` alone, classic's `_isOpenPin` (a pin with no wire on its net). */
+  readonly netOpenKeys: ReadonlySet<string>;
   /** `AMBIENT_C`, the circuit's ambient (`circuit.environment?.temperatureC`, else 25). */
   readonly ambientC: number;
   /** W4AVR-42: `CompileOptions.stepS`, the classic step `h` the run mirrors (default 1e-4). */
