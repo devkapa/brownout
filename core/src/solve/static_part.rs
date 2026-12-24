@@ -2558,9 +2558,9 @@ impl StaticPartitionSolver {
             let size = sizes[k];
             let slopes = slopes && self.holds_free_ic_supply[p];
             if self.kernels_in(p).is_some() {
-                self.stamp_iterate::<WithKernels, false>(p, size, a, b, now, drivers, x, slopes, &[])?;
+                self.stamp_iterate::<WithKernels>(p, size, a, b, now, drivers, x, slopes)?;
             } else {
-                self.stamp_iterate::<NoKernels, false>(p, size, a, b, now, drivers, x, slopes, &[])?;
+                self.stamp_iterate::<NoKernels>(p, size, a, b, now, drivers, x, slopes)?;
             }
             self.apply_pin(p, size, a, b);
             Ok(())
@@ -2602,9 +2602,9 @@ impl StaticPartitionSolver {
             let x: Vec<f64> = self.partitions[p].iter().map(|&node| self.voltages[node]).collect();
             let (mut a, mut b) = (vec![0.0; size * size], vec![0.0; size]);
             if self.kernels_in(p).is_some() {
-                self.stamp_iterate::<WithKernels, false>(p, size, &mut a, &mut b, now, drivers, &x, false, &[])?;
+                self.stamp_iterate::<WithKernels>(p, size, &mut a, &mut b, now, drivers, &x, false)?;
             } else {
-                self.stamp_iterate::<NoKernels, false>(p, size, &mut a, &mut b, now, drivers, &x, false, &[])?;
+                self.stamp_iterate::<NoKernels>(p, size, &mut a, &mut b, now, drivers, &x, false)?;
             }
             self.apply_pin(p, size, &mut a, &mut b);
             for r in 0..size {
