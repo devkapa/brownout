@@ -42,7 +42,7 @@ import {
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
 import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, pulseVoltage } from "./digital.js";
-import { ARDUINO_IO_PINS, AVR_START_UP_CYCLES, AVR_START_UP_S, type PinEvent } from "./arduino.js";
+import { ARDUINO_IO_PINS, AVR_START_UP_CYCLES, AVR_START_UP_S, AVR_VBOT_MINUS, AVR_VBOT_PLUS, type PinEvent } from "./arduino.js";
 import { type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, mcuFactory } from "./mcu.js";
 import { type I2cDevice, Ssd1306 } from "./i2c-devices.js";
 import { Bmp280 } from "./bmp280.js";
@@ -3116,6 +3116,9 @@ export class SimEngine {
     for (const id of [...this._mcuClocks.keys()]) {
       if (!circuit.components.some((c) => c.id === id)) this._mcuClocks.delete(id);
     }
+    for (const id of [...this._avrHeldInReset]) {
+      if (!circuit.components.some((c) => c.id === id)) this._avrHeldInReset.delete(id);
+    }
 
     const prevCaps = this.state.caps;
     const prevCapsI = this.state.capsI;
@@ -4996,7 +4999,10 @@ export class SimEngine {
     if (recordStarts) this._mcuStepStartLevels = new Map();
     for (const [id, mcu] of this.state.arduinos) {
       const comp = this._componentById.get(id);
-      if (!comp || !this._mcuPowered(comp)) {
+      // EDGEIC6b: the BOD's hysteresis. A board held in reset stays held, not stepped, until its supply rises above
+      // VBOT+ (a running board between VBOT- and VBOT+ runs on).
+      const held = comp !== undefined && this._avrHeldInReset.has(id) && !this._avrReleased(comp);
+      if (!comp || !this._mcuPowered(comp) || held) {
         // A core that did not step keeps the events its last powered step
         // produced — step() is the only place a core clears its own list —
         // and the decoders that read getStepPinEvents() would re-replay
@@ -5007,7 +5013,17 @@ export class SimEngine {
         mcu.clearStepPinEvents?.();
         const still = mcu.clock?.();
         if (still) this._mcuClockLost(id, mcu, still.cycles, h);
+        if (comp && isArduinoBoardKind(comp.kind)) this._avrHeldInReset.add(id);
         continue;
+      }
+      // R176 (EDGEIC6): an AVR board that was held in reset (at or below AVR_VBOT_MINUS) is reset as the power returns
+      // above AVR_VBOT_PLUS.
+      // EDGEIC6b: the reset boots at this step's start, the instant a load or a source change brought the power back
+      // (the core resets there too), and the board steps this step as a board loaded then does: the step runs down
+      // h of its start-up hold, so it runs nothing yet.
+      if (this._avrHeldInReset.delete(id)) {
+        this.resetArduino(id);
+        this._mcuBootSimTime.set(id, this.simTime - h + AVR_START_UP_S);
       }
       // EDGEIC5: an AVR board still in its start-up from reset runs nothing (its pins stay inputs); the core takes
       // the hold's whole cycles off its owed ones (holdStartUp), so the step the hold ends in runs only its rest, and
@@ -5997,6 +6013,8 @@ export class SimEngine {
    * and on resetArduino, from the simulation time the core booted at.
    */
   private _mcuClocks = new Map<string, { mcu: MicrocontrollerCore; spans: Array<{ fromCycle: number; origin: number }> }>();
+  /** R176 (EDGEIC6): AVR boards found unpowered (held in reset) at an advance and not yet powered again. */
+  private _avrHeldInReset = new Set<string>();
 
   private _mcuClockFor(id: string, mcu: MicrocontrollerCore) {
     let clock = this._mcuClocks.get(id);
@@ -6968,7 +6986,12 @@ export class SimEngine {
     const gndNode = this._pinNode(comp.id, "gnd");
     const vcc = xGuess ? this._vAt(xGuess, vccNode) : this._netVoltageForPin(comp.id, "5v");
     const gnd = xGuess ? this._vAt(xGuess, gndNode) : this._netVoltageForPin(comp.id, "gnd");
-    return vcc - gnd > 3.0;
+    return vcc - gnd > AVR_VBOT_MINUS;
+  }
+
+  /** EDGEIC6b: whether an AVR board's solved supply releases the reset the BOD holds (strictly above VBOT+). */
+  private _avrReleased(comp: SimComponent): boolean {
+    return this._netVoltageForPin(comp.id, "5v") - this._netVoltageForPin(comp.id, "gnd") > AVR_VBOT_PLUS;
   }
 
   /** Whether an MCU board is powered enough to run. The Pico is USB(VBUS)-powered
@@ -7992,7 +8015,8 @@ export class SimEngine {
           );
           const mcu = this.state.arduinos.get(comp.id);
           if (!mcu) break;
-          if (!this._arduinoPowered(comp, xGuess)) break;
+          // EDGEIC6b: a board the BOD holds in reset (between VBOT- and VBOT+ after an outage) has its pins tri-stated.
+          if (!this._arduinoPowered(comp, xGuess) || this._avrHeldInReset.has(comp.id)) break;
           const vccNode = this._pinNode(comp.id, "5v");
           const gndNode = this._pinNode(comp.id, "gnd");
           for (const pinId of mcu.ioPins) {

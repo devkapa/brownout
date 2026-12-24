@@ -345,7 +345,7 @@ export interface Hcsr04EchoEvent {
 
 /** Per-board runtime state exposed to the renderer for onboard LED/button art. */
 export interface ArduinoState {
-  /** Board is powered (Vcc-GND > 3 V). */
+  /** Board is powered (Vcc-GND above VBOT-, 2.675 V, where the AVR BOD of the Uno and Nano trips; EDGEIC6b). */
   powered: boolean;
   /** D13 drive state: true = high output. */
   d13High: boolean;

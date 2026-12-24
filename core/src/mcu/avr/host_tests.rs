@@ -49,21 +49,54 @@ fn blink_shows_each_edge_at_its_cycle_time() {
     assert_eq!(got, want);
 }
 
+/// R176 (EDGEIC6; was freeze-and-resume, every edge after the outage slid
+/// by its length): the outage resets the board, so at power-up its pins are
+/// inputs again and the sketch starts over from address 0 after the start-up
+/// from reset.
 #[test]
-fn a_power_outage_delays_everything_after_it_by_its_length() {
+fn a_power_outage_resets_the_board_and_the_sketch_starts_over_after_the_start_up() {
     let (off, on) = (1.2, 1.7);
     let mut host = BoardHost::new(hex_words(BLINK), 0.0);
     let got = run(&mut host, 4.0, 13, |t| !(off..on).contains(&t), |_, _| false, &[off, on]);
-    let want: Vec<_> = plain_edges(BLINK, 4.0, 13)
-        .into_iter()
-        .map(|(t, s)| (if t > off { t + (on - off) } else { t }, s))
-        .filter(|(t, _)| *t <= 4.0)
-        .collect();
-    assert_eq!(got.len(), want.len());
+    let mut want: Vec<_> = plain_edges(BLINK, 4.0, 13).into_iter().filter(|(t, _)| *t < off).collect();
+    want.push((on, PinState::Input));
+    want.extend(plain_edges(BLINK, 4.0, 13).into_iter().map(|(t, s)| (t + on + super::host::AVR_START_UP_S, s)).filter(|(t, _)| *t <= 4.0));
+    assert!(want.len() >= 6, "{want:?}");
+    assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
     for (g, w) in got.iter().zip(&want) {
         assert_eq!(g.1, w.1);
-        assert!((g.0 - w.0).abs() < 1e-12, "{g:?} vs {w:?}");
+        assert!((g.0 - w.0).abs() < 1e-9, "{g:?} vs {w:?}");
     }
+}
+
+/// EDGEIC6b: an outage of no time is none. A load settle's frozen passes
+/// evaluate the board before its supply is solved, so a reload reads it
+/// unpowered and then powered at one instant; classic, which judges the
+/// solved step, sees no outage, and the board must not reset there.
+#[test]
+fn an_unpowered_read_and_a_powered_one_at_the_same_instant_reset_nothing() {
+    let blip = 1.2;
+    let mut host = BoardHost::new(hex_words(BLINK), 0.0);
+    let mut got = Vec::new();
+    let mut last = host.shown(13);
+    let mut now = 0.0;
+    let mut blipped = false;
+    while now <= 3.0 {
+        if !blipped && now >= blip {
+            host.service(blip, false, |_| false, |_| Some(0.0));
+            blipped = true;
+            now = blip;
+        }
+        host.service(now, true, |_| false, |_| Some(0.0));
+        if host.shown(13) != last {
+            last = host.shown(13);
+            got.push((now, last));
+        }
+        let next = host.next_time().unwrap_or(f64::INFINITY);
+        now = if !blipped && blip < next { blip } else { next };
+    }
+    assert!(blipped);
+    assert_eq!(got, plain_edges(BLINK, 3.0, 13));
 }
 
 #[test]
@@ -423,12 +456,13 @@ fn a_slow_blink_given_many_inputs_keeps_its_log_short() {
     assert!(most <= 64 + 41, "log {most} long, edges {edges:?}");
 }
 
-/// W4AVR-31 (2): serial input typed while unpowered lands where classic's
-/// stopped board takes it (the cycle at the power loss), not at the cycle
-/// the board had run ahead to; a rewind after power-up (a breakpoint set)
-/// to before that run-ahead's end keeps it. Echoed either way, the same.
+/// W4AVR-31 (2), R176 (EDGEIC6; was: the byte landed at the power loss's
+/// cycle and was echoed after power-up): serial input typed while unpowered
+/// reaches a chip held in reset, and the power-up reset rebuilds it, so the
+/// byte is never echoed, with or without a rewind (a breakpoint set) after
+/// power-up; classic's board, reset at power-up, drops it the same way.
 #[test]
-fn serial_typed_while_unpowered_survives_a_rewind_after_power_up() {
+fn serial_typed_while_unpowered_is_lost_to_the_reset_at_power_up() {
     let prog = hex_words(include_str!("../../../../test/sim/engine/__fixtures__/serial_echo.hex"));
     let echo = |rewind: bool| {
         let mut host = BoardHost::new(prog.clone(), 0.0);
@@ -461,16 +495,10 @@ fn serial_typed_while_unpowered_survives_a_rewind_after_power_up() {
         }
     };
     let plain = echo(false);
-    assert_eq!(plain.0, b"Q", "echoed: {plain:?}");
+    assert_eq!(plain.0, b"", "nothing echoed: {plain:?}");
     let rewound = echo(true);
-    assert_eq!(rewound.0, b"Q", "echoed after a rewind: {rewound:?}");
-    // The byte lands at the power loss's cycle (20.3 ms), not up to 1 ms
-    // past it: its echo starts one frame (10 bits at 115200 baud, 1389
-    // cycles) and a loop pass later.
-    let tx = plain.1.iter().find(|e| e.1 && e.2 == b'Q').expect("the echo's event").0;
-    let off = (0.0203 * CLOCK_HZ) as u64;
-    assert!(tx > off + 1389 && tx < off + 3000, "echo at cycle {tx}, power lost at {off}: {plain:?}");
     assert_eq!(rewound, plain);
+    assert!(plain.1.iter().all(|e| !(e.1 && e.2 == b'Q')), "no echo event: {plain:?}");
 }
 
 /// Pauses `host` on its first breakpoint hit: serves its own timers from
@@ -746,13 +774,15 @@ fn a_drain_while_unpowered_hands_out_nothing_past_the_power_loss() {
     assert_eq!(bytes.len(), want, "one byte per UART event");
 }
 
-/// W4AVR-46: the events held over an outage come out once the power is back,
-/// slid by its length, none lost or doubled (classic's board makes them
-/// after the outage).
+/// W4AVR-46, R176 (EDGEIC6; was: the events held over an outage came out
+/// slid by its length): the events made before the power loss come out as
+/// they were; the outage resets the board, so after the power-up and the
+/// start-up from reset the sketch prints from its start again. None lost or
+/// doubled.
 #[test]
-fn events_held_over_an_outage_come_out_slid_by_it() {
+fn events_before_an_outage_keep_their_times_and_the_sketch_prints_anew_after_it() {
     const SERIAL_COUNTER: &str = include_str!("../../../../test/sim/engine/__fixtures__/serial_counter.hex");
-    let (off, on, end) = (0.05, 0.08, 0.12);
+    let (off, on, end) = (0.05, 0.08, 0.25);
     let mut host = BoardHost::new(hex_words(SERIAL_COUNTER), 0.0);
     run(&mut host, 0.07, 13, |t| t < off, |_, _| false, &[off, 0.07, 1.0]);
     let (mut events, _) = host.bus_take(0.07);
@@ -760,18 +790,21 @@ fn events_held_over_an_outage_come_out_slid_by_it() {
     run_from(&mut host, on, end, &[on, end, 1.0]);
     events.extend(host.bus_take(end).0);
     bytes.extend(host.serial_take(end));
-    let lost = on - off;
-    let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
-    let ran = ((end - lost) * CLOCK_HZ) as u64;
-    while plain.advance(ran, false) != Stop::Deadline {}
-    let want: Vec<f64> = plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= ran).map(|e| {
-        let t = e.cycle() as f64 / CLOCK_HZ;
-        if t > off { t + lost } else { t }
-    }).collect();
+    let plain_times = |upto: f64| {
+        let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
+        let ran = (upto * CLOCK_HZ) as u64;
+        while plain.advance(ran, false) != Stop::Deadline {}
+        plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= ran).map(|e| e.cycle() as f64 / CLOCK_HZ).collect::<Vec<f64>>()
+    };
+    let boot = on + super::host::AVR_START_UP_S;
+    let mut want = plain_times(off);
+    let before = want.len();
+    want.extend(plain_times(end - boot).into_iter().map(|t| t + boot));
+    assert!(before > 10 && want.len() > before + 10, "{before} then {}", want.len());
     assert_eq!(events.len(), want.len());
     assert_eq!(bytes.len(), want.len());
     for ((g, _), w) in events.iter().zip(&want) {
-        assert!((g - w).abs() < 1e-12, "{g} vs {w}");
+        assert!((g - w).abs() < 1e-9, "{g} vs {w}");
     }
 }
 
@@ -895,4 +928,27 @@ fn a_start_up_that_ends_mid_step_puts_the_first_instruction_at_a_whole_cycle() {
     // One step earlier the hold has not ended: nothing has run.
     assert_eq!(host.cycle_at(660.0 * h), 0);
     assert_eq!(host.cycle_by(660.0 * h), 0);
+}
+
+const BOOT_COUNT: &str = include_str!("../../../../test/sim/engine/__fixtures__/boot_count.hex");
+
+/// EDGEIC6 (8c70bd4), board call op 11, `SimEngine.resetArduino`: a user
+/// reset keeps the EEPROM (non-volatile) and the parts wired to the board's
+/// pins and bus, as classic's `reset()` keeps its `eepromBackend` and its
+/// pin and TWI targets. Before, the new machine came up with an erased
+/// EEPROM and no parts. boot_count counts its boots in EEPROM byte 0.
+#[test]
+fn a_user_reset_keeps_the_eeprom_and_the_wired_parts() {
+    use super::bmp280::Bmp280;
+    use super::parts::I2cPart;
+    let mut host = BoardHost::new(hex_words(BOOT_COUNT), 0.0);
+    host.board.cpu.p.parts.i2c.push(I2cPart::Bmp280(Bmp280::new(0x77)));
+    run_from(&mut host, 0.0, 0.3, &[]);
+    assert_eq!(host.eeprom()[0], 1, "boot 1 counted");
+    let mut out = Vec::new();
+    assert!(host.call(0.3, 11, &[], &mut out).unwrap());
+    let back = 0.3 + super::host::AVR_START_UP_S + 0.3;
+    run_from(&mut host, 0.3, back, &[]);
+    assert_eq!(host.eeprom()[0], 2, "the sketch booted again and found boot 1 kept");
+    assert!(matches!(host.board.cpu.p.parts.i2c.as_slice(), [I2cPart::Bmp280(_)]), "the BMP280 is still on the bus");
 }

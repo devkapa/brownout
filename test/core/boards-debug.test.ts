@@ -2,7 +2,8 @@
  * W4AVR-26 (W4-AVR P4a): a board's debugging calls on the core vs classic (setMcuBreakpoints, stepMcu, resumeMcu,
  * pausedMcus, mcuDebugSnapshot, readMcuData, resetArduino), and bus event times across a power loss. The core's
  * board runs ahead of the engine; a breakpoint must stop it at classic's PC and cycle, at the engine time that cycle
- * is due, and the time a board stands still (paused or unpowered) must move only the cycles after it.
+ * is due, and the time a board stands paused must move only the cycles after it. R176 (EDGEIC6): a power loss holds
+ * the board in reset and the power-up resets it, on both engines at the instant the power returns.
  * Fixture: serial_counter (Serial.print at 9600 baud) from test/sim/engine/__fixtures__.
  */
 import { readFileSync } from "node:fs";
@@ -253,25 +254,37 @@ describe("MCU board debugging on the core vs classic (W4AVR-26)", () => {
   });
 });
 
-describe("MCU board bus event times across a power loss (W4AVR-26)", () => {
+describe("MCU board bus event times across a power loss (W4AVR-26, R176)", () => {
+  // R176 (EDGEIC6) replaced freeze-and-resume: at or below VBOT the board is held in reset, and when the power
+  // returns it resets (resetArduino) and runs the sketch from address 0 after the start-up. What the old machine
+  // made and nobody drained by then goes with it, as on a user reset; a pause does not survive the reset either.
   for (const kind of BOARDS) {
-    it(`${kind}: an event made before the outage and drained after it keeps its time, as classic's`, () => {
+    it(`${kind}: an event made before the outage and drained during it keeps its time, as classic's; after the power-up only the new run's events are left`, () => {
       const [classic, core] = pair(supplied(kind, 5));
       const both = [classic, core];
       runTo(both, 1500);
+      const off = (LEAD + k) * H;
       for (const e of both) e.load(supplied(kind, 0));
-      runTo(both, 1800);
-      for (const e of both) e.load(supplied(kind, 5));
-      runTo(both, 3000);
+      runTo(both, 1600);
+      // Drained while the board is held in reset: the bytes made before the outage, at their times.
       const a = uart(classic);
       const b = uart(core);
-      // Bytes both sides of the outage, all drained after it.
-      expect(b.filter((e) => e.t < 0.15).length).toBeGreaterThan(5);
-      expect(b.filter((e) => e.t > 0.18).length).toBeGreaterThan(5);
+      expect(b.length).toBeGreaterThan(5);
+      for (const x of b) expect(x.t).toBeLessThanOrEqual(off + H);
       expectSameUart(a, b, 20);
+      runTo(both, 1800);
+      const on = (LEAD + k) * H;
+      for (const e of both) e.load(supplied(kind, 5));
+      runTo(both, 3000);
+      const a2 = uart(classic);
+      const b2 = uart(core);
+      // Every event left is the new run's, made after the start-up from the power-up reset.
+      expect(b2.length).toBeGreaterThan(5);
+      for (const x of [...a2, ...b2]) expect(x.t).toBeGreaterThan(on + AVR_START_UP_S);
+      expectSameUart(a2, b2, 5);
     });
 
-    it(`${kind}: a board paused, resumed while unpowered and powered again loses the pause and the outage once (W4AVR-28)`, () => {
+    it(`${kind}: a board paused across a power loss: the power-up reset clears the pause and the sketch runs again (W4AVR-28, R176)`, () => {
       const [probe] = pair(supplied(kind, 5));
       runTo([probe], 80);
       const A = probe.mcuDebugSnapshot("U1")!.pc;
@@ -279,24 +292,29 @@ describe("MCU board bus event times across a power loss (W4AVR-26)", () => {
       const both = [classic, core];
       for (const e of both) e.setMcuBreakpoints("U1", [A]);
       runTo(both, 100);
-      expect(core.pausedMcus()).toEqual({ U1: A });
+      for (const e of both) expect(e.pausedMcus()).toEqual({ U1: A });
       for (const e of both) e.setMcuBreakpoints("U1", []);
       runTo(both, 150);
       for (const e of both) e.load(supplied(kind, 0));
       runTo(both, 180);
-      for (const e of both) e.resumeMcu("U1");
-      runTo(both, 220);
-      expect(core.pausedMcus()).toEqual({});
+      // Still paused while held in reset (nobody resumed it). The bytes made before the pause, drained now.
+      for (const e of both) expect(e.pausedMcus()).toEqual({ U1: A });
+      expectSameUart(uart(classic), uart(core), 1);
+      // Classic's overrun lag (classicLag) belongs to the old machine's cycles; the reset starts a new count.
+      classicLag = [];
+      const on = (LEAD + k) * H;
       for (const e of both) e.load(supplied(kind, 5));
-      runTo(both, 600);
+      runTo(both, 181);
+      for (const e of both) expect(e.pausedMcus(), "the reset cleared the pause").toEqual({});
+      runTo(both, 180 + LEAD + 400);
       expectSameCpu(classic, core);
       const a = uart(classic);
       const b = uart(core);
-      expect(b.filter((e) => e.t > 0.022).length).toBeGreaterThan(5);
+      expect(b.filter((e) => e.t > on + AVR_START_UP_S).length).toBeGreaterThan(5);
       expectSameUart(a, b, 10);
     });
 
-    it(`${kind}: serial typed while unpowered lands where classic's stopped board takes it, through a rewind after power-up (W4AVR-31)`, () => {
+    it(`${kind}: serial typed while unpowered is lost with the old machine at the power-up reset; typed after the start-up it is echoed (W4AVR-31, R176)`, () => {
       const echo = readFileSync(join(FIXTURES, "serial_echo.hex"), "utf8");
       const [classic, core] = pair(supplied(kind, 5, echo));
       const both = [classic, core];
@@ -309,11 +327,100 @@ describe("MCU board bus event times across a power loss (W4AVR-26)", () => {
       runTo(both, 231);
       // A breakpoint set (none) rewinds a board that ran ahead to the engine's time.
       for (const e of both) e.setMcuBreakpoints("U1", []);
-      runTo(both, 400);
-      expect(core.drainSerialOutput()["U1"]).toBe("Q");
-      expect(classic.drainSerialOutput()["U1"]).toBe("Q");
-      expectSameUart(uart(classic), uart(core), 2);
+      runTo(both, 230 + LEAD + 200);
+      for (const e of both) expect(e.drainSerialOutput()["U1"] ?? "", "the byte typed while unpowered is lost").toBe("");
+      for (const e of both) e.writeSerialInput("U1", "r");
+      runTo(both, 230 + LEAD + 400);
+      expect(core.drainSerialOutput()["U1"]).toBe("R");
+      expect(classic.drainSerialOutput()["U1"]).toBe("R");
+      expectSameUart(uart(classic), uart(core), 1);
       expectSameCpu(classic, core);
+    });
+  }
+});
+
+describe("R176 (EDGEIC6): an AVR board resets at or below VBOT and starts its sketch over when the power returns", () => {
+  // boot_count counts its boots in EEPROM byte 0 and prints "boot n" (9600 baud). Uno/Nano extended fuse 0xFD:
+  // BOD at VBOT 2.7 V typical (ATmega328/P 42735B Table 32-8); VPOT 1.5 V typical rising (Table 32-7).
+  const BOOT = readFileSync(join(FIXTURES, "boot_count.hex"), "utf8");
+  const said = (e: Engine): string => e.drainSerialOutput()["U1"] ?? "";
+  for (const kind of BOARDS) {
+    for (const [what, low] of [["the battery pulled and restored", 0], ["a dip to 2.0 V, below VBOT and above VPOT", 2.0]] as const) {
+      it(`${kind}: ${what}: the sketch boots again after the start-up from reset, its EEPROM kept, on both engines`, () => {
+        const [classic, core] = pair(supplied(kind, 5, BOOT));
+        const both = [classic, core];
+        runTo(both, 1000);
+        for (const e of both) {
+          expect(said(e)).toBe("boot 1\r\n");
+          expect(e.readMcuEeprom("U1")![0]).toBe(1);
+        }
+        for (const e of both) e.load(supplied(kind, low, BOOT));
+        runTo(both, 1500);
+        for (const e of both) e.load(supplied(kind, 5, BOOT));
+        const back = k;
+        // Inside the start-up from reset the board runs nothing.
+        runTo(both, back + LEAD - 20);
+        for (const e of both) expect(said(e), "nothing inside the start-up").toBe("");
+        runTo(both, back + LEAD + 1000);
+        for (const e of both) {
+          expect(said(e), "the sketch ran again from address 0").toBe("boot 2\r\n");
+          expect(e.readMcuEeprom("U1")![0], "the EEPROM kept boot 1").toBe(2);
+        }
+      });
+    }
+
+    it(`${kind}: the BOD's hysteresis: a slow sag to 2.69 V runs on; held by an outage, a slow recovery to 2.71 V stays held; above VBOT+ it boots, on both engines`, () => {
+      // EDGEIC6b: ATmega328/P 42735B Table 32-7 p.370 (VHYST 50 mV), section 15.5 p.74 (VBOT- = VBOT - VHYST/2,
+      // 2.675 V; VBOT+ = VBOT + VHYST/2, 2.725 V). V1 behind 10 ohm into 1 mF (tau under 10 ms): every change is a
+      // slow sag or recovery. The board's idle load (5 V / 45 mA on the Uno, 20 mA on the Nano, classic's
+      // MCU_BOARD_IDLE_CURRENT_A) divides V1, so V1 is set for the board's supply `volts`. One threshold at 2.7 V
+      // reset the board at 2.69 V and released it at 2.71 V.
+      const rIdle = 5 / (kind === "arduino_uno" ? 0.045 : 0.02);
+      const rc = (volts: number): SimCircuit => {
+        const c = supplied(kind, (volts * (rIdle + 10)) / rIdle, BOOT);
+        c.components.push({ id: "R1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 10 } } as Part, { id: "C1", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-3 } } as Part);
+        c.wires = [wire("U1", "gnd", "G", "gnd"), wire("V1", "neg", "G", "gnd"), wire("V1", "pos", "R1", "a"), wire("R1", "b", "U1", "5v"), wire("C1", "a", "U1", "5v"), wire("C1", "b", "G", "gnd")];
+        return c;
+      };
+      const [classic, core] = pair(rc(5));
+      const both = [classic, core];
+      runTo(both, 1000);
+      for (const e of both) expect(said(e)).toBe("boot 1\r\n");
+      for (const e of both) e.load(rc(2.69));
+      runTo(both, 2000);
+      for (const e of both) e.load(rc(5));
+      runTo(both, 2000 + LEAD + 1000);
+      for (const e of both) {
+        expect(said(e), "a sag above VBOT- does not reset the board").toBe("");
+        expect(e.readMcuEeprom("U1")![0]).toBe(1);
+      }
+      const at = k;
+      for (const e of both) e.load(rc(0));
+      runTo(both, at + 1000);
+      for (const e of both) e.load(rc(2.71));
+      runTo(both, at + 1000 + LEAD + 2000);
+      for (const e of both) {
+        expect(said(e), "below VBOT+ the BOD still holds the reset").toBe("");
+        expect(e.readMcuEeprom("U1")![0]).toBe(1);
+      }
+      for (const e of both) e.load(rc(5));
+      runTo(both, at + 3000 + 2 * LEAD + 1000);
+      for (const e of both) {
+        expect(said(e), "released above VBOT+, the sketch boots again").toBe("boot 2\r\n");
+        expect(e.readMcuEeprom("U1")![0]).toBe(2);
+      }
+    });
+
+    it(`${kind}: a sag to 2.8 V, above VBOT, leaves the board running on both engines`, () => {
+      const [classic, core] = pair(supplied(kind, 5));
+      const both = [classic, core];
+      runTo(both, 500);
+      for (const e of both) uart(e);
+      for (const e of both) e.load(supplied(kind, 2.8));
+      runTo(both, 1500);
+      const during = both.map((e) => uart(e));
+      for (const u of during) expect(u.length, "bytes printed during the sag").toBeGreaterThan(5);
+      expectSameUart(during[0]!, during[1]!, 5);
     });
   }
 });

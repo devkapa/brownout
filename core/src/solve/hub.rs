@@ -695,6 +695,7 @@ impl PartitionedSolver {
                     .iter()
                     .map(|&k| ic.logic[k].node)
                     .chain(ic.logic.iter().filter(|pin| pin.open && pin.floating_input && !pin.open_high).map(|pin| pin.node))
+                    .chain(digital::pullup_pins(ic).map(|k| ic.logic[k].node))
                     .chain([ic.vcc.node, ic.gnd.node])
                     .filter_map(|n| self.local_index[n].map(|(p, _)| p))
                     .collect();

@@ -12,13 +12,14 @@
 //! - `adc_volts(channel)`: the volts on ADC channel `channel`, clamped to
 //!   `[0, Vcc]` (`ArduinoMcu.setAnalogVolts`), asked only at an ADC START.
 //!
-//! Power (classic `_arduinoPowered`: `v(5v) - v(gnd) > 3.0`): an unpowered
-//! board does not run and its clock is lost, so on power-up its cycle count
-//! resumes at the power-up instant. The board may have run ahead of the
-//! power loss by at most one stop (an edge or read not yet due, or the
-//! HORIZON): that program work is kept and shown after power-up. Classic
-//! steps the MCU before it re-checks power, so it too runs past a power
-//! loss by up to one engine step.
+//! Power (classic `_arduinoPowered`: `v(5v) - v(gnd) > 2.675`, VBOT-): an
+//! unpowered board does not run. R176 (EDGEIC6): at or below VBOT- the chip
+//! is held in reset until the supply rises above VBOT+, 2.725 V (the BOD's
+//! hysteresis, EDGEIC6b; `service_bod`), so when the power returns the board resets at that
+//! instant (`reset`: EEPROM kept, data space zero-filled), takes the
+//! start-up from reset and runs the sketch from address 0. Whatever it ran
+//! ahead of the power loss, and serial or bus output not yet handed out,
+//! goes with the old machine, as on classic's `resetArduino`.
 
 use super::board::{AvrBoard, Stop, BOARD_PINS};
 use super::debug::Debugger;
@@ -414,32 +415,44 @@ impl BoardHost {
     /// state changed. Idempotent within one instant: a second call at the
     /// same `now` finds nothing due.
     pub fn service(&mut self, now: f64, powered: bool, level: impl Fn(usize) -> bool, adc_volts: impl Fn(usize) -> Option<f64>) -> bool {
+        self.service_bod(now, powered, powered, level, adc_volts)
+    }
+
+    /// [`Self::service`] with the brown-out detector's hysteresis (EDGEIC6b;
+    /// ATmega328/P 42735B section 15.5 p.74, VHYST Table 32-7 p.370):
+    /// `powered` is the supply above VBOT-, `released` above VBOT+. Falling
+    /// to or below VBOT- holds the chip in reset; a held chip is released
+    /// only above VBOT+, and between the two it stays held, its pins
+    /// tri-stated (inputs, as a reset leaves them) and nothing run. A
+    /// running chip between the two runs on.
+    pub fn service_bod(&mut self, now: f64, powered: bool, released: bool, level: impl Fn(usize) -> bool, adc_volts: impl Fn(usize) -> Option<f64>) -> bool {
         if !powered {
             if self.off_since.is_none() {
                 self.off_since = Some(now);
             }
             return false;
         }
+        if self.off_since.is_some_and(|off| off < now) && !released {
+            let mut changed = false;
+            for s in self.shown.iter_mut() {
+                if *s != PinState::Input {
+                    *s = PinState::Input;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
         if let Some(off) = self.off_since.take() {
-            // The lost clock: everything not yet shown slides by the outage.
-            // Cycles before the loss keep their times (a bus event made
-            // then and drained later); the run-ahead past it slides.
-            let shift = now - off;
-            let split = self.cycle_at(off).clamp(self.origin_cycle, self.board.cpu.cycles.max(self.origin_cycle));
-            if split == self.origin_cycle && self.lead > 0 {
-                // Lost inside the start-up: the hold still ahead slides
-                // whole, its cycles still counted (classic runs its hold
-                // down by powered steps only).
-                self.origin_time += shift;
-            } else {
-                let at = self.time_of(split) + shift;
-                self.lose_clock(split, at);
-            }
-            if let Some(p) = self.pending.as_mut() {
-                p.at += shift;
-            }
-            for e in &mut self.queued {
-                e.0 += shift;
+            // R176 (EDGEIC6): at or below VBOT the chip was held in reset;
+            // power back, it takes the start-up from reset and runs the
+            // sketch from address 0, its EEPROM kept (`reset`). This
+            // replaces freeze-and-resume. EDGEIC6b: an outage of no time is
+            // none: a load settle's frozen passes evaluate the board before
+            // its supply is solved, so a reload reads it unpowered and then
+            // powered at the same instant; classic, which judges the solved
+            // step, sees no outage there.
+            if off < now {
+                self.reset(now);
             }
         }
         self.take_inputs(now, &level);
@@ -976,8 +989,19 @@ impl BoardHost {
     /// `SimEngine.resetArduino`: a new machine from the same flash, its
     /// clock booted at `now` (cycle 0), its serial and bus buffers empty,
     /// its pins inputs; breakpoints stay, a pause and a step do not.
+    ///
+    /// R176 (EDGEIC6): also the reset a power outage (VCC at or below VBOT)
+    /// makes. The EEPROM is non-volatile and keeps its bytes, and the parts
+    /// on the board's pins and bus stay wired (classic's `reset()` keeps its
+    /// `eepromBackend` and its pin and TWI targets). The data space starts
+    /// zero-filled, the new machine's deterministic fill: real SRAM holds
+    /// undefined values after power-up (the datasheet gives none).
     fn reset(&mut self, now: f64) {
-        self.board = AvrBoard::new((*self.board.cpu.prog).clone());
+        let mut fresh = AvrBoard::new((*self.board.cpu.prog).clone());
+        fresh.cpu.eeprom_memory_mut().copy_from_slice(self.board.cpu.eeprom_memory());
+        std::mem::swap(&mut fresh.cpu.p.parts, &mut self.board.cpu.p.parts);
+        fresh.cpu.parts_after_board_reset();
+        self.board = fresh;
         for (pin, s) in self.shown.iter_mut().enumerate() {
             *s = self.board.drive_state(pin);
         }

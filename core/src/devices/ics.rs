@@ -959,6 +959,12 @@ fn avr_dispatch(entry: &mut IcEntry, hold: PowerHold, now: f64, voltages: &[f64]
         // A board part's supply load: LOW is its `vcc` to `gnd` load, which
         // `ic_driver_branches`' power gate stamps only while it is powered.
         push_level(out, live, entry.output_drivers[0], Mode::Low, DelaySet::uniform(0.0));
+        // EDGEIC6c: an HD44780's line pull-ups, gated the same way.
+        if entry.record.kind == kinds::HD44780 {
+            for (i, &driver) in digital::pullup_pins(&entry.record).zip(entry.output_drivers[1..].iter()) {
+                push_level(out, live, driver, if lcd_datum_pullup(&entry.record, i) { Mode::Low } else { Mode::High }, DelaySet::uniform(0.0));
+            }
+        }
         return;
     }
     let ic = &entry.record;
@@ -1011,7 +1017,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     if !state.parts.is_empty() || !state.buses.is_empty() {
         update_parts(state, now, voltages);
     }
-    state.host.service(now, power.powered, level, adc);
+    // EDGEIC6b: the BOD's hysteresis; `powered` is the supply above VBOT-.
+    let released = power.powered && digital::power::board_released(vs);
+    state.host.service_bod(now, power.powered, released, level, adc);
     if !state.buses.is_empty() {
         switch_part_loads(state, live, out);
     }
@@ -1020,7 +1028,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     let mut heard = std::mem::take(&mut state.host.heard);
     let servo_next = if state.servos.is_empty() { None } else { update_servos(state, &heard, power.powered, now, voltages, live, out) };
     if !state.lcds.is_empty() {
-        update_lcds(state, &heard, power.powered, now, voltages);
+        update_lcds(state, &heard, power.powered, voltages);
     }
     if !state.mxs.is_empty() {
         update_mxs(state, &heard, power.powered, voltages);
@@ -1338,15 +1346,13 @@ fn update_servos(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio:
 /// pins, in order (classic's event path); an evaluation that brought it no
 /// edge takes the levels instead (classic's sampled fallback): the shown
 /// HIGH/LOW of a powered board's pin, else the line's volts against the
-/// LCD's VIH. An open line floats as classic's `logicHigh` floats it
-/// (`_floatingLogicHigh`, its 10 ms bucket at `now`; EDGEIC5e: it had kept
-/// its last level, which matched classic only while the open D0-D3 of a
-/// 4-bit wiring happened to float LOW in the buckets a sketch's first
-/// writes fell in).
+/// LCD's VIH. EDGEIC6c: an open line reads HIGH on either path, its pull-up
+/// MOS's level (HD44780U ADE-207-272(Z) p.48/51/54; it floated as classic's
+/// `_floatingLogicHigh` from EDGEIC5e, and kept its last level before).
 #[cfg(feature = "avr")]
 #[cold]
 #[inline(never)]
-fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, now: f64, voltages: &[f64]) {
+fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::PinState)], board_powered: bool, voltages: &[f64]) {
     use crate::mcu::avr::{gpio::PinState, hd44780::{NO_PIN, RAIL_PIN, ROLES}};
     for (k, link) in state.lcds.iter_mut().enumerate() {
         let power = digital::power::ic_power(&link.ic, voltages[link.ic.vcc.node], voltages[link.ic.gnd.node]);
@@ -1355,6 +1361,12 @@ fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::P
             continue;
         }
         let slot = &mut state.host.lcds[k];
+        // EDGEIC6c: an open line is pulled up: HIGH on either path.
+        for role in 0..ROLES {
+            if slot.pins[role] == NO_PIN && role != crate::mcu::avr::hd44780::E {
+                slot.st.apply(role, true);
+            }
+        }
         let mut any = false;
         for &(_, pin, ps) in heard {
             if let Some(role) = slot.role_of(pin) {
@@ -1381,7 +1393,9 @@ fn update_lcds(state: &mut AvrState, heard: &[(f64, u8, crate::mcu::avr::gpio::P
             } else if pin == RAIL_PIN {
                 Some(volts)
             } else if link.ic.logic[role].open {
-                Some(digital::floating::floating_high(link.ic.logic[role].open_hash, now, link.ic.ttl))
+                // EDGEIC6c: its pull-up holds an open line HIGH (it floated
+                // as classic's `_floatingLogicHigh` before).
+                Some(true)
             } else {
                 None
             };
@@ -1456,11 +1470,13 @@ fn board_lcds(program: &Program, board_component: usize) -> Vec<LcdLink> {
         .devices
         .iter()
         .enumerate()
-        .filter(|(_, d)| d.kind == kinds::HD44780 && d.blob[1 + ROLES] as usize == board_component + 1)
+        // EDGEIC6c: the board link follows the pin flags of every logic pin
+        // (R/W's too): `blob[pins - 1]`, then a pin per bus role.
+        .filter(|(_, d)| d.kind == kinds::HD44780 && d.blob[d.pins.len() - 1] as usize == board_component + 1)
         .map(|(device, d)| {
             let mut pins = [0u8; ROLES];
             for (r, p) in pins.iter_mut().enumerate() {
-                *p = d.blob[2 + ROLES + r] as u8;
+                *p = d.blob[d.pins.len() + r] as u8;
             }
             LcdLink { ic: digital::IcRecord::from_device(d), pins, device, key: d.pins[0].open_hash, powered: false }
         })
@@ -1760,6 +1776,14 @@ fn board_family(_: &Program, _: &Device, _: usize, _: f64) -> Family {
 /// W4AVR-22.
 fn datum_pullup(ic: &IcRecord, pin: usize) -> bool {
     ic.logic[pin].node == 0 && ic.gnd.node == 0 && ic.vcc.node != 0
+}
+
+/// EDGEIC6d: whether an HD44780 line sits on the datum, wherever its VSS is:
+/// classic stamps the pull-up from `vdd` to the datum whatever the supply's
+/// own pins (a [`datum_pullup`] with the `gnd` condition dropped). The driver
+/// registers on `vdd` with its LOW end (`lo_node`) on the datum.
+fn lcd_datum_pullup(ic: &IcRecord, pin: usize) -> bool {
+    ic.logic[pin].node == 0 && ic.vcc.node != 0
 }
 
 fn push_level(out: &mut Vec<DriverRequest>, live: Option<&[Driver]>, driver: DriverId, level: Mode, delays: DelaySet) {
@@ -2451,6 +2475,28 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
                 lit.stage = DriverStage::Pullup;
                 lit.conductance = 1.0 / SSD1306_LIT_OHMS - 1.0 / SSD1306_ASLEEP_OHMS;
                 output_drivers.push(kernel.add_driver(lit, partition));
+            }
+            // EDGEIC6c: an HD44780's line pull-ups, one per connected line
+            // of `digital::pullup_pins` after its supply load, each from its
+            // `vdd` to the line (HIGH), a datum line's from `vdd` across the
+            // supply (LOW, as a board's datum pull-up), its conductance the
+            // LCD's supply curve (`drivers::HD44780_PULLUP`).
+            if record.kind == kinds::HD44780 {
+                for i in digital::pullup_pins(&record) {
+                    let datum = lcd_datum_pullup(&record, i);
+                    let (node, partition) = if datum {
+                        (record.vcc.node, partition)
+                    } else {
+                        let node = record.logic[i].node;
+                        (node, kernel.solver().partition_of_node(node).or(partition))
+                    };
+                    // A datum line's LOW end is the datum itself (node 0),
+                    // whether or not the LCD's `vss` is there (EDGEIC6d).
+                    let mut pull = Driver::new_ic_output(node, record.vcc.node, if datum { 0 } else { record.gnd.node }, device_index, false);
+                    pull.stage = DriverStage::Pullup;
+                    pull.conductance = crate::drivers::HD44780_PULLUP;
+                    output_drivers.push(kernel.add_driver(pull, partition));
+                }
             }
         }
         // An MCU board's pull-ups (`DriverStage::Pullup`): one more driver per

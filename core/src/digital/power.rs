@@ -49,8 +49,45 @@ pub fn ic_power_out_of_line(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> IcPower {
 /// sim-engine.ts:985).
 const GATE_R_OUT: f64 = 50.0;
 
-/// An MCU board runs while `v(5v) - v(gnd)` is strictly above this.
-const BOARD_POWERED_V: f64 = 3.0;
+/// The ATmega328P's brown-out trigger level VBOT on the Uno and Nano (R176,
+/// EDGEIC6; classic `AVR_VBOT`, the two must agree). Their extended fuse is
+/// 0xFD (Arduino AVR boards 1.8.7 boards.txt: `uno.bootloader.
+/// extended_fuses`, `nano.menu.cpu.atmega328.bootloader.extended_fuses`),
+/// BODLEVEL[2:0] = 101: VBOT 2.7 V typical (2.5 min, 2.9 max; ATmega328/P
+/// datasheet Atmel-42735B 11/2016, Table 32-8 BODLEVEL Fuse Coding,
+/// p.370-371). That is above the power-on reset threshold VPOT (1.5 V
+/// typical rising, 1.0 V falling, Table 32-7 p.370), so with BOD enabled the
+/// BOD alone decides.
+pub const AVR_VBOT: f64 = 2.7;
+
+/// The BOD's hysteresis VHYST, 50 mV typical (Table 32-7 Reset, Brown-out and
+/// Internal Voltage Characteristics, p.370). Section 15.5 Brown-out Detection
+/// (p.74): "VBOT+ = VBOT + VHYST/2 and VBOT- = VBOT - VHYST/2"; the reset is
+/// activated when VCC falls below VBOT- and released when it rises above
+/// VBOT+ (EDGEIC6b; one threshold at VBOT before).
+pub const AVR_BOD_VHYST: f64 = 0.05;
+
+/// VBOT-, 2.675 V: an MCU board is powered while `v(5v) - v(gnd)` is
+/// strictly above this; at or below it the BOD holds the chip in reset.
+/// Between it and [`AVR_VBOT_PLUS`] a running chip runs on and a chip held
+/// in reset stays held: that state is the board's own (`BoardHost`), so this
+/// stateless verdict is the falling level only.
+const BOARD_POWERED_V: f64 = AVR_VBOT - AVR_BOD_VHYST / 2.0;
+
+/// VBOT+, 2.725 V: a board held in reset is released when its supply rises
+/// strictly above this (`BoardHost::service_bod`).
+pub const AVR_VBOT_PLUS: f64 = AVR_VBOT + AVR_BOD_VHYST / 2.0;
+
+/// The least `f64` above [`AVR_VBOT_PLUS`]: a stepped partition cuts a rising
+/// board supply there, as at [`board_wake_ceiling`], so the board is
+/// evaluated at the instant its reset is released.
+pub const BOARD_RELEASE_FLOOR: f64 = f64::from_bits(AVR_VBOT_PLUS.to_bits() + 1);
+
+/// Whether a board's supply `vs` releases a reset the BOD holds (above VBOT+).
+#[inline]
+pub fn board_released(vs: f64) -> bool {
+    vs > AVR_VBOT_PLUS
+}
 
 /// The least `f64` above [`BOARD_POWERED_V`]: a board's power-window floor
 /// (`levels::power_window`), so a crossing watch there flips the strict
@@ -89,10 +126,24 @@ pub(crate) fn board_wake_ceiling(ic: &IcRecord) -> f64 {
     }
 }
 
+/// The supply level past which a rising step is cut so a board held in
+/// reset is evaluated where the BOD releases it (EDGEIC6b):
+/// [`BOARD_RELEASE_FLOOR`] for a board, none (infinite) for anything else.
+/// Read only by the stepped partition's crossing cut, as
+/// [`board_wake_ceiling`].
+#[inline(always)]
+pub(crate) fn board_release_level(ic: &IcRecord) -> f64 {
+    if is_board(ic) {
+        BOARD_RELEASE_FLOOR
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// A board record's `vcc_min`: the one `f64` whose `* 0.9` is exactly
 /// [`BOARD_POWER_FLOOR`], so `levels::power_window` stays base's multiply
 /// (W4AVR-14; pinned by the kernel test on the board's window).
-pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x400a_aaaa_aaaa_aaac);
+pub const BOARD_VCC_MIN: f64 = f64::from_bits(0x4007_c71c_71c7_1c73);
 
 /// Whether the IC is powered at these supply voltages: [`ic_power`]'s
 /// `powered` field, on its own. A caller that only needs the verdict (the
@@ -110,7 +161,7 @@ pub fn powered(ic: &IcRecord, v_vcc: f64, v_gnd: f64) -> bool {
     if ic.plain {
         return v_supply_raw >= ic.vcc_min * 0.9 && v_supply_raw <= ic.vcc_max * 1.1;
     }
-    // Classic `_arduinoPowered`: strictly above 3 V, no upper bound
+    // Classic `_arduinoPowered`: strictly above VBOT- (2.675 V), no upper bound
     // (supply_overvoltage is a later phase's failure, not a power gate),
     // whatever its pins. Anything else here has an open supply pin.
     // `vcc_min * 0.9` is BOARD_POWER_FLOOR for an AVR board, so this is
@@ -346,6 +397,19 @@ impl SupplyCurve {
         }
         [a + b / vs, -b / (vs * vs), 2.0 * b / (vs * vs * vs), -6.0 * b / (vs * vs * vs * vs)]
     }
+}
+
+/// EDGEIC6c: an HD44780 line's pull-up MOS (HD44780U, ADE-207-272(Z) Rev
+/// 0.0, DC characteristics: -Ip typical 50 uA at VCC = 3 V, p.48, and 125 uA
+/// at VCC = 5 V, p.51; on DB0-DB7, RS and R/W, none on E, note 5 p.54) as the
+/// conductance to VCC that passes the typical current with its line at 0 V,
+/// `I(vs) / vs`: `I` linear in VCC between the two figures (`alpha + beta /
+/// vs` on the middle piece) and held at each end outside them. A resistor
+/// rather than a current source: the MOS's current falls to 0 as its line
+/// nears VCC, where a source would push a high-Z line past it. Classic
+/// digital-ics.ts `hd44780PullupConductance`.
+pub fn hd44780_pullup_curve() -> SupplyCurve {
+    SupplyCurve { kinks: [3.0, 5.0], pieces: [(0.0, 50e-6), (37.5e-6, -62.5e-6), (0.0, 125e-6)] }
 }
 
 /// `1 / ic_power(..).r_out` as a [`SupplyCurve`]: `vs / (4 io_max)` clamped

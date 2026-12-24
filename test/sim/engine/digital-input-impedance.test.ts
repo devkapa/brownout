@@ -101,11 +101,17 @@ describe("high-impedance behavioral inputs", () => {
   }
 
   it("keeps MAX7219 and HD44780 catalog copy aligned with the high-Z stamps", () => {
-    for (const uid of ["max7219-matrix", "hd44780-lcd"]) {
-      const notes = catalog.parts.find((part) => part.uid === uid)?.electrical_specs?.notes ?? "";
-      expect(notes, uid).not.toMatch(/1\s*M(?:Ohm|Ω).*pull(?:down|-down)/i);
-      expect(notes, uid).toMatch(/high-impedance logic inputs/i);
-      expect(notes, uid).toMatch(/no invented physical pull-down/i);
-    }
+    const notesOf = (uid: string): string => catalog.parts.find((part) => part.uid === uid)?.electrical_specs?.notes ?? "";
+    // The MAX7219's inputs are high-Z; the HD44780's DB0-DB7, RS and R/W have pull-up MOS (p.51), E has none (p.54).
+    const max = notesOf("max7219-matrix");
+    expect(max).not.toMatch(/1\s*M(?:Ohm|Ω).*pull(?:down|-down)/i);
+    expect(max).toMatch(/high-impedance logic inputs/i);
+    expect(max).toMatch(/no invented physical pull-down/i);
+    const lcd = notesOf("hd44780-lcd");
+    expect(lcd).not.toMatch(/1\s*M(?:Ohm|Ω).*pull(?:down|-down)/i);
+    expect(lcd).not.toMatch(/RS\/RW\/E\/D0-D7 are high-impedance/i);
+    expect(lcd).toMatch(/pull-up MOS/i);
+    expect(lcd).toMatch(/p\.51/);
+    expect(lcd).toMatch(/open line reads HIGH/i);
   });
 });
