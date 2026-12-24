@@ -5420,11 +5420,13 @@
         "io_max": 0.0068,
         "v_input": {
           "v_il_max": 1.5,
-          "v_ih_min": 3.5
+          "v_ih_min": 3.5,
+          "v_t_plus": 2.9,
+          "v_t_minus": 1.9
         },
         "vth_tol": 0.05,
         "prop_delay_ns": 250,
-        "notes": "CMOS-4000 logic thresholds are approximately 0.3x and 0.7x Vcc. At 5V: VIL<1.5V, VIH>3.5V. At 10V: VIL<3V, VIH>7V. Source: TI CD4017B datasheet, SCHS027.",
+        "notes": "CMOS-4000 logic thresholds are approximately 0.3x and 0.7x Vcc. At 5V: VIL<1.5V, VIH>3.5V. At 10V: VIL<3V, VIH>7V. Source: TI CD4017B datasheet, SCHS027. CLOCK has a Schmitt trigger (SCHS027: unlimited clock rise and fall times) but no published thresholds; v_t_plus and v_t_minus are the typical 5 V figures of the TI CD40106B Schmitt inverter (SCHS097F), the same CMOS-4000B family.",
         "switching_ns": {
           "clk_q": {
             "tplh": 325,

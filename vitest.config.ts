@@ -14,6 +14,8 @@ export default defineConfig({
     globalSetup: ["test/setup/build-core.ts", "test/setup/build-core-full-test.ts"],
     // The migrated corpus predates the avr8js injection seam; the setup file
     // registers the module once per worker so MCU suites run as authored.
-    setupFiles: ["test/setup/register-mcu-modules.ts"],
+    // yield-between-tests.ts lets vitest's own RPC replies be read between
+    // tests, so a long file of synchronous tests cannot time one out.
+    setupFiles: ["test/setup/register-mcu-modules.ts", "test/setup/yield-between-tests.ts"],
   },
 });

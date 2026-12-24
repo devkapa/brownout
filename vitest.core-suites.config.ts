@@ -188,7 +188,9 @@ export default defineConfig({
     // calls can run -- see setup.ts's own header comment.
     // W4AVR-44: plus avr8js, as the main project registers it: arduino-debug's cases place their breakpoints from a
     // classic ArduinoMcu run (an oracle, not the engine under test), which needs the module.
-    setupFiles: ["test/core/suites/setup.ts", "test/setup/register-mcu-modules.ts"],
+    // yield-between-tests.ts: the same shared turn of the event loop after each
+    // test as the root project (see its header).
+    setupFiles: ["test/core/suites/setup.ts", "test/setup/register-mcu-modules.ts", "test/setup/yield-between-tests.ts"],
     reporters: ["default", new CoreGateReporter(ROOT)],
   },
 });

@@ -27,12 +27,16 @@
  * state for a hard restart.
  */
 
-import { buildNets, sourceReturnPinId, type Net } from "./graph.js";
+import { boardGroundPinId, buildNets, sourceReturnPinId, type Net } from "./graph.js";
 import { createLinearSystem, type LinearSystem } from "./linear-system.js";
+import { divideFailedStep } from "../fixed-step.js";
+import { isAtHostFloor } from "../step-floor.js";
+import { findRegenerativeLoops, TRANSISTOR_KINDS } from "./regenerative-loops.js";
 import {
   parallelLossCurrent,
   shockleyDiodeCurrent,
   shockleyIsFromVf,
+  stampConductance,
   stampCurrentSource,
   stampDiodeShockley,
   stampResistor,
@@ -40,11 +44,15 @@ import {
   stampVSourceSeriesR,
 } from "./elements.js";
 import { advancePtcTrip, ptcResistance } from "./ptc.js";
+import { freeRunningLevel, relaxGateLoops, shortestGateLoops, type GateLoopResult } from "./gate-loops.js";
 import { solveNonlinear, type NewtonResult } from "./newton.js";
 import { classifyOpenPins } from "./open-pins.js";
 import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, openInputReadsHigh, pulseVoltage } from "./digital.js";
 import { ARDUINO_IO_PINS, AVR_START_UP_CYCLES, AVR_START_UP_S, AVR_VBOT_MINUS, AVR_VBOT_PLUS, type PinEvent } from "./arduino.js";
-import { type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, mcuFactory } from "./mcu.js";
+import {
+  type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, type PinDriveState, mcuFactory,
+} from "./mcu.js";
+import { type EdgeWindow, NOTHING_FOLLOWED, type PinIsland, type PinReadings, PinSync, type StepRecord } from "./pin-sync.js";
 import { type I2cDevice, Ssd1306 } from "./i2c-devices.js";
 import { Bmp280 } from "./bmp280.js";
 import { DhtSensor, type PinTarget } from "./dht.js";
@@ -689,7 +697,11 @@ export interface SimFailure {
  * Stable engine warning codes. Additive: hosts key labels on these strings,
  * so a code is never renamed once published.
  */
-export type SimWarningCode = "transistor_overcurrent" | "missing_flyback" | "rail_ic_power_chatter";
+export type SimWarningCode =
+  | "transistor_overcurrent"
+  | "missing_flyback"
+  | "rail_ic_power_chatter"
+  | "gate_loop_oscillation";
 
 /**
  * A latched, session-only advisory: a condition the engine measured (or saw
@@ -885,6 +897,14 @@ export interface StateSnapshot {
    * snapshots.
    */
   mcuEdgesPending?: boolean;
+  /** Whether the transistors rest on a balance point no way off was found. Optional for older snapshots. */
+  stuckOnBalance?: boolean;
+  /** Present only while gates are switching (see _noteGateFlip). */
+  gateFlips?: ReadonlyMap<string, number>;
+  /** Present only while a gate loop is free-running. */
+  freeRunningGates?: FreeRunningGates;
+  /** Floating supply returns held at a voltage, by net row. Optional for compatibility with older snapshots. */
+  heldReturns?: ReadonlyMap<number, number>;
   simTime: number;
 }
 
@@ -904,13 +924,97 @@ export interface StepBreakpoint {
 /** Backward-Euler sub-step taken right after an NE555 switch while breakpoints are captured. */
 const NE555_GUARD_STEP_S = 1e-8;
 
+// _settleSwitching's march, as the conductance (S) tying every node to its
+// last voltage. It starts well above any small transistor's transconductance,
+// where each step is a short hop, and the ties are dropped once they are far
+// weaker than the resistors on a board. At the maximum no transistor can move
+// a node.
+const SWITCHING_TIE_START_G = 100;
+const SWITCHING_TIE_END_G = 1e-9;
+const SWITCHING_TIE_MAX_G = 1e6;
+const SWITCHING_MARCH_BUDGET = 2_000;
+// How much the ties loosen after a march step. The side a nearly matched pair
+// falls to is decided within a few steps, and coarse ones get it wrong: of 400
+// random latches, halving the ties put 74 on another side than steps of 1.02
+// did, 1.25 put 21 there, and 1.1 put one.
+const SWITCHING_TIE_EASING = 1.1;
+// The same once the pair has fallen, with nothing left to decide.
+const SWITCHING_TIE_EASING_FALLEN = 4;
+// How far (V) the node on the first matrix row is pushed as the march starts,
+// to tip an exactly balanced pair: far above rounding, which would otherwise
+// choose the side, and far below what any real mismatch does.
+const SWITCHING_NUDGE_V = 1e-6;
+// A march step that takes longer than this is shortened instead.
+const SWITCHING_NEWTON_MAX_ITER = 15;
+// Below this forward base-emitter voltage a bipolar transistor passes
+// nanoamperes, and no resistor on a board gives it any gain.
+const BJT_NO_GAIN_VBE = 0.3;
+
+// Two solutions of a loop's voltages this close (V) are the same one: far
+// above what two Newton paths to it differ by, far below a transistor's swing.
+const SAME_SIDE_V = 0.01;
+
 /**
- * The shortest step either host takes: H_MIN in HeadlessRunner
- * (src/host/headless.ts) and in de:volt's worker (sim.worker.ts). Neither can
- * shorten a step that fails at this size, so such a failure stops the clock
- * in both.
+ * Once an output has flipped this many times without the gates coming to rest
+ * in between (_noteGateFlip), they are checked for a loop in which every gate
+ * moves at once (_settleGateLoops).
  */
-const HOST_MIN_STEP_S = 1e-8;
+const GATE_RACE_FLIPS = 4;
+
+/** Flips to sit out after a check that found no such loop, for a gate clocked at its own speed limit. */
+const GATE_RACE_BACKOFF = 64;
+
+/** Part of a gate delay within which a loop's capacitors must follow for the gates alone to time it. */
+const GATE_LOOP_STORAGE_SHARE = 0.1;
+
+interface GateLoopGuard {
+  readonly levels: string;
+  readonly volts: readonly number[];
+}
+
+/** Matches no circuit, so the loop is judged at the next accepted solve. */
+const UNGUARDED: GateLoopGuard = { levels: "", volts: [] };
+
+/**
+ * Gate outputs that belong to, or follow, a loop with no stable state. Each
+ * is stamped at the average of the levels it switches between. Every digital
+ * input they reach reads one unchanging level, so nothing they feed switches
+ * or counts. Never edited in place, so a snapshot can share it.
+ */
+interface FreeRunningGates {
+  /** outputKey of each output. */
+  readonly outputs: ReadonlySet<string>;
+  /** outputKey of each input the outputs drive, and the level it reads meanwhile. */
+  readonly inputs: ReadonlyMap<string, boolean>;
+  /** Delay round the loop through each output that is on one, where it could be traced. */
+  readonly loopDelays: ReadonlyMap<string, number>;
+  /**
+   * What the loop was judged under: the other inputs of the gates involved,
+   * and the voltages at `inputs` with the outputs at their average. When
+   * either changes, it is judged again.
+   */
+  readonly guard: GateLoopGuard;
+}
+
+/**
+ * How far an input of a free-running loop may drift before the loop is judged
+ * again, when it sits at `share` of the supply. Its outputs stand still, so
+ * only something else on the net (a transistor that clamps it) can move it.
+ * Near a rail a small drift means a large change in what holds it there.
+ */
+const freeRunningDrift = (share: number): number =>
+  Math.max(5e-4, Math.min(0.02, 0.05 * Math.min(share, 1 - share)));
+
+/** What relaxGateLoops found, with the inputs that switch along and the last solution. */
+interface RelaxedGateLoops extends GateLoopResult {
+  readonly levels: ReadonlyMap<string, boolean>;
+  readonly loopDelays: ReadonlyMap<string, number>;
+  /** Each input that switches with the free run, and what a gate may read there meanwhile. */
+  readonly freeInputs: readonly { comp: SimComponent; pinId: string; level: boolean }[];
+  readonly x: Float64Array;
+}
+
+const outputKey = (compId: string, pinId: string): string => `${compId}\0${pinId}`;
 
 /**
  * Minimal immutable view used by the worker's coarse/refined error estimate.
@@ -1052,6 +1156,9 @@ interface ReplayTimeline {
   /** The MCU whose edges the walk followed (the only one whose cycles its keys count). */
   readonly mcuId: string;
   readonly pins: Map<string, Array<{ cycle: number; depth: number; level: 0 | 1 }>>;
+  /** What its outputs drove before the walk's first write and after its last; a pin it did not drive is left out. */
+  first: Readonly<Record<string, 0 | 1>>;
+  last: Readonly<Record<string, 0 | 1>>;
 }
 
 interface ReadbackCandidate {
@@ -1119,6 +1226,19 @@ export function railIcPowerChatterDetail(floor: number, limit: number): string {
   const head = `Supply stuck at ${Number(floor.toPrecision(3))} V`;
   if (!Number.isFinite(limit)) return head;
   return `${head} (limit ${Number((limit * 1000).toPrecision(3))} mA)`;
+}
+
+/** `gate_loop_oscillation`'s message: which chip, and what the loop's outputs then show. */
+export function gateLoopOscillationMessage(componentId: string): string {
+  return `${componentId} has gates wired in a loop that never settles. `
+    + "It switches too fast to simulate, so its outputs show their average voltage and anything it clocks won't count.";
+}
+
+/** `gate_loop_oscillation`'s detail line: the frequency the loop's gate delays give, when it is known. */
+export function gateLoopOscillationDetail(frequencyHz: number | null, level: number): string {
+  const average = `Average ${Number(level.toPrecision(3))} V`;
+  if (frequencyHz === null) return average;
+  return `Oscillates at about ${Number((frequencyHz / 1e6).toPrecision(2))} MHz. ${average}`;
 }
 
 function warningKey(code: SimWarningCode, componentId: string, pinId = ""): string {
@@ -1508,6 +1628,37 @@ const DIGITAL_UPDATE_KINDS = new Set<string>([
   "ne555", "pulse_gen", "pulse_source", "tb6612", "uln2003", "uln2803",
 ]);
 
+/** Board pins its own supply holds, whatever its program does. */
+const BOARD_SUPPLY_PINS = new Set<string>(["5v", "3v3", "vin", "vbus", "vsys", "io_ref", "aref"]);
+
+/** Parts whose outputs follow what they latched in the solve before. Gates have a delay of their own instead. */
+const LATCHING_KINDS = new Set<string>([
+  "74ls161", "74ls173", "74ls189", "74hc595", "74hc165", "74hc74", "cd4017", "cd4511", "cd4060",
+  "lm393", "uln2003", "uln2803", "l293d", "tb6612", "analog_switch",
+]);
+
+/**
+ * A chip passes an edge on in one solve, or two if its own output clears it. One that latches in more than this many
+ * running is in a loop with itself, as a comparator with feedback is, and shorter solves would not settle it.
+ */
+const LATCHES_RUNNING = 3;
+
+/** Parts whose model answers a board's own I2C bus, and puts nothing on the wires of it. */
+const BUS_TARGET_KINDS = new Set<string>(["ssd1306", "bmp280"]);
+
+/** What a step that no board can take back records. */
+const NO_EDGES = new Map<string, EdgeWindow>();
+const NO_DRIVES = new Map<string, ReadonlyMap<string, PinDriveState>>();
+
+/** Catalog pin functions of a supply rail, and of what a part drives. */
+const SUPPLY_FUNCTIONS = new Set<string>(["vcc", "gnd", "supply_pos", "supply_neg"]);
+const DRIVING_FUNCTIONS = new Set<string>(["output", "open_collector", "tri_state", "io", "analog_out"]);
+/** Parts whose output is a rail. */
+const REGULATOR_KINDS = new Set<string>(["linear_reg", "lm317", "dcdc_converter"]);
+
+/** Components whose output follows a waveform of its own. */
+const WAVEFORM_KINDS = new Set<string>(["signal_gen", "clock", "clock_gen", "pulse_gen", "pulse_source"]);
+
 /** Components that participate in the latched failure/damage pass. */
 const PASSIVE_FAILURE_UPDATE_KINDS = new Set<string>([
   "28c16", "bicolor_led", "fuse", "led", "potentiometer", "ptc_fuse",
@@ -1651,24 +1802,39 @@ function ramStateHoldsPreload(st: Readonly<Record<string, number>>, preload: rea
 }
 
 /**
- * A RAM losing power: the state with its live words back at the preload, or
- * null when there is nothing to change (no preload, or the words already
- * match). Called from the committed pass that finds the chip unpowered, so
- * the words are already the preload when the solve that powers the chip up
- * stamps its outputs. Everything else in the state (the /WE history, the
- * output delay slots) is left frozen, as an unpowered chip's always was.
- * Exported for the RAM models (devices/digital-ics.ts).
+ * Supply voltage below which a digital chip forgets its state, by the start
+ * of its kind. Assumptions: the catalog's data sheets give an operating
+ * minimum, not the level at which a latch lets go, which is well below it.
+ * From there up to the operating minimum the chip drives nothing but still
+ * remembers, so a 5 V rail that a motor pulls to 4 V wipes no registers.
  */
-export function ramStateAfterPowerLoss(kind: RamKind, st: Readonly<Record<string, number>>): Record<string, number> | null {
-  if (st[`${RAM_PRELOAD_SLOT}0`] === undefined) return null;
-  let next: Record<string, number> | null = null;
-  for (let i = 0; i < RAM_CONTENTS_SHAPE[kind].words; i++) {
-    const word = st[`${RAM_PRELOAD_SLOT}${i}`];
-    if (word === undefined || st[`mem${i}`] === word) continue;
-    next ??= { ...st };
-    next[`mem${i}`] = word;
+const FORGET_LEVELS_V: readonly (readonly [kindPrefix: string, volts: number])[] = [
+  ["74ls", 2.5],
+  ["74hc", 1.0],
+  ["cd4", 1.5],
+  ["ne555", 2.5],
+  ["hd44780", 1.5],
+  ["max7219", 2.0],
+];
+
+/**
+ * What a digital chip's state becomes when it loses power: what it powers up
+ * with (for a RAM, its preload), or null when it already holds that. The
+ * input levels it last saw (`last...`) stay, so a clock that is high when
+ * power returns is not taken for a rising edge.
+ */
+function icStateAfterPowerLoss(kind: string, st: Readonly<Record<string, number>>): Record<string, number> | null {
+  const next = defaultIcState(kind);
+  for (const [key, value] of Object.entries(st)) {
+    if (key.startsWith("last")) next[key] = value;
+    if (key.startsWith(RAM_PRELOAD_SLOT)) {
+      next[key] = value;
+      next[`mem${key.slice(RAM_PRELOAD_SLOT.length)}`] = value;
+    }
   }
-  return next;
+  const same = Object.keys(st).length === Object.keys(next).length
+    && Object.entries(next).every(([key, value]) => Object.is(st[key], value));
+  return same ? null : next;
 }
 
 // Exported for migrated device modules that fall back to per-kind defaults
@@ -2036,6 +2202,16 @@ export class SimEngine {
   // whose nets all share a path to ground, which keeps those solves
   // bit-identical.
   private _isolatedSectionAnchorRows: readonly number[] = [];
+  // Net rows of the supply returns that are neither the circuit's ground nor
+  // an anchor: some part joins each to one of those, though perhaps by a path
+  // that does not conduct (see _solveHoldingFloatingSupplies). Recomputed
+  // every load; empty for a circuit whose supplies share one ground, which
+  // keeps those solves bit-identical.
+  private _looseReturnRows: readonly number[] = [];
+  // The loose returns held through ISOLATED_SECTION_ANCHOR_G, each at the
+  // voltage it had when its supply was found floating. Replaced, never
+  // mutated, so snapshots share it.
+  private _heldReturns: ReadonlyMap<number, number> = new Map();
   // Supply-gated parts with no supply return (see
   // _compileIsolatedSectionAnchors), read as unpowered. Empty whenever every
   // such part has one, which keeps those solves bit-identical.
@@ -2046,13 +2222,36 @@ export class SimEngine {
   private _powerReadings: Map<string, PowerReadings> | null = null;
   // Power that _solveHoldingUnholdableOff holds parts at, in place of their readings.
   private _heldPower: Map<string, boolean> | null = null;
+  // Chips below their FORGET_LEVELS_V in the commit under way (see _losePower).
+  private _lostPower: SimComponent[] = [];
+  // The iterate the last Newton solve was stamped at.
+  private _stampedX: Float64Array | null = null;
+  // The supply-gated parts and their supply nodes; compiled by load().
+  private _gatedSupplies: { comp: SimComponent; vcc: number; gnd: number }[] = [];
+  private _combinationalComponents: SimComponent[] = [];
+  // outputKey -> flips of a gate output since the gates were last at rest.
+  // Empty most of the time.
+  private _gateFlips = new Map<string, number>();
+  // Whether any gate output flipped, or waits to, in the last digital pass.
+  private _gatesBusy = false;
+  private _gateRaceSuspected = false;
+  private _freeRunningGates: FreeRunningGates | null = null;
+  // Instant the waveform sources are read at, in place of the solve's end.
+  private _waveformTimeOverride: number | null = null;
+  // While gate loops are judged: the last defined level each input read. An
+  // input between its two thresholds keeps it, so one that a capacitor holds
+  // at a threshold does not count as switching.
+  private _undefinedInputMemory: Map<string, boolean> | null = null;
+  // Solves spent on gate loops; diagnostics only.
+  private _gateLoopSolves = 0;
   // How each _solveHoldingUnholdableOff call ended; diagnostics only.
   // heldAtFloor counts the accepted ones that held a part whose supply was
   // still low, which only a step at the hosts' floor does.
   private _holdOffCounts = { accepted: 0, probeFailed: 0, partsHold: 0, supplyLow: 0, heldOffFailed: 0, heldAtFloor: 0 };
-  // Set for the whole of a step() whose own h is at or below
-  // HOST_MIN_STEP_S, for every solve inside it (a 555's split sub-steps
-  // included, whatever their own length).
+  // Set for the whole of a step() whose own h is at the hosts' floor
+  // (isAtHostFloor), for every solve inside it (a 555's split sub-steps
+  // included, whatever their own length), and for a solve that short of an
+  // interval taken back for a board (_solvePlacedInterval).
   private _stepAtHostFloor = false;
   // The supply-gated parts whose power reading alternated through a solve at
   // the hosts' floor that the hold procedure could not settle, each with its
@@ -2070,6 +2269,28 @@ export class SimEngine {
   private _dispDrivers: Map<number, { compId: string; pin: string }> | null = null;
   private mna!: LinearSystem;
   private _lastX: Float64Array | null = null;
+  private _hasTransistors = false;
+  // Transistors that can switch each other over; compiled by load().
+  private _regenerativeLoops: SimComponent[][] = [];
+  // The circuit is on an unstable balance point _settleSwitching found no way
+  // off, so later steps do not march again until it has left it.
+  private _stuckOnBalance = false;
+  // While _settleSwitching or _isUnstableBalance solves: a conductance tying
+  // every node (one value per node) to its voltage in x. Null otherwise.
+  private _nodeTie: { g: Float64Array; x: Float64Array } | null = null;
+  // During a tied step of _settleSwitching: what _combinationalOutputs gives
+  // for each powered chip, by component id (see _holdChipsAt). Null otherwise.
+  private _heldOutputs: ReadonlyMap<string, Record<string, boolean>> | null = null;
+  // During load()'s first solves of a circuit with regenerative loops: the
+  // voltage each net's pins had before the load, by net id. Null otherwise.
+  private _netVBeforeLoad: Map<string, number> | null = null;
+  // The pins' voltages before the last load, if that load found no solution. Null otherwise.
+  private _pinVBeforeFailedLoad: Map<string, number> | null = null;
+  // What each node is tied to: ground (-1), or its emitter for a base or a
+  // collector in a regenerative loop, as a transistor's own capacitances are.
+  // Tied to ground, a PNP pair on the positive rail would be driven on, hard,
+  // whenever that rail comes up. Compiled by load().
+  private _tieReference: Int32Array = new Int32Array(0);
   // ─── Integration method (Wave A2) ────────────────────────────────────────
   // "be" (default) keeps the historical backward-Euler companions and must
   // remain byte-identical to the pre-A2 engine. "trap" opts capacitors and
@@ -2083,6 +2304,8 @@ export class SimEngine {
   // only after an ACCEPTED step so failed/rejected trials retry with the same
   // method, and snapshotted so worker rollback replays identically.
   private _beNextStep = true;
+  /** A board's drives were placed in this step (pin-sync.ts), maybe at its very end: the next starts with backward Euler. */
+  private _drivesInStep = false;
 
   /** Select the transient integration method for capacitors and inductors. */
   setIntegrationMethod(method: "be" | "trap"): void {
@@ -2129,6 +2352,8 @@ export class SimEngine {
   // transient cap (50). Raised to DC_OP_NEWTON_MAX_ITER only while the
   // operating-point ladder runs, since `?? 50` is exact at the default.
   private _newtonMaxIterOverride: number | null = null;
+  // Set for the seed rescue: see NewtonOpts.stopWhenRepeating.
+  private _stopNewtonWhenRepeating = false;
   // Operating-point physical-time hold: OP-owned solves advance no physical
   // time, so while this is set (a) waveform sources sample the OP instant
   // regardless of the solve's companion/pseudo interval (see
@@ -2232,6 +2457,8 @@ export class SimEngine {
   private _staticStampSignature = "";
   // Nodes ideal voltage sources pin to ground (_fixedNodes), rebuilt per load.
   private _fixedNodeSet: Set<number> | null = null;
+  // Nodes whose edges the solver finds for the chips on them (_solvedEdgeNodes).
+  private _solvedEdgeNodeSet: ReadonlySet<number> | null = null;
   private _combinationalEvalCache = new Map<string, {
     signature: string;
     outputs: Record<string, boolean>;
@@ -2522,6 +2749,19 @@ export class SimEngine {
    * rollback are unchanged by the channel.
    */
   private _ramBaseline = new Map<string, Uint8Array>();
+  // Reads that follow a drive inside a board's step (pin-sync.ts): one
+  // synchroniser per board, made on its first step after a load(), and the
+  // drives its solves stamp in place of the boards' present ones, by
+  // component id. Null in the solve that begins every step.
+  private _pinSyncs = new Map<string, PinSync<StateSnapshot>>();
+  private _placedDrives: ReadonlyMap<string, ReadonlyMap<string, PinDriveState>> | null = null;
+  // The step edges still to replay, by component id, for a board that has
+  // had some of its last step's replayed already; the others' are all owed.
+  private _edgeWindows: ReadonlyMap<string, EdgeWindow> = new Map();
+  /** The synchronisers of the circuit before the last load(), until its boards' next step. */
+  private _pinSyncsBefore = new Map<string, PinSync<StateSnapshot>>();
+  /** The LATCHING_KINDS parts on wiring a board has a pin on: what each held when last asked, and in how many solves running it changed. */
+  private readonly _latchedParts = new Map<string, { readonly held: number[]; running: number }>();
   // Pass-scoped lazy channel-current readout for _updateFailureStates,
   // reached via ctx.elementChannelCurrents: the old pass computed
   // getElementChannelI() at most once and shared it across every
@@ -2610,6 +2850,7 @@ export class SimEngine {
         return cache.value ??= engine.getElementChannelI();
       },
       icPowerInfo: (comp, x) => engine._icPowerInfo(comp, x),
+      losePower: (comp, power) => engine._losePower(comp, power),
       stampDigitalOutput: (comp, pinId, high, power) =>
         engine._stampDigitalOutput(comp, pinId, high, power),
       regulatorHeadroomRegime: (key, acceptedRegime, headroomGuess, regulatedVoltage, dropoutVoltage) =>
@@ -2669,11 +2910,13 @@ export class SimEngine {
         return engine._mcuEventDrivers.get(node);
       },
       mcuStepPinEvents: (compId) => engine._mcuStepPinEvents(compId),
+      mcuPinDrive: (compId, pin) => engine._placedDrives?.get(compId)?.get(pin),
       mcuPowered: (comp, x) => engine._mcuPowered(comp, x),
       mcuBootSimTime: (compId) => engine._mcuBootSimTime.get(compId),
       hcsr04MicrobitBridge: (comp) => engine._hcsr04MicrobitBridge(comp),
       mcuInputEdges: (comp, pinIds) => engine._mcuInputEdges(comp, pinIds),
       mcuReplaySink: (comp) => engine._mcuReplaySink(comp),
+      solvesPinEdges: (comp, pinId) => engine._solvedEdgeNodes().has(engine._pinNode(comp.id, pinId)),
       state: {
         get caps() {
           return engine.state.caps;
@@ -2818,8 +3061,12 @@ export class SimEngine {
       },
       stepBreakpointCount: this._stepBreakpoints.length,
       mcuEdgesPending: this._mcuEdgesPending,
+      stuckOnBalance: this._stuckOnBalance,
+      heldReturns: this._heldReturns,
       simTime: this.simTime,
     };
+    if (this._gateFlips.size > 0) snapshot.gateFlips = new Map(this._gateFlips);
+    if (this._freeRunningGates !== null) snapshot.freeRunningGates = this._freeRunningGates;
     // Trap-mode-only: the histories are read only by trap stamps, so copying
     // them per snapshot would be pure overhead on the default checked-step
     // path (saveState runs before every coarse/refined replay). A BE-mode
@@ -2936,6 +3183,16 @@ export class SimEngine {
     // The icState just restored predates the replay the trial ran, so the
     // edges are owed again.
     this._mcuEdgesPending = snap.mcuEdgesPending ?? this._mcuEdgesPending;
+    this._stuckOnBalance = snap.stuckOnBalance ?? false;
+    this._gateFlips = new Map(snap.gateFlips);
+    this._gateRaceSuspected = false;
+    this._freeRunningGates = snap.freeRunningGates ?? null;
+    // Without holds in the snapshot, or with those of another load's circuit
+    // (whose rows are numbered differently), none is kept: a live one belongs
+    // to the voltages just replaced.
+    const heldReturns = snap.heldReturns ?? new Map<number, number>();
+    const known = [...heldReturns.keys()].every((row) => this._looseReturnRows.includes(row));
+    this._holdReturns(known ? heldReturns : new Map());
   }
 
   /** The breakpoints committed since the last call, oldest first. See StepBreakpoint. */
@@ -3027,6 +3284,8 @@ export class SimEngine {
       // discontinuity for the trapezoidal history, so re-anchor with one BE
       // step (and keep this seed solve itself on BE).
       this._beNextStep = true;
+      // Judging a free-running gate loop again raises its warning again.
+      if (this._freeRunningGates !== null) this._freeRunningGates = { ...this._freeRunningGates, guard: UNGUARDED };
       this._solve(1e-12, true);
       // The rebuild above re-captured the sparse base over the full pattern
       // discovered so far, which raises the backend's truncation floor above
@@ -3097,11 +3356,20 @@ export class SimEngine {
     // we can build the old net-pair → state index below.
     const oldCircuit = this.circuit;
     const oldNets = this.nets;
+    // A load that failed left no voltages of its own, so the ones from before it still stand.
+    const failedBefore = this._pinVBeforeFailedLoad !== null && Object.keys(this.netV).length <= 1;
+    const pinVBefore = failedBefore ? this._pinVBeforeFailedLoad! : this._pinVoltages(oldNets, this.netV);
 
     this.circuit = circuit;
     this.nets = buildNets(circuit);
     this._buildMatrix();
     this._compileRuntimeMetadata(circuit);
+    this._compileTieReferences();
+    this._stampedX = null;
+    this._gatedSupplies = circuit.components.filter((component) => SUPPLY_GATED_KINDS.has(component.kind)).flatMap((comp) => {
+      const { vccPin, gndPin } = supplyPinsForComponent(comp);
+      return vccPin && gndPin ? [{ comp, vcc: this._pinNode(comp.id, vccPin), gnd: this._pinNode(comp.id, gndPin) }] : [];
+    });
     // Ideal voltage-source branches that share one node pair: a singular
     // system unless one of them has a series resistance (see bench_psu).
     this._parallelIdealSourceIds = new Set();
@@ -3655,9 +3923,16 @@ export class SimEngine {
       }
     }
 
+    // A core that was replaced takes the edges it had left to replay with it.
+    this._edgeWindows = new Map([...this._edgeWindows].filter(([id]) => prevArduinos.get(id) === this.state.arduinos.get(id)));
+
     this.digitalState = {};
     this.elementI = {};
     this.netV = { gnd: 0 };
+    const hadFreeRunningGates = this._freeRunningGates !== null;
+    this._freeRunningGates = null;
+    this._gateFlips = new Map();
+    this._gateRaceSuspected = false;
 
     this._rebuildJunctionCache(circuit);
     this._rebuildStaticStampBase();
@@ -3671,6 +3946,25 @@ export class SimEngine {
     // missing_flyback whose diode has since been added drops here, and a
     // newly switched winding latches (and is announced) here.
     this._evaluateStaticWarnings();
+    this._netVBeforeLoad = this._regenerativeLoops.length > 0 && oldCircuit ? this._carryNetV(pinVBefore) : null;
+    try {
+      this._solveLoadSeed(hadFreeRunningGates);
+    } finally {
+      this._netVBeforeLoad = null;
+      this._pinVBeforeFailedLoad = this.lastConverged ? null : pinVBefore;
+    }
+    // Sparse-backend pattern watermark at the load boundary. Any engine that
+    // loads this circuit walks the identical seed/rescue code path and
+    // discovers the identical slot sequence, so this watermark is the one
+    // pattern state a snapshot-restored twin is guaranteed to share. The
+    // dcOperatingPoint ladder truncates back to it (see there for why).
+    this._mnaLoadPatternWatermark = this.mna.patternCheckpoint?.();
+    this._routeI2cBuses(circuit);
+    this._ramBaseline = ramBaseline;
+  }
+
+  /** load()'s first solve, with its second tries, leaving the capacitors and inductors as they were authored. */
+  private _solveLoadSeed(hadFreeRunningGates: boolean): void {
     const initializedCaps = new Map(this.state.caps);
     const initializedInds = new Map(this.state.inds);
     // The 1 ps seed's post-solve update would replace the carried trap
@@ -3679,7 +3973,6 @@ export class SimEngine {
     // _beNextStep anyway, and its accepted update refreshes both maps.
     const initializedCapsI = new Map(this.state.capsI);
     const initializedIndsV = new Map(this.state.indsV);
-    this._picoRegimeFlipped = false;
     this._solve(1e-12);
     // A Pico regulator's or a bench supply's let-go regime is decided on a
     // converged solve, so a supply back-feeding it is only seen after the
@@ -3690,7 +3983,6 @@ export class SimEngine {
       const psuSwitches = this._lastX ? this._benchPsuSwitches(this._lastX) : [];
       if (!this._picoRegimeFlipped && psuSwitches.length === 0) break;
       for (const { comp, want } of psuSwitches) setBenchPsuSinkRegime(this._deviceCtx, comp, want);
-      this._picoRegimeFlipped = false;
       this.state.caps = new Map(initializedCaps);
       this.state.inds = new Map(initializedInds);
       this.state.capsI = new Map(initializedCapsI);
@@ -3709,18 +4001,22 @@ export class SimEngine {
     // not the ladder had to touch them.
     if (!this.lastConverged) this._rescueSeedOperatingPoint();
     if (!this.lastConverged) this._retrySeedHoldingUnholdableOff();
+    // The edit may have opened a free-running loop, gated it off or changed
+    // what it feeds, so a loop carried over is judged afresh from the seed.
+    if (hadFreeRunningGates && this.lastConverged && this._lastX) {
+      this._settleGateLoops(DC_OP_COMPANION_H, this._lastX, false);
+      this.state.caps = new Map(initializedCaps);
+      this.state.inds = new Map(initializedInds);
+      this.state.capsI = new Map(initializedCapsI);
+      this.state.indsV = new Map(initializedIndsV);
+      this._solve(DC_OP_COMPANION_H);
+    }
+    // Not after each solve: the first can read 0 V until the next pass switches a supply on.
+    if (this.lastConverged) this._forgetLostPower();
     this.state.caps = initializedCaps;
     this.state.inds = initializedInds;
     this.state.capsI = initializedCapsI;
     this.state.indsV = initializedIndsV;
-    // Sparse-backend pattern watermark at the load boundary. Any engine that
-    // loads this circuit walks the identical seed/rescue code path and
-    // discovers the identical slot sequence, so this watermark is the one
-    // pattern state a snapshot-restored twin is guaranteed to share. The
-    // dcOperatingPoint ladder truncates back to it (see there for why).
-    this._mnaLoadPatternWatermark = this.mna.patternCheckpoint?.();
-    this._routeI2cBuses(circuit);
-    this._ramBaseline = ramBaseline;
   }
 
   /**
@@ -3843,8 +4139,10 @@ export class SimEngine {
     this.netV = { gnd: 0 };
     this.elementI = {};
     this.digitalState = {};
+    this._freeRunningGates = null;
     // The cores are rebuilt, so the old ones' edges belong to nothing.
     this._mcuStepStartLevels = new Map();
+    this._edgeWindows = NO_EDGES;
     this._mcuEdgesPending = false;
     this.load(circuit);
   }
@@ -4246,11 +4544,13 @@ export class SimEngine {
         illConditioned: false,
         rank: n,
         minScaledPivot: 0,
+        maxResidual: 0,
         relativeResidual: 0,
         nonFinite: false,
       },
       factorizationCount: 0,
       factorizationReuseCount: 0,
+      determinantSign: () => 0,
       clear: () => { /* recording only */ },
       add: (row, col, val) => { matrix[row * n + col] += val; },
       addB: () => { /* the screen needs the matrix, not the RHS */ },
@@ -4269,12 +4569,12 @@ export class SimEngine {
       this._homotopyGminG = 0;
       this._homotopySourceScale = 1;
       // Replay of _rebuildStaticStampBase: RSHUNT, the isolated-section
-      // anchors and ideal-source incidence, then the static components,
+      // anchors, the held returns and ideal-source incidence, then the static components,
       // then the dynamic pass.
       for (let row = 0; row < this.nodeCount; row++) {
         recorder.add(row, row, NODE_RSHUNT_G);
       }
-      for (const row of this._isolatedSectionAnchorRows) {
+      for (const row of [...this._isolatedSectionAnchorRows, ...this._heldReturns.keys()]) {
         recorder.add(row, row, ISOLATED_SECTION_ANCHOR_G);
       }
       for (const componentId of this._staticIdealSourceIds) {
@@ -4766,6 +5066,7 @@ export class SimEngine {
     let rescued = false;
     try {
       this._newtonMaxIterOverride = DC_OP_NEWTON_MAX_ITER;
+      this._stopNewtonWhenRepeating = true;
       // Rungs hold physical time exactly like dcOperatingPoint's: a rescue
       // is still a solve of the present instant, not a physical interval.
       this._dcPhysicalTimeHold = true;
@@ -4784,6 +5085,7 @@ export class SimEngine {
       this._homotopyGminG = 0;
       this._homotopySourceScale = 1;
       this._newtonMaxIterOverride = null;
+      this._stopNewtonWhenRepeating = false;
       this._dcPhysicalTimeHold = false;
     }
     if (rescued) {
@@ -4824,7 +5126,7 @@ export class SimEngine {
   step(h: number): void {
     // Whether this step is at the hosts' floor is a question about the host's
     // h, not about the shorter sub-steps the 555 split solves within it.
-    this._stepAtHostFloor = h <= HOST_MIN_STEP_S;
+    this._stepAtHostFloor = isAtHostFloor(h);
     this._stepStart = { time: this.simTime, power: null };
     this._powerChatter = null;
     try {
@@ -4839,17 +5141,24 @@ export class SimEngine {
 
   private _stepSolves(h: number): void {
     if (!this.circuit) return;
+    const record = this._beginStepRecord(h);
+    this._drivesInStep = false;
+    this._solveInterval(h);
+    if (!this.lastConverged) return;
+    record.latched = record.before !== null && this._latchedPartsMoved();
+    this._advanceMcusAfterAcceptedSolve(record);
+    // One accepted step re-anchors the trap history; failed solves above
+    // return with the flag intact so the retry stamps the same method.
+    this._beNextStep = this._drivesInStep;
+  }
 
+  /** Solves the next h seconds, split at a 555's crossing, without running the boards. */
+  private _solveInterval(h: number): void {
     const has555 = this._hasNe555;
 
     if (!has555) {
       this._solveSegment(h);
-      if (!this.lastConverged) return;
-      this.simTime += h;
-      this._advanceMcusAfterAcceptedSolve(h);
-      // One accepted step re-anchors the trap history; failed solves above
-      // return with the flag intact so the retry stamps the same method.
-      this._beNextStep = false;
+      if (this.lastConverged) this.simTime += h;
       return;
     }
 
@@ -4870,8 +5179,6 @@ export class SimEngine {
     const frac = this._find555CrossingFrac(preNetV, preNe555s);
     if (frac === null) {
       this.simTime = snap.simTime + h;
-      this._advanceMcusAfterAcceptedSolve(h);
-      this._beNextStep = false;
       return;
     }
 
@@ -4926,8 +5233,6 @@ export class SimEngine {
       return;
     }
     this.simTime = snap.simTime + h;
-    this._advanceMcusAfterAcceptedSolve(h);
-    this._beNextStep = false;
   }
 
   /** bench_psu let-go / take-back switches a converged solution asks for. */
@@ -5017,10 +5322,12 @@ export class SimEngine {
    * Once a model has asked for MCU input edges, each core's pin levels are
    * recorded before it steps and its edges wait for the next digital pass.
    */
-  private _advanceMcusAfterAcceptedSolve(h: number): void {
-    this._sampleArduinoInputs();
+  private _advanceMcusAfterAcceptedSolve(record: StepRecord<StateSnapshot>): void {
+    const { h } = record;
+    this._sampleArduinoInputs(record);
     const recordStarts = this._mcuInputEdgesWanted;
     if (recordStarts) this._mcuStepStartLevels = new Map();
+    this._edgeWindows = record.left;
     for (const [id, mcu] of this.state.arduinos) {
       const comp = this._componentById.get(id);
       // EDGEIC6b: the BOD's hysteresis. A board held in reset stays held, not stepped, until its supply rises above
@@ -5052,7 +5359,6 @@ export class SimEngine {
       // EDGEIC5: an AVR board still in its start-up from reset runs nothing (its pins stay inputs); the core takes
       // the hold's whole cycles off its owed ones (holdStartUp), so the step the hold ends in runs only its rest, and
       // its boot time already stands that much later, so no clock is lost.
-      const dt = h;
       if (recordStarts) this._mcuStepStartLevels.set(id, mcuPinLevels(mcu));
       const before = mcu.clock?.();
       // A registered clocked part this core both writes and reads gets a
@@ -5061,15 +5367,347 @@ export class SimEngine {
       // are pushed into the core's input path, so a read between two writes
       // (shiftIn) sees the level the writes produced.
       const readback = this._readbackCandidatesFor(id);
-      if (readback) this._stepMcuWithReadback(mcu, id, readback, dt);
-      else mcu.step(dt);
+      if (readback) this._stepMcuWithReadback(mcu, id, readback, record);
+      else this._stepMcuInSync(mcu, comp, record);
       // A board that is paused now ran only part of this advance, or none of it.
       if (before && mcu.pausedAt?.() != null) {
         const after = mcu.clock!();
-        this._mcuClockLost(id, mcu, after.cycles, dt - (after.cycles - before.cycles) / after.hz);
+        this._mcuClockLost(id, mcu, after.cycles, h - (after.cycles - before.cycles) / after.hz);
       }
     }
     if (recordStarts && this._mcuStepStartLevels.size > 0) this._mcuEdgesPending = true;
+    if (record.left.size > 0) this._mcuEdgesPending = true;
+  }
+
+  /**
+   * What the boards need to take this step's interval back (pin-sync.ts): the
+   * circuit as it stands and the edges the next solve owes its chips, copied
+   * only when one of them may ask.
+   */
+  private _beginStepRecord(h: number): StepRecord<StateSnapshot> {
+    let wanted = false;
+    for (const comp of this._mcuComponents) {
+      const mcu = this.state.arduinos.get(comp.id);
+      if (mcu?.setStepPinSync === undefined) continue;
+      let sync = this._pinSyncs.get(comp.id);
+      if (!sync) this._pinSyncs.set(comp.id, (sync = this._buildPinSync(comp, mcu)));
+      // Each is asked: it also takes stock of its wiring there.
+      wanted = sync.wantsStart() || wanted;
+    }
+    if (!wanted && this.state.arduinos.size === 1) {
+      return { h, before: null, latched: false, spent: 0, owed: NO_EDGES, drives: NO_DRIVES, placed: [], followed: NOTHING_FOLLOWED, left: NO_EDGES };
+    }
+    const owed = new Map<string, EdgeWindow>();
+    if (wanted) {
+      for (const [id, mcu] of this.state.arduinos) {
+        // None when load() has solved since the last step: its solve replayed them.
+        const start = this._mcuEdgesPending ? this._owedStartLevels(id) : undefined;
+        owed.set(id, { events: this._mcuEdgesPending ? this._owedPinEvents(id) : [], start: start ?? mcuPinLevels(mcu) });
+      }
+    }
+    // Boards run one after another, so one that solves again must see the
+    // others' pins as the interval was solved, not as their own turn left them.
+    const drives = new Map<string, ReadonlyMap<string, PinDriveState>>();
+    if (this.state.arduinos.size > 1) {
+      for (const [id, mcu] of this.state.arduinos) {
+        drives.set(id, new Map(mcu.ioPins.map((pin) => [pin, mcu.pinDriveState(pin)])));
+      }
+    }
+    if (wanted) this._noteLatchedParts();
+    // The board that solves the interval again need not be the one whose drive is still to be answered.
+    const answering = wanted && [...this._pinSyncs.values()].some((sync) => sync.isAnswering(h));
+    return { h, before: wanted ? this.saveState() : null, latched: false, spent: 0, owed, drives, placed: [], followed: { ...NOTHING_FOLLOWED, answering }, left: new Map() };
+  }
+
+  /** The edges of a board's last step the next solve is to replay, and the levels they begin from. */
+  private _owedPinEvents(id: string): readonly PinEvent[] {
+    return this._edgeWindows.get(id)?.events ?? this.state.arduinos.get(id)?.getStepPinEvents() ?? SimEngine._NO_STEP_PIN_EVENTS;
+  }
+
+  private _owedStartLevels(id: string): ReadonlyMap<string, 0 | 1 | null> | undefined {
+    return this._edgeWindows.get(id)?.start ?? this._mcuStepStartLevels.get(id);
+  }
+
+  /**
+   * One MCU step in which a read that follows a drive change sees the circuit
+   * the change leaves (pin-sync.ts). `served` pins are fed by a readback
+   * shadow, which `beforeRead` brings up to date.
+   */
+  private _stepMcuInSync(
+    mcu: MicrocontrollerCore,
+    comp: SimComponent,
+    record: StepRecord<StateSnapshot>,
+    served: ReadonlySet<string> | null = null,
+    beforeRead: (() => void) | null = null,
+  ): void {
+    const sync = this._pinSyncs.get(comp.id);
+    if (mcu.setStepPinSync === undefined || !sync) {
+      mcu.step(record.h);
+      return;
+    }
+    const endsAt = this.simTime;
+    sync.begin(record, served, beforeRead);
+    mcu.setStepPinSync(sync);
+    try {
+      mcu.step(record.h);
+    } finally {
+      mcu.setStepPinSync(null);
+      // The solves of an interval placed again add up to its length but for rounding.
+      const placed = sync.end();
+      if (placed) this.simTime = endsAt;
+      this._drivesInStep ||= placed;
+      this._edgeWindows = record.left;
+    }
+  }
+
+  private _buildPinSync(board: SimComponent, mcu: MicrocontrollerCore): PinSync<StateSnapshot> {
+    const sync = new PinSync<StateSnapshot>(board.id, mcu, this._compilePinIslands(board, mcu), {
+      save: () => this.saveState(),
+      restore: (snapshot) => this.restoreState(snapshot),
+      now: () => this.simTime,
+      solve: (h) => {
+        // A drive change is a discontinuity, and the solve after it can be 1 ns long. The trapezoidal rule would take the
+        // current that charges a wire in it on into the longer solves, and swing the wire from rail to rail.
+        this._beNextStep = true;
+        return this._solvePlacedInterval(h);
+      },
+      untilNextEvent: () => {
+        const next = this.nextScheduledEventTime();
+        return next === null ? null : next - this.simTime;
+      },
+      noteChips: () => this._noteLatchedParts(),
+      chipsMoved: () => this._latchedPartsMoved(),
+      setDrives: (drives) => {
+        this._placedDrives = drives;
+      },
+      setEdges: (windows) => {
+        this._edgeWindows = windows;
+        this._mcuEdgesPending = true;
+      },
+      readPins: (digital, analog, snapshot) => {
+        if (snapshot === undefined) return this._readBoardPins(board, digital, analog);
+        const { netV } = this;
+        this.netV = snapshot.netV;
+        try {
+          return this._readBoardPins(board, digital, analog);
+        } finally {
+          this.netV = netV;
+        }
+      },
+    });
+    const before = this._pinSyncsBefore.get(board.id);
+    if (before?.keeps(mcu)) sync.adopt(before);
+    this._pinSyncsBefore.delete(board.id);
+    return sync;
+  }
+
+  /**
+   * Solves h seconds of an interval taken back for a board. No host can shorten this solve when it fails, so it is
+   * divided here as a host would (fixed-step.ts): the interval has been solved once, and two transistors that switched
+   * over in it do so again. False when no division gets through.
+   */
+  private _solvePlacedInterval(h: number): boolean {
+    const atFloor = this._stepAtHostFloor;
+    const solve = (length: number): boolean => {
+      this._stepAtHostFloor = isAtHostFloor(length);
+      this._powerChatter = null;
+      this._solveInterval(length);
+      return this.lastConverged;
+    };
+    try {
+      if (solve(h)) return true;
+      return divideFailedStep(h, (length) => {
+        this._beNextStep = true;
+        return solve(length);
+      }).converged;
+    } finally {
+      this._stepAtHostFloor = atFloor;
+      // Supplies that alternate concern a step that fails, and the interval this one replaces did not.
+      this._powerChatter = null;
+    }
+  }
+
+  /** Whether a chip on a board's wiring latched in the solve since the last call or note (LATCHING_KINDS). */
+  private _latchedPartsMoved(): boolean {
+    let moved = false;
+    for (const [id, part] of this._latchedParts) {
+      part.running = this._noteLatched(id, part.held) ? part.running + 1 : 0;
+      moved ||= part.running > 0 && part.running <= LATCHES_RUNNING;
+    }
+    return moved;
+  }
+
+  /** Takes what the chips hold now as known: the circuit was put back, or a step begins. */
+  private _noteLatchedParts(): void {
+    for (const [id, part] of this._latchedParts) this._noteLatched(id, part.held);
+  }
+
+  private _noteLatched(id: string, held: number[]): boolean {
+    let moved = false;
+    let i = 0;
+    const slots = this.state.icState.get(id);
+    for (const key in slots) {
+      // Input levels kept to find the next edge, and a motor driver's rail, move no output.
+      if (key.startsWith("last") || key === "vm") continue;
+      const value = slots[key]!;
+      if (!Object.is(held[i], value)) {
+        held[i] = value;
+        moved = true;
+      }
+      i++;
+    }
+    return moved;
+  }
+
+  /**
+   * Which of a board's pins a drive on another can reach (see PinIsland): the
+   * pins of one part join, but not across ground, a node an ideal source
+   * holds, or a board's own supply pins (unless the board has no supply of
+   * its own there and an I/O pin is wired straight to it).
+   */
+  private _compilePinIslands(board: SimComponent, mcu: MicrocontrollerCore): Map<string, PinIsland> {
+    const parent = new Map<number, number>();
+    const find = (node: number): number => {
+      let root = node;
+      for (let up = parent.get(root); up !== undefined; up = parent.get(root)) root = up;
+      return root;
+    };
+    const held = this._heldNodes();
+    const drifts = new Set<number>();
+    const logic = new Set<number>();
+    const counts = new Set<number>();
+    const drifting = new Set(this._driftingParts());
+    const clocked = new Set(this._digitalUpdateComponents);
+    const nodesOf = (comp: SimComponent): number[] =>
+      [...new Set(comp.pins.map(({ id }) => this._pinNode(comp.id, id)))].filter((node) => !held.has(node));
+    // An HC-SR04 times its echo from the board's recorded edges, to the cycle, however the interval is solved: it
+    // joins nothing, and wiring it is on is not solved again for it. A bus target is not on its wires at all.
+    const parts = this.circuit!.components.filter((comp) =>
+      comp.kind !== "breadboard" && comp.kind !== "hcsr04" && !BUS_TARGET_KINDS.has(comp.kind) && !isMcuBoardKind(comp.kind));
+    for (const comp of parts) {
+      const [first, ...rest] = nodesOf(comp);
+      for (const node of rest) if (find(node) !== find(first!)) parent.set(find(node), find(first!));
+    }
+    for (const comp of parts) {
+      const [node] = nodesOf(comp);
+      if (node === undefined) continue;
+      if (drifting.has(comp)) drifts.add(find(node));
+      // A DHT hears and holds the board's pin itself; to the circuit it is its pull-up.
+      if (clocked.has(comp) && comp.kind !== "dht") logic.add(find(node));
+    }
+    const solved = this._solvedEdgeNodes();
+    if (solved.size > 0) {
+      this._digitalUpdateComponents.forEach((comp, i) => {
+        const model = this._digitalUpdateModels[i];
+        for (const pin of model?.mcuReplay?.(comp).inputs ?? model?.mcuDisplayPins ?? []) {
+          const node = this._pinNode(comp.id, pin);
+          if (solved.has(node)) counts.add(find(node));
+        }
+      });
+    }
+    for (const comp of this.circuit!.components) {
+      if (comp.kind !== "hcsr04") continue;
+      for (const pin of ["trig", "echo"]) {
+        const root = find(this._pinNode(comp.id, pin));
+        if (counts.has(root)) continue;
+        drifts.delete(root);
+        logic.delete(root);
+      }
+    }
+    const islands = new Map<number, PinIsland & { pins: string[]; analogPins: string[] }>();
+    const byPin = new Map<string, PinIsland>();
+    for (const pin of new Set([...mcu.ioPins, ...mcu.analogPins])) {
+      const node = this._pinNode(board.id, pin);
+      if (held.has(node)) continue;
+      const root = find(node);
+      let island = islands.get(root);
+      if (!island) {
+        island = { pins: [], analogPins: [], drifts: drifts.has(root), logic: logic.has(root), counts: counts.has(root) };
+        islands.set(root, island);
+      }
+      if (mcu.ioPins.includes(pin)) island.pins.push(pin);
+      if (mcu.analogPins.includes(pin)) island.analogPins.push(pin);
+      byPin.set(pin, island);
+    }
+    for (const comp of parts) {
+      if (LATCHING_KINDS.has(comp.kind) && nodesOf(comp).some((node) => islands.has(find(node)))) this._latchedParts.set(comp.id, { held: [], running: 0 });
+    }
+    return byPin;
+  }
+
+  /** Nodes no drive moves (see _compilePinIslands). */
+  private _heldNodes(): Set<number> {
+    const held = new Set(this._fixedNodes());
+    const driven = new Set(
+      [...this.state.arduinos].flatMap(([id, core]) => core.ioPins.map((pin) => this._pinNode(id, pin))),
+    );
+    for (const comp of this._mcuComponents) {
+      const unpowered = Number(comp.params.usb_power ?? 1) === 0;
+      for (const { id } of comp.pins) {
+        const node = this._pinNode(comp.id, id);
+        if (id.startsWith("gnd") || (BOARD_SUPPLY_PINS.has(id) && !(unpowered && driven.has(node)))) held.add(node);
+      }
+    }
+    return held;
+  }
+
+  /** The parts with an analogue state (a capacitor) or a waveform of their own: what is on their wires drifts. */
+  private _driftingParts(): SimComponent[] {
+    const stateful = new Set(this._stateUpdateComponents);
+    return this.circuit!.components.filter((comp) =>
+      comp.kind !== "hcsr04" && !isMcuBoardKind(comp.kind) && (stateful.has(comp) || WAVEFORM_KINDS.has(comp.kind)));
+  }
+
+  /**
+   * The nodes whose edges the solver finds: those with a drifting part on them that a board's pin or a chip's output
+   * can move. A supply rail is none, nor is a capacitor that only the supply charges (a power-on reset). A replay gives
+   * a chip its edge when the board or the chip before it drives the wire; a wire with a capacitor gets there later, and
+   * the solves that show it on its way made the same edge a second one. So no replay touches these nodes, and the
+   * board's drives are placed in the interval for every chip on them (PinIsland.counts). None where a board records
+   * edges but cannot be stopped to have them placed (the UPduino's oscillator): without the replay they would be lost.
+   */
+  private _solvedEdgeNodes(): ReadonlySet<number> {
+    if (this._solvedEdgeNodeSet !== null) return this._solvedEdgeNodeSet;
+    const nodes = new Set<number>();
+    this._solvedEdgeNodeSet = nodes;
+    if (this._mcuComponents.length === 0) return nodes;
+    this._mcuEventDrivers ??= this._buildArduinoPinDrivers(true);
+    for (const { compId } of this._mcuEventDrivers.values()) {
+      if (this.state.arduinos.get(compId)?.setStepPinSync === undefined) return nodes;
+    }
+    const still = this._heldNodes();
+    const parts = this.circuit!.components.filter((comp) => comp.kind !== "breadboard" && !isMcuBoardKind(comp.kind));
+    const pinsOf = (comp: SimComponent, functions: ReadonlySet<string>): number[] =>
+      (partFor(comp)?.pin_layout ?? []).filter((pin) => functions.has(pin.function ?? "")).map((pin) => this._pinNode(comp.id, pin.id));
+    for (const comp of parts) {
+      for (const node of pinsOf(comp, SUPPLY_FUNCTIONS)) still.add(node);
+      if (REGULATOR_KINDS.has(comp.kind)) for (const node of pinsOf(comp, DRIVING_FUNCTIONS)) still.add(node);
+    }
+    // From what drives a wire, through every part that is not a chip: a chip's inputs move only its outputs.
+    const moved = new Set<number>();
+    const reach = (node: number): void => {
+      if (node >= 0 && !still.has(node)) moved.add(node);
+    };
+    for (const board of this._mcuComponents) for (const { id } of board.pins) reach(this._pinNode(board.id, id));
+    const chips = new Set(this._digitalUpdateComponents);
+    const between: number[][] = [];
+    for (const comp of parts) {
+      const outputs = pinsOf(comp, DRIVING_FUNCTIONS);
+      if (chips.has(comp) && (outputs.length > 0 || getDeviceModel(comp.kind)?.mcuDisplayPins)) outputs.forEach(reach);
+      else if (!WAVEFORM_KINDS.has(comp.kind)) between.push(comp.pins.map(({ id }) => this._pinNode(comp.id, id)).filter((node) => !still.has(node)));
+    }
+    for (let grew = true; grew;) {
+      const { size } = moved;
+      for (const part of between) if (part.some((node) => moved.has(node))) part.forEach(reach);
+      grew = moved.size > size;
+    }
+    for (const comp of this._driftingParts()) {
+      for (const { id } of comp.pins) {
+        const node = this._pinNode(comp.id, id);
+        if (moved.has(node)) nodes.add(node);
+      }
+    }
+    return nodes;
   }
 
   /** This MCU's readback candidates, or null when it has none (H11). */
@@ -5087,11 +5725,15 @@ export class SimEngine {
    * part): two MCUs on any of those nets means no shadow, matching the
    * null rule the committed replay (mcuInputEdges) applies to two drivers.
    * Every other circuit — including an MCU with no clocked part — collects
-   * nothing, and its stepping stays byte-identical.
+   * nothing, and its stepping stays byte-identical. A part on a wire with a
+   * capacitor has none either: it does not follow the writes at once, or
+   * what is read is not yet what it drives, so the reads wait for a solve
+   * (pin-sync.ts).
    */
   private _buildReadbackCandidates(): Map<string, ReadbackCandidate[]> {
     const byMcu = new Map<string, ReadbackCandidate[]>();
     if (!this.circuit || this._mcuComponents.length === 0) return byMcu;
+    const solved = this._solvedEdgeNodes();
     // Every MCU I/O pin on each net, uncollapsed: the driver map below in
     // this file collapses two MCUs on one net to the last, which is fine
     // for replay but cannot enforce the readback's one-MCU rule.
@@ -5110,7 +5752,7 @@ export class SimEngine {
     }
     for (const comp of this.circuit.components) {
       const spec = getDeviceModel(comp.kind)?.mcuStepShadow;
-      if (!spec) continue;
+      if (!spec || [...spec.inputs, ...spec.outputs].some((pinId) => solved.has(this._pinNode(comp.id, pinId)))) continue;
       let owner: string | null = null;
       const pinsByMcuPin = new Map<string, string[]>();
       let conflicted = false;
@@ -5162,13 +5804,15 @@ export class SimEngine {
     mcu: MicrocontrollerCore,
     mcuId: string,
     candidates: readonly ReadbackCandidate[],
-    h: number,
+    record: StepRecord<StateSnapshot>,
   ): void {
+    const { h } = record;
+    const board = this._componentById.get(mcuId)!;
     // A core that cannot feed its writes (or nothing to shadow): the step
     // runs exactly as it would without the readback machinery — no shadow
     // is built for it and nothing is installed.
     if (candidates.length === 0 || mcu.setStepWriteObserver === undefined) {
-      mcu.step(h);
+      this._stepMcuInSync(mcu, board, record);
       return;
     }
     const installed: Array<{
@@ -5254,10 +5898,13 @@ export class SimEngine {
         pendingCycle = event.cycle;
       }
     });
+    const served = new Set(installed.flatMap(({ outputs }) => outputs.map(({ mcuPin }) => mcuPin)));
     // A throw from inside the step (a third-party model's shadow could)
     // must not leave this observer installed with this step's closures.
     try {
-      mcu.step(h);
+      // A read closes the write before it: the level it takes is the one
+      // that write produced.
+      this._stepMcuInSync(mcu, board, record, served, flush);
       flush();
     } finally {
       mcu.setStepWriteObserver(null);
@@ -5433,12 +6080,13 @@ export class SimEngine {
     // the lock-step walk, which hands their moves in key order.
     const ringRun = this._ringRun;
     const capture = ringRun !== null && ringRun.walks !== null && ringRun.ring.ids.has(comp.id) ? ringRun : null;
+    const solved = this._solvedEdgeNodes();
     let fed: string[] | null = null;
     let mcuId: string | null = null;
     const pinsByMcuPin = new Map<string, string[]>();
     for (const pinId of pinIds) {
       const node = this._pinNode(comp.id, pinId);
-      if (node < 0) continue;
+      if (node < 0 || solved.has(node)) continue;
       const driver = this._mcuEventDrivers.get(node);
       if (!driver) {
         const source = upstream?.get(pinId);
@@ -5461,13 +6109,12 @@ export class SimEngine {
     const cycles: number[] = [];
     const start: Record<string, 0 | 1 | null> = {};
     if (mcuId !== null) {
-      const startLevels = this._mcuStepStartLevels.get(mcuId);
-      const mcu = this.state.arduinos.get(mcuId);
-      if (!startLevels || !mcu) return null;
+      const startLevels = this._owedStartLevels(mcuId);
+      if (!startLevels) return null;
       let groupCycle = Number.NaN;
       // A core appends events as its instructions write, so they arrive in
       // time order; one write that moves several pins stamps them one cycle.
-      for (const event of mcu.getStepPinEvents()) {
+      for (const event of this._owedPinEvents(mcuId)) {
         const pins = pinsByMcuPin.get(event.pin);
         if (!pins) continue;
         if (event.cycle !== groupCycle) {
@@ -5521,26 +6168,40 @@ export class SimEngine {
       }
     }
     const outClock = this.state.arduinos.get(mcuId)?.clock?.();
-    return lockStep === undefined
-      ? { start, groups: outGroups, keys, clock: outClock }
-      : { start, groups: outGroups, keys, clock: outClock, lockStep };
+    const fedPins = merged.fedPins.length === 0 ? undefined : merged.fedPins;
+    return {
+      start, groups: outGroups, keys, clock: outClock,
+      ...(lockStep === undefined ? {} : { lockStep }),
+      ...(fedPins === undefined ? {} : { fedPins }),
+    };
   }
 
   /**
    * EDGEIC: the level changes the upstream parts of `fed` reported for this
    * pass, as groups in key order (one group per distinct cycle and depth),
    * running each upstream part's digital update first if the pass has not
-   * reached it yet. Null when none moved, when an upstream part is the one
+   * reached it yet. The first group has each
+   * changed pin at its level before the first change: the solve can show it
+   * later than that, and a clock's last read can be from an earlier solve,
+   * so an edge since then is still owed. `fedPins` are the changed pins
+   * still driven after the last change (McuInputEdges). Null when none moved, when an upstream part is the one
    * asking (a ring), or when its walk followed a different MCU than `mcuId`.
    */
   private _upstreamReplayChanges(
     upstream: ReadonlyMap<string, { compId: string; pin: string }>,
     fed: readonly string[],
     mcuId: string | null,
-  ): { mcuId: string; groups: Array<Array<{ pin: string; level: 0 | 1 }>>; keys: McuReplayKey[] } | null {
+  ): {
+    mcuId: string;
+    groups: Array<Array<{ pin: string; level: 0 | 1 }>>;
+    keys: McuReplayKey[];
+    fedPins: string[];
+  } | null {
     const links = this._replayLinks!;
     const runState = this._replayRunState!;
     const changes: Array<{ cycle: number; depth: number; pin: string; level: 0 | 1 }> = [];
+    const first: Array<{ pin: string; level: 0 | 1 }> = [];
+    const fedPins: string[] = [];
     let walkedMcu = mcuId;
     const ringTimelines = this._ringRun?.timelines ?? null;
     for (const pin of fed) {
@@ -5557,12 +6218,19 @@ export class SimEngine {
       if (!timeline || !moves || moves.length === 0) continue;
       if (walkedMcu !== null && timeline.mcuId !== walkedMcu) continue;
       walkedMcu = timeline.mcuId;
+      const from = timeline.first[link.pin];
+      if (from !== undefined) first.push({ pin, level: from });
+      if (timeline.last[link.pin] !== undefined) fedPins.push(pin);
       for (const move of moves) changes.push({ cycle: move.cycle, depth: move.depth, pin, level: move.level });
     }
     if (changes.length === 0 || walkedMcu === null) return null;
     changes.sort((a, b) => a.cycle - b.cycle || a.depth - b.depth);
     const groups: Array<Array<{ pin: string; level: 0 | 1 }>> = [];
     const keys: McuReplayKey[] = [];
+    if (first.length > 0) {
+      groups.push(first);
+      keys.push({ cycle: Number.NEGATIVE_INFINITY, depth: 0 });
+    }
     for (const change of changes) {
       const last = keys[keys.length - 1];
       if (!last || last.cycle !== change.cycle || last.depth !== change.depth) {
@@ -5571,7 +6239,7 @@ export class SimEngine {
       }
       groups[groups.length - 1]!.push({ pin: change.pin, level: change.level });
     }
-    return { mcuId: walkedMcu, groups, keys };
+    return { mcuId: walkedMcu, groups, keys, fedPins };
   }
 
   /** EDGEIC: run the digital update of chain part `index` ahead of its turn in this pass (an upstream part first). */
@@ -5688,11 +6356,14 @@ export class SimEngine {
     const mcuId = this._replayMcuOf.get(comp.id);
     if (mcuId === undefined) return null;
     const pins = new Map<string, Array<{ cycle: number; depth: number; level: 0 | 1 }>>();
-    this._replayTimelines.set(comp.id, { mcuId, pins });
+    const timeline: ReplayTimeline = { mcuId, pins, first: {}, last: {} };
+    this._replayTimelines.set(comp.id, timeline);
     let last: Record<string, 0 | 1> | null = null;
     return {
       record: (key, levels) => {
+        timeline.last = levels;
         if (last === null) {
+          timeline.first = levels;
           last = { ...levels };
           return;
         }
@@ -5714,12 +6385,14 @@ export class SimEngine {
    * EDGEIC: link MCU-replaying parts (DeviceModel.mcuReplay) whose inputs
    * share a net with another such part's outputs. A net an MCU drives, or
    * that two parts' outputs share, is not a link: the MCU's own edges
-   * already reach it, and two drivers have no one level to replay. Null
+   * already reach it, and two drivers have no one level to replay. Nor is
+   * one whose edges the solver finds (_solvedEdgeNodes). Null
    * when nothing links, so every other circuit's digital pass is unchanged.
    */
   private _buildReplayLinks(): ReplayLinks | null {
     if (this._mcuComponents.length === 0) return null;
     this._mcuEventDrivers ??= this._buildArduinoPinDrivers(true);
+    const solved = this._solvedEdgeNodes();
     const parts: Array<{ comp: SimComponent; index: number; inputs: readonly string[] }> = [];
     const outputByNode = new Map<number, { compId: string; pin: string } | null>();
     for (let index = 0; index < this._digitalUpdateComponents.length; index++) {
@@ -5738,7 +6411,7 @@ export class SimEngine {
       links.index.set(comp.id, index);
       for (const pin of inputs) {
         const node = this._pinNode(comp.id, pin);
-        if (node < 0 || this._mcuEventDrivers.has(node)) continue;
+        if (node < 0 || this._mcuEventDrivers.has(node) || solved.has(node)) continue;
         const source = outputByNode.get(node);
         if (!source || source.compId === comp.id) continue;
         let fed = links.upstream.get(comp.id);
@@ -5846,7 +6519,7 @@ export class SimEngine {
   private _mcuStepPinEvents(compId: string): readonly PinEvent[] {
     this._mcuInputEdgesWanted = true;
     if (!this._mcuEdgesPending) return SimEngine._NO_STEP_PIN_EVENTS;
-    return this.state.arduinos.get(compId)?.getStepPinEvents() ?? SimEngine._NO_STEP_PIN_EVENTS;
+    return this._owedPinEvents(compId);
   }
 
   /** Restore the trusted pre-trial state while preserving failed-solve diagnostics. */
@@ -6121,6 +6794,7 @@ export class SimEngine {
       if (comp && isArduinoBoardKind(comp.kind)) this._avrBooted(componentId);
       else this._mcuBootSimTime.set(componentId, this.simTime);
       this._mcuClocks.delete(componentId);
+      this._pinSyncs.delete(componentId);
     }
   }
 
@@ -6634,22 +7308,38 @@ export class SimEngine {
     }
     this._noSupplyReturnIds = new Set(waiting.map((part) => part.comp.id));
 
-    // Prefer a source's return terminal, as buildNets does for the circuit's
-    // ground, so a second battery reads 0 V at its own negative terminal.
+    // Prefer a source's return terminal, then a board's ground, as buildNets
+    // does for the circuit's ground, so a second battery reads 0 V at its own
+    // negative terminal and a second board at its GND. The lowest row alone
+    // could be an input or an open contact's net, which conducts to nothing:
+    // the section's rails then rested on the node shunts, moved by volts as
+    // its logic outputs switched, and took its floating inputs across their
+    // thresholds with them, so Newton alternated and no step converged.
     const groundRoot = find(ground);
     const anchors = new Map<number, number>();
-    for (const comp of circuit.components) {
-      const pinId = sourceReturnPinId(comp);
-      const row = pinId === undefined ? undefined : this._pinNodeByComp.get(comp.id)?.get(pinId);
-      if (row === undefined || row < 0) continue;
-      const root = find(row);
-      if (root !== groundRoot && !anchors.has(root)) anchors.set(root, row);
+    for (const referencePin of [sourceReturnPinId, boardGroundPinId]) {
+      for (const comp of circuit.components) {
+        const pinId = referencePin(comp);
+        const row = pinId === undefined ? undefined : this._pinNodeByComp.get(comp.id)?.get(pinId);
+        if (row === undefined || row < 0) continue;
+        const root = find(row);
+        if (root !== groundRoot && !anchors.has(root)) anchors.set(root, row);
+      }
     }
     for (let row = 0; row < netRows; row++) {
       const root = find(row);
       if (root !== groundRoot && !anchors.has(root)) anchors.set(root, row);
     }
     this._isolatedSectionAnchorRows = [...anchors.values()].sort((a, b) => a - b);
+
+    const looseReturns = new Set<number>();
+    for (const comp of circuit.components) {
+      const pinId = sourceReturnPinId(comp) ?? boardGroundPinId(comp);
+      const row = pinId === undefined ? undefined : this._pinNodeByComp.get(comp.id)?.get(pinId);
+      if (row !== undefined && row >= 0 && !this._isolatedSectionAnchorRows.includes(row)) looseReturns.add(row);
+    }
+    this._looseReturnRows = [...looseReturns];
+    this._heldReturns = new Map();
   }
 
   private _buildMatrix(): void {
@@ -6730,19 +7420,30 @@ export class SimEngine {
     this._batteryModelCache.clear();
     this._combinationalEvalCache.clear();
     this._fixedNodeSet = null;
+    this._solvedEdgeNodeSet = null;
     this._nextDigitalDueTimeCache = null;
     this._digitalDueCacheDirty = true;
     this._stepBreakpoints = [];
     this._ne555Components = circuit.components.filter((component) => component.kind === "ne555");
     this._hasNe555 = this._ne555Components.length > 0;
+    this._combinationalComponents = circuit.components.filter((component) => COMBINATIONAL_IC_KINDS.has(component.kind));
     this._hasHcsr04 = circuit.components.some((component) => component.kind === "hcsr04");
     this._mcuComponents = circuit.components.filter((component) => isMcuBoardKind(component.kind));
     this._benchPsuComponents = circuit.components.filter((component) => component.kind === "bench_psu");
+    this._hasTransistors = circuit.components.some((component) => TRANSISTOR_KINDS.has(component.kind));
+    this._regenerativeLoops = findRegenerativeLoops(circuit.components, this.nets).map((loop) =>
+      loop.map((id) => this._componentById.get(id)!),
+    );
+    this._stuckOnBalance = false;
     this._supplyRatedComponents = circuit.components.filter((component) => component.kind in MCU_SUPPLY_ABS_MAX);
     // H11 readback: nets only change on load(), so the per-load candidate
     // scan (and its diagnostics counter) restart here.
     this._readbackCandidates = null;
     this._readbackShadowInstalls = 0;
+    // Rebuilt for the new wiring at the next step, from what the old ones knew of a board that runs on.
+    if (this._pinSyncs.size > 0) this._pinSyncsBefore = this._pinSyncs;
+    this._pinSyncs = new Map();
+    this._latchedParts.clear();
     // EDGEIC: chains are a property of the nets, which only load() changes.
     this._replayLinks = undefined;
     // Wave A4: bucket membership is (engine const set) OR (registry hook
@@ -6851,6 +7552,10 @@ export class SimEngine {
     }
     for (const row of this._isolatedSectionAnchorRows) {
       this.mna.add(row, row, ISOLATED_SECTION_ANCHOR_G);
+    }
+    for (const [row, volts] of this._heldReturns) {
+      this.mna.add(row, row, ISOLATED_SECTION_ANCHOR_G);
+      this.mna.addB(row, volts * ISOLATED_SECTION_ANCHOR_G);
     }
     for (const componentId of this._staticIdealSourceIds) {
       const component = this._componentById.get(componentId);
@@ -6970,6 +7675,7 @@ export class SimEngine {
    * stamped source and its readback never disagree.
    */
   private _waveformSampleTime(h: number): number {
+    if (this._waveformTimeOverride !== null) return this._waveformTimeOverride;
     return this.simTime + (this._dcPhysicalTimeHold ? DC_OP_COMPANION_H : h);
   }
 
@@ -7086,6 +7792,44 @@ export class SimEngine {
     };
   }
 
+  /**
+   * A committed solve found this digital chip unpowered. If its supply is
+   * below its FORGET_LEVELS_V, or has no way back to the chip, _forgetLostPower
+   * follows.
+   */
+  private _losePower(comp: SimComponent, power: IcPowerInfo): void {
+    const forgetLevel = FORGET_LEVELS_V.find(([prefix]) => comp.kind.startsWith(prefix))?.[1] ?? 0;
+    if (power.vSupply < forgetLevel || this._noSupplyReturnIds.has(comp.id)) this._lostPower.push(comp);
+  }
+
+  /**
+   * Clear the chips the last solve found without power, unless a Pico's
+   * regulator takes over from another supply after it: that one solve can
+   * read 0 V on a rail that never really drops.
+   */
+  private _forgetLostPower(): void {
+    if (this._picoRegimeFlipped) return;
+    for (const comp of this._lostPower) this._forgetState(comp);
+  }
+
+  /** The latches, counters, registers and memory of a chip that lost its power go back to their power-up values. */
+  private _forgetState(comp: SimComponent): void {
+    if (comp.kind === "ne555") {
+      if (this.state.ne555s.get(comp.id)?.outHigh === false) this.state.ne555s.set(comp.id, { outHigh: true });
+      return;
+    }
+    if (comp.kind === "hd44780") {
+      const lcd = this.state.lcds.get(comp.id);
+      if (lcd) this.state.lcds.set(comp.id, { ...defaultHd44780State(), lastE: lcd.lastE });
+      return;
+    }
+    const held = this.state.icState.get(comp.id);
+    const cleared = held ? icStateAfterPowerLoss(comp.kind, held) : null;
+    if (cleared === null) return;
+    this.state.icState.set(comp.id, cleared);
+    this._digitalDueCacheDirty = true;
+  }
+
   private _floatingLogicHigh(comp: SimComponent, pinId: string, power: IcPowerInfo): boolean {
     return this._floatingNoise(comp.id, pinId, this._floatingBucket()) < this._floatingPHigh(power);
   }
@@ -7138,11 +7882,17 @@ export class SimEngine {
   }
 
   private _logicHigh(comp: SimComponent, pinId: string, x: Float64Array, power: IcPowerInfo): boolean {
+    const held = this._freeRunningGates?.inputs.get(outputKey(comp.id, pinId));
+    if (held !== undefined) return held;
     if (this._isOpenPin(comp.id, pinId)) return this._openLogicHigh(comp, pinId, power);
     const v = this._vAt(x, this._pinNode(comp.id, pinId)) - power.gnd;
-    if (v >= power.thresholds.vih) return true;
-    if (v <= power.thresholds.vil) return false;
-    return this._floatingLogicHigh(comp, `${pinId}:undefined`, power);
+    const memory = this._undefinedInputMemory;
+    if (v >= power.thresholds.vih || v <= power.thresholds.vil) {
+      const high = v >= power.thresholds.vih;
+      memory?.set(outputKey(comp.id, pinId), high);
+      return high;
+    }
+    return memory?.get(outputKey(comp.id, pinId)) ?? this._floatingLogicHigh(comp, `${pinId}:undefined`, power);
   }
 
   /**
@@ -7179,6 +7929,8 @@ export class SimEngine {
     power: IcPowerInfo,
     commit: boolean,
   ): boolean {
+    const held = this._freeRunningGates?.inputs.get(outputKey(comp.id, pinId));
+    if (held !== undefined) return held;
     if (this._isOpenPin(comp.id, pinId)) return this._openLogicHigh(comp, pinId, power);
 
     const v = this._vAt(x, this._pinNode(comp.id, pinId)) - power.gnd;
@@ -7289,6 +8041,8 @@ export class SimEngine {
     power: IcPowerInfo,
     commit = false,
   ): Record<string, boolean> {
+    const held = this._heldOutputs?.get(comp.id);
+    if (held !== undefined) return held;
     const pinValues = this._logicPinMap(comp, xGuess, power, commit);
     let signature = "";
     for (const pin of comp.pins) signature += pinValues[pin.id] >= 0.5 ? "1" : "0";
@@ -7318,6 +8072,10 @@ export class SimEngine {
     const node = this._pinNode(comp.id, pinId);
     if (node < 0) return;
     const outputResistance = power.outputResistance;
+    if (this._freeRunningGates?.outputs.has(outputKey(comp.id, pinId))) {
+      this._stampFreeRunningOutput(comp, node, power);
+      return;
+    }
     const railPin = high ? power.vccPin : power.gndPin;
     if (railPin && !this._isOpenPin(comp.id, railPin)) {
       // A physical output transistor connects the pin to its package rail.
@@ -7333,6 +8091,26 @@ export class SimEngine {
     const g = 1 / outputResistance;
     this.mna.add(node, node, g);
     this.mna.addB(node, target * g);
+  }
+
+  /**
+   * An output of a free-running gate loop: its average level behind its usual
+   * output resistance. It is on its HIGH stage for part of the time and its
+   * LOW stage for the rest, so the two rails share its load current in that
+   * proportion, and an unloaded output draws none.
+   */
+  private _stampFreeRunningOutput(comp: SimComponent, node: number, power: IcPowerInfo): void {
+    if (!power.vccPin || !power.gndPin || power.vSupply <= 0) return;
+    const vcc = this._pinNode(comp.id, power.vccPin);
+    const gnd = this._pinNode(comp.id, power.gndPin);
+    const fraction = freeRunningLevel(power.specs?.logic_family, power.vSupply) / power.vSupply;
+    const g = 1 / power.outputResistance;
+    for (const [row, share] of [[node, 1], [vcc, -fraction], [gnd, fraction - 1]] as const) {
+      if (row < 0) continue;
+      this.mna.add(row, node, share * g);
+      if (vcc >= 0) this.mna.add(row, vcc, -share * g * fraction);
+      if (gnd >= 0) this.mna.add(row, gnd, -share * g * (1 - fraction));
+    }
   }
 
   /**
@@ -7461,6 +8239,10 @@ export class SimEngine {
 
     for (const [pinId, immediateLevel] of Object.entries(immediate)) {
       const [valueKey, pendingKey, dueKey] = digitalDelayKeys(pinId);
+      if (this._freeRunningGates?.outputs.has(outputKey(comp.id, pinId))) {
+        visible[pinId] = (st[valueKey] ?? 0) >= 0.5;
+        continue;
+      }
       const dueBefore = st[dueKey];
 
       if (st[valueKey] === undefined) {
@@ -7468,6 +8250,7 @@ export class SimEngine {
       }
 
       if (st[dueKey] !== undefined && now >= st[dueKey]) {
+        this._noteGateFlip(outputKey(comp.id, pinId));
         st[valueKey] = st[pendingKey] ?? st[valueKey] ?? 0;
         delete st[pendingKey];
         delete st[dueKey];
@@ -7488,6 +8271,7 @@ export class SimEngine {
         delete st[dueKey];
       }
 
+      if (st[pendingKey] !== undefined) this._gatesBusy = true;
       visible[pinId] = (st[valueKey] ?? 0) >= 0.5;
       if (!Object.is(dueBefore, st[dueKey])) dueChanged = true;
     }
@@ -7670,9 +8454,17 @@ export class SimEngine {
     this._pruneUnannouncedWarnings();
   }
 
-  private _solve(h: number, holdUnholdableOff = false): void {
+  /**
+   * One solve of the interval h, committed if it converges. With
+   * `lastResorts`, a solve that fails is offered to
+   * _solveHoldingUnholdableOff, then to _solveHoldingFloatingSupplies and
+   * then to _startGateLoops.
+   */
+  private _solve(h: number, lastResorts = false): void {
     this._refreshStaticStampBaseIfNeeded();
     this.electricalSolveCount += 1;
+    this._lostPower.length = 0;
+    this._picoRegimeFlipped = false;
     const started = nowMs();
     if (this.mna.size === 0) {
       this.netV = { gnd: 0 };
@@ -7709,11 +8501,26 @@ export class SimEngine {
       }
     }
 
-    this._powerReadings = holdUnholdableOff ? new Map() : null;
+    // Only set here if the solve before this one threw.
+    this._heldPower = null;
+    const entryHeldReturns = this._heldReturns;
+    this._powerReadings = lastResorts ? new Map() : null;
     let result: NewtonResult;
     let readings: Map<string, PowerReadings> | null;
     try {
       result = this._runNewton(h, xInit);
+      while (this._heldReturns.size > 0) {
+        const conducting = result.converged ? this._conductingReturn(result.x) : undefined;
+        if (result.converged && conducting === undefined) break;
+        // A path has begun to conduct at that return, which goes free while
+        // the others stay held. If the holds do not solve at all they all go
+        // free, and any that still float are found again below.
+        const heldReturns = new Map(result.converged ? this._heldReturns : []);
+        if (conducting !== undefined) heldReturns.delete(conducting);
+        this._holdReturns(heldReturns);
+        this._powerReadings?.clear();
+        result = this._runNewton(h, xInit);
+      }
     } finally {
       // A throw from inside Newton must not leave the next solve watched.
       readings = this._powerReadings;
@@ -7735,11 +8542,69 @@ export class SimEngine {
     this.lastConverged = result.converged && linearSolveHealthy;
 
     let x = result.x;
+    let heldOff = false;
     if (!this.lastConverged && readings !== null && [...readings.values()].some((reading) => reading.flips >= 2)) {
       const held = this._solveHoldingUnholdableOff(h, xInit, readings);
       if (held) {
         x = held;
         this.lastConverged = true;
+        heldOff = true;
+      }
+    }
+    if (!this.lastConverged && lastResorts && this._looseReturnRows.length > 0) {
+      const held = this._solveHoldingFloatingSupplies(h, xInit);
+      if (held) {
+        x = held;
+        this.lastConverged = true;
+        // The balance check below reads the factorization in this.mna.
+        if (this._hasTransistors) {
+          const again = this._runNewton(h, x);
+          if (again.converged) x = again.x;
+        }
+      }
+    }
+    if (!this.lastConverged && lastResorts) {
+      const started = this._startGateLoops(h, xInit);
+      if (started) {
+        x = started;
+        this.lastConverged = true;
+        // The balance check below reads the factorization in this.mna.
+        if (this._hasTransistors) {
+          const again = this._runNewton(h, x);
+          if (again.converged) x = again.x;
+        }
+      }
+    }
+    if (heldOff && (this._netVBeforeLoad !== null || this._conductingLoops(x).length > 0)) {
+      // Solved again in this.mna, whose factorization the balance check reads.
+      const again = this._runNewton(h, x);
+      const info = this.mna.lastSolveInfo;
+      if (again.converged && !info.singular && !info.nonFinite && info.relativeResidual <= 1e-8) {
+        x = again.x;
+        heldOff = false;
+      }
+    }
+    // Operating-point solves have a stability screen of their own.
+    if (this._hasTransistors && !this._dcPhysicalTimeHold && !heldOff) {
+      if (this._netVBeforeLoad !== null) {
+        x = this._keepTransistorSides(h, x, xInit, this._netVBeforeLoad);
+      } else if (this.lastConverged) {
+        if (!this._isUnstableBalance(h, x)) this._stuckOnBalance = false;
+        else if (!this._stuckOnBalance) {
+          const settled = this._settleSwitching(h, xInit);
+          if (settled) x = settled;
+          else this._stuckOnBalance = true;
+        }
+      } else if (this._stepAtHostFloor && this._powerChatter === null) {
+        // The floating supplies' holds first: without them their rails would
+        // jump with the transistors, or leave the march nowhere to stop.
+        const settled = (this._looseReturnRows.length > 0 ? this._solveHoldingFloatingSupplies(h, xInit, true) : null)
+          ?? this._settleSwitching(h, xInit);
+        if (settled) {
+          x = settled;
+          this.lastConverged = true;
+          this._stuckOnBalance = false;
+        }
       }
     }
     // Includes the fallback's probes and held-off solve, accepted or not: the
@@ -7749,9 +8614,13 @@ export class SimEngine {
     // A Newton or linear failure is a rejected trial, not a physical interval.
     // Keep the last trusted electrical, dynamic, thermal, failure, and display
     // state intact for direct callers as well as the worker's retry path.
-    if (!this.lastConverged) return;
+    if (!this.lastConverged) {
+      this._holdReturns(entryHeldReturns);
+      return;
+    }
 
     try {
+      this._holdLateStarters(x);
       // Extract net voltages from solution
       const netV: Record<string, number> = { gnd: 0 };
       for (const [netId, row] of this.nodeIdx) {
@@ -7766,7 +8635,10 @@ export class SimEngine {
       // artifacts, and a committed phantom clock edge would survive ladder
       // success (only total failure restores the entry snapshot). See
       // _homotopyRungConverged for the full rationale.
-      if (!this._dcDigitalHold) this._updateDigitalState(h, x);
+      if (!this._dcDigitalHold) {
+        this._updateDigitalState(h, x);
+        if (this._gateRaceSuspected || this._freeRunningGatesDisturbed(x)) this._judgeGateLoops(h, x);
+      }
       this._updateElementI(h, x, previousMosfetGates);
       // Operating-point solves advance no physical time, so the h-scaled
       // physical integrators hold: without this, stage d's pseudo-steps feed
@@ -7786,10 +8658,30 @@ export class SimEngine {
       for (const comp of this._mcuComponents) {
         if (isUsb3v3BoardKind(comp.kind)) this._commitPicoRegulatorRegime(comp, x);
       }
+      // A load decides once its last solve is in (_solveLoadSeed).
+      if (this._stepStart !== null) this._forgetLostPower();
     } finally {
       // A part held unpowered stays held through its own step's commit, so
       // its digital state, currents and heat agree with the stamps solved.
       this._heldPower = null;
+    }
+  }
+
+  /**
+   * A supply that creeps up to a chip's power-on level moves less in a step
+   * than Newton's tolerance, so the solution can read the chip powered while
+   * its last stamps, a hair below, left its outputs undriven. Its commit would
+   * take those outputs, and whatever they feed, for LOW. Such a chip stays
+   * unpowered through this commit and starts with the next step.
+   */
+  private _holdLateStarters(x: Float64Array): void {
+    const stamped = this._stampedX;
+    if (stamped === null || stamped.length !== x.length) return;
+    for (const { comp, vcc, gnd } of this._gatedSupplies) {
+      if (this._vAt(x, vcc) - this._vAt(x, gnd) <= this._vAt(stamped, vcc) - this._vAt(stamped, gnd)) continue;
+      if (this._icPowerInfo(comp, stamped).powered || !this._icPowerInfo(comp, x).powered) continue;
+      this._heldPower ??= new Map();
+      this._heldPower.set(comp.id, false);
     }
   }
 
@@ -7815,9 +8707,11 @@ export class SimEngine {
       // ladder solves raise the cap (see DC_OP_NEWTON_MAX_ITER); the null
       // default keeps every transient solve at the historical 50 exactly.
       maxIter: this._newtonMaxIterOverride ?? 50,
+      stopWhenRepeating: this._stopNewtonWhenRepeating,
       clear: () => this.mna.resetToBase(),
       stamp: (xGuess) => {
         this._junctionLimitedThisIteration = false;
+        this._stampedX = xGuess;
         this._stampAll(h, xGuess);
       },
       solve: () => this.mna.solve(),
@@ -7872,7 +8766,7 @@ export class SimEngine {
    * step, as it always has. So is a part that read unpowered when the host's
    * step began, in a 555 split's sub-step that starts inside that step just
    * past the threshold its supply has risen through. Only a step already at
-   * the hosts' floor (HOST_MIN_STEP_S) has no shorter step left, so there
+   * the hosts' floor (isAtHostFloor) has no shorter step left, so there
    * those parts are held unpowered too: they turn on at most that one floor
    * step late, where the host would otherwise stop. The step is solved again
    * with these parts held unpowered and the rest free; that solution is the
@@ -7954,22 +8848,832 @@ export class SimEngine {
       }
       this._heldPower = new Map(unholdable.map((comp) => [comp.id, false]));
       const result = this._runNewton(h, xInit);
-      if (!converged(result)) {
+      if (converged(result)) {
+        const info = this.mna.lastSolveInfo;
+        this.lastIters = result.iters;
+        this.lastMatrixSingular = info.singular;
+        this.lastMatrixIllConditioned = info.illConditioned;
+        this.lastRelativeResidual = info.relativeResidual;
+        held = result.x;
+      } else if (this._stepAtHostFloor && this._hasTransistors && !this._dcPhysicalTimeHold) {
+        // Transistors may switch each other over in this step, as in _solve.
+        held = this._settleSwitching(h, xInit);
+      }
+      if (held === null) {
         this._holdOffCounts.heldOffFailed += 1;
         return null;
       }
-      const info = this.mna.lastSolveInfo;
-      this.lastIters = result.iters;
-      this.lastMatrixSingular = info.singular;
-      this.lastMatrixIllConditioned = info.illConditioned;
-      this.lastRelativeResidual = info.relativeResidual;
       this._holdOffCounts.accepted += 1;
       if (this._stepAtHostFloor && supplyLow.length > 0) this._holdOffCounts.heldAtFloor += 1;
-      held = result.x;
       return held;
     } finally {
       this.mna = realMna;
       if (held === null) this._heldPower = null;
+    }
+  }
+
+  /** Hold exactly these returns from the next solve on. */
+  private _holdReturns(heldReturns: ReadonlyMap<number, number>): void {
+    if (heldReturns === this._heldReturns || (heldReturns.size === 0 && this._heldReturns.size === 0)) return;
+    this._heldReturns = heldReturns;
+    this._rebuildStaticStampBase();
+  }
+
+  /**
+   * The last held return, in circuit order, whose supply does not float at x,
+   * the solution of the system this.mna last factorized. What a hold carries
+   * is its section's node shunts plus whatever a path out of the section
+   * conducts; the supply floats while that path carries no more than the
+   * shunts draw, so holding it is no larger an error than the shunts are. The
+   * section is every row that follows the return when current is pushed into
+   * it: the rest of the circuit's shunts must not count, since in a large
+   * circuit they would excuse a current that charges a capacitor. The
+   * linear solve's own rounding in the section's rows does count: a large
+   * capacitor at a short step has currents whose last bits exceed the shunts.
+   */
+  private _conductingReturn(x: Float64Array): number | undefined {
+    const solveInfo = this.mna.lastSolveInfo;
+    let conducting: number | undefined;
+    for (const [row, volts] of this._heldReturns) {
+      const push = new Float64Array(this.mna.size);
+      push[row] = 1;
+      const response = this.mna.solveRhs(push);
+      let carried = (x[row]! - volts) * ISOLATED_SECTION_ANCHOR_G;
+      let allowed = 0;
+      for (let k = 0; k < this.nodeCount; k++) {
+        if (response[k]! < 0.5 * response[row]!) continue;
+        carried += NODE_RSHUNT_G * x[k]!;
+        allowed += NODE_RSHUNT_G * Math.abs(x[k]!) + 2 * solveInfo.maxResidual;
+      }
+      if (Math.abs(carried) > allowed) conducting = row;
+    }
+    this.mna.lastSolveInfo = solveInfo;
+    return conducting;
+  }
+
+  /**
+   * Last resort for a solve that failed while a second supply floats: some
+   * part joins its return to the circuit's ground or to an isolated section's
+   * anchor, but nothing on that path conducts (two boards that share a signal
+   * wire and no ground, a ground wired through an open button). Its
+   * rails rest on the node shunts alone, as an isolated section's would
+   * without its anchor, and Newton can alternate at every step size: logic
+   * outputs switching between the rails move the shunts' balance, and with it
+   * the rails, by volts, which takes inputs across their thresholds.
+   *
+   * Whether a path conducts is a matter of state, so no load-time anchor can
+   * be right. The loose returns are held where they were instead, through the
+   * same conductance as an anchor, and the step is solved again. One whose
+   * hold carries real current is not floating: it is let go and the step
+   * solved once more, last in circuit order first, since of two supplies on
+   * one floating section only one can be held. A solution whose holds carry
+   * nothing but shunt current solves the circuit without them to within that
+   * current, so it is the step's, and each hold stays until it carries more
+   * (_solve). Otherwise the step is rejected exactly as before: the trials run
+   * on a scratch matrix, so this.mna keeps its pattern and pivot history.
+   *
+   * With `settle`, for a step in which transistors also switch each other
+   * over, each trial starts from where _settleSwitching takes them.
+   */
+  private _solveHoldingFloatingSupplies(h: number, xInit: Float64Array, settle = false): Float64Array | null {
+    this._holdReturns(new Map());
+    const volts = new Map(this._looseReturnRows.map((row) => [row, xInit[row]!]));
+    let x: Float64Array | null = null;
+    try {
+      x = this._onScratchMatrix(() => {
+        while (volts.size > 0) {
+          this._holdReturns(new Map(volts));
+          const start = settle ? this._settleSwitching(h, xInit) : xInit;
+          if (start === null) return null;
+          const result = this._runNewton(h, start);
+          const info = this.mna.lastSolveInfo;
+          if (!result.converged || info.singular || info.nonFinite || info.relativeResidual > 1e-8) return null;
+          const conducting = this._conductingReturn(result.x);
+          if (conducting === undefined) {
+            this.lastIters = result.iters;
+            this.lastMatrixSingular = info.singular;
+            this.lastMatrixIllConditioned = info.illConditioned;
+            this.lastRelativeResidual = info.relativeResidual;
+            return result.x;
+          }
+          volts.delete(conducting);
+        }
+        return null;
+      }, (held) => held !== null);
+    } finally {
+      if (x === null) this._heldReturns = new Map();
+      else this._rebuildStaticStampBase();
+    }
+    return x;
+  }
+
+  /**
+   * Whether the converged solution x is a balance point no real circuit can
+   * rest at: two cross-coupled transistors conducting equally, where the
+   * smallest difference between them grows until one is on and the other off.
+   * Newton finds such a point as readily as a stable one, and with identical
+   * parts nothing in the equations ever moves it off.
+   *
+   * The test is the determinant argument dcOperatingPoint() screens with (see
+   * DC_OP_STABILITY_MAX_SIZE), on the matrix of the step itself, capacitors
+   * included: a pair coupled through capacitors, as in the two-transistor
+   * blinker, has no loop at all with them open. Tying every node firmly
+   * enough to where it is stops every mode from growing, so a determinant of
+   * the other sign without the ties means an odd number of growing modes. A
+   * mode that grows slower than 1/h does not flip the sign: the steps are
+   * following that one, and it is theirs to follow.
+   *
+   * Only loops found in the wiring are looked at, and only while every
+   * transistor of one conducts, so a blinker or a latch between its flips
+   * costs nothing. Two growing modes would hide each other, so when several
+   * loops conduct each is looked at with the others tied down. That is one
+   * factorization with everything tied, and one per loop if there are several;
+   * a lone loop is judged by the factorization the solve already did.
+   */
+  private _isUnstableBalance(h: number, x: Float64Array): boolean {
+    const loops = this._conductingLoops(x);
+    if (loops.length === 0) return false;
+    const sign = this.mna.determinantSign();
+    return this._onScratchMatrix(() => this._hasGrowingMode(h, x, x, 0, sign, loops));
+  }
+
+  /** The voltage at every connected pin, by `component\0pin`. */
+  private _pinVoltages(nets: readonly Net[], netV: Readonly<Record<string, number>>): Map<string, number> {
+    return new Map(nets.flatMap((net) => net.pins.map(([comp, pin]) => [`${comp}\0${pin}`, netV[net.id] ?? 0] as const)));
+  }
+
+  /**
+   * The voltage each net of the circuit being loaded had before the load: the
+   * mean over its pins that were on a net then, so a net two nets were joined
+   * into starts between them. Nets of new pins alone are left out. Null when
+   * nothing was up around the regenerative loops: they start as on a new board.
+   */
+  private _carryNetV(pinV: ReadonlyMap<string, number>): Map<string, number> | null {
+    const carried = new Map<string, number>();
+    for (const net of this.nets) {
+      const known = net.pins.flatMap(([comp, pin]) => pinV.get(`${comp}\0${pin}`) ?? []);
+      if (known.length > 0) carried.set(net.id, known.reduce((sum, v) => sum + v, 0) / known.length);
+    }
+    const up = this._regenerativeLoops.flat().some((comp) =>
+      comp.pins.some((pin) => Math.abs(pinV.get(`${comp.id}\0${pin.id}`) ?? 0) > SAME_SIDE_V),
+    );
+    return up ? carried : null;
+  }
+
+  /**
+   * load()'s first solve x, when the board had transistors in a loop. Every
+   * button press is a load, solved from zero volts, and a transistor latch
+   * holds its side in nothing but its voltages. So the circuit is also let
+   * move from the voltages before the load (_settleSwitching), and where that
+   * ends elsewhere, it is where the real one goes. Where it ends at x, x
+   * itself is returned, the same to the last bit as on a new board. The gates'
+   * own nets start at x: a chip has just come up with its power there, and its
+   * gates may have found their levels only in the solve of x.
+   */
+  private _keepTransistorSides(
+    h: number,
+    x: Float64Array,
+    xInit: Float64Array,
+    before: ReadonlyMap<string, number>,
+  ): Float64Array {
+    const start = xInit.slice();
+    for (const [netId, row] of this.nodeIdx) {
+      if (row >= 0 && row < this.nodeCount) start[row] = before.get(netId) ?? 0;
+    }
+    if (this.lastConverged) {
+      for (const comp of this._combinationalComponents) {
+        for (const pin of comp.pins) {
+          const node = this._pinNode(comp.id, pin.id);
+          if (node >= 0) start[node] = x[node]!;
+        }
+      }
+    }
+    const settled = this._settleSwitching(h, start, (end) =>
+      !this.lastConverged || this._regenerativeLoops.flat().some((comp) => comp.pins.some((pin) => {
+        const node = this._pinNode(comp.id, pin.id);
+        return Math.abs(this._vAt(end, node) - this._vAt(x, node)) > SAME_SIDE_V;
+      })));
+    if (!settled) return x;
+    this.lastConverged = true;
+    return settled;
+  }
+
+  private _compileTieReferences(): void {
+    const reference = new Int32Array(this.nodeCount).fill(-1);
+    const claimed = new Set<number>();
+    const loops = this._regenerativeLoops.flat();
+    // Bases first: a collector that is another transistor's base goes with that one.
+    for (const pin of [1, 0]) {
+      for (const comp of loops) {
+        const node = this._pinNode(comp.id, comp.pins[pin]!.id);
+        if (node < 0 || claimed.has(node)) continue;
+        claimed.add(node);
+        reference[node] = this._pinNode(comp.id, comp.pins[2]!.id);
+      }
+    }
+    // An emitter is itself tied to ground, or nothing would hold the group.
+    for (const comp of loops) {
+      const emitter = this._pinNode(comp.id, comp.pins[2]!.id);
+      if (emitter >= 0) reference[emitter] = -1;
+    }
+    this._tieReference = reference;
+  }
+
+  /** The regenerative loops whose transistors all conduct at x. */
+  private _conductingLoops(x: Float64Array): SimComponent[][] {
+    if (this._regenerativeLoops.length === 0) return this._regenerativeLoops;
+    return this._regenerativeLoops.filter((loop) => loop.every((comp) => {
+      const control = this._vAt(x, this._pinNode(comp.id, comp.pins[1]!.id));
+      const drive = control - this._vAt(x, this._pinNode(comp.id, comp.pins[2]!.id));
+      switch (comp.kind) {
+        case "bjt_npn": return drive > BJT_NO_GAIN_VBE;
+        case "bjt_pnp": return -drive > BJT_NO_GAIN_VBE;
+        case "nmos": return drive > Number(comp.params.vto ?? 0.7);
+        default: return -drive > Number(comp.params.vto ?? 0.7);
+      }
+    }));
+  }
+
+  /**
+   * Whether a mode grows at x, with every node tied to tieX by g. `sign` is
+   * the determinant's there; the rest is read off this.mna, which is
+   * overwritten. Each matrix is stamped once at x, with every supply in the
+   * regime the solve of x left it in: solved again it could enter or leave its
+   * current limit, which flips the determinant by itself.
+   */
+  private _hasGrowingMode(
+    h: number,
+    x: Float64Array,
+    tieX: Float64Array,
+    g: number,
+    sign: 1 | 0 | -1,
+    loops: readonly SimComponent[][],
+  ): boolean {
+    const signWith = (ties: Float64Array): 1 | 0 | -1 => {
+      this._nodeTie = { g: ties, x: tieX };
+      this.mna.resetToBase();
+      this._stampAll(h, x);
+      this.mna.solve();
+      return this.mna.determinantSign();
+    };
+    const tiedSign = signWith(new Float64Array(this.nodeCount).fill(SWITCHING_TIE_MAX_G));
+    if (tiedSign === 0) return false;
+    if (loops.length <= 1) return sign !== 0 && sign !== tiedSign;
+    const nodesOf = (loop: readonly SimComponent[]): number[] =>
+      loop.flatMap((comp) => comp.pins.map((pin) => this._pinNode(comp.id, pin.id))).filter((node) => node >= 0);
+    return loops.some((loop) => {
+      const ties = new Float64Array(this.nodeCount).fill(g);
+      for (const other of loops) for (const node of nodesOf(other)) ties[node] = SWITCHING_TIE_MAX_G;
+      for (const node of nodesOf(loop)) ties[node] = g;
+      const loopSign = signWith(ties);
+      return loopSign !== 0 && loopSign !== tiedSign;
+    });
+  }
+
+  /**
+   * Runs solves on a matrix of their own, so this.mna keeps its pattern and
+   * pivot history. What they noted about their stamps is dropped, unless
+   * `accept` says the result is the step's: the commit reads them.
+   */
+  private _onScratchMatrix<T>(run: () => T, accept: (result: T) => boolean = () => false): T {
+    const realMna = this.mna;
+    const newtonMaxIter = this._newtonMaxIterOverride;
+    const heldPower = this._heldPower;
+    const complianceClamps = new Set(this._currentLimitComplianceClamps);
+    const branchTried = new Set(this._currentLimitCurrentBranchTried);
+    const entryClamps = new Set(this._currentLimitEntryClamps);
+    const headroomTried = new Set(this._regulatorHeadroomBranchTried);
+    const headroom = new Map(this._regulatorHeadroomSelections);
+    const stampedX = this._stampedX;
+    let accepted = false;
+    try {
+      this.mna = createLinearSystem(realMna.size);
+      this._rebuildStaticStampBase();
+      const result = run();
+      accepted = accept(result);
+      return result;
+    } finally {
+      this._nodeTie = null;
+      this._heldOutputs = null;
+      this._heldPower = heldPower;
+      this._newtonMaxIterOverride = newtonMaxIter;
+      this.mna = realMna;
+      if (!accepted) {
+        this._currentLimitComplianceClamps = complianceClamps;
+        this._currentLimitCurrentBranchTried = branchTried;
+        this._currentLimitEntryClamps = entryClamps;
+        this._regulatorHeadroomBranchTried = headroomTried;
+        this._regulatorHeadroomSelections = headroom;
+        this._stampedX = stampedX;
+      }
+    }
+  }
+
+  /**
+   * Solves a step in which transistors switch each other over.
+   *
+   * In a blinker the charge on the timing capacitors moves the transistor
+   * that is on, slowly, up to the point where the other begins to conduct.
+   * There each speeds the other up, and the pair snaps over in the time its
+   * stray capacitance allows. The engine's bipolar transistors have none, so
+   * in its equations the snap takes no time: at that instant the solution
+   * being followed ends, the next one is volts away, and Newton started from
+   * the old one wanders where there is nothing to find, however short the
+   * step.
+   *
+   * This gives every node a small capacitance to ground (a base or collector
+   * in such a loop, to its emitter), holds the time and
+   * every part's stored charge at the step's, and lets the circuit move from
+   * where it was until it stops. Those are the voltages the snap ends at. The
+   * march is backward Euler in a time of its own, so each of its steps is an
+   * ordinary solve with every node tied to its last voltage and the chips held
+   * as they were at its start (_holdChipsAt); the tie loosens
+   * after each success, tightens when Newton fails, and is gone for the last
+   * solve, which is the plain step. A march step longer than a growing mode's
+   * own time would stop it growing, and flips the determinant's sign (see
+   * _hasGrowingMode), so it is shortened too. Which way a pair falls is
+   * therefore decided by the circuit: the side its parts, however slightly
+   * mismatched, take it to.
+   *
+   * Exactly matched parts have nothing to choose a side with, so the march
+   * starts a microvolt off, always the same way round: each node goes up, the
+   * more the earlier its matrix row, which is the order the circuit's nets are
+   * built in. The growing difference between two halves then falls to the same
+   * side on every run and on both matrix backends.
+   *
+   * Returns null when no stable solution is found, or `wanted` turns it down.
+   */
+  private _settleSwitching(
+    h: number,
+    xInit: Float64Array,
+    wanted: (x: Float64Array) => boolean = () => true,
+  ): Float64Array | null {
+    const march = (): Float64Array | null => {
+      let x: Float64Array = xInit.map((v, row) => (row < this.nodeCount ? v + SWITCHING_NUDGE_V / (row + 1) : v));
+      let g = SWITCHING_TIE_START_G;
+      let conducted = false;
+      let easing = SWITCHING_TIE_EASING;
+      const heldPower = this._heldPower;
+      // The first step may start from the all-zero voltages of a load, with the
+      // supplies already up, and takes more iterations than the rest.
+      this._newtonMaxIterOverride = null;
+      for (let i = 0; i < SWITCHING_MARCH_BUDGET; i++) {
+        const untied = g < SWITCHING_TIE_END_G;
+        this._nodeTie = untied ? null : { g: new Float64Array(this.nodeCount).fill(g), x };
+        this._heldPower = heldPower;
+        this._heldOutputs = null;
+        if (!untied) this._holdChipsAt(x);
+        const result = this._runNewton(h, x);
+        const info = this.mna.lastSolveInfo;
+        const solved = result.converged && !info.singular && !info.nonFinite && info.relativeResidual <= 1e-8;
+        const conducting = solved && this._conductingLoops(result.x).length > 0;
+        const unexpected = conducting && easing === SWITCHING_TIE_EASING_FALLEN;
+        if (unexpected) easing = SWITCHING_TIE_EASING;
+        if (!solved || unexpected || this._marchStepTooLong(h, result.x, x, untied ? 0 : g)) {
+          g = Math.max(g, SWITCHING_TIE_END_G) * 4;
+          if (g > SWITCHING_TIE_MAX_G) return null;
+          continue;
+        }
+        x = result.x;
+        if (untied) {
+          if (!wanted(x)) return null;
+          this.lastIters = result.iters;
+          this.lastMatrixSingular = info.singular;
+          this.lastMatrixIllConditioned = info.illConditioned;
+          this.lastRelativeResidual = info.relativeResidual;
+          return x;
+        }
+        this._newtonMaxIterOverride = SWITCHING_NEWTON_MAX_ITER;
+        if (conducting) conducted = true;
+        else if (conducted) easing = SWITCHING_TIE_EASING_FALLEN;
+        g /= easing;
+      }
+      return null;
+    };
+    return this._onScratchMatrix(march, (settled) => settled !== null);
+  }
+
+  /**
+   * Hold the chips for one step of _settleSwitching's march: which are
+   * powered, and what their gates' inputs ask of the outputs, stay as the
+   * voltages in x have them. Read from the iterate instead, a chip on a supply
+   * of its own can leave a step without any solution. An output that switches
+   * charges the tied nodes through the chip's ground, which moves that ground
+   * and the thresholds with it; a chip that powers up can pull a weak supply
+   * back under its power-on level.
+   */
+  private _holdChipsAt(x: Float64Array): void {
+    const power = new Map<string, boolean>();
+    for (const { comp } of this._gatedSupplies) power.set(comp.id, this._icPowerInfo(comp, x).powered);
+    const outputs = new Map<string, Record<string, boolean>>();
+    for (const comp of this._combinationalComponents) {
+      const info = this._icPowerInfo(comp, x);
+      if (info.powered) outputs.set(comp.id, this._combinationalOutputs(comp, x, info));
+    }
+    this._heldPower = power;
+    this._heldOutputs = outputs;
+  }
+
+  /** Whether a march step from tieX to x, just solved in this.mna, held back a mode that grows there. */
+  private _marchStepTooLong(h: number, x: Float64Array, tieX: Float64Array, g: number): boolean {
+    const loops = this._conductingLoops(x);
+    // A lone transistor's loop, through a transformer or an op-amp, is not in
+    // the list, so a board without any is judged by its whole matrix.
+    if (loops.length === 0 && this._regenerativeLoops.length > 0) return false;
+    return this._hasGrowingMode(h, x, tieX, g, this.mna.determinantSign(), loops);
+  }
+
+  /**
+   * Count a gate output's flip towards GATE_RACE_FLIPS. The counts start over
+   * once a digital pass finds no gate output flipping or waiting to.
+   */
+  private _noteGateFlip(key: string): void {
+    const flips = (this._gateFlips.get(key) ?? 0) + 1;
+    this._gateFlips.set(key, flips);
+    this._gatesBusy = true;
+    if (flips >= GATE_RACE_FLIPS) this._gateRaceSuspected = true;
+  }
+
+  /**
+   * A solve that failed while some gates had no remembered level yet, because
+   * they have never been solved with power: read straight from the iterate,
+   * gates in a loop all switch on every iterate. relaxGateLoops gives those
+   * gates levels to start from, and the step is solved again with them.
+   *
+   * Accepted only when the gates really chase each other with every capacitor
+   * held at its present charge; otherwise the step fails as before and the
+   * host tries a shorter one. At the hosts' floor there is none, so there the
+   * loop is judged over the step itself. The trial solves run on a scratch
+   * matrix and a rejected attempt leaves no trace.
+   */
+  private _startGateLoops(h: number, xInit: Float64Array): Float64Array | null {
+    const starting = this._combinationalComponents.filter((comp) => {
+      const st = this.state.icState.get(comp.id);
+      return !st || !Object.keys(st).some((key) => key.startsWith(DIGITAL_DELAY_PREFIX));
+    });
+    if (starting.length === 0) return null;
+    const icStateBefore = new Map(this.state.icState);
+    const runningBefore = this._freeRunningGates;
+    const x = this._onScratchMatrix(() => {
+      const relaxed = this._relaxGateLoops(starting, this._stepAtHostFloor ? h : DC_OP_COMPANION_H, h, xInit, false);
+      if (relaxed === null || relaxed.loop.size === 0) return null;
+      for (const comp of starting) {
+        // Only a pin its chip drives has a level to remember.
+        const power = this._icPowerInfo(comp, relaxed.x);
+        if (!power.powered) continue;
+        const st = { ...this.state.icState.get(comp.id) };
+        for (const pinId of Object.keys(this._combinationalOutputs(comp, relaxed.x, power))) {
+          st[digitalDelayKeys(pinId)[0]] = relaxed.levels.get(outputKey(comp.id, pinId)) ? 1 : 0;
+        }
+        this.state.icState.set(comp.id, st);
+      }
+      const found = this._freeRunningFrom(relaxed, () => false);
+      this._freeRunningGates = runningBefore === null || found === null ? found ?? runningBefore : {
+        ...found,
+        outputs: new Set([...runningBefore.outputs, ...found.outputs]),
+        inputs: new Map([...found.inputs, ...runningBefore.inputs]),
+      };
+      const result = this._runNewton(h, relaxed.x);
+      const info = this.mna.lastSolveInfo;
+      if (!result.converged || info.singular || info.nonFinite || info.relativeResidual > 1e-8) return null;
+      this._guardFreeRunningGates(result.x);
+      this.lastIters = result.iters;
+      this.lastMatrixSingular = info.singular;
+      this.lastMatrixIllConditioned = info.illConditioned;
+      this.lastRelativeResidual = info.relativeResidual;
+      return result.x;
+    }, (started) => started !== null);
+    if (x === null) {
+      this.state.icState = icStateBefore;
+      this._freeRunningGates = runningBefore;
+    } else if (runningBefore === null) {
+      this._latchGateLoopOscillation(x);
+    } else {
+      // A loop was already running when these gates got their power: judge them together.
+      this._freeRunningGates = { ...this._freeRunningGates!, guard: UNGUARDED };
+    }
+    return x;
+  }
+
+  /**
+   * Check the running gates for a loop in which all move at once, after an
+   * accepted solve: two gates of a latch released together stay in step and
+   * would flip at their delay for ever, and so does a ring. A latch is given
+   * the side relaxGateLoops settles on, and a loop with no stable state
+   * free-runs (FreeRunningGates) until an input around it changes. The
+   * gates around it settle with it, so a change on its way through them
+   * arrives at once. With no such loop, all keep their levels and pending
+   * changes.
+   *
+   * Capacitors move over a small part of one gate delay from their present
+   * charge, so a loop they slow down by more than that is left to run as it is.
+   *
+   * With a loop free-running already, and nothing changed around it, only the
+   * other gates are judged, with that loop standing still as it does in the
+   * steps. False when one of those then has no stable state either: how it
+   * and the running loop feed each other takes a judgement of them all.
+   */
+  private _settleGateLoops(h: number, x: Float64Array, keepRunning: boolean): boolean {
+    this._gateRaceSuspected = false;
+    for (const key of this._gateFlips.keys()) this._gateFlips.set(key, -GATE_RACE_BACKOFF);
+    const running = this._freeRunningGates;
+    if (!keepRunning) this._freeRunningGates = null;
+    const comps = this._combinationalComponents;
+    const delay = Math.max(DC_OP_COMPANION_H, ...comps.map(propagationDelayForComponent));
+    const relaxed = this._onScratchMatrix(() => this._relaxGateLoops(comps, delay * GATE_LOOP_STORAGE_SHARE, h, x, true));
+    if (relaxed === null) return true;
+    if (relaxed.freeRunning.size > 0) {
+      if (keepRunning) return false;
+      // A clocked part's input keeps the level it last read, so it sees no edge.
+      this._freeRunningGates = running;
+      this._freeRunningGates = this._freeRunningFrom(relaxed, (comp, pinId) =>
+        this._logicHigh(comp, pinId, x, this._icPowerInfo(comp, x)));
+      this._latchGateLoopOscillation(x);
+    }
+    if (relaxed.loop.size === 0 && (keepRunning || running === null)) return true;
+    for (const comp of comps) {
+      const st = this.state.icState.get(comp.id);
+      if (!st || !this._icPowerInfo(comp, x).powered) continue;
+      const next = { ...st };
+      for (const { id: pinId } of icPinMap(comp.kind)) {
+        const key = outputKey(comp.id, pinId);
+        const level = relaxed.levels.get(key);
+        if (level === undefined) continue;
+        const [valueKey, pendingKey, dueKey] = digitalDelayKeys(pinId);
+        next[valueKey] = level ? 1 : 0;
+        delete next[pendingKey];
+        delete next[dueKey];
+      }
+      this.state.icState.set(comp.id, next);
+    }
+    this._digitalDueCacheDirty = true;
+    if (this._freeRunningGates !== null && !keepRunning) {
+      this._guardFreeRunningGates(this._onScratchMatrix(() => {
+        this._gateLoopSolves += 1;
+        const averaged = this._runNewton(delay, relaxed.x);
+        return averaged.converged ? averaged.x : x;
+      }));
+    }
+    return true;
+  }
+
+  private _judgeGateLoops(h: number, x: Float64Array): void {
+    const keepRunning = this._freeRunningGates !== null && !this._freeRunningGatesDisturbed(x);
+    if (!this._settleGateLoops(h, x, keepRunning)) this._settleGateLoops(h, x, false);
+  }
+
+  /**
+   * relaxGateLoops over the outputs of `comps`, from the levels they remember
+   * (LOW for a chip that has none yet). Ties go by the order of the parts in
+   * the circuit, then of the pins in the chip's pin map. Each solve lets
+   * capacitors move for `probeH` from their present charge and reads the
+   * sources at the end of the step of length h. Outputs move at their own
+   * delays if `atOwnDelays`, and otherwise in step, as Newton moves outputs
+   * that have no level yet. Changes no committed state.
+   */
+  private _relaxGateLoops(
+    comps: readonly SimComponent[],
+    probeH: number,
+    h: number,
+    xInit: Float64Array,
+    atOwnDelays: boolean,
+  ): RelaxedGateLoops | null {
+    let x = xInit;
+    const icStateBefore = new Map(this.state.icState);
+    const slots = new Map<string, readonly [Record<string, number>, string, SimComponent]>();
+    for (const comp of comps) {
+      const st = { ...this.state.icState.get(comp.id) };
+      const pins = icPinMap(comp.kind).map((pin) => [pin.id, digitalDelayKeys(pin.id)[0]] as const);
+      const fresh = pins.every(([, valueKey]) => st[valueKey] === undefined);
+      for (const [pinId, valueKey] of pins) {
+        if (this._freeRunningGates?.outputs.has(outputKey(comp.id, pinId))) continue;
+        if (fresh) st[valueKey] = 0;
+        if (st[valueKey] !== undefined) slots.set(outputKey(comp.id, pinId), [st, valueKey, comp]);
+      }
+      this.state.icState.set(comp.id, st);
+    }
+    const getLevel = (key: string): boolean => {
+      const [st, valueKey] = slots.get(key)!;
+      return st[valueKey]! >= 0.5;
+    };
+    // What each output was at, and each input read, in every solution of the free run.
+    const outputTraces = new Map<string, string>();
+    const inputTraces = new Map<string, { comp: SimComponent; pinId: string; trace: string }>();
+    const upsetTrace: Set<string>[] = [];
+    // An input that already sits between its thresholds starts from what it reads there.
+    const memory = new Map<string, boolean>();
+    for (const comp of comps) {
+      const power = this._icPowerInfo(comp, xInit);
+      if (!power.powered) continue;
+      for (const { id: pinId } of comp.pins) memory.set(outputKey(comp.id, pinId), this._logicHigh(comp, pinId, xInit, power));
+    }
+    const disagreeing = (): string[] => {
+      this._undefinedInputMemory = memory;
+      const wrong: string[] = [];
+      for (const comp of comps) {
+        const power = this._icPowerInfo(comp, x);
+        if (!power.powered) continue;
+        for (const [pinId, level] of Object.entries(this._combinationalOutputs(comp, x, power))) {
+          const key = outputKey(comp.id, pinId);
+          if (slots.has(key) && getLevel(key) !== level) wrong.push(key);
+        }
+      }
+      this._undefinedInputMemory = null;
+      return wrong;
+    };
+    try {
+      this._waveformTimeOverride = this._waveformSampleTime(h);
+      const result = relaxGateLoops({
+        outputs: [...slots.keys()],
+        delay: (key) => (atOwnDelays ? Math.max(DC_OP_COMPANION_H, propagationDelayForComponent(slots.get(key)![2])) : 1),
+        pending: (key) => {
+          const [st, valueKey] = slots.get(key)!;
+          const due = st[digitalDelayKeys(valueKey.slice(DIGITAL_DELAY_PREFIX.length))[2]];
+          return due === undefined ? undefined : due - (this.simTime + h);
+        },
+        getLevel,
+        setLevel: (key, high) => {
+          const [st, valueKey] = slots.get(key)!;
+          st[valueKey] = high ? 1 : 0;
+        },
+        solve: () => {
+          this._gateLoopSolves += 1;
+          const newton = this._runNewton(probeH, x);
+          const info = this.mna.lastSolveInfo;
+          if (!newton.converged || info.singular || info.nonFinite || info.relativeResidual > 1e-8) return false;
+          x = newton.x;
+          return true;
+        },
+        disagreeing,
+        observeFreeRun: () => {
+          upsetTrace.push(new Set(disagreeing()));
+          for (const key of slots.keys()) outputTraces.set(key, (outputTraces.get(key) ?? "") + (getLevel(key) ? "1" : "0"));
+          for (const comp of this._digitalUpdateComponents) {
+            const power = this._icPowerInfo(comp, x);
+            if (!power.powered) continue;
+            for (const { id: pinId } of comp.pins) {
+              const key = outputKey(comp.id, pinId);
+              const input = inputTraces.get(key) ?? { comp, pinId, trace: "" };
+              input.trace += this._logicHigh(comp, pinId, x, power) ? "1" : "0";
+              inputTraces.set(key, input);
+            }
+          }
+        },
+      });
+      if (result === null) return null;
+      // A gate that stands still through the free run may see its inputs pass
+      // through levels that ask it to move, but not for long enough. It holds
+      // the inputs of a moment that agrees with it.
+      const heldAt = (comp: SimComponent): number => Math.max(0, upsetTrace.findIndex((upset) =>
+        ![...upset].some((key) => slots.get(key)![2] === comp && !result.freeRunning.has(key))));
+      const freeInputs = [...inputTraces.values()]
+        .filter(({ trace }) => trace.includes("0") && trace.includes("1"))
+        .map((input) => ({ ...input, level: input.trace[heldAt(input.comp)] === "1" }));
+      const levels = new Map([...slots.keys()].map((key) => [key, getLevel(key)]));
+      const drives = this._freeRunningDrives(result.freeRunning, freeInputs, outputTraces, x);
+      const loopDelays = shortestGateLoops(drives, (key) => propagationDelayForComponent(slots.get(key)![2]));
+      return { ...result, levels, loopDelays, freeInputs, x };
+    } finally {
+      this._waveformTimeOverride = null;
+      this._undefinedInputMemory = null;
+      this.state.icState = icStateBefore;
+    }
+  }
+
+  /**
+   * The free-running outputs each free-running output drives: through an
+   * input on its net, or, for an input that no output is wired to, one that
+   * reads the same as the output all through the free run (behind a resistor).
+   * A twin that copies that output's signal exactly cannot be told from it.
+   */
+  private _freeRunningDrives(
+    freeRunning: ReadonlySet<string>,
+    freeInputs: readonly { comp: SimComponent; pinId: string; trace: string }[],
+    outputTraces: ReadonlyMap<string, string>,
+    x: Float64Array,
+  ): Map<string, string[]> {
+    const drives = new Map([...freeRunning].map((key) => [key, [] as string[]]));
+    const node = (key: string): number => this._pinNode(...(key.split("\0") as [string, string]));
+    for (const comp of this._combinationalComponents) {
+      const inputs = freeInputs.filter((input) => input.comp === comp);
+      const power = this._icPowerInfo(comp, x);
+      if (inputs.length === 0 || !power.powered) continue;
+      const pins = this._logicPinMap(comp, x, power);
+      const all = (level: number) => ({ ...pins, ...Object.fromEntries(inputs.map(({ pinId }) => [pinId, level])) });
+      const cases = [pins, all(0), all(1)];
+      for (const { pinId, trace } of inputs) {
+        const driven = new Set<string>();
+        for (const levels of cases) {
+          const before = evalCombinationalIC(comp.kind, levels, 0.5);
+          const after = evalCombinationalIC(comp.kind, { ...levels, [pinId]: levels[pinId]! >= 0.5 ? 0 : 1 }, 0.5);
+          for (const output of Object.keys(before)) {
+            if (before[output] !== after[output] && drives.has(outputKey(comp.id, output))) driven.add(outputKey(comp.id, output));
+          }
+        }
+        const wired = [...freeRunning].filter((key) => node(key) === this._pinNode(comp.id, pinId));
+        const drivers = wired.length > 0 ? wired : [...freeRunning].filter((key) => outputTraces.get(key) === trace);
+        for (const driver of drivers) drives.get(driver)!.push(...driven);
+      }
+    }
+    return drives;
+  }
+
+  /** The free-running outputs `relaxed` found and the inputs they reach, those of clocked parts held at `last`. Not guarded yet. */
+  private _freeRunningFrom(
+    relaxed: RelaxedGateLoops,
+    last: (comp: SimComponent, pinId: string) => boolean,
+  ): FreeRunningGates | null {
+    if (relaxed.freeRunning.size === 0) return null;
+    return {
+      outputs: relaxed.freeRunning,
+      inputs: new Map(relaxed.freeInputs.map(({ comp, pinId, level }) =>
+        [outputKey(comp.id, pinId), COMBINATIONAL_IC_KINDS.has(comp.kind) ? level : last(comp, pinId)])),
+      loopDelays: relaxed.loopDelays,
+      guard: UNGUARDED,
+    };
+  }
+
+  /** Remember what the free-running gates stand under, from a solution with them at their average. */
+  private _guardFreeRunningGates(x: Float64Array): void {
+    const running = this._freeRunningGates;
+    if (running !== null) this._freeRunningGates = { ...running, guard: this._gateLoopGuard(running, x) };
+  }
+
+  /** Whether something around the free-running gates has changed since they were judged. */
+  private _freeRunningGatesDisturbed(x: Float64Array): boolean {
+    const running = this._freeRunningGates;
+    if (running === null) return false;
+    const { levels, volts } = this._gateLoopGuard(running, x);
+    return levels !== running.guard.levels
+      || volts.some((v, i) => !(Math.abs(v - running.guard.volts[i]!) <= freeRunningDrift(running.guard.volts[i]!)));
+  }
+
+  /** The gates a combinational chip is made of, each as its inputs and outputs. */
+  private _gatesOf(comp: SimComponent): { inputs: string[]; outputs: string[] }[] {
+    const gates = new Map<number, { inputs: string[]; outputs: string[] }>();
+    const pins = icPinMap(comp.kind);
+    // Shared control pins (a multiplexer's select) tie all the gates together.
+    const whole = pins.some((pin) => pin.gate === undefined);
+    for (const pin of pins) {
+      const index = whole ? 0 : pin.gate!;
+      const gate = gates.get(index) ?? { inputs: [], outputs: [] };
+      gates.set(index, gate);
+      (pin.role === "output" ? gate.outputs : gate.inputs).push(pin.id);
+    }
+    return [...gates.values()];
+  }
+
+  /**
+   * Which gate chips have power, the levels of the fixed inputs that share a
+   * gate with a free-running pin, and the voltage at each input held for the
+   * free run as a fraction of its chip's supply.
+   */
+  private _gateLoopGuard(running: Pick<FreeRunningGates, "outputs" | "inputs">, x: Float64Array): GateLoopGuard {
+    let guard = "";
+    for (const comp of this._combinationalComponents) {
+      const power = this._icPowerInfo(comp, x);
+      guard += power.powered ? "p" : "-";
+      if (!power.powered) continue;
+      const reached = (pinId: string): boolean => {
+        const key = outputKey(comp.id, pinId);
+        return running.outputs.has(key) || running.inputs.has(key);
+      };
+      const gates = this._gatesOf(comp).filter((gate) => gate.inputs.some(reached) || gate.outputs.some(reached));
+      if (gates.length === 0) continue;
+      const levels = this._logicPinMap(comp, x, power);
+      for (const { inputs } of gates) {
+        for (const pinId of inputs) if (!running.inputs.has(outputKey(comp.id, pinId))) guard += levels[pinId];
+      }
+    }
+    const volts = [...running.inputs.keys()].map((key) => {
+      const [compId, pinId] = key.split("\0") as [string, string];
+      const power = this._icPowerInfo(this._componentById.get(compId)!, x);
+      return power.powered ? (this._vAt(x, this._pinNode(compId, pinId)) - power.gnd) / power.vSupply : 0;
+    });
+    return { levels: guard, volts };
+  }
+
+  /** gate_loop_oscillation, once for each chip with an output on the free-running loops. */
+  private _latchGateLoopOscillation(x: Float64Array): void {
+    const running = this._freeRunningGates;
+    if (running === null) return;
+    // A loop that closes through some other part may not be traceable.
+    const members = running.loopDelays.size > 0 ? [...running.loopDelays.keys()] : [...running.outputs].slice(0, 1);
+    for (const key of members) {
+      const comp = this._componentById.get(key.split("\0")[0]!);
+      if (!comp) continue;
+      const power = this._icPowerInfo(comp, x);
+      const delay = running.loopDelays.get(key) ?? 0;
+      const frequency = delay > 0 ? 1 / (2 * delay) : null;
+      const level = freeRunningLevel(power.specs?.logic_family, power.vSupply);
+      this._latchWarning(warningKey("gate_loop_oscillation", comp.id), {
+        componentId: comp.id,
+        code: "gate_loop_oscillation",
+        since: this.simTime,
+        ...(frequency === null ? {} : { value: frequency }),
+        message: gateLoopOscillationMessage(comp.id),
+        detail: gateLoopOscillationDetail(frequency, level),
+      });
     }
   }
 
@@ -7992,6 +9696,16 @@ export class SimEngine {
     if (this._homotopyGminG > 0 && components === this._dynamicStampComponents) {
       for (let row = 0; row < this.nodeCount; row++) {
         this.mna.add(row, row, this._homotopyGminG);
+      }
+    }
+    if (this._nodeTie !== null && components === this._dynamicStampComponents) {
+      const { g, x } = this._nodeTie;
+      for (let row = 0; row < this.nodeCount; row++) {
+        const emitter = this._tieReference[row]!;
+        stampConductance(this.mna, row, emitter, g[row]!);
+        const charge = g[row]! * (x[row]! - this._vAt(x, emitter));
+        this.mna.addB(row, charge);
+        if (emitter >= 0) this.mna.addB(emitter, -charge);
       }
     }
     // Only the two compiled bucket lists are ever passed here; their model
@@ -8061,8 +9775,9 @@ export class SimEngine {
           if (!this._arduinoPowered(comp, xGuess) || this._avrHeldInReset.has(comp.id)) break;
           const vccNode = this._pinNode(comp.id, "5v");
           const gndNode = this._pinNode(comp.id, "gnd");
+          const placed = this._placedDrives?.get(comp.id);
           for (const pinId of mcu.ioPins) {
-            const drive = mcu.pinDriveState(pinId);
+            const drive = placed?.get(pinId) ?? mcu.pinDriveState(pinId);
             const node = this._pinNode(comp.id, pinId);
             if (drive === "input") continue;
             if (drive === "input-pullup") {
@@ -8120,8 +9835,9 @@ export class SimEngine {
           if (!this._mcuPowered(comp, xGuess)) break;
           const vccNode = this._pinNode(comp.id, "3v3");
           const gndNode = this._pinNode(comp.id, "gnd");
+          const placed = this._placedDrives?.get(comp.id);
           for (const pinId of mcu.ioPins) {
-            const drive = mcu.pinDriveState(pinId);
+            const drive = placed?.get(pinId) ?? mcu.pinDriveState(pinId);
             const node = this._pinNode(comp.id, pinId);
             if (drive === "input") continue;
             const sink = mcu instanceof UpduinoMcu ? mcu.sinkCurrent(pinId) : 0;
@@ -8411,9 +10127,13 @@ export class SimEngine {
   // driving advance's replay is still owed (see the flags' comments above).
   private _mergedDisplayEvents(
     comp: SimComponent,
-    pinNames: string[],
+    pinNames: readonly string[],
     drivers: Map<number, { compId: string; pin: string }>,
   ): { arduinoCompId: string | null; events: Array<{ displayPin: string; level: 0 | 1 | null; cycle: number }> } {
+    const solved = this._solvedEdgeNodes();
+    if (solved.size > 0 && pinNames.some((pin) => solved.has(this._pinNode(comp.id, pin)))) {
+      return { arduinoCompId: null, events: [] };
+    }
     const arduinoPinToDisplayPin: Record<string, string> = {};
     const driverCompIds = new Set<string>();
 
@@ -8445,8 +10165,7 @@ export class SimEngine {
     this._mcuInputEdgesWanted = true;
     if (!this._mcuEdgesPending) return { arduinoCompId: thatCompId, events: [] };
 
-    const mapped = mcu
-      .getStepPinEvents()
+    const mapped = this._owedPinEvents(thatCompId)
       .filter((e: PinEvent) => e.pin in arduinoPinToDisplayPin)
       .map((e: PinEvent) => ({
         displayPin: arduinoPinToDisplayPin[e.pin],
@@ -8473,6 +10192,7 @@ export class SimEngine {
     // per-step maps the remaining switch cases write directly.
     this._digitalStateOut = ds;
     this._displayStateOut = disp;
+    this._gatesBusy = false;
     // EDGEIC: while an MCU step's edges are owed to a chain of replaying
     // parts, a part may run its update ahead of its turn (the upstream part
     // a downstream replay reads); the run state keeps each to one run.
@@ -8549,6 +10269,7 @@ export class SimEngine {
     }
     this.digitalState = ds;
     this._displayState = disp;
+    if (!this._gatesBusy && this._gateFlips.size > 0) this._gateFlips.clear();
     // This pass replayed the last MCU step's edges (ctx.mcuInputEdges,
     // ctx.mergedDisplayEvents, ctx.mcuStepPinEvents); a later pass in the
     // same electrical step must not apply them again.
@@ -8887,10 +10608,9 @@ export class SimEngine {
       case "74hc32":
       case "74hc86":
       case "74hc283": {
-        return Object.entries(this._combinationalOutputs(comp, x, power)).map(([pinId, level]) => ({
-          pinId,
-          high: this._delayedOutputLevel(comp, pinId, level),
-        }));
+        return Object.entries(this._combinationalOutputs(comp, x, power))
+          .filter(([pinId]) => !this._freeRunningGates?.outputs.has(outputKey(comp.id, pinId)))
+          .map(([pinId, level]) => ({ pinId, high: this._delayedOutputLevel(comp, pinId, level) }));
       }
       case "74ls47": {
         // Open-collector outputs operate in electrical convention (true=HIGH=released,
@@ -9077,36 +10797,75 @@ export class SimEngine {
    * After analog solve converges: read each Arduino input pin's net voltage
    * and push it back into the MCU so the next step sees correct PINX registers.
    */
-  private _sampleArduinoInputs(): void {
+  private _sampleArduinoInputs(record: StepRecord<StateSnapshot>): void {
     if (!this.circuit) return;
     for (const comp of this._mcuComponents) {
       const mcu = this.state.arduinos.get(comp.id);
       if (!mcu) continue;
       if (!this._mcuPowered(comp)) continue;
-      const isPico = isUsb3v3BoardKind(comp.kind);
-      const supplyPin = isPico ? "3v3" : "5v";
-      const vcc = Math.max(0, this._netVoltageForPin(comp.id, supplyPin) - this._netVoltageForPin(comp.id, "gnd")) || Number(comp.params.vcc ?? (isPico ? 3.3 : 5));
-      const vth = vcc * 0.6; // ~0.6·Vcc logic threshold (3 V @ 5 V, 1.98 V @ 3.3 V)
-      for (const pinId of mcu.ioPins) {
+      const sync = this._pinSyncs.get(comp.id);
+      const moving = sync?.intervalSolved(record.before, record.h) ?? null;
+      // An input of wiring the program follows starts the step where the interval did, not where it ends.
+      const levels = moving === null ? null : new Map(moving.digital);
+      const volts = moving === null ? null : new Map(moving.analog);
+      const shadowed = this._shadowedPins(comp.id, mcu);
+      this._visitBoardPins(comp, mcu.ioPins, mcu.analogPins, (pinId, end) => {
         const drive = mcu.pinDriveState(pinId);
-        if (drive === "out-high" || drive === "out-low") continue;
-        const netId = this._netIdForPin(comp.id, pinId);
-        if (!netId) continue;
-        const v = this.netV[netId] ?? 0;
-        mcu.setInputBit(pinId, v >= vth ? 1 : 0);
-      }
-      // ADC sampling: push real net voltages into the AVRADC channels so analogRead()
-      // returns a true 10-bit value, not the binary threshold from the digital path above.
-      // Uno-kind boards skip A6/A7 because PC6/PC7 aren't bonded out on that footprint.
-      const isUno = comp.kind === "arduino_uno";
-      for (const pinId of mcu.analogPins) {
-        if (isUno && (pinId === "a6" || pinId === "a7")) continue;
-        const netId = this._netIdForPin(comp.id, pinId);
-        if (!netId) continue;
-        const v = this.netV[netId] ?? 0;
-        mcu.setAnalogVolts(pinId, v, vcc);
-      }
+        if (drive === "out-high" || drive === "out-low" || shadowed?.has(pinId)) return;
+        mcu.setInputBit(pinId, levels?.get(pinId) ?? end);
+      }, (pinId, v, vcc) => {
+        // ADC sampling: push real net voltages into the AVRADC channels so analogRead()
+        // returns a true 10-bit value, not the binary threshold from the digital path above.
+        mcu.setAnalogVolts(pinId, volts?.get(pinId) ?? v, vcc);
+      });
     }
+  }
+
+  /**
+   * The pins whose level a readback shadow gives the core as its step begins (H11). The net is one replay behind it, so
+   * sampling that as well would put two edges on the pin that the part never made.
+   */
+  private _shadowedPins(mcuId: string, mcu: MicrocontrollerCore): ReadonlySet<string> | null {
+    const candidates = this._readbackCandidatesFor(mcuId);
+    if (candidates === null || mcu.setStepWriteObserver === undefined) return null;
+    const x = this._lastX ?? new Float64Array(this.mna?.size ?? 0);
+    const powered = candidates.filter(({ comp }) => this._icPowerInfo(comp, x).powered);
+    return new Set(powered.flatMap(({ outputs }) => outputs.map(({ mcuPin }) => mcuPin)));
+  }
+
+  /** What a board's wired pins read at the last solve: logic levels, and volts for its ADC. */
+  private _readBoardPins(comp: SimComponent, digitalPins: readonly string[], analogPins: readonly string[]): PinReadings {
+    const digital: Array<readonly [string, 0 | 1]> = [];
+    const analog: Array<readonly [string, number]> = [];
+    const vcc = this._visitBoardPins(comp, digitalPins, analogPins, (pin, level) => void digital.push([pin, level]), (pin, v) => void analog.push([pin, v]));
+    return { digital, analog, vcc };
+  }
+
+  /** Calls back with each wired pin's level or volts, against the board's own GND, and returns its supply. */
+  private _visitBoardPins(
+    comp: SimComponent,
+    digitalPins: readonly string[],
+    analogPins: readonly string[],
+    digital: (pin: string, level: 0 | 1) => void,
+    analog: (pin: string, volts: number, vcc: number) => void,
+  ): number {
+    const isPico = isUsb3v3BoardKind(comp.kind);
+    const supplyPin = isPico ? "3v3" : "5v";
+    const gnd = this._netVoltageForPin(comp.id, "gnd");
+    const vcc = Math.max(0, this._netVoltageForPin(comp.id, supplyPin) - gnd) || Number(comp.params.vcc ?? (isPico ? 3.3 : 5));
+    const vth = vcc * 0.6; // ~0.6·Vcc logic threshold (3 V @ 5 V, 1.98 V @ 3.3 V)
+    for (const pinId of digitalPins) {
+      const netId = this._netIdForPin(comp.id, pinId);
+      if (netId) digital(pinId, (this.netV[netId] ?? 0) - gnd >= vth ? 1 : 0);
+    }
+    // Uno-kind boards skip A6/A7 because PC6/PC7 aren't bonded out on that footprint.
+    const isUno = comp.kind === "arduino_uno";
+    for (const pinId of analogPins) {
+      if (isUno && (pinId === "a6" || pinId === "a7")) continue;
+      const netId = this._netIdForPin(comp.id, pinId);
+      if (netId) analog(pinId, (this.netV[netId] ?? 0) - gnd, vcc);
+    }
+    return vcc;
   }
 }
 

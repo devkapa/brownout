@@ -104,6 +104,38 @@ Included:
   is a damage model — no SOA, no self-heating, no observed kickback; parts
   without a catalog rating stay silent, and driver ICs with internal clamps
   (ULN2003/2803, L293D, TB6612) are not treated as switches.
+- A logic chip whose supply falls below its working range (90 % of its catalog
+  minimum: 4.275 V for LS, 1.8 V for 74HC, 2.7 V for CD4000) stops driving but
+  still remembers. It forgets only once the supply is below 2.5 V for LS, 1.0 V
+  for 74HC and 1.5 V for CD4000; 2.5 V for the 555, 1.5 V for the HD44780 and
+  2.0 V for the MAX7219. These levels are assumptions: data sheets seldom give
+  one. Latches, flip-flops, counters, registers, the 555's flip-flop and RAM
+  then power up as in a new circuit: cleared, a 74LS189 at its preloaded
+  contents or all ones. Real parts power up at random. EEPROMs keep their
+  contents. The SSD1306 and BMP280 are set up again after any time spent below
+  their working range.
+- Loops of plain gates (`74ls00`, `74hc14` and the other combinational parts).
+  A latch of like gates powers up on one fixed side, not a random one: the
+  loop's gate outputs start low and move one at a time, a gate just upset by
+  the last move first, otherwise the earliest in the circuit's part order (then
+  pin order). So the first gate of a cross-coupled NAND or inverter pair comes
+  up high. A race between two gates (both inputs of an SR latch released
+  together) ends the same way. Where unlike thresholds or loads already favour
+  one side, the latch may take that side instead. Either way it is the same at
+  every step size. Real parts fall whichever way their mismatch and noise push
+  them.
+- A loop with no stable state (a ring of an odd number of inversions) whose
+  only timing is its gates' own delays is not stepped cycle by cycle, which
+  would take millions of steps per simulated millisecond. Its outputs sit at
+  the average of their family's high and low levels, behind the usual output
+  resistance, and `gate_loop_oscillation` warns once for each chip on the loop,
+  with the frequency the delays give where the loop can be traced. Combinational
+  gates fed by the ring average too; a flip-flop or counter clocked by it holds
+  its state. The loop is judged again when an input around it changes or
+  something else moves its nets. A few contrived loops that would find a stable
+  state only by a lucky order of moves are shown as averages too. A loop timed
+  by a capacitor, such as a Schmitt-trigger RC oscillator, is simulated in
+  full, unless its capacitors add less than about a tenth of the gates' delay.
 - A true DC operating point (`dcOperatingPoint()`) with a gmin-stepping,
   source-stepping, and pseudo-transient rescue ladder for hard nonlinear
   startups.
@@ -132,6 +164,20 @@ Included:
 - Shockley diode/LED conduction, zener/TVS breakdown, Ebers-Moll BJT DC behavior
   with optional forward Early effect, level-1 MOSFET regions/body diodes, and
   lumped Cgs/Cgd Miller coupling within their disclosed envelopes.
+- Transistor pairs that switch each other over (a blinker, a monostable, a
+  latch). The switch itself is instantaneous for BJTs, which have no junction
+  capacitance; where it ends, and which side a mismatched pair falls to, is
+  found with an equal small capacitance on every node. An exactly matched pair
+  falls to a fixed side instead of resting on its balance point. After an edit
+  or a button press the pair goes on from the voltages it had, so a latch keeps
+  the side it was set to until its supply goes away. Such pairs are
+  found in the wiring: loops of two to four transistors, each driving the next
+  through at most three passive parts in a row, with no more than four pins on a
+  net between two parts or on an emitter's net that carries the signal. A loop
+  outside those limits, one through an op-amp or another chip, or a ring of
+  three or more capacitor-coupled stages can rest on its balance point or flip
+  late, without an error. So can a pair beside an op-amp that has a supply of
+  its own, unless a wire joins the two grounds.
 - JFET (Shichman-Hodges), SCR/triac latching regimes, optocoupler, crystal
   (motional-branch), analog switch, and K-coupled inductors/transformers.
 - Supply-aware regulators, converters, logic families, MCU GPIO, common drivers,
@@ -144,8 +190,14 @@ Not included:
 
 - Semiconductor layout effects, avalanche energy, MOSFET subthreshold detail,
   voltage-dependent capacitance and complete gate-charge curves, BJT junction
-  capacitance/charge storage/high-injection behavior, or every second-order
+  capacitance/charge storage/high-injection behavior, reverse base-emitter
+  breakdown, or every second-order
   datasheet limit.
+- In a two-transistor blinker or monostable, each flip drives a base negative by
+  about the supply voltage. A real small transistor's base-emitter junction
+  breaks down in reverse near 5 to 6 V and cuts that short. The engine's does
+  not, so above about a 5 V supply its periods and pulses read longer than a
+  real build's, unless a diode protects the junction.
 - Op-amp input noise, full distortion spectra, input offset/bias-current
   distributions, common-mode phase reversal, or a vendor transistor-level
   macro-model.

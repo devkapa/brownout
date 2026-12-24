@@ -384,7 +384,8 @@ export interface SectionAnchor {
  * classic's waiting parts do (W3-C4 for the lm393, GATE37 for every gated kind). Each section that does not contain node 0
  * gets one anchor: the return pin (`sourceReturnPinId`, GR:56-59) of the
  * first source in circuit order that has one in the section, else the
- * section's lowest node. Classic's net row `r` is core node `r + 1` in both
+ * section's lowest node (classic tries an MCU board's ground,
+ * `boardGroundPinId`, before that; no board compiles yet). Classic's net row `r` is core node `r + 1` in both
  * datum cases (a synthetic datum takes node 0 and pins nothing), so classic's
  * ascending-row sort is an ascending-node sort here.
  *

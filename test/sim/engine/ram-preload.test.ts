@@ -175,7 +175,7 @@ describe("74LS189 preload: power loss, then power-up", () => {
     expect(wordShown(engine)).toBe(PRELOAD[ADDR]);
   });
 
-  it("with no contents the written word is still there after the same outage, as before the field existed", () => {
+  it("with no contents the written word is gone after the same outage, and the blank word is back", () => {
     const circuit = bench({ addr: ADDR, data: WRITE, we: "edge" });
     const engine = new SimEngine();
     engine.load(circuit);
@@ -188,9 +188,9 @@ describe("74LS189 preload: power loss, then power-up", () => {
 
     setChipSupply(circuit, 5);
     settle(engine);
-    // Both engines freeze an unpowered chip's state (core/README.md, sequential point 3), and a chip with no
-    // contents keeps doing exactly that: the 9 is still there.
-    expect(wordShown(engine)).toBe(WRITE);
+    // A RAM without contents to start from is as volatile as one with them. The Rust core still freezes it
+    // (core/README.md, sequential point 3), and would show the 9 here.
+    expect(wordShown(engine)).toBe(0xf);
   });
 
   it("a blank preload (contents that are not base64) comes back as 0xF after an outage", () => {
@@ -208,18 +208,17 @@ describe("74LS189 preload: power loss, then power-up", () => {
     expect(wordShown(engine)).toBe(0xf);
   });
 
-  it("a supply that sags to 3 V and recovers is a power loss too", () => {
-    // The chip's supply is a one-shot pulse from 5 V down to 3 V and back, 1 us ramps, low from 2 us to 4 us.
-    // 3 V is under the LS189's power window (90 % of its 4.75 V minimum, 4.275 V), so it is an outage with
-    // the rail never reaching 0.
-    const sag: Component = { id: "v_chip", kind: "pulse_source", pins: [pin("pos"), pin("neg")], params: { v1: 5, v2: 3, td: 1e-6, tr: 1e-6, tf: 1e-6, pw: 2e-6, per: 0 } };
+  it("a supply that sags to 2 V and recovers is a power loss too", () => {
+    // The chip's supply is a one-shot pulse from 5 V down to 2 V and back, 1 us ramps, low from 2 us to 4 us.
+    // 2 V is under the level where an LS part forgets (2.5 V), so it is an outage with the rail never reaching 0.
+    const sag: Component = { id: "v_chip", kind: "pulse_source", pins: [pin("pos"), pin("neg")], params: { v1: 5, v2: 2, td: 1e-6, tr: 1e-6, tf: 1e-6, pw: 2e-6, per: 0 } };
     const engine = new SimEngine();
     engine.load(bench({ contents: encodeRamContents("74ls189", PRELOAD), addr: ADDR, data: WRITE, we: "edge", chipSupply: sag }));
     settle(engine); // t = 0.5 us: the write has landed and the supply has not moved yet
     expect(wordShown(engine)).toBe(WRITE);
 
     for (let i = 0; i < 100; i++) engine.step(25e-9); // t = 3 us: mid-sag
-    expect(netVoltage(engine, "u1", "vcc")).toBeCloseTo(3, 6);
+    expect(netVoltage(engine, "u1", "vcc")).toBeCloseTo(2, 6);
     expect(wordShown(engine)).toBe(0); // released: all four pins at the pull-ups
 
     for (let i = 0; i < 160; i++) engine.step(25e-9); // t = 7 us: back at 5 V since 5 us

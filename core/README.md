@@ -994,7 +994,9 @@ as ground. For each section that does not contain the reference net, it
 emits one record whose single pin is the anchor: the return pin
 (`sourceReturnPinId`, GR:56-59: `neg`, else `gnd`) of the first
 `SOURCE_KINDS` component in circuit order with that pin in the section, else
-the section's lowest net row. `componentIndex` is the index of the component
+the section's lowest net row. (Classic looks for an MCU board's ground,
+`boardGroundPinId`, between the two; no circuit with a board compiles yet, and
+the first one that does needs the same rule.) `componentIndex` is the index of the component
 owning that pin (the first one in circuit order for the lowest-row
 fallback). Records are emitted after every component record, in ascending
 anchor row, the order classic sorts its anchors in. Rust fixes the anchor

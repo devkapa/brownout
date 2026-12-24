@@ -108,6 +108,7 @@ export class SparseMNA implements LinearSystem {
     illConditioned: false,
     rank: 0,
     minScaledPivot: 0,
+    maxResidual: 0,
     relativeResidual: 0,
     nonFinite: false,
   };
@@ -437,6 +438,7 @@ export class SparseMNA implements LinearSystem {
       illConditioned: this.fMinScaledPivot > 0 && this.fMinScaledPivot < 1e-12,
       rank: this.fRank,
       minScaledPivot: this.fMinScaledPivot,
+      maxResidual,
       relativeResidual,
       nonFinite,
     };
@@ -450,6 +452,33 @@ export class SparseMNA implements LinearSystem {
     }
 
     return x;
+  }
+
+  /**
+   * Pivot signs times the parity of the permutation sending each pivot row to
+   * its column; the equilibration scales are all positive.
+   */
+  determinantSign(): 1 | 0 | -1 {
+    const n = this.size;
+    if (!this.hasFactorization || this.fRank < n) return 0;
+    let negative = false;
+    // rowOfCol[c] is the row pivoted for column c, then consumed cycle by
+    // cycle: a cycle of length L is L - 1 swaps.
+    const rowOfCol = new Int32Array(n);
+    for (let k = 0; k < n; k++) {
+      rowOfCol[this.colOrder[k]!] = this.prow[k]!;
+      if (this.uDiag[k]! < 0) negative = !negative;
+    }
+    for (let start = 0; start < n; start++) {
+      let at = rowOfCol[start]!;
+      while (at !== start) {
+        const next = rowOfCol[at]!;
+        rowOfCol[at] = at;
+        at = next;
+        negative = !negative;
+      }
+    }
+    return negative ? -1 : 1;
   }
 
   /**
@@ -695,6 +724,7 @@ export class SparseMNA implements LinearSystem {
       illConditioned: this.fMinScaledPivot > 0 && this.fMinScaledPivot < 1e-12,
       rank: this.fRank,
       minScaledPivot: this.fMinScaledPivot,
+      maxResidual: 0,
       relativeResidual: 0,
       nonFinite: false,
     };

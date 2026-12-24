@@ -15,6 +15,7 @@
 import { SimEngine } from "../sim/engine/sim-engine.js";
 import type { SimCircuit, SimFailure } from "../sim/engine/sim-engine.js";
 import type { Net } from "../sim/engine/graph.js";
+import { advanceFixedStep } from "../sim/fixed-step.js";
 import { AnalysisConvergenceError, stepAnalysisEngine } from "./checked-step.js";
 
 // ─── Public types ────────────────────────────────────────────────────────────
@@ -174,8 +175,7 @@ class ClassicAnalysisEngine implements AnalysisEngine {
       return;
     }
     const startTime = this._sim.simTime;
-    this._sim.step(h);
-    if (!this._sim.lastConverged) {
+    if (!advanceFixedStep(this._sim, h).converged) {
       throw new AnalysisConvergenceError(
         `Analysis stopped because ${context} did not converge at ${String(startTime)} s.`,
       );

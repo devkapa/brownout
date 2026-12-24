@@ -37,6 +37,7 @@ export class MNA {
     illConditioned: false,
     rank: 0,
     minScaledPivot: 0,
+    maxResidual: 0,
     relativeResidual: 0,
     nonFinite: false,
   };
@@ -187,11 +188,24 @@ export class MNA {
       illConditioned: factor.minScaledPivot > 0 && factor.minScaledPivot < 1e-12,
       rank: factor.rank,
       minScaledPivot: factor.minScaledPivot,
+      maxResidual,
       relativeResidual,
       nonFinite,
     };
 
     return x;
+  }
+
+  /** Row swaps and pivot signs; the equilibration scales are all positive. */
+  determinantSign(): 1 | 0 | -1 {
+    const factor = this.factorization;
+    if (!factor || factor.rank < this.size) return 0;
+    let negative = false;
+    for (let k = 0; k < this.size; k++) {
+      if (factor.pivots[k] !== k) negative = !negative;
+      if (factor.lu[k * this.size + k]! < 0) negative = !negative;
+    }
+    return negative ? -1 : 1;
   }
 
   private factor(): MnaFactorization {
@@ -293,6 +307,7 @@ export class MNA {
       illConditioned: minScaledPivot < 1e-12,
       rank,
       minScaledPivot: Number.isFinite(minScaledPivot) ? minScaledPivot : 0,
+      maxResidual: 0,
       relativeResidual: 0,
       nonFinite: false,
     };
@@ -320,6 +335,8 @@ export interface MnaSolveInfo {
   rank: number;
   /** Smallest accepted pivot after row/column equilibration. */
   minScaledPivot: number;
+  /** The largest |G·x - b| of any row, in that row's units (A for a node). */
+  maxResidual: number;
   /**
    * Backward error in the original, unscaled matrix units: the largest
    * |G·x - b| over max(|G|max·|x|max + |b|max, RESIDUAL_SCALE_FLOOR).

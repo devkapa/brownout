@@ -203,6 +203,17 @@ describe("an Arduino reading a 74HC165 mid-step", () => {
     expect(outputs(runner.engine)).toBe(0xb2);
   });
 
+  it("reads what the wire has reached when Q7 has a capacitor, not what the register drives", () => {
+    // 1 uF takes most of a bit's time to charge from the output, so several bits read as the one before them.
+    const circuit = readbackBoard(HEX_FULL);
+    circuit.components.push(part("cap", "capacitor", ["a", "b"], { capacitance: 1e-6 }));
+    circuit.wires.push(wire("uno", "d10", "cap", "a"), wire("uno", "gnd", "cap", "b"));
+    // Steps of two instructions need no help from inside the step.
+    const want = outputs(runFixed(circuit, 125e-9, 1.2e-3));
+    expect(want).not.toBe(0xb2);
+    for (const h of [100e-6, 1e-6]) expect(outputs(runFixed(circuit, h, 1.2e-3)), `stepping ${h * 1e6} us`).toBe(want);
+  });
+
   it("does not shadow a 74HC165 the MCU cannot read", () => {
     // The H10 fixture: /PL and CP driven, Q7 and /Q7 unconnected. No output
     // net reaches the MCU, so no shadow installs and the committed replay
