@@ -30,17 +30,14 @@ describe("decline census", () => {
     expect(result.accepted).toBe(1);
     expect(result.declined).toBe(1);
     expect(result.byReason).toEqual([
+      { key: "unsupported-kind:dc_motor", circuits: 1 },
       { key: "unsupported-kind:relay", circuits: 1 },
-      { key: "unsupported-kind:speaker", circuits: 1 },
     ]);
     expect(result.byMissingKind).toEqual([
+      { key: "dc_motor", circuits: 1 },
       { key: "relay", circuits: 1 },
-      { key: "speaker", circuits: 1 },
     ]);
-    expect(result.byPackage).toEqual([
-      { key: "W4-A", circuits: 1 },
-      { key: "W4-E", circuits: 1 },
-    ]);
+    expect(result.byPackage).toEqual([{ key: "W4-E", circuits: 1 }]);
     expect(result.bySource).toEqual([{ source: `boards:${PAIR_DIR}`, circuits: 2, accepted: 1 }]);
     expect(result.declinedList.map((d) => d.id)).toEqual(["declines-diode-and-bjt"]);
   });
@@ -51,7 +48,7 @@ describe("decline census", () => {
     const result = runCensus([bad, { ...bad, id: "again" }, ...boards.filter((b) => b.id === "accepts-divider")]);
     expect(result.circuits).toBe(3);
     expect(result.byReason.map((r) => r.circuits)).toEqual([2, 2]);
-    expect(result.byReason.map((r) => r.key)).toEqual(["unsupported-kind:relay", "unsupported-kind:speaker"]);
+    expect(result.byReason.map((r) => r.key)).toEqual(["unsupported-kind:dc_motor", "unsupported-kind:relay"]);
   });
 
   it("merges two results by adding the counts", () => {
@@ -82,8 +79,8 @@ describe("decline census", () => {
     const parsed = JSON.parse(run.stdout) as CensusResult;
     expect(parsed.circuits).toBe(2);
     expect(parsed.byReason).toEqual([
+      { key: "unsupported-kind:dc_motor", circuits: 1 },
       { key: "unsupported-kind:relay", circuits: 1 },
-      { key: "unsupported-kind:speaker", circuits: 1 },
     ]);
   }, 130_000);
 });

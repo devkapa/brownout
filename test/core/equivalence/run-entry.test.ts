@@ -79,7 +79,7 @@ function unportedKindDivider(): SimCircuit {
     components: [
       part("vsrc", "voltage_source", ["pos", "neg"], { voltage: 5 }),
       part("gnd", "ground", ["gnd"]),
-      part("d1", "speaker", ["a", "k"], {}),
+      part("d1", "dc_motor", ["a", "k"], {}),
       part("r1", "resistor", ["a", "b"], { resistance: 1000 }),
     ],
     wires: [
@@ -134,7 +134,7 @@ function baseEntry(overrides: Partial<CorpusEntry> = {}): CorpusEntry {
 describe("runCorpusEntry — gate 2d stimuli priority", () => {
   it("reports core-stimuli-pending for an entry with phases, instead of not-ported, even though `diode` is not core-implemented", () => {
     const entry = baseEntry({
-      kinds: ["ground", "speaker", "resistor", "voltage_source"],
+      kinds: ["ground", "dc_motor", "resistor", "voltage_source"],
       phases: [
         { set: [{ id: "d1", params: { forwardVoltage: 2.2 } }], durationS: 2e-3 },
         { set: [{ id: "d1", params: { forwardVoltage: 1.8 } }], durationS: 2e-3 },
@@ -152,11 +152,11 @@ describe("runCorpusEntry — gate 2d stimuli priority", () => {
   });
 
   it("falls through to the plain not-ported flow for the SAME circuit when the entry carries no phases", () => {
-    const entry = baseEntry({ kinds: ["ground", "speaker", "resistor", "voltage_source"], phases: undefined });
+    const entry = baseEntry({ kinds: ["ground", "dc_motor", "resistor", "voltage_source"], phases: undefined });
     const result = runCorpusEntry(entry, unportedKindDivider());
     expect(result.status).toBe("not-ported");
     if (result.status === "not-ported") {
-      expect(result.missingKinds).toContain("speaker");
+      expect(result.missingKinds).toContain("dc_motor");
     }
   });
 
@@ -176,7 +176,7 @@ describe("runCorpusEntry — gate 2d stimuli priority", () => {
   });
 
   it("an empty phases array does not trigger the stimuli path (falls through to the plain flow)", () => {
-    const entry = baseEntry({ kinds: ["ground", "speaker", "resistor", "voltage_source"], phases: [] });
+    const entry = baseEntry({ kinds: ["ground", "dc_motor", "resistor", "voltage_source"], phases: [] });
     const result = runCorpusEntry(entry, unportedKindDivider());
     expect(result.status).toBe("not-ported");
   });
