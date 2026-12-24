@@ -187,14 +187,20 @@ describe('engine absent/"classic" — unchanged', () => {
 // A well-formed program the core can compile but which uses a kind that is
 // implemented (compiles) but not routed to the core by the (widened, test-
 // only) coreSupportedKinds override used below — forces a live-edit fallback.
+// The override leaves the diode out itself: a case that relied on a kind the
+// core does not run yet broke each time one landed (the diode at W3-D1, the
+// zener standing in for it at W3-D2).
 const WITH_UNSUPPORTED_KIND: SimCircuit = {
-  components: [...DIVIDER.components, part("d1", "speaker", ["a", "k"])],
+  components: [...DIVIDER.components, part("d1", "diode", ["a", "k"])],
   wires: DIVIDER.wires,
 };
+const IMPLEMENTED_WITHOUT_DIODE: ReadonlySet<string> = new Set([...CORE_IMPLEMENTED_KINDS].filter((kind) => kind !== "diode"));
 
 describe('engine: "core" — simTime carries across an engine switch (decision: time continuity across live-edit reloads)', () => {
   it("core -> classic -> core: simTime never resets or rewinds, matching a classic-only runner's own reload guarantee", () => {
-    const runner = new HeadlessRunner({ engine: "core", coreSupportedKinds: CORE_IMPLEMENTED_KINDS });
+    // The classic leg comes from the kind list, not from a kind the core has yet to run.
+    expect(CORE_IMPLEMENTED_KINDS.has("diode")).toBe(true);
+    const runner = new HeadlessRunner({ engine: "core", coreSupportedKinds: IMPLEMENTED_WITHOUT_DIODE });
     runner.load(DIVIDER);
     expect(runner.activeEngine).toBe("core");
     runner.run({ durationS: 1e-3 });
@@ -205,7 +211,7 @@ describe('engine: "core" — simTime carries across an engine switch (decision: 
     // clock) instead of continuing from where the core left off.
     runner.load(WITH_UNSUPPORTED_KIND);
     expect(runner.activeEngine).toBe("classic");
-    expect(runner.engineFallbackReasons).toEqual(["unsupported-kind:speaker"]);
+    expect(runner.engineFallbackReasons).toEqual(["unsupported-kind:diode"]);
     expect(runner.simTime).toBeCloseTo(1e-3, 9);
 
     runner.run({ durationS: 1e-4 });
@@ -236,7 +242,7 @@ describe('engine: "core" — run()\'s integrationMethod legality (decision: core
   });
 
   it("a legal t=0 integrationMethod request is recorded even in core mode, so a later fallback to classic honours it", () => {
-    const runner = new HeadlessRunner({ engine: "core", coreSupportedKinds: CORE_IMPLEMENTED_KINDS });
+    const runner = new HeadlessRunner({ engine: "core", coreSupportedKinds: IMPLEMENTED_WITHOUT_DIODE });
     runner.load(DIVIDER);
     runner.run({ durationS: 1e-3, integrationMethod: "trap" });
     expect(runner.activeEngine).toBe("core");

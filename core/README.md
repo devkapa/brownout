@@ -334,6 +334,18 @@ the resistor's and the fuse's absent-param defaults, Q-O27 and W1g Q3),
   `current_source` sink: 6.5 W, shutdown at ~24.3 s, restart ~1.9 s later) and passes on both engines; no resistor
   load can stand in, since every resistor resolves the catalog's 0.25 W rating.
 
+**Registered divergences, W3-D** (the diode family's last gate-1 rows, wave3-protection's
+`diagnostics: zener-over-dissipation`):
+
+- **TVS on 30 V through 100 ohm: the resistor's open is at its analytic time (Q-O31).** The TVS clamps at
+  6.8985 V and carries 231.0 mA, so the 0.25 W resistor dissipates 5.33680 W: rate `P/pMax - 1` = 20.34721/s,
+  latch at `1/rate` = 49.14679 ms (closed form). The core latches at 49.14679441 ms (its own `P`, 5.336801754 W);
+  classic at its 100 us step end, 49.2 ms (its `P` 5.336801881 W, 2.4e-8 relative apart). The one sample at
+  49.2 ms differs (classic still carries 231 mA, the core 0); every other sample of the 120 ms run is within W0.
+  No new divergence: the core is held to the analytic time, classic's is the recorded step quantization.
+  The 9 V / 22 ohm case has no latch and is within W0 at every 100 us step (worst 2.6e-7 V, 9.6e-7 A against a
+  96.5 mA junction current, 0.01 W0).
+
 **MCU boards** (W4-AVR P2, feature `avr`): an IC-family record (`5v` is its `vcc`,
 `gnd` its `gnd`). Params: `vcc` the USB host EMF (5), `usbPower` 0 or 1 (classic's
 `usb_power`), `idleCurrent` (classic `MCU_BOARD_IDLE_CURRENT_A`: 0.045 Uno, 0.020
