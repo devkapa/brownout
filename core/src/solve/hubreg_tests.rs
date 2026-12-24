@@ -228,8 +228,8 @@ fn hubreg_tl431_across_a_battery_rail_regulates_at_its_closed_form() {
 /// supply in CV: every node as on an ideal 5 V source.
 #[test]
 fn hubreg_bjts_with_a_pin_on_a_bench_supply_rail_match_the_ideal_source_board() {
-    let npn = Device { kind: kinds::BJT_NPN, component_index: 3, pins: vec![pin(1), pin(2), pin(3)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0], blob: vec![] };
-    let pnp = Device { kind: kinds::BJT_PNP, component_index: 6, pins: vec![pin(5), pin(4), pin(1)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 100.0], blob: vec![] };
+    let npn = Device { kind: kinds::BJT_NPN, component_index: 3, pins: vec![pin(1), pin(2), pin(3)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 75.0, 0.0], blob: vec![] };
+    let pnp = Device { kind: kinds::BJT_PNP, component_index: 6, pins: vec![pin(5), pin(4), pin(1)], params: vec![1e-14, 100.0, 1.0, 1.0, 1.0, 100.0, 0.0], blob: vec![] };
     let board = |feed: Device| program(6, vec![feed, res(1, 1, 2, 1e5), res(2, 3, 0, 1e3), npn.clone(), res(4, 4, 0, 1e5), res(5, 5, 0, 1e3), pnp.clone()]);
     let mut ideal = Engine::load(&board(vsrc(0, 1, 5.0))).expect("the ideal-source board loads");
     ideal.advance(1e-3).expect("advances");
