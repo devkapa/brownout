@@ -57,6 +57,18 @@ export const UNPROMOTED_KINDS: readonly UnpromotedKind[] = [
     reason:
       "Implemented by W3-F: the mirrored law; its skeleton passes against classic (0.006 ppm). The only classic suite cases that build it are extended-integration's mega fixture (with crystal, lm358 and the others), so it has no portable row of its own and the coverage floor cannot count it: promotion waits for a case of its own or a ruling. (The adapter's dcOperatingPoint, W6-A2, let njfet and opto_npn promote at INT3.)",
   },
+  {
+    kind: "buzzer",
+    ruling: "R174",
+    reason:
+      "Implemented by W4-A (core/src/devices/audio.rs, the buzzer detector), not promoted: no promotion judgement against R174's every-sample-within-W0 rule has been made or recorded for it yet.",
+  },
+  {
+    kind: "speaker",
+    ruling: "R174",
+    reason:
+      "Implemented by W4-A (core/src/devices/audio.rs, the speaker detector), not promoted: no promotion judgement against R174's every-sample-within-W0 rule has been made or recorded for it yet.",
+  },
   // W7-R7d: the Pico runs on the core (kind 102, the corpus boards agree with classic), but a supply on its 3V3 pin is the
   // back-fed case W7-R7g pinned as blocked, and the core declines it (topology:ic-pins:u).
   {

@@ -665,32 +665,43 @@ describe("engine report", () => {
 
   // The fallback rule keys on the `coreSupportedKinds` set the run is given (headless.ts's `unsupportedCoreKindReasons`
   // against `_coreSupportedKinds`, default CORE_SUPPORTED_KINDS): a kind outside that set names itself and the run goes to
-  // classic. Two cases, one per way a kind can be outside it. The thermistor is IMPLEMENTED on the core but not promoted
-  // (P0-MAG, R147), so it falls back under the default gate (SUPPORTED) and not under the widened one (IMPLEMENTED).
-  // The diode is not implemented at all, so it falls back under both.
+  // classic. Two cases, one per way a kind can be outside it. The zener is IMPLEMENTED on the core but not promoted
+  // (W3-D2, R174), so it falls back under the default gate (SUPPORTED) and not under the widened one (IMPLEMENTED).
+  // The DC motor is not implemented at all, so it falls back under both.
   it("an unpromoted kind (implemented, not supported) falls back on auto under the default gate, naming it, and is an error on core", () => {
-    const circuit = thermistorDividerCircuit();
+    const circuit: SimCircuit = {
+      components: [
+        { id: "psu1", kind: "bench_psu", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 10, iLimit: 1 } },
+        { id: "r1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } },
+        { id: "z1", kind: "zener_diode", pins: [{ id: "a" }, { id: "k" }], params: { vz: 5.1 } },
+      ],
+      wires: [
+        { from_component: "psu1", from_pin: "pos", to_component: "r1", to_pin: "a" },
+        { from_component: "r1", from_pin: "b", to_component: "z1", to_pin: "k" },
+        { from_component: "z1", from_pin: "a", to_component: "psu1", to_pin: "neg" },
+      ],
+    };
     const spec: TempSweepSpec = {
       kind: "temp-sweep",
       from: 0,
       to: 50,
       points: 3,
       settleTimeS: 0.01,
-      outputs: [{ netId: findMidNetId(circuit, "th1", "a") }],
+      outputs: [{ netId: findMidNetId(circuit, "z1", "k") }],
     };
-    expect(CORE_IMPLEMENTED_KINDS.has("thermistor")).toBe(true);
-    expect(CORE_SUPPORTED_KINDS.has("thermistor")).toBe(false);
+    expect(CORE_IMPLEMENTED_KINDS.has("zener_diode")).toBe(true);
+    expect(CORE_SUPPORTED_KINDS.has("zener_diode")).toBe(false);
     const result = runSweepImpl(spec, circuit);
     expect(result.engine).toBe("classic");
-    expect(result.fallbackReasons).toContain("unsupported-kind:thermistor");
-    expect(() => runSweepImpl({ ...spec, engine: "core" }, circuit)).toThrow(/unsupported-kind:thermistor/);
+    expect(result.fallbackReasons).toContain("unsupported-kind:zener_diode");
+    expect(() => runSweepImpl({ ...spec, engine: "core" }, circuit)).toThrow(/unsupported-kind:zener_diode/);
   });
 
   it("a kind the core does not implement falls back on auto even with the gate widened to every implemented kind, naming it, and is an error on core", () => {
     const circuit: SimCircuit = {
       components: [
         { id: "psu1", kind: "bench_psu", pins: [{ id: "pos" }, { id: "neg" }], params: { voltage: 5, iLimit: 1 } },
-        { id: "d1", kind: "speaker", pins: [{ id: "a" }, { id: "k" }], params: { vf: 0.7 } },
+        { id: "d1", kind: "dc_motor", pins: [{ id: "a" }, { id: "k" }], params: { vf: 0.7 } },
         { id: "r1", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 1000 } },
       ],
       wires: [
@@ -699,12 +710,12 @@ describe("engine report", () => {
         { from_component: "r1", from_pin: "b", to_component: "psu1", to_pin: "neg" },
       ],
     };
-    expect(CORE_IMPLEMENTED_KINDS.has("speaker")).toBe(false);
+    expect(CORE_IMPLEMENTED_KINDS.has("dc_motor")).toBe(false);
     const spec = dividerSpec({ outputs: [{ netId: findMidNetId(circuit, "d1", "k") }] });
     const result = runSweepImpl(spec, circuit, widened);
     expect(result.engine).toBe("classic");
-    expect(result.fallbackReasons).toContain("unsupported-kind:speaker");
-    expect(() => runSweepImpl({ ...spec, engine: "core" }, circuit, widened)).toThrow(/unsupported-kind:speaker/);
+    expect(result.fallbackReasons).toContain("unsupported-kind:dc_motor");
+    expect(() => runSweepImpl({ ...spec, engine: "core" }, circuit, widened)).toThrow(/unsupported-kind:dc_motor/);
   });
 
   it("the async runner reports the engine too", async () => {

@@ -614,7 +614,7 @@ describe.each(ENGINE_MODES)("[%s engine]", (mode) => {
 // ─── The engine report ─────────────────────────────────────────────────────────
 //
 // The sine-sweep drives a signal_gen, on the core and cleared for automatic use (P0-SG2): `auto` on the shipped gate is the
-// core. A circuit with a kind that is still classic-only (a thermistor in parallel with the resistor, a part the core does not
+// core. A circuit with a kind that is still classic-only (a DC motor in parallel with the resistor, a part the core does not
 // run yet) is the fallback and the explicit-core error here.
 
 describe("engine report", () => {
@@ -631,13 +631,13 @@ describe("engine report", () => {
     };
   };
 
-  /** The RC low-pass with a thermistor across its resistor: a kind the core does not run. */
-  const withThermistor = (): SimCircuit => {
+  /** The RC low-pass with a DC motor across its resistor: a kind the core does not run. */
+  const withMotor = (): SimCircuit => {
     const circuit = rcLowPassCircuit();
-    circuit.components.push({ id: "th1", kind: "thermistor", pins: [{ id: "a" }, { id: "b" }], params: { r25: 10000, beta: 3950 } });
+    circuit.components.push({ id: "m1", kind: "dc_motor", pins: [{ id: "m1" }, { id: "m2" }], params: {} });
     circuit.wires.push(
-      { from_component: "th1", from_pin: "a", to_component: "r1", to_pin: "a" },
-      { from_component: "th1", from_pin: "b", to_component: "r1", to_pin: "b" },
+      { from_component: "m1", from_pin: "m1", to_component: "r1", to_pin: "a" },
+      { from_component: "m1", from_pin: "m2", to_component: "r1", to_pin: "b" },
     );
     return circuit;
   };
@@ -646,9 +646,9 @@ describe("engine report", () => {
     const shipped = runAcSweepImpl(acSpec(), rcLowPassCircuit());
     expect(shipped.engine).toBe("core");
     expect(shipped.fallbackReasons).toEqual([]);
-    const held = runAcSweepImpl(acSpec(), withThermistor());
+    const held = runAcSweepImpl(acSpec(), withMotor());
     expect(held.engine).toBe("classic");
-    expect(held.fallbackReasons).toEqual(["unsupported-kind:thermistor"]);
+    expect(held.fallbackReasons).toEqual(["unsupported-kind:dc_motor"]);
   });
 
   it("an explicit classic records nothing: nothing fell back", () => {
@@ -658,11 +658,11 @@ describe("engine report", () => {
   });
 
   it("an explicit core on the shipped gate is an error naming the kind, not a silent classic run", () => {
-    expect(() => runAcSweepImpl(acSpec({ engine: "core" }), withThermistor())).toThrow(/unsupported-kind:thermistor/);
+    expect(() => runAcSweepImpl(acSpec({ engine: "core" }), withMotor())).toThrow(/unsupported-kind:dc_motor/);
   });
 
   it("the async runner reports it too", async () => {
-    const result = await runAcSweepAsyncImpl(acSpec(), withThermistor());
-    expect(result.fallbackReasons).toEqual(["unsupported-kind:thermistor"]);
+    const result = await runAcSweepAsyncImpl(acSpec(), withMotor());
+    expect(result.fallbackReasons).toEqual(["unsupported-kind:dc_motor"]);
   });
 });
