@@ -13754,7 +13754,7 @@
             "max7219",
             "voltage_source"
           ],
-          "reason": "Builds arduino_uno, max7219, not on the core yet.",
+          "reason": "SILENT2: a capacitor on the MAX7219's CLK declines on the core (topology:max7219-line-load): the core decoded the board's edges through 1 uF (a frame latched that classic and the RC never see). The case's own read, getIcState bits, is classic-internal (no host reads getIcState; the core mirrors no max7219 record).",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-P",
