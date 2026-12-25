@@ -4253,7 +4253,8 @@ struct Partition {
     pend_dense: PendDense,
     /// Test builds keep the pending trial's first half step, `(its end, x,
     /// capacitor currents)`, and each solved sub-step's TR-BDF2 stage in
-    /// the same form, for [`ExactCommit`].
+    /// the same form, and an extrapolated TR-BDF2 pair's fine end and coarse
+    /// stage (FLOATSRC5), for [`ExactCommit`].
     #[cfg(test)]
     pend_mid: MidHalf,
     /// LINEXP: the exact step's system, keyed by its assembled matrix
@@ -4262,7 +4263,7 @@ struct Partition {
 }
 
 #[cfg(test)]
-type MidHalf = (Option<(f64, Vec<f64>, Vec<f64>)>, Vec<Option<(f64, Vec<f64>, Vec<f64>)>>);
+type MidHalf = (Option<(f64, Vec<f64>, Vec<f64>)>, Vec<Option<(f64, Vec<f64>, Vec<f64>)>>, Option<(Vec<f64>, Vec<f64>, (f64, Vec<f64>, Vec<f64>))>);
 
 /// A stepped hub partition's sensitivity at a committed step, and its band
 /// (Rails point 3, as a static hub partition's `HubSolve`).
@@ -4384,7 +4385,7 @@ impl Partition {
             cc_switch: false,
             pend_dense: PendDense::default(),
             #[cfg(test)]
-            pend_mid: (None, Vec::new()),
+            pend_mid: (None, Vec::new(), None),
             linexp: None,
         }
     }
@@ -4798,6 +4799,10 @@ pub(crate) struct ExactCommit {
     /// Each solved sub-step's TR-BDF2 stage, `(its end, x, caps)`, in
     /// order (the pair's two halves, or the one step), where it was one.
     pub stages: Vec<Option<(f64, Vec<f64>, CapCurrents)>>,
+    /// FLOATSRC5: an extrapolated TR-BDF2 pair's fine end `(x, caps)` (the
+    /// second half's, where `x` and `caps` are the committed `fine + (fine -
+    /// coarse) / 3`) and its coarse step's stage `(its end, x, caps)`.
+    pub extrap: Option<(Vec<f64>, CapCurrents, (f64, Vec<f64>, CapCurrents))>,
 }
 
 impl SteppedSolver {
@@ -6767,7 +6772,8 @@ impl SteppedSolver {
             let caps = |i: &[f64]| part.shape.capacitors.iter().zip(i).map(|(c, &i)| (c.device_index, i)).collect();
             let mid = part.pend_mid.0.as_ref().map(|(t, x, i)| (*t, x.clone(), caps(i)));
             let stages = part.pend_mid.1.iter().map(|s| s.as_ref().map(|(t, x, i)| (*t, x.clone(), caps(i)))).collect();
-            self.exact_commit_log.push(ExactCommit { t0: part.prev_t, mid, t: part.t, x: part.x.clone(), caps: caps(&part.i_prev), stamp, trap: part.pend_method == Method::Trap, stages });
+            let extrap = part.pend_mid.2.as_ref().map(|(x, i, (tg, xg, ig))| (x.clone(), caps(i), (*tg, xg.clone(), caps(ig))));
+            self.exact_commit_log.push(ExactCommit { t0: part.prev_t, mid, t: part.t, x: part.x.clone(), caps: caps(&part.i_prev), stamp, trap: part.pend_method == Method::Trap, stages, extrap });
         }
         // Rails point 9: the step after this one, if this call plans it,
         // takes E and r from the SoC this one leaves.
@@ -9533,7 +9539,9 @@ impl SteppedSolver {
                 Some(mid) => vec![stage(part.t, mid), stage(part.t + h / 2.0, &accepted)],
                 None => vec![stage(part.t, &accepted)],
             };
-            part.pend_mid = (half.map(|mid| (part.t + h / 2.0, mid.x, mid.i)), stages);
+            // FLOATSRC5: the pairs the bill extrapolates (as it filters them).
+            let extrap = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref().filter(|_| exact_trbdf2_extrapolates(&part.shape, &ic_ctx)).map(|g| (f.x.clone(), f.i.clone(), (part.t + TRBDF2_GAMMA * h, g.x.clone(), g.i.clone()))));
+            part.pend_mid = (half.map(|mid| (part.t + h / 2.0, mid.x, mid.i)), stages, extrap);
         }
         #[cfg(test)]
         // W3R4: a step re-solved whole is not audited against the shape's
@@ -9575,7 +9583,7 @@ impl SteppedSolver {
         }
         #[cfg(test)]
         if whole {
-            part.pend_mid = (None, vec![None]);
+            part.pend_mid = (None, vec![None], None);
         }
         let stage_sens = accepted.stage.as_deref().map(|st| (st.h_2, st.vh.clone()));
         part.pend_x = accepted.x;
@@ -9879,7 +9887,7 @@ fn attempt_step(
         None
     };
     if rate.is_some_and(|rate| rate * h > extrap_limit()) && h > 4.02 * H_MIN && !trbdf2_off() {
-        return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
+        return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x, trap_run);
     }
     // FLOATSRC4 item 2: exact mode's rail partition steps by TR-BDF2 (X555,
     // `plan_step`'s `trb`), never the trapezoid, so the extrapolation above
@@ -9891,8 +9899,15 @@ fn attempt_step(
     // partition past the trapezoid's limit is (CAPERR4).
     if method == Method::Be && !at_floor && h > 4.02 * H_MIN && TRB.with(|f| f.get()) && exact_trbdf2_extrapolates(shape, ic_ctx) && !extrap_off() && !trbdf2_off() {
         let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h);
-        if fastest_rate_bound(shape, live_params, ic_ctx, &bnd, x0).is_some() {
-            return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
+        // FLOATSRC5: within the guard CAPERR2's trapezoid extrapolation
+        // keeps (rate x step at most `extrap_limit`): the pair's error
+        // estimate is the asymptotic one only where the step resolves the
+        // fastest mode. Past it the plain pair's L-stable damping stays: a
+        // 1 uF rail capacitor behind a 0.9 ohm cell (tau 0.89 us),
+        // extrapolated at 100 us steps, read its settled current 3.2 nA off
+        // its closed form 0 (`exact_mode_starts_a_battery_rail_capacitor_...`).
+        if fastest_rate_bound(shape, live_params, ic_ctx, &bnd, x0).is_some_and(|rate| rate * h <= extrap_limit()) {
+            return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x, trap_run);
         }
     }
     let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
@@ -10170,11 +10185,18 @@ fn attempt_trbdf2_extrapolated(
     ic_ctx: &IcStampCtx,
     t0: f64,
     coarse_x: Option<&mut Vec<f64>>,
+    trap_run: bool,
 ) -> Result<(StepResult, f64, Option<StepResult>, f64, f64), StepError> {
     let coarse = take_trbdf2(shape, live_params, h, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h)?;
     let mid = take_trbdf2(shape, live_params, h / 2.0, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h / 2.0)?;
     let fine = take_trbdf2(shape, live_params, h / 2.0, &mid.vc, &mid.x, &mid.i, newton_iters, ic_ctx, t0 + h)?;
-    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), true);
+    // FLOATSRC5: compared as the partition's own pair is (`trap_run`): the
+    // trapezoid route's (CAPERR4) is a trapezoid run's, exact mode's cell
+    // partition (`attempt_step`'s FLOATSRC4 block) is not, and held to the
+    // trapezoid's series-current check, its capacitors' near-zero currents
+    // against `ABS_CURRENT` (no TR-BDF2 rings), the 100 nF drain board
+    // stepped 897k times to 50 ms against 165 unextrapolated.
+    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), trap_run);
     // No ring is excused: a shorter step does shrink a TR-BDF2's error.
     let rest = rest.max(ringing);
     if let Some(c) = coarse_x {
@@ -12614,6 +12636,7 @@ impl crate::snapshot::HeapBytes for ExactCommit {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stamp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trap, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stages, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.extrap, w); }
         n
     }
 }
