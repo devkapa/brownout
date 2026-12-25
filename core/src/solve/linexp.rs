@@ -76,7 +76,12 @@ pub(super) fn qualifies(shape: &DynShape, ic_ctx: &IcStampCtx, n_states: usize) 
         return false;
     }
     let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
-    (!shape.inductors.is_empty() || !shape.coupled.is_empty())
+    // CAPF1: a capacitor-only partition reading a running sine takes the
+    // exact step too. The trapezoid held its voltage to W0 at four steps a
+    // period, but its current, `(v_s - v_c) / R` behind a large `R`, moved
+    // with where the host's frames cut the steps (board 93: 0.8 mV of `v_c`,
+    // 14 W0 of current, at frames of one period).
+    (!shape.inductors.is_empty() || !shape.coupled.is_empty() || sine_driven(shape, &ic_ctx.bnd, ic_ctx.ramps))
         && !shape.iterates()
         && shape.junctions.is_empty()
         && shape.kernels.is_none()
@@ -364,6 +369,12 @@ fn drive_over(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, t0: f64, t1
     } else {
         Some(Drive::Waves { sines, lines })
     }
+}
+
+/// Whether a boundary node of the partition follows a running sine.
+fn sine_driven(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>) -> bool {
+    let Some(ramps) = ramps.filter(|r| r.any_ramping()) else { return false };
+    boundary_nodes(shape, bnd).into_iter().any(|node| ramps.ramping.get(node).copied().unwrap_or(false) && ramps.sine_term(node).is_some())
 }
 
 /// How far from `t0` the boundary's running ramps stay straight: the
