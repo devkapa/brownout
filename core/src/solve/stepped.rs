@@ -141,6 +141,13 @@ pub const CROSS_TOLERANCE_V: f64 = 1e-9;
 /// The bisection cap for iterative crossing refinement (this module's doc
 /// comment; spec D11).
 const CROSS_REFINE_MAX_ITERS: u32 = 40;
+/// POLL2: a board's read watch is landed once the bracket is this narrow,
+/// on its past side (`refine_crossing_h`): 1 ns, a sixtieth of the
+/// ATmega328P's 62.5 ns cycle at 16 MHz and an eighth of the RP2040's 8 ns
+/// at 125 MHz, the finest instant either board can tell an input change at
+/// (its pins are sampled once a clock). The level then flips for the board
+/// at most 1 ns after the solved voltage crosses its read level.
+const BOARD_CROSS_TIME_TOL: f64 = 1e-9;
 
 /// Backward Euler or trapezoidal (core/README.md's `INTEGRATION` option,
 /// load-time only).
@@ -8799,6 +8806,14 @@ impl SteppedSolver {
             let t0 = part.t;
             let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin);
             if let Some(crossing) = find_crossing(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env) {
+                // POLL2: a board's read watch (`refine_crossing_h`), with its distance past the threshold at the step's end.
+                let reader = part.watches[&crossing.local][crossing.watcher].0;
+                let board_d1 = if self.ics.iter().any(|(d, ic)| *d == reader.0 as usize && digital::power::is_board(ic)) {
+                    (part.watches[&crossing.local][crossing.watcher].1)(env.at(&accepted.x, t0 + h, None)).get(crossing.index).map(|th| (accepted.x[crossing.local] - th.value, half.as_ref().map(|m| &m.x[..])))
+                } else {
+                    None
+                };
+                let mut landing = None;
                 let refined_h = refine_crossing_h(
                     &part.shape,
                     live_params,
@@ -8813,6 +8828,8 @@ impl SteppedSolver {
                     &mut env,
                     &mut part.newton_iterations,
                     &ic_ctx,
+                    board_d1,
+                    &mut landing,
                 )?;
                 // A catch-up (`sync_partition`) reads each watch's threshold
                 // from the published rail, which it does not move, while its
@@ -8855,7 +8872,10 @@ impl SteppedSolver {
                 // every other committed step is (EDGE): one solve over `h`,
                 // the pair's coarse member, carries four times its error,
                 // and the crossing it lands is the edge's time.
-                let (m, end) = take_fine(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, t0).map_err(StepError::into_message)?;
+                let (m, end) = match landing.filter(|(at, _, _)| *at == h) {
+                    Some((_, m, end)) => (m, end),
+                    None => take_fine(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, t0).map_err(StepError::into_message)?,
+                };
                 accepted = end;
                 half = m;
             }
@@ -10827,9 +10847,98 @@ fn refine_crossing_h(
     env: &mut ThresholdEnv,
     newton_iters: &mut u64,
     ic_ctx: &IcStampCtx,
+    board: Option<(f64, Option<&[f64]>)>,
+    landing: &mut Option<(f64, Option<StepResult>, StepResult)>,
 ) -> Result<f64, String> {
     let thresholds = &watches[&crossing.local][crossing.watcher].1;
     let nudge = if crossing.rising { CROSS_TOLERANCE_V } else { -CROSS_TOLERANCE_V };
+    // POLL2 (release blocker 39): a board's read watch lands by regula falsi
+    // (Illinois), to the same tolerance as the bisection below. A board
+    // watches every input it can read (POLL1), so a waveform on a polled pin
+    // is refined at every crossing of its read level: bisection from the
+    // whole step took ~33 trial steps a crossing to reach 1 nV, eight times
+    // the wall time of the run before the watch. The read level is one
+    // smooth threshold (`thresholds_for`' board branch), so the secant
+    // through the bracket's ends lands it in a few trials. `board` is the
+    // distance past the threshold at the step's end (from `find_crossing`);
+    // a CC rail's two passes, and a step that ends within the tolerance of
+    // the threshold, keep the bisection.
+    // The first trial is the root of the parabola through the step's start,
+    // its half step (the step-doubled pair's middle) and its end, when that
+    // root lies inside the bracket; a trial only ever moves the bracket.
+    // The landing step is the last trial past the threshold, handed back
+    // (`landing`) so the caller does not solve it again.
+    if let Some((d1, half_x)) = board.filter(|_| env.rail.is_none()) {
+        let sign = if crossing.rising { 1.0 } else { -1.0 };
+        let th0 = thresholds(env.at(x0, t0, None)).get(crossing.index).copied();
+        let g_end = sign * d1 - CROSS_TOLERANCE_V;
+        if let Some(th0) = th0.filter(|_| g_end > 0.0) {
+            let (mut lo, mut g_lo) = (0.0f64, sign * (x0[crossing.local] - th0.value) - CROSS_TOLERANCE_V);
+            let (mut hi, mut g_hi) = (h, g_end);
+            // `g_lo`'s true value: the Illinois weight halves the other.
+            let mut g_lo_true = g_lo;
+            let mut best_h = h;
+            let mut side = 0i8;
+            let mut first = half_x.and_then(|xm| {
+                let th = thresholds(env.at(xm, t0 + 0.5 * h, None)).get(crossing.index).copied()?;
+                let gm = sign * (xm[crossing.local] - th.value) - CROSS_TOLERANCE_V;
+                // g(u) = a u^2 + b u + g_lo on u in [0, 1].
+                let (a, b) = (2.0 * g_hi + 2.0 * g_lo - 4.0 * gm, 4.0 * gm - g_hi - 3.0 * g_lo);
+                let u = if a.abs() < 1e-300 {
+                    -g_lo / b
+                } else {
+                    let disc = b * b - 4.0 * a * g_lo;
+                    if disc < 0.0 {
+                        return None;
+                    }
+                    let q = -0.5 * (b + b.signum() * disc.sqrt());
+                    [q / a, g_lo / q].into_iter().filter(|u| u.is_finite() && *u > 0.0 && *u < 1.0).reduce(f64::min)?
+                };
+                (u.is_finite() && u > 1e-3 && u < 1.0 - 1e-3).then_some(u * h)
+            });
+            for _ in 0..CROSS_REFINE_MAX_ITERS {
+                if hi - lo <= BOARD_CROSS_TIME_TOL {
+                    break;
+                }
+                let mid = first.take().unwrap_or_else(|| lo + (-g_lo / (g_hi - g_lo)).clamp(1e-3, 1.0 - 1e-3) * (hi - lo));
+                if !(mid > lo && mid < hi) {
+                    break;
+                }
+                let (m, trial) = match take_fine(shape, live_params, mid, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0) {
+                    Ok(pair) => pair,
+                    Err(StepError::NoConverge) => return Ok(best_h),
+                    Err(StepError::Failed(message)) => return Err(message),
+                };
+                let Some(threshold) = thresholds(env.at(&trial.x, t0 + mid, None)).get(crossing.index).copied() else {
+                    return Ok(best_h);
+                };
+                let g = sign * (trial.x[crossing.local] - threshold.value) - CROSS_TOLERANCE_V;
+                if g >= 0.0 {
+                    (hi, g_hi, best_h) = (mid, g, mid);
+                    *landing = Some((mid, m, trial));
+                    // Past, and by the secant from the bracket's near end
+                    // within the time tolerance of the crossing: landed.
+                    if g * (mid - lo) <= BOARD_CROSS_TIME_TOL * (g - g_lo_true) {
+                        return Ok(mid);
+                    }
+                    if side == 1 {
+                        g_lo *= 0.5;
+                    }
+                    side = 1;
+                } else {
+                    (lo, g_lo, g_lo_true) = (mid, g, g);
+                    if side == -1 {
+                        g_hi *= 0.5;
+                    }
+                    side = -1;
+                }
+                if g.abs() < CROSS_TOLERANCE_V {
+                    return Ok(mid);
+                }
+            }
+            return Ok(best_h);
+        }
+    }
     // On a CC rail each trial's own rail first; a start the published rail
     // does not describe (an edge moved it, and the step's own rail at `h ->
     // 0` lies elsewhere: cold 674 tpl 4, 7.8 V published against a CC
