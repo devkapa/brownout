@@ -1,0 +1,375 @@
+/**
+ * CFGATE1 (release blocker 50): RC and RL tails whose answer is known in closed form, written here from first
+ * principles (component values below, model resistances cited). The gate (closedform.gate.ts) runs each on the core
+ * under `engine: "auto"` at 1 ms, 1/60 s and whole-run frames and holds the readings to these forms; the classic
+ * comparison (scripts/core-closedform-classic.ts) runs the same cases on both engines.
+ *
+ * Model figures the closed forms use:
+ * - An MCU board pin drives through GATE_R_OUT = 50 ohm (core/src/digital/power.rs:50, used at :384-385 when the
+ *   record has no io_max; the kernel test core/src/mcu/avr/kernel_tests.rs:159 reads 5 * 1000 / 1050 into 1 kohm).
+ * - A logic IC's output drives through vs / (4 io_max) clamped to [50, 1000] ohm (power.rs:384): the 74HC04's io_max
+ *   is 25 mA (src/parts/default-parts.json, TI SCLS078H), so 5 / 0.1 = 50 ohm at 5 V.
+ * - A closed switch is 1 mohm (src/sim/engine/devices/passives.ts switchModel, `0.001`).
+ * - The 74HC14's VT+ is 2.7 V at VCC 5 V (default-parts.json `v_t_plus`, scaled with supply; core/src/digital/power.rs
+ *   thresholds_for). Delays: 74HC04 9 ns, 74HC14 12 ns (src/parts/datasheet-delays.ts, TI SCLS078H / SCLS085L).
+ * - The Uno's ATmega328P runs its cycle 0 at AVR_START_UP_CYCLES = 1,056,398 cycles of 16 MHz after power-up
+ *   (src/sim/engine/arduino.ts:121, core/src/mcu/avr/host.rs:82). A pin edge is at the cycle its SBI/CBI writes
+ *   (core/src/mcu/avr/instr.rs:755: the write precedes the instruction's second cycle; board.rs:352 stamps
+ *   `ev.cycle`); the kernel drives the pin at that cycle / 16 MHz (kernel_tests.rs:144).
+ */
+import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
+import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+
+type Component = SimCircuit["components"][number];
+type Wire = SimCircuit["wires"][number];
+
+const part = (id: string, kind: string, pins: string[], params: Component["params"] = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
+const wire = (a: string, ap: string, b: string, bp: string): Wire => ({ from_component: a, from_pin: ap, to_component: b, to_pin: bp });
+
+export const GATE_R_OUT = 50;
+export const R_SWITCH = 0.001;
+const CLOCK_HZ = 16e6;
+const AVR_START_UP_CYCLES = 1_056_398;
+const HC_PINS = ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"];
+const HC04_TPD = 9e-9;
+const HC14_TPD = 12e-9;
+const HC14_VT_PLUS = 2.7;
+
+/** A reading the closed form predicts: a net voltage (component pin) or an element current (into its first pin). */
+export interface Probe {
+  readonly label: string;
+  readonly t: number;
+  readonly v: readonly { readonly at: readonly [string, string]; readonly ref: number }[];
+  readonly i: readonly { readonly el: string; readonly ref: number }[];
+}
+
+export interface Crossing {
+  /** The digital slot that flips (`u/1y`) and the output net the classic comparison watches instead. */
+  readonly slot: string;
+  readonly outNet: readonly [string, string];
+  /** The output's level after the flip (0 or 1) and the time the closed form puts the flip at (crossing + tpd). */
+  readonly to: 0 | 1;
+  readonly t: number;
+  readonly tpd: number;
+  /** Tolerance in seconds (see crossingTol). */
+  readonly tol: number;
+}
+
+export interface ClosedFormCase {
+  readonly id: string;
+  readonly circuit: SimCircuit;
+  /** A switch the host flips at `t` (a frame end in every frame size). */
+  readonly flip?: { readonly t: number; readonly component: string; readonly closed: 0 | 1 };
+  readonly tau: number;
+  /** Where the judged tail starts (the edge) and ends (5 tau, of the slowest mode). */
+  readonly tail: readonly [number, number];
+  readonly probes: readonly Probe[];
+  readonly crossing?: Crossing;
+  /** The closed form at any t in the tail, for the classic comparison's dense check (same keys as the probes). */
+  readonly at: (t: number) => { v: Record<string, number>; i: Record<string, number> };
+}
+
+/** W0 (R172): 100 uV + 1e-3|v|; 1 nA + 1e-3|i|. */
+export const w0V = (ref: number): number => 100e-6 + 1e-3 * Math.abs(ref);
+export const w0I = (ref: number): number => 1e-9 + 1e-3 * Math.abs(ref);
+
+/**
+ * The crossing-time tolerance: the time the closed form takes to move one W0 at the threshold,
+ * W0_V(Vth) / |dv/dt|, and at least 1 ns. A reading held to W0 in volts cannot pin a crossing tighter than that, so
+ * this is W0 restated in time; the 1 ns floor is the trace's resolution for a step input (an edge at a switch flip).
+ */
+export const crossingTol = (vth: number, slope: number): number => Math.max(1e-9, w0V(vth) / Math.abs(slope));
+
+const K = [0.1, 1, 3, 5];
+
+/** A first-order tail: x(t) = xInf + (x0 - xInf) e^{-(t - t0)/tau}, piecewise over levels. */
+interface Segment { readonly t0: number; readonly x0: number; readonly xInf: number; readonly tau: number }
+function piecewise(segments: readonly Segment[]): (t: number) => number {
+  return (t) => {
+    let s = segments[0]!;
+    for (const seg of segments) if (seg.t0 <= t) s = seg;
+    return t < s.t0 ? s.x0 : s.xInf + (s.x0 - s.xInf) * Math.exp(-(t - s.t0) / s.tau);
+  };
+}
+function chain(edges: readonly { t: number; xInf: number; tau: number }[], x0 = 0): Segment[] {
+  const out: Segment[] = [];
+  let x = x0;
+  for (const e of edges) {
+    if (out.length) {
+      const p = out[out.length - 1]!;
+      x = p.xInf + (p.x0 - p.xInf) * Math.exp(-(e.t - p.t0) / p.tau);
+    }
+    out.push({ t0: e.t, x0: x, xInf: e.xInf, tau: e.tau });
+  }
+  return out;
+}
+
+// ─── Uno D8 (PORTB0) ──────────────────────────────────────────────────────────
+
+/**
+ * Intel HEX for: DDRB0 = 1, then each segment's SBI/CBI PORTB0 and a busy wait of `waitUs` (L = 4 waitUs loops of
+ * SBIW + BRNE, 4 cycles each, the last 3), then a halt loop. Returns the edges' times under `auto` (start-up first).
+ */
+function unoProgram(segments: readonly { level: 0 | 1; waitUs: number }[]): { hex: string; edges: { t: number; level: 0 | 1 }[] } {
+  const words = [0xe001, 0xb904]; // ldi r16, 1 (1 cycle); out DDRB, r16 (1 cycle)
+  let cycle = 2;
+  const edges: { t: number; level: 0 | 1 }[] = [];
+  for (const { level, waitUs } of segments) {
+    words.push(level ? 0x9a28 : 0x9828); // sbi / cbi PORTB, 0: writes at its first cycle, 2 cycles
+    edges.push({ t: (AVR_START_UP_CYCLES + cycle) / CLOCK_HZ, level });
+    cycle += 2;
+    if (waitUs > 0) {
+      const loops = waitUs * 4;
+      if (loops > 0xffff) throw new Error("unoProgram: wait too long for a 16-bit loop");
+      words.push(0xe000 | ((loops & 0xf0) << 4) | 0x80 | (loops & 0xf), 0xe000 | ((loops >> 4) & 0xf00) | 0x90 | ((loops >> 8) & 0xf));
+      words.push(0x9701, 0xf7f1); // sbiw r24, 1; brne back
+      cycle += 2 + 4 * loops - 1;
+    }
+  }
+  words.push(0xcfff);
+  const bytes = words.flatMap((w) => [w & 0xff, w >> 8]);
+  const lines: string[] = [];
+  for (let at = 0; at < bytes.length; at += 16) {
+    const data = bytes.slice(at, at + 16);
+    const record = [data.length, at >> 8, at & 0xff, 0, ...data];
+    lines.push(":" + [...record, -record.reduce((s, b) => s + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(""));
+  }
+  return { hex: [...lines, ":00000001FF", ""].join("\n"), edges };
+}
+
+const R_PD = 10e3;
+const par = (a: number, b: number) => (a * b) / (a + b);
+/**
+ * The Thevenin source D8 and its 10k pull-down present, high and low. From the ideal 5 V the high level is 5 V
+ * behind GATE_R_OUT. On USB the 5V rail is the 5 V source behind host + FET 0.27 ohm and F1 0.15 ohm (cold), loaded
+ * by the board's idle resistor 5 / 0.045 A (src/core/compile/boards.ts:54-58, :151), so high is that rail's
+ * Thevenin behind GATE_R_OUT more. Low is ground behind GATE_R_OUT either way.
+ */
+function pinThevenin(usb: boolean): { high: { v: number; r: number }; low: { v: number; r: number } } {
+  const rs = 0.27 + 0.15, ri = 5 / 0.045;
+  const [v5, r5] = usb ? [(5 * ri) / (ri + rs), par(rs, ri)] : [5, 0];
+  const rh = r5 + GATE_R_OUT;
+  return { high: { v: (v5 * R_PD) / (R_PD + rh), r: par(rh, R_PD) }, low: { v: 0, r: par(GATE_R_OUT, R_PD) } };
+}
+const R_TH = par(GATE_R_OUT, R_PD);
+
+/**
+ * The Uno from an ideal 5 V source on its 5V pin, USB off: on USB the board's rail sits behind 0.42 ohm and its idle
+ * load (src/core/compile/boards.ts UNO_USB_HOST_FET_R, UNO_USB_PTC), which a 90 mA pin edge sags by about 0.4 %, so
+ * the pin's high level would not be the closed form's 5 V.
+ */
+function unoBoard(hex: string, usb: boolean, load: Component[], loadWires: Wire[]): SimCircuit {
+  const supply = usb ? [] : [part("vs", "voltage_source", ["p", "n"], { voltage: 5 }), part("g", "ground", ["gnd"])];
+  const supplyWires = usb ? [] : [wire("vs", "p", "uno", "5v"), wire("vs", "n", "uno", "gnd"), wire("g", "gnd", "uno", "gnd")];
+  return {
+    components: [
+      part("uno", "arduino_uno", cloneArduinoUnoPins().map(({ id }) => id), { vcc: 5, hex, usb_power: usb ? 1 : 0 }),
+      ...supply,
+      part("pd", "resistor", ["a", "b"], { resistance: R_PD }),
+      ...load,
+    ],
+    wires: [...supplyWires, wire("uno", "d8", "pd", "a"), wire("uno", "gnd", "pd", "b"), ...loadWires],
+  };
+}
+
+function probesFor(edgeT: number, tau: number, until: number, name: string, ref: (t: number) => Omit<Probe, "label" | "t">): Probe[] {
+  return K.filter((k) => edgeT + k * tau < until).map((k) => ({ label: `${name}+${k}tau`, t: edgeT + k * tau, ...ref(edgeT + k * tau) }));
+}
+
+/** RC on D8 (10k pull-down, C to ground): high for `highUs`, then low. tau = (50 || 10k) C low (the nominal tau). */
+function pinRc(id: string, tau: number, highUs: number, usb = false): ClosedFormCase {
+  const C = tau / R_TH;
+  const th = pinThevenin(usb);
+  const { hex, edges } = unoProgram([{ level: 1, waitUs: highUs }, { level: 0, waitUs: 0 }]);
+  const src = (t: number) => (t >= edges[1]!.t || t < edges[0]!.t ? th.low : th.high);
+  const v = piecewise(chain(edges.map((e) => { const s = e.level ? th.high : th.low; return { t: e.t, xInf: s.v, tau: s.r * C }; })));
+  const i = (t: number) => (src(t).v - v(t)) / src(t).r;
+  const at = (t: number) => ({ v: { "c.a": v(t) }, i: { c: i(t) } });
+  const ref = (t: number) => ({ v: [{ at: ["c", "a"] as const, ref: v(t) }], i: [{ el: "c", ref: i(t) }] });
+  const fall = edges[1]!.t;
+  return {
+    id,
+    circuit: unoBoard(hex, usb, [part("c", "capacitor", ["a", "b"], { capacitance: C })], [wire("uno", "d8", "c", "a"), wire("uno", "gnd", "c", "b")]),
+    tau,
+    tail: [fall, fall + 5 * tau],
+    probes: [...probesFor(edges[0]!.t, tau, fall, "rise", ref), ...probesFor(fall, tau, Infinity, "fall", ref)],
+    at,
+  };
+}
+
+/** RL on D8: L then 100 ohm to ground. tau = L / ((50 || 10k) + 100); the pin node reads V_TH - R_TH i. */
+function pinRl(id: string, tau: number, highUs: number): ClosedFormCase {
+  const R = 100;
+  const L = tau * (R_TH + R);
+  const { hex, edges } = unoProgram([{ level: 1, waitUs: highUs }, { level: 0, waitUs: 0 }]);
+  const V_TH = pinThevenin(false).high.v;
+  const i = piecewise(chain(edges.map((e) => ({ t: e.t, xInf: e.level ? V_TH / (R_TH + R) : 0, tau }))));
+  const level = (t: number) => (t >= edges[1]!.t ? 0 : t >= edges[0]!.t ? V_TH : 0);
+  const at = (t: number) => ({ v: { "uno.d8": level(t) - R_TH * i(t) }, i: { l: i(t) } });
+  const ref = (t: number) => ({ v: [{ at: ["uno", "d8"] as const, ref: level(t) - R_TH * i(t) }], i: [{ el: "l", ref: i(t) }] });
+  const fall = edges[1]!.t;
+  return {
+    id,
+    circuit: unoBoard(hex, false, [part("l", "inductor", ["a", "b"], { inductance: L }), part("r", "resistor", ["a", "b"], { resistance: R })], [
+      wire("uno", "d8", "l", "a"), wire("l", "b", "r", "a"), wire("r", "b", "uno", "gnd"),
+    ]),
+    tau,
+    tail: [fall, fall + 5 * tau],
+    probes: [...probesFor(edges[0]!.t, tau, fall, "rise", ref), ...probesFor(fall, tau, Infinity, "fall", ref)],
+    at,
+  };
+}
+
+// ─── An ideal 5 V source and a switch the host closes at t = 0 ────────────────
+
+const source = [part("v", "voltage_source", ["p", "n"], { voltage: 5 }), part("g", "ground", ["gnd"]), part("sw", "switch", ["a", "b"], { closed: 0 })];
+const sourceWires = [wire("g", "gnd", "v", "n"), wire("v", "p", "sw", "a")];
+
+/** 5 V, switch, R, C to ground; the switch closes at 0. v = 5 (1 - e^{-t/tau}), tau = (R + 1 mohm) C. */
+function switchRc(id: string, R: number, C: number): ClosedFormCase {
+  const tau = (R + R_SWITCH) * C;
+  const at = (t: number) => ({ v: { "c.a": 5 * (1 - Math.exp(-t / tau)) }, i: { c: (5 / (R + R_SWITCH)) * Math.exp(-t / tau) } });
+  return {
+    id,
+    circuit: {
+      components: [...source, part("r", "resistor", ["a", "b"], { resistance: R }), part("c", "capacitor", ["a", "b"], { capacitance: C })],
+      wires: [...sourceWires, wire("sw", "b", "r", "a"), wire("r", "b", "c", "a"), wire("c", "b", "v", "n")],
+    },
+    flip: { t: 0, component: "sw", closed: 1 },
+    tau,
+    tail: [0, 5 * tau],
+    probes: K.map((k) => { const a = at(k * tau); return { label: `close+${k}tau`, t: k * tau, v: [{ at: ["c", "a"], ref: a.v["c.a"]! }], i: [{ el: "c", ref: a.i.c! }] }; }),
+    at,
+  };
+}
+
+/** 5 V, switch, R, L to ground; closes at 0. i = 5/R' (1 - e^{-t/tau}), v_L = 5 e^{-t/tau}, tau = L / R'. */
+function switchRl(id: string, R: number, L: number): ClosedFormCase {
+  const Rt = R + R_SWITCH;
+  const tau = L / Rt;
+  const at = (t: number) => ({ v: { "l.a": 5 * Math.exp(-t / tau) }, i: { l: (5 / Rt) * (1 - Math.exp(-t / tau)) } });
+  return {
+    id,
+    circuit: {
+      components: [...source, part("r", "resistor", ["a", "b"], { resistance: R }), part("l", "inductor", ["a", "b"], { inductance: L })],
+      wires: [...sourceWires, wire("sw", "b", "r", "a"), wire("r", "b", "l", "a"), wire("l", "b", "v", "n")],
+    },
+    flip: { t: 0, component: "sw", closed: 1 },
+    tau,
+    tail: [0, 5 * tau],
+    probes: K.map((k) => { const a = at(k * tau); return { label: `close+${k}tau`, t: k * tau, v: [{ at: ["l", "a"], ref: a.v["l.a"]! }], i: [{ el: "l", ref: a.i.l! }] }; }),
+    at,
+  };
+}
+
+/**
+ * 5 V, switch, R1 to node 1 (C1 to ground), R2 to node 2 (C2 to ground); closes at 0, both capacitors empty.
+ * dx/dt = A x + b with x = (v1, v2), A = [[-(g1+g2)/C1, g2/C1], [g2/C2, -g2/C2]], g1 = 1/(R1 + 1 mohm), g2 = 1/R2.
+ * The steady state is (5, 5); x(t) = 5 + sum_k c_k e^{lambda_k t} u_k over A's eigenpairs (real, distinct: A is
+ * similar to a symmetric matrix), with c from x(0) = 0. Currents: i1 = C1 dv1/dt, i2 = C2 dv2/dt.
+ */
+function switch2c(id: string, R1: number, C1: number, R2: number, C2: number): ClosedFormCase {
+  const g1 = 1 / (R1 + R_SWITCH), g2 = 1 / R2;
+  const a = -(g1 + g2) / C1, b = g2 / C1, c = g2 / C2, d = -g2 / C2;
+  const tr = a + d, det = a * d - b * c, disc = Math.sqrt((tr * tr) / 4 - det);
+  const lam = [tr / 2 + disc, tr / 2 - disc];
+  // Eigenvector for lambda: (b, lambda - a). Solve c1 u1 + c2 u2 = -(5, 5).
+  const u = lam.map((l) => [b, l - a] as const);
+  const D = u[0]![0] * u[1]![1] - u[1]![0] * u[0]![1];
+  const k1 = (-5 * u[1]![1] + 5 * u[1]![0]) / D;
+  const k2 = (-5 * u[0]![0] + 5 * u[0]![1]) / D;
+  const kk = [k1, k2];
+  const x = (t: number, j: 0 | 1) => 5 + kk[0]! * Math.exp(lam[0]! * t) * u[0]![j] + kk[1]! * Math.exp(lam[1]! * t) * u[1]![j];
+  const dx = (t: number, j: 0 | 1) => kk[0]! * lam[0]! * Math.exp(lam[0]! * t) * u[0]![j] + kk[1]! * lam[1]! * Math.exp(lam[1]! * t) * u[1]![j];
+  const tau = -1 / lam[0]!; // the slow mode
+  const at = (t: number) => ({ v: { "c1.a": x(t, 0), "c2.a": x(t, 1) }, i: { c1: C1 * dx(t, 0), c2: C2 * dx(t, 1) } });
+  return {
+    id,
+    circuit: {
+      components: [...source, part("r1", "resistor", ["a", "b"], { resistance: R1 }), part("c1", "capacitor", ["a", "b"], { capacitance: C1 }),
+        part("r2", "resistor", ["a", "b"], { resistance: R2 }), part("c2", "capacitor", ["a", "b"], { capacitance: C2 })],
+      wires: [...sourceWires, wire("sw", "b", "r1", "a"), wire("r1", "b", "c1", "a"), wire("c1", "b", "v", "n"),
+        wire("c1", "a", "r2", "a"), wire("r2", "b", "c2", "a"), wire("c2", "b", "v", "n")],
+    },
+    flip: { t: 0, component: "sw", closed: 1 },
+    tau,
+    tail: [0, 5 * tau],
+    probes: K.map((k) => {
+      const r = at(k * tau);
+      return { label: `close+${k}tau`, t: k * tau, v: [{ at: ["c1", "a"], ref: r.v["c1.a"]! }, { at: ["c2", "a"], ref: r.v["c2.a"]! }], i: [{ el: "c1", ref: r.i.c1! }, { el: "c2", ref: r.i.c2! }] };
+    }),
+    at,
+  };
+}
+
+// ─── Logic ICs ────────────────────────────────────────────────────────────────
+
+/** A 74HC from the 5 V source, every unused input grounded. */
+function hcPart(kind: string): { comp: Component; wires: Wire[] } {
+  return {
+    comp: part("u", kind, HC_PINS, { vcc: 5 }),
+    wires: [wire("u", "vcc", "v", "p"), wire("u", "gnd", "v", "n"), ...["2a", "3a", "4a", "5a", "6a"].map((p) => wire("u", p, "v", "n"))],
+  };
+}
+
+/**
+ * RC behind a 74HC04 output: 1a on the switch (10k to ground), 1y through 1k into 1 uF. The switch starts open, so
+ * 1y is high from the load and charges the cap for 50 ms (47.6 tau); the host closes the switch at 50 ms and 1y
+ * falls 9 ns later: v = V0 e^{-(t - te)/tau}, tau = (50 + 1000) C, V0 = 5 (1 - e^{-te/tau}).
+ */
+function hc04Rc(id: string): ClosedFormCase {
+  const R = 1000, C = 1e-6, Rt = 50 + R, tau = Rt * C, tf = 0.05, te = tf + HC04_TPD;
+  const v0 = 5 * (1 - Math.exp(-te / tau));
+  const v = (t: number) => (t < te ? 5 * (1 - Math.exp(-t / tau)) : v0 * Math.exp(-(t - te) / tau));
+  const i = (t: number) => (t < te ? (5 - v(t)) / Rt : -v(t) / Rt);
+  const hc = hcPart("74hc04");
+  const at = (t: number) => ({ v: { "c.a": v(t) }, i: { c: i(t) } });
+  return {
+    id,
+    circuit: {
+      components: [...source, part("pd", "resistor", ["a", "b"], { resistance: 10e3 }), hc.comp, part("r", "resistor", ["a", "b"], { resistance: R }), part("c", "capacitor", ["a", "b"], { capacitance: C })],
+      wires: [...sourceWires, ...hc.wires, wire("sw", "b", "u", "1a"), wire("pd", "a", "u", "1a"), wire("pd", "b", "v", "n"), wire("u", "1y", "r", "a"), wire("r", "b", "c", "a"), wire("c", "b", "v", "n")],
+    },
+    flip: { t: tf, component: "sw", closed: 1 },
+    tau,
+    tail: [te, te + 5 * tau],
+    probes: K.map((k) => ({ label: `fall+${k}tau`, t: te + k * tau, v: [{ at: ["c", "a"], ref: v(te + k * tau) }], i: [{ el: "c", ref: i(te + k * tau) }] })),
+    crossing: { slot: "u/1y", outNet: ["u", "1y"], to: 0, t: te, tpd: HC04_TPD, tol: 1e-9 },
+    at,
+  };
+}
+
+/**
+ * RC into a 74HC14 input: 5 V, switch, 1k, 1 uF; 1a on the cap. v = 5 (1 - e^{-t/tau}) crosses VT+ = 2.7 V at
+ * t_c = tau ln(5 / (5 - 2.7)); 1y falls at t_c + 12 ns. A CMOS input draws nothing, so the tail is switchRc's.
+ */
+function hc14Threshold(id: string): ClosedFormCase {
+  const base = switchRc(id, 1000, 1e-6);
+  const hc = hcPart("74hc14");
+  const tc = base.tau * Math.log(5 / (5 - HC14_VT_PLUS));
+  const slope = ((5 - HC14_VT_PLUS) / base.tau);
+  return {
+    ...base,
+    circuit: { components: [...base.circuit.components, hc.comp], wires: [...base.circuit.wires, ...hc.wires, wire("c", "a", "u", "1a")] },
+    crossing: { slot: "u/1y", outNet: ["u", "1y"], to: 0, t: tc + HC14_TPD, tpd: HC14_TPD, tol: crossingTol(HC14_VT_PLUS, slope) },
+  };
+}
+
+export const CLOSED_FORM_CASES: readonly ClosedFormCase[] = [
+  pinRc("pin-rc-10us", 10e-6, 100),
+  pinRc("pin-rc-50us", 50e-6, 500),
+  pinRc("pin-rc-1ms", 1e-3, 10_000),
+  pinRc("pin-rc-20ms", 20e-3, 16_000),
+  pinRc("pin-rc-10us-usb", 10e-6, 100, true),
+  pinRc("pin-rc-50us-usb", 50e-6, 500, true),
+  pinRc("pin-rc-1ms-usb", 1e-3, 10_000, true),
+  pinRc("pin-rc-20ms-usb", 20e-3, 16_000, true),
+  pinRl("pin-rl-50us", 50e-6, 500),
+  switchRc("switch-rc-10us", 100, 0.1e-6),
+  switchRc("switch-rc-1ms", 1000, 1e-6),
+  switchRl("switch-rl-100us", 100, 10e-3),
+  switch2c("switch-2c-distinct", 1000, 1e-6, 1000, 0.1e-6),
+  switch2c("switch-2c-equal", 1000, 1e-6, 10e3, 0.1e-6),
+  hc04Rc("hc04-rc-1.05ms"),
+  hc14Threshold("hc14-threshold-1ms"),
+];
