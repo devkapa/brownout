@@ -356,6 +356,8 @@ impl AvrBoard {
                         let len = self.cpu.prog.len() as u64;
                         self.cpu.pc = ((self.cpu.pc as u64 + k) % len) as i32;
                         self.cpu.cycles += k;
+                        // AVRCYC2: the first NOP's tick ends an SEI/RETI hold.
+                        self.cpu.irq_hold = false;
                         continue;
                     }
                 }

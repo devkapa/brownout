@@ -3,7 +3,8 @@
 //! never read back from the port. The places where avr8js 0.21.0 departs
 //! from the manual are named "reference quirk": those tests pin the
 //! reference's behaviour because the lock-step gate demands it, and say what
-//! the manual would give.
+//! the manual would give. AVRCYC2 (blocker 54) moved CBI, the interrupt
+//! response and the SEI/RETI one-instruction rule to the manual.
 
 use super::cpu::{Cpu, ADDR_EIND, ADDR_RAMPZ, ADDR_SREG};
 use super::instr::{avr_instruction, decode, Op};
@@ -1266,23 +1267,6 @@ fn reference_quirk_sbiw_writes_h() {
 }
 
 #[test]
-fn reference_quirk_interrupt_costs_two_cycles_and_follows_sei_at_once() {
-    // The manual: four cycles of response, and the instruction after SEI runs
-    // before any interrupt is taken. The reference takes it on the next tick.
-    let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
-    cpu.set_sp(0x08ff);
-    cpu.data[0x6e] = 1;
-    cpu.set_interrupt_flag(irq(0x20));
-    std::rc::Rc::make_mut(&mut cpu.prog)[0] = 0x9478; // SEI
-    cpu.pc = 0;
-    avr_instruction(&mut cpu);
-    let c = cpu.cycles;
-    cpu.tick();
-    assert_eq!(cpu.pc, 0x20, "taken right after SEI");
-    assert_eq!(cpu.cycles - c, 4, "four cycles (7810D section 6.7.1 p.15)");
-}
-
-#[test]
 fn reference_quirk_out_of_range_data_reads_zero_and_writes_vanish() {
     // JavaScript reads `undefined` past the end of the data array (which then
     // stores as 0 or turns a program counter into NaN); the port reads 0.
@@ -1389,4 +1373,79 @@ fn isr_cost_closed_form() {
     assert_eq!(cpu.cycles - start, 98, "vector to the end of RETI");
     assert_eq!(steps, 1 + 9 + 2 + 5 + 3 + 1 + 3 + 5 + 4 + 3 + 4 + 9 + 1 + 1, "instructions on the path");
     assert_eq!(cpu.data[0x010a], 3, "fract advanced by FRACT_INC");
+}
+
+#[test]
+fn instruction_after_sei_runs_before_a_pending_interrupt() {
+    // DS40002198A section 5.104.1 p.124 and 7810D section 6.7 p.15: "The
+    // instruction following SEI will be executed before any pending
+    // interrupts."
+    let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
+    cpu.set_sp(0x08ff);
+    cpu.data[0x6e] = 1;
+    cpu.set_interrupt_flag(irq(0x20));
+    let prog = std::rc::Rc::make_mut(&mut cpu.prog);
+    prog[0x100] = 0x9478; // SEI
+    prog[0x101] = 0xe05a; // LDI r21, 0x0a
+    prog[0x102] = 0x0000; // NOP
+    cpu.pc = 0x100;
+    avr_instruction(&mut cpu);
+    cpu.tick();
+    assert_eq!(cpu.pc, 0x101, "not taken straight after SEI");
+    avr_instruction(&mut cpu);
+    assert_eq!(cpu.data[21], 0x0a, "the instruction after SEI ran");
+    cpu.tick();
+    assert_eq!(cpu.pc, 0x20, "taken after the instruction that follows SEI");
+    assert_eq!(cpu.data[0x08ff], 0x02, "returns to the word after LDI");
+    assert_eq!(cpu.data[0x08fe], 0x01);
+
+    // SEI followed by CLI: CLI runs before the interrupt and "no interrupt
+    // will be executed after the CLI instruction" (7810D section 6.7 p.15),
+    // so it is never taken.
+    let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
+    cpu.set_sp(0x08ff);
+    cpu.data[0x6e] = 1;
+    cpu.set_interrupt_flag(irq(0x20));
+    let prog = std::rc::Rc::make_mut(&mut cpu.prog);
+    prog[0x100] = 0x9478; // SEI
+    prog[0x101] = 0x94f8; // CLI
+    cpu.pc = 0x100;
+    for _ in 0..2 {
+        avr_instruction(&mut cpu);
+        cpu.tick();
+    }
+    assert_eq!(cpu.pc, 0x102, "never taken");
+    assert_eq!(cpu.next_interrupt, 0x20, "still pending");
+}
+
+#[test]
+fn instruction_after_reti_runs_before_a_pending_interrupt() {
+    // 7810D section 6.7 p.15: "When the AVR exits from an interrupt, it will
+    // always return to the main program and execute one more instruction
+    // before any pending interrupt is served." RETI is 4 cycles (DS40002198A
+    // Table 5-89 p.110, AVRe 16-bit PC; 7810D section 6.7.1 p.16).
+    let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
+    cpu.set_sp(0x08ff);
+    cpu.data[0x6e] = 1;
+    let prog = std::rc::Rc::make_mut(&mut cpu.prog);
+    prog[0x20] = 0x9518; // RETI
+    prog[0x300] = 0xe05a; // LDI r21, 0x0a
+    cpu.pc = 0x300;
+    cpu.set_interrupt_flag(irq(0x20));
+    cpu.data[ADDR_SREG] = I;
+    cpu.tick();
+    assert_eq!(cpu.pc, 0x20);
+    // A second interrupt becomes pending inside the handler.
+    cpu.set_interrupt_flag(irq(0x20));
+    let c = cpu.cycles;
+    avr_instruction(&mut cpu); // RETI
+    assert_eq!(cpu.cycles - c, 4, "RETI is four cycles");
+    cpu.tick();
+    assert_eq!(cpu.pc, 0x300, "back in the main program, not re-entered");
+    avr_instruction(&mut cpu); // LDI
+    assert_eq!(cpu.data[21], 0x0a, "one main-program instruction ran");
+    cpu.tick();
+    assert_eq!(cpu.pc, 0x20, "then the pending interrupt is served");
+    assert_eq!(cpu.data[0x08ff], 0x01, "returning past the LDI");
+    assert_eq!(cpu.data[0x08fe], 0x03);
 }

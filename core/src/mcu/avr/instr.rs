@@ -14,7 +14,6 @@
 //! - SBC, SBCI and CPC lose Z when the byte result is 0 only because of the
 //!   borrow (0 - 0xff - 1: the reference tests the unwrapped difference);
 //! - SBIW writes H (the manual leaves it alone);
-//! - an interrupt is taken on the instruction after SEI (the manual says two).
 
 use super::cpu::{Cpu, ADDR_EIND, ADDR_RAMPZ, ADDR_SREG};
 
@@ -322,7 +321,11 @@ pub fn avr_instruction(cpu: &mut Cpu) {
             }
         }
         Op::Bset => {
-            cpu.data[sr] |= 1u8 << ((o & 0x70) >> 4);
+            let s = (o & 0x70) >> 4;
+            cpu.data[sr] |= 1u8 << s;
+            if s == 7 {
+                cpu.irq_hold = true; // SEI
+            }
         }
         Op::Bst => {
             let d = cpu.data[dd(o)];
@@ -724,6 +727,7 @@ pub fn avr_instruction(cpu: &mut Cpu) {
             cpu.cycles += if cpu.pc22_bits { 4 } else { 3 };
             if op == Op::Reti {
                 cpu.data[sr] |= 0x80;
+                cpu.irq_hold = true;
             }
         }
         Op::Rjmp => {
