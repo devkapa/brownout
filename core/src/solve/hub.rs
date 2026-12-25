@@ -5686,6 +5686,13 @@ impl PartitionedSolver {
                 }
             }
         }
+        // FLOATSRC3 item 2: a floating source on the rail (it set the hub
+        // exact, `partition::classify_hub`) carries its branch current, the
+        // kernel's unknown, through the rail.
+        // Only where one is placed: `+ 0.0` would turn a -0.0 draw to +0.0.
+        if !self.kernels.floating_sources.is_empty() {
+            leaving += self.kernels.floating_current_from(node, v);
+        }
         leaving
     }
 }

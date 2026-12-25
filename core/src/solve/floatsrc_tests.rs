@@ -324,7 +324,6 @@ fn f10_a_floating_source_on_a_bench_supplys_rail_puts_the_hub_in_exact_mode() {
 }
 
 #[test]
-#[ignore = "FLOATSRC2 open item 2: in exact mode the rail holds CV past the limit (the hub's draw misses the branch current)"]
 fn f10_cc_a_floating_source_drawing_past_a_bench_supplys_limit_puts_it_in_cc() {
     // 300 ohm instead of 500 draws 5 + 23.3 mA > 20 mA: CC, the rail falls
     // to V/1000 + (V + 2)/300 = 20 mA, V = 3.0769 V. Today it reads 5 V.
@@ -334,4 +333,81 @@ fn f10_cc_a_floating_source_drawing_past_a_bench_supplys_limit_puts_it_in_cc() {
     let v = (0.02 - 2.0 / 300.0) / (1.0 / 1000.0 + 1.0 / 300.0);
     w0_v("CC rail", e.voltages()[1], v);
     w0_v("CC V(2)", e.voltages()[2], v + 2.0);
+}
+
+fn battery(ci: usize, pos: usize, neg: usize, e: f64, r: f64) -> Device {
+    use crate::kinds::battery_param as bp;
+    let mut params = vec![0.0; bp::COUNT];
+    params[bp::OCV_SCALE] = 1.0;
+    params[bp::R_BASE] = r;
+    params[bp::TEMP_FACTOR] = 1.0;
+    params[bp::DEP_A] = 0.5;
+    params[bp::DEP_P] = 2.0;
+    params[bp::DEP_K] = 0.05;
+    params[bp::CAPACITY_AH] = 1.0;
+    params[bp::SOC0] = 1.0;
+    dev(kinds::BATTERY_PACK, ci, &[pos, neg], params, vec![2.0, 0.0, 0.0, 1.0, e])
+}
+
+#[test]
+fn f10_bat_a_floating_source_on_a_cells_rail_is_billed_to_the_cell() {
+    // FLOATSRC3 item 2: a 5 V cell (0.1 ohm, 1 Ah, full) on node 1 with
+    // 1 kohm to the datum; the floating 2 V source from the rail (neg) to
+    // node 2, 500 ohm from 2 to the datum. The cell delivers I = V/1000 +
+    // (V + 2)/500, V = E - r I (closed form: V = (E - 2 r/500) / (1 + r/1000
+    // + r/500)); over 1 s it drains I t of its 3600 C. The rail held to W0,
+    // the cell's current to 1 nA + 1e-3 |I|, and its charge (1 - SoC) 3600 C
+    // to 1 nA t + 1e-3 of I t (W0 on the current, integrated). A guard:
+    // green on the base too (NOTES).
+    let (emf, r) = (5.0, 0.1);
+    let p = program(3, vec![battery(0, 1, 0, emf, r), resistor(1, 1, 0, 1000.0), vsrc(2, 2, 1, 2.0), resistor(3, 2, 0, 500.0)]);
+    let mut e = Engine::load(&p).unwrap();
+    let t = 1.0;
+    e.advance(t).unwrap();
+    let v = (emf - 2.0 * r / 500.0) / (1.0 + r / 1000.0 + r / 500.0);
+    let i = v / 1000.0 + (v + 2.0) / 500.0;
+    w0_v("rail", e.voltages()[1], v);
+    w0_v("V(2)", e.voltages()[2], v + 2.0);
+    w0_i("source elementI", e.currents()[2], -(v + 2.0) / 500.0);
+    w0_i("cell elementI", e.currents()[0], -i);
+    let drained = (1.0 - e.device_state(0).unwrap()[0]) * 3600.0;
+    assert!((drained - i * t).abs() <= 1e-9 * t + 1e-3 * i * t, "charge drained {drained:e} C, want {:e} C", i * t);
+}
+
+#[test]
+fn f10_bat_stepped_a_floating_source_charging_a_capacitor_from_a_cells_rail_is_billed_to_the_cell() {
+    // FLOATSRC3 item 2, the stepped partition: the cell (5 V, 0.1 ohm, 1 Ah)
+    // on node 1 with 1 kohm to the datum; the floating 2 V source from the
+    // rail (neg) to node 2; 500 ohm from 2 to node 3; 10 uF from 3 to the
+    // datum, empty at load. Closed form: the rail's Thevenin view is Vr =
+    // E 1000/(1000 + r), Rr = r 1000/(1000 + r); V(3) = (Vr + 2)(1 -
+    // exp(-t/tau)), tau = (500 + Rr) C; the rail V = Vr - Rr I_b, I_b =
+    // (Vr + 2 - V(3))/(500 + Rr); the cell's charge drained, the integral of
+    // (E - V)/r, is t E/(1000 + r) + 1000/(1000 + r) C V(3). Held at 1, 2 and
+    // 4 tau: the voltages to W0, the charge to 1 nA t + 1e-3 of itself. A
+    // guard: green on the base too (the cell bills the charge its partition
+    // moved through the rail terminal, BATRAIL7, not `exact_rail_draw`).
+    let (emf, r, c) = (5.0, 0.1, 10e-6);
+    let p = program(4, vec![battery(0, 1, 0, emf, r), resistor(1, 1, 0, 1000.0), vsrc(2, 2, 1, 2.0), resistor(3, 2, 3, 500.0), capacitor(4, 3, 0, c)]);
+    let mut e = Engine::load(&p).unwrap();
+    let (vr, rr) = (emf * 1000.0 / (1000.0 + r), r * 1000.0 / (1000.0 + r));
+    let tau = (500.0 + rr) * c;
+    for k in [1.0, 2.0, 4.0] {
+        let t = k * tau;
+        e.advance(t).unwrap();
+        let v3 = (vr + 2.0) * (1.0 - (-k).exp());
+        let ib = (vr + 2.0 - v3) / (500.0 + rr);
+        let v = vr - rr * ib;
+        w0_v(&format!("rail at {k} tau"), e.voltages()[1], v);
+        w0_v(&format!("V(2) at {k} tau"), e.voltages()[2], v + 2.0);
+        w0_v(&format!("V(3) at {k} tau"), e.voltages()[3], v3);
+        let want = t * emf / (1000.0 + r) + 1000.0 / (1000.0 + r) * c * v3;
+        let drained = (1.0 - e.device_state(0).unwrap()[0]) * 3600.0;
+        assert!((drained - want).abs() <= 1e-9 * t + 1e-3 * want, "charge drained at {k} tau: {drained:e} C, want {want:e} C");
+        // The source's current is not held to A0 here: the exact hub's
+        // stepped partition steps on its error estimate alone (no rate bound
+        // on a hub partition, `linear_trap_ok`), and V(3) at 2 tau sits
+        // 1.3e-3 V off (inside W0), so I_b, a small difference late in the
+        // charge, is 1.4e-3 relative off: FLOATSRC3 NOTES, open item.
+    }
 }

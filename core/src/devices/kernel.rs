@@ -2169,6 +2169,23 @@ impl KernelSet {
         ok
     }
 
+    /// FLOATSRC3 item 2: the current leaving node `node` into the floating
+    /// sources with a terminal on it, at the published voltages (a set placed
+    /// globally): each source's branch current `x` into its `pos`, out of its
+    /// `neg`. An exact hub's rail KCL counts it (`exact_rail_draw`).
+    pub(crate) fn floating_current_from(&self, node: usize, voltages: &[f64]) -> f64 {
+        use crate::devices::floating_source as fs;
+        let mut out = 0.0;
+        for p in self.floating_sources.iter() {
+            for t in [fs::POS, fs::NEG] {
+                if p.pins[t].node == node {
+                    out += p.terminal_current(t, voltages);
+                }
+            }
+        }
+        out
+    }
+
     /// FLOATSRC3 item 1: every floating source's tie as local indices
     /// `(pos, neg, x)` (`None`: a node the partition does not solve), for the
     /// rate bound's reduction (`stepped::fastest_rate_bound`): its branch row
