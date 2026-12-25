@@ -16,7 +16,9 @@
  * triangle (0 V at t = 0, 5 V at 0.5 ms) at 0.3 and 0.7 ms; the 125 Hz square is high in the first half of each 8 ms.
  *
  * Classic met every expectation here when probed (devolt ship-logs/intr/probe-6.summary), so it is no reference.
- * The core cases still wrong are `it.fails`, with the reason. D12's edge just before the attach makes the core give
+ * The tone on D7 into D2/D3 through 1k is the board's own output into its own watched pin; its expected interrupts
+ * add the tone vector's tail (TONE_TAIL). INTR3 fixed the core seeing it one edge late (devolt ship-logs/intr3/NOTES.md).
+ * D12's edge just before the attach makes the core give
  * the board every input's level there, which hides the stale-level first interrupt INTR1 found (a sketch with no
  * output edge before its attach: devolt ship-logs/intr/NOTES.md); this file pins the datasheet behaviour around it.
  */
@@ -104,6 +106,15 @@ function core(c: SimCircuit, T: number, frame: number, shape: Shape = "marker fi
 
 const T = AVR_START_UP_S + 0.025;
 const RESPONSE = 6e-6;
+/**
+ * INTR3 (release blocker 34 bug 3): the tone's edge is the `st Z, r24` of tone()'s TIMER2_COMPA vector (arduino:avr
+ * 1.8.7 Tone.cpp, toggle count -1), and with SREG-I clear in that vector the INT0/INT1 flag the edge sets waits for
+ * its RETI. From the store to the RETI's end, by the 7810D Instruction Set Summary (section 31, p.280-284): st 2, four
+ * lds 8, cp and three cpc 4, brge taken 2 (0 >= -1), 17 pop 34, out 1, reti 4 (as section 6.7.1, p.15): 55 cycles at
+ * 16 MHz. Section 6.7 (p.15) then runs one more main-program instruction (the idle loop's sbiw/breq, 2 cycles) before
+ * the response RESPONSE holds. Disassembly: devolt ship-logs/intr3/intr_attach.dis (__vector_7, 0x44e-0x4b4).
+ */
+const TONE_TAIL = 55 / 16e6;
 
 /** The input's crossings of 3.0 V in (from, to) with their direction; for the tone, the board's own D7 edges. */
 function edges(input: string, from: number, to: number, d7: number[]): { t: number; rising: boolean }[] {
@@ -129,11 +140,12 @@ function check(mode: Mode, input: string, s: Seen, what: string) {
   expect(s.attach, `${what}: attach marker`).toBeGreaterThan(AVR_START_UP_S);
   const all = edges(input, s.attach, T, s.d7);
   if (mode !== "LOW") {
-    const want = all.filter((e) => (mode === "CHANGE" || e.rising === (mode === "RISING")) && e.t < T - RESPONSE);
+    const want = all.filter((e) => (mode === "CHANGE" || e.rising === (mode === "RISING")) && e.t < T - RESPONSE - (input === "tone pin" ? TONE_TAIL : 0));
     expect(s.d13.map((t) => +(t * 1e3).toFixed(4)), `${what}: interrupts (ms) for the edges at ${want.map((e) => (e.t * 1e3).toFixed(4)).join(" ")}`).toHaveLength(want.length);
+    const tail = input === "tone pin" ? TONE_TAIL : 0;
     want.forEach((e, i) => {
       const d = s.d13[i]! - e.t;
-      expect(d >= 0 && d < RESPONSE, `${what}: interrupt ${i} at ${s.d13[i]} for the edge at ${e.t}`).toBe(true);
+      expect(d >= tail && d < tail + RESPONSE, `${what}: interrupt ${i} at ${s.d13[i]} for the edge at ${e.t}`).toBe(true);
     });
     return;
   }
@@ -156,12 +168,6 @@ function check(mode: Mode, input: string, s: Seen, what: string) {
   }
 }
 
-/** Core cases still wrong, with the reason (devolt ship-logs/intr/NOTES.md, ship-logs/intr2/NOTES.md). */
-function known(mode: Mode, input: string, shape: Shape = "marker first"): string | undefined {
-  if (input === "tone pin" && mode !== "LOW") return "the board's own output into its watched pin is seen one edge late";
-  return undefined;
-}
-
 beforeAll(async () => {
   await initCore();
 });
@@ -170,8 +176,7 @@ describe("attachInterrupt's first interrupt follows the ATmega328P datasheet on 
   for (const pin of ["d2", "d3"] as const) {
     for (const mode of MODES) {
       for (const input of ["past edge", "idle high", "idle low", "sine", "triangle", "tone pin"]) {
-        const reason = known(mode, input);
-        (reason ? it.fails : it)(`${pin} ${mode}, ${input}${reason ? ` (not yet: ${reason})` : ""}`, () => {
+        it(`${pin} ${mode}, ${input}`, () => {
           const c = circuit(mode, pin, input);
           for (const frame of [T, 1 / 60, 1e-3]) check(mode, input, core(c, T, frame), `${pin} ${mode} ${input}, frames of ${frame}`);
         });
@@ -198,8 +203,7 @@ describe("attachInterrupt's first interrupt with no output edge before the attac
       for (const mode of MODES) {
         for (const input of ["idle high", "sine", "triangle", "past edge"]) {
           if (mode === "LOW" && lowAtAttach(input)) continue;
-          const reason = known(mode, input, shape);
-          (reason ? it.fails : it)(`${shape}: ${pin} ${mode}, ${input}${reason ? ` (not yet: ${reason})` : ""}`, () => {
+          it(`${shape}: ${pin} ${mode}, ${input}`, () => {
             const c = circuit(mode, pin, input, shape);
             for (const frame of [T, 1 / 60, 1e-3]) check(mode, input, core(c, T, frame, shape), `${shape} ${pin} ${mode} ${input}, frames of ${frame}`);
           });

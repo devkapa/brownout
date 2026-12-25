@@ -621,7 +621,17 @@ impl BoardHost {
             }
             return;
         }
-        self.rewind_to(self.cycle_at(now), crossed);
+        // INTR3 (blocker 34 bug 3): never before the checkpoint. The board's
+        // own edge is queued at the cycle its store wrote the pin, but the
+        // board stands past that instruction when it next runs ahead, and the
+        // checkpoint is taken there; a crossing that edge makes on a watched
+        // pin (its own output into its own INT0 pin) comes at the edge's
+        // instant, before the checkpoint, and fell back to where the board
+        // stood, one run-ahead (the next edge) later. The checkpoint is the
+        // instruction boundary right after the store, where the AVR would
+        // first act on a flag the edge set inside it (7810D 6.7, p.15).
+        let floor = self.checkpoint.as_ref().map_or(0, |cp| cp.board.cpu.cycles);
+        self.rewind_to(self.cycle_at(now).max(floor), crossed);
         for pin in 0..BOARD_PINS {
             if crossed & (1 << pin) != 0 {
                 self.board.set_input(pin, level(pin));
