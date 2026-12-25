@@ -1,0 +1,189 @@
+{
+ "id": "sine-1k-74ls161-clk",
+ "components": [
+  {
+   "id": "vcc",
+   "kind": "voltage_source",
+   "pins": [
+    {
+     "id": "pos"
+    },
+    {
+     "id": "neg"
+    }
+   ],
+   "params": {
+    "voltage": 5
+   }
+  },
+  {
+   "id": "gen",
+   "kind": "signal_gen",
+   "pins": [
+    {
+     "id": "pos"
+    },
+    {
+     "id": "neg"
+    }
+   ],
+   "params": {
+    "frequency": 1000,
+    "amplitude": 2.5,
+    "offset": 2.5,
+    "rSource": 0,
+    "waveform": "sine"
+   }
+  },
+  {
+   "id": "rg",
+   "kind": "resistor",
+   "pins": [
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    }
+   ],
+   "params": {
+    "resistance": 1000
+   }
+  },
+  {
+   "id": "u",
+   "kind": "74ls161",
+   "pins": [
+    {
+     "id": "/clr"
+    },
+    {
+     "id": "clk"
+    },
+    {
+     "id": "a"
+    },
+    {
+     "id": "b"
+    },
+    {
+     "id": "c"
+    },
+    {
+     "id": "d"
+    },
+    {
+     "id": "enp"
+    },
+    {
+     "id": "gnd"
+    },
+    {
+     "id": "/load"
+    },
+    {
+     "id": "ent"
+    },
+    {
+     "id": "qd"
+    },
+    {
+     "id": "qc"
+    },
+    {
+     "id": "qb"
+    },
+    {
+     "id": "qa"
+    },
+    {
+     "id": "rco"
+    },
+    {
+     "id": "vcc"
+    }
+   ],
+   "params": {}
+  }
+ ],
+ "wires": [
+  {
+   "from_component": "gen",
+   "from_pin": "neg",
+   "to_component": "vcc",
+   "to_pin": "neg"
+  },
+  {
+   "from_component": "gen",
+   "from_pin": "pos",
+   "to_component": "rg",
+   "to_pin": "a"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "gnd",
+   "to_component": "vcc",
+   "to_pin": "neg"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "vcc",
+   "to_component": "vcc",
+   "to_pin": "pos"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "/clr",
+   "to_component": "vcc",
+   "to_pin": "pos"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "/load",
+   "to_component": "vcc",
+   "to_pin": "pos"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "enp",
+   "to_component": "vcc",
+   "to_pin": "pos"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "ent",
+   "to_component": "vcc",
+   "to_pin": "pos"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "a",
+   "to_component": "vcc",
+   "to_pin": "neg"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "b",
+   "to_component": "vcc",
+   "to_pin": "neg"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "c",
+   "to_component": "vcc",
+   "to_pin": "neg"
+  },
+  {
+   "from_component": "u",
+   "from_pin": "d",
+   "to_component": "vcc",
+   "to_pin": "neg"
+  },
+  {
+   "from_component": "rg",
+   "from_pin": "b",
+   "to_component": "u",
+   "to_pin": "clk"
+  }
+ ]
+}
