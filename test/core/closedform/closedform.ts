@@ -20,6 +20,8 @@ export interface RunResult {
   /** Core trace edges (core only). */
   readonly edges: readonly { t: number; key: string; value: number }[];
   readonly samples: readonly HeadlessSample[];
+  /** Net id of each `component.pin`. */
+  readonly nets: Record<string, string>;
 }
 
 export const frameLabel = (frameS: number | null): string => (frameS === null ? "whole" : frameS === 1 / 60 ? "1/60 s" : `${frameS * 1e3} ms`);
@@ -66,11 +68,15 @@ export function runCase(c: ClosedFormCase, engine: EngineName, frameS: number | 
   const route = runner.activeEngine === "core" ? "core" : `classic${runner.engineFallbackReasons.length ? ` (${runner.engineFallbackReasons.join(", ")})` : ""}`;
   // A reading keyed by component pin, so the closed form names nets the way cases.ts does.
   const netV: Record<string, number> = {};
+  const nets: Record<string, string> = {};
   for (const comp of c.circuit.components) for (const p of comp.pins) {
     const net = runner.netIdFor(comp.id, p.id);
-    if (net !== undefined) netV[`${comp.id}.${p.id}`] = s.netV[net]!;
+    if (net !== undefined) {
+      netV[`${comp.id}.${p.id}`] = s.netV[net]!;
+      nets[`${comp.id}.${p.id}`] = net;
+    }
   }
-  return { route, endT: s.simTime, netV, elementI: s.elementI, edges, samples };
+  return { route, endT: s.simTime, netV, elementI: s.elementI, edges, samples, nets };
 }
 
 export interface CfFinding {
