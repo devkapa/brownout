@@ -138,3 +138,137 @@ fn the_rail_solves_counted_on_the_battery_boards() {
         }
     }
 }
+
+/// BANDQ2 item 3 (ruling (b) item 6): where the line regime meets the coupled path or a stepped partition. A battery
+/// hub's regime is fixed by its topology for one load (a switch does not split a partition, and only a PSU's CC exit
+/// parks a stepped hub partition), so the regimes meet at an edit: the host's carrying reload at the engine's time,
+/// as a user's wire edit makes it. `on_rail` hangs a 10 kohm into 1 uF off the rail (a closed-form hub partition, the
+/// rail on its coupled path; with `force_stepped`, a stepped hub partition), else off ground (the hub has only its
+/// static 100 ohm load, the rail on its line). The OCV runs 4 V empty to 5 V full and the cell holds 100 uAh, so the
+/// rail falls about 0.14 V/s.
+fn regimes_meet(on_rail: bool, force_stepped: bool) -> Program {
+    let pin = |node: usize| PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 };
+    let cell = Device { kind: kinds::BATTERY_PACK, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![1.0, 1.0, 1.0, 0.0, 2.0, 0.05, 1e-4, 1.0, 0.0], blob: vec![2.0, 0.0, 4.0, 1.0, 5.0] };
+    let two = |kind: u32, ci: usize, a: usize, b: usize, params: Vec<f64>| Device { kind, component_index: ci, pins: vec![pin(a), pin(b)], params, blob: vec![] };
+    let mut p = Program {
+        carry: Vec::new(),
+        node_count: 3,
+        options: Default::default(),
+        digital_slot_count: 0,
+        channel_slot_count: 0,
+        devices: vec![cell, two(kinds::RESISTOR, 1, 1, 0, vec![100.0]), two(kinds::RESISTOR, 2, usize::from(on_rail), 2, vec![1e4]), two(kinds::CAPACITOR, 3, 2, 0, vec![1e-6, 0.0, 0.0])],
+    };
+    p.options.force_stepped = force_stepped;
+    p
+}
+
+/// The reference for [`regimes_meet`], engine-independent: the states are the SoC and the capacitor's voltage; the
+/// rail is algebraic in them, `(E(s) - u)/R = u/R_L + on (u - vc)/R_c`, `E(s) = 4 + s`, `ds/dt = -(E - u)/(R Q)`,
+/// `vc' = (on u - vc)/(R_c C)`, by RK4 at 0.1 us.
+struct MeetRef {
+    s: f64,
+    vc: f64,
+    t: f64,
+    on: bool,
+}
+
+impl MeetRef {
+    const R: f64 = 1.0;
+    const RL: f64 = 100.0;
+    const RC: f64 = 1e4;
+    const C: f64 = 1e-6;
+    const Q: f64 = 1e-4 * 3600.0;
+    fn rail(&self, s: f64, vc: f64) -> f64 {
+        let e = 4.0 + s;
+        if self.on {
+            (e / Self::R + vc / Self::RC) / (1.0 / Self::R + 1.0 / Self::RL + 1.0 / Self::RC)
+        } else {
+            e / (1.0 + Self::R / Self::RL)
+        }
+    }
+    fn f(&self, s: f64, vc: f64) -> (f64, f64) {
+        let u = self.rail(s, vc);
+        (-(4.0 + s - u) / (Self::R * Self::Q), ((if self.on { u } else { 0.0 }) - vc) / (Self::RC * Self::C))
+    }
+    fn run_to(&mut self, t_end: f64) {
+        while self.t < t_end - 1e-12 {
+            let h = 1e-7f64.min(t_end - self.t);
+            let (s, v) = (self.s, self.vc);
+            let k1 = self.f(s, v);
+            let k2 = self.f(s + 0.5 * h * k1.0, v + 0.5 * h * k1.1);
+            let k3 = self.f(s + 0.5 * h * k2.0, v + 0.5 * h * k2.1);
+            let k4 = self.f(s + h * k3.0, v + h * k3.1);
+            self.s += h / 6.0 * (k1.0 + 2.0 * k2.0 + 2.0 * k3.0 + k4.0);
+            self.vc += h / 6.0 * (k1.1 + 2.0 * k2.1 + 2.0 * k3.1 + k4.1);
+            self.t += h;
+        }
+    }
+    fn u(&self) -> f64 {
+        self.rail(self.s, self.vc)
+    }
+}
+
+/// BANDQ2 item 3: off the rail 0-10 ms (line), on it 10-25 ms (coupled path, or stepped), off it 25-40 ms (line
+/// again), each change a carrying reload at the engine's time. At readings off any solve grid (every 0.37 ms) the rail
+/// is within W0 of [`MeetRef`]; at each change the reading's jump (after minus before, both at that instant) is the
+/// reference's own within W0 (the reference steps -0.49 mV as the branch starts to draw, back as it stops). The
+/// regimes are checked to be the ones named, so the test does cross them. Returns (worst reading, worst jump
+/// mismatch), in W0.
+fn rail_where_the_regimes_meet(force_stepped: bool) -> (f64, f64) {
+    let mut e = Engine::load(&regimes_meet(false, force_stepped)).unwrap();
+    let mut r = MeetRef { s: 1.0, vc: 0.0, t: 0.0, on: false };
+    let (mut worst, mut worst_jump) = (0.0f64, 0.0f64);
+    let mut t = 0.0f64;
+    for (t_change, on) in [(10e-3, true), (25e-3, false), (40e-3, false)] {
+        while t + 0.37e-3 < t_change {
+            t += 0.37e-3;
+            e.advance(t).unwrap();
+            r.run_to(t);
+            let (u, got) = (r.u(), e.voltages()[1]);
+            worst = worst.max((got - u).abs() / w0(u));
+            let line = e.debug_solver().rail_on_line();
+            assert!(line != r.on, "stepped {force_stepped}: at {t} the RC is {} the rail and the rail reads {} its line", if r.on { "on" } else { "off" }, if line { "on" } else { "off" });
+        }
+        if t_change >= 40e-3 {
+            break;
+        }
+        t = t_change;
+        e.advance(t).unwrap();
+        r.run_to(t);
+        let (before, ref_before) = (e.voltages()[1], r.u());
+        worst = worst.max((before - ref_before).abs() / w0(ref_before));
+        let mut q = regimes_meet(on, force_stepped);
+        q.options.start_time = t;
+        q.carry = e.carry_take().unwrap().to_vec();
+        e = Engine::load(&q).unwrap();
+        r.on = on;
+        let (after, ref_after) = (e.voltages()[1], r.u());
+        worst = worst.max((after - ref_after).abs() / w0(ref_after));
+        let mismatch = ((after - before) - (ref_after - ref_before)).abs();
+        worst_jump = worst_jump.max(mismatch / w0(ref_after));
+        println!(
+            "MEET stepped {force_stepped} RC {} the rail at {t}: rail {before:.9} -> {after:.9} (jump {:.3e} V), reference {ref_before:.9} -> {ref_after:.9} (jump {:.3e} V), mismatch {mismatch:.3e} V, vc {} ref {}",
+            if on { "onto" } else { "off" },
+            after - before,
+            ref_after - ref_before,
+            e.voltages()[2],
+            r.vc
+        );
+    }
+    println!("MEET stepped {force_stepped}: worst reading {worst:.3e} W0, worst jump mismatch {worst_jump:.3e} W0");
+    (worst, worst_jump)
+}
+
+#[test]
+fn the_rail_is_continuous_where_its_line_meets_the_coupled_path() {
+    let (worst, jump) = rail_where_the_regimes_meet(false);
+    assert!(jump <= 1.0, "the rail jumped {jump:.4} W0 beyond the reference's own step where the regimes meet");
+    assert!(worst <= 1.0, "a reading {worst:.4} W0 off the reference");
+}
+
+#[test]
+fn the_rail_is_continuous_where_its_line_meets_a_stepped_partition() {
+    let (worst, jump) = rail_where_the_regimes_meet(true);
+    assert!(jump <= 1.0, "the rail jumped {jump:.4} W0 beyond the reference's own step where the regimes meet");
+    assert!(worst <= 1.0, "a reading {worst:.4} W0 off the reference");
+}
