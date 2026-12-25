@@ -1085,7 +1085,12 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         out.push(DriverRequest::SupplyOvervoltage { device: DeviceId(device_index as u32), value: v_supply, limit: BOARD_SUPPLY_ABS_MAX });
     }
     state.over = over;
-    let watch = state.host.board.interrupt_inputs();
+    // POLL1 (release blocker 39): every input the program can read is
+    // watched, not only those an interrupt sees: the kernel then evaluates
+    // the board at each crossing of its read level (only a Stepped
+    // partition's pin is watched; any other moves only at events), so the
+    // level a read takes is the one the solved voltage has at its instant.
+    let watch = state.host.board.interrupt_inputs() | state.host.board.input_mask();
     if watch != state.watched {
         state.watched = watch;
         out.push(DriverRequest::BoardWatches { device: DeviceId(device_index as u32), pins: watch });
@@ -1771,14 +1776,21 @@ const SSD1306_ASLEEP_OHMS: f64 = 500_000.0;
 /// W4AVR-43: the board pins whose node moves only at a kernel event that
 /// evaluates the board (`PartitionSolver::board_event_node`), whose reads
 /// the board batches while every input is one of them.
+/// POLL1 (release blocker 39): and the pins on a Stepped partition
+/// (`PartitionSolver::board_watchable_node`). The board watches every input
+/// it has (`avr_evaluate`), so the kernel evaluates it at each crossing of
+/// such a pin's read level, where the level is given at its instant
+/// (`BoardHost::take_inputs`, which rewinds a board that read past it): a
+/// polled read sees the level the solved voltage has at the read's instant
+/// without a stop, or a solve, at each read.
 #[cfg(feature = "avr")]
-fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool) {
+fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool, watchable_node: impl Fn(usize) -> bool) {
     let Family::Avr(state) = family else { return };
     // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
     // (`avr_evaluate`), so a supply that moves between events moves every
     // pin's level with it, a fixed one's too: such a board stops at each read.
     let supply = event_node(record.vcc.node) && event_node(record.gnd.node);
-    let pins = if supply { (0..crate::mcu::avr::board::BOARD_PINS.min(record.logic.len())).filter(|&pin| event_node(record.logic[pin].node)).fold(0u32, |m, pin| m | 1 << pin) } else { 0 };
+    let pins = if supply { (0..crate::mcu::avr::board::BOARD_PINS.min(record.logic.len())).filter(|&pin| event_node(record.logic[pin].node) || watchable_node(record.logic[pin].node)).fold(0u32, |m, pin| m | 1 << pin) } else { 0 };
     #[cfg(test)]
     let pins = {
         TEST_LAST_MASK.with(|m| m.set(pins));
@@ -1801,7 +1813,7 @@ thread_local! {
 }
 
 #[cfg(not(feature = "avr"))]
-fn set_board_event_pins(_: &mut Family, _: &IcRecord, _: impl Fn(usize) -> bool) {}
+fn set_board_event_pins(_: &mut Family, _: &IcRecord, _: impl Fn(usize) -> bool, _: impl Fn(usize) -> bool) {}
 
 #[cfg(feature = "avr")]
 fn part_family() -> Family {
@@ -2592,7 +2604,7 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             // The kernel clock is still 0 here (it settles at start_time
             // after registration); a board loaded by a reload powers up then.
             let mut family = board_family(program, device, record.logic.len(), program.options.start_time);
-            set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node));
+            set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node), |node| kernel.solver().board_watchable_node(node));
             family
         } else if digital::is_board_part(record.kind) {
             part_family()

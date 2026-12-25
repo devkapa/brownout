@@ -877,6 +877,15 @@ pub trait PartitionSolver {
         false
     }
 
+    /// POLL1 (release blocker 39): whether node `node` is on a Stepped
+    /// partition, where a board's crossing watch puts every change of its
+    /// level at its own instant with an evaluation of the board
+    /// (`set_board_watches`), so a board that watches it may batch its reads
+    /// there too. False when unknown (every mock).
+    fn board_watchable_node(&self, _node: usize) -> bool {
+        false
+    }
+
     /// W4AVR-25: latches `supply_overvoltage` on the MCU board `device`'s
     /// `5v` (its record's pin 0) at `now` when `value > limit`, unless that
     /// key is latched already (classic `_checkMcuSupplyOvervoltage`). A
@@ -1243,6 +1252,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn board_event_node(&self, node: usize) -> bool {
         (**self).board_event_node(node)
+    }
+
+    fn board_watchable_node(&self, node: usize) -> bool {
+        (**self).board_watchable_node(node)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
@@ -7761,6 +7774,10 @@ impl PartitionSolver for PartitionedSolver {
 
     fn board_event_node(&self, node: usize) -> bool {
         self.board_event_node.get(node).copied().unwrap_or(false)
+    }
+
+    fn board_watchable_node(&self, node: usize) -> bool {
+        self.local_index.get(node).copied().flatten().and_then(|(p, _)| self.partition_kinds.get(p).copied()) == Some(PartitionKind::Stepped)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {

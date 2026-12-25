@@ -195,6 +195,12 @@ impl AvrBoard {
         self.batch_pins
     }
 
+    /// POLL1: the pins that are inputs (Input or InputPullUp) as of the
+    /// last instruction run, every one of which the program can read.
+    pub fn input_mask(&self) -> u32 {
+        self.input_mask
+    }
+
     /// One past the cycle of the last PINx read served without a stop.
     pub fn batched_read_end(&self) -> u64 {
         self.batched_read_end
@@ -295,7 +301,7 @@ impl AvrBoard {
                 } else if kind & STORE_CHECK != 0 && starts_adc(&self.cpu) {
                     self.read_cleared = true;
                     return Stop::AdcStart;
-                } else if kind & IRQ_CHECK != 0 && self.input_mask & !self.batch_pins != 0 && stores_irq_register(&self.cpu) {
+                } else if kind & IRQ_CHECK != 0 && self.input_mask != 0 && stores_irq_register(&self.cpu) {
                     // INTR1: a pin no interrupt sees takes its level only at
                     // an evaluation, so its PINx bit can be stale here. The
                     // store that starts an interrupt watching it must find
@@ -306,8 +312,15 @@ impl AvrBoard {
                     // is the first edge after it), or the watch's first
                     // level is a false edge and a LOW mode fires on a stale
                     // low. The stop gives every input its level, as a read.
-                    self.read_cleared = true;
-                    return Stop::InputRead;
+                    if self.input_mask & !self.batch_pins != 0 {
+                        self.read_cleared = true;
+                        return Stop::InputRead;
+                    }
+                    // POLL1: with every input batched the store reads the
+                    // levels last given, as a batched PINx read does, so a
+                    // later evaluation whose level changed before it
+                    // rewinds the board to that instant (`take_inputs`).
+                    self.batched_read_end = self.cpu.cycles + 1;
                 }
             }
             self.read_cleared = false;
