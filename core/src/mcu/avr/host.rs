@@ -799,13 +799,29 @@ impl BoardHost {
         }).collect()
     }
 
-    /// W4AVR-34: whether the SSD1306 at bus place `k` is lit where the board
-    /// stands, and the bytes written to it.
-    pub fn ssd1306_lit(&self, k: usize) -> Option<(bool, u32)> {
-        match self.board.cpu.p.parts.i2c.get(k) {
-            Some(super::parts::I2cPart::Ssd1306(d)) => Some((d.lit(), d.writes)),
-            _ => None,
-        }
+    /// W4AVR-34: whether the SSD1306 at bus place `k` is lit, and the bytes
+    /// written to it where the board stands. AVRCYC4: lit at `now`, not where
+    /// the board's run-ahead has got to: a byte that turns it over counts
+    /// from its own time (the display-on byte at its cycle, as the circuit
+    /// sees a pin's edge at the edge's), with the time of the next such byte
+    /// still ahead, the board's to come back at. An unpowered board's run
+    /// past the loss has not happened (`drain_limit`). The bytes heard by
+    /// `now` are dropped from the panel's list.
+    pub fn ssd1306_lit(&mut self, k: usize, now: f64) -> Option<(bool, u32, Option<f64>)> {
+        use super::parts::I2cPart;
+        let by = self.off_since.map_or(now, |off| off.min(now));
+        let (heard, next) = match self.board.cpu.p.parts.i2c.get(k) {
+            Some(I2cPart::Ssd1306(d)) => {
+                let heard = d.lit_moves.iter().take_while(|&&c| self.time_of(c) <= by).count();
+                let next = if self.off_since.is_none() { d.lit_moves.get(heard).map(|&c| self.time_of(c)) } else { None };
+                (heard, next)
+            }
+            _ => return None,
+        };
+        let Some(I2cPart::Ssd1306(d)) = self.board.cpu.p.parts.i2c.get_mut(k) else { return None };
+        d.lit_moves.drain(..heard);
+        let later = d.lit_moves.len();
+        Some((d.lit() != (later % 2 == 1), d.writes, next))
     }
 
     pub fn give_bmp280(&mut self, given: &Bmp280Given) {

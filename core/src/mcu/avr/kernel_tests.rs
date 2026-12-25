@@ -930,3 +930,69 @@ fn unoidle1_an_empty_hex_uno_keeps_its_pins_high_z_and_draws_its_idle_current() 
         assert!((i[2].abs() - 0.045).abs() <= 1e-9, "t {t}: supply current {} A", i[2]);
     }
 }
+
+const ADAFRUIT_SSD1306: &str = include_str!("../../../../test/sim/engine/__fixtures__/adafruit_ssd1306.hex");
+
+/// AVRCYC4: `uno(ADAFRUIT_SSD1306)` with an SSD1306 (device 25) on its bus,
+/// supplied from the board's 5 V.
+fn uno_with_oled() -> Program {
+    use kinds::{ic_param, ssd1306_param};
+    let mut p = uno(ADAFRUIT_SSD1306);
+    let mut params = vec![0.0; ssd1306_param::COUNT];
+    params[ic_param::VCC_MIN] = 1.65;
+    params[ic_param::VCC_MAX] = 5.5;
+    params[ic_param::NOMINAL] = 3.3;
+    params[ssd1306_param::ADDRESS] = 0x3c as f64;
+    params[ssd1306_param::HEIGHT] = 64.0;
+    params[ssd1306_param::EXTERNAL_VCC] = 0.0;
+    p.digital_slot_count = 1;
+    p.devices.push(Device { kind: kinds::SSD1306, component_index: 25, pins: vec![pin(1), pin(0)], params, blob: vec![0.0, 1.0] });
+    p
+}
+
+/// AVRCYC4 item 1: the panel's lit load (classic oled.ts: 250 ohm lit,
+/// 500 kohm asleep) switches at the instant the display-on byte (AFh after
+/// the charge pump's 8Dh 14h, SSD1306 rev 1.1 Table 9-1 and the charge pump
+/// app note) reaches the panel, to the cycle, not where the board's
+/// run-ahead (up to `HORIZON_CYCLES` past the evaluation) has got to.
+/// Reference: the sketch cycle of that byte, 431660, from the manual-timed
+/// avr8js re-run (ship-logs/avrcyc3/NOTES.md, AVRCYC3's bus events held to
+/// it exactly), found again here on a bare board instruction by instruction;
+/// its time is (cycle + the start-up from reset) / 16 MHz.
+#[test]
+fn an_ssd1306_s_lit_load_switches_at_the_display_on_byte_s_cycle() {
+    use super::parts::I2cPart;
+    use super::ssd1306::Ssd1306;
+    let mut b = AvrBoard::new(hex_words(ADAFRUIT_SSD1306));
+    let mut oled = Ssd1306::new(0x3c, 64);
+    oled.powered = true;
+    b.cpu.p.parts.i2c.push(I2cPart::Ssd1306(oled));
+    let lit = |b: &AvrBoard| matches!(&b.cpu.p.parts.i2c[0], I2cPart::Ssd1306(d) if d.lit());
+    while !lit(&b) {
+        assert!(b.cpu.cycles < 2_000_000, "the sketch never lit the panel");
+        let _ = b.advance(b.cpu.cycles + 1, false);
+    }
+    let byte = b.cpu.cycles;
+    assert_eq!(byte, 431_660, "the display-on byte's cycle");
+    let t = (byte + super::host::AVR_START_UP_CYCLES) as f64 / CLOCK_HZ;
+    let cycle = 1.0 / CLOCK_HZ;
+    let mut e = Engine::load(&uno_with_oled()).unwrap();
+    let mut seen = Vec::new();
+    // Every millisecond up to the byte (the frames a 1 ms host would see),
+    // then the cycle before it and the cycle it lands in.
+    let mut at = 1e-3;
+    while at < t - cycle {
+        e.advance(at).unwrap();
+        seen.push((at, e.currents()[25]));
+        at += 1e-3;
+    }
+    for at in [t - cycle, t - 0.5 * cycle, t + 0.5 * cycle, t + cycle] {
+        e.advance(at).unwrap();
+        seen.push((at, e.currents()[25]));
+    }
+    for &(at, i) in &seen {
+        // Lit, the 250 ohm replaces the asleep 500 kohm (`lit.conductance`).
+        let want = if at < t { 5.0 / 500e3 } else { 5.0 / 250.0 };
+        assert!((i - want).abs() <= 1e-9 + 1e-3 * want, "t {at:.9} s (byte at {t:.9} s): panel current {i} A, want {want} A");
+    }
+}

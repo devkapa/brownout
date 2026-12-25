@@ -67,9 +67,9 @@ impl I2cPart {
         }
     }
 
-    fn write(&mut self, value: u8, t: f64) -> bool {
+    fn write(&mut self, value: u8, t: f64, cycle: u64) -> bool {
         match self {
-            I2cPart::Ssd1306(d) => d.write(value),
+            I2cPart::Ssd1306(d) => d.write_at(value, cycle),
             I2cPart::Bmp280(d) => d.write(value, t),
         }
     }
@@ -214,7 +214,8 @@ impl Cpu {
 
     pub(crate) fn twi_target_write(&mut self, i: usize, value: u8) -> bool {
         let t = self.board_seconds();
-        self.p.parts.i2c[i].write(value, t)
+        let cycle = self.cycles;
+        self.p.parts.i2c[i].write(value, t, cycle)
     }
 
     pub(crate) fn twi_target_read(&mut self, i: usize) -> u8 {
@@ -397,6 +398,13 @@ impl Cpu {
     pub fn parts_after_board_reset(&mut self) {
         self.p.parts.target_low = 0;
         self.p.parts.last_level = [UNSEEN; 20];
+        // AVRCYC4: the new board counts its cycles from 0 again, and every
+        // byte the old one sent is heard (`Ssd1306::lit_moves`).
+        for d in &mut self.p.parts.i2c {
+            if let I2cPart::Ssd1306(d) = d {
+                d.lit_moves.clear();
+            }
+        }
         for s in &mut self.p.parts.pins {
             s.dht.holding = false;
             s.dht.board_reset();
