@@ -18295,9 +18295,15 @@ fn with_a_clock_only_the_floor_governs_and_without_one_the_scaled_cap_declines_d
     // 2 ms: without a clock the host step declines -7 at exactly the cap, on
     // every run; with one (no cap, only the floor) it completes. At 100 pF,
     // about 16,500 events, both complete.
-    let run = |capacitance: f64, clock: bool| {
+    // EDGELOAD3 (release blocker 37): the cap is checked between instants
+    // (kernel.rs advance_loop), so the decline lands at the first instant
+    // boundary at or past it: exactly 100,000 only when an instant ends there.
+    // Before the edge-at-load ruling the 74HC74's phantom clock edge at load
+    // (the 74HC14's output starts high) put a boundary at 100,000; without it
+    // the boundary is at 100,001. Asserted as the rule, not as either count.
+    let run_capped = |capacitance: f64, clock: bool, cap: u64| {
         let mut rig = Rig::load(&fixture_26(capacitance)).unwrap();
-        rig.k.event_cap = 100_000;
+        rig.k.event_cap = cap;
         let start = rig.k.stats().events_processed;
         let result = if clock {
             let mut now = 0.0;
@@ -18317,13 +18323,20 @@ fn with_a_clock_only_the_floor_governs_and_without_one_the_scaled_cap_declines_d
         };
         (result, rig.k.stats().events_processed - start, rig.k.time())
     };
+    let run = |capacitance: f64, clock: bool| run_capped(capacitance, clock, 100_000);
     let (r, events, t) = run(100e-12, false);
     assert!(r.is_ok() && t == 2e-3 && events < 100_000, "100 pF, no clock: {r:?} at {t} after {events} events");
     assert!(run(100e-12, true).0.is_ok(), "100 pF with a clock");
     let (r, events, t) = run(10e-12, true);
     assert!(r.is_ok() && events > 100_000, "10 pF with a clock: {r:?} after {events} events");
     let first = run(10e-12, false);
-    assert!(matches!(&first.0, Err(KernelError::NoProgress { message, .. }) if message.contains("took 100000 events")), "{:?}", first.0);
+    let taken = first.1;
+    assert!(matches!(&first.0, Err(KernelError::NoProgress { message, .. }) if message.contains(&format!("took {taken} events"))), "{:?}", first.0);
+    assert!((100_000..100_016).contains(&taken), "the decline at the first instant boundary at or past the cap: {taken}");
+    for cap in 100_000..=taken {
+        let capped = run_capped(10e-12, false, cap);
+        assert_eq!((capped.1, capped.2.to_bits()), (taken, first.2.to_bits()), "cap {cap}: no instant boundary between the cap and {taken}");
+    }
     let second = run(10e-12, false);
     assert_eq!((first.1, first.2.to_bits()), (second.1, second.2.to_bits()), "the same decline on every run");
     let _ = t;

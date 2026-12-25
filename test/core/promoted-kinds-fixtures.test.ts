@@ -99,18 +99,20 @@ describe("fixture 66: a 74LS47 driving a common-anode display", () => {
 });
 
 describe("fixture 67: a clock_gen counting a 74LS161 up", () => {
-  // Between edges: the clock is high in the first half of each 1 ms period. A clock already high at the
-  // first evaluation is a rising edge on both engines (the counter's clock memory starts LOW:
-  // core/spec/w1-classic-semantics.md, "Initial edges"), so the count is 1 from load and one more after
-  // each rising edge at 1, 2, 3 ms ..., modulo 16. RCO is high at count 15 only (14 to 15 ms).
+  // Between edges: the clock is high in the first half of each 1 ms period. EDGELOAD3 (release blocker 37,
+  // coordinator ruling): on the core a clock already high when the 74LS161 gets power is a level, not a
+  // positive transition (SN74LS161A SDLS060: it counts on CLK's positive transition), so the count is 0
+  // from load and one more after each rising edge at 1, 2, 3 ms ..., modulo 16: floor(t / 1 ms) mod 16, RCO
+  // high at count 15 only (15 to 16 ms). Classic takes that level as a rising edge at its load (its clock
+  // memory starts LOW: core/spec/w1-classic-semantics.md, "Initial edges"): 1 + floor(t / 1 ms), a classic limit.
   const INSTANTS_MS = [0.3, 0.7, 1.2, 5.3, 10.6, 14.2, 14.7, 15.4, 21.2];
 
-  it.each(ENGINES)("%s: count = (1 + floor(t / 1 ms)) mod 16, the clock high in each first half-period, RCO at 15 only", (engine) => {
+  it.each(ENGINES)("%s: count = floor(t / 1 ms) mod 16 (classic 1 + that), the clock high in each first half-period, RCO at 15 only", (engine) => {
     const runner = runnerOn(engine, fixture("67-clock-gen-161"));
     for (const tMs of INSTANTS_MS) {
       runTo(runner, tMs * 1e-3);
       const digital = runner.snapshot().digitalState;
-      const count = (1 + Math.floor(tMs)) % 16;
+      const count = ((engine === "classic" ? 1 : 0) + Math.floor(tMs)) % 16;
       expect(digital["u1"], `count at ${tMs} ms`).toBe(count);
       expect(digital["cg"], `clock at ${tMs} ms`).toBe(tMs - Math.floor(tMs) < 0.5 ? 1 : 0);
       // The four outputs are the count's bits, QA the least significant.
@@ -241,12 +243,13 @@ describe("fixture 72: a 74HC74 set, toggled and cleared", () => {
 
 describe("fixture 73: a clock counting a 74LS161 up", () => {
   const INSTANTS_MS = [0.3, 0.7, 1.2, 5.3, 10.6, 14.2, 14.7, 15.4, 21.2];
-  it.each(ENGINES)("%s: count = (1 + floor(t / 1 ms)) mod 16, the clock high in each first half-period", (engine) => {
+  // EDGELOAD3: as fixture 67, the clock high at load is a level on the core (floor(t / 1 ms)), an edge on classic.
+  it.each(ENGINES)("%s: count = floor(t / 1 ms) mod 16 (classic 1 + that), the clock high in each first half-period", (engine) => {
     const runner = runnerOn(engine, fixture("73-clock-161"));
     for (const tMs of INSTANTS_MS) {
       runTo(runner, tMs * 1e-3);
       const digital = runner.snapshot().digitalState;
-      const count = (1 + Math.floor(tMs)) % 16;
+      const count = ((engine === "classic" ? 1 : 0) + Math.floor(tMs)) % 16;
       expect(digital["u1"], `count at ${tMs} ms`).toBe(count);
       expect(digital["clk"], `clock at ${tMs} ms`).toBe(tMs - Math.floor(tMs) < 0.5 ? 1 : 0);
       ["qa", "qb", "qc", "qd"].forEach((q, bit) => expect(digital[`u1/${q}`], `${q} at ${tMs} ms`).toBe((count >> bit) & 1));
