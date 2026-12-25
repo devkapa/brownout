@@ -1,19 +1,6 @@
 {
   "_doc": "FRAME1: frame-size findings the gate (scripts/core-frames-gate.ts) knows. Each is an open defect candidate with its own package; remove its line when the fix lands (the gate fails on a listed finding it no longer sees, and on any finding not listed). Key: '<board or case> :: <what>'.",
   "known": [
-    "synthetic 79-battery-555-monostable-button :: elementI cdec",
-    "synthetic 93-signal-gen-sine-ideal :: elementI g",
-    "synthetic 93-signal-gen-sine-ideal :: elementI r_g",
-    "synthetic 93-signal-gen-sine-ideal :: elementI c_g",
-    "synthetic 94-signal-gen-sine-norton :: elementI g",
-    "synthetic 94-signal-gen-sine-norton :: elementI r_g",
-    "synthetic 94-signal-gen-sine-norton :: elementI c_g",
-    "synthetic 97-signal-gen-sawtooth-ideal :: elementI g",
-    "synthetic 97-signal-gen-sawtooth-ideal :: elementI r_g",
-    "synthetic 97-signal-gen-sawtooth-ideal :: elementI c_g",
-    "synthetic 98-signal-gen-sawtooth-norton :: elementI g",
-    "synthetic 98-signal-gen-sawtooth-norton :: elementI r_g",
-    "synthetic 98-signal-gen-sawtooth-norton :: elementI c_g",
     "test/sim/engine/mcu-slow-clock-once.test.ts > toggles once for each pulse through 1 uF :: elementI cap",
     "test/sim/engine/mcu-slow-clock-once.test.ts > toggles once for each rise of a 74LS161 output with 1000 nF on it :: elementI cap"
   ]

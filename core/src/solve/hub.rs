@@ -1845,6 +1845,9 @@ impl PartitionedSolver {
             let hub = self.hub.as_mut().expect("a hub");
             if let HubKind::Battery(m) = &hub.kind {
                 let dt = now - hub.state.t_last;
+                // CAPF2: on the rail capacitors' segment the cell's own
+                // current is its charge, the capacitors' with the draws'.
+                let on_seg = bills.is_empty() && hub.state.held_parts.is_empty() && cell_path_charge(m, &hub.state, dt).is_none() && cell_cap_charge(m, &hub.state, dt).is_some();
                 hub.state.battery = if bills.is_empty() && hub.state.held_parts.is_empty() {
                     cell_soc_after(m, &hub.state, dt)
                 } else {
@@ -1854,7 +1857,7 @@ impl PartitionedSolver {
                 };
                 // Ruling R124: the rail capacitors' charge came from the cell
                 // too, beside the draws it held.
-                if let Some(seg) = hub.state.cap_seg.as_ref().filter(|_| dt > 0.0) {
+                if let Some(seg) = hub.state.cap_seg.as_ref().filter(|_| dt > 0.0 && !on_seg) {
                     let q = hub.c_rail * (seg.charge_at(now) - seg.charge_at(hub.state.t_last));
                     hub.state.battery = m.advance(&hub.state.battery, q).state;
                 }
@@ -1935,23 +1938,37 @@ impl PartitionedSolver {
                         // billed at the next solve, stepped it there by
                         // `(dE/dQ) C_rail du`, 1.9 A0 at board 79's first 1 ms
                         // stop). The rail at `t0` is the one solved above.
-                        let dl = if drain != 0.0 { dl - drain * hub.c_rail * ((dl - a0) / g - u) * g_x / g } else { dl };
+                        // CAPF2: on the coupled path a draining cell's EMF
+                        // is one more coupled state, `x = dl - dl_0` with
+                        // `x' = -drain (dl - g_x u)`, a source the system's
+                        // modes carry (`b = -1`): the cell drains at the
+                        // current the path draws at each instant. As a line
+                        // at the current the asymptote drew at the solve it
+                        // held board 79's timing capacitor's draw where it
+                        // stood at 0.16 ms (50 uA, falling to 18 uA by 0.1
+                        // s), and its rail ran 2.5 nV under the cell's EMF by
+                        // the next solve, the 22 uF reading 1.4 nA (1.4 W0)
+                        // there. The adjustment below for the charge the
+                        // settle still draws is in the pole too. Where the
+                        // path declines the pole, the line as before.
+                        let coupled_parts: Option<Vec<rails::Coupled>> = if cf_parts.is_empty() { None } else { cf_parts.iter().map(|&p| self.closed_form.coupling(p, now, u)).collect() };
+                        let pole_modes = coupled_parts.clone().filter(|_| drain > 0.0 && g_x > 0.0).and_then(|mut c| {
+                            c.push(rails::Coupled { f: -drain, gamma: drain * g_x, b: -1.0, r0: -drain * (dl - g_x * u) });
+                            rails::coupled_modes_on_line(hub.c_rail, e, alpha, alpha * g / hub.c_rail, (dl - a0 - g * u) / hub.c_rail, &c, 0.0)
+                        });
+                        let on_pole = pole_modes.is_some();
+                        let dl = if drain != 0.0 && !on_pole { dl - drain * hub.c_rail * ((dl - a0) / g - u) * g_x / g } else { dl };
                         let u_inf = (dl - a0) / g;
-                        let dl_dot = if drain != 0.0 { -drain * (dl - g_x * u_inf).max(0.0) } else { 0.0 };
+                        let dl_dot = if drain != 0.0 && !on_pole { -drain * (dl - g_x * u_inf).max(0.0) } else { 0.0 };
                         let (k, slope) = (alpha * g / hub.c_rail, alpha * (dl - a0 - g * u) / hub.c_rail);
                         // With closed-form hub partitions on it the rail and they
                         // advance together on the coupled system's own modes
                         // (ruling R15 (a)): each is aimed at `u` next, from its
                         // capacitor's voltage now, as `coupling` reads it.
-                        let modes = if cf_parts.is_empty() {
-                            None
-                        } else {
-                            let coupled: Option<Vec<rails::Coupled>> = cf_parts.iter().map(|&p| self.closed_form.coupling(p, now, u)).collect();
-                            coupled.and_then(|c| rails::coupled_modes_on_line(hub.c_rail, e, alpha, k, slope / alpha, &c, dl_dot)).map(|modes| {
-                                let esr = (e > 0.0).then(|| (k + alpha / (e * hub.c_rail), slope / alpha, 1.0 / (e * hub.c_rail)));
-                                Rc::new(RailModes::new(modes, q, esr))
-                            })
-                        };
+                        let modes = pole_modes.or_else(|| coupled_parts.and_then(|c| rails::coupled_modes_on_line(hub.c_rail, e, alpha, k, slope / alpha, &c, dl_dot))).map(|modes| {
+                            let esr = (e > 0.0).then(|| (k + alpha / (e * hub.c_rail), slope / alpha, 1.0 / (e * hub.c_rail)));
+                            Rc::new(RailModes::new(modes, q, esr))
+                        });
                         let coupled = modes.is_some();
                         // The coupled path takes no ramp yet: the README's R99
                         // item.
@@ -5721,7 +5738,41 @@ fn cell_soc_after(m: &BatteryModel, state: &rails::RailState, dt: f64) -> crate:
     if let Some((q, _)) = cell_path_charge(m, state, dt) {
         return m.advance(&state.battery, q).state;
     }
+    if let Some(q) = cell_cap_charge(m, state, dt) {
+        return m.advance(&state.battery, q).state;
+    }
     rails::advance_soc(m, &state.battery, state.held_i, &state.held_cf, dt)
+}
+
+/// CAPF2: a cell's charge over `dt` on its rail capacitors' segment (ruling
+/// R124), the integral of its own current `(E - u) / r` with `u` on the
+/// segment and `E` on the drain's line, as [`cell_path_charge`] takes it on
+/// the cell's path: the capacitors' charge and every draw together, by KCL
+/// at the rail. The draws held at the solve, and the capacitors' `C dq`
+/// beside them, missed the draws' slope times the rail's motion along the
+/// segment: board 79's last solve came while the rail still rose from the
+/// 555's turn-on, the held draws stood 131 uA under where the rail took
+/// them, and over its 0.1 s segment SoC kept 13 uC too much (E 18 nV high,
+/// the 22 uF read 10.4 nA, 8 W0, at the next solve). `None` with no
+/// segment, no internal resistance, or no time.
+fn cell_cap_charge(m: &BatteryModel, state: &rails::RailState, dt: f64) -> Option<f64> {
+    let seg = state.cap_seg.as_ref()?;
+    let soc = state.battery.soc;
+    let r = m.resistance(soc);
+    if !(r > 0.0 && dt > 0.0) {
+        return None;
+    }
+    let (t0, t1) = (state.t_last, state.t_last + dt);
+    let u0 = seg.at(t0);
+    let i0 = (m.emf(soc) - u0) / r;
+    let du = (seg.mean(t0, t1) - u0) * dt;
+    // `E` falls at the current's mean over `dt`: at its start the current
+    // still carries the segment's settle (board 79's 65 mA into the 22 uF
+    // at 0.16 ms), and on that line SoC kept 0.23 uC too little by 0.1 s.
+    let (de, _) = rails::soc_slopes(m, soc);
+    let e_dot = -de * (i0 - du / (r * dt)).max(0.0) / m.capacity_coulombs();
+    let q = i0 * dt + (0.5 * e_dot * dt * dt - du) / r;
+    q.is_finite().then_some(q)
 }
 
 /// [`cell_soc_after`]'s charge on the cell's coupled path, and the rail's

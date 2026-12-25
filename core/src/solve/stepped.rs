@@ -464,6 +464,11 @@ pub(crate) struct PendDense {
     /// An extrapolated TR-BDF2 step's coarse trapezoidal stage (CAPERR4),
     /// for the charge bill alone.
     bill_coarse: Option<Knot>,
+    /// CAPF2: an exact step's mean states and currents under its mean
+    /// boundary (`linexp::mean`), for the charge bill alone: the charge
+    /// weighs the step as `h` times this point, the integral of the closed
+    /// form it stepped on. Never an interpolation point.
+    mean: Option<Knot>,
 }
 
 impl PendDense {
@@ -472,6 +477,7 @@ impl PendDense {
         self.solved.clear();
         self.bill_fine = None;
         self.bill_coarse = None;
+        self.mean = None;
     }
 }
 
@@ -5585,6 +5591,18 @@ impl SteppedSolver {
     /// rail).
     fn charge_step(&self, p: usize, voltages: &[f64]) -> ChargeStep {
         let part = &self.partitions[&p];
+        if let Some(m) = part.pend_dense.mean.as_ref() {
+            // CAPF2: an exact step, weighed as its length times its mean
+            // (`PendDense::mean`): the start's point carries no weight, the
+            // mean's reads are the boundary's means over the step.
+            let reads = self.charge_reads(p);
+            let ramps = self.ramps.as_deref();
+            let bnd = Bnd::new(voltages);
+            let at0 = bnd.at_time(ramps, part.t);
+            let mut vals: Vec<f64> = reads.iter().map(|&n| at0.get(n)).collect();
+            vals.extend(reads.iter().map(|&n| linexp::mean_value(&bnd, ramps, n, part.t, m.t)));
+            return ChargeStep { p, t0: part.t, x0: part.x.clone(), i0: part.i_prev.clone(), knots: vec![m.clone()], vals, ends_only: false, rail_i0: None, extrap: false };
+        }
         let mut knots = part.pend_dense.knots.clone();
         let u0 = part.pend_dense.u0;
         let ends_only = knots.is_empty();
@@ -8421,6 +8439,10 @@ impl SteppedSolver {
         // is one solve over `h`.
         let mut half: Option<StepResult>;
         let mut growth: Option<f64> = None;
+        // CAPF2: the exact step's end states, so the charge can weigh the
+        // step at its exact mean (`linexp::mean`) when the committed step is
+        // still that one.
+        let mut exact_vc: Option<Vec<f64>> = None;
         let mut coarse_x: Vec<f64> = Vec::new();
         // The coarse member is kept only where the crossing-time cap below
         // reads it: a watching partition off a CC rail.
@@ -8459,6 +8481,7 @@ impl SteppedSolver {
             }
             loop {
                 if let Some((step, mid)) = linexp_step.take() {
+                    exact_vc = Some(step.vc.clone());
                     h = linexp_h;
                     ratio = 0.0;
                     accepted = step;
@@ -9395,7 +9418,16 @@ impl SteppedSolver {
                 (None, Some(m)) => Some(Knot { t: t0 + h / 2.0, x: m.x.clone(), vc: m.vc.clone(), i: m.i.clone(), hermite: false, stage: false, u: None, rail_i: None }),
                 (None, None) => None,
             });
-            part.pend_dense = PendDense { knots, solved, u0, rail_i0, bill_fine, bill_coarse };
+            part.pend_dense = PendDense { knots, solved, u0, rail_i0, bill_fine, bill_coarse, mean: None };
+        }
+        // CAPF2: an exact step's mean, kept whether or not the charge is
+        // armed yet: a step planned before the arming commits after it, and
+        // weighed by its end alone it billed a 10 ms exact step across a
+        // sine as its last instant's current.
+        let same = |vc: &Vec<f64>| !whole && vc.len() == accepted.vc.len() && vc.iter().zip(&accepted.vc).all(|(a, b)| a.to_bits() == b.to_bits());
+        if exact_vc.as_ref().is_some_and(same) {
+            let t0 = part.t;
+            part.pend_dense.mean = linexp::mean(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), t0, h, &vc0, &accepted.vc).map(|m| Knot { t: t0 + h, x: m.x, vc: m.vc, i: m.i, hermite: false, stage: false, u: None, rail_i: None });
         }
         #[cfg(test)]
         {
@@ -11849,6 +11881,7 @@ impl crate::snapshot::HeapBytes for PendDense {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rail_i0, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.bill_fine, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.bill_coarse, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.mean, w); }
         n
     }
 }
