@@ -181,8 +181,13 @@ export const DC_OP_UNSETTLED_REGIME_REASON = "dc-op-unsettled-regime";
  * regimes). On the base each read the regime held from the load: an scr gated at 20 mA 1.2e-8 A (its off leak)
  * for 0.108 A, a triac the same, an analog_switch with ctrl at 5 V 5e-6 V (roff) for 2.381 V. The transient is
  * unaffected (load + advance latches all three).
+ *
+ * SILENT2 probed every other regime kernel (lm393, the op-amp family lm358/mcp6002/lm386, and the active-set kinds
+ * linear_reg/lm317/dcdc_converter, whose regimes the seed selects) after a load and after an edit into another
+ * regime. The lm393 has the defect after an edit: sinking at in+ 2 V < in- 2.5 V, edited to 3 V, it read 0.0388 V
+ * (the sink through a 10 k pull-up) where classic (fresh and carried) and the closed form give 5 V.
  */
-export const DC_OP_UNSETTLED_REGIME_KINDS: ReadonlySet<string> = new Set(["analog_switch", "scr", "triac"]);
+export const DC_OP_UNSETTLED_REGIME_KINDS: ReadonlySet<string> = new Set(["analog_switch", "lm393", "scr", "triac"]);
 
 function carryFailure(code: number, message: string): CoreUnsupportedError | CoreLoadError {
   const mapped = mapLoadFailure(code, message);

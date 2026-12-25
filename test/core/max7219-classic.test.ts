@@ -264,4 +264,30 @@ describe("a MAX7219 on a board's pins, core vs classic (W4AVR-39)", () => {
       expect(reasons(c)).toEqual(["topology:max7219-bus:MX1"]);
     }
   });
+
+  // SILENT2: the board decodes the frames from its own edges, so a line the wire cannot follow still clocked. With
+  // 1 uF on CLK (mcu-display-replay's case circuit, a program completing 0x0C01 and 0x0155) the core showed row 0 =
+  // 0x55, on, where classic (whose `_solvedEdgeNodes` takes such a line from the solved wire) and the RC (a 125 ns
+  // pulse into ~tens of us) show nothing. A line with anything but the board's pin and MAX7219s on it declines.
+  it("a capacitor or a pull-up on a line declines (topology:max7219-line-load), where classic solves the wire", () => {
+    const reasons = (c: SimCircuit): string[] => {
+      const core = new CoreEngine();
+      try {
+        core.load(c, KINDS);
+        return [];
+      } catch (error) {
+        return error instanceof CoreUnsupportedError ? [...error.reasons] : [String(error)];
+      } finally {
+        core.dispose();
+      }
+    };
+    const capOnClk = mxCircuit("arduino_uno");
+    capOnClk.components.push({ id: "CC", kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: 1e-6 } } as Part);
+    capOnClk.wires.push(wire("U1", "d13", "CC", "a"), wire("CC", "b", "U1", "gnd"));
+    const pullUpOnCs = mxCircuit("arduino_uno");
+    pullUpOnCs.components.push({ id: "RP", kind: "resistor", pins: [{ id: "a" }, { id: "b" }], params: { resistance: 10_000 } } as Part);
+    pullUpOnCs.wires.push(wire("U1", "5v", "RP", "a"), wire("RP", "b", "MX1", "cs"));
+    for (const c of [capOnClk, pullUpOnCs]) expect(reasons(c)).toEqual(["topology:max7219-line-load:MX1"]);
+    expect(reasons(mxCircuit("arduino_uno")), "the bare bus still runs on the core").toEqual([]);
+  });
 });

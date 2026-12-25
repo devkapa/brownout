@@ -107,6 +107,37 @@ function boardPin(ctx: KindCompileContext, component: SimComponent, pinId: strin
   return { ...ctx.pin(component.kind, component.id, pinId), open: false, openHigh: false };
 }
 
+/**
+ * SILENT2 (blocker 25): whether the board drives an RC line through a resistor from another of its own I/O pins: a
+ * capacitor on the net of one of its I/O pins, and a resistor from that net to a net holding another of them
+ * (pin_timing.ino's D12 -> 100k -> D6 with 10 nF on D6). What its program reads of such a line depends on the host's
+ * frames on the core (the line itself is right in 10 us frames; the reads of it come out 1-27 % late in longer ones,
+ * and in the host run an RC fall read 617 us for classic's 519 and the closed form's 511), so it declines until the
+ * read sync is understood. A capacitor charged from a rail, not a pin, is not this (its reads match classic).
+ */
+function drivesAnRcLine(ctx: KindCompileContext, board: SimComponent, logic: readonly string[]): boolean {
+  const nodeOf = (c: SimComponent, pinId: string): number | undefined => {
+    const at = ctx.pin(c.kind, c.id, pinId);
+    return at.open || at.node === 0 ? undefined : at.node;
+  };
+  const ioNodes = new Set(logic.filter((id) => board.pins.some((p) => p.id === id)).map((id) => nodeOf(board, id)).filter((n): n is number => n !== undefined));
+  const capped = new Set<number>();
+  for (const c of ctx.circuit.components) {
+    if (c.kind !== "capacitor") continue;
+    for (const p of c.pins) {
+      const n = nodeOf(c, p.id);
+      if (n !== undefined && ioNodes.has(n)) capped.add(n);
+    }
+  }
+  if (capped.size === 0) return false;
+  return ctx.circuit.components.some((c) => {
+    if (c.kind !== "resistor" || c.pins.length !== 2) return false;
+    const [a, b] = c.pins.map((p) => nodeOf(c, p.id));
+    if (a === undefined || b === undefined || a === b) return false;
+    return (capped.has(a) && ioNodes.has(b)) || (capped.has(b) && ioNodes.has(a));
+  });
+}
+
 export function compileBoardKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
   const kind = component.kind;
   const declared = new Set(component.pins.map((p) => p.id));
@@ -139,6 +170,11 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
     return;
   }
   words.length = Math.min(words.length, BOARD_FLASH_WORDS);
+
+  if (drivesAnRcLine(ctx, component, logic)) {
+    ctx.reasons.add(`topology:board-driven-rc-read:${component.id}`);
+    return;
+  }
 
   const v5 = boardPin(ctx, component, "5v");
   const gnd = boardPin(ctx, component, "gnd");
@@ -404,7 +440,10 @@ const MAX7219_LINES = ["din", "clk", "cs"] as const;
  * line's I/O pin on that board. That board decodes the frames from its own cycle-ordered edges (classic's
  * `mergedDisplayEvents` replay). Declined (`topology:max7219-bus`): any line open or not on exactly one I/O pin of
  * the one board the others are on (classic samples such a line once a step, or a floating one at random, which the
- * core does not port).
+ * core does not port). SILENT2: declined (`topology:max7219-line-load`) too when a line's net holds a pin of anything
+ * but a board, a breadboard or a MAX7219 (a capacitor, a pull-up, a source): the decode replays the board's edges,
+ * which such a wire need not follow, where classic (`_solvedEdgeNodes`) takes the line from the solved wire. With
+ * 1 uF on CLK the core latched a frame classic and the RC never see.
  */
 export function compileMax7219Kind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
   const declared = new Set(component.pins.map((p) => p.id));
@@ -435,6 +474,22 @@ export function compileMax7219Kind(ctx: KindCompileContext, component: SimCompon
     }
     board = on[0]![0];
     pins.push(on[0]![1]);
+  }
+  const loaded = lines.some((line) =>
+    ctx.circuit.components.some(
+      (c) =>
+        !BOARD_KINDS.has(c.kind) &&
+        c.kind !== "breadboard" &&
+        c.kind !== "max7219" &&
+        c.pins.some((p) => {
+          const at = ctx.pin(c.kind, c.id, p.id);
+          return !at.open && at.node === line.node;
+        }),
+    ),
+  );
+  if (loaded) {
+    ctx.reasons.add(`topology:max7219-line-load:${component.id}`);
+    return;
   }
   ctx.addComponentDevice(component, {
     kindCode: CORE_KIND_CODES.max7219,
