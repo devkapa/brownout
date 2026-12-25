@@ -310,6 +310,12 @@ pub enum DriverRequest {
     /// `to` reading none of the board pins in `pins`
     /// (`PartitionSolver::set_board_quiet`). Re-solves nothing.
     BoardQuiet { device: DeviceId, from: f64, to: f64, pins: u32 },
+    /// POLL4 (release blocker 39): an MCU board's ADC samples `node` (on a
+    /// dynamic partition, `PartitionSolver::board_sampled_node`) at this
+    /// instant: its partition is re-solved here, so the board, evaluated
+    /// again after it (its own `Timer` at the instant), takes the volts the
+    /// solve has now, not those of the partition's last step.
+    BoardSample { node: u32 },
     /// W4AVR-25: the MCU board `device` sees its supply (`vcc` less `gnd`)
     /// at `value`, past its chip's absolute maximum `limit` (or back under
     /// it after an evaluation that saw it past): latch or settle
@@ -750,7 +756,7 @@ fn one_request_per_level_driver(requests: &[DriverRequest]) -> bool {
     let named = |r: &DriverRequest| match *r {
         DriverRequest::Level { driver, .. } => Some((driver, true)),
         DriverRequest::Reset { driver } => Some((driver, false)),
-        DriverRequest::Timer { .. } | DriverRequest::BoardWatches { .. } | DriverRequest::BoardQuiet { .. } | DriverRequest::SupplyOvervoltage { .. } => None,
+        DriverRequest::Timer { .. } | DriverRequest::BoardWatches { .. } | DriverRequest::BoardQuiet { .. } | DriverRequest::BoardSample { .. } | DriverRequest::SupplyOvervoltage { .. } => None,
     };
     requests.iter().enumerate().all(|(i, r)| match named(r) {
         None => true,
@@ -1391,6 +1397,11 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     fn apply_request_into(&mut self, req: DriverRequest, now: f64, zero_delays: bool, dirty: &mut Vec<PartitionId>) {
         if let DriverRequest::BoardWatches { device, pins } = req {
             dirty.extend(self.solver.set_board_watches(device, pins));
+        } else if let DriverRequest::BoardSample { node } = req {
+            if let Some(p) = self.solver.partition_of_node(node as usize) {
+                self.solver.keep_step_on_sample(p);
+                dirty.push(p);
+            }
         } else if let Some(p) = self.apply_request(req, now, zero_delays) {
             dirty.push(p);
         }
@@ -1449,6 +1460,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 self.solver.set_board_quiet(device, from, to, pins);
                 None
             }
+            DriverRequest::BoardSample { node } => self.solver.partition_of_node(node as usize),
             DriverRequest::SupplyOvervoltage { device, value, limit } => {
                 let now = self.time();
                 self.solver.latch_supply_overvoltage(device, now, value, limit);
@@ -4761,6 +4773,7 @@ impl crate::snapshot::HeapBytes for DriverRequest {
             DriverRequest::Timer { device, at, tag } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(at, w) + crate::snapshot::HeapBytes::heap_bytes(tag, w),
             DriverRequest::BoardWatches { device, pins } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(pins, w),
             DriverRequest::BoardQuiet { device, from, to, pins } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(from, w) + crate::snapshot::HeapBytes::heap_bytes(to, w) + crate::snapshot::HeapBytes::heap_bytes(pins, w),
+            DriverRequest::BoardSample { node } => crate::snapshot::HeapBytes::heap_bytes(node, w),
             DriverRequest::SupplyOvervoltage { device, value, limit } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(value, w) + crate::snapshot::HeapBytes::heap_bytes(limit, w),
         }
     }

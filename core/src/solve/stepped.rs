@@ -4656,6 +4656,10 @@ pub struct SteppedSolver {
     /// `POST_EVENT_H` made 2.77e6 steps of a 0.1 s board (FXEFv, FXF round
     /// 3). Set by the owner around the call, empty otherwise.
     pub(crate) reaim: Vec<usize>,
+    /// POLL4: partitions whose pending re-solve is an MCU ADC sample's
+    /// (`PartitionSolver::keep_step_on_sample`): it keeps the step size, as a
+    /// re-aim does. Cleared by the re-solve.
+    pub(crate) sample_keep: Vec<usize>,
     /// Set by the owner around the re-solve of a CC exit (Rails point 5),
     /// to the overshoot past the setpoint that counts as the cut's: each hub
     /// partition's capacitors of no esr that close a loop through the rail,
@@ -4864,6 +4868,7 @@ impl SteppedSolver {
             cc_held: None,
             clamp: false,
             reaim: Vec::new(),
+            sample_keep: Vec::new(),
             exit_tie: None,
             replanning: false,
             plan_start: HashMap::new(),
@@ -6923,6 +6928,7 @@ impl SteppedSolver {
         currents: &mut [f64],
     ) -> Result<Vec<DeviceId>, String> {
         let mut readers = Vec::new();
+        let sample_keep = std::mem::take(&mut self.sample_keep);
         for p_idx in self.suppliers_first(dirty) {
             if !self.partitions.get(&p_idx).is_some_and(|part| !part.parked) {
                 continue;
@@ -6985,7 +6991,7 @@ impl SteppedSolver {
                 part.trap_off = false;
                 part.has_prev = false;
                 // A re-aim keeps its step (`reaim`); a discontinuity restarts.
-                let kept = self.reaim.contains(&p_idx);
+                let kept = self.reaim.contains(&p_idx) || sample_keep.contains(&p_idx);
                 if !kept {
                     part.h = POST_EVENT_H;
                 }
@@ -12355,6 +12361,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window_rail_charge, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.clamp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.reaim, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sample_keep, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit_tie, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.replanning, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.plan_start, w); }

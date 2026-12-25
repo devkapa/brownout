@@ -11,11 +11,13 @@
  *   disassembly devolt ship-logs/poll/poll_reads.dis, countPulseASM+0x42 to +0x5c) and converts with clockCyclesToMicroseconds(width *
  *   16 + 16): within PULSE_TOL of the width. The sketch turns interrupts off around it (timer 0's overflow vector
  *   would stop the count for its length when it lands inside a pulse).
- * - analogRead (wiring_analog.c) starts a conversion with ADSC; the input is sampled 1.5 ADC clocks (12 us at the
- *   Arduino's /128 prescaler) after the start (7810D section 24.4, Table 24-1, p.208), and the result is
- *   floor(1024 V / AVCC) (24.7, p.211). The sketch stamps each read with micros() since D12 rose (4 us steps); the
- *   sample is taken 2-18 us after its stamp (the call's lead-in, the stamp's 4 us and the 12 us), so the reading must
- *   lie in the closed form's range over that window, within ADC_TOL.
+ * - analogRead (wiring_analog.c) starts a conversion with ADSC. The conversion starts at the ADC clock's next rising
+ *   edge (the /128 prescaler, 8 us, counts from ADEN's set in init()) and the input is sampled 1.5 ADC clocks (12 us)
+ *   after that start, 13.5 (108 us) for the first conversion after ADEN (ATmega328P 7810D-AVR-01/15 section 23.4,
+ *   p.209; Table 23-1, p.210); the result is floor(1024 V / AVCC) (23.7, p.215). The sketch stamps each read with
+ *   micros() since D12 rose (4 us steps), so a normal read's sample lies 12-28 us after its stamp (the stamp's 4 us,
+ *   the call's lead-in up to 4 us, the prescaler phase up to 8 us, then 12 us) and the first read's 108-124 us after:
+ *   the reading must lie within ADC_TOL of the closed form's range over that window.
  * Each case runs at three frame sizes (1 ms, 1/60 s, the whole run in one advance).
  */
 import { beforeAll, describe, expect, it } from "vitest";
@@ -30,7 +32,7 @@ import { avrRunningEngine } from "./suites/avr-running-engine.js";
 
 const SINE_HIGH_US = (0.5 - Math.asin(0.2) / Math.PI) * 1000;
 const PULSE_TOL = 3;
-const ADC_TOL = 2;
+const ADC_TOL = 1;
 const adcAt = (t: number) => Math.min(1023, Math.floor((1024 * (2.5 + 2.5 * Math.sin(2 * Math.PI * 50 * t))) / 5));
 
 beforeAll(async () => {
@@ -61,19 +63,21 @@ describe("a polled read sees the solved voltage at the instant of the read (POLL
         });
       }
     }
-    // NOT FIXED (POLL1, cap): the board takes A0's volts at its AdcStart stop from the partition's last commit
-    // (a staircase 300-700 us stale here, devolt ship-logs/poll/NOTES.md); it needs a re-solve at the conversion's
-    // instant. it.fails until then: drop `.fails` with that fix.
-    it.fails(`analogRead samples a 50 Hz sine at its conversion's instant, ${frameName} frames`, () => {
+    // POLL4: fixed. Before, the board took A0's volts at the ADSC store from the partition's last commit (a
+    // staircase 300-700 us stale, devolt ship-logs/poll/NOTES.md); the sample is now taken at its sample-and-hold
+    // instant, with the partition re-solved there.
+    it(`analogRead samples a 50 Hz sine at its conversion's sample-and-hold instant, ${frameName} frames`, () => {
       const { serial, marker } = runPoll(pollCircuit(4, "slow sine"), frame);
       const reads = [...serial.matchAll(/A (\d+) (\d+)/g)].map((m) => ({ t: Number(m[1]) * 1e-6, v: Number(m[2]) }));
       expect(reads.length, serial).toBe(32);
       expect(marker).toBeGreaterThan(AVR_START_UP_S);
-      for (const { t, v } of reads) {
-        const at = [2, 6, 10, 14, 18].map((us) => adcAt(marker + t + us * 1e-6));
-        expect(v, `read at ${t * 1e6} us: ${v} vs ${at.join(",")}`).toBeGreaterThanOrEqual(Math.min(...at) - ADC_TOL);
-        expect(v, `read at ${t * 1e6} us: ${v} vs ${at.join(",")}`).toBeLessThanOrEqual(Math.max(...at) + ADC_TOL);
-      }
+      reads.forEach(({ t, v }, i) => {
+        const from = i === 0 ? 108 : 12;
+        const at = Array.from({ length: 33 }, (_, k) => adcAt(marker + t + (from + k * 0.5) * 1e-6));
+        const msg = `read ${i} at ${Math.round(t * 1e6)} us: ${v} vs ${Math.min(...at)}..${Math.max(...at)}`;
+        expect(v, msg).toBeGreaterThanOrEqual(Math.min(...at) - ADC_TOL);
+        expect(v, msg).toBeLessThanOrEqual(Math.max(...at) + ADC_TOL);
+      });
     });
   }
 });

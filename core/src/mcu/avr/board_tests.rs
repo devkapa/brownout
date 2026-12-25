@@ -146,17 +146,32 @@ fn reads_pin_register_decodes_every_addressing_form() {
     assert!(!at(&mut b, 7));
 }
 
-/// A store that sets ADSC in ADCSRA stops the board before it runs (the ADC
-/// samples inside that write); one that leaves ADSC clear does not.
+/// POLL4 (release blocker 39): a conversion takes its channel's volts at
+/// its sample-and-hold instant, where the board stops (`AdcStart`): 13.5 ADC
+/// clocks after the start of a first conversion, 1.5 after a normal one's,
+/// the start being the ADC clock's next rising edge after the ADSC write,
+/// counted from ADEN's set (ATmega328P 7810D-AVR-01/15 section 23.4 p.209,
+/// Table 23-1 p.210). The store itself no longer stops; the result lands
+/// avr8js's 25 (13) ADC clocks after the write, as before.
 #[test]
-fn adc_start_stops_before_the_store_that_sets_adsc() {
+fn adc_start_stops_at_the_sample_and_hold_instant() {
     // ldi r17,0x87 ; sts ADCSRA,r17 ; ldi r16,0xC7 ; sts ADCSRA,r16 ; st Z,r16 ; rjmp .-2
     let prog = vec![0xE817, 0x9310, 0x007A, 0xEC07, 0x9300, 0x007A, 0x8300, 0xCFFF];
     let mut b = AvrBoard::new(prog);
-    assert_eq!(b.advance(1_000, true), Stop::AdcStart, "ADEN alone starts nothing");
-    assert_eq!(b.cpu.pc, 4);
-    assert!(starts_adc(&b.cpu));
-    assert_eq!(b.advance(1_000, true), Stop::Deadline, "the store runs once cleared; ST Z at 0 is not ADCSRA");
+    assert_eq!(b.advance(1_000_000, true), Stop::AdcStart, "the first conversion's sample");
+    let adc = b.cpu.p.adc.as_ref().unwrap().clone();
+    let s = adc.sample.expect("a conversion waits for its sample");
+    // ADEN at cycle e, ADSC a few cycles later (within the same ADC clock):
+    // the conversion starts at e + 128, the sample is 13.5 ADC clocks on.
+    assert_eq!(s.at, adc.enabled_at + 128 + 27 * 128 / 2);
+    assert!(b.cpu.cycles >= s.at && b.cpu.cycles < s.at + 4, "stops at the first boundary past it: {} vs {}", b.cpu.cycles, s.at);
+    let write = s.done - 25 * 128;
+    assert!(write >= adc.enabled_at && write < adc.enabled_at + 128, "the result lands 25 ADC clocks after the write, inside ADEN's first ADC clock");
+    b.cpu.set_adc_channel(0, 2.5);
+    assert_eq!(b.advance(s.done + 10, true), Stop::Deadline, "the sample is taken; nothing else stops");
+    assert!(b.cpu.p.adc.as_ref().unwrap().sample.is_none());
+    let v = b.cpu.data[0x78] as u32 | (b.cpu.data[0x79] as u32) << 8;
+    assert_eq!(v, 512, "floor(1024 * 2.5 / 5)");
     b.cpu.pc = 6;
     b.cpu.set16(30, 0x7a);
     assert!(starts_adc(&b.cpu), "ST Z with Z = ADCSRA and ADSC set");

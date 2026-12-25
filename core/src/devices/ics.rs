@@ -97,6 +97,11 @@ struct AvrState {
     /// W4AVR-25: whether the last evaluation saw the supply past its
     /// absolute maximum (`DriverRequest::SupplyOvervoltage`).
     over: bool,
+    /// POLL4 (release blocker 39): the ADC channels whose pin is on a
+    /// dynamic partition (`PartitionSolver::board_sampled_node`), and the
+    /// instant the last sample on one asked for its re-solve.
+    adc_pins: u8,
+    sampled: f64,
     /// W4AVR-30: the DHTs on this board's pins (`kinds::DHT` records naming
     /// it), in program order.
     parts: Vec<PartLink>,
@@ -123,12 +128,14 @@ impl AvrState {
     /// POLL3 (release blocker 39): the pre-image `IcEvaluator::save` takes
     /// at each evaluation, refilled in place (`BoardHost::copy_from`).
     fn copy_from(&mut self, source: &Self) {
-        let AvrState { host, armed, tag, watched, over, parts, buses, servos, lcds, mxs } = source;
+        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, parts, buses, servos, lcds, mxs } = source;
         self.host.copy_from(host);
         self.armed = *armed;
         self.tag = *tag;
         self.watched = *watched;
         self.over = *over;
+        self.adc_pins = *adc_pins;
+        self.sampled = *sampled;
         self.parts.clone_from(parts);
         self.buses.clone_from(buses);
         self.servos.clone_from(servos);
@@ -1071,6 +1078,21 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         Some(p) => Some(voltages[p.node].clamp(0.0, vs)),
         None => None,
     };
+    // POLL4 (release blocker 39): the board stands at an ADC sample-and-hold
+    // instant on a pin whose partition published its last step, not this
+    // instant: re-solve it here and serve the sample at the evaluation that
+    // follows (its Timer at `now`), with the volts solved at `now`. A pin on
+    // a static partition (its voltage moves only at events) asks nothing.
+    if state.adc_pins != 0 && state.sampled != now && power.powered {
+        if let Some(ch) = state.host.adc_due(now).filter(|&ch| state.adc_pins & (1 << ch) != 0) {
+            if let Some(p) = logic.get(14 + ch) {
+                state.sampled = now;
+                out.push(DriverRequest::BoardSample { node: p.node as u32 });
+                out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: now, tag: state.tag });
+                return;
+            }
+        }
+    }
     if !state.parts.is_empty() || !state.buses.is_empty() {
         update_parts(state, now, voltages);
     }
@@ -1754,7 +1776,7 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
     }
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
     let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start) } else { crate::mcu::avr::host::BoardHost::booting(words, start) };
-    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
+    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -1808,8 +1830,10 @@ const SSD1306_ASLEEP_OHMS: f64 = 500_000.0;
 /// polled read sees the level the solved voltage has at the read's instant
 /// without a stop, or a solve, at each read.
 #[cfg(feature = "avr")]
-fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool, watchable_node: impl Fn(usize) -> bool) {
+fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool, watchable_node: impl Fn(usize) -> bool, sampled_node: impl Fn(usize) -> bool) {
     let Family::Avr(state) = family else { return };
+    // POLL4: the ADC channels (A0-A7, logic pins 14-21) a sample must re-solve.
+    state.adc_pins = (0..8usize).filter(|&ch| record.logic.get(14 + ch).is_some_and(|p| sampled_node(p.node))).fold(0u8, |m, ch| m | 1 << ch);
     // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
     // (`avr_evaluate`), so a supply that moves between events moves every
     // pin's level with it, a fixed one's too: such a board stops at each read.
@@ -1837,7 +1861,7 @@ thread_local! {
 }
 
 #[cfg(not(feature = "avr"))]
-fn set_board_event_pins(_: &mut Family, _: &IcRecord, _: impl Fn(usize) -> bool, _: impl Fn(usize) -> bool) {}
+fn set_board_event_pins(_: &mut Family, _: &IcRecord, _: impl Fn(usize) -> bool, _: impl Fn(usize) -> bool, _: impl Fn(usize) -> bool) {}
 
 #[cfg(feature = "avr")]
 fn part_family() -> Family {
@@ -2628,7 +2652,7 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             // The kernel clock is still 0 here (it settles at start_time
             // after registration); a board loaded by a reload powers up then.
             let mut family = board_family(program, device, record.logic.len(), program.options.start_time);
-            set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node), |node| kernel.solver().board_watchable_node(node));
+            set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node), |node| kernel.solver().board_watchable_node(node), |node| kernel.solver().board_sampled_node(node));
             family
         } else if digital::is_board_part(record.kind) {
             part_family()
@@ -4612,6 +4636,8 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tag, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watched, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_pins, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sampled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buses, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }

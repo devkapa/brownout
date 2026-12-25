@@ -44,6 +44,21 @@ fn mux_channel(ch: u8) -> MuxInput {
     }
 }
 
+/// POLL4 (release blocker 39): a conversion an `AvrBoard` started, waiting
+/// for its sample-and-hold instant. `at` is the CPU cycle of the sample
+/// (ATmega328P 7810D-AVR-01/15 section 23.4 p.209: "1.5 ADC clock cycles
+/// after the start of a normal conversion and 13.5 ADC clock cycles after the
+/// start of an first conversion", Table 23-1 p.210; the conversion starts at
+/// the ADC clock's next rising edge after the ADSC write, and the prescaler
+/// counts from ADEN's set), `done` the cycle the result lands (avr8js's
+/// `sampleCycles` after the write, unchanged).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdcSample {
+    pub at: u64,
+    pub done: u64,
+    pub input: MuxInput,
+}
+
 #[derive(Clone)]
 pub struct Adc {
     /// `channelValues`: volts per channel; unset channels read 0.
@@ -53,6 +68,14 @@ pub struct Adc {
     pub converting: bool,
     pub conversion_cycles: i64,
     pub interrupt: Interrupt,
+    /// POLL4: set by `AvrBoard::new`: a conversion of a pin's channel takes
+    /// its volts at its sample-and-hold instant (`sample`, served by the
+    /// board's `AdcStart` stop there), not inside the ADSC write. Off, the
+    /// avr8js behaviour (the upstream parity tests).
+    pub defer: bool,
+    /// The cycle ADEN was last set from clear: the prescaler's phase.
+    pub enabled_at: u64,
+    pub sample: Option<AdcSample>,
 }
 
 impl Adc {
@@ -72,6 +95,9 @@ impl Adc {
                 constant: false,
                 inverse_flag: false,
             },
+            defer: false,
+            enabled_at: 0,
+            sample: None,
         }
     }
 }
@@ -115,15 +141,43 @@ impl Cpu {
         if self.p.log_overrides {
             self.p.adc_reads.push(input);
         }
+        let cycles = self.adc_sample_cycles();
+        if let (true, MuxInput::SingleEnded(_)) = (self.p.adc.as_ref().unwrap().defer, input) {
+            let adc = self.p.adc.as_ref().unwrap();
+            let p = self.adc_prescaler() as u64;
+            let start = adc.enabled_at + (self.cycles.saturating_sub(adc.enabled_at) / p + 1) * p;
+            // Half ADC clocks: 13.5 for the first conversion (25 cycles), 1.5 otherwise.
+            let half = if adc.conversion_cycles == 25 { 27 } else { 3 };
+            let sample = AdcSample { at: start + half * p / 2, done: self.cycles + cycles as u64, input };
+            self.p.adc.as_mut().unwrap().sample = Some(sample);
+            return;
+        }
+        let result = self.adc_result(input);
+        self.add_clock_event_arg(EV_ADC_READ, result, cycles);
+    }
+
+    /// POLL4: the cycle of the pending conversion's sample-and-hold
+    /// (`u64::MAX` when none waits).
+    pub fn adc_sample_at(&self) -> u64 {
+        self.p.adc.as_ref().and_then(|a| a.sample).map_or(u64::MAX, |s| s.at)
+    }
+
+    /// POLL4: takes the pending conversion's sample from `channel_values`
+    /// as they stand now; the result lands at its `done` cycle.
+    pub fn adc_take_sample(&mut self) {
+        let Some(s) = self.p.adc.as_mut().and_then(|a| a.sample.take()) else { return };
+        let result = self.adc_result(s.input);
+        self.add_clock_event_arg(EV_ADC_READ, result, s.done.saturating_sub(self.cycles) as i64);
+    }
+
+    fn adc_result(&self, input: MuxInput) -> u32 {
         let voltage = match input {
             MuxInput::Constant(v) => v,
             MuxInput::SingleEnded(ch) => self.p.adc.as_ref().unwrap().channel_values[ch],
             MuxInput::Temperature => 0.378125,
         };
         let raw = (voltage / self.adc_reference_voltage()) * 1024.0;
-        let result = raw.floor().max(0.0).min(1023.0) as u32;
-        let cycles = self.adc_sample_cycles();
-        self.add_clock_event_arg(EV_ADC_READ, result, cycles);
+        raw.floor().max(0.0).min(1023.0) as u32
     }
 
     /// `completeADCRead(value)`.
@@ -153,6 +207,9 @@ impl Cpu {
         // for any nonzero old value, so this only resets on 0 -> enabled.
         if value & ADEN != 0 && old == 0 {
             self.p.adc.as_mut().unwrap().conversion_cycles = 25;
+        }
+        if value & ADEN != 0 && old & ADEN == 0 {
+            self.p.adc.as_mut().unwrap().enabled_at = self.cycles;
         }
         self.data[ADCSRA] = value;
         let i = self.p.adc.as_ref().unwrap().interrupt;
@@ -199,6 +256,17 @@ impl crate::snapshot::HeapBytes for MuxInput {
     }
 }
 
+impl crate::snapshot::HeapBytes for AdcSample {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.done, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.input, w); }
+        n
+    }
+}
+
 impl crate::snapshot::HeapBytes for Adc {
     #[allow(unused_mut, unused_variables)]
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
@@ -209,6 +277,9 @@ impl crate::snapshot::HeapBytes for Adc {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.converting, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.conversion_cycles, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.interrupt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.defer, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.enabled_at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sample, w); }
         n
     }
 }

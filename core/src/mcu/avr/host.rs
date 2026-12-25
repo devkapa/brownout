@@ -462,6 +462,22 @@ impl BoardHost {
         self.shown[pin]
     }
 
+    /// POLL4 (release blocker 39): the ADC channel whose sample is due by
+    /// `now`: the board stands at a conversion's sample-and-hold instant
+    /// (`Stop::AdcStart`) not yet served. `None` while unpowered or paused.
+    pub fn adc_due(&self, now: f64) -> Option<usize> {
+        if self.off_since.is_some() || self.dbg.paused_at().is_some() {
+            return None;
+        }
+        match (self.pending, self.board.cpu.p.adc.as_ref().and_then(|a| a.sample)) {
+            (Some(Pending { at, stop: Stop::AdcStart }), Some(s)) if at <= now => match s.input {
+                super::adc::MuxInput::SingleEnded(ch) => Some(ch),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The time of the next stop, the device timer to schedule; `None` while
     /// unpowered.
     pub fn next_time(&self) -> Option<f64> {

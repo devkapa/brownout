@@ -1056,6 +1056,16 @@ impl PartitionSolver for MultiHubSolver {
         self.parts[if s == u32::MAX { 0 } else { s as usize }].board_watchable_node(node)
     }
 
+    fn keep_step_on_sample(&mut self, partition: PartitionId) {
+        let (s, l) = self.local(partition);
+        self.parts[s].keep_step_on_sample(l)
+    }
+
+    fn board_sampled_node(&self, node: usize) -> bool {
+        let s = self.node_section.get(node).copied().unwrap_or(u32::MAX);
+        self.parts[if s == u32::MAX { 0 } else { s as usize }].board_sampled_node(node)
+    }
+
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
         let s = self.device_owner(device.0 as usize);
         self.parts[s].latch_supply_overvoltage(device, now, value, limit);
