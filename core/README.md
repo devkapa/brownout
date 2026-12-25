@@ -1448,7 +1448,20 @@ trapezoid to backward Euler (INT-ACC, R81 (1); Kernel semantics W1b 6a),
 `28` the charge's intervals whose source KCL closed only approximately
 (W2b, "Charge": several stepped hub partitions on a CC rail with no
 capacitor), `29` rail moves whose actions ran (Rails point 3, move
-coalescing; equal to `14` with coalescing off).
+coalescing; equal to `14` with coalescing off). `30`-`70` are EXACT-R0's
+census of the stepped paths (counters only, no behaviour; like `29` they are
+not rebased at a restore): `30`-`39` committed stepped steps by path (exact
+modal step, LINEXP5 Rosenbrock, extrapolated trapezoid, a linear partition's
+extrapolated TR-BDF2, a junction partition's extrapolated pair, plain
+trapezoid, plain backward Euler, plain TR-BDF2, static window, held or
+other), `40`-`49` the Stepped partitions that committed at least one step on
+each of those paths, `50` ClosedForm partitions, `51` Stepped partitions,
+`52` the largest Stepped partition's state count, and `53`-`70` the Stepped
+partitions that committed at least one non-exact step declined for each
+reason of `stepped::census` (no winding or sine, junction, kernel,
+thermistor, states, CC rail, hub rail, exact-mode rail, iterated stamp, free
+IC supply, kept factorization, external boundary, watch, regime, hold, IC
+pin, exact step refused, not a trapezoid step).
 Stat 11 counts every Newton iteration of
 a stepped step (one for a linear partition) and, from W1e, every iteration
 of an iterated static partition:
@@ -2418,6 +2431,21 @@ another (`test/core/floating-source.test.ts`, "anchor stability").
      rail's stiff draw ring (cold 761/5, 207/5). `voltage_span_bound` gives
      no bound when any partition may step by the trapezoid (`may_trap`).
      Divergence from classic, whose default is backward Euler everywhere.
+   - **TR-BDF2 where the stamp iterates** (W3-D1c, CAPERR4, EXACT-R1). A
+     partition whose stamp depends on the iterate (a stamped junction, a
+     nonlinear kernel, or a free IC supply: `Partition::iterated`), and one
+     on a rail, do not step by the trapezoid under the default option:
+     they step by the TR-BDF2 pair, backward Euler for the step after a
+     discontinuity. Off a CC rail such a partition takes the junction
+     partition's step: its junction and capacitor currents judged, the
+     TR-BDF2 halves, the Newton polish, and the pair's Richardson
+     extrapolation committed (L-stable, so no rate guard). A partition
+     holding a free IC supply and no junction (an RC on a pin of a USB
+     Uno, whose 5 V net is free) committed the plain TR-BDF2 fine half
+     until EXACT-R1 (ruling 53, route (i)), and its relative error grew
+     step by step through an RC tail: the closed-form gate's
+     `pin-rc-10us-usb` read `i(c)` 19.1 W0 off 5 tau after the rise, 0.046
+     W0 at worst after.
    - **The series current compared** (R77 (a)). In a trapezoidal run the
      step-doubling estimate also compares each capacitor's series current,
      the next step's history (classic's `capsI`, `ABS_CURRENT` 10 nA plus

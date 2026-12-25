@@ -372,7 +372,7 @@ fn drive_over(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, t0: f64, t1
 }
 
 /// Whether a boundary node of the partition follows a running sine.
-fn sine_driven(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>) -> bool {
+pub(super) fn sine_driven(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>) -> bool {
     let Some(ramps) = ramps.filter(|r| r.any_ramping()) else { return false };
     boundary_nodes(shape, bnd).into_iter().any(|node| ramps.ramping.get(node).copied().unwrap_or(false) && ramps.sine_term(node).is_some())
 }

@@ -17,6 +17,8 @@
  *   (core/src/mcu/avr/instr.rs:755: the write precedes the instruction's second cycle; board.rs:352 stamps
  *   `ev.cycle`); the kernel drives the pin at that cycle / 16 MHz (kernel_tests.rs:144).
  */
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { cloneArduinoUnoPins } from "../../../src/circuit/arduino.js";
 import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 
@@ -111,12 +113,20 @@ function chain(edges: readonly { t: number; xInf: number; tau: number }[], x0 = 
  * SBIW + BRNE, 4 cycles each, the last 3), then a halt loop. Returns the edges' times under `auto` (start-up first).
  */
 function unoProgram(segments: readonly { level: 0 | 1; waitUs: number }[]): { hex: string; edges: { t: number; level: 0 | 1 }[] } {
-  const words = [0xe001, 0xb904]; // ldi r16, 1 (1 cycle); out DDRB, r16 (1 cycle)
+  return unoProgramBits(0x01, segments.map((s) => ({ bit: 0 as const, ...s })));
+}
+
+/**
+ * unoProgram on PORTB bits 0 (D8) and 5 (D13): DDRB = `ddr`, then each segment's SBI/CBI PORTB, `bit` (2 cycles,
+ * the write at its first) and its busy wait. Each edge carries its bit.
+ */
+function unoProgramBits(ddr: number, segments: readonly { bit: 0 | 5; level: 0 | 1; waitUs: number }[]): { hex: string; edges: { t: number; bit: 0 | 5; level: 0 | 1 }[] } {
+  const words = [0xe000 | ((ddr & 0xf0) << 4) | (ddr & 0xf), 0xb904]; // ldi r16, ddr (1 cycle); out DDRB, r16 (1 cycle)
   let cycle = 2;
-  const edges: { t: number; level: 0 | 1 }[] = [];
-  for (const { level, waitUs } of segments) {
-    words.push(level ? 0x9a28 : 0x9828); // sbi / cbi PORTB, 0: writes at its first cycle, 2 cycles
-    edges.push({ t: (AVR_START_UP_CYCLES + cycle) / CLOCK_HZ, level });
+  const edges: { t: number; bit: 0 | 5; level: 0 | 1 }[] = [];
+  for (const { bit, level, waitUs } of segments) {
+    words.push((level ? 0x9a28 : 0x9828) | bit); // sbi / cbi PORTB, bit: writes at its first cycle, 2 cycles
+    edges.push({ t: (AVR_START_UP_CYCLES + cycle) / CLOCK_HZ, bit, level });
     cycle += 2;
     if (waitUs > 0) {
       const loops = waitUs * 4;
@@ -217,6 +227,145 @@ function pinRl(id: string, tau: number, highUs: number): ClosedFormCase {
     tail: [fall, fall + 5 * tau],
     probes: [...probesFor(edges[0]!.t, tau, fall, "rise", ref), ...probesFor(fall, tau, Infinity, "fall", ref)],
     at,
+  };
+}
+
+// ─── EXACT-R0: USB Uno, RC on D8 and an LED through a resistor on D13 ────────────
+
+/** The LED (src/core/compile/leds.ts: vf, n, iRated; core/src/devices/led.rs JunctionLaw::at) and its resistor. */
+export const USB_LED = { vf: 1.8, n: 2, iRated: 0.02, rSeries: 330 } as const;
+
+/**
+ * One USB-LED case: the board of pinRc on USB (D8, 10k pull-down, C to ground) plus D13 into USB_LED.rSeries and
+ * the LED to ground. `toggle` false: D13 goes high just before D8 rises and stays high (the LED steady on); true:
+ * D13 also goes low 0.5 tau after each D8 edge and high again 2 tau after it, so the LED's load steps the rail inside
+ * both tails. The reference is ngspice (scripts/core-closedform-ngspice.ts writes ngspice-usb-led.json from
+ * usbLedDeck), not a closed form: the LED is a junction on the rail the RC's pin hangs from.
+ */
+export interface UsbLedSpec {
+  readonly id: string;
+  readonly tau: number;
+  readonly C: number;
+  readonly hex: string;
+  readonly edges: readonly { t: number; bit: 0 | 5; level: 0 | 1 }[];
+  readonly rise: number;
+  readonly fall: number;
+  readonly probes: readonly { label: string; t: number }[];
+}
+
+export function usbLedSpec(id: string, tau: number, toggle: boolean): UsbLedSpec {
+  const C = tau / R_TH;
+  const u = (k: number) => Math.round((k * tau) / 1e-6); // tau in whole microseconds of busy wait
+  const segs: { bit: 0 | 5; level: 0 | 1; waitUs: number }[] = toggle
+    ? [{ bit: 5, level: 1, waitUs: 0 }, { bit: 0, level: 1, waitUs: u(0.5) }, { bit: 5, level: 0, waitUs: u(1.5) }, { bit: 5, level: 1, waitUs: u(8) },
+      { bit: 0, level: 0, waitUs: u(0.5) }, { bit: 5, level: 0, waitUs: u(1.5) }, { bit: 5, level: 1, waitUs: 0 }]
+    : [{ bit: 5, level: 1, waitUs: 0 }, { bit: 0, level: 1, waitUs: u(10) }, { bit: 0, level: 0, waitUs: 0 }];
+  const { hex, edges } = unoProgramBits(0x21, segs);
+  const d8 = edges.filter((e) => e.bit === 0);
+  const [rise, fall] = [d8[0]!.t, d8[1]!.t];
+  const probes = [...K.filter((k) => rise + k * tau < fall).map((k) => ({ label: `rise+${k}tau`, t: rise + k * tau })), ...K.map((k) => ({ label: `fall+${k}tau`, t: fall + k * tau }))];
+  return { id, tau, C, hex, edges, rise, fall, probes };
+}
+
+/** The readings each USB-LED probe holds: the RC node and current, the board's 5V rail and the LED's current. */
+export const USB_LED_READINGS = ["c.a", "c", "uno.5v", "led"] as const;
+type UsbLedReading = (typeof USB_LED_READINGS)[number];
+
+/**
+ * The ngspice deck of a USB-LED case, in time shifted by `shift` (ngspice starts 1 us before the first edge; the AVR
+ * start-up before it holds every pin as an input, so the capacitor is at 0 and the LED off). The rail: 5 V behind
+ * host + FET 0.27 and F1 0.15 ohm, loaded by the idle resistor 5 / 0.045 (src/core/compile/boards.ts:54-58). A pin is
+ * its level times the rail behind GATE_R_OUT (core/src/digital/power.rs:50; low is ground behind it); a high pin's
+ * current is drawn from the rail (`bi8`, `bi13`), a low pin's sinks to ground. The LED is the
+ * core's Shockley law: Is = iRated e^(-vf / (n Vt)) at 25 C (led.rs JunctionLaw::at), with ngspice's 1e-12 S gmin
+ * as the core's GMIN_D. The 0 V sources read the capacitor's and the LED's currents into their first pins.
+ */
+export function usbLedDeck(spec: UsbLedSpec): { deck: string; shift: number } {
+  const shift = spec.edges[0]!.t - 1e-6;
+  const vt = 8.617_333_262_145e-5 * 298.15;
+  const is = USB_LED.iRated * Math.exp(-USB_LED.vf / (USB_LED.n * vt));
+  const pwl = (bit: 0 | 5) => {
+    const pts = ["0 0"];
+    let level = 0;
+    for (const e of spec.edges.filter((x) => x.bit === bit)) {
+      const t = e.t - shift;
+      // A 1 ns edge centred on the pin's instant (ngspice's step control stalls on a 1 ps edge into the rail's
+      // current-drawing source); half of it is 1e-5 of the 50 us tau, inside W0's 1e-3.
+      pts.push(`${(t - 0.5e-9).toPrecision(17)} ${level}`, `${(t + 0.5e-9).toPrecision(17)} ${e.level}`);
+      level = e.level;
+    }
+    return pts.join(" ");
+  };
+  const end = spec.fall + 5 * spec.tau - shift + 1e-6;
+  const tmax = spec.tau / 2000;
+  const lines = [
+    `* ${spec.id}: Uno on USB, RC on D8, LED on D13 (EXACT-R0)`,
+    "vusb host 0 5",
+    "rsrc host v5 0.42",
+    `ridle v5 0 ${(5 / 0.045).toPrecision(17)}`,
+    "vc8 c8 0 pwl(" + pwl(0) + ")",
+    "vc13 c13 0 pwl(" + pwl(5) + ")",
+    "b8 p8x 0 v = v(c8) * v(v5)",
+    "vm8 p8x p8 0",
+    "bi8 v5 0 i = v(c8) * i(vm8)",
+    `r8 p8 d8 ${GATE_R_OUT}`,
+    `rpd d8 0 ${R_PD}`,
+    "vic d8 ca 0",
+    `c1 ca 0 ${spec.C.toPrecision(17)}`,
+    "b13 p13x 0 v = v(c13) * v(v5)",
+    "vm13 p13x p13 0",
+    "bi13 v5 0 i = v(c13) * i(vm13)",
+    `r13 p13 d13 ${GATE_R_OUT}`,
+    `rl d13 lb ${USB_LED.rSeries}`,
+    "vil lb la 0",
+    "d1 la 0 dled",
+    `.model dled d(is=${is.toPrecision(17)} n=${USB_LED.n})`,
+    ".options tnom=25 reltol=1e-7 abstol=1e-13 vntol=1e-9 gmin=1e-12",
+    ".temp 25",
+    ".ic v(ca)=0",
+    `.tran ${tmax.toPrecision(6)} ${end.toPrecision(17)} 0 ${tmax.toPrecision(6)} uic`,
+    ".end",
+  ];
+  return { deck: lines.join("\n") + "\n", shift };
+}
+
+interface UsbLedReference {
+  readonly id: string;
+  readonly deck: string;
+  readonly ngspiceVersion: string;
+  readonly probes: Record<string, Record<UsbLedReading, number>>;
+  /** The tail on a uniform grid (t0, dt): only the classic comparison's dense check reads it, interpolated. */
+  readonly grid: { readonly t0: number; readonly dt: number } & Record<UsbLedReading, number[]>;
+}
+
+const USB_LED_REF = fileURLToPath(new URL("./ngspice-usb-led.json", import.meta.url));
+const usbLedRefs: Record<string, UsbLedReference> = existsSync(USB_LED_REF) ? (JSON.parse(readFileSync(USB_LED_REF, "utf8")) as Record<string, UsbLedReference>) : {};
+
+function usbLedCase(id: string, tau: number, toggle: boolean): ClosedFormCase {
+  const spec = usbLedSpec(id, tau, toggle);
+  const ref = usbLedRefs[id];
+  const value = (label: string, r: UsbLedReading) => ref?.probes[label]?.[r] ?? Number.NaN;
+  const atGrid = (t: number, r: UsbLedReading) => {
+    if (!ref) return Number.NaN;
+    const x = (t - ref.grid.t0) / ref.grid.dt, k = Math.min(Math.max(Math.floor(x), 0), ref.grid[r].length - 2);
+    return ref.grid[r][k]! + (x - k) * (ref.grid[r][k + 1]! - ref.grid[r][k]!);
+  };
+  return {
+    id,
+    circuit: unoBoard(spec.hex, true, [
+      part("c", "capacitor", ["a", "b"], { capacitance: spec.C }),
+      part("rl", "resistor", ["a", "b"], { resistance: USB_LED.rSeries }),
+      part("led", "led", ["a", "k"], { vf: USB_LED.vf, n: USB_LED.n, iRated: USB_LED.iRated }),
+    ], [wire("uno", "d8", "c", "a"), wire("uno", "gnd", "c", "b"), wire("uno", "d13", "rl", "a"), wire("rl", "b", "led", "a"), wire("led", "k", "uno", "gnd")]),
+    tau,
+    tail: [spec.fall, spec.fall + 5 * tau],
+    probes: spec.probes.map(({ label, t }) => ({
+      label,
+      t,
+      v: [{ at: ["c", "a"] as const, ref: value(label, "c.a") }, { at: ["uno", "5v"] as const, ref: value(label, "uno.5v") }],
+      i: [{ el: "c", ref: value(label, "c") }, { el: "led", ref: value(label, "led") }],
+    })),
+    at: (t) => ({ v: { "c.a": atGrid(t, "c.a"), "uno.5v": atGrid(t, "uno.5v") }, i: { c: atGrid(t, "c"), led: atGrid(t, "led") } }),
   };
 }
 
@@ -355,6 +504,13 @@ function hc14Threshold(id: string): ClosedFormCase {
   };
 }
 
+export const USB_LED_SPECS: readonly (readonly [string, number, boolean])[] = [
+  ["pin-rc-50us-usb-led-on", 50e-6, false],
+  ["pin-rc-1ms-usb-led-on", 1e-3, false],
+  ["pin-rc-50us-usb-led-toggle", 50e-6, true],
+  ["pin-rc-1ms-usb-led-toggle", 1e-3, true],
+];
+
 export const CLOSED_FORM_CASES: readonly ClosedFormCase[] = [
   pinRc("pin-rc-10us", 10e-6, 100),
   pinRc("pin-rc-50us", 50e-6, 500),
@@ -372,4 +528,10 @@ export const CLOSED_FORM_CASES: readonly ClosedFormCase[] = [
   switch2c("switch-2c-equal", 1000, 1e-6, 10e3, 0.1e-6),
   hc04Rc("hc04-rc-1.05ms"),
   hc14Threshold("hc14-threshold-1ms"),
+  ...USB_LED_CASES(),
 ];
+
+/** EXACT-R0's four USB-LED cases (usbLedSpec), shared with the ngspice generator. */
+export function USB_LED_CASES(): ClosedFormCase[] {
+  return USB_LED_SPECS.map(([id, tau, toggle]) => usbLedCase(id, tau, toggle));
+}

@@ -2198,7 +2198,8 @@ fn stats_21_to_24_move() {
     assert_eq!(e.stat(28), 0.0, "no charge");
     // Stat 29 (move coalescing): this board has no hub rail.
     assert_eq!(e.stat(29), 0.0, "no rail moves acted");
-    assert!(e.stat(30).is_nan(), "past the table");
+    // Stats 30-70 (EXACT-R0): the path census; the table ends at 70.
+    assert!(e.stat(71).is_nan(), "past the table");
 }
 
 // ---- rollback ------------------------------------------------------------------
