@@ -288,6 +288,19 @@ impl AvrBoard {
                 } else if kind & STORE_CHECK != 0 && starts_adc(&self.cpu) {
                     self.read_cleared = true;
                     return Stop::AdcStart;
+                } else if kind & IRQ_CHECK != 0 && self.input_mask & !self.batch_pins != 0 && stores_irq_register(&self.cpu) {
+                    // INTR1: a pin no interrupt sees takes its level only at
+                    // an evaluation, so its PINx bit can be stale here. The
+                    // store that starts an interrupt watching it must find
+                    // the level the pin has then (ATmega328P 7810D section
+                    // 12.2.3: an edge before the attach sets no INTF0 while
+                    // ISC0 is 00, which attachInterrupt leaves until it
+                    // writes EICRA and then EIMSK, so the first interrupt
+                    // is the first edge after it), or the watch's first
+                    // level is a false edge and a LOW mode fires on a stale
+                    // low. The stop gives every input its level, as a read.
+                    self.read_cleared = true;
+                    return Stop::InputRead;
                 }
             }
             self.read_cleared = false;
@@ -407,6 +420,37 @@ pub fn reads_pin_register(cpu: &Cpu) -> bool {
         _ => return false,
     };
     PIN_REGISTERS.contains(&addr)
+}
+
+/// INTR1: whether the instruction at PC stores to EIMSK or a PCMSKn (the
+/// registers `interrupt_inputs` reads), from its encoding and the pointer
+/// registers before it runs: OUT, SBI and CBI on EIMSK, STS, ST/STD through
+/// X, Y or Z, and XCH/LAS/LAC/LAT through Z.
+pub fn stores_irq_register(cpu: &Cpu) -> bool {
+    let Some(word) = cpu.word(cpu.pc) else { return false };
+    let o = word as i32;
+    let x = cpu.get16(26) as i32;
+    let y = cpu.get16(28) as i32;
+    let z = cpu.get16(30) as i32;
+    let addr = match decode(word) {
+        Op::Out => ((o & 0xf) | ((o & 0x600) >> 5)) + 32,
+        Op::Sbi | Op::Cbi => ((o & 0xf8) >> 3) + 32,
+        Op::Sts => match cpu.word(cpu.pc + 1) {
+            Some(a) => a as i32,
+            None => return false,
+        },
+        Op::Stx | Op::StxInc => x,
+        Op::StxDec => x - 1,
+        Op::Sty | Op::StyInc => y,
+        Op::StyDec => y - 1,
+        Op::Stdy => y + q_of(word as u32) as i32,
+        Op::Stz | Op::StzInc => z,
+        Op::StzDec => z - 1,
+        Op::Stdz => z + q_of(word as u32) as i32,
+        Op::Lac | Op::Las | Op::Lat | Op::Xch => z,
+        _ => return false,
+    };
+    addr == EIMSK || PCMSK.contains(&addr)
 }
 
 /// Whether the instruction at PC stores to ADCSRA with ADSC set (an ADC

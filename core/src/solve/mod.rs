@@ -859,9 +859,15 @@ pub trait PartitionSolver {
 
     /// W4-AVR P3b: the MCU board at `device` wants a crossing watch on
     /// exactly the board pins set in `pins` (bit `n` = board pin `n`): the
-    /// inputs an enabled INT0/INT1 or pin-change interrupt can see. Default:
-    /// a solver with no watches ignores it.
-    fn set_board_watches(&mut self, _device: DeviceId, _pins: u32) {}
+    /// inputs an enabled INT0/INT1 or pin-change interrupt can see. Returns
+    /// the partitions a watch was added on (INTR2): their pending steps were
+    /// planned without it, so a crossing inside one would be found only at
+    /// its next re-plan (a triangle's first rise at its peak, 200 us late);
+    /// the kernel re-solves them at once. Default: a solver with no watches
+    /// ignores it.
+    fn set_board_watches(&mut self, _device: DeviceId, _pins: u32) -> Vec<PartitionId> {
+        Vec::new()
+    }
 
     /// W4AVR-43: whether node `node` moves only at an event whose re-solve
     /// evaluates its readers, so an MCU board reading it between events may
@@ -1231,7 +1237,7 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
         (**self).power_holds()
     }
 
-    fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
+    fn set_board_watches(&mut self, device: DeviceId, pins: u32) -> Vec<PartitionId> {
         (**self).set_board_watches(device, pins)
     }
 
@@ -4801,7 +4807,7 @@ impl PartitionedSolver {
     /// `0.6 * (v(5v) - v(gnd))` (`levels::watch_thresholds`' board branch),
     /// recomputed from the live voltages as every IC watch's is.
     #[cfg(feature = "avr")]
-    fn board_watches(&mut self, device: DeviceId, pins: u32) {
+    fn board_watches(&mut self, device: DeviceId, pins: u32) -> Vec<PartitionId> {
         if self.window && self.w_board_sets.is_none() {
             self.w_board_sets = Some(self.board_sets.clone());
         }
@@ -4809,7 +4815,7 @@ impl PartitionedSolver {
             Some(entry) => entry.1 = pins,
             None => self.board_sets.push((device, pins)),
         }
-        self.apply_board_watches(device, pins);
+        self.apply_board_watches(device, pins)
     }
 
     /// W4AVR-16 test probes: whether the board at `device` watches `node`,
@@ -4833,13 +4839,17 @@ impl PartitionedSolver {
         let now = std::mem::replace(&mut self.board_sets, old);
         for (device, _) in now {
             let pins = self.board_sets.iter().find(|(d, _)| *d == device).map_or(0, |e| e.1);
+            // A failed instant's re-solves are rolled back with it.
             self.apply_board_watches(device, pins);
         }
     }
 
+    /// Sets the watches and returns the partitions a watch was added on
+    /// (`PartitionSolver::set_board_watches`).
     #[cfg(feature = "avr")]
-    fn apply_board_watches(&mut self, device: DeviceId, pins: u32) {
-        let Some((_, ic)) = self.ics.iter().find(|(d, _)| *d == device.0 as usize).cloned() else { return };
+    fn apply_board_watches(&mut self, device: DeviceId, pins: u32) -> Vec<PartitionId> {
+        let mut added = Vec::new();
+        let Some((_, ic)) = self.ics.iter().find(|(d, _)| *d == device.0 as usize).cloned() else { return added };
         // W7-R7 P2: a Pico's watches cover its 27 GPIO pins.
         let pins_max = if digital::is_pico_board(ic.kind) { crate::kinds::PICO_LOGIC_PINS } else { crate::mcu::avr::board::BOARD_PINS };
         for pin in 0..pins_max.min(ic.logic.len()) {
@@ -4856,6 +4866,11 @@ impl PartitionedSolver {
                 self.stepped.unwatch_node(node, device);
                 continue;
             }
+            if let Some((p, _)) = self.local_index.get(node).copied().flatten() {
+                if !added.contains(&PartitionId(p as u32)) {
+                    added.push(PartitionId(p as u32));
+                }
+            }
             let (vcc_node, gnd_node, pin_for_watch, ic_for_watch) = (ic.vcc.node, ic.gnd.node, ic.logic[pin], ic.clone());
             self.stepped.watch_node(
                 node,
@@ -4871,6 +4886,7 @@ impl PartitionedSolver {
             self.stepped.add_supply_dependency(node, vcc_node);
             self.stepped.add_supply_dependency(node, gnd_node);
         }
+        added
     }
 
     fn register_ic_read_pin_watches(&mut self) {
@@ -7739,8 +7755,8 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     #[cfg(feature = "avr")]
-    fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
-        self.board_watches(device, pins);
+    fn set_board_watches(&mut self, device: DeviceId, pins: u32) -> Vec<PartitionId> {
+        self.board_watches(device, pins)
     }
 
     fn board_event_node(&self, node: usize) -> bool {
