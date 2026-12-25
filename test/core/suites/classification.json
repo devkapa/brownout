@@ -33089,7 +33089,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "SILENT2 (blocker 25): declines on the core (topology:board-driven-rc-read, a board timing an RC line it drives through a resistor). Bound: 62.5 ns timer ticks from D5's drive to D6 reading high (0.6 v(5v)) through (10k + 50 ohm pin) x 2 nF, closed form 0.916 tau = 295 ticks; classic 306-316; core 386 in 20 us frames, 324-326 in one run (frame-dependent read). Core wrong (its reads of the line depend on the host's frames), not the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33140,7 +33140,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "SILENT2 (blocker 25): declines on the core (topology:board-driven-rc-read, a board timing an RC line it drives through a resistor). Bound: ticks from D5's drive to D6 reading high through (10k + 50 ohm) x 2 nF, closed form 295; classic 304-306; core 396 in 10 us frames, 324-326 in one run. Core wrong (its reads of the line depend on the host's frames), not the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33208,7 +33208,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "SILENT2 (blocker 25): declines on the core (topology:board-driven-rc-read, a board timing an RC line it drives through a resistor). Bound: 'wait' ticks from the first look (300 us after D12 rises) to D6 reading high through 100k x 10 nF, closed form 616 us = 9856; classic 10604 at 1 ms (9964 at 10 us); core 12714 in 1 ms frames, 13004 in one run, 9934 in 10 us frames, where the line itself crosses 0.6 v(5v) 910 us after D12 (classic 920, closed form 916). Core wrong (its reads of the line depend on the host's frames), not the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33259,7 +33259,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED1 (a): built through avrRunningRunner(); judged on the core: core-differs (AssertionError: expected 9874 to be less than 9402.4), a silent wrong answer of SILENT1 item (f)'s family (RC timing read by the sketch ~21 % long).",
+          "reason": "SILENT2 (blocker 25): declines on the core (topology:board-driven-rc-read, a board timing an RC line it drives through a resistor). Bound: 'fall' ticks from D6 letting go to reading low through 100k x 10 nF to D12 (driven low via 50 ohm), closed form tau ln(4.979/2.989) = 511 us = 8170; classic host run 8294-8314; core host run 9874 (617 us, +21 %). Core wrong (its reads of the line depend on the host's frames), not the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33310,7 +33310,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "SILENT2 (blocker 25): declines on the core (topology:board-driven-rc-read, a board timing an RC line it drives through a resistor). Bound: 'again' ticks, D5 -> 10k -> D6 with 20 nF, closed form 0.916 tau = 183 us = 2928; classic 3030-3079; core 3897 (+33 %), the same in one run. Core wrong (its reads of the line depend on the host's frames), not the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33327,7 +33327,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "SILENT2 (blocker 25): declines on the core (topology:board-driven-rc-read, a board timing an RC line it drives through a resistor). Bound: 'again' ticks, closed form 2928; classic 2970-2997; core 3833 in 100 us frames, 3897 in one run. Core wrong (its reads of the line depend on the host's frames), not the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33378,7 +33378,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "SILENT2 (blocker 25): declines on the core (topology:board-driven-rc-read, a board timing an RC line it drives through a resistor). Bound: 'charge' ticks, D7 -> 10k -> D2 with 28.6 nF, closed form 0.916 tau = 262 us = 4192; classic 4273-4333; core 5383 in 100 us frames, 4642 in one run. Core wrong (its reads of the line depend on the host's frames), not the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",

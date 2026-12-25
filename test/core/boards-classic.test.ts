@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
+import { CoreUnsupportedError } from "../../src/core/errors.js";
 import { CORE_KIND_CODES, CORE_RECORD_SHAPES } from "../../src/core/kinds.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
@@ -887,4 +888,32 @@ describe("Uno polyfuse and supply overvoltage vs classic (W4AVR-25)", () => {
       }
     }
   }
+});
+
+// SILENT2 (blocker 25): a board that drives an RC line through a resistor from another of its pins and times it
+// (pin_timing.ino: D12 -> 100k -> D6, 10 nF to ground). The line's own physics is right on the core in 10 us frames
+// (D6 through 0.6 * v(5v) 910 us after D12 rises, classic 920, closed form 916), but what the program reads of it
+// depends on the host's frames: the "wait" read 9934 ticks in 10 us frames, 12714 at 1 ms, 13004 in one run, where
+// classic reads 9964-10604 and the closed form 9856; the host run's RC fall 9874 ticks (617 us) for classic's 8294-8314
+// and the closed form's 8176 (511 us). Until the read sync is understood, such a board declines.
+describe("SILENT2: a board timing an RC line it drives through a resistor declines (topology:board-driven-rc-read)", () => {
+  const reasons = (c: SimCircuit): string[] => {
+    const core = new CoreEngine();
+    try {
+      core.load(c);
+      return [];
+    } catch (error) {
+      return error instanceof CoreUnsupportedError ? [...error.reasons] : [String(error)];
+    } finally {
+      core.dispose();
+    }
+  };
+  const cap = (id: string, farads: number): Part => ({ id, kind: "capacitor", pins: [{ id: "a" }, { id: "b" }], params: { capacitance: farads } }) as Part;
+
+  it("D12 through 100k to D6 with 10 nF on it declines; the same RC from the 5V rail onto A0 still runs on the core", () => {
+    const timed = boardCircuit("arduino_uno", hexOf("pin_timing"), [resistor("R", 100_000), cap("C", 1e-8)], [wire("U1", "d12", "R", "a"), wire("R", "b", "U1", "d6"), wire("U1", "d6", "C", "a"), wire("C", "b", "U1", "gnd")]);
+    expect(reasons(timed)).toEqual(["topology:board-driven-rc-read:U1"]);
+    const railed = boardCircuit("arduino_uno", hexOf("pin_timing"), [resistor("R", 100_000), cap("C", 1e-8)], [wire("U1", "5v", "R", "a"), wire("R", "b", "U1", "a0"), wire("U1", "a0", "C", "a"), wire("C", "b", "U1", "gnd")]);
+    expect(reasons(railed)).toEqual([]);
+  });
 });

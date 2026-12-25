@@ -107,6 +107,37 @@ function boardPin(ctx: KindCompileContext, component: SimComponent, pinId: strin
   return { ...ctx.pin(component.kind, component.id, pinId), open: false, openHigh: false };
 }
 
+/**
+ * SILENT2 (blocker 25): whether the board drives an RC line through a resistor from another of its own I/O pins: a
+ * capacitor on the net of one of its I/O pins, and a resistor from that net to a net holding another of them
+ * (pin_timing.ino's D12 -> 100k -> D6 with 10 nF on D6). What its program reads of such a line depends on the host's
+ * frames on the core (the line itself is right in 10 us frames; the reads of it come out 1-27 % late in longer ones,
+ * and in the host run an RC fall read 617 us for classic's 519 and the closed form's 511), so it declines until the
+ * read sync is understood. A capacitor charged from a rail, not a pin, is not this (its reads match classic).
+ */
+function drivesAnRcLine(ctx: KindCompileContext, board: SimComponent, logic: readonly string[]): boolean {
+  const nodeOf = (c: SimComponent, pinId: string): number | undefined => {
+    const at = ctx.pin(c.kind, c.id, pinId);
+    return at.open || at.node === 0 ? undefined : at.node;
+  };
+  const ioNodes = new Set(logic.filter((id) => board.pins.some((p) => p.id === id)).map((id) => nodeOf(board, id)).filter((n): n is number => n !== undefined));
+  const capped = new Set<number>();
+  for (const c of ctx.circuit.components) {
+    if (c.kind !== "capacitor") continue;
+    for (const p of c.pins) {
+      const n = nodeOf(c, p.id);
+      if (n !== undefined && ioNodes.has(n)) capped.add(n);
+    }
+  }
+  if (capped.size === 0) return false;
+  return ctx.circuit.components.some((c) => {
+    if (c.kind !== "resistor" || c.pins.length !== 2) return false;
+    const [a, b] = c.pins.map((p) => nodeOf(c, p.id));
+    if (a === undefined || b === undefined || a === b) return false;
+    return (capped.has(a) && ioNodes.has(b)) || (capped.has(b) && ioNodes.has(a));
+  });
+}
+
 export function compileBoardKind(ctx: KindCompileContext, component: SimComponent, componentIndex: number): void {
   const kind = component.kind;
   const declared = new Set(component.pins.map((p) => p.id));
@@ -139,6 +170,11 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
     return;
   }
   words.length = Math.min(words.length, BOARD_FLASH_WORDS);
+
+  if (drivesAnRcLine(ctx, component, logic)) {
+    ctx.reasons.add(`topology:board-driven-rc-read:${component.id}`);
+    return;
+  }
 
   const v5 = boardPin(ctx, component, "5v");
   const gnd = boardPin(ctx, component, "gnd");
