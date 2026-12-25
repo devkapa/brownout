@@ -195,3 +195,94 @@ fn an_eicra_store_selecting_an_edge_watches_int0_with_eimsk_clear() {
     assert_eq!(b.cpu.data[0x3d] & 1, 0, "EIMSK still clear");
     assert_ne!(b.interrupt_inputs() & (1 << 2), 0, "FALLING selected: D2 watched");
 }
+
+/// UNOIDLE1: the image an empty hex gives a board (compile/boards.ts:
+/// `parseIntelHex`'s zero-filled buffer cut to the record's 16384 words).
+/// Word 0x0000 is NOP, so the machine runs NOPs from reset forever.
+fn empty_flash() -> Vec<u16> {
+    vec![0; crate::kinds::BOARD_FLASH_WORDS]
+}
+
+/// Instructions `advance` dispatched one by one while `f` runs.
+fn steps_in(f: impl FnOnce()) -> u64 {
+    let before = super::board::STEPS.with(|s| s.get());
+    f();
+    super::board::STEPS.with(|s| s.get()) - before
+}
+
+/// Runs to `end` in frames of `frame` cycles, stopping at edges as a host does.
+fn run_frames(board: &mut AvrBoard, end: u64, frame: u64) {
+    let mut t = board.cpu.cycles;
+    while t < end {
+        t = (t + frame).min(end);
+        run_ahead(board, t);
+    }
+}
+
+#[test]
+fn unoidle1_an_empty_flash_board_runs_a_simulated_second_in_few_steps() {
+    // The NOPs change nothing but PC and the cycle count, so a second costs
+    // a bounded number of dispatches (one per flash wrap and per frame), not
+    // one per cycle (16 million at 16 MHz). The bound is against a board
+    // with a program: blink's second dispatches millions of instructions.
+    let second = CLOCK_HZ as u64;
+    let frame = second / 60;
+    let mut empty = AvrBoard::new(empty_flash());
+    let idle = steps_in(|| run_frames(&mut empty, second, frame));
+    let mut blink = AvrBoard::new(hex_words(BLINK));
+    let busy = steps_in(|| run_frames(&mut blink, second, frame));
+    assert!(busy > 1_000_000, "blink dispatched {busy} instructions in a second");
+    assert!(idle <= 4_000, "an empty flash dispatched {idle} instructions in a simulated second (blink: {busy})");
+}
+
+#[test]
+fn unoidle1_an_empty_flash_board_ends_where_plain_nop_stepping_ends() {
+    // Closed form: one NOP per cycle from PC 0, PC wrapping at the 16384-word
+    // flash (avr8js `(pc + 1) % progMem.length`); the pins stay as reset
+    // leaves them (inputs, no pull-up: DDRx = PORTx = 0, ATmega328P 7810D
+    // section 14.2.1, Table 14-1) and the board makes no edge.
+    let end = CLOCK_HZ as u64 + 12_345;
+    let mut plain = AvrBoard::new(empty_flash());
+    step_plain(&mut plain, end);
+    let mut ahead = AvrBoard::new(empty_flash());
+    run_frames(&mut ahead, end, (CLOCK_HZ / 60.0) as u64);
+    assert_eq!(ahead.cpu.cycles, end);
+    assert_eq!(ahead.cpu.pc as u64, end % crate::kinds::BOARD_FLASH_WORDS as u64);
+    assert_eq!(record(&plain), record(&ahead));
+    assert_eq!(plain.take_edges(), ahead.take_edges());
+    assert!(ahead.take_edges().is_empty());
+    for pin in 0..20 {
+        assert_eq!(ahead.drive_state(pin), PinState::Input, "pin {pin}");
+    }
+}
+
+/// UNOIDLE1: a NOP sled with a timer interrupt firing inside it. Reset jumps
+/// to main at 0x40: TCCR0B = 1 (clk/1), TIMSK0 = TOIE0, DDRB5 = 1, SEI, then
+/// 3000 NOPs and an RJMP back to the first. TIMER0_OVF (vector 0x20) toggles
+/// PB5 (D13) through PINB and returns. Overflows every 256 cycles land
+/// inside the sled.
+fn nop_sled_with_timer_irq() -> Vec<u16> {
+    let mut w = empty_flash();
+    w[0] = 0xC03F; // rjmp 0x40
+    w[0x20] = 0x9A1D; // sbi PINB, 5
+    w[0x21] = 0x9518; // reti
+    let main = [0xE001, 0xBD05, 0x9300, 0x006E, 0x9A25, 0x9478]; // ldi r16,1; out TCCR0B; sts TIMSK0; sbi DDRB,5; sei
+    w[0x40..0x46].copy_from_slice(&main);
+    let n = 3000;
+    let back = -(n as i32 + 1);
+    w[0x46 + n] = 0xC000 | (back as u16 & 0x0fff);
+    w
+}
+
+#[test]
+fn unoidle1_a_nop_sled_with_timer_interrupts_matches_plain_stepping() {
+    let end = 2_000_000;
+    let mut plain = AvrBoard::new(nop_sled_with_timer_irq());
+    step_plain(&mut plain, end);
+    let mut ahead = AvrBoard::new(nop_sled_with_timer_irq());
+    run_frames(&mut ahead, plain.cpu.cycles, 7_919);
+    assert_eq!(record(&plain), record(&ahead));
+    let (pe, ae) = (plain.take_edges(), ahead.take_edges());
+    assert!(ae.iter().filter(|e| e.pin == 13).count() > 1000, "the ISR toggles D13 every overflow: {} edges", ae.len());
+    assert_eq!(pe, ae);
+}

@@ -900,3 +900,33 @@ fn batched_reads_agree_with_read_stops_after_a_reload_changes_the_mask() {
     assert_eq!(super::host::carried_held(), 0);
 }
 
+
+/// UNOIDLE1: an Uno loaded with an empty hex (the shipped starter's: the
+/// compiler's image is 16384 zero words, all NOP). Nothing it runs can
+/// configure a pin, so its pins stay as reset leaves them, inputs with no
+/// pull-up (ATmega328P 7810D section 14.2.1, Table 14-1: DDxn = PORTxn = 0
+/// is "Input, No, Tri-state (Hi-Z)"), and the supply carries only the
+/// board's idle draw. Closed form for `uno`'s circuit: every pin node is
+/// held at 0 V by its resistor to ground (D2's source is at 0 V too), no pin
+/// sources or sinks current, and the 5 V source carries the idle load `uno`
+/// puts across it (5 V / (5 V / 45 mA) = 45 mA, classic's
+/// `MCU_BOARD_IDLE_CURRENT_A`). Printed each step, so a run before and after
+/// a change can be compared bit for bit.
+#[test]
+fn unoidle1_an_empty_hex_uno_keeps_its_pins_high_z_and_draws_its_idle_current() {
+    let mut p = uno("");
+    p.devices[0].blob.extend(std::iter::repeat_n(0.0, kinds::BOARD_FLASH_WORDS));
+    let mut e = Engine::load(&p).unwrap();
+    for t in [0.01, 0.07, 0.5, 1.0, 2.5] {
+        e.advance(t).unwrap();
+        let v = e.voltages();
+        let i = e.currents();
+        let bits: Vec<u64> = v.iter().chain(i.iter()).map(|x| x.to_bits()).collect();
+        println!("unoidle1 t={t} i[0..5]={:?} bits={bits:x?}", &i[..5]);
+        for pin in 0..20 {
+            assert!(v[2 + pin].abs() <= 1e-9, "t {t}: pin {pin} at {} V", v[2 + pin]);
+        }
+        assert_eq!(i[0], 0.0, "t {t}: the board's pins carry no current");
+        assert!((i[2].abs() - 0.045).abs() <= 1e-9, "t {t}: supply current {} A", i[2]);
+    }
+}

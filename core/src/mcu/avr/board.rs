@@ -106,6 +106,11 @@ pub struct AvrBoard {
     /// never changes (SPM is a no-op in the reference), so the decode at PC
     /// is done once, not once per instruction.
     read_kind: std::rc::Rc<Vec<u8>>,
+    /// UNOIDLE1: per program word, how many NOPs (word 0x0000) run from it
+    /// to the next other word or the end of flash (capped at `u16::MAX`).
+    /// An empty hex is 16384 of them: `advance` skips such a run whole
+    /// (see there), as flash never changes.
+    nop_run: std::rc::Rc<Vec<u16>>,
     /// POLL4: the board stopped (`AdcStart`) at a conversion's sample
     /// instant: the next `advance` takes the sample before anything runs.
     adc_held: bool,
@@ -131,6 +136,13 @@ pub struct AvrBoard {
     read_end: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// UNOIDLE1: instructions `advance` dispatched one by one on this
+    /// thread (tests only: the cost of a run in steps, not wall time).
+    pub(crate) static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 const READ_NEVER: u8 = 0;
 const READ_PIN: u8 = 1;
 const READ_POINTER: u8 = 2;
@@ -149,7 +161,7 @@ const PCMSK: [i32; 3] = [0x6b, 0x6c, 0x6d];
 /// is listed here; derived `clone_from` would allocate a whole clone.
 impl AvrBoard {
     pub fn copy_from(&mut self, src: &Self) {
-        let AvrBoard { cpu, drive, edges, read_cleared, adc_held, read_kind, irq_mask, irq_regs, batch_pins, input_mask, batched_read_end, read_end } = src;
+        let AvrBoard { cpu, drive, edges, read_cleared, adc_held, read_kind, nop_run, irq_mask, irq_regs, batch_pins, input_mask, batched_read_end, read_end } = src;
         self.cpu.copy_from(cpu);
         self.drive = *drive;
         self.edges.clone_from(edges);
@@ -157,6 +169,9 @@ impl AvrBoard {
         self.adc_held = *adc_held;
         if !std::rc::Rc::ptr_eq(&self.read_kind, read_kind) {
             self.read_kind = read_kind.clone();
+        }
+        if !std::rc::Rc::ptr_eq(&self.nop_run, nop_run) {
+            self.nop_run = nop_run.clone();
         }
         self.irq_mask = *irq_mask;
         self.irq_regs = *irq_regs;
@@ -183,8 +198,9 @@ impl AvrBoard {
             *d = cpu.pin_state(port as usize, bit);
         }
         let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
+        let nop_run = std::rc::Rc::new(nop_runs(&cpu.prog));
         let input_mask = input_mask_of(&drive);
-        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, adc_held: false, read_kind, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0, read_end: 0 };
+        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, adc_held: false, read_kind, nop_run, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0, read_end: 0 };
         board.irq_regs = board.irq_registers();
         board.irq_mask = board.interrupt_inputs();
         board
@@ -322,6 +338,28 @@ impl AvrBoard {
                     }
                 }
             }
+            // UNOIDLE1: a run of NOPs (all of an empty hex's flash) changes
+            // nothing but PC and the cycle count. While no clock event falls
+            // due in it (`tick` checks the first only, as here), no interrupt
+            // can be taken (I clear or none pending; a NOP raises none) and
+            // no pin event waits, its NOPs are skipped together, ending at
+            // the PC and cycle one-by-one stepping ends at. `DEBUG` steps
+            // each, for its per-instruction pause checks.
+            if !DEBUG && !self.read_cleared {
+                let run = self.nop_run.get(self.cpu.pc as usize).copied().unwrap_or(0) as u64;
+                if run > 1 && self.cpu.p.events.is_empty() && !(self.cpu.interrupts_enabled() && self.cpu.next_interrupt >= 0) {
+                    let mut k = run.min(stop_at - self.cpu.cycles);
+                    if let Some(ev) = self.cpu.clock_events.first() {
+                        k = k.min(ev.cycles.saturating_sub(self.cpu.cycles + 1));
+                    }
+                    if k > 1 {
+                        let len = self.cpu.prog.len() as u64;
+                        self.cpu.pc = ((self.cpu.pc as u64 + k) % len) as i32;
+                        self.cpu.cycles += k;
+                        continue;
+                    }
+                }
+            }
             let kind = self.read_kind.get(self.cpu.pc as usize).copied().unwrap_or(READ_NEVER);
             if kind != READ_NEVER && !self.read_cleared {
                 if kind & READ_PIN != 0 || (kind & READ_POINTER != 0 && reads_pin_register(&self.cpu)) {
@@ -363,6 +401,8 @@ impl AvrBoard {
                     d.resuming = false;
                 }
             }
+            #[cfg(test)]
+            STEPS.with(|s| s.set(s.get() + 1));
             avr_instruction(&mut self.cpu);
             self.cpu.tick();
             if kind & STORE_CHECK != 0 {
@@ -406,6 +446,18 @@ impl AvrBoard {
         }
         any
     }
+}
+
+/// `AvrBoard::nop_run`: from each word, the NOPs up to the next other word
+/// or the end of `prog`, capped at `u16::MAX`.
+fn nop_runs(prog: &[u16]) -> Vec<u16> {
+    let mut run = vec![0u16; prog.len()];
+    let mut n: u16 = 0;
+    for (i, &w) in prog.iter().enumerate().rev() {
+        n = if decode(w) == Op::Nop { n.saturating_add(1) } else { 0 };
+        run[i] = n;
+    }
+    run
 }
 
 fn input_mask_of(drive: &[PinState; BOARD_PINS]) -> u32 {
@@ -579,6 +631,7 @@ impl crate::snapshot::HeapBytes for AvrBoard {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.edges, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_cleared, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_kind, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.nop_run, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_regs, w); }
