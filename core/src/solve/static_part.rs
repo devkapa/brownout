@@ -1741,6 +1741,22 @@ impl StaticPartitionSolver {
         })
     }
 
+    /// BANDQ1: every published resistor and switch current on the voltages
+    /// `v`, as the resolve computes it, for the stamps with a pin whose
+    /// value in `v` differs from `base` (the others keep `currents`).
+    pub(crate) fn stamp_currents_at(&self, v: &[f64], base: &[f64], currents: &mut [f64]) {
+        for stamp in self.resistors.iter().chain(self.switches.iter()) {
+            if !stamp.publishes || stamp.pins.iter().all(|&p| v[p].to_bits() == base[p].to_bits()) {
+                continue;
+            }
+            currents[stamp.device_index] = if stamp.plain {
+                stamp.contacts.iter().fold(0.0, |t, c| t + c.g * (v[c.u()] - v[c.w()]))
+            } else {
+                stamp_element_current(stamp, v)
+            };
+        }
+    }
+
     /// Whether the last resolve skipped the source walk (tests look at it).
     #[cfg(test)]
     pub(crate) fn skipped_the_source_walk(&self) -> bool {

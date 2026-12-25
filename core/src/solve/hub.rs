@@ -883,6 +883,8 @@ impl PartitionedSolver {
             cad_d: rails::RAIL_DRIFT_V,
             cad_rho_prev: None,
             cad_t: f64::INFINITY,
+            line: None,
+            line_until: f64::INFINITY,
             cell: None,
             a_run: 0.0,
             g_run: 0.0,
@@ -2181,6 +2183,19 @@ impl PartitionedSolver {
             }
             _ => None,
         };
+        // BANDQ1 (ruling (b)): a cell rail nothing else models between its
+        // solves is read on its tangent from this one, `u + rate (t - now)`,
+        // re-solved where that line would part from the rail by more than its
+        // bound (`rails::line_bound_until`).
+        let line = match &hub.kind {
+            HubKind::Battery(m) if cell.is_none() && cap_seg.is_none() => {
+                let soc = hub.state.battery.soc;
+                let (a0, g) = (a_p + (i_d - g_d * u), g_p + g_d);
+                let rate = rails::battery_line_rate(m, soc, a0, g, u);
+                Some(((now, u, rate), rails::line_bound_until(m, soc, a0, g, u, rate, now)))
+            }
+            _ => None,
+        };
         // With the partitions coupled through the cell (ruling R16 (B)), the
         // rail and they advance together on their system's own modes, as on a
         // CC rail capacitor's path: each follows the others' motion too, not
@@ -2268,6 +2283,8 @@ impl PartitionedSolver {
             drift.min(cad_t.max(band))
         });
         hub.state.cell_path = cell_path;
+        hub.state.line = line.map(|l| l.0);
+        hub.state.line_until = line.map_or(f64::INFINITY, |l| l.1);
         hub.state.held_i = held_i;
         hub.state.held_parts = held_parts;
         hub.state.held_cf = held_cf;
@@ -3511,6 +3528,12 @@ impl PartitionedSolver {
             let at = if until > now + 1e-15 { until } else { (now + 1e-15).next_up() };
             t = Some(t.map_or(at, |t| t.min(at)));
         }
+        // BANDQ1 item 2: the rail's straight line keeps its bound only so
+        // long (`rails::line_bound_until`); the rail solves again by then.
+        if let Some(until) = self.rail_on_line().then(|| self.hub.as_ref().map_or(f64::INFINITY, |h| h.state.line_until)).filter(|u| u.is_finite()) {
+            let at = if until > now + 1e-15 { until } else { (now + 1e-15).next_up() };
+            t = Some(t.map_or(at, |t| t.min(at)));
+        }
         let coalescing = self.coalescing();
         let hub = self.hub.as_mut().unwrap();
         // Move coalescing: aims held from the last action searched their
@@ -4245,6 +4268,9 @@ impl PartitionedSolver {
         if let Some(path) = st.cell_path.as_ref() {
             return Some((path.at(t), true));
         }
+        if let Some(u) = self.rail_line_at(t) {
+            return Some((u, true));
+        }
         if self.rail_fixed_between_solves() {
             return Some((st.u, true));
         }
@@ -4276,14 +4302,36 @@ impl PartitionedSolver {
         let st = &hub.state;
         match (st.cap_seg.as_ref(), st.cell_path.as_ref()) {
             (Some(seg), _) | (None, Some(seg)) => Some(seg.mean(a, b)),
-            _ => Some(st.u),
+            _ => Some(self.rail_line_at(0.5 * (a + b)).unwrap_or(st.u)),
         }
+    }
+
+    /// BANDQ1 (release blocker 51, ruling (b)): whether the rail is read on
+    /// its straight line from the last solve (`RailState::line`): a cell
+    /// rail with no rail capacitor segment, no coupled path or drive, and no
+    /// stepped hub partition stepping (whose rail is ruling (a)'s log).
+    pub(super) fn rail_on_line(&self) -> bool {
+        self.hub.as_ref().is_some_and(|h| {
+            let st = &h.state;
+            st.line.is_some() && st.cap_seg.is_none() && st.cell_path.is_none() && st.cell.is_none() && h.battery().is_some()
+        }) && !self.stepped.any_hub_stepping()
+    }
+
+    /// The rail on that line at `t`, `u0 + rate (t - t0)`: what every
+    /// reading of the rail reads (meters, pins, currents, scope samples,
+    /// charge). `None` off the line.
+    pub(super) fn rail_line_at(&self, t: f64) -> Option<f64> {
+        if !self.rail_on_line() {
+            return None;
+        }
+        let (t0, u0, rate) = self.hub.as_ref()?.state.line?;
+        Some(if rate == 0.0 { u0 } else { u0 + rate * (t - t0) })
     }
 
     /// W2b piece 4: whether the rail moves between its solves with nothing
     /// to model it (ruling (a)).
     pub(super) fn rail_unmodelled(&self) -> bool {
-        self.hub.as_ref().is_some_and(|h| h.state.cap_seg.is_none() && h.state.cell_path.is_none()) && !self.rail_fixed_between_solves()
+        self.hub.as_ref().is_some_and(|h| h.state.cap_seg.is_none() && h.state.cell_path.is_none()) && !self.rail_fixed_between_solves() && !self.rail_on_line()
     }
 
     /// Whether the rail holds between its solves when no segment or path
@@ -4300,7 +4348,7 @@ impl PartitionedSolver {
     /// (`always`), whose solve ends the host step.
     pub(super) fn log_rail(&mut self, now: f64, always: bool) {
         let Some(hub) = self.hub.as_ref() else { return };
-        if hub.state.cap_seg.is_some() || hub.state.cell_path.is_some() || self.rail_fixed_between_solves() {
+        if hub.state.cap_seg.is_some() || hub.state.cell_path.is_some() || self.rail_fixed_between_solves() || self.rail_on_line() {
             self.rail_log.clear();
             return;
         }
@@ -4333,7 +4381,7 @@ impl PartitionedSolver {
 
     /// W2b: whether the hub rail can move between its events.
     pub(super) fn rail_moving(&self) -> bool {
-        self.hub.as_ref().is_some_and(|h| h.state.cap_seg.is_some() || h.state.cell_path.is_some()) || !self.rail_fixed_between_solves()
+        self.hub.as_ref().is_some_and(|h| h.state.cap_seg.is_some() || h.state.cell_path.is_some()) || !self.rail_fixed_between_solves() || self.rail_on_line()
     }
 
     /// W2c, live V (ruling R57 D12 (a)): a `voltage_source`'s new `V` as a
