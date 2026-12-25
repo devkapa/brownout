@@ -35,6 +35,8 @@ function scripted(circuit: SimCircuit, engine: { state: { arduinos: Map<string, 
   engine.state.arduinos.set("uno", board);
   return board;
 }
+// core-notyet aliases this file's SimEngine to the core adapter, which alone has the static `over`.
+const ON_CORE = typeof (SimEngine as unknown as { over?: unknown }).over === "function";
 const insideOf = (engine: SimEngine) => engine as unknown as { state: { arduinos: Map<string, ScriptedMcu> } };
 const drive = (t: number, pin: string, high: boolean): Op => ({ t, do: "drive", pin, state: high ? "out-high" : "out-low" });
 
@@ -51,8 +53,11 @@ describe("a chip clocked through a gate", () => {
         ...Array.from({ length: 13 }, () => [edge(0, 1, 160), edge(2, 1, 45), edge(2, 0, 45), edge(0, 0, 150)]).flat(),
         edge(3, 1, 500),
       ];
-      // The inverter's output rises once more as the board starts.
-      const want = { u: { count: 14 }, v: { count: 13 } };
+      // Each of D8's 13 falls raises the inverter's output: 13 rises (SN74LS161A, SDLS060: counts on CLK's positive
+      // transition). D8 is pulled low at load, so the output is already high (4.98 V on the board's 4.98 V) when the
+      // counter gets power at t = 0: a level, not an edge (the EDGELOAD ruling; ship-logs/edgeload4/i3-probe.log).
+      // Classic takes that level as a rise at load and counts 14, a classic limit kept on classic only.
+      const want = { u: { count: ON_CORE ? 13 : 14 }, v: { count: 13 } };
       expect.soft(held(onUno(chips, edges, 100e-6), chips), `begun ${phase} us later`).toMatchObject(want);
       if (phase === 0) {
         expect.soft(held(onAdaptiveSteps(unoCircuit(chips, edges), duration(edges) + 1e-3), chips), "adaptive steps").toMatchObject(want);
