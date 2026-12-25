@@ -365,3 +365,48 @@ fn w3x_exact_mode_is_per_hub_island() {
         same_bits(&readings(&board(true), &[5, 6], &[4, 5, 6], ts), &readings(&board(false), &[5, 6], &[4, 5, 6], ts), 6, &format!("hub A present: {with_a}"));
     }
 }
+
+/// ITEM1B (release blocker 31): `dcOperatingPoint` of the buck edited 12 V
+/// -> 5 V reads 3.5 V (classic 0 V). Accepted as the UVLO hysteresis, each
+/// condition against the model's own parameters:
+/// (a) 5 V lies between the falling threshold `vinMin - hysteresis` = 7 - 5
+///     = 2 V and the rising one `vinMin` = 7 V (catalog `dcdc-buck-5v`
+///     `vcc_range.min` 7; compile's hysteresis `vout`, TI LM2596 SNVS124G
+///     section 8.3.2, Figure 8-4, module text of `devices::dcdc`);
+/// (b) a running buck at 5 V input is in DROPOUT, `Vo = Vin - vdropout` =
+///     3.5 V: the DC point after the edit and the transient after it agree;
+/// (c) a fresh load at 5 V starts OFF: no output at its DC point or in its
+///     transient (under the 7 V turn-on).
+#[test]
+fn item1b_dcdc_dc_point_after_12_to_5_v_is_the_uvlo_band() {
+    let m = crate::devices::dcdc::Dcdc::from_params(&BUCK);
+    assert_eq!((m.voff, m.von), (2.0, 7.0), "(a) the model's thresholds");
+    assert!(m.voff < 5.0 && 5.0 < m.von, "(a) 5 V inside the hysteresis band");
+    // 1 in+ (component 0), 2 out+, 3 X; 25 ohm load.
+    let at = |vin: f64| program(4, vec![vsrc(0, 1, vin), dcdc(1, 1, 2, 3, BUCK), res(2, 2, 0, 25.0)]);
+    let p = at(12.0);
+    let mut live = Engine::load(&p).expect("loads");
+    let mut running = Engine::load(&p).expect("loads");
+    live.advance(0.05).expect("advance");
+    running.advance(0.05).expect("advance");
+    assert!((live.voltages()[2] - 5.0).abs() <= w0(5.0), "running at 12 V: REG 5 V");
+    live.set_params(&[(0, 0, 5.0)]).expect("set_params");
+    let op = crate::full::dcop::dc_operating_point(&mut live, &p, None);
+    assert!(op.converged);
+    let o = live.voltages()[2];
+    assert!((o - 3.5).abs() <= w0(3.5), "(b) DC point after 12 -> 5 V: {o} V, want DROPOUT 5 - 1.5 = 3.5 V");
+    running.set_params(&[(0, 0, 5.0)]).expect("set_params");
+    running.advance(0.1).expect("advance");
+    let o = running.voltages()[2];
+    assert!((o - 3.5).abs() <= w0(3.5), "(b) running 50 ms after 12 -> 5 V: {o} V, want 3.5 V");
+    let p = at(5.0);
+    let mut fresh = Engine::load(&p).expect("loads");
+    let op = crate::full::dcop::dc_operating_point(&mut fresh, &p, None);
+    assert!(op.converged);
+    let o = fresh.voltages()[2];
+    assert!(o.abs() <= w0(0.0), "(c) fresh DC point at 5 V: {o} V, want OFF (0 V)");
+    let mut fresh = Engine::load(&p).expect("loads");
+    fresh.advance(0.05).expect("advance");
+    let o = fresh.voltages()[2];
+    assert!(o.abs() <= w0(0.0), "(c) fresh transient at 5 V: {o} V, want OFF (0 V)");
+}
