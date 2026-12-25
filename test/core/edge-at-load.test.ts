@@ -213,3 +213,178 @@ describe("an edge-triggered input already high when its chip gets power is a lev
     expect(mem0(e)).toBe(mem0(fresh));
   });
 });
+
+/**
+ * EDGELOAD2: the families EDGELOAD1 left out, same three cases (a) at load, (b) at supply return (and a dip that
+ * keeps the state), (c) a real edge after power still acts.
+ *
+ * CD4060: "the state of the counter is advanced one step in binary order on the negative transition of phi I" (TI
+ * SCHS049C, p. 1, and Fig. 1 note), phi I being the catalog's `clk_in` (RS, pin 11). A clock already LOW when power
+ * comes makes no negative transition. (c) phi I is pulled down through 10 kohm from a 100 nF capacitor tied to 5 V,
+ * uncharged at the load, so v(t) = 5 exp(-t / RC), RC = 1 ms: it falls through the input's threshold VT at
+ * t = RC ln(5 / VT). The datasheet bounds VT by VIL max 1.5 V and VIH min 3.5 V at VDD 5 V (SCHS049C p. 2, static
+ * characteristics), so the fall is read between RC ln(5/3.5) = 0.357 ms and RC ln(5/1.5) = 1.204 ms; the catalog's
+ * Schmitt VT- (2.25 V, inside that band) puts it at RC ln(5/2.25) = 0.799 ms.
+ *
+ * 28C16 / 28C256: "the address is latched on the falling edge of /CE or /WE, whichever occurs last; the data is
+ * latched by the first rising edge of /CE or /WE" (Atmel AT28C16 doc 0540B p. 2 "Byte Write"; AT28C256 doc 0006M
+ * p. 2 sec 4.2), and no write is taken in the 5 ms after power-on (tINIT, the model's EEPROM_POWER_ON_DELAY_S). Data
+ * here is 0x00 on a blank (0xFF) image, so the written address is the one byte that reads 0x00. With the line under
+ * test (/we or /ce) already LOW when power comes (the other held low, /oe high), there is no falling edge, so no
+ * address is latched at power-up: the write at the line's later rise goes to the address on the bus then (2), never to
+ * the one present at power-up (1). A real falling edge after power does latch: its write goes to the latched 1.
+ */
+const eepromWiring = (kind: string, line: string, lineV: number, a0: number, a1: number) => {
+  const pins = BUNDLED_DEFAULT_PARTS.find((d) => d.kind === kind)!.pin_layout.map((p) => p.id);
+  const other = line === "/we" ? "/ce" : "/we";
+  return {
+    held: { [line]: lineV, a0, a1 },
+    hi: ["/oe"],
+    lo: [other, ...pins.filter((p) => (/^a\d+$/.test(p) && p !== "a0" && p !== "a1") || /^io\d$/.test(p))],
+  };
+};
+/** The 28C256 loads with software data protection on (`sdpBypass` 0), which takes no plain byte write: bypassed. */
+const eeprom = (kind: string, wiring: ReturnType<typeof eepromWiring>) => {
+  const c = circuit(kind, wiring);
+  if (kind === "28c256") c.components[1]!.params = { sdpBypass: 1 };
+  return c;
+};
+const written = (e: CoreEngine) => {
+  const img = e.takeEepromUpdates()["u"];
+  return img ? [0, 1, 2, 3].map((a) => img[a]!) : [0xff, 0xff, 0xff, 0xff];
+};
+
+describe("EDGELOAD2: the CD4060's phi I and the EEPROMs' /WE and /CE take no edge from power-up", () => {
+  // getIcState has no CD4060 layout and its first pinned stage is Q4 (count bit 3), so the count is read exactly
+  // as the pulse at which Q4 first rises: the 8th negative transition after a count of 0, the 7th if one was taken.
+  const cd4060 = (rs: number) => ({ held: { clk_in: rs }, lo: ["reset"] });
+  const pulses = (e: CoreEngine, n: number) => {
+    for (let k = 0; k < n; k++) {
+      set(e, "s_clk_in", 5);
+      run(e, 1e-4);
+      set(e, "s_clk_in", 0);
+      run(e, 1e-4);
+    }
+  };
+  const fromZero = (e: CoreEngine, what: string) => {
+    pulses(e, 7);
+    expect(level(e, "q4"), `${what}: Q4 still low after 7 falls`).toBe(false);
+    pulses(e, 1);
+    expect(level(e, "q4"), `${what}: Q4 high at the 8th`).toBe(true);
+  };
+
+  it("cd4060 clk_in: loaded low, or loaded high, nothing is counted (each real fall after power counts one)", () => {
+    const low = new CoreEngine();
+    low.load(circuit("cd4060", cd4060(0)));
+    run(low, 1e-3);
+    fromZero(low, "loaded low");
+    const high = new CoreEngine();
+    high.load(circuit("cd4060", cd4060(5)));
+    run(high, 1e-3);
+    set(high, "s_clk_in", 0);
+    run(high, 1e-4);
+    pulses(high, 6);
+    expect(level(high, "q4"), "loaded high: 7 falls").toBe(false);
+    pulses(high, 1);
+    expect(level(high, "q4"), "loaded high: the 8th").toBe(true);
+  });
+
+  it("cd4060 clk_in: supply removed, clk_in lowered while it is out, supply restored: as loaded low", () => {
+    const e = new CoreEngine();
+    e.load(circuit("cd4060", cd4060(5)));
+    run(e, 1e-3);
+    set(e, "vs", 0);
+    run(e, 1e-3);
+    set(e, "s_clk_in", 0);
+    run(e, 1e-3);
+    set(e, "vs", 5);
+    run(e, 1e-3);
+    fromZero(e, "after the return");
+  });
+
+  it("cd4060 clk_in: a dip that keeps the count, clk_in lowered in it, is no edge either", () => {
+    const e = new CoreEngine();
+    e.load(circuit("cd4060", cd4060(0)));
+    run(e, 1e-3);
+    pulses(e, 7);
+    set(e, "s_clk_in", 5);
+    run(e, 1e-3);
+    expect(level(e, "q4"), "count 7").toBe(false);
+    set(e, "vs", 2);
+    run(e, 1e-3);
+    set(e, "s_clk_in", 0);
+    run(e, 1e-3);
+    set(e, "vs", 5);
+    run(e, 1e-3);
+    expect(level(e, "q4"), "kept through the dip, not clocked at its end").toBe(false);
+    pulses(e, 1);
+    expect(level(e, "q4"), "the next real fall is the 8th").toBe(true);
+  });
+
+  it("cd4060 clk_in: discharged through an RC from the load, it falls after power at RC ln(5/VT-)", () => {
+    // rtc is phi I's inverter (rtc = !RS, no delay): it rises when the input's read falls.
+    const e = new CoreEngine();
+    const c = circuit("cd4060", { lo: ["reset"] });
+    c.components.push(part("s_rc", "voltage_source", ["pos", "neg"], { voltage: 5 }), part("c_rc", "capacitor", ["a", "b"], { capacitance: 100e-9 }), part("r_rc", "resistor", ["a", "b"], { resistance: 10_000 }));
+    c.wires.push(w("s_rc", "neg", "vs", "neg"), w("s_rc", "pos", "c_rc", "a"), w("c_rc", "b", "u", "clk_in"), w("r_rc", "a", "u", "clk_in"), w("r_rc", "b", "vs", "neg"));
+    e.load(c);
+    e.enableTrace(true);
+    e.clearTrace();
+    expect(level(e, "rtc"), "phi I high at the load").toBe(false);
+    run(e, 10e-3);
+    const [tHi, tVt, tLo] = [3.5, 2.25, 1.5].map((vt) => 1e-3 * Math.log(5 / vt));
+    const rises = e.readTrace().filter((x) => x.key === "u/rtc" && x.value > 0.5).map((x) => x.t);
+    expect(rises.length).toBe(1);
+    expect(rises[0]!).toBeGreaterThan(tHi);
+    expect(rises[0]!).toBeLessThan(tLo);
+    expect(Math.abs(rises[0]! - tVt)).toBeLessThan(0.01 * tVt);
+  });
+
+  for (const kind of ["28c16", "28c256"]) {
+    for (const line of ["/we", "/ce"]) {
+      it(`${kind} ${line}: low at the load latches no address; its later rise writes to the address then on the bus`, () => {
+        const e = new CoreEngine();
+        e.load(eeprom(kind, eepromWiring(kind, line, 0, 5, 0)));
+        run(e, 6e-3);
+        set(e, "s_a0", 0);
+        set(e, "s_a1", 5);
+        run(e, 1e-3);
+        set(e, `s_${line}`, 5);
+        run(e, 15e-3);
+        expect(written(e)).toEqual([0xff, 0xff, 0x00, 0xff]);
+      });
+
+      it(`${kind} ${line}: supply removed, ${line} lowered while it is out, supply restored: no address latched at the return`, () => {
+        const e = new CoreEngine();
+        e.load(eeprom(kind, eepromWiring(kind, line, 5, 5, 0)));
+        run(e, 6e-3);
+        set(e, "vs", 0);
+        run(e, 1e-3);
+        set(e, `s_${line}`, 0);
+        run(e, 1e-3);
+        set(e, "vs", 5);
+        run(e, 1e-3);
+        set(e, "s_a0", 0);
+        set(e, "s_a1", 5);
+        run(e, 6e-3);
+        set(e, `s_${line}`, 5);
+        run(e, 15e-3);
+        expect(written(e)).toEqual([0xff, 0xff, 0x00, 0xff]);
+      });
+
+      it(`${kind} ${line}: a real fall after power latches its address, and the rise writes there`, () => {
+        const e = new CoreEngine();
+        e.load(eeprom(kind, eepromWiring(kind, line, 5, 5, 0)));
+        run(e, 6e-3);
+        set(e, `s_${line}`, 0);
+        run(e, 1e-3);
+        set(e, "s_a0", 0);
+        set(e, "s_a1", 5);
+        run(e, 1e-3);
+        set(e, `s_${line}`, 5);
+        run(e, 15e-3);
+        expect(written(e)).toEqual([0xff, 0x00, 0xff, 0xff]);
+      });
+    }
+  }
+});
