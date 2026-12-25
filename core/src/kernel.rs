@@ -306,6 +306,10 @@ pub enum DriverRequest {
     /// inputs an enabled external or pin-change interrupt can see. Sent only
     /// when the set changes.
     BoardWatches { device: DeviceId, pins: u32 },
+    /// POLL3 (release blocker 39): the MCU board `device` ran from `from` to
+    /// `to` reading none of the board pins in `pins`
+    /// (`PartitionSolver::set_board_quiet`). Re-solves nothing.
+    BoardQuiet { device: DeviceId, from: f64, to: f64, pins: u32 },
     /// W4AVR-25: the MCU board `device` sees its supply (`vcc` less `gnd`)
     /// at `value`, past its chip's absolute maximum `limit` (or back under
     /// it after an evaluation that saw it past): latch or settle
@@ -746,7 +750,7 @@ fn one_request_per_level_driver(requests: &[DriverRequest]) -> bool {
     let named = |r: &DriverRequest| match *r {
         DriverRequest::Level { driver, .. } => Some((driver, true)),
         DriverRequest::Reset { driver } => Some((driver, false)),
-        DriverRequest::Timer { .. } | DriverRequest::BoardWatches { .. } | DriverRequest::SupplyOvervoltage { .. } => None,
+        DriverRequest::Timer { .. } | DriverRequest::BoardWatches { .. } | DriverRequest::BoardQuiet { .. } | DriverRequest::SupplyOvervoltage { .. } => None,
     };
     requests.iter().enumerate().all(|(i, r)| match named(r) {
         None => true,
@@ -1439,6 +1443,10 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             // re-solves the partitions a watch was added on.
             DriverRequest::BoardWatches { device, pins } => {
                 self.solver.set_board_watches(device, pins);
+                None
+            }
+            DriverRequest::BoardQuiet { device, from, to, pins } => {
+                self.solver.set_board_quiet(device, from, to, pins);
                 None
             }
             DriverRequest::SupplyOvervoltage { device, value, limit } => {
@@ -4752,6 +4760,7 @@ impl crate::snapshot::HeapBytes for DriverRequest {
             DriverRequest::Reset { driver } => crate::snapshot::HeapBytes::heap_bytes(driver, w),
             DriverRequest::Timer { device, at, tag } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(at, w) + crate::snapshot::HeapBytes::heap_bytes(tag, w),
             DriverRequest::BoardWatches { device, pins } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(pins, w),
+            DriverRequest::BoardQuiet { device, from, to, pins } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(from, w) + crate::snapshot::HeapBytes::heap_bytes(to, w) + crate::snapshot::HeapBytes::heap_bytes(pins, w),
             DriverRequest::SupplyOvervoltage { device, value, limit } => crate::snapshot::HeapBytes::heap_bytes(device, w) + crate::snapshot::HeapBytes::heap_bytes(value, w) + crate::snapshot::HeapBytes::heap_bytes(limit, w),
         }
     }

@@ -1040,6 +1040,12 @@ impl PartitionSolver for MultiHubSolver {
         self.lift(s, added)
     }
 
+    #[cfg(feature = "avr")]
+    fn set_board_quiet(&mut self, device: DeviceId, from: f64, to: f64, pins: u32) {
+        let s = self.device_owner(device.0 as usize);
+        self.parts[s].set_board_quiet(device, from, to, pins)
+    }
+
     fn board_event_node(&self, node: usize) -> bool {
         let s = self.node_section.get(node).copied().unwrap_or(u32::MAX);
         self.parts[if s == u32::MAX { 0 } else { s as usize }].board_event_node(node)

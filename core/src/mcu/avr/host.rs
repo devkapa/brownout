@@ -314,6 +314,71 @@ impl Clone for CheckpointSpare {
     }
 }
 
+impl BoardHost {
+    /// POLL3 (release blocker 39): `*self = src.clone()` in place. The
+    /// kernel saves a board's pre-image at each evaluation inside an
+    /// instant (`IcEvaluator::save`), at each crossing of every polled pin
+    /// it watches; a fresh clone allocated the whole board twice (its own
+    /// and its checkpoint's) every time. Every field is listed, so a new one
+    /// cannot be missed. The spare checkpoint is an allocation kept for
+    /// reuse, never state (its clone is empty): each side keeps its own.
+    pub fn copy_from(&mut self, src: &Self) {
+        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from } = src;
+        self.board.copy_from(board);
+        self.origin_time = *origin_time;
+        self.origin_cycle = *origin_cycle;
+        self.lead = *lead;
+        self.pending = *pending;
+        self.shown = *shown;
+        self.queued.clone_from(queued);
+        self.off_since = *off_since;
+        self.given = *given;
+        match (self.checkpoint.as_mut(), checkpoint.as_ref()) {
+            (Some(to), Some(from)) => {
+                let Checkpoint { board, produced, log, bytes } = &**from;
+                to.board.copy_from(board);
+                to.produced = *produced;
+                to.log.clone_from(log);
+                to.bytes.clone_from(bytes);
+            }
+            (None, Some(from)) => {
+                self.checkpoint = Some(match self.spare.0.take() {
+                    Some(mut to) => {
+                        let Checkpoint { board, produced, log, bytes } = &**from;
+                        to.board.copy_from(board);
+                        to.produced = *produced;
+                        to.log.clone_from(log);
+                        to.bytes.clone_from(bytes);
+                        to
+                    }
+                    None => from.clone(),
+                });
+            }
+            (Some(_), None) => {
+                let cp = self.checkpoint.take();
+                if self.spare.0.is_none() {
+                    self.spare.0 = cp;
+                }
+            }
+            (None, None) => {}
+        }
+        self.serial_mark = *serial_mark;
+        self.bus_mark = *bus_mark;
+        self.serial_at_mark = *serial_at_mark;
+        self.bus_at_mark = *bus_at_mark;
+        self.spans.clone_from(spans);
+        self.dbg.clone_from(dbg);
+        self.paused_time = *paused_time;
+        self.resumed = *resumed;
+        self.servos.clone_from(servos);
+        self.heard.clone_from(heard);
+        self.lcds.clone_from(lcds);
+        self.mxs.clone_from(mxs);
+        self.heard_mask = *heard_mask;
+        self.ran_from = *ran_from;
+    }
+}
+
 impl std::fmt::Debug for BoardHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BoardHost").field("cycles", &self.board.cpu.cycles).field("pc", &self.board.cpu.pc).field("pending", &self.pending).field("shown", &self.shown).field("queued", &self.queued).field("off_since", &self.off_since).finish()
@@ -646,6 +711,30 @@ impl BoardHost {
     #[cfg(test)]
     pub(super) fn log_len(&self) -> usize {
         self.checkpoint.as_ref().map_or(0, |cp| cp.log.len())
+    }
+
+    /// POLL3 (release blocker 39): the window the board has run through
+    /// without reading a pin: from its last PINx read (or IRQ register
+    /// store, which reads the levels as one does), batched or stopped for,
+    /// to where it stands, and the pins it covers: inputs no interrupt
+    /// sees, on a board with no part model on its pins (a DHT or a bus part
+    /// takes the circuit's level as it runs). A board stopped at a read
+    /// stands at it, so the window ends there. A level given anywhere
+    /// inside the window reaches the program as it would at any other
+    /// instant there (`take_inputs` rewinds only for a batched read at or
+    /// after the instant given, and a stopped read takes the level of its
+    /// own instant). `None` while unpowered, paused or debugged.
+    pub fn read_free_window(&self) -> Option<(f64, f64, u32)> {
+        if self.off_since.is_some() || self.dbg.active() || self.dbg.paused_at().is_some() || !self.board.cpu.p.parts.pins.is_empty() {
+            return None;
+        }
+        let pins = self.board.input_mask() & !self.board.interrupt_inputs();
+        if pins == 0 {
+            return None;
+        }
+        let end = self.board.read_end();
+        let from = if end == 0 { f64::NEG_INFINITY } else { self.time_of(end) };
+        Some((from, self.time_of(self.board.cpu.cycles), pins))
     }
 
     /// W4AVR-32: a DHT on the board's pins takes `given` (its power and

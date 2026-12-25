@@ -120,6 +120,9 @@ pub struct AvrBoard {
     input_mask: u32,
     /// One past the cycle of the last read served so (0: none).
     batched_read_end: u64,
+    /// POLL3: one past the cycle of the last instruction that read the
+    /// pins' levels, batched or stopped for (0: none).
+    read_end: u64,
 }
 
 const READ_NEVER: u8 = 0;
@@ -140,7 +143,7 @@ const PCMSK: [i32; 3] = [0x6b, 0x6c, 0x6d];
 /// is listed here; derived `clone_from` would allocate a whole clone.
 impl AvrBoard {
     pub fn copy_from(&mut self, src: &Self) {
-        let AvrBoard { cpu, drive, edges, read_cleared, read_kind, irq_mask, irq_regs, batch_pins, input_mask, batched_read_end } = src;
+        let AvrBoard { cpu, drive, edges, read_cleared, read_kind, irq_mask, irq_regs, batch_pins, input_mask, batched_read_end, read_end } = src;
         self.cpu.copy_from(cpu);
         self.drive = *drive;
         self.edges.clone_from(edges);
@@ -153,6 +156,7 @@ impl AvrBoard {
         self.batch_pins = *batch_pins;
         self.input_mask = *input_mask;
         self.batched_read_end = *batched_read_end;
+        self.read_end = *read_end;
     }
 }
 
@@ -168,7 +172,7 @@ impl AvrBoard {
         }
         let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
         let input_mask = input_mask_of(&drive);
-        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0 };
+        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0, read_end: 0 };
         board.irq_regs = board.irq_registers();
         board.irq_mask = board.interrupt_inputs();
         board
@@ -204,6 +208,13 @@ impl AvrBoard {
     /// One past the cycle of the last PINx read served without a stop.
     pub fn batched_read_end(&self) -> u64 {
         self.batched_read_end
+    }
+
+    /// POLL3: one past the cycle of the last instruction that read the
+    /// pins' levels (a PINx read or an IRQ register store, served batched
+    /// or by a stop), 0 for none.
+    pub fn read_end(&self) -> u64 {
+        self.read_end
     }
 
     /// The drive state of board pin `pin` as of the last instruction run.
@@ -293,6 +304,7 @@ impl AvrBoard {
                     // W4AVR-43: every input's level is the one last given
                     // until an evaluation says otherwise; the instruction
                     // runs as if cleared by a stop (no ADC check either).
+                    self.read_end = self.cpu.cycles + 1;
                     if self.input_mask & !self.batch_pins != 0 {
                         self.read_cleared = true;
                         return Stop::InputRead;
@@ -312,6 +324,7 @@ impl AvrBoard {
                     // is the first edge after it), or the watch's first
                     // level is a false edge and a LOW mode fires on a stale
                     // low. The stop gives every input its level, as a read.
+                    self.read_end = self.cpu.cycles + 1;
                     if self.input_mask & !self.batch_pins != 0 {
                         self.read_cleared = true;
                         return Stop::InputRead;
@@ -547,6 +560,7 @@ impl crate::snapshot::HeapBytes for AvrBoard {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.batch_pins, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.input_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.batched_read_end, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_end, w); }
         n
     }
 }

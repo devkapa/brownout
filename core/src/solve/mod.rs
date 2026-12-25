@@ -869,6 +869,13 @@ pub trait PartitionSolver {
         Vec::new()
     }
 
+    /// POLL3 (release blocker 39): the MCU board `device` has run from
+    /// `from` to `to` without reading any of the board pins in `pins`
+    /// (`DriverRequest::BoardQuiet`), so a crossing of one's read level in a
+    /// step inside that window needs no exact instant. Default: ignored (a
+    /// solver that ignores it refines every crossing).
+    fn set_board_quiet(&mut self, _device: DeviceId, _from: f64, _to: f64, _pins: u32) {}
+
     /// W4AVR-43: whether node `node` moves only at an event whose re-solve
     /// evaluates its readers, so an MCU board reading it between events may
     /// take the level it last had (`AvrBoard`'s batched reads). False when
@@ -1248,6 +1255,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn set_board_watches(&mut self, device: DeviceId, pins: u32) -> Vec<PartitionId> {
         (**self).set_board_watches(device, pins)
+    }
+
+    fn set_board_quiet(&mut self, device: DeviceId, from: f64, to: f64, pins: u32) {
+        (**self).set_board_quiet(device, from, to, pins)
     }
 
     fn board_event_node(&self, node: usize) -> bool {
@@ -7770,6 +7781,14 @@ impl PartitionSolver for PartitionedSolver {
     #[cfg(feature = "avr")]
     fn set_board_watches(&mut self, device: DeviceId, pins: u32) -> Vec<PartitionId> {
         self.board_watches(device, pins)
+    }
+
+    #[cfg(feature = "avr")]
+    fn set_board_quiet(&mut self, device: DeviceId, from: f64, to: f64, pins: u32) {
+        let Some((_, ic)) = self.ics.iter().find(|(d, _)| *d == device.0 as usize) else { return };
+        let n = crate::mcu::avr::board::BOARD_PINS.min(ic.logic.len());
+        let nodes = (0..n).filter(|&pin| pins & (1 << pin) != 0).map(|pin| ic.logic[pin].node);
+        self.stepped.set_board_quiet(device.0 as usize, from, to, nodes);
     }
 
     fn board_event_node(&self, node: usize) -> bool {

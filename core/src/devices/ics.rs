@@ -118,6 +118,25 @@ struct AvrState {
     mxs: Vec<MxLink>,
 }
 
+#[cfg(feature = "avr")]
+impl AvrState {
+    /// POLL3 (release blocker 39): the pre-image `IcEvaluator::save` takes
+    /// at each evaluation, refilled in place (`BoardHost::copy_from`).
+    fn copy_from(&mut self, source: &Self) {
+        let AvrState { host, armed, tag, watched, over, parts, buses, servos, lcds, mxs } = source;
+        self.host.copy_from(host);
+        self.armed = *armed;
+        self.tag = *tag;
+        self.watched = *watched;
+        self.over = *over;
+        self.parts.clone_from(parts);
+        self.buses.clone_from(buses);
+        self.servos.clone_from(servos);
+        self.lcds.clone_from(lcds);
+        self.mxs.clone_from(mxs);
+    }
+}
+
 /// A MAX7219 record's link to its board (W4AVR-39): its own IC record (the
 /// lines' nodes, its supply and power window), each line's board pin, its
 /// device, and whether the board's last evaluation found it powered.
@@ -234,7 +253,7 @@ impl Clone for Family {
             (Family::Ne555(to), Family::Ne555(from)) => *to = *from,
             (Family::Memory(to), Family::Memory(from)) => to.clone_from(from),
             #[cfg(feature = "avr")]
-            (Family::Avr(to), Family::Avr(from)) => to.clone_from(from),
+            (Family::Avr(to), Family::Avr(from)) => to.copy_from(from),
             #[cfg(all(feature = "avr", feature = "rp2040"))]
             (Family::Pico(to), Family::Pico(from)) => to.clone_from(from),
             _ => *self = source.clone(),
@@ -1094,6 +1113,11 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     if watch != state.watched {
         state.watched = watch;
         out.push(DriverRequest::BoardWatches { device: DeviceId(device_index as u32), pins: watch });
+    }
+    // POLL3 (release blocker 39): where the board has run without reading
+    // its pins, so the solver need not land a crossing there exactly.
+    if let Some((from, to, pins)) = state.host.read_free_window() {
+        out.push(DriverRequest::BoardQuiet { device: DeviceId(device_index as u32), from, to, pins });
     }
     if !power.powered {
         // W4AVR-40: a servo supplied apart from its unpowered board still
