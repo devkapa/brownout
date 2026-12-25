@@ -4,5 +4,10 @@
   "initialVersions": {
     "brownout": "0.10.0"
   },
-  "changesets": []
+  "changesets": [
+    "arduino-boards-on-the-core",
+    "core-declines-transistor-loops",
+    "mcu-chip-chains-and-eeprom-writes",
+    "open-inputs-by-family"
+  ]
 }
