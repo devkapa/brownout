@@ -12,6 +12,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { setAvr8Module } from "../../src/sim/engine/arduino.js";
+import { loadOn, retimedAvr8, stockAvr8 } from "./avr-manual-time.js";
 
 const H = 1e-3;
 const HEX = readFileSync(join(__dirname, "../sim/engine/__fixtures__/adafruit_bmp280.hex"), "utf8");
@@ -60,24 +62,35 @@ interface Run {
   coreSerial: string;
   classicBus: BusEvent[];
   coreBus: BusEvent[];
+  /** Classic on avr8js's own timing (AVRCYC3): the same traffic and serial text, only at its own cycles. */
+  stockSerial: string;
+  stockBus: BusEvent[];
 }
 
 /** Steps both engines to `seconds`; `edits` reloads both with a new circuit at a step. */
 function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circuit: SimCircuit }[] = []): Run {
+  // `classic` runs avr8js on the manual's cycle counts (avr-manual-time.ts), the core's timing; `stock` is classic as
+  // shipped, held to the same bytes and serial text at its own cycles.
   const classic = new SimEngine();
   classic.load(circuit);
+  const stock = new SimEngine();
+  loadOn(stock, circuit, stockAvr8);
   const core = new CoreEngine();
   core.load(circuit);
-  const out: Run = { classic: [], core: [], classicSerial: "", coreSerial: "", classicBus: [], coreBus: [] };
+  const out: Run = { classic: [], core: [], classicSerial: "", coreSerial: "", classicBus: [], coreBus: [], stockSerial: "", stockBus: [] };
   const steps = Math.round(seconds / H);
   for (let i = 1; i <= steps; i++) {
     for (const e of edits) {
       if (e.at === i) {
         classic.load(e.circuit);
+        loadOn(stock, e.circuit, stockAvr8);
         core.load(e.circuit);
       }
     }
     classic.step(H);
+    stock.step(H);
+    out.stockSerial += stock.drainSerialOutput().U1 ?? "";
+    out.stockBus.push(...((stock.drainMcuBusEvents().U1 ?? []) as BusEvent[]).filter((e) => e.bus === "i2c"));
     core.advance(i * H);
     out.classicSerial += classic.drainSerialOutput().U1 ?? "";
     out.coreSerial += core.drainSerialOutput().U1 ?? "";
@@ -120,12 +133,19 @@ function worstAligned(run: Run): { v: number; i: number; where: string; skipped:
 }
 
 /** The same I2C traffic: every event's fields, and its time to well under a cycle. */
+/** A bus event's content: its fields without the time or the cycle. */
+const content = (e: object) => JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k !== "t" && k !== "cycle").sort(([a], [b]) => a.localeCompare(b))));
+
 function expectSameBus(run: Run): void {
   expect(run.coreBus.map(key)).toEqual(run.classicBus.map(key));
+  // Classic as shipped sends the same bytes; only their cycles differ (by the manual's counts, asserted above).
+  expect(run.coreBus.map(content)).toEqual(run.stockBus.map(content));
+  expect(run.coreSerial).toEqual(run.stockSerial);
   for (let k = 0; k < run.coreBus.length; k++) expect(Math.abs(run.coreBus[k]!.t - run.classicBus[k]!.t), `event ${k}`).toBeLessThan(1e-9);
 }
 
 beforeAll(async () => {
+  setAvr8Module(retimedAvr8);
   await initCore();
 });
 

@@ -6,13 +6,15 @@
  * is h x 16 MHz cycles (1600 at 100 us). An instruction at sketch cycle c therefore falls in the absolute step
  * ceil((1,056,398 + c) / 1600), and the tests count steps after a lead of ceil(1,056,398 / 1600) = 661 of them:
  * step(c) = ceil((1,056,398 + c) / 1600) - 661. For a compiled sketch c is read off avr8js running the hex alone,
- * with its three timers and no circuit (none of these sketches reads a pin).
+ * with its three timers and no circuit (none of these sketches reads a pin), on the manual's cycle counts
+ * (avr-manual-time.ts: CBI 2, interrupt entry 4, the SEI/RETI hold; AVRCYC3).
  *
  * The core must show each change on that step exactly. Classic's steps are written out beside each edge in the tests:
  * what classic 0.10.0 does, a recorded limit (it places a drive made outside the 16 steps after a pin turns output at
  * the next step, one step late; exact placement costs it 20 to 40 % more CPU).
  */
 import { AVRIOPort, AVRTimer, CPU, avrInstruction, portBConfig, portDConfig, timer0Config, timer1Config, timer2Config } from "avr8js";
+import { RetimedCPU, retimedStep } from "./avr-manual-time.js";
 import { expect } from "vitest";
 import { AVR_START_UP_CYCLES } from "../../src/sim/engine/arduino.js";
 
@@ -27,15 +29,19 @@ export function physicalStep(cycle: number, h = 100e-6): number {
   return Math.ceil(at / perStep) - Math.ceil(AVR_START_UP_CYCLES / perStep);
 }
 
-/** The sketch cycles at which each of port B's and D's output pins rose and fell, over `seconds`. */
-export function traceDrives(hex: string, seconds: number): (pin: string, edge: "rise" | "fall", n: number) => number {
+/**
+ * The sketch cycles at which each of port B's and D's output pins rose and fell, over `seconds`: on the manual's
+ * cycle counts (the core's, the default), or on avr8js's own (`"classic"`, where a test's classic column is the
+ * sketch's timing on classic).
+ */
+export function traceDrives(hex: string, seconds: number, timing: "manual" | "classic" = "manual"): (pin: string, edge: "rise" | "fall", n: number) => number {
   const flash = new Uint8Array(0x8000);
   for (const line of hex.split("\n")) {
     if (line[0] !== ":" || line.slice(7, 9) !== "00") continue;
     const at = parseInt(line.slice(3, 7), 16);
     for (let i = 0; i < parseInt(line.slice(1, 3), 16); i++) flash[at + i] = parseInt(line.slice(9 + 2 * i, 11 + 2 * i), 16);
   }
-  const cpu = new CPU(new Uint16Array(flash.buffer));
+  const cpu = timing === "manual" ? new RetimedCPU(new Uint16Array(flash.buffer)) : new CPU(new Uint16Array(flash.buffer));
   for (const config of [timer0Config, timer1Config, timer2Config]) new AVRTimer(cpu, config);
   const cycles = new Map<string, number[]>();
   for (const [name, config] of [["B", portBConfig], ["D", portDConfig]] as const) {
@@ -52,8 +58,11 @@ export function traceDrives(hex: string, seconds: number): (pin: string, edge: "
     });
   }
   while (cpu.cycles < seconds * CLOCK_HZ) {
-    avrInstruction(cpu);
-    cpu.tick();
+    if (timing === "manual") retimedStep(cpu);
+    else {
+      avrInstruction(cpu);
+      cpu.tick();
+    }
   }
   return (pin, edge, n) => {
     const cycle = cycles.get(`${pin} ${edge}`)?.[n];
