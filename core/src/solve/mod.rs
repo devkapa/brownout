@@ -871,6 +871,13 @@ pub trait PartitionSolver {
         Vec::new()
     }
 
+    /// POLL3 (release blocker 39): the MCU board `device` has run from
+    /// `from` to `to` without reading any of the board pins in `pins`
+    /// (`DriverRequest::BoardQuiet`), so a crossing of one's read level in a
+    /// step inside that window needs no exact instant. Default: ignored (a
+    /// solver that ignores it refines every crossing).
+    fn set_board_quiet(&mut self, _device: DeviceId, _from: f64, _to: f64, _pins: u32) {}
+
     /// W4AVR-43: whether node `node` moves only at an event whose re-solve
     /// evaluates its readers, so an MCU board reading it between events may
     /// take the level it last had (`AvrBoard`'s batched reads). False when
@@ -878,6 +885,31 @@ pub trait PartitionSolver {
     fn board_event_node(&self, _node: usize) -> bool {
         false
     }
+
+    /// POLL1 (release blocker 39): whether node `node` is on a Stepped
+    /// partition, where a board's crossing watch puts every change of its
+    /// level at its own instant with an evaluation of the board
+    /// (`set_board_watches`), so a board that watches it may batch its reads
+    /// there too. False when unknown (every mock).
+    fn board_watchable_node(&self, _node: usize) -> bool {
+        false
+    }
+
+    /// POLL4 (release blocker 39): whether node `node` is on a dynamic
+    /// partition (Stepped or ClosedForm), whose published voltage is the one
+    /// of its last step or re-aim, not of an instant between: an MCU board's
+    /// ADC sample there asks for a re-solve at its instant
+    /// (`DriverRequest::BoardSample`). False when unknown (every mock).
+    fn board_sampled_node(&self, _node: usize) -> bool {
+        false
+    }
+
+    /// POLL4: partition `partition` is about to be re-solved at this instant
+    /// only so an MCU board's ADC sample reads it there
+    /// (`DriverRequest::BoardSample`): nothing in it changed, so its next
+    /// re-solve keeps its step size (as a re-aim does) instead of
+    /// restarting from the post-event step. Default: ignored.
+    fn keep_step_on_sample(&mut self, _partition: PartitionId) {}
 
     /// W4AVR-25: latches `supply_overvoltage` on the MCU board `device`'s
     /// `5v` (its record's pin 0) at `now` when `value > limit`, unless that
@@ -1243,8 +1275,24 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
         (**self).set_board_watches(device, pins)
     }
 
+    fn set_board_quiet(&mut self, device: DeviceId, from: f64, to: f64, pins: u32) {
+        (**self).set_board_quiet(device, from, to, pins)
+    }
+
     fn board_event_node(&self, node: usize) -> bool {
         (**self).board_event_node(node)
+    }
+
+    fn board_watchable_node(&self, node: usize) -> bool {
+        (**self).board_watchable_node(node)
+    }
+
+    fn board_sampled_node(&self, node: usize) -> bool {
+        (**self).board_sampled_node(node)
+    }
+
+    fn keep_step_on_sample(&mut self, partition: PartitionId) {
+        (**self).keep_step_on_sample(partition)
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {
@@ -7761,8 +7809,31 @@ impl PartitionSolver for PartitionedSolver {
         self.board_watches(device, pins)
     }
 
+    #[cfg(feature = "avr")]
+    fn set_board_quiet(&mut self, device: DeviceId, from: f64, to: f64, pins: u32) {
+        let Some((_, ic)) = self.ics.iter().find(|(d, _)| *d == device.0 as usize) else { return };
+        let n = crate::mcu::avr::board::BOARD_PINS.min(ic.logic.len());
+        let nodes = (0..n).filter(|&pin| pins & (1 << pin) != 0).map(|pin| ic.logic[pin].node);
+        self.stepped.set_board_quiet(device.0 as usize, from, to, nodes);
+    }
+
     fn board_event_node(&self, node: usize) -> bool {
         self.board_event_node.get(node).copied().unwrap_or(false)
+    }
+
+    fn board_watchable_node(&self, node: usize) -> bool {
+        self.local_index.get(node).copied().flatten().and_then(|(p, _)| self.partition_kinds.get(p).copied()) == Some(PartitionKind::Stepped)
+    }
+
+    fn keep_step_on_sample(&mut self, partition: PartitionId) {
+        let p = partition.0 as usize;
+        if self.partition_kinds.get(p) == Some(&PartitionKind::Stepped) && !self.stepped.sample_keep.contains(&p) {
+            self.stepped.sample_keep.push(p);
+        }
+    }
+
+    fn board_sampled_node(&self, node: usize) -> bool {
+        matches!(self.local_index.get(node).copied().flatten().and_then(|(p, _)| self.partition_kinds.get(p).copied()), Some(PartitionKind::Stepped | PartitionKind::ClosedForm))
     }
 
     fn latch_supply_overvoltage(&mut self, device: DeviceId, now: f64, value: f64, limit: f64) {

@@ -20,11 +20,14 @@
 //! circuit's levels change only at the classic step boundaries (the
 //! lock-step tests hold them to that, `scripts/avr-board-lockstep.mjs`).
 //!
-//! - an ADC START: the next instruction stores to ADCSRA with ADSC set. The
-//!   ADC samples its channel inside that write (`hook_adcsra` ->
-//!   `adc_on_read` reads `channel_values` then, and only the RESULT lands at
-//!   the later EV_ADC_READ clock event), so the host must set the channel's
-//!   volts at this cycle; the stop comes BEFORE the store, as for a read.
+//! - an ADC START: the conversion a store to ADCSRA started (ADSC set)
+//!   reaches its sample-and-hold instant (POLL4: `Adc::defer`, ATmega328P
+//!   7810D-AVR-01/15 section 23.4 p.209, Table 23-1 p.210: 1.5 ADC clocks
+//!   after the conversion's start, 13.5 for the first one). The board stops
+//!   at the first instruction boundary at or past it, the host sets the
+//!   channel volts of that instant, and the next `advance` takes the sample
+//!   (`adc_take_sample`); only the RESULT lands at the later EV_ADC_READ
+//!   clock event, as before.
 //!
 //! Not yet sync points (phase plan P3, ship-logs/w4avr/NOTES.md): an input
 //! level change while INT0/INT1 or a pin-change interrupt is enabled (the
@@ -103,6 +106,9 @@ pub struct AvrBoard {
     /// never changes (SPM is a no-op in the reference), so the decode at PC
     /// is done once, not once per instruction.
     read_kind: std::rc::Rc<Vec<u8>>,
+    /// POLL4: the board stopped (`AdcStart`) at a conversion's sample
+    /// instant: the next `advance` takes the sample before anything runs.
+    adc_held: bool,
     /// `interrupt_inputs` as of the last instruction run, and the EIMSK
     /// (INT0/INT1 bits), PCMSK0, PCMSK1, PCMSK2 and EICRA (ISC bits) bytes it
     /// was worked out from: an IRQ_CHECK store recomputes it only when one of
@@ -120,6 +126,9 @@ pub struct AvrBoard {
     input_mask: u32,
     /// One past the cycle of the last read served so (0: none).
     batched_read_end: u64,
+    /// POLL3: one past the cycle of the last instruction that read the
+    /// pins' levels, batched or stopped for (0: none).
+    read_end: u64,
 }
 
 const READ_NEVER: u8 = 0;
@@ -140,11 +149,12 @@ const PCMSK: [i32; 3] = [0x6b, 0x6c, 0x6d];
 /// is listed here; derived `clone_from` would allocate a whole clone.
 impl AvrBoard {
     pub fn copy_from(&mut self, src: &Self) {
-        let AvrBoard { cpu, drive, edges, read_cleared, read_kind, irq_mask, irq_regs, batch_pins, input_mask, batched_read_end } = src;
+        let AvrBoard { cpu, drive, edges, read_cleared, adc_held, read_kind, irq_mask, irq_regs, batch_pins, input_mask, batched_read_end, read_end } = src;
         self.cpu.copy_from(cpu);
         self.drive = *drive;
         self.edges.clone_from(edges);
         self.read_cleared = *read_cleared;
+        self.adc_held = *adc_held;
         if !std::rc::Rc::ptr_eq(&self.read_kind, read_kind) {
             self.read_kind = read_kind.clone();
         }
@@ -153,6 +163,7 @@ impl AvrBoard {
         self.batch_pins = *batch_pins;
         self.input_mask = *input_mask;
         self.batched_read_end = *batched_read_end;
+        self.read_end = *read_end;
     }
 }
 
@@ -161,6 +172,11 @@ impl AvrBoard {
     pub fn new(prog: Vec<u16>) -> Self {
         let mut cpu = Cpu::new(prog, DEFAULT_SRAM_BYTES);
         cpu.attach_arduino_peripherals();
+        // POLL4: a pin's conversion takes its volts at its sample-and-hold
+        // instant, an `AdcStart` stop there.
+        if let Some(adc) = cpu.p.adc.as_mut() {
+            adc.defer = true;
+        }
         let mut drive = [PinState::Input; BOARD_PINS];
         for (pin, d) in drive.iter_mut().enumerate() {
             let (port, bit) = port_bit(pin);
@@ -168,7 +184,7 @@ impl AvrBoard {
         }
         let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
         let input_mask = input_mask_of(&drive);
-        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0 };
+        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, adc_held: false, read_kind, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0, read_end: 0 };
         board.irq_regs = board.irq_registers();
         board.irq_mask = board.interrupt_inputs();
         board
@@ -195,9 +211,22 @@ impl AvrBoard {
         self.batch_pins
     }
 
+    /// POLL1: the pins that are inputs (Input or InputPullUp) as of the
+    /// last instruction run, every one of which the program can read.
+    pub fn input_mask(&self) -> u32 {
+        self.input_mask
+    }
+
     /// One past the cycle of the last PINx read served without a stop.
     pub fn batched_read_end(&self) -> u64 {
         self.batched_read_end
+    }
+
+    /// POLL3: one past the cycle of the last instruction that read the
+    /// pins' levels (a PINx read or an IRQ register store, served batched
+    /// or by a stop), 0 for none.
+    pub fn read_end(&self) -> u64 {
+        self.read_end
     }
 
     /// The drive state of board pin `pin` as of the last instruction run.
@@ -268,9 +297,21 @@ impl AvrBoard {
 
     #[inline(always)]
     fn advance_in<const DEBUG: bool>(&mut self, end_cycle: u64, stop_at_edges: bool, mut dbg: Option<&mut super::debug::Debugger>) -> Stop {
+        // POLL4: a conversion's sample instant is a deadline of its own;
+        // only an ADCSRA store (STORE_CHECK) can start one mid-run.
+        let mut stop_at = end_cycle.min(self.cpu.adc_sample_at());
         loop {
-            if self.cpu.cycles >= end_cycle {
-                return Stop::Deadline;
+            if self.cpu.cycles >= stop_at {
+                if self.cpu.cycles >= end_cycle {
+                    return Stop::Deadline;
+                }
+                if !self.adc_held {
+                    self.adc_held = true;
+                    return Stop::AdcStart;
+                }
+                self.adc_held = false;
+                self.cpu.adc_take_sample();
+                stop_at = end_cycle.min(self.cpu.adc_sample_at());
             }
             // Checked once per instruction: an instruction cleared by an
             // InputRead or AdcStart stop has passed this check already.
@@ -287,15 +328,13 @@ impl AvrBoard {
                     // W4AVR-43: every input's level is the one last given
                     // until an evaluation says otherwise; the instruction
                     // runs as if cleared by a stop (no ADC check either).
+                    self.read_end = self.cpu.cycles + 1;
                     if self.input_mask & !self.batch_pins != 0 {
                         self.read_cleared = true;
                         return Stop::InputRead;
                     }
                     self.batched_read_end = self.cpu.cycles + 1;
-                } else if kind & STORE_CHECK != 0 && starts_adc(&self.cpu) {
-                    self.read_cleared = true;
-                    return Stop::AdcStart;
-                } else if kind & IRQ_CHECK != 0 && self.input_mask & !self.batch_pins != 0 && stores_irq_register(&self.cpu) {
+                } else if kind & IRQ_CHECK != 0 && self.input_mask != 0 && stores_irq_register(&self.cpu) {
                     // INTR1: a pin no interrupt sees takes its level only at
                     // an evaluation, so its PINx bit can be stale here. The
                     // store that starts an interrupt watching it must find
@@ -306,8 +345,16 @@ impl AvrBoard {
                     // is the first edge after it), or the watch's first
                     // level is a false edge and a LOW mode fires on a stale
                     // low. The stop gives every input its level, as a read.
-                    self.read_cleared = true;
-                    return Stop::InputRead;
+                    self.read_end = self.cpu.cycles + 1;
+                    if self.input_mask & !self.batch_pins != 0 {
+                        self.read_cleared = true;
+                        return Stop::InputRead;
+                    }
+                    // POLL1: with every input batched the store reads the
+                    // levels last given, as a batched PINx read does, so a
+                    // later evaluation whose level changed before it
+                    // rewinds the board to that instant (`take_inputs`).
+                    self.batched_read_end = self.cpu.cycles + 1;
                 }
             }
             self.read_cleared = false;
@@ -318,6 +365,9 @@ impl AvrBoard {
             }
             avr_instruction(&mut self.cpu);
             self.cpu.tick();
+            if kind & STORE_CHECK != 0 {
+                stop_at = end_cycle.min(self.cpu.adc_sample_at());
+            }
             let edged = !self.cpu.p.events.is_empty() && self.collect_edges();
             let stored = kind & IRQ_CHECK != 0 && {
                 let regs = self.irq_registers();
@@ -529,11 +579,13 @@ impl crate::snapshot::HeapBytes for AvrBoard {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.edges, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_cleared, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_kind, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_regs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.batch_pins, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.input_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.batched_read_end, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.read_end, w); }
         n
     }
 }

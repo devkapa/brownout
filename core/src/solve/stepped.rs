@@ -141,6 +141,13 @@ pub const CROSS_TOLERANCE_V: f64 = 1e-9;
 /// The bisection cap for iterative crossing refinement (this module's doc
 /// comment; spec D11).
 const CROSS_REFINE_MAX_ITERS: u32 = 40;
+/// POLL2: a board's read watch is landed once the bracket is this narrow,
+/// on its past side (`refine_crossing_h`): 1 ns, a sixtieth of the
+/// ATmega328P's 62.5 ns cycle at 16 MHz and an eighth of the RP2040's 8 ns
+/// at 125 MHz, the finest instant either board can tell an input change at
+/// (its pins are sampled once a clock). The level then flips for the board
+/// at most 1 ns after the solved voltage crosses its read level.
+const BOARD_CROSS_TIME_TOL: f64 = 1e-9;
 
 /// Backward Euler or trapezoidal (core/README.md's `INTEGRATION` option,
 /// load-time only).
@@ -4568,6 +4575,13 @@ pub struct SteppedSolver {
     /// planned ([`ThresholdEnv`]), kept between plans so a plan costs a copy
     /// and not an allocation. No state: it is overwritten before every use.
     threshold_scratch: Vec<f64>,
+    /// POLL3 (release blocker 39): each MCU board's read-free window
+    /// (`set_board_quiet`): its device, the window's start and end, and the
+    /// nodes of the pins it covers. A crossing of such a pin's read level in
+    /// a step lying wholly inside the window is not refined: no instruction
+    /// the board ran there read the pin, so the instant within the step is
+    /// unobservable and the board takes the level at the step's end.
+    board_quiet: Vec<(usize, f64, f64, Vec<usize>)>,
     /// The rollback window (`PartitionedSolver::begin_instant`): while it is
     /// open, each partition's state is saved (`journal`) before the first
     /// call of the window that can change it, so a completed instant costs
@@ -4648,6 +4662,10 @@ pub struct SteppedSolver {
     /// `POST_EVENT_H` made 2.77e6 steps of a 0.1 s board (FXEFv, FXF round
     /// 3). Set by the owner around the call, empty otherwise.
     pub(crate) reaim: Vec<usize>,
+    /// POLL4: partitions whose pending re-solve is an MCU ADC sample's
+    /// (`PartitionSolver::keep_step_on_sample`): it keeps the step size, as a
+    /// re-aim does. Cleared by the re-solve.
+    pub(crate) sample_keep: Vec<usize>,
     /// Set by the owner around the re-solve of a CC exit (Rails point 5),
     /// to the overshoot past the setpoint that counts as the cut's: each hub
     /// partition's capacitors of no esr that close a loop through the rail,
@@ -4830,6 +4848,7 @@ impl SteppedSolver {
             ics: ics.into(),
             node_to_ic_readers: node_to_ic_readers.into(),
             threshold_scratch: Vec::new(),
+            board_quiet: Vec::new(),
             window: false,
             journal: Vec::new(),
             spare: Vec::new(),
@@ -4855,6 +4874,7 @@ impl SteppedSolver {
             cc_held: None,
             clamp: false,
             reaim: Vec::new(),
+            sample_keep: Vec::new(),
             exit_tie: None,
             replanning: false,
             plan_start: HashMap::new(),
@@ -6780,6 +6800,22 @@ impl SteppedSolver {
     /// Whether `reader` already watches `node` (W4-AVR P3b: a board's
     /// interrupt watches come and go with its firmware's configuration).
     #[cfg(feature = "avr")]
+    /// POLL3 (release blocker 39): the board `device` ran from `from` to
+    /// `to` reading none of the pins on `nodes` (`DriverRequest::BoardQuiet`).
+    pub(crate) fn set_board_quiet(&mut self, device: usize, from: f64, to: f64, nodes: impl Iterator<Item = usize>) {
+        let i = match self.board_quiet.iter().position(|e| e.0 == device) {
+            Some(i) => i,
+            None => {
+                self.board_quiet.push((device, 0.0, 0.0, Vec::new()));
+                self.board_quiet.len() - 1
+            }
+        };
+        let e = &mut self.board_quiet[i];
+        (e.1, e.2) = (from, to);
+        e.3.clear();
+        e.3.extend(nodes);
+    }
+
     pub fn watches_node(&self, node: usize, reader: DeviceId) -> bool {
         let Some(&(p_idx, local)) = self.node_owner.get(&node) else {
             return false;
@@ -6910,6 +6946,7 @@ impl SteppedSolver {
         currents: &mut [f64],
     ) -> Result<Vec<DeviceId>, String> {
         let mut readers = Vec::new();
+        let sample_keep = std::mem::take(&mut self.sample_keep);
         for p_idx in self.suppliers_first(dirty) {
             if !self.partitions.get(&p_idx).is_some_and(|part| !part.parked) {
                 continue;
@@ -6972,7 +7009,7 @@ impl SteppedSolver {
                 part.trap_off = false;
                 part.has_prev = false;
                 // A re-aim keeps its step (`reaim`); a discontinuity restarts.
-                let kept = self.reaim.contains(&p_idx);
+                let kept = self.reaim.contains(&p_idx) || sample_keep.contains(&p_idx);
                 if !kept {
                     part.h = POST_EVENT_H;
                 }
@@ -7368,6 +7405,9 @@ impl SteppedSolver {
     /// The window's instant failed: every partition it touched, and the queue
     /// of steps to schedule, go back to what the window found.
     pub(crate) fn rollback_window(&mut self) {
+        // POLL3: the window a failed instant's evaluation published may name
+        // a run the board, put back with its family, does not repeat.
+        self.board_quiet.clear();
         self.dense.truncate(self.w_dense);
         self.charge_steps.truncate(self.w_charge);
         self.trail.clear();
@@ -7489,6 +7529,7 @@ impl SteppedSolver {
     }
 
     pub fn restore(&mut self, snapshot: Snapshot) {
+        self.board_quiet.clear();
         self.trail.clear();
         self.scheduled = snapshot.scheduled;
         self.rail_charge = snapshot.rail_charge;
@@ -8821,7 +8862,26 @@ impl SteppedSolver {
         if !part.watches.is_empty() {
             let t0 = part.t;
             let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin);
-            if let Some(crossing) = find_crossing(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env) {
+            // POLL3 (release blocker 39): a crossing of a board's read level
+            // that the board cannot observe is not refined (`board_quiet`):
+            // the board, which had run past the step's end, read none of the
+            // pin over the whole step, so the step ends where it was planned
+            // and the board takes the new level there. The exact instant is
+            // needed only where a read could see it.
+            let quiet_crossing = |c: &Crossing| {
+                let reader = part.watches[&c.local][c.watcher].0.0 as usize;
+                let node = part.shape.nodes[c.local];
+                self.board_quiet.iter().any(|(d, from, to, nodes)| *d == reader && *from <= t0 && t0 + h < *to && nodes.contains(&node))
+            };
+            if let Some(crossing) = find_crossing_but(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env, quiet_crossing) {
+                // POLL2: a board's read watch (`refine_crossing_h`), with its distance past the threshold at the step's end.
+                let reader = part.watches[&crossing.local][crossing.watcher].0;
+                let board_d1 = if self.ics.iter().any(|(d, ic)| *d == reader.0 as usize && digital::power::is_board(ic)) {
+                    (part.watches[&crossing.local][crossing.watcher].1)(env.at(&accepted.x, t0 + h, None)).get(crossing.index).map(|th| (accepted.x[crossing.local] - th.value, half.as_ref().map(|m| &m.x[..])))
+                } else {
+                    None
+                };
+                let mut landing = None;
                 let refined_h = refine_crossing_h(
                     &part.shape,
                     live_params,
@@ -8836,6 +8896,8 @@ impl SteppedSolver {
                     &mut env,
                     &mut part.newton_iterations,
                     &ic_ctx,
+                    board_d1,
+                    &mut landing,
                 )?;
                 // A catch-up (`sync_partition`) reads each watch's threshold
                 // from the published rail, which it does not move, while its
@@ -8878,7 +8940,10 @@ impl SteppedSolver {
                 // every other committed step is (EDGE): one solve over `h`,
                 // the pair's coarse member, carries four times its error,
                 // and the crossing it lands is the edge's time.
-                let (m, end) = take_fine(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, t0).map_err(StepError::into_message)?;
+                let (m, end) = match landing.filter(|(at, _, _)| *at == h) {
+                    Some((_, m, end)) => (m, end),
+                    None => take_fine(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, t0).map_err(StepError::into_message)?,
+                };
                 accepted = end;
                 half = m;
             }
@@ -10817,6 +10882,12 @@ fn sine_extremum_reach(part: &Partition, boundary: &[usize], ramps: Option<&crat
 /// changing sign, whichever of the two moved (a supply sweeping a threshold
 /// past a node that stands still is one too).
 fn find_crossing(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, x0: &[f64], t0: f64, x1: &[f64], t1: f64, env: &mut ThresholdEnv) -> Option<Crossing> {
+    find_crossing_but(watches, x0, t0, x1, t1, env, |_| false)
+}
+
+/// [`find_crossing`], passing over every crossing `skip` names (POLL3: one
+/// no reader can observe).
+fn find_crossing_but(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, x0: &[f64], t0: f64, x1: &[f64], t1: f64, env: &mut ThresholdEnv, skip: impl Fn(&Crossing) -> bool) -> Option<Crossing> {
     let mut best: Option<(f64, Crossing)> = None;
     for (&local, watchers) in watches {
         for (w, (_, thresholds)) in watchers.iter().enumerate() {
@@ -10829,8 +10900,9 @@ fn find_crossing(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, x
                     continue;
                 }
                 let frac = d0 / (d0 - d1);
-                if best.is_none_or(|(bf, _)| frac < bf) {
-                    best = Some((frac, Crossing { local, watcher: w, index: k, rising: th0.rising }));
+                let c = Crossing { local, watcher: w, index: k, rising: th0.rising };
+                if best.as_ref().is_none_or(|(bf, _)| frac < *bf) && !skip(&c) {
+                    best = Some((frac, c));
                 }
             }
         }
@@ -10859,9 +10931,114 @@ fn refine_crossing_h(
     env: &mut ThresholdEnv,
     newton_iters: &mut u64,
     ic_ctx: &IcStampCtx,
+    board: Option<(f64, Option<&[f64]>)>,
+    landing: &mut Option<(f64, Option<StepResult>, StepResult)>,
 ) -> Result<f64, String> {
     let thresholds = &watches[&crossing.local][crossing.watcher].1;
     let nudge = if crossing.rising { CROSS_TOLERANCE_V } else { -CROSS_TOLERANCE_V };
+    // POLL2 (release blocker 39): a board's read watch lands by regula falsi
+    // (Illinois), to the same tolerance as the bisection below. A board
+    // watches every input it can read (POLL1), so a waveform on a polled pin
+    // is refined at every crossing of its read level: bisection from the
+    // whole step took ~33 trial steps a crossing to reach 1 nV, eight times
+    // the wall time of the run before the watch. The read level is one
+    // smooth threshold (`thresholds_for`' board branch), so the secant
+    // through the bracket's ends lands it in a few trials. `board` is the
+    // distance past the threshold at the step's end (from `find_crossing`);
+    // a CC rail's two passes, and a step that ends within the tolerance of
+    // the threshold, keep the bisection.
+    // The first trial is the root of the parabola through the step's start,
+    // its half step (the step-doubled pair's middle) and its end, when that
+    // root lies inside the bracket; a trial only ever moves the bracket.
+    // The landing step is the last trial past the threshold, handed back
+    // (`landing`) so the caller does not solve it again.
+    if let Some((d1, half_x)) = board.filter(|_| env.rail.is_none()) {
+        let sign = if crossing.rising { 1.0 } else { -1.0 };
+        let th0 = thresholds(env.at(x0, t0, None)).get(crossing.index).copied();
+        let g_end = sign * d1 - CROSS_TOLERANCE_V;
+        if let Some(th0) = th0.filter(|_| g_end > 0.0) {
+            let (mut lo, mut g_lo) = (0.0f64, sign * (x0[crossing.local] - th0.value) - CROSS_TOLERANCE_V);
+            let (mut hi, mut g_hi) = (h, g_end);
+            // `g_lo`'s true value: the Illinois weight halves the other.
+            let mut g_lo_true = g_lo;
+            let mut best_h = h;
+            let mut side = 0i8;
+            let mut first = half_x.and_then(|xm| {
+                let th = thresholds(env.at(xm, t0 + 0.5 * h, None)).get(crossing.index).copied()?;
+                let gm = sign * (xm[crossing.local] - th.value) - CROSS_TOLERANCE_V;
+                // g(u) = a u^2 + b u + g_lo on u in [0, 1].
+                let (a, b) = (2.0 * g_hi + 2.0 * g_lo - 4.0 * gm, 4.0 * gm - g_hi - 3.0 * g_lo);
+                let u = if a.abs() < 1e-300 {
+                    -g_lo / b
+                } else {
+                    let disc = b * b - 4.0 * a * g_lo;
+                    if disc < 0.0 {
+                        return None;
+                    }
+                    let q = -0.5 * (b + b.signum() * disc.sqrt());
+                    [q / a, g_lo / q].into_iter().filter(|u| u.is_finite() && *u > 0.0 && *u < 1.0).reduce(f64::min)?
+                };
+                (u.is_finite() && u > 1e-3 && u < 1.0 - 1e-3).then_some(u * h)
+            });
+            for _ in 0..CROSS_REFINE_MAX_ITERS {
+                if hi - lo <= BOARD_CROSS_TIME_TOL {
+                    break;
+                }
+                let mid = first.take().unwrap_or_else(|| lo + (-g_lo / (g_hi - g_lo)).clamp(1e-3, 1.0 - 1e-3) * (hi - lo));
+                if !(mid > lo && mid < hi) {
+                    break;
+                }
+                // POLL3: a search trial is one solve over `mid`; only the
+                // landing is the step-doubled pair the step commits, and it
+                // lands only if that pair is past the threshold too.
+                let trial = match take_step(shape, live_params, mid, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0 + mid) {
+                    Ok(step) => step,
+                    Err(StepError::NoConverge) => return Ok(best_h),
+                    Err(StepError::Failed(message)) => return Err(message),
+                };
+                let g_at = |x: &[f64], env: &mut ThresholdEnv| thresholds(env.at(x, t0 + mid, None)).get(crossing.index).map(|th| sign * (x[crossing.local] - th.value) - CROSS_TOLERANCE_V);
+                let Some(mut g) = g_at(&trial.x, env) else {
+                    return Ok(best_h);
+                };
+                // Past, and by the secant from the bracket's near end within
+                // the time tolerance of the crossing (or within the voltage
+                // tolerance of it): landed, once the pair agrees.
+                let lands = |g: f64| g >= 0.0 && (g * (mid - lo) <= BOARD_CROSS_TIME_TOL * (g - g_lo_true) || g < CROSS_TOLERANCE_V);
+                if lands(g) {
+                    let (m, end) = match take_fine(shape, live_params, mid, vc0, x0, i_prev, method, newton_iters, ic_ctx, t0) {
+                        Ok(pair) => pair,
+                        Err(StepError::NoConverge) => return Ok(best_h),
+                        Err(StepError::Failed(message)) => return Err(message),
+                    };
+                    let Some(g_fine) = g_at(&end.x, env) else {
+                        return Ok(best_h);
+                    };
+                    if g_fine >= 0.0 {
+                        *landing = Some((mid, m, end));
+                        return Ok(mid);
+                    }
+                    g = g_fine;
+                }
+                if g >= 0.0 {
+                    (hi, g_hi, best_h) = (mid, g, mid);
+                    if side == 1 {
+                        g_lo *= 0.5;
+                    }
+                    side = 1;
+                } else {
+                    (lo, g_lo, g_lo_true) = (mid, g, g);
+                    if side == -1 {
+                        g_hi *= 0.5;
+                    }
+                    side = -1;
+                }
+                if g.abs() < CROSS_TOLERANCE_V {
+                    return Ok(mid);
+                }
+            }
+            return Ok(best_h);
+        }
+    }
     // On a CC rail each trial's own rail first; a start the published rail
     // does not describe (an edge moved it, and the step's own rail at `h ->
     // 0` lies elsewhere: cold 674 tpl 4, 7.8 V published against a CC
@@ -12191,6 +12368,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ics, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.node_to_ic_readers, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.threshold_scratch, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.board_quiet, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journal, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.spare, w); }
@@ -12216,6 +12394,7 @@ impl crate::snapshot::HeapBytes for SteppedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.window_rail_charge, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.clamp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.reaim, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.sample_keep, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exit_tie, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.replanning, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.plan_start, w); }
