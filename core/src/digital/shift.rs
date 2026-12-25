@@ -97,11 +97,24 @@ impl Hc595State {
     pub fn power_on(_ic: &IcRecord) -> Self {
         Hc595State { shift: 0, latch: 0, last_srclk: false, last_rclk: false, instant: None, shift_pre: 0, ser_pre: false, ser_last: None }
     }
+
+    /// EDGELOAD1 (`SeqState::take_levels`): SRCLK and RCLK as levels, RCLK
+    /// read as `evaluate` reads it (SRCLK's when the two are tied).
+    pub fn take_levels(&mut self, ic: &IcRecord, reads: &[bool]) {
+        self.last_srclk = reads[1];
+        self.last_rclk = if clocks_tied(ic) { reads[1] } else { reads[2] };
+    }
 }
 
 impl Hc165State {
     pub fn power_on(_ic: &IcRecord) -> Self {
         Hc165State { shift: 0, last_clk: false, last_load: false }
+    }
+
+    /// EDGELOAD1 (`SeqState::take_levels`): CP and `/pl` as levels.
+    pub fn take_levels(&mut self, reads: &[bool]) {
+        self.last_load = reads[0];
+        self.last_clk = reads[1];
     }
 }
 

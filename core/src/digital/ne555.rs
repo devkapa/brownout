@@ -652,7 +652,12 @@ mod tests {
     }
 
     #[test]
-    fn load_settling_keeps_the_phantom_edge_for_an_astable_but_not_for_rst_held_low() {
+    fn load_settling_takes_out_high_at_load_as_a_level_so_neither_astable_nor_rst_held_low_clocks() {
+        // EDGELOAD1 (coordinator ruling, release blocker 37): the 74HC74 gets
+        // power with OUT already high, a level and not a positive-going
+        // transition (SN74HC74 SCLS094F: Q takes D on CLK's positive edge),
+        // so its q1 keeps the power-on 0. Before the ruling the core kept
+        // classic's phantom edge here (OUT resolving HIGH in the load settle).
         // 0=gnd,1=vcc,2=out/clk1,3=q1,4=q1_n,5=dis(isolated),6=q2_n(unused),7=q2(unused).
         // Digital slots: 0 = the 555, 1..4 = q1 q1_n q2 q2_n.
         let build = |rst_low: bool| -> Program {
@@ -682,8 +687,8 @@ mod tests {
         astable.advance(10e-9).unwrap();
         assert!(astable.voltages()[3] < 1.0, "q1 pin still LOW at START_TIME + 10 ns");
         astable.advance(30e-9).unwrap();
-        assert!(astable.voltages()[3] > 4.0, "the phantom rising edge (TRIG below vLower at load resolves HIGH) is kept: q1 pin HIGH after clkQ = 20 ns: {}", astable.voltages()[3]);
-        assert_eq!(astable.digital_slots()[1], 1.0);
+        assert!(astable.voltages()[3] < 1.0, "OUT high at load is a level: no edge, q1 pin still LOW past clkQ = 20 ns: {}", astable.voltages()[3]);
+        assert_eq!(astable.digital_slots()[1], 0.0);
 
         // The held-low engine never sees an edge, however long it runs.
         let mut held_low = held_low;

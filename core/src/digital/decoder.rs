@@ -64,6 +64,13 @@ pub struct Cd4511State {
 }
 
 impl Cd4511State {
+    /// EDGELOAD1 (`SeqState::take_levels`): LE as a level, so an LE already
+    /// high when the chip gets power latches nothing (CD4511B SCHS072B: the
+    /// code is latched on LE's positive transition).
+    pub fn take_levels(&mut self, reads: &[bool]) {
+        self.last_le = reads[2];
+    }
+
     pub fn power_on(_ic: &IcRecord) -> Self {
         Cd4511State { latched: 0, last_le: false }
     }
