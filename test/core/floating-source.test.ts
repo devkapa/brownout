@@ -36,7 +36,7 @@ const uno: Part = { ...starter.components[0], pins: normalizeArduinoUnoPins(star
 const res = (id: string, r: number): Part => ({ id, kind: "resistor", params: { resistance: r, tolerance: 0 }, pins: [{ id: "a" }, { id: "b" }] }) as Part;
 const bat = (id = "bat1"): Part => ({ id, kind: "battery_pack", params: { voltage: 5 }, pins: [{ id: "pos" }, { id: "neg" }] }) as Part;
 const w = (a: string, ap: string, b: string, bp: string) => ({ id: `${a}.${ap}-${b}.${bp}`, from_component: a, from_pin: ap, to_component: b, to_pin: bp, waypoints: [] });
-const circuit = (components: Part[], wires: ReturnType<typeof w>[]): SimCircuit => ({ ...starter, components, wires }) as SimCircuit;
+const circuit = (components: Part[], wires: readonly unknown[]): SimCircuit => ({ ...starter, components, wires }) as SimCircuit;
 
 const SHAPES = {
   t1: circuit(starter.components.map((k: Part) => (k.kind === "arduino_uno" ? uno : k)), starter.wires),

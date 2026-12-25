@@ -4041,21 +4041,27 @@ fn hub_classification_declines_what_rails_point_1_declines() {
     // `neg` on a node joined to the datum only through a resistor.
     let m = declines(vec![battery(0, 1, 2, 5.0, 1.0), resistor(1, 1, 2, 100.0), resistor(2, 2, 0, 100.0)], 3);
     assert!(m.contains("return is not fixed at 0 V"), "{m}");
-    // A voltage_source stacked on the rail.
-    // A voltage_source stacked on the rail: the rail is not fixed, so the
-    // propagation never reaches the source, which is floating.
-    let m = declines(vec![battery(0, 1, 0, 5.0, 1.0), source(1, 2, 1, 1.0), resistor(2, 2, 0, 100.0)], 3);
-    assert!(m.contains("floating"), "{m}");
+    // A voltage_source stacked on the rail: the propagation never reaches it,
+    // and since FLOATSRC2 it is carried by its branch unknown (the hub exact):
+    // closed form I = (5 + 1)/(100 + 1), V(1) = 5 - I, V(2) = 100 I.
+    let rig = Rig::load(&program(3, vec![battery(0, 1, 0, 5.0, 1.0), source(1, 2, 1, 1.0), resistor(2, 2, 0, 100.0)])).unwrap();
+    let i = 6.0 / 101.0;
+    for (node, want) in [(1, 5.0 - i), (2, 100.0 * i)] {
+        assert!((rig.v(node) - want).abs() <= 100e-6 + 1e-3 * want.abs(), "stacked source: V({node}) {} vs {want}", rig.v(node));
+    }
     // A battery in parallel with a voltage_source.
     let m = declines(vec![battery(0, 1, 0, 5.0, 1.0), source(1, 1, 0, 5.0), resistor(2, 1, 0, 100.0)], 2);
     assert!(m.contains("fixed by an ideal source"), "{m}");
     // A clock (an ideal waveform source) on the rail.
     let m = declines(vec![battery(0, 1, 0, 5.0, 1.0), clock(1, 1, 0, 1000.0, 0.5, 0), resistor(2, 1, 0, 100.0)], 2);
     assert!(m.contains("fixed by an ideal source"), "{m}");
-    // An ideal source joined to the datum only through resistors is still
-    // floating (Q-O39; the anchor covers only isolated sections).
-    let m = declines(vec![source(0, 1, 2, 5.0), resistor(1, 1, 0, 100.0), resistor(2, 2, 0, 100.0)], 3);
-    assert!(m.contains("floating"), "{m}");
+    // An ideal source joined to the datum only through resistors floats
+    // (Q-O39; the anchor covers only isolated sections) and since FLOATSRC2
+    // is carried: the loop's 25 mA puts V(1) = 2.5 V, V(2) = -2.5 V.
+    let rig = Rig::load(&program(3, vec![source(0, 1, 2, 5.0), resistor(1, 1, 0, 100.0), resistor(2, 2, 0, 100.0)])).unwrap();
+    for (node, want) in [(1, 2.5), (2, -2.5)] {
+        assert!((rig.v(node) - want).abs() <= 100e-6 + 1e-3 * want.abs(), "floating source: V({node}) {} vs {want}", rig.v(node));
+    }
     // {5 V, 0.9 ohm} with 1000 uF across it: r C_rail = 0.9 ms (F4's
     // bat-reservoir-declined until ruling R124 retired `RAIL_TAU_MAX`). It
     // loads now, at any time constant, its rail capacitors a state of the hub
