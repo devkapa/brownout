@@ -11159,7 +11159,7 @@
         {
           "describe": "output_sag on a capacitively loaded edge an edge that can stay out of band for 10 ns still latches",
           "name": "a capacitance edited in place between steps is read afresh",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "capacitor",
@@ -11167,11 +11167,8 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "Edits the loaded circuit in a way the core cannot carry yet (needs-carry); W6-D closes the carry: declines.",
-          "package": "W6-D",
-          "blockedBy": [
-            "W6-D"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): edits a capacitor's capacitance in place between steps with no load(). The core takes no such edit (capacitance is not a live param: CoreSuiteEditNotDeliverableError); a direct caller's in-place edit would be ignored. The core would need capacitor.capacitance as a live param that keeps the charge, or a documented edits-need-load() contract with a detector.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "output_sag on a capacitively loaded edge an edge that can stay out of band for 10 ns still latches a capacitor's far end edited in place throws the pin into a sag",
@@ -12335,17 +12332,14 @@
         {
           "describe": "ferrite_bead overload",
           "name": "restamps when an rDc is set in place on a bead that had none",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "ferrite_bead",
             "resistor",
             "voltage_source"
           ],
-          "reason": "Sets rDc in place, not a live param: needs a carried reload (P0-SG ran it through the adapter).",
-          "package": "P0-SG",
-          "blockedBy": [
-            "P0-SG"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): sets a ferrite_bead's rDc in place between steps with no load(). rDc is not a live param on the core (CoreSuiteEditNotDeliverableError). The core would need ferrite_bead.rDc as a live param, or a documented edits-need-load() contract with a detector.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "ferrite_bead overload",
@@ -15928,7 +15922,7 @@
             "bjt_npn",
             "voltage_source"
           ],
-          "reason": "Builds bjt_npn, not on the core yet.",
+          "reason": "Builds bjt_npn, not on the core yet. UNJUDGED2 (b): judged against the Ebers-Moll transport closed form with a forward Early term and kT/q from CODATA 2018 (classic's bjtCurrents a second comparison); core-agrees under auto (notyet-touched-2).",
           "package": "W3-T",
           "blockedBy": [
             "W3-T"
@@ -15942,7 +15936,7 @@
             "bjt_npn",
             "voltage_source"
           ],
-          "reason": "Builds bjt_npn, not on the core yet.",
+          "reason": "Builds bjt_npn, not on the core yet. UNJUDGED2 (b): judged against the Ebers-Moll closed form at the catalog's 75 V Early voltage; core-agrees under auto (notyet-touched-2).",
           "package": "W3-T",
           "blockedBy": [
             "W3-T"
@@ -17796,7 +17790,7 @@
             "resistor",
             "voltage_source"
           ],
-          "reason": "W3-O3: ran on the core; the electrical readings agree with classic within 4.4e-10 W0, but the case reads classic's saveState() internals (icState limit1, ptcs tripStress), which the core's snapshot does not carry. Was: Builds lm358, not on the core yet.",
+          "reason": "W3-O3: ran on the core; the electrical readings agree with classic within 4.4e-10 W0, but the case reads classic's saveState() internals (icState limit1, ptcs tripStress), which the core's snapshot does not carry. Was: Builds lm358, not on the core yet. UNJUDGED2 (b): classic's icState limit flag and PTC stress map rewritten to physical reads, the output at 10 mA x 1.5 ohm (closed form) and the guard untripped; core-agrees under auto (notyet-touched-2).",
           "package": "W3-O",
           "blockedBy": [
             "W3-O"
@@ -33487,7 +33481,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED2 (a): the adapter takes resetArduino (CoreEngine board input 11); the circuit declines (topology:board-driven-rc-read), so auto routes it to classic. Reference: the RC closed form in the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33504,7 +33498,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED2 (b): pinDriveState and cpu.pc rewritten to D12's net voltage and mcuDebugSnapshot's pc; the circuit declines (topology:board-driven-rc-read), so auto routes it to classic. Reference: the RC closed form in the case.",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33699,7 +33693,7 @@
             "resistor",
             "signal_gen"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED2 (b): the classic setInputBit intercept replaced by sine_edges.ino counting D8's changes in 20 ms while D2 scans as matrix_scan_no_delay does, judged against the closed form 40 +- 1; core-agrees under auto (notyet-touched-3). The same read with no drive on the wiring is a silent wrong answer on both engines (0 changes; UNJUDGED2 NOTES).",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -33731,18 +33725,14 @@
         {
           "describe": "drives and reads at set times",
           "name": "keeps a burst apart that short steps divide between them, on its way through an inverter to a counter",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "drives and reads at set times",
@@ -33763,18 +33753,14 @@
         {
           "describe": "drives and reads at set times",
           "name": "starts a line's charge when the pin that held it lets go, after long doing so without a read",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "arduino_uno",
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "drives and reads at set times",
@@ -33811,18 +33797,14 @@
         {
           "describe": "drives and reads at set times",
           "name": "counts a board's own clocks however many drives the board before it makes",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "drives and reads at set times",
@@ -33874,18 +33856,14 @@
         {
           "describe": "drives and reads at set times",
           "name": "interrupts once for each edge of a clock that shares wiring with a pin the program drives",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls08",
             "arduino_uno",
             "clock_gen"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "what the synchronising solves leave alone",
@@ -34403,19 +34381,14 @@
         {
           "describe": "a chip clocked by a chip an Uno clocks",
           "name": "a 74HC595 output that raises a 28C256's /WE writes once",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "28c256",
             "74hc595",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "P0-IC",
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): reads classic saveState().eeproms sdpStep. The core holds the 28C256's SDP step only in its carry record (core/src/digital/memory.rs carry_values) and publishes no EEPROM state. The core would need an EEPROM readout (getIcState layout for 28c256: sdpStep, unlocked, pending write), or the case rewritten to finish the unlock and read back a protected write.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked by a chip an Uno clocks",
@@ -34858,7 +34831,7 @@
             "capacitor",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
+          "reason": "Builds arduino_uno, not on the core yet. UNJUDGED2 (b): the ScriptedMcu replaced by uno-chips' generated AVR program (edges walking across the step boundaries a cycle a half), judged against the closed-form count of 14; core-agrees under auto (notyet-touched-2).",
           "package": "W4-AVR",
           "blockedBy": [
             "W4-S",
@@ -35215,7 +35188,7 @@
             "raspberry_pi_pico",
             "resistor"
           ],
-          "reason": "Builds arduino_nano, arduino_uno, raspberry_pi_pico, not on the core yet.",
+          "reason": "Builds arduino_nano, arduino_uno, raspberry_pi_pico, not on the core yet. UNJUDGED2 (b): the classic setInputBit/setAnalogVolts intercept replaced by the board's own reads (gnd_levels.ino; the Pico's on GP10-GP13), judged against 0/1 and the half-scale ADC closed form (Uno 512, Pico 32776, 2 LSB) and lift invariance (Nano: classic reads 487 against a nominal 5 V). Core-agrees on the unlifted loads; the lifted ones decline (voltage_source floating, no datum).",
           "package": "W7-R",
           "blockedBy": [
             "W4-S",
@@ -35234,7 +35207,7 @@
             "raspberry_pi_pico",
             "resistor"
           ],
-          "reason": "Builds arduino_nano, arduino_uno, raspberry_pi_pico, not on the core yet.",
+          "reason": "Builds arduino_nano, arduino_uno, raspberry_pi_pico, not on the core yet. UNJUDGED2 (b): as at 3 V (gnd_levels.ino, closed form and lift invariance). Core-agrees on the unlifted loads; the lifted ones decline (voltage_source floating).",
           "package": "W7-R",
           "blockedBy": [
             "W4-S",
@@ -36109,167 +36082,127 @@
         {
           "describe": "a chip clocked through a gate",
           "name": "counts both when a wire the program does not read falls as a step begins and a short pulse on one it reads follows",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "counts a fall on such a wire with a capacitor when a pulse on one the program reads comes soon after",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno",
             "capacitor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "counts a fall on such a wire when a second board solves the step again",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "counts a low of little more than a step on such a wire with a capacitor when its steps are solved again",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno",
             "capacitor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "counts levels shorter than a step on such a wire with a capacitor when a pulse on one it reads follows each",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno",
             "capacitor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "counts both when the step's last solve fails and its drives go to the next",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "counts a short pulse the program reads after it has begun to follow a line that fell just before",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno",
             "resistor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "charges a line the program has not looked at finely enough for its first sample of it",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno",
             "capacitor"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "counts a pulse of two instructions made just after a step begins and a wire nothing reads moves",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a chip clocked through a gate",
           "name": "takes no solves from a clock the program reads back, however fast it is",
-          "status": "not-yet",
+          "status": "classic-only",
           "kinds": [
             "74ls04",
             "74ls161",
             "arduino_uno"
           ],
-          "reason": "Builds arduino_uno, not on the core yet.",
-          "package": "W4-AVR",
-          "blockedBy": [
-            "W4-S",
-            "W4-AVR"
-          ]
+          "reason": "1.0.0 BLOCKER (UNJUDGED2 c): injects a ScriptedMcu (a JS MicrocontrollerCore, pin-read-programs.ts) into classic's engine.state.arduinos; the core runs only compiled board firmware in wasm and has no scripted board. Its reads are the scripted board's own record of what classic fed it, with step-boundary timings (drives n cycles into a step, a step's last solve failing, a second board solving the step again) that only classic's step loop has. The core would need a scripted-board device (a timed drive/read list in the program, its reads published), or each case rewritten as a compiled sketch (uno-chips' generated program covers drive-only lists; these also read). Classic is the only engine that can run it; it goes with classic in 1.0.0 unless rewritten.",
+          "disposition": "classic-internal"
         },
         {
           "describe": "a board beside two transistors that switch each other over",
