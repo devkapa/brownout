@@ -695,7 +695,14 @@ impl BoardHost {
             // its latest run-ahead's start, past the edges already shown) and
             // takes the new one there, as a read stop due then would have.
             if plain != 0 {
-                let target = self.cycle_at(now).max(self.ran_from);
+                // AVRCYC2: a read whose instant is `now` itself was served
+                // before this change, as a read stop due then is (the stop
+                // is served at `now` with the level the circuit had before
+                // the change was made at that instant), so only reads after
+                // `now` go back: the first cycle timed after it.
+                let c = self.cycle_at(now);
+                let after = if self.time_of(c) <= now { c + 1 } else { c };
+                let target = after.max(self.ran_from);
                 if self.board.batched_read_end() > target {
                     self.rewind_to(target, 0);
                 }

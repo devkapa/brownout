@@ -1031,7 +1031,7 @@ fn an_enabled_interrupt_is_taken_when_i_is_set() {
     cpu.data[ADDR_SREG] = I | C;
     cpu.tick();
     assert_eq!(cpu.pc, 0x20);
-    assert_eq!(cpu.cycles, 1002, "two cycles");
+    assert_eq!(cpu.cycles, 1004, "four cycles (7810D section 6.7.1 p.15)");
     assert_eq!(cpu.sreg(), C, "I cleared, the rest kept");
     assert_eq!(cpu.sp(), 0x08fd);
     assert_eq!(cpu.data[0x08ff], 0x23);
@@ -1279,7 +1279,7 @@ fn reference_quirk_interrupt_costs_two_cycles_and_follows_sei_at_once() {
     let c = cpu.cycles;
     cpu.tick();
     assert_eq!(cpu.pc, 0x20, "taken right after SEI");
-    assert_eq!(cpu.cycles - c, 2, "two cycles");
+    assert_eq!(cpu.cycles - c, 4, "four cycles (7810D section 6.7.1 p.15)");
 }
 
 #[test]
@@ -1319,4 +1319,74 @@ fn cbi_takes_two_cycles() {
     rig.cpu.data[0x20 + 5] = 0xff;
     assert_eq!(rig.exec(&[0x9800 | (5 << 3) | 3]), 2, "CBI 0x05, 3");
     assert_eq!(rig.cpu.data[0x20 + 5], 0xf7);
+}
+
+#[test]
+fn interrupt_response_is_four_cycles() {
+    // 7810D section 6.7.1 p.15: "The interrupt execution response for all
+    // the enabled AVR interrupts is four clock cycles minimum ... During this
+    // four clock cycle period, the program counter is pushed onto the stack."
+    let mut cpu = Cpu::new(vec![0; 0x8000], 8192);
+    cpu.set_sp(0x08ff);
+    cpu.pc = 0x0456;
+    cpu.cycles = 5000;
+    cpu.data[0x6e] = 1;
+    cpu.set_interrupt_flag(irq(0x20));
+    cpu.data[ADDR_SREG] = I;
+    cpu.tick();
+    assert_eq!(cpu.pc, 0x20, "at the vector");
+    assert_eq!(cpu.cycles, 5004, "four cycles of response");
+    assert_eq!(cpu.sp(), 0x08fd, "two bytes of PC pushed (16-bit PC)");
+    assert_eq!(cpu.data[0x08ff], 0x56);
+    assert_eq!(cpu.data[0x08fe], 0x04);
+    assert_eq!(cpu.sreg() & I, 0, "I cleared on entry");
+}
+
+const PIN_ECHO_HEX: &str = include_str!("../../../../test/sim/engine/__fixtures__/pin_echo.hex");
+
+#[test]
+fn isr_cost_closed_form() {
+    // pin_echo.hex's TIMER0_OVF handler (vector 16, word 0x20), the Arduino
+    // core's millis tick, disassembled (ship-logs/avrcyc2/pin_echo.dis) and
+    // costed from DS40002198A section 4 (AVRe column, pp.17-21), on the path
+    // with timer0_fract = 0 (fract + 3 < 125: BRCC not taken):
+    //   response                         4   (7810D 6.7.1 p.15)
+    //   JMP 0x24c                        3   (vector; 7810D 6.7.1 p.15)
+    //   9 x PUSH                        18   (2 each)
+    //   IN r0,SREG; EOR r1,r1            2
+    //   5 x LDS                         10   (2 each)
+    //   LDI; ADD; CPI                    3
+    //   BRCC, not taken                  1
+    //   ADIW; ADC; ADC                   4   (ADIW 2)
+    //   5 x STS                         10   (2 each)
+    //   4 x LDS                          8
+    //   ADIW; ADC; ADC                   4
+    //   4 x STS                          8
+    //   9 x POP                         18   (2 each)
+    //   OUT SREG,r0                      1
+    //   RETI                             4
+    //                          total    98
+    // That is AUDIT F's S = 98, the pulseIn closed form's stolen cycles.
+    let prog = super::periph_tests::hex_words(PIN_ECHO_HEX);
+    let mut cpu = Cpu::new(prog, 2048);
+    cpu.set_sp(0x08ff);
+    let main_pc = 0x0200;
+    cpu.pc = main_pc;
+    cpu.data[0x010a] = 0; // timer0_fract
+    cpu.data[0x6e] = 1;
+    cpu.set_interrupt_flag(irq(0x20));
+    cpu.data[ADDR_SREG] = I;
+    let start = cpu.cycles;
+    cpu.tick();
+    assert_eq!(cpu.pc, 0x20);
+    let mut steps = 0;
+    while cpu.pc != main_pc {
+        avr_instruction(&mut cpu);
+        cpu.tick();
+        steps += 1;
+        assert!(steps < 200, "the handler returned");
+    }
+    assert_eq!(cpu.cycles - start, 98, "vector to the end of RETI");
+    assert_eq!(steps, 1 + 9 + 2 + 5 + 3 + 1 + 3 + 5 + 4 + 3 + 4 + 9 + 1 + 1, "instructions on the path");
+    assert_eq!(cpu.data[0x010a], 3, "fract advanced by FRACT_INC");
 }

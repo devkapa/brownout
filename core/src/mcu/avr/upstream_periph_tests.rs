@@ -399,7 +399,8 @@ pub mod gpio_spec {
         cpu.data[(SREG) as usize] = (0x80) as u8;  // SREG: I------- (enable interrupts)
         cpu.tick();
         assert_eq!(((cpu.pc as i64)) as i64, (PC_INT_INT0) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (2) as i64);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: 2.
+        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
         assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (0) as i64);
         cpu.set_pin(PORT_D, (PD2) as u8, false);
         assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (0) as i64);
@@ -420,7 +421,8 @@ pub mod gpio_spec {
         cpu.data[(SREG) as usize] = (0x80) as u8;  // SREG: I------- (enable interrupts)
         cpu.tick();
         assert_eq!(((cpu.pc as i64)) as i64, (PC_INT_INT0) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (2) as i64);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: 2.
+        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
         assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (0) as i64);
     }
 
@@ -460,7 +462,8 @@ pub mod gpio_spec {
         cpu.data[(SREG) as usize] = (0x80) as u8;  // SREG: I------- (enable interrupts)
         cpu.tick();
         assert_eq!(((cpu.pc as i64)) as i64, (PC_INT_INT0) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (2) as i64);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: 2.
+        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
         // Still pending while the pin is low (sticky), with the flag clear.
         assert_eq!(cpu.next_interrupt, PC_INT_INT0 as i32);
         assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (0) as i64);
@@ -481,7 +484,8 @@ pub mod gpio_spec {
         cpu.data[(SREG) as usize] = (0x80) as u8;  // SREG: I-------
         cpu.tick();
         assert_eq!(((cpu.pc as i64)) as i64, (PC_INT_PCINT0) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (2) as i64);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: 2.
+        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
         assert_eq!(((cpu.data[(PCIFR) as usize] as i64)) as i64, (0) as i64);
     }
 
@@ -499,7 +503,8 @@ pub mod gpio_spec {
         cpu.data[(SREG) as usize] = (0x80) as u8;  // SREG: I-------
         cpu.tick();
         assert_eq!(((cpu.pc as i64)) as i64, (PC_INT_PCINT0) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (2) as i64);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: 2.
+        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
         assert_eq!(((cpu.data[(PCIFR) as usize] as i64)) as i64, (0) as i64);
     }
 
@@ -832,10 +837,13 @@ pub mod timer_spec {
         cpu.cycles = (2) as u64;
         cpu.tick();
         let tcnt = cpu.read_data((TCNT0) as i32) as i64;
-        assert_eq!((tcnt) as i64, (2) as i64);  // TCNT should be 2 (one tick above + 2 cycles for interrupt)
+        // AVRCYC2: 0 at the take + 4 response cycles (7810D 6.7.1 p.15), one
+        // count per clkI/O at CS0=001 (Table 14-9 p.87); avr8js: 2.
+        assert_eq!((tcnt) as i64, (4) as i64);
         assert_eq!(((cpu.data[(TIFR0) as usize] as i64) & TOV0) as i64, (0) as i64);
         assert_eq!(((cpu.pc as i64)) as i64, (0x20) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
+        // AVRCYC2: taken at cycle 2, + the 4-cycle response (7810D 6.7.1 p.15).
+        assert_eq!(((cpu.cycles as i64)) as i64, (6) as i64);
     }
 
     /// upstream: `should not generate an overflow interrupt when global interrupts disabled`
@@ -1046,10 +1054,13 @@ pub mod timer_spec {
         cpu.cycles = (2) as u64;
         cpu.tick();
         let tcnt = cpu.read_data((TCNT0) as i32) as i64;
-        assert_eq!((tcnt) as i64, (0x23) as i64);  // TCNT should be 0x23 (one tick above + 2 cycles for interrupt)
+        // AVRCYC2: 0x21 at the take + 4 response cycles (7810D 6.7.1 p.15), one
+        // count per clkI/O at CS0=001 (Table 14-9 p.87); avr8js: 0x23.
+        assert_eq!((tcnt) as i64, (0x25) as i64);
         assert_eq!(((cpu.data[(TIFR0) as usize] as i64) & OCF0A) as i64, (0) as i64);
         assert_eq!(((cpu.pc as i64)) as i64, (0x1c) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
+        // AVRCYC2: taken at cycle 2, + the 4-cycle response (7810D 6.7.1 p.15).
+        assert_eq!(((cpu.cycles as i64)) as i64, (6) as i64);
     }
 
     /// upstream: `should not generate Timer Compare A interrupt when OCIEA is disabled`
@@ -1087,10 +1098,13 @@ pub mod timer_spec {
         cpu.cycles = (2) as u64;
         cpu.tick();
         let tcnt = cpu.read_data((TCNT0) as i32) as i64;
-        assert_eq!((tcnt) as i64, (0x23) as i64);  // TCNT should be 0x23 (0x23 + 2 cycles for interrupt)
+        // AVRCYC2: 0x21 at the take + 4 response cycles (7810D 6.7.1 p.15), one
+        // count per clkI/O at CS0=001 (Table 14-9 p.87); avr8js: 0x23.
+        assert_eq!((tcnt) as i64, (0x25) as i64);
         assert_eq!(((cpu.data[(TIFR0) as usize] as i64) & OCF0B) as i64, (0) as i64);
         assert_eq!(((cpu.pc as i64)) as i64, (0x1e) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (4) as i64);
+        // AVRCYC2: taken at cycle 2, + the 4-cycle response (7810D 6.7.1 p.15).
+        assert_eq!(((cpu.cycles as i64)) as i64, (6) as i64);
     }
 
     /// upstream: `should not increment TCNT on the same cycle of TCNT write (issue #36)`
@@ -1621,10 +1635,13 @@ pub mod timer_spec {
         cpu.cycles += 1;
         cpu.tick();
         cpu.read_data((TCNT1) as i32);
-        assert_eq!(((cpu.get16((TCNT1) as usize) as i64)) as i64, (2) as i64);
+        // AVRCYC2: taken at cycle 3 with TCNT1 0; + 4 response cycles (7810D
+        // 6.7.1 p.15), one count per clkI/O at CS1=001 (Table 15-6 p.110):
+        // TCNT1 4 at cycle 7. avr8js: 2 at cycle 5.
+        assert_eq!(((cpu.get16((TCNT1) as usize) as i64)) as i64, (4) as i64);
         assert_eq!(((cpu.data[(TIFR1) as usize] as i64) & TOV1) as i64, (0) as i64);
         assert_eq!(((cpu.pc as i64)) as i64, (0x1a) as i64);
-        assert_eq!(((cpu.cycles as i64)) as i64, (5) as i64);
+        assert_eq!(((cpu.cycles as i64)) as i64, (7) as i64);
     }
 
     /// upstream: `should reset the timer once it reaches ICR value in mode 12`

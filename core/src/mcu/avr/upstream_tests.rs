@@ -308,7 +308,8 @@ fn interrupt_executes_the_handler() {
     cpu.data[93] = 0x80;
     cpu.data[95] = 0b10000001;
     avr_interrupt(&mut cpu, 5);
-    assert_eq!(cpu.cycles, 2);
+    // AVRCYC2: 4 cycles (7810D section 6.7.1 p.15); avr8js: 2.
+    assert_eq!(cpu.cycles, 4);
     assert_eq!(cpu.pc, 5);
     assert_eq!(cpu.data[93], 0x7e);
     assert_eq!(cpu.data[0x80], 0x20);
@@ -326,7 +327,10 @@ fn interrupt_pushes_three_bytes_on_a_22_bit_pc() {
     cpu.data[93] = 0x80;
     cpu.data[95] = 0b10000001;
     avr_interrupt(&mut cpu, 5);
-    assert_eq!(cpu.cycles, 2);
+    // AVRCYC2: 4, the ATmega328P's figure (7810D section 6.7.1 p.15); avr8js: 2.
+    // A 22-bit-PC part's own response time is not verified from its
+    // datasheet here (no such board ships; AVRCYC2 NOTES).
+    assert_eq!(cpu.cycles, 4);
     assert_eq!(cpu.pc, 5);
     assert_eq!(cpu.data[93], 0x7d);
     assert_eq!(cpu.data[0x80], 0x20);
