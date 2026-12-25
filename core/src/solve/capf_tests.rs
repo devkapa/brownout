@@ -155,3 +155,54 @@ fn run_frames_on(mut e: Engine, t: f64, frame: Option<f64>) -> (Engine, Vec<f64>
     }
     (e, sum)
 }
+
+/// Synthetic board 79 (test/fixtures/core/79-battery-555-monostable-button.sim.json, before its button): a 5 V 1 Ah
+/// pack of 2 ohm with 22 uF across it, a 555 monostable whose 1 uF timing capacitor charges through 100 kohm, and
+/// its output into 1 kohm, with the resistors' ratings. Returns the program and the 22 uF's device index.
+fn board79(exact: bool) -> (Program, usize) {
+    let mut ne555 = vec![0.0; 13];
+    ne555[0] = 4.5;
+    ne555[1] = 16.0;
+    ne555[10] = 5.0;
+    // Component indices as the board compiles them (a rating names its resistor's); the pack's OCV table runs
+    // linearly from 0 V empty to 5 V full.
+    let devices = vec![
+        dev(kinds::BATTERY_PACK, 1, &[1, 0], vec![1.0, 2.0, 1.0, 0.5, 2.0, 0.05, 1.0, 1.0, 0.0], vec![2.0, 0.0, 0.0, 1.0, 5.0]),
+        dev(kinds::CAPACITOR, 2, &[1, 0], vec![22e-6, 0.0, 0.0], vec![]),
+        dev(kinds::NE555, 3, &[1, 0, 4, 5, 1, 2, 3, 3], ne555, vec![0.0; 7]),
+        dev(kinds::CAPACITOR, 4, &[2, 0], vec![1e-8, 0.0, 0.0], vec![]),
+        dev(kinds::RESISTOR, 5, &[1, 3], vec![100e3], vec![]),
+        dev(kinds::CAPACITOR, 6, &[3, 0], vec![1e-6, 0.0, 0.0], vec![]),
+        dev(kinds::RESISTOR, 7, &[1, 4], vec![1000.0], vec![]),
+        dev(kinds::PUSH_BUTTON, 8, &[4, 0], vec![0.0], vec![]),
+        dev(kinds::RESISTOR, 9, &[5, 0], vec![1000.0], vec![]),
+        dev(kinds::RATING, 5, &[], vec![4.0, 0.25, 100e3], vec![]),
+        dev(kinds::RATING, 7, &[], vec![6.0, 0.25, 1000.0], vec![]),
+        dev(kinds::RATING, 9, &[], vec![8.0, 0.25, 1000.0], vec![]),
+    ];
+    let options = Options { no_solution_cache: exact, no_rail_shortcut: exact, ..Options::default() };
+    (Program { node_count: 6, options, digital_slot_count: 1, channel_slot_count: 0, devices, carry: Vec::new() }, 1)
+}
+
+#[test]
+fn a_draining_cells_rail_capacitor_current_and_charge_do_not_depend_on_the_frame_size() {
+    // F2 (FRAME1, release blocker 32). The reference is exact mode (no solution cache, no rail shortcut) on a 10 us
+    // host grid: the 22 uF's current at 0.1 s is C du/dt of the rail the timing capacitor's falling draw lifts
+    // through the cell's 2 ohm (about r C_t dI/dt, 7.8 nA), and the cell's discharged charge. The whole run's last
+    // rail solve came at 0.16 ms while the rail still rose from the 555's turn-on: SoC was charged with the draws
+    // held where that solve read them (131 uA under), 13 uC short by 0.1 s, so the cell's EMF stood 18 nV high and
+    // the 22 uF read 10.4 nA too much there (8 W0); with SoC charged right the path's EMF line still held the timing
+    // capacitor's draw at its 0.16 ms value, 2.5 nV of rail and 1.4 nA (1.4 W0).
+    let t = 0.1;
+    let (p, cap) = board79(true);
+    let mut reference = run_frames(&p, t, Some(1e-5));
+    let i_ref = reference.currents()[cap];
+    let q_ref = reference.device_state(0).unwrap()[4];
+    for f in [None, Some(1e-3), Some(20e-3)] {
+        let (p, cap) = board79(false);
+        let mut e = run_frames(&p, t, f);
+        let (i, q) = (e.currents()[cap], e.device_state(0).unwrap()[4]);
+        assert!((i - i_ref).abs() <= 1e-9 + 1e-3 * i_ref.abs(), "frame {f:?}: the 22 uF's current {i:e}, want {i_ref:e}");
+        assert!((q - q_ref).abs() <= 1e-9 * t + 1e-3 * q_ref.abs(), "frame {f:?}: discharged {q:e} C, want {q_ref:e}");
+    }
+}
