@@ -1012,7 +1012,12 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             match part {
                 Some(p) => {
                     debug_assert_ne!(kinds_by_partition[p], PartitionKind::ClosedForm, "a kernel's partition steps or iterates");
-                    beside_sliding[p].then_some(KERNEL_DECLINE_SLIDING)
+                    // FLOATSRC2: a linear, stateless, regime-free and
+                    // charge-free kind stamps the same in either power state
+                    // of a chip beside it, so both two-state paths hold it
+                    // (`static_part`'s per-state `solve_once` with the placed
+                    // kernels; the stepped `capacitor_state_only`).
+                    (beside_sliding[p] && !devices::kernel::is_sliding_exempt_kind(device.kind)).then_some(KERNEL_DECLINE_SLIDING)
                 }
                 // N11 item 1: a memoryless kernel with every pin fixed and
                 // one on a live or ramped source is read at the published

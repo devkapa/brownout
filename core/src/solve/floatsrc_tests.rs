@@ -219,3 +219,88 @@ fn f4_every_floating_waveform_source_drives_its_value_at_three_frame_sizes() {
     }
 }
 
+
+// ---- R2 ----
+
+/// A 74LS04 (LS-TTL params, inputs floating) with `vcc` its supply pin and
+/// gnd the datum, as `kernel_tests`' SLIDING decline builds it.
+fn ls04(ci: usize, vcc: usize) -> Device {
+    use crate::kinds::ic_param;
+    let mut pins = vec![pin(vcc), pin(0)];
+    pins.extend((0..12).map(|_| pin(0)));
+    let mut params = vec![0.0; ic_param::COUNT];
+    params[ic_param::VCC_MIN] = 4.75;
+    params[ic_param::VCC_MAX] = 5.25;
+    params[ic_param::FAM_FLAGS] = kinds::FAM_TTL as f64;
+    params[ic_param::VIL_FIXED] = 1.0;
+    params[ic_param::VIL] = 0.8;
+    params[ic_param::VIH_FIXED] = 1.0;
+    params[ic_param::VIH] = 2.0;
+    params[ic_param::NOMINAL] = 5.0;
+    params[ic_param::IO_MAX] = 0.008;
+    params[ic_param::DELAY] = 20e-9;
+    let mut blob = vec![0.0];
+    blob.extend((0..12).map(|i| if i % 2 == 0 { kinds::PIN_FLOATING_INPUT as f64 } else { 0.0 }));
+    Device { kind: kinds::IC_74LS04, component_index: ci, pins, params, blob }
+}
+
+#[test]
+fn f6_a_floating_source_beside_a_chip_whose_supply_slides_loads_and_holds_its_law() {
+    // V1 (5 V, then 3 V: below VCC_MIN, unpowered) - 10 ohm - node 2, the
+    // 74LS04's vcc (free: it may slide); the floating 1 V source from 2 to 3,
+    // 1 kohm from 3 to the datum. Base: -3 floating; with the source carried
+    // but no exemption, KERNEL_DECLINE_SLIDING. Closed forms in either state:
+    // V(3) = V(2) + 1, elementI = -V(3) / 1 kohm, and V1's own current
+    // (V1 - V(2)) / 10 ohm = the chip's draw + V(3) / 1 kohm.
+    for v1 in [5.0, 3.0] {
+        let mut p = program(4, vec![vsrc(0, 1, 0, v1), resistor(1, 1, 2, 10.0), vsrc(2, 3, 2, 1.0), resistor(3, 3, 0, 1000.0), ls04(4, 2)]);
+        p.digital_slot_count = 16;
+        let mut e = Engine::load(&p).unwrap_or_else(|err| panic!("V1 {v1}: {}", err.message));
+        e.advance(1e-3).unwrap();
+        let (v2, v3) = (e.voltages()[2], e.voltages()[3]);
+        assert!((v3 - v2 - 1.0).abs() <= 1e-9, "V1 {v1}: {v2} {v3}");
+        assert!((e.currents()[2] + v3 / 1000.0).abs() <= 1e-10 + 1e-9 * v3.abs() / 1000.0, "V1 {v1}: elementI {}", e.currents()[2]);
+        w0_v(&format!("V1 {v1}: V(2) below V1"), v2.min(v1), v2);
+    }
+}
+
+#[test]
+fn f9_a_live_edit_of_a_floating_voltage_source_moves_the_loop_without_a_reload() {
+    // The F1 loop; V 3 -> 7 V at t = 1 ms: I = (5 + 7)/2000 = 6 mA.
+    let mut e = Engine::load(&loop_program(5.0, vsrc(2, 3, 2, 3.0))).unwrap();
+    e.advance(1e-3).unwrap();
+    check_loop(&e, "before", 5.0, 3.0);
+    e.set_params(&[(2, 0, 7.0)]).unwrap();
+    check_loop(&e, "after the edit", 5.0, 7.0);
+    e.advance(2e-3).unwrap();
+    check_loop(&e, "a step later", 5.0, 7.0);
+    assert!(e.set_params(&[(2, 1, 7.0)]).is_err(), "param 1 is not live");
+}
+
+#[test]
+fn f10_a_floating_source_on_a_bench_supplys_rail_puts_the_hub_in_exact_mode() {
+    // PSU 5 V / 20 mA on node 1 with 1 kohm to the datum; the floating 2 V
+    // source from the rail (neg) to node 2, 500 ohm from 2 to the datum.
+    // CV: the rail holds 5 V (draw 5 + 14 = 19 mA, under the limit), V(2) = 7,
+    // elementI = -14 mA. Base: -3 floating.
+    let psu = dev(kinds::BENCH_PSU, 0, &[1, 0], vec![5.0, 0.02], vec![]);
+    let p = program(3, vec![psu, resistor(1, 1, 0, 1000.0), vsrc(2, 2, 1, 2.0), resistor(3, 2, 0, 500.0)]);
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(1e-3).unwrap();
+    w0_v("rail", e.voltages()[1], 5.0);
+    w0_v("V(2)", e.voltages()[2], 7.0);
+    w0_i("elementI", e.currents()[2], -14e-3);
+}
+
+#[test]
+#[ignore = "FLOATSRC2 open item 2: in exact mode the rail holds CV past the limit (the hub's draw misses the branch current)"]
+fn f10_cc_a_floating_source_drawing_past_a_bench_supplys_limit_puts_it_in_cc() {
+    // 300 ohm instead of 500 draws 5 + 23.3 mA > 20 mA: CC, the rail falls
+    // to V/1000 + (V + 2)/300 = 20 mA, V = 3.0769 V. Today it reads 5 V.
+    let p = program(3, vec![dev(kinds::BENCH_PSU, 0, &[1, 0], vec![5.0, 0.02], vec![]), resistor(1, 1, 0, 1000.0), vsrc(2, 2, 1, 2.0), resistor(3, 2, 0, 300.0)]);
+    let mut e = Engine::load(&p).unwrap();
+    e.advance(1e-3).unwrap();
+    let v = (0.02 - 2.0 / 300.0) / (1.0 / 1000.0 + 1.0 / 300.0);
+    w0_v("CC rail", e.voltages()[1], v);
+    w0_v("CC V(2)", e.voltages()[2], v + 2.0);
+}

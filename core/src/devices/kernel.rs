@@ -1311,6 +1311,19 @@ pub(crate) fn is_kernel_kind(kind: u32) -> bool {
 }
 
 /// W3-G: whether `kind`'s kernel is a regime kind (`REGIMES > 1`).
+/// FLOATSRC2: whether a kernel kind is exempt from `KERNEL_DECLINE_SLIDING`:
+/// linear, stateless, regime-free and charge-free (`floating_source`; the
+/// test VCCS), so its stamp does not depend on a sliding chip's power state.
+pub(crate) fn is_sliding_exempt_kind(kind: u32) -> bool {
+    let exempt = match family_of(kind) {
+        Some(KernelFamily::FloatingSource) => true,
+        #[cfg(test)]
+        Some(KernelFamily::TestVccs) => true,
+        _ => false,
+    };
+    exempt && !is_regime_kind(kind) && !is_dynamic_kind(kind)
+}
+
 pub(crate) fn is_regime_kind(kind: u32) -> bool {
     match family_of(kind) {
         #[cfg(test)]
