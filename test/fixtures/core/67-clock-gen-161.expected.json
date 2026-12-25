@@ -1,12 +1,11 @@
 {
   "$comment": [
     "A clock_gen (1 kHz, 50 % duty, 0 to 5 V) on the clock of a 74LS161 that is enabled and neither cleared nor loaded.",
-    "By hand: the clock is HIGH for the first half of each 1 ms period, so it is high at load and rises again at t = 1 ms, 2 ms, 3 ms and so on.",
-    "Both engines take a clock that is already high at the first evaluation as a rising edge (the counter's clock memory starts LOW: core/spec/w1-classic-semantics.md, 'Initial edges'), so the counter reads 1 from load.",
-    "It adds one on each later rising edge, so between edges its count is (1 + floor(t / 1 ms)) mod 16.",
-    "At the harness's four samples (0, 5.3, 10.6 and 21.2 ms) that is 1, 6, 11 and 22 mod 16 = 6, with the clock high, high, low and high.",
-    "RCO is high only at count 15, from 14 ms to 15 ms.",
-    "The digital check reads the count just before each falling edge of the clock and lines the two engines up on a count of 1.",
+    "By hand: the clock is HIGH for the first half of each 1 ms period, so it is high at load and rises again at t = 1 ms, 2 ms, 3 ms and so on: 21 rising edges in the 21.2 ms the digital check reads.",
+    "A clock already high when the counter gets power is a level, not an edge (release blocker 37, the EDGELOAD3 ruling; SN74LS161A SDLS060 counts on the clock's low-to-high transition, and there is none at load), so the core's counter reads 0 from load and floor(t / 1 ms) mod 16 after.",
+    "Classic still takes the high clock at its first evaluation as a rising edge and reads 1 + that (a classic limit; the registration edgeload-clocked-input-high-at-load in known-divergences.ts holds the counter's outputs as its cone).",
+    "At the harness's four samples (0, 5.3, 10.6 and 21.2 ms) the core reads 0, 5, 10 and 21 mod 16 = 5, with the clock high, high, low and high; RCO is high only at count 15, from 15 ms to 16 ms.",
+    "The digital check samples the count at load (cycle 0) and just before each falling edge of the clock (cycles 1, 2, ...): classic reads 1, 1, 2, 3, ..., the core 0, 0, 1, 2, .... It lines the two engines up on a count of 2, which each reads once in its first four cycles: classic's cycle 2, the core's cycle 3 (offsetBoundCycles 3; the offset found is the one count the ruling removes), and every cycle after adds one on both. A count of 1 cannot anchor: classic reads it at cycles 0 and 1.",
     "test/core/promoted-kinds-fixtures.test.ts checks these values on both engines."
   ],
   "status": "pass",
@@ -17,9 +16,9 @@
       "u1"
     ],
     "anchor": {
-      "u1": 1
+      "u1": 2
     },
-    "offsetBoundCycles": 0,
+    "offsetBoundCycles": 3,
     "minComparedCycles": 18,
     "traceDurationS": 0.0212,
     "clockEdge": "falling"

@@ -1143,10 +1143,14 @@ function coneDrawChange(
     return m ? mismatchChange(m) : 0;
   };
   let total = 0;
+  // EDGELOAD5: the nets the rail-powered outputs counted here drive, for a display wired straight to them.
+  const drivenNets = new Set<string>();
   // Sourced by the seeds' outputs.
   for (const [seedId, pins] of cone.seedPins) {
     if (netIdAtPin(built, seedId, "vcc") !== railNet) continue;
     for (const pin of pins) {
+      const pinNet = netIdAtPin(built, seedId, pin);
+      if (pinNet !== null) drivenNets.add(pinNet);
       const level = at.find((x) => x.category === "digitalState" && x.id === `${seedId}/${pin}`);
       if (!level) continue;
       const net = netIdAtPin(built, seedId, pin);
@@ -1175,8 +1179,77 @@ function coneDrawChange(
     } else if (comp.kind === "seg7_ca" && (pinId === "com" || pinId === "com2")) {
       // One elementI for both commons: count the part once.
       if (pinId === "com" || !comp.pins.some((p) => p.id === "com" && netIdAtPin(built, componentId, "com") === railNet)) total += changeOf(componentId);
+    } else if (digitalOutputPins(comp.kind).size > 0 && !cone.seedPins.has(componentId)) {
+      // EDGELOAD5: a cone IC powered from the rail (a CD4511 decoding a seeded counter) draws from its vcc what its
+      // outputs source into their two-terminal cone loads (the IC models carry no quiescent supply current). Counted
+      // once, at `vcc`; its other rail pins are inputs tied high, which source nothing into the cone.
+      if (pinId !== "vcc") continue;
+      const sourced = sourcedChange(built, byId, cone, componentId, digitalOutputPins(comp.kind), at);
+      if (sourced === null) return null;
+      total += sourced;
+      for (const pin of digitalOutputPins(comp.kind)) {
+        const pinNet = netIdAtPin(built, componentId, pin);
+        if (pinNet !== null) drivenNets.add(pinNet);
+      }
     } else {
       return null;
+    }
+  }
+  // EDGELOAD5: a common-cathode display in the cone whose segments sit straight on those outputs' nets draws all of
+  // its current (its elementI, the sum of the segments') from them, so from the rail. One behind series resistors
+  // was counted through the resistors above. Mixed, or a segment on another net, is not read this way.
+  for (const componentId of cone.components) {
+    const comp = byId.get(componentId);
+    if (!comp || comp.kind !== "seg7_cc") continue;
+    const segmentNets = comp.pins
+      .filter((p) => p.id !== "com" && p.id !== "com2")
+      .map((p) => netIdAtPin(built, componentId, p.id))
+      .filter((n): n is string => n !== null && (netById(built, n)?.pins.length ?? 0) > 1);
+    const onDriven = segmentNets.filter((n) => drivenNets.has(n)).length;
+    if (onDriven === 0) continue;
+    if (onDriven !== segmentNets.length) {
+      if (changeOf(componentId) !== 0) return null;
+      continue;
+    }
+    total += changeOf(componentId);
+  }
+  return total;
+}
+
+/**
+ * The change, core less classic, of what `componentId`'s `outputPins` source into the two-terminal cone loads on
+ * their nets: each load's current out of the pin, positive part only (a LOW output sinks, and the sunk current goes
+ * to ground, not the rail), on each side. A load with no elementI mismatch at the instant read the same on both
+ * sides, so its share does not change. `null` when an output net holds a cone load whose current is not one
+ * two-terminal elementI (a display segment wired straight to the pin).
+ */
+function sourcedChange(
+  built: CoreNodeBuild,
+  byId: ReadonlyMap<string, SimCircuit["components"][number]>,
+  cone: DivergenceCone,
+  componentId: string,
+  outputPins: ReadonlySet<string>,
+  at: readonly Mismatch[],
+): number | null {
+  let total = 0;
+  for (const pin of outputPins) {
+    const net = netIdAtPin(built, componentId, pin);
+    if (net === null) continue;
+    for (const [otherId, otherPin] of netById(built, net)?.pins ?? []) {
+      if (otherId === componentId || !cone.components.has(otherId)) continue;
+      const other = byId.get(otherId);
+      if (!other) continue;
+      if (!TWO_TERMINAL_KINDS.has(other.kind)) {
+        if (other.kind === "seg7_cc") continue; // a display on the pin: coneDrawChange's display pass counts it
+        if (ANALOG_REACH_KINDS.has(other.kind)) return null;
+        continue; // another chip's input: no current in the models
+      }
+      const m = at.find((x) => x.category === "elementI" && x.id === otherId);
+      if (!m) continue;
+      const sign = other.pins[0]?.id === otherPin ? 1 : -1;
+      const core = Number(m.coreValue), classic = Number(m.classicValue);
+      if (!Number.isFinite(core) || !Number.isFinite(classic)) return null;
+      total += Math.max(0, sign * core) - Math.max(0, sign * classic);
     }
   }
   return total;
