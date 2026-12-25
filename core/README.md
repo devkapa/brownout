@@ -4442,6 +4442,14 @@ supply is free in a stepped partition and a driver on a fixed node whose stamp
 lands in a free supply's partition, are W1c points 3 and 4; fixtures 38 and
 39 cover them.
 
+**Known classic limit: OUT at the load (ITEM1B, release blocker 28c).** Loaded
+with TRIG above 1/3 VCC and THR above 2/3 VCC (TRIG and THR tied at 3.997 V of
+5 V, or a sine at 37 degrees), the 555 starts with OUT low, discharge on: TI
+SLFS022K (March 2026), section 6.4, Table 6-1, page 13. The core does. Classic
+seeds OUT high (4.9 V) at its load and falls one step later, so a counter on
+OUT reads one rising edge that the part never makes. Not followed;
+test/core/sine-read-by-chips.test.ts holds the core to the table.
+
 ## Kernel semantics: rails and sources (W1f)
 
 References are to spec chapter 8, §10.1 and the delta table (a bare `Dn`

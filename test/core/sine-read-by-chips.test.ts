@@ -12,8 +12,9 @@
  *
  * Not covered, with the reason: a CD4017 CLOCK (the core's count differs from classic's under a triangle as well
  * as a sine, its per-pin Schmitt read is another branch's), and an Arduino external interrupt (attachInterrupt; the
- * first interrupt after the attach differs under a triangle too), and a 555 loaded with TRIG and THR above 2/3 of
- * its supply (classic clocks the counter once at the load, under a DC level too). All are in the package notes.
+ * first interrupt after the attach differs under a triangle too). A 555 loaded with TRIG and THR above 2/3 of its
+ * supply is held to its datasheet instead (ITEM1B): its output starts low, so nothing clocks the counter; classic
+ * seeds that output high at its load and falls a step later, clocking the counter once (a known classic limit).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -129,7 +130,7 @@ beforeAll(async () => {
 describe("a sine read by a chip input counts as classic does", () => {
   for (const reader of ["74hc14", "74hc04", "74ls161", "rc-74hc14", "lm393", "lm358", "ne555", "bjt", "nmos"]) {
     // The 555 runs the sine from phase 0 only: loaded with TRIG and THR above 2/3 of the supply (the 37 degree
-    // phase's 4.0 V), classic clocks the counter once at the load and the core does not, a DC level as well.
+    // phase's 4.0 V), classic clocks the counter once at the load, which the datasheet rules out (below).
     const shapes = reader === "74hc14" || reader === "74ls161" ? Object.keys(SHAPES) : reader === "ne555" ? ["sine"] : ["sine", "sine, phase and delay"];
     for (const shape of shapes) {
       it(`${reader}, ${shape}`, () => agrees(reader, shape, 0.0203));
@@ -150,5 +151,37 @@ describe("a sine read by a chip input counts as classic does", () => {
         expect(t - root, `frames of ${frame}: edge ${i} at ${t}, root ${root}`).toBeLessThan(100e-9);
       });
     }
+  });
+});
+
+// ITEM1B (release blocker 28c). Reference: TI NE555 datasheet SLFS022K (rev. March 2026), section 6.4, Table 6-1
+// (page 13): RESET above its maximum, TRIGGER above 1/3 VCC and THRESHOLD above 2/3 VCC give OUTPUT low (discharge
+// on). So a 555 powered up with TRIG and THR tied at 3.997 V of 5 V (or a sine loaded at 37 degrees, 4.0 V) starts
+// low and nothing clocks the 74LS161 on its OUT until TRIG falls under 1/3 VCC. Classic seeds OUT high at its load
+// (4.9 V) and falls 1 us later, so its counter reads 1: a known classic limit, not followed.
+describe("a 555 loaded with TRIG and THR above 2/3 of its supply starts low (TI SLFS022K Table 6-1)", () => {
+  const dc = { ...BASE, waveform: "dc", offset: 3.997, amplitude: 0 };
+  for (const frame of [0.0203, 1 / 60, 1e-3]) {
+    it(`a DC 3.997 V, frames of ${frame}: OUT low from the load, the counter never clocked`, () => {
+      const e = new CoreEngine();
+      e.load(circuit(dc, "ne555"));
+      expect(e.getNetV()[e.getNetIdForPin("t", "3")!]!, "OUT at the load").toBeLessThan(0.5);
+      for (let t = 0; t < 0.0203 - 1e-12; ) e.advance((t = Math.min(0.0203, t + frame)));
+      expect(e.getNetV()[e.getNetIdForPin("t", "3")!]!, "OUT at 20.3 ms").toBeLessThan(0.5);
+      expect((e.getIcState("u") as { count: number }).count).toBe(0);
+    });
+  }
+  it("a sine loaded at 37 degrees (4.0 V): OUT low, no count before TRIG first falls under 1/3 VCC (0.45 ms)", () => {
+    const e = new CoreEngine();
+    e.load(circuit({ ...BASE, waveform: "sine", phaseDeg: 37 }, "ne555"));
+    expect(e.getNetV()[e.getNetIdForPin("t", "3")!]!, "OUT at the load").toBeLessThan(0.5);
+    e.advance(0.3e-3);
+    expect(e.getNetV()[e.getNetIdForPin("t", "3")!]!, "OUT at 0.3 ms").toBeLessThan(0.5);
+    expect((e.getIcState("u") as { count: number }).count).toBe(0);
+    // Classic, as a second comparison only: low once it has taken one step.
+    const ref = new SimEngine();
+    ref.load(circuit(dc, "ne555"));
+    ref.step(1e-6);
+    expect(ref.getNetV()[ref.getNetIdForPin("t", "3")!]!, "classic OUT after its first step").toBeLessThan(0.5);
   });
 });
