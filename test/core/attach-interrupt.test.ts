@@ -159,7 +159,6 @@ function check(mode: Mode, input: string, s: Seen, what: string) {
 /** Core cases still wrong, with the reason (devolt ship-logs/intr/NOTES.md, ship-logs/intr2/NOTES.md). */
 function known(mode: Mode, input: string, shape: Shape = "marker first"): string | undefined {
   if (input === "tone pin" && mode !== "LOW") return "the board's own output into its watched pin is seen one edge late";
-  if (shape === "attach first" && input === "sine" && mode !== "FALLING") return "the attach starts the watch on the pin's stale level";
   return undefined;
 }
 
