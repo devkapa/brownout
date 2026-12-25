@@ -1073,9 +1073,14 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     let vs = power.vs;
     let vth = 0.6 * vs;
     let logic = &ic.logic;
-    let level = |pin: usize| voltages[logic[pin].node] >= vth;
+    // FLOATSRC4 item 1: levels and ADC volts against the board's own GND
+    // (classic `_visitBoardPins`): a board stacked on a battery, with a
+    // resistor in its ground wire or on a supply nothing joins to the
+    // reference reads what its pins carry above its GND.
+    let v_gnd = power.v_gnd;
+    let level = |pin: usize| voltages[logic[pin].node] - v_gnd >= vth;
     let adc = |ch: usize| match logic.get(14 + ch) {
-        Some(p) => Some(voltages[p.node].clamp(0.0, vs)),
+        Some(p) => Some((voltages[p.node] - v_gnd).clamp(0.0, vs)),
         None => None,
     };
     // POLL4 (release blocker 39): the board stands at an ADC sample-and-hold
@@ -1236,12 +1241,14 @@ fn pico_evaluate(state: &mut PicoState, ic: &IcRecord, drivers: &[DriverId], dev
     for (i, slot) in (0..PICO_LOGIC_PINS.min(ic.logic.len())).map(|i| (i, pico_gpio(i))) {
         logic_of[slot] = i;
     }
+    // FLOATSRC4 item 1: against the board's own GND, as the AVR boards.
+    let v_gnd = voltages[ic.gnd.node];
     let level = |gpio: usize| match logic_of.get(gpio) {
-        Some(&i) if i != usize::MAX => Some(voltages[ic.logic[i].node] >= vth),
+        Some(&i) if i != usize::MAX => Some(voltages[ic.logic[i].node] - v_gnd >= vth),
         _ => None,
     };
     let adc = |ch: usize| match ch {
-        0..=2 if 24 + ch < ic.logic.len() => Some(((voltages[ic.logic[24 + ch].node] / vcc).clamp(0.0, 1.0) * 4095.0).round()),
+        0..=2 if 24 + ch < ic.logic.len() => Some((((voltages[ic.logic[24 + ch].node] - v_gnd) / vcc).clamp(0.0, 1.0) * 4095.0).round()),
         _ => None,
     };
     state.host.service(now, powered, level, adc);

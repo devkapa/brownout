@@ -75,25 +75,6 @@ function printed(loaded: SimCircuit, h: number, durationS: number): string {
   return serial;
 }
 
-/** The last level and voltage the engine fed each pin of a board over a few steps. */
-function fed(loaded: SimCircuit, id = "board"): { levels: Map<string, 0 | 1>; volts: Map<string, number> } {
-  const engine = load(loaded);
-  const core = coreOf(engine, id);
-  const [levels, volts] = [new Map<string, 0 | 1>(), new Map<string, number>()];
-  const { setInputBit, setAnalogVolts } = core;
-  core.setInputBit = function (pin, level) {
-    levels.set(pin, level);
-    setInputBit.call(this, pin, level);
-  };
-  core.setAnalogVolts = function (pin, v, vcc) {
-    volts.set(pin, v);
-    setAnalogVolts.call(this, pin, v, vcc);
-  };
-  for (let i = 0; i < 5; i++) engine.step(1e-4);
-  expect(engine.lastConverged).toBe(true);
-  return { levels, volts };
-}
-
 const LIFTS = [3, -3] as const;
 
 beforeAll(() => {
@@ -123,16 +104,27 @@ describe("a board whose GND is not the circuit's reference", () => {
     "Pin(12, Pin.OUT, value=1 if abs(a - 32776) <= 32 else 0); Pin(13, Pin.OUT, value=1)",
     "",
   ].join("\n");
-  const printedLevels = (loaded: SimCircuit): string[] => {
+  const printedLevels = (loaded: SimCircuit, id = "board"): string[] => printedBy(loaded, [id]).lines[0]!;
+  /** What gnd_levels.ino prints on each of the boards `ids`, from one run, and a pin's volts above its board's GND after it. */
+  const printedBy = (loaded: SimCircuit, ids: readonly string[]): { lines: string[][]; above: (id: string, pin: string) => number } => {
     const engine = load(loaded);
-    let serial = "";
+    const serial = ids.map(() => "");
     const line = /L (\d+ \d+ \d+ \d+)\r?\n/;
-    for (let i = 0; i < 100 && !line.test(serial); i++) {
+    for (let i = 0; i < 100 && !serial.every((each) => line.test(each)); i++) {
       engine.step(1e-3);
-      serial += engine.drainSerialOutput().board ?? "";
+      const out = engine.drainSerialOutput();
+      ids.forEach((id, k) => (serial[k] += out[id] ?? ""));
     }
-    return line.exec(serial)?.[1]?.split(" ") ?? [];
+    const v = (id: string, pin: string) => engine.getNetV()[engine.getNetIdForPin(id, pin)!] ?? 0;
+    return { lines: serial.map((each) => line.exec(each)?.[1]?.split(" ") ?? []), above: (id, pin) => v(id, pin) - v(id, "gnd") };
   };
+  /**
+   * The ADC count the board's program read for `volts` above its own GND, to the datasheet's 2 LSB (ATmega328P 24.7:
+   * VIN * 1024 / VREF). VREF is the model's AVCC, a fixed 5 V on both engines (avr8js's default, FLOATSRC4 NOTES): the
+   * Uno's real AVCC is its 5V rail, which sags a few tens of mV under these loads.
+   */
+  const adcNear = (got: string | undefined, volts: number, what: string) =>
+    expect(Math.abs(Number(got) - (volts * 1024) / 5), `${what}: ADC ${got} for ${volts} V`).toBeLessThanOrEqual(2);
   /** GP10-GP12 as 0/1 against the Pico's own GND, once GP13 is up (each pin loaded by 100k to that GND). */
   const shownLevels = (loaded: SimCircuit): number[] => {
     const shown = ["gp10", "gp11", "gp12", "gp13"];
@@ -226,31 +218,41 @@ describe("a board whose GND is not the circuit's reference", () => {
   }, 60_000);
 
   it("hears another board with its own GND a volt away, and is heard by it", () => {
-    // Each drives one pin low and one high into the other, through 1 k, and each has a divider the other's ADC looks at.
+    // Each feeds one pin its GND and one its 5V into the other, through 1 k, and each has a divider the other's ADC
+    // looks at. What the boards' own programs read (gnd_levels.ino), judged against the closed form: the volt lifts one's
+    // 2.5 V to 3.5 V above its GND (ADC 716.8), takes the other's down to 1.5 V (307.2); the GND fed 1 V under or over
+    // reads 0, the 5V fed 4 V or 6 V above reads 1 (the threshold is 0.6 * 5 V).
     const boards = circuit(
       [
-        battery("lift", 1), uno("low"), uno("high"),
+        battery("lift", 1), uno("low", GND_LEVELS), uno("high", GND_LEVELS),
         ...["l0", "l1", "h0", "h1"].map((id) => resistor(id, 1000)), ...["lt", "lb", "ht", "hb"].map((id) => resistor(id, 1000)),
       ],
       "low.gnd lift.neg", "high.gnd lift.pos",
       "low.gnd l0.a", "l0.b high.d2", "low.5v l1.a", "l1.b high.d3", "high.gnd h0.a", "h0.b low.d2", "high.5v h1.a", "h1.b low.d3",
       "low.5v lt.a", "lt.b high.a0", "high.a0 lb.a", "lb.b low.gnd", "high.5v ht.a", "ht.b low.a0", "low.a0 hb.a", "hb.b high.gnd",
     );
-    const [low, high] = [fed(boards, "low"), fed(boards, "high")];
-    expect([low.levels.get("d2"), low.levels.get("d3"), high.levels.get("d2"), high.levels.get("d3")]).toEqual([0, 1, 0, 1]);
-    // The volt lifts one's 2.5 V to 3.5 V, and takes the other's down to 1.5 V.
-    expect(low.volts.get("a0")).toBeCloseTo(3.5, 1);
-    expect(high.volts.get("a0")).toBeCloseTo(1.5, 1);
+    const { lines: [low, high], above } = printedBy(boards, ["low", "high"]);
+    expect([low![0], low![1], high![0], high![1]]).toEqual(["0", "1", "0", "1"]);
+    // The volts on each A0 above its own GND (the bound the fed volts were held to), and what its program read of them.
+    expect(above("low", "a0")).toBeCloseTo(3.5, 1);
+    expect(above("high", "a0")).toBeCloseTo(1.5, 1);
+    adcNear(low![2], above("low", "a0"), "low");
+    adcNear(high![2], above("high", "a0"), "high");
   });
 
   it("reads over a resistor in its ground wire", () => {
-    // 100 ohm carries the board's own 50 mA load back to the battery that is the reference, so its GND sits volts above it.
-    const { levels, volts } = fed(circuit(
-      [battery("reference", 5), uno("board"), resistor("wire", 100), resistor("load", 100), resistor("down", 10_000), resistor("top", 10_000), resistor("bottom", 10_000)],
+    // 100 ohm carries the board's own load back to the battery's minus, so its GND sits volts away from the reference:
+    // D2 pulled to that GND reads 0 and the 10k/10k divider of its 5V is half scale, wherever the GND sits.
+    const { lines: [got], above } = printedBy(circuit(
+      [battery("reference", 5), uno("board", GND_LEVELS), resistor("wire", 100), resistor("load", 100), resistor("down", 10_000), resistor("top", 10_000), resistor("bottom", 10_000)],
       "board.gnd wire.a", "wire.b reference.neg", "board.5v load.a", "load.b reference.neg",
       "down.a board.d2", "down.b board.gnd", "top.a board.5v", "top.b board.a0", "bottom.a board.a0", "bottom.b board.gnd",
-    ));
-    expect(levels.get("d2")).toBe(0);
-    expect(volts.get("a0")).toBeCloseTo(2.5, 1);
+    ), ["board"]);
+    expect(got![0]).toBe("0");
+    expect(above("board", "a0")).toBeCloseTo(2.5, 1);
+    // The divider's closed form, half the rail above the GND, to W0 (100 uV + 1e-3 |v|).
+    const half = above("board", "5v") / 2;
+    expect(Math.abs(above("board", "a0") - half)).toBeLessThanOrEqual(1e-4 + 1e-3 * Math.abs(half));
+    adcNear(got![2], above("board", "a0"), "board");
   });
 });

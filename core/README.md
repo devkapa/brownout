@@ -499,7 +499,8 @@ classic's `Is 2.4e-6, n 1.0, Vt 0.025693` at any ambient, `vf` 0, `iRated` 0 for
 damage limit, no thermal record); the idle load a `resistor` `5v`-`gnd`. The
 board's `elementI` is its USB source's current alone (0 with `usbPower` 0). Semantics: powered while `v(5v) - v(gnd) > 3.0`; outputs 50 ohm
 to `5v`/`gnd`; an `input-pullup` pin 35 kohm to `5v` (driver stage `Pullup`); a pin
-reads HIGH when its absolute volts are `>= 0.6 * (v(5v) - v(gnd))`; the program
+reads HIGH when its volts above the board's GND are `>= 0.6 * (v(5v) - v(gnd))`, and the
+ADC is given the volts above that GND (FLOATSRC4 item 1; the Pico likewise on `3v3`); the program
 runs ahead to its next stop, a device timer.
 
 **IC logic pins**, after `vcc` and `gnd` (`icPinMap`, src/sim/engine/digital.ts;

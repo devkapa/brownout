@@ -8,9 +8,11 @@
 //! the voltages; this module only asks for them through the two closures
 //! `service` takes, at the instant of a stop:
 //! - `level(pin)`: the digital level on board pin `pin` (classic's
-//!   `_sampleArduinoInputs`: `v >= 0.6 * (v(5v) - v(gnd))`, v absolute);
-//! - `adc_volts(channel)`: the volts on ADC channel `channel`, clamped to
-//!   `[0, Vcc]` (`ArduinoMcu.setAnalogVolts`), asked only at an ADC START.
+//!   `_visitBoardPins`: `v - v(gnd) >= 0.6 * (v(5v) - v(gnd))`, against the
+//!   board's own GND, FLOATSRC4 item 1);
+//! - `adc_volts(channel)`: the volts on ADC channel `channel` above the
+//!   board's GND, clamped to `[0, Vcc]` (`ArduinoMcu.setAnalogVolts`), asked
+//!   only at an ADC START.
 //!
 //! Power (classic `_arduinoPowered`: `v(5v) - v(gnd) > 2.675`, VBOT-): an
 //! unpowered board does not run. R176 (EDGEIC6): at or below VBOT- the chip
