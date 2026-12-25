@@ -10,8 +10,8 @@
  * periodic shapes run beside the sine on the same readers. A 74HC04's own edges are held to the sine's closed-form
  * crossing of its 3.5 V threshold.
  *
- * Not covered, with the reason: a CD4017 CLOCK (the core's count differs from classic's under a triangle as well
- * as a sine, its per-pin Schmitt read is another branch's), and an Arduino external interrupt (attachInterrupt; the
+ * A CD4017 CLOCK is held to the closed-form crossings of its Schmitt threshold (below, ITEM1B). Not covered, with
+ * the reason: an Arduino external interrupt (attachInterrupt; the
  * first interrupt after the attach differs under a triangle too). A 555 loaded with TRIG and THR above 2/3 of its
  * supply is held to its datasheet instead (ITEM1B): its output starts low, so nothing clocks the counter; classic
  * seeds that output high at its load and falls a step later, clocking the counter once (a known classic limit).
@@ -184,4 +184,45 @@ describe("a 555 loaded with TRIG and THR above 2/3 of its supply starts low (TI 
     ref.step(1e-6);
     expect(ref.getNetV()[ref.getNetIdForPin("t", "3")!]!, "classic OUT after its first step").toBeLessThan(0.5);
   });
+});
+
+// ITEM1B (release blocker 28a): a CD4017 CLOCK through 1k, with its per-pin Schmitt read (CD4017C). Reference: the
+// closed-form rising crossings of its 2.9 V threshold (re-armed under 1.9 V, the 5 V stand-in pair) by the input
+// waveform; every Q rise lands on one, at 3 frame sizes. (Classic, at 1 us, lands 1-2 us late: its step.)
+describe("a CD4017 CLOCK advances at the closed-form crossings of its Schmitt threshold", () => {
+  const CD4017 = ["q5", "q1", "q0", "q2", "q6", "q7", "q3", "gnd", "q8", "q4", "q9", "co", "clkinh", "clk", "reset", "vcc"];
+  const T = 0.0203;
+  const shapes: [string, Record<string, number | string>, (t: number) => number][] = [
+    ["triangle", { ...BASE, waveform: "triangle" }, (t) => { const p = (t % 1e-3) / 1e-3; return 2.5 + 2.5 * (p < 0.5 ? -1 + 4 * p : 3 - 4 * p); }],
+    ["sine", { ...BASE, waveform: "sine" }, (t) => 2.5 + 2.5 * Math.sin(2 * Math.PI * 1000 * t)],
+  ];
+  for (const [name, gen, f] of shapes) {
+    const roots: number[] = [];
+    let armed = f(0) < 2.9;
+    for (let t = 1e-8; t < T; t += 1e-8) {
+      if (f(t) < 1.9) armed = true;
+      if (armed && f(t - 1e-8) < 2.9 && f(t) >= 2.9) {
+        let [lo, hi] = [t - 1e-8, t];
+        for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (f(m) >= 2.9) hi = m; else lo = m; }
+        roots.push(hi);
+        armed = false;
+      }
+    }
+    for (const frame of [T, 1 / 60, 1e-3]) {
+      it(`${name}, frames of ${frame}`, () => {
+        const c: SimCircuit = { components: [part("vcc", "voltage_source", ["pos", "neg"], { voltage: 5 }), part("gen", "signal_gen", ["pos", "neg"], gen), R("rg", 1000), part("j", "cd4017", CD4017)],
+          wires: [w("gen", "neg", "vcc", "neg"), w("gen", "pos", "rg", "a"), w("j", "vcc", "vcc", "pos"), w("j", "gnd", "vcc", "neg"), w("rg", "b", "j", "clk"), w("j", "clkinh", "vcc", "neg"), w("j", "reset", "vcc", "neg")] };
+        const e = new CoreEngine();
+        e.load(c);
+        e.enableTrace(true);
+        e.clearTrace();
+        for (let t = 0; t < T - 1e-12; ) e.advance((t = Math.min(T, t + frame)));
+        const rises = e.readTrace().filter((x) => /^j\/q\d$/.test(x.key) && x.value > 0.5).map((x) => x.t);
+        expect(roots.length).toBe(21);
+        expect(rises.length).toBe(roots.length);
+        rises.forEach((t, i) => expect(Math.abs(t - roots[i]!), `rise ${i} at ${t}, crossing ${roots[i]}`).toBeLessThan(100e-9));
+        expect((e.getIcState("j") as { count: number }).count).toBe(roots.length % 10);
+      });
+    }
+  }
 });
