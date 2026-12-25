@@ -8495,6 +8495,24 @@ converged point is committed to the live engine with its clock kept, so a
   picture in whichever phase the parity of its regime cap leaves, which is
   no DC point either, so the core's OP is judged against its own state at
   `t` (test/core/dcop-555-no-dc-point.test.ts), never against classic's.
+- **An op-amp's point after an edit (ITEM1B, release blocker 30).** A point
+  keeps old state only where the real circuit has memory. An op-amp's pole
+  node (lm358, mcp6002, lm386: its compensation capacitor's voltage) has
+  none, so the DC program drops its charge record (`charges_rest_at_op`)
+  and solves it as the load's seed does, runs with no slew limit, and starts
+  each unit in the regime its target pushes it into at the instant
+  (`OpAmp::regime_at_rest`: past a rail, that rail; else the pole). A rail
+  held by positive feedback (a Schmitt trigger) is kept while its target is
+  still past it and leaves for the other rail once an edit crosses a
+  threshold. The commit takes the op-amp's charge and regime records from
+  the point's own carry (its pole node is internal, not a program node).
+  Reference: closed forms (w3o_tests.rs `item1b_*`: an amplifier's rail and
+  linear points, a follower's rail, an lm386's clamp, the Schmitt's two
+  outputs and thresholds), each also checked on a running transient 10 ms
+  after the same edit. **Known classic limit:** classic's point after a
+  reload carries `u` and holds the pre-edit output (0.99998 V where 3.49 V
+  is right), and its fresh point of an inverting Schmitt below its lower
+  threshold reads the low rail, where the high rail is the only solution.
 - **No load-seed rescue.** Classic's `_rescueSeedOperatingPoint` (gmin then
   source ladder at a failed seed's own stamping, then a warm re-solve) has
   no reachable success leg (dc-homotopy-pathological.test.ts), and the one

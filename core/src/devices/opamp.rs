@@ -158,6 +158,45 @@ impl OpAmp {
         (self.a * (v[p] - v[m]) + off, v[GND] + hl, v[vcc] - hh)
     }
 
+    /// ITEM1B: the regime a DC operating point starts from, given the held
+    /// `regime` and the terminal voltages `v` at the instant (the carry's):
+    /// each powered unit's inner state is the one its pole is pushed into
+    /// there with no slew limit (a point holds no slew: nothing moves), the
+    /// rail its target `T` lies past, else the pole; its current limit is
+    /// kept. A held rail whose target is still past it stays (positive
+    /// feedback's memory); after an edit that crosses a threshold, `T` points
+    /// at the other rail, the one the loop regenerates to, where the pole's
+    /// own equilibrium (past the rail, unstable) would never settle. Under
+    /// negative feedback any start settles at the one point (the regime
+    /// settle leaves a rail whose `d >= 0` fails). With no voltages, a slew
+    /// side is read as the rail it heads for.
+    pub(crate) fn regime_at_rest(&self, regime: u8, v: Option<&[f64]>) -> u8 {
+        let mut out = 0;
+        for u in 0..2 {
+            let s = Self::state(regime, u);
+            let inner = match v {
+                Some(v) if u < self.units().len() && v.len() >= INTERNAL0 + self.units().len() && self.powered(v[self.vcc()] - v[GND]) => {
+                    let (p, m, _) = self.units()[u];
+                    let (t, vlow, vhigh) = self.target(v, (p, m));
+                    if t >= vhigh {
+                        HIGH
+                    } else if t <= vlow {
+                        LOW
+                    } else {
+                        POLE
+                    }
+                }
+                _ => match s % 5 {
+                    UP => HIGH,
+                    DOWN => LOW,
+                    inner => inner,
+                },
+            };
+            out += (inner + 5 * (s / 5)) * if u == 0 { 1 } else { 15 };
+        }
+        out
+    }
+
     /// Unit `u`'s held state, `inner + 5 outer` (one base-15 digit per unit).
     fn state(regime: u8, u: usize) -> u8 {
         (regime / if u == 0 { 1 } else { 15 }) % 15

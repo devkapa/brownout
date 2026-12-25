@@ -81,8 +81,10 @@ pub struct OperatingPoint {
     /// SILENT1: `(device, i1, i2)` for every coupled inductor: its DC
     /// winding currents (classic's `tx:1`, `tx:2`).
     pub coupled: Vec<(usize, f64, f64)>,
-    /// A pseudo-transient point's own carry (its scratch engine's), else
-    /// `None`.
+    /// The point's own carry: its scratch engine's (the DC program's for
+    /// rungs a to c, the program's for the pseudo-transient). `None` on
+    /// failure. [`commit_carry`] takes the records of a kernel whose charges
+    /// rest at the seed from it (ITEM1B).
     pub carry: Option<Vec<f64>>,
     /// W6A2d: the direct rung's regime still cycles at the instant (the DC
     /// program's load is a delta livelock), so there is no DC point; the
@@ -105,8 +107,8 @@ pub fn outer_regime_iters(requested: Option<f64>) -> usize {
 /// resistor of `max(dcr, MIN_WINDING_OHMS)` with its core loss, if any,
 /// appended as a resistor across the same pins, and every independent
 /// source's magnitude multiplied by `scale` (source stepping). Device `i`
-/// of the result stands for device `i` of `program`. A kind whose DC
-/// meaning is not ported yet is an error.
+/// of the result stands for device `i` of `program`; an op-amp has no slew
+/// limit there. A kind whose DC meaning is not ported yet is an error.
 pub fn dc_program(program: &Program, scale: f64) -> Result<Program, String> {
     let mut devices = Vec::with_capacity(program.devices.len());
     let mut appended = Vec::new();
@@ -135,6 +137,14 @@ pub fn dc_program(program: &Program, scale: f64) -> Result<Program, String> {
                 let (r1, r2) = coupled_winding_ohms(device);
                 devices.push(as_resistor(device, r1));
                 appended.push(Device { pins: device.pins[2..4].to_vec(), ..as_resistor(device, r2) });
+            }
+            kinds::LM358 | kinds::MCP6002 | kinds::LM386 => {
+                // ITEM1B: no slew limit at a point (nothing moves; classic's
+                // operating point is its slew-off load, AR:785-790), so the
+                // regime settle never enters a slew side.
+                let mut still = device.clone();
+                still.params[crate::devices::opamp::param::SLEW] = 0.0;
+                devices.push(still);
             }
             kinds::VOLTAGE_SOURCE | kinds::CURRENT_SOURCE => {
                 let mut scaled = device.clone();
@@ -315,15 +325,35 @@ struct Counters {
 /// The carry a scratch load may take: a board record is dropped (a load
 /// claims the live board it names, `carry::release_loaded_boards`).
 /// For the DC program (`dc`), an integrator's record goes too: its device is
-/// a resistor there, which carries none.
+/// a resistor there, which carries none. So does the charge record of a
+/// kernel whose charges rest at the seed (ITEM1B, `charges_rest_at_op`): an
+/// op-amp's pole node has no memory of its own, so the point solves it
+/// (classic's state `u` at the operating point, AR:785-790) instead of
+/// holding the output from before an edit. Its regime record stays: a held
+/// rail is kept while it is still a solution (positive feedback's memory)
+/// and the regime settle leaves it when it is not; the start regime is the
+/// one the instant's voltages push it into (`regime_at_rest`).
 fn scratch_carry(program: &Program, carry: &[f64], dc: bool) -> Vec<f64> {
     let integrator = |device: usize| {
         program.devices.get(device).is_some_and(|d| matches!(d.kind, kinds::CAPACITOR | kinds::INDUCTOR | kinds::COUPLED_INDUCTOR))
     };
+    let rests = |device: usize| program.devices.get(device).is_some_and(|d| crate::devices::kernel::charges_rest_at_op(d.kind));
     let mut out = Vec::with_capacity(carry.len());
     if let Ok(records) = crate::carry::records(carry) {
-        for r in records {
-            if r.family != crate::carry::FAMILY_BOARD && !(dc && integrator(r.device)) {
+        for r in &records {
+            let at_rest = r.family == crate::carry::FAMILY_KERNEL_CHARGE && rests(r.device);
+            let device = program.devices.get(r.device);
+            if dc && r.family == crate::carry::FAMILY_KERNEL_REGIME && rests(r.device) && r.values.len() >= 2 && device.map(|d| d.kind as f64) == Some(r.values[0]) {
+                // The regime the point starts from, at the instant's
+                // terminal voltages (its own kind's charge record); a hold
+                // (chatter) is a state no point holds either.
+                let device = device.expect("checked above");
+                let v = records.iter().find(|q| q.device == r.device && q.family == crate::carry::FAMILY_KERNEL_CHARGE && q.values.len() >= 2 && q.values[0] == r.values[0] && q.values.len() >= 2 + q.values[1] as usize).map(|q| &q.values[2..2 + q.values[1] as usize]);
+                let regime = crate::devices::kernel::regime_at_rest(device, r.values[1] as u8, v);
+                crate::carry::push(&mut out, r.device, r.family, &[r.values[0], regime as f64]);
+                continue;
+            }
+            if r.family != crate::carry::FAMILY_BOARD && !(dc && (integrator(r.device) || at_rest)) {
                 out.extend([r.device as f64, r.family as f64, r.version as f64, r.values.len() as f64]);
                 out.extend_from_slice(r.values);
             }
@@ -550,6 +580,7 @@ impl Rung {
     }
 
     fn finish(&mut self, program: &Program, method: Method, c: &Counters) -> OperatingPoint {
+        let carry = self.engine.carry_take().map(|b| b.to_vec()).ok();
         let voltages = self.engine.voltages().to_vec();
         let all = self.engine.currents().to_vec();
         let mut currents = all[..program.devices.len()].to_vec();
@@ -597,7 +628,7 @@ impl Rung {
             capacitors,
             inductors,
             coupled,
-            carry: None,
+            carry,
             cycling: false,
         }
     }
@@ -862,16 +893,35 @@ fn unstable_direction(matrix: &[f64], n: usize, g_big: f64) -> Option<Vec<f64>> 
 /// values (a record the live carry lacks is added); everything else (IC
 /// registers, latches, SoC, boards) stays the live engine's. A
 /// pseudo-transient point commits its scratch engine's own records for the
-/// capacitor and inductor families.
+/// capacitor and inductor families. ITEM1B: a kernel whose charges rest at
+/// the seed (`charges_rest_at_op`, an op-amp) takes its charge and regime
+/// records from the point's own carry: its pole node is internal, not a
+/// node of the program, so the point's voltages cannot write it, and the
+/// regime the point settled in goes with it.
 pub fn commit_carry(program: &Program, live: &[f64], op: &OperatingPoint) -> Result<Vec<f64>, String> {
-    use crate::carry::{FAMILY_CAPACITOR, FAMILY_COUPLED, FAMILY_INDUCTOR, FAMILY_KERNEL_CHARGE};
+    use crate::carry::{FAMILY_CAPACITOR, FAMILY_COUPLED, FAMILY_INDUCTOR, FAMILY_KERNEL_CHARGE, FAMILY_KERNEL_REGIME};
     let records = crate::carry::records(live)?;
     let mut out = Vec::with_capacity(live.len());
     let mut caps: Vec<(usize, f64)> = op.capacitors.clone();
     let mut inds: Vec<(usize, f64)> = op.inductors.clone();
     let mut pairs: Vec<(usize, f64, f64)> = op.coupled.clone();
+    let rests = |device: usize| program.devices.get(device).is_some_and(|d| crate::devices::kernel::charges_rest_at_op(d.kind));
+    let mut at_rest: Vec<(usize, u32, u32, Vec<f64>)> = Vec::new();
+    if let Some(own) = &op.carry {
+        for r in crate::carry::records(own)? {
+            if (r.family == FAMILY_KERNEL_CHARGE || r.family == FAMILY_KERNEL_REGIME) && rests(r.device) {
+                at_rest.push((r.device, r.family, r.version, r.values.to_vec()));
+            }
+        }
+    }
     for r in records {
         let mut values = r.values.to_vec();
+        if let Some(at) = at_rest.iter().position(|q| q.0 == r.device && q.1 == r.family) {
+            values = at_rest.remove(at).3;
+            out.extend([r.device as f64, r.family as f64, r.version as f64, values.len() as f64]);
+            out.extend_from_slice(&values);
+            continue;
+        }
         match r.family {
             FAMILY_CAPACITOR => {
                 if let Some(at) = caps.iter().position(|&(d, _)| d == r.device) {
@@ -915,6 +965,10 @@ pub fn commit_carry(program: &Program, live: &[f64], op: &OperatingPoint) -> Res
     }
     for (d, i1, i2) in pairs {
         crate::carry::push(&mut out, d, FAMILY_COUPLED, &[i1, i2]);
+    }
+    for (d, family, version, values) in at_rest {
+        out.extend([d as f64, family as f64, version as f64, values.len() as f64]);
+        out.extend_from_slice(&values);
     }
     Ok(out)
 }

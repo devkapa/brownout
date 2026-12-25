@@ -514,3 +514,66 @@ fn w3o_the_load_publishes_the_clamped_operating_point() {
     assert!((o2 - 0.02).abs() <= w0(0.02), "at the load: OUT2 {o2} V, want the 0.02 V low rail");
     assert!((i - 7e-4).abs() <= 1e-9 + 1e-3 * 7e-4, "at the load: VCC {i:e} A, want the 0.7 mA quiescent");
 }
+
+/// ITEM1B (release blocker 30): the DC operating point after an edit, and
+/// the running transient after the same edit, at each case's closed form.
+/// Coordinator principle: a point after an edit keeps old state only where
+/// the real circuit has memory. An amplifier with one stable output has
+/// none (its pole node is the compensation capacitor's voltage, which the
+/// DC point solves, as at the load), so the point is the closed form
+/// whatever the output was before the edit.
+fn edit_then_op(p: &Program, edits: &[(u32, f64, f64)], out: usize, what: &str) {
+    let mut live = Engine::load(p).unwrap_or_else(|e| panic!("{what}: loads: {e:?}"));
+    let mut running = Engine::load(p).expect("the transient twin loads");
+    let mut t = 0.05;
+    live.advance(t).expect("advance");
+    running.advance(t).expect("advance");
+    for &(component, v, want) in edits {
+        t += 0.01;
+        live.advance(t).expect("advance before the edit");
+        live.set_params(&[(component, 0, v)]).expect("set_params");
+        let op = crate::full::dcop::dc_operating_point(&mut live, p, None);
+        assert!(op.converged, "{what}: the point after the edit to {v} V converges");
+        let o = live.voltages()[out];
+        assert!((o - want).abs() <= w0(want), "{what}: DC point after the edit to {v} V: out {o} V, want {want} V");
+        running.set_params(&[(component, 0, v)]).expect("set_params");
+        running.advance(t).expect("the running twin advances");
+        let o = running.voltages()[out];
+        assert!((o - want).abs() <= w0(want), "{what}: running 10 ms after the edit to {v} V: out {o} V, want {want} V");
+    }
+}
+
+#[test]
+fn item1b_dc_point_after_an_edit_is_the_amplifiers_one_output() {
+    // lm358 x2 non-inverting: 1 VCC 5 V, 2 IN+ (component 1), 3 OUT, 4 IN-; 10k/10k.
+    let p = program(6, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 0.5), res(2, 3, 4, 1e4), res(3, 4, 0, 1e4), dual(kinds::LM358, 4, 3, 4, 2, 1, 5)]);
+    let linear = amp_closed_form(1e5, 50.0, 0.0, 0.5, 0.0, 1e4, 1e4, f64::INFINITY);
+    let rail = 3.5 * 2e4 / (2e4 + 50.0);
+    edit_then_op(&p, &[(1, 3.0, rail), (1, 0.5, linear)], 3, "lm358 x2");
+    // mcp6002 follower at 3.3 V: 1 VCC, 2 IN+, 3 OUT = IN-; 1 V -> 3.3 V (the 3.28 V rail) -> 1 V.
+    let p = program(5, vec![vsrc(0, 1, 3.3), vsrc(1, 2, 1.0), dual(kinds::MCP6002, 2, 3, 3, 2, 1, 4)]);
+    let follow = 1e5 / (1.0 + 1e5);
+    edit_then_op(&p, &[(1, 3.3, 3.28), (1, 1.0, follow)], 3, "mcp6002 follower");
+    // lm386 gain 20 at 9 V into 10k: out = 20 vin + 4.5 V, clamped at 9 - 0.5 V, through R_out 2 ohm.
+    let p = program(4, vec![vsrc(0, 1, 9.0), vsrc(1, 2, 0.05), res(2, 3, 0, 1e4), lm386(3, 20.0, 3, 0, 2, 1)]);
+    let k = 1e4 / (1e4 + 2.0);
+    edit_then_op(&p, &[(1, 0.3, 8.5 * k), (1, 0.05, 5.5 * k)], 3, "lm386");
+}
+
+/// ITEM1B: an op-amp with positive feedback (an inverting Schmitt trigger)
+/// does have memory: inside its hysteresis band the point keeps the output
+/// the circuit held, and past a threshold it takes the other one.
+/// lm358 at 5 V, IN- = vin, IN+ = (2.5 V + out) / 2 through 10k/10k: out
+/// high 2.5 + 1.0 k, low 2.5 - 2.48 k (k = 20k / 20.05k, R_out 50 ohm),
+/// thresholds (2.5 + out) / 2 = 2.999 V and 1.263 V.
+#[test]
+fn item1b_dc_point_after_an_edit_keeps_a_schmitt_triggers_valid_state() {
+    let k = 2e4 / (2e4 + 50.0);
+    let (high, low) = (2.5 + 1.0 * k, 2.5 - 2.48 * k);
+    // 1 VCC, 2 vin (component 1), 3 vref, 4 IN+, 5 OUT, 6 OUT2.
+    let p = program(7, vec![vsrc(0, 1, 5.0), vsrc(1, 2, 0.5), vsrc(2, 3, 2.5), res(3, 3, 4, 1e4), res(4, 4, 5, 1e4), dual(kinds::LM358, 5, 5, 2, 4, 1, 6)]);
+    edit_then_op(&p, &[(1, 2.0, high), (1, 4.0, low), (1, 2.0, low), (1, 0.5, high)], 5, "lm358 Schmitt");
+    // Just past each threshold (10 mV, inside the slew clamp's band, so the
+    // edit's instant leaves the rail for the pole, not a slew).
+    edit_then_op(&p, &[(1, 2.0, high), (1, 3.01, low), (1, 2.0, low), (1, 1.25, high)], 5, "lm358 Schmitt near its thresholds");
+}

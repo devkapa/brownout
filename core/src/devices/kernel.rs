@@ -1374,6 +1374,25 @@ pub(crate) fn regime_count(kind: u32) -> u8 {
     }
 }
 
+/// ITEM1B: whether every charge of kind `kind` rests at the seed
+/// ([`DeviceKernel::rests_at_seed`]): an internal node with no memory of
+/// its own (an op-amp's pole node, its compensation capacitor's voltage), so
+/// a DC operating point solves it as the load's seed does instead of holding
+/// the voltage a carry gives it. Kept in step with `rests_at_seed`.
+pub(crate) fn charges_rest_at_op(kind: u32) -> bool {
+    matches!(family_of(kind), Some(KernelFamily::OpAmp))
+}
+
+/// ITEM1B: the regime a DC operating point starts from for `device` held
+/// in `regime`, `v` its terminal voltages at the instant if known (an
+/// op-amp's, [`OpAmp::regime_at_rest`]); every other kind's as it is.
+pub(crate) fn regime_at_rest(device: &Device, regime: u8, v: Option<&[f64]>) -> u8 {
+    match family_of(device.kind) {
+        Some(KernelFamily::OpAmp) => OpAmp::from_params(device.kind, &device.params).regime_at_rest(regime, v),
+        _ => regime,
+    }
+}
+
 /// PSUNL (N21 item 2.1): whether `device` is a kernel whose charges are
 /// conserved pairs between its terminals ([`DeviceKernel::charge_pair`]),
 /// linear or not: two terminals (PSUNL2 item 2.2: with a current beside its
