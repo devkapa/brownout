@@ -34,13 +34,22 @@ type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
 const w = (a: string, ap: string, b: string, bp: string): SimCircuit["wires"][number] => ({ from_component: a, from_pin: ap, to_component: b, to_pin: bp });
 const HEX = readFileSync(join(__dirname, "../sim/engine/__fixtures__/intr_attach.hex"), "utf-8");
+/** INTR2: intr_attach_late.ino, no output edge just before the attach (D8 open: D12 just after it; grounded: D12, then 100 us, a read of the pin and the attach). */
+const HEX_LATE = readFileSync(join(__dirname, "../sim/engine/__fixtures__/intr_attach_late.hex"), "utf-8");
+/**
+ * Where the sketch stands D12 against the attach: "marker first" (intr_attach.ino), "attach first" (intr_attach_late.ino,
+ * D12 two cycles after the EIMSK store), "marker, wait, attach" (intr_attach_late.ino with D8 grounded: D12, then
+ * delayMicroseconds(100), digitalRead of the pin and the attach).
+ */
+const SHAPES = ["marker first", "attach first", "marker, wait, attach"] as const;
+type Shape = (typeof SHAPES)[number];
 const MODES = ["LOW", "CHANGE", "FALLING", "RISING"] as const;
 type Mode = (typeof MODES)[number];
 
-function circuit(mode: Mode, pin: "d2" | "d3", input: string): SimCircuit {
+function circuit(mode: Mode, pin: "d2" | "d3", input: string, shape: Shape = "marker first"): SimCircuit {
   const comps: Component[] = [
     part("vcc", "voltage_source", ["pos", "neg"], { voltage: 5 }),
-    { id: "U1", kind: "arduino_uno", pins: cloneArduinoUnoPins().map((p) => ({ id: p.id })), params: { vcc: 5, hex: HEX, usb_power: 1 } } as Component,
+    { id: "U1", kind: "arduino_uno", pins: cloneArduinoUnoPins().map((p) => ({ id: p.id })), params: { vcc: 5, hex: shape === "marker first" ? HEX : HEX_LATE, usb_power: 1 } } as Component,
     part("rg", "resistor", ["a", "b"], { resistance: 1000 }),
     // A 74HC04 shows D13 and D12 in the core's digital trace (g/1y, g/2y, inverted).
     part("g", "74hc04", ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"]),
@@ -50,6 +59,7 @@ function circuit(mode: Mode, pin: "d2" | "d3", input: string): SimCircuit {
   if (!(isc & 1)) wires.push(w("U1", "d4", "vcc", "neg"));
   if (!(isc & 2)) wires.push(w("U1", "d5", "vcc", "neg"));
   if (pin === "d3") wires.push(w("U1", "d6", "vcc", "neg"));
+  if (shape === "marker, wait, attach") wires.push(w("U1", "d8", "vcc", "neg"));
   const gen = (g: Record<string, number | string>) => {
     comps.push(part("gen", "signal_gen", ["pos", "neg"], { amplitude: 2.5, offset: 2.5, rSource: 0, ...g }));
     wires.push(w("gen", "neg", "vcc", "neg"), w("gen", "pos", "rg", "a"));
@@ -67,15 +77,28 @@ function circuit(mode: Mode, pin: "d2" | "d3", input: string): SimCircuit {
 
 type Seen = { attach: number; d13: number[]; d7: number[] };
 
-/** The core over T in frames of `frame`: D12's rise (the attach), and D13's and D7's edges after it. */
-function core(c: SimCircuit, T: number, frame: number): Seen {
+/**
+ * Where an "attach first" sketch's interrupts are counted from: D12 rises two cycles after the EIMSK store, or after
+ * the interrupt the store lets in (the ISR's toggle comes before D12's rise), so every interrupt the attach caused is
+ * within this of D12's rise. No input of these cases crosses 3.0 V in it.
+ */
+const BEFORE_MARKER = 20e-6;
+/**
+ * A "marker, wait, attach" sketch's attach is this after D12's rise (delayMicroseconds(100), then about 6 us of
+ * digitalRead and attachInterrupt, which no interrupt here lands in): its interrupts are counted from here.
+ */
+const WAIT = 100e-6;
+
+/** The core over T in frames of `frame`: the attach (from D12's rise), and D13's and D7's edges after it. */
+function core(c: SimCircuit, T: number, frame: number, shape: Shape = "marker first"): Seen {
   const e = new CoreEngine();
   e.load(c);
   e.enableTrace(true);
   e.clearTrace();
   for (let t = 0; t < T - 1e-12; ) e.advance((t = Math.min(T, t + frame)));
   const tr = e.readTrace();
-  const attach = tr.find((x) => x.key === "g/2y" && x.value === 0)?.t ?? NaN;
+  const marker = tr.find((x) => x.key === "g/2y" && x.value === 0)?.t ?? NaN;
+  const attach = shape === "marker first" ? marker : shape === "attach first" ? marker - BEFORE_MARKER : marker + WAIT;
   return { attach, d13: tr.filter((x) => x.key === "g/1y" && x.t > attach).map((x) => x.t), d7: tr.filter((x) => x.key === "g/3y" && x.t > attach).map((x) => x.t) };
 }
 
@@ -133,9 +156,10 @@ function check(mode: Mode, input: string, s: Seen, what: string) {
   }
 }
 
-/** Core cases still wrong, with the reason (devolt ship-logs/intr/NOTES.md). */
-function known(mode: Mode, input: string): string | undefined {
+/** Core cases still wrong, with the reason (devolt ship-logs/intr/NOTES.md, ship-logs/intr2/NOTES.md). */
+function known(mode: Mode, input: string, shape: Shape = "marker first"): string | undefined {
   if (input === "tone pin" && mode !== "LOW") return "the board's own output into its watched pin is seen one edge late";
+  if (shape === "attach first" && input === "sine" && mode !== "FALLING") return "the attach starts the watch on the pin's stale level";
   return undefined;
 }
 
@@ -152,6 +176,35 @@ describe("attachInterrupt's first interrupt follows the ATmega328P datasheet on 
           const c = circuit(mode, pin, input);
           for (const frame of [T, 1 / 60, 1e-3]) check(mode, input, core(c, T, frame), `${pin} ${mode} ${input}, frames of ${frame}`);
         });
+      }
+    }
+  }
+});
+
+/**
+ * INTR2 (release blocker 34): the same expectations with no output edge just before the attach. The pin's level when
+ * the EIMSK store starts watching it is no edge (12.2.3, with ISC 00 until attachInterrupt writes EICRA), whatever
+ * the board last read of it: the sine (4.2 V at the attach, its last crossing 0.09 ms before) and the tied-high pin
+ * give no interrupt until their first selected crossing, and LOW none before the sine's first low half. With the pin
+ * read 100 us after D12's edge and the attach right after ("marker, wait, attach"), the first crossing after the
+ * attach is still the first interrupt, on the triangle (its first rise through 3.0 V 0.07 ms after the attach) as on
+ * the sine. LOW with the pin low at the attach is left out: it interrupts at once, and with D12 after the attach
+ * neither engine reached D12's store between interrupts when probed (devolt ship-logs/intr/probe-3.summary), where
+ * the 7810D section 6.7 (p.15) runs one more instruction after each RETI; with D12 before it, the attach is known
+ * from D12 only to within the read's few microseconds, which RESPONSE cannot hold.
+ */
+describe("attachInterrupt's first interrupt with no output edge before the attach (INTR2)", () => {
+  for (const shape of ["attach first", "marker, wait, attach"] as const) {
+    for (const pin of ["d2", "d3"] as const) {
+      for (const mode of MODES) {
+        for (const input of ["idle high", "sine", "triangle", "past edge"]) {
+          if (mode === "LOW" && lowAtAttach(input)) continue;
+          const reason = known(mode, input, shape);
+          (reason ? it.fails : it)(`${shape}: ${pin} ${mode}, ${input}${reason ? ` (not yet: ${reason})` : ""}`, () => {
+            const c = circuit(mode, pin, input, shape);
+            for (const frame of [T, 1 / 60, 1e-3]) check(mode, input, core(c, T, frame, shape), `${shape} ${pin} ${mode} ${input}, frames of ${frame}`);
+          });
+        }
       }
     }
   }

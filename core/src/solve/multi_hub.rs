@@ -1034,9 +1034,10 @@ impl PartitionSolver for MultiHubSolver {
     }
 
     #[cfg(feature = "avr")]
-    fn set_board_watches(&mut self, device: DeviceId, pins: u32) {
+    fn set_board_watches(&mut self, device: DeviceId, pins: u32) -> Vec<PartitionId> {
         let s = self.device_owner(device.0 as usize);
-        self.parts[s].set_board_watches(device, pins);
+        let added = self.parts[s].set_board_watches(device, pins);
+        self.lift(s, added)
     }
 
     fn board_event_node(&self, node: usize) -> bool {

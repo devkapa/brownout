@@ -1380,6 +1380,18 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     /// requested (`Driver::reset`), so this is the only signal a caller gets
     /// that it needs to fold the partition into whatever dirty set feeds the
     /// next re-solve.
+    /// [`Self::apply_request`], with the partitions to re-solve this instant
+    /// pushed on `dirty`. INTR2: a board's new crossing watch re-solves the
+    /// partitions it was added on (`PartitionSolver::set_board_watches`), so
+    /// their next steps are planned with it.
+    fn apply_request_into(&mut self, req: DriverRequest, now: f64, zero_delays: bool, dirty: &mut Vec<PartitionId>) {
+        if let DriverRequest::BoardWatches { device, pins } = req {
+            dirty.extend(self.solver.set_board_watches(device, pins));
+        } else if let Some(p) = self.apply_request(req, now, zero_delays) {
+            dirty.push(p);
+        }
+    }
+
     fn apply_request(&mut self, req: DriverRequest, now: f64, zero_delays: bool) -> Option<PartitionId> {
         match req {
             DriverRequest::Level { driver, level, delays } => {
@@ -1423,6 +1435,8 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                 self.heap.push(at, EventKind::Timer { device, tag });
                 None
             }
+            // Production requests come through `apply_request_into`, which
+            // re-solves the partitions a watch was added on.
             DriverRequest::BoardWatches { device, pins } => {
                 self.solver.set_board_watches(device, pins);
                 None
@@ -1823,9 +1837,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
                     "evaluator returned a batch in which a driver is named by a Level and by another Level or Reset: {requests:?} (see DeviceEvaluator::evaluate_into)"
                 );
                 for req in requests.drain(..) {
-                    if let Some(p) = self.apply_request(req, self.time, false) {
-                        carried_dirty.push(p);
-                    }
+                    self.apply_request_into(req, self.time, false, &mut carried_dirty);
                 }
             }
             // A latch that flipped back within this instant has no
@@ -2570,9 +2582,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         for &reader in all_readers {
             let requests = self.evaluator.evaluate_held(reader, self.time, acting_on_edges, self.solver.voltages(), self.solver.power_holds());
             for req in requests {
-                if let Some(p) = self.apply_request(req, self.time, true) {
-                    reset_dirty.push(p);
-                }
+                self.apply_request_into(req, self.time, true, &mut reset_dirty);
             }
         }
         let mut dirty = Vec::new();
@@ -2722,9 +2732,7 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         for &reader in all_readers {
             let requests = self.evaluator.evaluate_held(reader, now, true, self.solver.voltages(), self.solver.power_holds());
             for req in requests {
-                if let Some(p) = self.apply_request(req, now, false) {
-                    edge_pass_dirty.push(p);
-                }
+                self.apply_request_into(req, now, false, &mut edge_pass_dirty);
             }
         }
 
