@@ -286,3 +286,38 @@ fn unoidle1_a_nop_sled_with_timer_interrupts_matches_plain_stepping() {
     assert!(ae.iter().filter(|e| e.pin == 13).count() > 1000, "the ISR toggles D13 every overflow: {} edges", ae.len());
     assert_eq!(pe, ae);
 }
+
+/// AVRCYC2: TIMER0_OVF pending (I clear) when SEI runs at the head of a NOP
+/// sled. Reset jumps to 0x40: TCCR0B = 1 (clk/1), TIMSK0 = TOIE0, 400 NOPs
+/// (TOV0 sets at the first overflow, 256 counts), SEI at 0x1d4, then NOPs to
+/// the end of flash. The vector (0x20) spins on itself.
+fn sei_into_a_nop_sled_with_an_interrupt_pending() -> Vec<u16> {
+    let mut w = empty_flash();
+    w[0] = 0xC03F; // rjmp 0x40
+    w[0x20] = 0xCFFF; // rjmp .-2
+    let main = [0xE001, 0xBD05, 0x9300, 0x006E]; // ldi r16,1; out TCCR0B; sts TIMSK0
+    w[0x40..0x44].copy_from_slice(&main);
+    w[0x1d4] = 0x9478; // sei
+    w
+}
+
+#[test]
+fn avrcyc2_a_nop_run_after_sei_takes_the_pending_interrupt_one_nop_in() {
+    // DS40002198A section 5.104.1 p.124 / 7810D section 6.7 p.15: the
+    // instruction after SEI (the first NOP, 0x1d5) runs before the pending
+    // interrupt, which then pushes 0x1d6 (two bytes from the top of data
+    // space, 7810D section 6.7.1 p.15). The run-ahead's NOP skipping must
+    // stop there too, not run past it.
+    let end = 4_000;
+    let mut plain = AvrBoard::new(sei_into_a_nop_sled_with_an_interrupt_pending());
+    step_plain(&mut plain, end);
+    let mut ahead = AvrBoard::new(sei_into_a_nop_sled_with_an_interrupt_pending());
+    run_frames(&mut ahead, plain.cpu.cycles, 997);
+    for b in [&plain, &ahead] {
+        let top = b.cpu.data.len() - 1;
+        assert_eq!(b.cpu.pc, 0x20, "spinning in the handler");
+        assert_eq!(b.cpu.sp() as usize, top - 2);
+        assert_eq!((b.cpu.data[top - 1], b.cpu.data[top]), (0x01, 0xd6), "returns to the word after the NOP that follows SEI");
+    }
+    assert_eq!(record(&plain), record(&ahead));
+}

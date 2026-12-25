@@ -14,7 +14,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
+import { AVR_START_UP_S, setAvr8Module } from "../../src/sim/engine/arduino.js";
+import { retimedAvr8 } from "./avr-manual-time.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../src/core/errors.js";
 import { CORE_KIND_CODES, CORE_RECORD_SHAPES } from "../../src/core/kinds.js";
@@ -156,6 +157,9 @@ function edges(frames: Frame[], net: string): number[] {
 }
 
 beforeAll(async () => {
+  // AVRCYC3 (ruling 54): classic's boards run avr8js on the manual's cycle counts (avr-manual-time.ts: CBI 2,
+  // interrupt entry 4, the SEI/RETI hold), the core's timing, so the lags below are classic's step lag alone.
+  setAvr8Module(retimedAvr8);
   await initCore();
 });
 
@@ -214,11 +218,10 @@ describe("MCU boards on the core vs classic", () => {
           expect(classic.length, pin).toBe(core.length);
           const lags = classic.map((k, e) => k - core[e]!);
           if (pin === "d11") {
-            // millis()-timed, but written from the same loop: a loop whose branches saw an input at a different time
-            // (the core at the read's cycle, classic at the step end) can move the write by a few cycles, across a
-            // step boundary either way. Mostly one classic step later.
-            lags.forEach((lag, e) => expect([0, 1, 2], `${pin} edge ${e}: lags ${lags.join(" ")}`).toContain(lag));
-            expect(lags.filter((lag) => lag === 1).length, `${pin} lags ${lags.join(" ")}`).toBeGreaterThanOrEqual(0.8 * lags.length);
+            // millis()-timed, written from the same loop. On the manual's cycle counts every edge is exactly one
+            // classic step later (R172). (Against avr8js's own timing the lags were 0, 1 or 2: edges 11, 12, 27 and
+            // 28 at 0, 22, 32 and 33 at 2, the 2 cycles each timer0 entry adds moving the loop's phase; AVRCYC3.)
+            lags.forEach((lag, e) => expect(lag, `${pin} edge ${e}: lags ${lags.join(" ")}`).toBe(1));
           } else {
             // Answers to D2/D3: one step later, or the same step when the loop latency crossed a step boundary.
             lags.forEach((lag, e) => expect([0, 1], `${pin} edge ${e}: lags ${lags.join(" ")}`).toContain(lag));

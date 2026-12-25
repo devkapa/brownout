@@ -5,6 +5,9 @@
  * is due, and the time a board stands paused must move only the cycles after it. R176 (EDGEIC6): a power loss holds
  * the board in reset and the power-up resets it, on both engines at the instant the power returns.
  * Fixture: serial_counter (Serial.print at 9600 baud) from test/sim/engine/__fixtures__.
+ *
+ * AVRCYC3 (ruling 54): "classic" here is avr8js on the manual's cycle counts (avr-manual-time.ts: CBI 2, interrupt
+ * entry 4, the SEI/RETI hold), the core's timing; the pauses, steps and reads are held to it exactly.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +16,7 @@ import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { setAvr8Module, AVR_START_UP_CYCLES, AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
+import { retimedAvr8 } from "./avr-manual-time.js";
 
 const FIXTURES = join(__dirname, "../sim/engine/__fixtures__");
 const HEX = readFileSync(join(FIXTURES, "serial_counter.hex"), "utf8");
@@ -131,7 +135,7 @@ function expectSameCpu(classic: SimEngine, core: CoreEngine): void {
 
 beforeAll(async () => {
   await initCore();
-  setAvr8Module(await import("avr8js"));
+  setAvr8Module(retimedAvr8);
 });
 
 const BOARDS: Board[] = ["arduino_uno", "arduino_nano"];

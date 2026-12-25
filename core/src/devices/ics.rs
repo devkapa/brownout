@@ -1143,9 +1143,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     // EDGEIC6b: the BOD's hysteresis; `powered` is the supply above VBOT-.
     let released = power.powered && digital::power::board_released(vs);
     state.host.service_bod(now, power.powered, released, level, adc);
-    if !state.buses.is_empty() {
-        switch_part_loads(state, live, out);
-    }
+    let part_next = if state.buses.is_empty() { None } else { switch_part_loads(state, now, live, out) };
     // W4AVR-38: the edges shown on a servo's or an LCD's pins since the
     // last evaluation, its buffer handed back for the next.
     let mut heard = std::mem::take(&mut state.host.heard);
@@ -1209,10 +1207,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         push_level(out, live, drivers[pin], drive, delays);
         push_level(out, live, drivers[BOARD_PINS + pin], pull, delays);
     }
-    let next = match (state.host.next_time(), servo_next) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
+    let next = [state.host.next_time(), servo_next, part_next].into_iter().flatten().reduce(f64::min);
     if next.is_some() && next != state.armed {
         state.tag += 1;
         out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: next.unwrap(), tag: state.tag });
@@ -1398,18 +1393,26 @@ fn update_parts(state: &mut AvrState, now: f64, voltages: &[f64]) {
 /// 500 kohm asleep) follows the board's copy of the controller where the
 /// board stands, switched when that copy changes (lit, or written to): with
 /// two boards on its bus, the one that changed its copy last decides, as
-/// classic's one shared panel has the last write.
+/// classic's one shared panel has the last write. AVRCYC4: lit as of `now`
+/// (`BoardHost::ssd1306_lit`), a byte that turns it over switching it at
+/// the byte's own instant; returns the next such instant still ahead, a time
+/// the board must come back at (as `update_servos`' next arrival).
 #[cfg(feature = "avr")]
-fn switch_part_loads(state: &mut AvrState, live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+fn switch_part_loads(state: &mut AvrState, now: f64, live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+    let mut next: Option<f64> = None;
     for (k, link) in state.buses.iter_mut().enumerate() {
         let Some(driver) = link.lit_driver else { continue };
-        let Some(now) = state.host.ssd1306_lit(k) else { continue };
-        if link.shown == Some(now) {
+        let Some((lit, writes, due)) = state.host.ssd1306_lit(k, now) else { continue };
+        if let Some(t) = due {
+            next = Some(next.map_or(t, |n| n.min(t)));
+        }
+        if link.shown == Some((lit, writes)) {
             continue;
         }
-        link.shown = Some(now);
-        push_level(out, live, driver, if now.0 { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
+        link.shown = Some((lit, writes));
+        push_level(out, live, driver, if lit { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
     }
+    next
 }
 
 /// W4AVR-40: classic servoModel's `commitState`, on the board's cold path:

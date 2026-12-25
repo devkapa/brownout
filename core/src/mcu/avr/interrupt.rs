@@ -19,9 +19,11 @@ pub struct Interrupt {
 }
 
 /// `avrInterrupt`: pushes PC (two bytes, three on a 22-bit PC), clears the
-/// global interrupt flag, takes two cycles and jumps to the vector. The
-/// reference does not add the usual extra cycle, and PC is the already
-/// incremented address of the next instruction.
+/// global interrupt flag, takes four cycles and jumps to the vector. PC is
+/// the already incremented address of the next instruction. AVRCYC2: four
+/// cycles per ATmega328P 7810D section 6.7.1 p.15 ("four clock cycles
+/// minimum ... the program counter is pushed onto the stack"); avr8js
+/// 0.21.0 takes two.
 pub fn avr_interrupt(cpu: &mut Cpu, addr: u8) {
     let sp = cpu.sp() as i32;
     let pc = cpu.pc;
@@ -32,7 +34,7 @@ pub fn avr_interrupt(cpu: &mut Cpu, addr: u8) {
     }
     cpu.set_sp((sp - if cpu.pc22_bits { 3 } else { 2 }) as u16);
     cpu.data[ADDR_SREG] &= 0x7f;
-    cpu.cycles += 2;
+    cpu.cycles += 4;
     cpu.pc = addr as i32;
 }
 
