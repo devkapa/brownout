@@ -11,7 +11,6 @@
 //!   CP, CPC, CPI, NEG, SBC, SBCI, SBIW, SUB and SUBI;
 //! - NEG never sets V (it compares the unwrapped result with 128);
 //! - FMULSU sets Z when the product is NOT zero;
-//! - CBI takes one cycle (the manual says two);
 //! - SBC, SBCI and CPC lose Z when the byte result is 0 only because of the
 //!   borrow (0 - 0xff - 1: the reference tests the unwrapped difference);
 //! - SBIW writes H (the manual leaves it alone);
@@ -343,6 +342,8 @@ pub fn avr_instruction(cpu: &mut Cpu) {
             let r = cpu.read_data((a >> 3) + 32);
             let mask = 1u8 << b;
             cpu.write_data_mask((a >> 3) + 32, r & !mask, mask);
+            // AVRCYC2: 2 cycles (DS40002198A Table 5-33 p.54; avr8js gives 1).
+            cpu.cycles += 1;
         }
         Op::Com => {
             let d = dd(o);

@@ -520,8 +520,8 @@ fn sbi_cbi_and_the_skip_family() {
             rig.cpu.data[0x20 + a as usize] = 0xff;
             let cycles = rig.exec(&[0x9800 | (a << 3) | bit]);
             assert_eq!(rig.cpu.data[0x20 + a as usize], !(1u8 << bit));
-            // reference quirk: CBI takes 1 cycle; the manual says 2.
-            assert_eq!(cycles, 1, "CBI");
+            // DS40002198A Table 5-33 p.54: CBI is 2 cycles on AVRe.
+            assert_eq!(cycles, 2, "CBI");
         }
     }
     // SBIC / SBIS / SBRC / SBRS: 1 cycle, +1 skipping a one-word
@@ -1241,12 +1241,6 @@ fn reference_quirk_fmulsu_sets_z_when_the_product_is_not_zero() {
 }
 
 #[test]
-fn reference_quirk_cbi_takes_one_cycle() {
-    let mut rig = Rig::new();
-    assert_eq!(rig.exec(&[0x9800 | (1 << 3)]), 1, "the manual: 2");
-}
-
-#[test]
 fn reference_quirk_sbc_cpc_lose_z_when_the_borrow_wraps_to_zero() {
     // 0 - 0xff - 1 = -256: a zero byte, but the reference tests the unwrapped
     // difference, so Z (which the manual keeps when it was set) is cleared.
@@ -1309,4 +1303,20 @@ fn reference_quirk_sleep_spm_and_break_do_nothing() {
     let mut rig = Rig::new();
     assert_eq!(rig.exec(&[0x9598]), 1);
     assert_eq!(rig.cpu.pc, 1);
+}
+
+// ---- AVRCYC2: cycle timing re-derived from the manual (blocker 54) ---------------------------
+//
+// Sources: AVR Instruction Set Manual DS40002198A (05/2020) and the ATmega328P
+// datasheet 7810D-AVR-01/15. Every expected count below is the manual's,
+// never one read back from the engine.
+
+#[test]
+fn cbi_takes_two_cycles() {
+    // DS40002198A section 5.33, Table 5-33 p.54: CBI is 2 cycles on AVRe
+    // (the ATmega328P's core); 7810D section 31 p.281 agrees.
+    let mut rig = Rig::new();
+    rig.cpu.data[0x20 + 5] = 0xff;
+    assert_eq!(rig.exec(&[0x9800 | (5 << 3) | 3]), 2, "CBI 0x05, 3");
+    assert_eq!(rig.cpu.data[0x20 + 5], 0xf7);
 }

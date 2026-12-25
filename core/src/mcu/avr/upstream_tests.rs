@@ -530,7 +530,9 @@ fn execute_cbi_0x0c_5() {
     cpu.data[0x2c] = 0b11111111;
     avr_instruction(&mut cpu);
     assert_eq!(cpu.pc, 1);
-    assert_eq!(cpu.cycles, 1);
+    // AVRCYC2: 2 cycles per DS40002198A section 5.33, Table 5-33 p.54 (AVRe);
+    // avr8js 0.21.0 expects 1.
+    assert_eq!(cpu.cycles, 2);
     assert_eq!(cpu.data[0x2c], 0b11011111);
 }
 
