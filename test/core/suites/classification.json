@@ -36418,6 +36418,54 @@
           "disposition": "host-selects-engine"
         },
         {
+          "describe": "compile-time declines",
+          "name": "a symmetric BJT latch: classic, topology:transistor-snap-loop",
+          "status": "classic-only",
+          "kinds": [
+            "bjt_npn",
+            "resistor",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner and the analyses' planner, which choose their own engine; pins the route to classic for the board the core declines as a transistor snap loop.",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "compile-time declines",
+          "name": "an Uno timing an RC it drives (D12 through 100k to D6, 10 nF): classic, topology:board-driven-rc-read",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "resistor"
+          ],
+          "reason": "Drives HeadlessRunner, which chooses its own engine; pins the route to classic for an RC the Uno drives and times (topology:board-driven-rc-read).",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "compile-time declines",
+          "name": "a MAX7219 with 1 uF on CLK: classic, topology:max7219-line-load",
+          "status": "classic-only",
+          "kinds": [
+            "arduino_uno",
+            "capacitor",
+            "max7219"
+          ],
+          "reason": "Drives HeadlessRunner, which chooses its own engine; pins the route to classic for a capacitor on the MAX7219's CLK (topology:max7219-line-load).",
+          "disposition": "host-selects-engine"
+        },
+        {
+          "describe": "call-time declines (a board that loads on the core)",
+          "name": "an SCR latch: core on auto, and CoreEngine.dcOperatingPoint declines dc-op-unsettled-regime:scr",
+          "status": "classic-only",
+          "kinds": [
+            "resistor",
+            "scr",
+            "voltage_source"
+          ],
+          "reason": "Drives HeadlessRunner (auto) and CoreEngine by name; pins the core's own call-time decline, so aliasing SimEngine would test the adapter.",
+          "disposition": "host-selects-engine"
+        },
+        {
           "describe": "a kind neither engine knows",
           "name": "loads on classic as an inert part on every engine choice, told only by engineFallbackReasons",
           "status": "classic-only",
