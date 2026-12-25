@@ -316,11 +316,14 @@ describe("drives whose timing is read later", () => {
   });
 
   it("lets the line charge while the board is stopped at a breakpoint", () => {
+    // UNJUDGED2 (b): D12 driving high is read off its net (above half of VCC), the stop address off the board's own
+    // debug snapshot (a byte address on both engines). Reference: the closed form above (tau 1 ms, 0.6 VCC at 916 us),
+    // so a line left charging for the 1.2 ms of the stop is past the read level when the board resumes.
     const engine = avrRunningEngine();
     engine.load(timing());
-    const mcu = (engine as unknown as { state: { arduinos: Map<string, { pinDriveState(pin: string): string; cpu: { pc: number } }> } }).state.arduinos.get("uno")!;
-    while (mcu.pinDriveState("d12") !== "out-high") engine.step(1e-5);
-    engine.setMcuBreakpoints("uno", [mcu.cpu.pc * 2]);
+    const d12 = engine.getNetIdForPin("uno", "d12")!;
+    while ((engine.getNetV()[d12] ?? 0) < 2.5) engine.step(1e-5);
+    engine.setMcuBreakpoints("uno", [engine.mcuDebugSnapshot("uno")!.pc]);
     for (let i = 0; i < 12; i++) engine.step(1e-4);
     expect(engine.pausedMcus().uno).toBeDefined();
     engine.setMcuBreakpoints("uno", []);
@@ -547,12 +550,15 @@ describe("a Pico core's single-pin reads", () => {
 
 describe("a waveform on wiring the program drives", () => {
   it("is followed inside a step, not read once", () => {
-    // The scan drives D2, a resistor from D8, and reads D8, which a 1 kHz sine through less resistance swings: two
-    // edges a step. Read once a step, D8 would always show the same level.
+    // UNJUDGED2 (b): sine_edges.ino counts D8's level changes by pin change interrupt over 20 ms of its own clock and
+    // prints them; D2 is held low, through 100k, and a 1 kHz 2.5 +- 2.5 V sine reaches D8 through 1k. Reference (closed
+    // form): D8 = 100/101 of the sine, which crosses the input's thresholds (ATmega328P VIL 0.3 VCC, VIH 0.6 VCC, Atmel
+    // 7810D-AVR-01/15 table 28-1) once up and once down a period: 40 changes in 20 ms, one either way for the window's
+    // phase. Read once a step, D8 would show one level a step.
     const engine = avrRunningEngine();
     engine.load({
       components: [
-        uno(MATRIX), part("r", "resistor", ["a", "b"], { resistance: 100_000 }), part("rg", "resistor", ["a", "b"], { resistance: 1000 }),
+        uno(fixture("sine_edges")), part("r", "resistor", ["a", "b"], { resistance: 100_000 }), part("rg", "resistor", ["a", "b"], { resistance: 1000 }),
         part("gen", "signal_gen", ["pos", "neg"], { frequency: 1000, amplitude: 2.5, offset: 2.5 }),
       ],
       wires: [
@@ -560,17 +566,14 @@ describe("a waveform on wiring the program drives", () => {
         wire("gen", "neg", "uno", "gnd"),
       ],
     });
-    const mcu = (engine as unknown as { state: { arduinos: Map<string, { setInputBit(pin: string, level: 0 | 1): void }> } }).state.arduinos.get("uno")!;
-    const feed = mcu.setInputBit.bind(mcu);
-    let level = -1;
-    let edges = 0;
-    mcu.setInputBit = (pin, next) => {
-      if (pin === "d8" && next !== level) (level = next), edges++;
-      feed(pin, next);
-    };
-    for (let i = 0; i < 20; i++) engine.step(1e-3);
-    expect(edges).toBeGreaterThan(30);
-    expect(edges).toBeLessThanOrEqual(41);
+    let serial = "";
+    for (let i = 0; i < 40 && !/E \d+\r?\n/.test(serial); i++) {
+      engine.step(1e-3);
+      serial += engine.drainSerialOutput().uno ?? "";
+    }
+    const changes = Number(/E (\d+)/.exec(serial)?.[1]);
+    expect(changes).toBeGreaterThanOrEqual(39);
+    expect(changes).toBeLessThanOrEqual(41);
   });
 });
 

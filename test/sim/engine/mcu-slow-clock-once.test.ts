@@ -136,15 +136,19 @@ describe("a chip clocked by a wire with a capacitor, in trapezoidal mode", () =>
   }
 
   it("counts pulses that begin or end where a step does once", () => {
+    // UNJUDGED2: the board runs uno-chips' generated program, real AVR code, not a scripted board in classic's engine.
+    // In it a pulse's half is sbi (2 cycles) and the wait (ldi, ldi, then sbiw/brne loops: 4 * loops + 1 cycles), so
+    // 399 loops make a half of 1599 cycles, one short of a 100 us step: over 28 halves the edges walk across the step
+    // boundaries cycle by cycle. The lead-in (cbi, its wait, after the ldi/out of DDRB) puts the first rise at
+    // 4 * lead + 7 cycles, `off` cycles from the end of the fifth step. Reference: 14 pulses of 100 us through
+    // 1k and 1 nF (tau 1 us) each cross the 74LS161's clock threshold once, so the count is 14.
     const h = 100e-6;
-    for (const cycles of [-12, -6, 0]) {
-      const engine = trapezoidal(wirings.at(-1)![1], []);
-      const drive = (t: number, high: boolean) => ({ t: Math.round(t * 16e6) / 16e6, do: "drive", pin: "d8", state: high ? "out-high" : "out-low" }) as const;
-      const first = 5 * h + cycles / 16e6;
-      const ops = [drive(1e-7, false), ...Array.from({ length: 14 }, (_, i) => [drive(first + 2 * i * h, true), drive(first + (2 * i + 1) * h, false)]).flat()];
-      (engine as unknown as { state: { arduinos: Map<string, ScriptedMcu> } }).state.arduinos.set("uno", new ScriptedMcu(ops, true));
+    for (const off of [-13, -5, -1, 3]) {
+      const lead = (5 * h * 16e6 - 7 + off) / 4;
+      const edges = [edge(0, 0, lead / 4), ...Array.from({ length: 14 }, () => [edge(0, 1, 399 / 4), edge(0, 0, 399 / 4)]).flat()];
+      const engine = trapezoidal(wirings.at(-1)![1], edges);
       for (let i = 0; i < 40; i++) engine.step(h);
-      expect.soft(engine.getIcState("u"), `${cycles} cycles off a step`).toMatchObject({ count: 14 });
+      expect.soft(engine.getIcState("u"), `${off} cycles off a step`).toMatchObject({ count: 14 });
     }
   });
 });

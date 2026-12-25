@@ -445,6 +445,11 @@ export class SimEngine implements EngineReadout {
     return this._coreEngine("pausedMcus").pausedMcus();
   }
 
+  /** Classic `SimEngine.resetArduino`: the board restarts, its clock booting at the engine's time (CoreEngine board input 11; UNJUDGED2). */
+  resetArduino(componentId: string): void {
+    this._coreEngine("resetArduino").resetArduino(componentId);
+  }
+
   mcuDebugSnapshot(componentId: string): ReturnType<CoreEngine["mcuDebugSnapshot"]> {
     return this._coreEngine("mcuDebugSnapshot").mcuDebugSnapshot(componentId);
   }

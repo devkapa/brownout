@@ -108,19 +108,61 @@ describe("a board whose GND is not the circuit's reference", () => {
     `top.a board.${supply}`, `top.b board.${analog}`, `bottom.a board.${analog}`, "bottom.b board.gnd",
   );
 
-  it.each(LIFTS)("takes levels and voltages against its own GND, at %d V", (volts) => {
-    for (const [board, supply, pins] of [
-      [uno("board"), "5v", ["d2", "d3", "a0"]],
-      [nano("board"), "5v", ["d2", "d3", "a7"]],
-      [pico(), "3v3", ["gp2", "gp3", "gp26"]],
-    ] as const) {
-      const from = dividers(board, supply, [...pins]);
-      const [expected, got] = [fed(from), fed(lifted(from, volts))];
-      expect([board.kind, got.levels.get(pins[0]), got.levels.get(pins[1])]).toEqual([board.kind, 0, 1]);
-      expect(expected.volts.get(pins[2])).toBeGreaterThan(1.5);
-      expect(got.volts.get(pins[2])).toBeCloseTo(expected.volts.get(pins[2])!, 3);
+  // UNJUDGED2 (b): what the board's own program reads, judged against the closed form: D2/GP2 pulled to GND reads 0,
+  // D3/GP3 pulled to the supply reads 1, and the 10k/10k divider of the supply is half scale on the ADC
+  // (ATmega328P, Atmel 7810D-AVR-01/15, 24.7: ADC = VIN * 1024 / VREF, so 512; RP2040 datasheet 4.9: 12 bits of
+  // ADC_AVDD, 2048, which MicroPython's read_u16 gives as (raw << 4) | (raw >> 8) = 32776), within the datasheets'
+  // 2 LSB absolute accuracy. gnd_levels.ino prints the Uno's and Nano's (ADC channel 0 is A0, 7 is A7). The Pico
+  // shows its reads on GP10-GP12 (GP12 high when the ADC is within 2 LSB of half scale) and raises GP13 when done:
+  // its serial has no public drain on classic.
+  const GND_LEVELS = fixture("gnd_levels");
+  const PICO_LEVELS = [
+    "from machine import Pin, ADC",
+    "a = ADC(26).read_u16()",
+    "Pin(10, Pin.OUT, value=Pin(2, Pin.IN).value()); Pin(11, Pin.OUT, value=Pin(3, Pin.IN).value())",
+    "Pin(12, Pin.OUT, value=1 if abs(a - 32776) <= 32 else 0); Pin(13, Pin.OUT, value=1)",
+    "",
+  ].join("\n");
+  const printedLevels = (loaded: SimCircuit): string[] => {
+    const engine = load(loaded);
+    let serial = "";
+    const line = /L (\d+ \d+ \d+ \d+)\r?\n/;
+    for (let i = 0; i < 100 && !line.test(serial); i++) {
+      engine.step(1e-3);
+      serial += engine.drainSerialOutput().board ?? "";
     }
-  });
+    return line.exec(serial)?.[1]?.split(" ") ?? [];
+  };
+  /** GP10-GP12 as 0/1 against the Pico's own GND, once GP13 is up (each pin loaded by 100k to that GND). */
+  const shownLevels = (loaded: SimCircuit): number[] => {
+    const shown = ["gp10", "gp11", "gp12", "gp13"];
+    const engine = load({
+      components: [...loaded.components, ...shown.map((pin) => resistor(`show_${pin}`, 100_000))],
+      wires: [...loaded.wires, ...shown.flatMap((pin) => circuit([], `board.${pin} show_${pin}.a`, `show_${pin}.b board.gnd`).wires)],
+    });
+    const net = (pin: string) => engine.getNetIdForPin("board", pin)!;
+    const level = (pin: string) => ((engine.getNetV()[net(pin)] ?? 0) - (engine.getNetV()[net("gnd")] ?? 0) > 1.65 ? 1 : 0);
+    for (let i = 0; i < 2000 && level("gp13") === 0; i++) engine.step(1e-3);
+    return shown.map(level);
+  };
+  it.each(LIFTS)("takes levels and voltages against its own GND, at %d V", (volts) => {
+    for (const [board, analog] of [[uno("board", GND_LEVELS), 2], [nano("board", GND_LEVELS), 3]] as const) {
+      const adcs: number[] = [];
+      for (const lift of [0, volts]) {
+        const got = printedLevels(lifted(dividers(board, "5v", ["d2", "d3", analog === 2 ? "a0" : "a7"]), lift));
+        expect([board.kind, lift, got[0], got[1]]).toEqual([board.kind, lift, "0", "1"]);
+        adcs.push(Number(got[analog]));
+        // The Nano's 5V is its USB through the Schottky D1 (about 4.76 V here), and its AVCC is that same rail, so the
+        // divider is still half scale. Classic reads it against a nominal 5 V (487, 25 LSB low; UNJUDGED2 NOTES), so the
+        // Nano is held to the lift changing nothing, the Uno to the closed form as well.
+        if (board.kind === "arduino_uno") expect(Math.abs(adcs.at(-1)! - 512), `Uno at ${lift} V: ADC ${adcs.at(-1)}`).toBeLessThanOrEqual(2);
+      }
+      expect(Math.abs(adcs[1]! - adcs[0]!), `${board.kind}: ADC ${adcs[0]} unlifted, ${adcs[1]} at ${volts} V`).toBeLessThanOrEqual(1);
+    }
+    for (const lift of [0, volts]) {
+      expect([lift, ...shownLevels(lifted(dividers(pico(PICO_LEVELS), "3v3", ["gp2", "gp3", "gp26"]), lift))]).toEqual([lift, 0, 1, 1, 1]);
+    }
+  }, 60_000);
 
   /** The wiring pin_loopback.ino describes. */
   const loopback = (board: Component): SimCircuit => circuit(

@@ -267,10 +267,13 @@ describe("source/sink current limiting", () => {
     expect(engine.getElementI().oa).toBeCloseTo(-0.01, 8);
     expect(Math.abs(engine.getElementI().guard ?? Number.NaN)).toBeCloseTo(0.01, 8);
     expect(-(engine.getElementI().vcc ?? Number.NaN)).toBeCloseTo(0.0107, 5);
-    const accepted = engine.saveState();
-    expect(accepted.icState.get("oa")?.limit1).toBe(-1);
-    expect(accepted.ptcs.get("guard")?.tripStress).toBe(0);
-    expect(accepted.failureStress.size).toBe(0);
+    // UNJUDGED2 (b): the limit read physically, against its closed form: the 10 mA source limit through the guard's
+    // 0.5 ohm and the 1 ohm load puts 15 mV on the output (an unlimited follower would hold 2 V), and the guard, never
+    // above its 15 mA hold current, has not tripped. (Classic's icState limit flag and PTC stress map have no core
+    // counterpart.)
+    expect(netVoltage(engine, "oa", "1")).toBeCloseTo(0.01 * 1.5, 6);
+    expect(engine.getPtcTripped().has("guard")).toBe(false);
+    expect(engine.saveState().failureStress.size).toBe(0);
   });
 
   it("caps sourced short/load current with the documented negative branch sign", () => {

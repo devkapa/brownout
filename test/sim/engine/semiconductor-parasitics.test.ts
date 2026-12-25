@@ -12,7 +12,17 @@ import {
   stampMOSFET,
 } from "../../../src/sim/engine/elements.js";
 import { MNA } from "../../../src/sim/engine/mna.js";
-import { SimEngine, thermalVoltage, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
+
+/** kT/q at 25 C from the CODATA 2018 exact constants (k = 1.380649e-23 J/K, q = 1.602176634e-19 C). */
+const VT_25C = (1.380649e-23 / 1.602176634e-19) * 298.15;
+/**
+ * The collector current of the Ebers-Moll transport model with a forward Early term, written out (UNJUDGED2 (b): the
+ * reference these cases judge the engine by, not classic's own kernel): IC = IS (e^(VBE/VT) - 1)(1 + VCE/VA)
+ * - IS (e^(VBC/VT) - 1)(1 + 1/BR). n = 1 both ways.
+ */
+const ebersMollIc = (vbe: number, vce: number, is: number, betaR: number, va: number): number =>
+  is * Math.expm1(vbe / VT_25C) * (1 + vce / va) - is * Math.expm1((vbe - vce) / VT_25C) * (1 + 1 / betaR);
 
 const catalog = rawCatalog;
 
@@ -184,9 +194,10 @@ describe("BJT forward Early effect", () => {
       2,
       1,
       1,
-      thermalVoltage(25),
+      VT_25C,
       va,
     ).ic;
+    expect(engine.getElementI().q).toBeCloseTo(ebersMollIc(0.65, 5, 1e-15, 2, va), 12);
     expect(engine.getElementI().q).toBeCloseTo(expected, 12);
   });
 
@@ -209,9 +220,11 @@ describe("BJT forward Early effect", () => {
       2,
       1,
       1,
-      thermalVoltage(25),
+      VT_25C,
       75,
     ).ic;
+    // The catalog's bjt-npn Early voltage (75 V) applies to a save that predates the param.
+    expect(engine.getElementI().q).toBeCloseTo(ebersMollIc(0.65, 5, 1e-15, 2, 75), 12);
     expect(engine.getElementI().q).toBeCloseTo(expected, 12);
   });
 });
