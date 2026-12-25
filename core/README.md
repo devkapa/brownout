@@ -2406,6 +2406,21 @@ millivolt steps at digital commits, which move a series resistor by 2 to
      rail's stiff draw ring (cold 761/5, 207/5). `voltage_span_bound` gives
      no bound when any partition may step by the trapezoid (`may_trap`).
      Divergence from classic, whose default is backward Euler everywhere.
+   - **TR-BDF2 where the stamp iterates** (W3-D1c, CAPERR4, EXACT-R1). A
+     partition whose stamp depends on the iterate (a stamped junction, a
+     nonlinear kernel, or a free IC supply: `Partition::iterated`), and one
+     on a rail, do not step by the trapezoid under the default option:
+     they step by the TR-BDF2 pair, backward Euler for the step after a
+     discontinuity. Off a CC rail such a partition takes the junction
+     partition's step: its junction and capacitor currents judged, the
+     TR-BDF2 halves, the Newton polish, and the pair's Richardson
+     extrapolation committed (L-stable, so no rate guard). A partition
+     holding a free IC supply and no junction (an RC on a pin of a USB
+     Uno, whose 5 V net is free) committed the plain TR-BDF2 fine half
+     until EXACT-R1 (ruling 53, route (i)), and its relative error grew
+     step by step through an RC tail: the closed-form gate's
+     `pin-rc-10us-usb` read `i(c)` 19.1 W0 off 5 tau after the rise, 0.046
+     W0 at worst after.
    - **The series current compared** (R77 (a)). In a trapezoidal run the
      step-doubling estimate also compares each capacitor's series current,
      the next step's history (classic's `capsI`, `ABS_CURRENT` 10 nA plus
