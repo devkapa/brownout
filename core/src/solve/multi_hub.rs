@@ -588,8 +588,8 @@ impl PartitionSolver for MultiHubSolver {
     }
 
     fn census_stat(&self, k: u32) -> f64 {
-        // Stat 50 is a largest, every other a count.
-        if k == 20 {
+        // Stat 52 is a largest, every other a count.
+        if k == 22 {
             self.parts.iter().map(|p| p.census_stat(k)).fold(0.0, f64::max)
         } else {
             self.parts.iter().map(|p| p.census_stat(k)).sum()

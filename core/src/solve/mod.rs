@@ -6984,7 +6984,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn census_stat(&self, k: u32) -> f64 {
-        if k == 18 {
+        if k == 20 {
             self.closed_form.partitions() as f64
         } else {
             self.stepped.census_stat(k)

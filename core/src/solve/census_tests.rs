@@ -1,5 +1,5 @@
 //! EXACT-R0 (release blocker 50, round R0 of EXACT1's design): the stepped
-//! paths and decline reasons are counted (stats 30-68, `stepped::census`),
+//! paths and decline reasons are counted (stats 30-70, `stepped::census`),
 //! and counting changes no step. The reference for each count is the
 //! partition rule itself, read from the circuit: what the partition holds
 //! decides its path (a running sine on capacitors only: the exact step,
@@ -80,11 +80,11 @@ fn steps(e: &Engine, path: u8) -> f64 {
 }
 
 fn parts_on(e: &Engine, path: u8) -> f64 {
-    e.stat(39 + u32::from(path))
+    e.stat(40 + u32::from(path))
 }
 
 fn parts_declined(e: &Engine, reason: usize) -> f64 {
-    e.stat(51 + reason as u32)
+    e.stat(53 + reason as u32)
 }
 
 #[test]
@@ -94,13 +94,13 @@ fn the_census_counts_each_committed_step_once_by_its_path() {
         let by_path: f64 = (0..PATHS as u8).map(|k| steps(&e, k)).sum();
         assert!(by_path > 0.0);
         assert_eq!(by_path, e.stat(10), "every committed stepped step (stat 10) has one path");
-        assert_eq!(e.stat(49), 1.0, "one Stepped partition");
-        assert_eq!(e.stat(48), 0.0, "no ClosedForm partition");
-        assert_eq!(e.stat(50), states, "the largest Stepped partition's state count");
+        assert_eq!(e.stat(51), 1.0, "one Stepped partition");
+        assert_eq!(e.stat(50), 0.0, "no ClosedForm partition");
+        assert_eq!(e.stat(52), states, "the largest Stepped partition's state count");
     }
     let e = run(&one_rc(), 0.02);
-    assert_eq!((e.stat(48), e.stat(49), e.stat(50)), (1.0, 0.0, 0.0), "one RC from a fixed source is ClosedForm");
-    assert!(e.stat(68).is_finite() && e.stat(99).is_nan());
+    assert_eq!((e.stat(50), e.stat(51), e.stat(52)), (1.0, 0.0, 0.0), "one RC from a fixed source is ClosedForm");
+    assert!(e.stat(70).is_finite() && e.stat(99).is_nan());
 }
 
 #[test]

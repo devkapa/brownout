@@ -4106,7 +4106,7 @@ struct Partition {
     trap_fallbacks: u64,
     /// EXACT-R0: the committed steps by the path that took them
     /// (`census::PATH_*`) and by every reason the step was not the exact one
-    /// (`census::DECLINE_*`, one count per reason held), stats 30-68. The
+    /// (`census::DECLINE_*`, one count per reason held), stats 30-70. The
     /// pending step's path and reasons are set where it is planned
     /// (`plan_step_cut`). NOT rolled back, as `steps_taken` is not.
     pend_path: u8,
@@ -6859,21 +6859,21 @@ impl SteppedSolver {
         self.partitions.values().map(|p| p.trap_fallbacks as f64).sum()
     }
 
-    /// EXACT-R0 stats 30-68 less 30, every Stepped partition's (the
-    /// closed-form count, `k` 18, is the partitioned solver's): `k` 0-8
-    /// committed steps by `census::PATH_*`; 9-17 partitions that committed
-    /// at least one step on that path; 19 Stepped partitions; 20 the largest
-    /// Stepped partition's state count; 21-38 partitions that committed at
-    /// least one step declined for `census::DECLINE_*` `k - 21`.
+    /// EXACT-R0 stats 30-70 less 30, every Stepped partition's (the
+    /// closed-form count, `k` 20, is the partitioned solver's): `k` 0-9
+    /// committed steps by `census::PATH_*`; 10-19 partitions that committed
+    /// at least one step on that path; 21 Stepped partitions; 22 the largest
+    /// Stepped partition's state count; 23-40 partitions that committed at
+    /// least one non-exact step declined for `census::DECLINE_*` `k - 23`.
     pub fn census_stat(&self, k: u32) -> f64 {
         let k = k as usize;
         let parts = || self.partitions.values();
         match k {
-            0..=8 => parts().map(|p| p.path_steps[k] as f64).sum(),
-            9..=17 => parts().filter(|p| p.path_steps[k - 9] > 0).count() as f64,
-            19 => parts().count() as f64,
-            20 => parts().map(|p| p.vc.len()).max().unwrap_or(0) as f64,
-            21..=38 => parts().filter(|p| p.decline_steps[k - 21] > 0).count() as f64,
+            0..=9 => parts().map(|p| p.path_steps[k] as f64).sum(),
+            10..=19 => parts().filter(|p| p.path_steps[k - 10] > 0).count() as f64,
+            21 => parts().count() as f64,
+            22 => parts().map(|p| p.vc.len()).max().unwrap_or(0) as f64,
+            23..=40 => parts().filter(|p| p.decline_steps[k - 23] > 0).count() as f64,
             _ => 0.0,
         }
     }
@@ -9992,6 +9992,9 @@ fn attempt_step(
         census::note_trial(census::PATH_JUNCTION_EXTRAP);
         return Ok((extrapolate_trbdf2(coarse, fine, vc0, shape_n), ratio, Some(mid), ringing, rest));
     }
+    if method == Method::Be && fine.stage.is_some() {
+        census::note_trial(census::PATH_PLAIN_TRBDF2);
+    }
     Ok((fine, ratio, Some(mid), ringing, rest))
 }
 
@@ -10363,7 +10366,7 @@ const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
 
 /// EXACT-R0 (release blocker 50, round R0 of EXACT1's design): which path
 /// committed each stepped step, and why the step was not the exact one.
-/// Counters only: nothing here changes a step. Read as stats 30-68
+/// Counters only: nothing here changes a step. Read as stats 30-70
 /// (core/README.md, "Stat indices") and, in tests, per partition through
 /// [`SteppedSolver::census_rows`].
 pub(crate) mod census {
@@ -10380,13 +10383,15 @@ pub(crate) mod census {
     pub const PATH_JUNCTION_EXTRAP: u8 = 4;
     /// The trapezoid pair's fine half, not extrapolated.
     pub const PATH_PLAIN_TRAP: u8 = 5;
-    /// Backward Euler or TR-BDF2, not extrapolated.
+    /// Backward Euler, not extrapolated.
     pub const PATH_PLAIN_BE: u8 = 6;
+    /// TR-BDF2 (R96), not extrapolated.
+    pub const PATH_PLAIN_TRBDF2: u8 = 7;
     /// R178: a static window step.
-    pub const PATH_STATIC: u8 = 7;
+    pub const PATH_STATIC: u8 = 8;
     /// A held step (`attempt_held`, `hold_around`) or any other.
-    pub const PATH_OTHER: u8 = 8;
-    pub const PATHS: usize = 9;
+    pub const PATH_OTHER: u8 = 9;
+    pub const PATHS: usize = 10;
 
     // Every reason a step held, as bits (a step may hold several). The
     // first seventeen are the clauses of `linexp::qualifies` and the plan's

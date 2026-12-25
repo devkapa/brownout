@@ -774,7 +774,7 @@ impl ClosedFormSolver {
         true
     }
 
-    /// EXACT-R0 (stat 48): how many ClosedForm partitions this holds.
+    /// EXACT-R0 (stat 50): how many ClosedForm partitions this holds.
     pub fn partitions(&self) -> usize {
         self.parts.len()
     }

@@ -1446,20 +1446,20 @@ trapezoid to backward Euler (INT-ACC, R81 (1); Kernel semantics W1b 6a),
 `28` the charge's intervals whose source KCL closed only approximately
 (W2b, "Charge": several stepped hub partitions on a CC rail with no
 capacitor), `29` rail moves whose actions ran (Rails point 3, move
-coalescing; equal to `14` with coalescing off). `30`-`68` are EXACT-R0's
+coalescing; equal to `14` with coalescing off). `30`-`70` are EXACT-R0's
 census of the stepped paths (counters only, no behaviour; like `29` they are
-not rebased at a restore): `30`-`38` committed stepped steps by path (exact
+not rebased at a restore): `30`-`39` committed stepped steps by path (exact
 modal step, LINEXP5 Rosenbrock, extrapolated trapezoid, a linear partition's
 extrapolated TR-BDF2, a junction partition's extrapolated pair, plain
-trapezoid, plain backward Euler or TR-BDF2, static window, held or other),
-`39`-`47` the Stepped partitions that committed at least one step on each of
-those paths, `48` ClosedForm partitions, `49` Stepped partitions, `50` the
-largest Stepped partition's state count, and `51`-`68` the Stepped partitions
-that committed at least one non-exact step declined for each reason of
-`stepped::census` (no winding or sine, junction, kernel, thermistor, states,
-CC rail, hub rail, exact-mode rail, iterated stamp, free IC supply, kept
-factorization, external boundary, watch, regime, hold, IC pin, exact step
-refused, not a trapezoid step).
+trapezoid, plain backward Euler, plain TR-BDF2, static window, held or
+other), `40`-`49` the Stepped partitions that committed at least one step on
+each of those paths, `50` ClosedForm partitions, `51` Stepped partitions,
+`52` the largest Stepped partition's state count, and `53`-`70` the Stepped
+partitions that committed at least one non-exact step declined for each
+reason of `stepped::census` (no winding or sine, junction, kernel,
+thermistor, states, CC rail, hub rail, exact-mode rail, iterated stamp, free
+IC supply, kept factorization, external boundary, watch, regime, hold, IC
+pin, exact step refused, not a trapezoid step).
 Stat 11 counts every Newton iteration of
 a stepped step (one for a linear partition) and, from W1e, every iteration
 of an iterated static partition:

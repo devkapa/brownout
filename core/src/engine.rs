@@ -630,7 +630,7 @@ impl Engine {
             29 => self.kernel.solver().rail_stats()[6],
             // EXACT-R0: the stepped paths and decline reasons (`stepped::census`).
             // Like 29, past `STAT_COUNT`, so not rebased at a restore.
-            30..=68 => self.kernel.solver().census_stat(i - 30),
+            30..=70 => self.kernel.solver().census_stat(i - 30),
             _ => self.stats.get(i as usize).copied().unwrap_or(f64::NAN),
         }
     }
