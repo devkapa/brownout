@@ -112,7 +112,11 @@ fn f3_floating_sources_in_a_cycle_or_on_one_node_decline_as_a_loop() {
 fn f7_a_floating_source_charging_one_capacitor_steps_on_the_rc_law() {
     // V1 5 V at node 1, 1 kohm to p, the source (3 V) p -> q, 1 uF from q to
     // the datum, empty at load: V(q) = 8 (1 - exp(-t/RC)), RC = 1 ms,
-    // V(p) = V(q) - 3, elementI = -(8 - V(q)) / 1000.
+    // V(p) = V(q) - 3, elementI = -(8 - V(q)) / 1000. Every reading is held
+    // to its own W0, the current to 1 nA + 1e-3 |i|, at every sample. It
+    // holds there because the partition steps under the anchored twin's rate
+    // bound (FLOATSRC3 item 1, `stepped::reduce_branch_ties`): on its error
+    // estimate alone it missed the current at 3 tau by 8.3e-7 A.
     let p = program(4, vec![vsrc(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), vsrc(2, 3, 2, 3.0), capacitor(3, 3, 0, 1e-6)]);
     let mut e = Engine::load(&p).unwrap();
     let tau = 1e-3;
@@ -121,15 +125,42 @@ fn f7_a_floating_source_charging_one_capacitor_steps_on_the_rc_law() {
         let vq = 8.0 * (1.0 - (-k).exp());
         w0_v(&format!("V(q) at {k} tau"), e.voltages()[3], vq);
         w0_v(&format!("V(p) at {k} tau"), e.voltages()[2], vq - 3.0);
-        // The partition steps on its LTE alone (the branch row leaves no
-        // rate bound, NOTES open item 1), so the current, a small difference
-        // late in the charge, is held to W0 of the loop's scale (8 mA), and
-        // to R1's own current from the published voltages (KCL, the node
-        // shunts 1e-12 S x 10 V aside) tightly.
-        let i = -(8.0 - vq) / 1000.0;
-        assert!((e.currents()[2] - i).abs() <= 1e-9 + 1e-3 * 8e-3, "elementI at {k} tau: got {:e}, want {i:e}", e.currents()[2]);
-        let i_r1 = (5.0 - e.voltages()[2]) / 1000.0;
-        assert!((e.currents()[2] + i_r1).abs() <= 1e-10 + 1e-9 * i_r1.abs(), "KCL at {k} tau: elementI {:e}, R1 {i_r1:e}, V(q) {:e}", e.currents()[2], e.voltages()[3]);
+        w0_i(&format!("elementI at {k} tau"), e.currents()[2], -(8.0 - vq) / 1000.0);
+    }
+}
+
+#[test]
+fn f7b_a_floating_source_charging_one_capacitor_matches_its_anchored_twin() {
+    // The source turned round (pos = p, neg = q): V(q) = 2 (1 - exp(-t/RC)),
+    // V(p) = V(q) + 3, elementI = (2 - V(q)) / 1000 (the loop current enters
+    // pos: the source absorbs, positive; the twin's source delivers it,
+    // negative). Its anchored twin: one 2 V source fixing node 1, 1 kohm to
+    // q, 1 uF (forced onto the stepped path, the integrator the floating
+    // partition takes). Reduced by its tie, the floating partition's rate
+    // bound is the twin's, and with V(p) above V(q) its error control judges
+    // q as the twin does, so both take the same steps: every reading agrees
+    // to 1e-6 relative, and each is held to the closed form's W0. (In F7's
+    // orientation V(p) = V(q) - 3 sits nearer 0 V, its own W0 is tighter
+    // than q's and it takes 40 extrapolated steps to the twin's 37: closer to
+    // the closed form than the twin, 1.5e-6 to 3.8e-6 off it.)
+    let p = program(4, vec![vsrc(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), vsrc(2, 2, 3, 3.0), capacitor(3, 3, 0, 1e-6)]);
+    let mut twin = program(3, vec![vsrc(0, 1, 0, 2.0), resistor(1, 1, 2, 1000.0), capacitor(2, 2, 0, 1e-6)]);
+    twin.options.force_stepped = true;
+    let mut e = Engine::load(&p).unwrap();
+    let mut t = Engine::load(&twin).unwrap();
+    let tau = 1e-3;
+    for k in [0.1, 1.0, 3.0, 5.0] {
+        e.advance(k * tau).unwrap();
+        t.advance(k * tau).unwrap();
+        let vq = 2.0 * (1.0 - (-k).exp());
+        let i = (2.0 - vq) / 1000.0;
+        w0_v(&format!("V(q) at {k} tau"), e.voltages()[3], vq);
+        w0_v(&format!("V(p) at {k} tau"), e.voltages()[2], vq + 3.0);
+        w0_i(&format!("elementI at {k} tau"), e.currents()[2], i);
+        let (vt, it) = (t.voltages()[2], -t.currents()[0]);
+        w0_i(&format!("twin elementI at {k} tau"), it, i);
+        assert!((e.voltages()[3] - vt).abs() <= 1e-6 * vt.abs(), "V(q) at {k} tau vs the anchored twin: {:e} vs {vt:e}", e.voltages()[3]);
+        assert!((e.currents()[2] - it).abs() <= 1e-6 * it.abs(), "elementI at {k} tau vs the anchored twin: {:e} vs {it:e}", e.currents()[2]);
     }
 }
 

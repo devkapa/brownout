@@ -10434,8 +10434,91 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
         if !set.charge_caps(x0, bnd, &mut caps) {
             return None;
         }
+        let ties = set.branch_ties(bnd);
+        if !ties.is_empty() {
+            let (a, m, caps) = reduce_branch_ties(&a, n, &caps, &ties)?;
+            return rate_from_matrix(&a, m, &caps);
+        }
     }
     rate_from_matrix(&a, n, &caps)
+}
+
+/// FLOATSRC3 item 1: the matrix [`rate_from_matrix`] bounds, for a partition
+/// holding floating sources (`devices::floating_source`). Each source's branch
+/// row `V(pos) - V(neg) = E` and its unknown `x` (in `pos`'s and `neg`'s KCL
+/// rows, `+x` and `-x`) are not conductances, so the matrix as stamped is not
+/// diagonally dominant and gives no bound. The branch unknown carries no
+/// state: eliminated (adding `neg`'s row into `pos`'s and substituting `V(neg)
+/// = V(pos) - E`, whose `E` is input, not a mode), the network's modes are
+/// those of the conductance matrix with `pos` and `neg` merged into one node
+/// and `x`'s row and column dropped: the anchored twin's matrix, where the
+/// source's nets are one fixed node. Merging nodes of a conductance network
+/// is a conductance network (symmetric, weakly dominant: checked on the
+/// result by [`rate_from_matrix`]). A tie to a node the partition does not
+/// solve fixes the other end too: its row and column go, its conductances
+/// staying on the others' diagonals. Capacitances map with their nodes; one
+/// across a tie (both ends merged) has no mode. `None` where a branch unknown
+/// is not local or a capacitance reaches a fixed node through a tie.
+pub(crate) fn reduce_branch_ties(a: &[f64], n: usize, caps: &[(Option<usize>, Option<usize>, f64, f64)], ties: &[(Option<usize>, Option<usize>, Option<usize>)]) -> Option<(Vec<f64>, usize, Vec<(Option<usize>, Option<usize>, f64, f64)>)> {
+    // Union-find over the n local nodes and the fixed nodes (index n).
+    let mut up: Vec<usize> = (0..=n).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut dropped = vec![false; n];
+    for &(p, q, x) in ties {
+        let x = x.filter(|&x| x < n)?;
+        dropped[x] = true;
+        let (rp, rq) = (root(&mut up, p.filter(|&l| l < n).unwrap_or(n)), root(&mut up, q.filter(|&l| l < n).unwrap_or(n)));
+        if rp != rq {
+            // The fixed-node class stays its own root.
+            if rp == n { up[rq] = rp } else { up[rp] = rq }
+        }
+    }
+    let ground = root(&mut up, n);
+    let mut class = vec![None; n];
+    let mut m = 0usize;
+    let mut of_root = vec![None; n + 1];
+    for l in 0..n {
+        let r = root(&mut up, l);
+        if dropped[l] || r == ground {
+            continue;
+        }
+        class[l] = Some(*of_root[r].get_or_insert_with(|| {
+            m += 1;
+            m - 1
+        }));
+    }
+    let mut out = vec![0.0; m * m];
+    for r in 0..n {
+        let Some(cr) = class[r] else { continue };
+        for c in 0..n {
+            if let Some(cc) = class[c] {
+                out[cr * m + cc] += a[r * n + c];
+            }
+        }
+    }
+    let mut mapped = Vec::with_capacity(caps.len());
+    for &(p0, p1, c, esr) in caps {
+        let side = |p: Option<usize>| -> Result<Option<usize>, ()> {
+            match p {
+                None => Ok(None),
+                Some(l) if l < n && class[l].is_some() => Ok(class[l]),
+                // A local node merged into the fixed class, or a branch unknown.
+                Some(_) => Err(()),
+            }
+        };
+        let (Ok(q0), Ok(q1)) = (side(p0), side(p1)) else { return None };
+        if q0.is_some() && q0 == q1 {
+            continue;
+        }
+        mapped.push((q0, q1, c, esr));
+    }
+    Some((out, m, mapped))
 }
 
 /// [`fastest_rate_bound`]'s argument on the matrix itself: `a` the `n x n`

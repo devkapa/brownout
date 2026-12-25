@@ -2169,6 +2169,15 @@ impl KernelSet {
         ok
     }
 
+    /// FLOATSRC3 item 1: every floating source's tie as local indices
+    /// `(pos, neg, x)` (`None`: a node the partition does not solve), for the
+    /// rate bound's reduction (`stepped::fastest_rate_bound`): its branch row
+    /// ties `pos` to `neg`, and its branch unknown `x` carries no state.
+    pub(crate) fn branch_ties(&self, bnd: &Bnd) -> Vec<(Option<usize>, Option<usize>, Option<usize>)> {
+        use crate::devices::floating_source as fs;
+        self.floating_sources.iter().map(|p| (bnd.local(&p.pins[fs::POS]), bnd.local(&p.pins[fs::NEG]), bnd.local(&p.pins[fs::X]))).collect()
+    }
+
     /// Every dynamic device's charge topology (N8 item 3): `f(device, end,
     /// end)` per coupling, ends as local indices (`None`: a non-free node or
     /// the datum). N9 item 3: only a device whose charge about `x` is
