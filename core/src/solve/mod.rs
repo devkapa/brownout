@@ -7236,7 +7236,8 @@ impl PartitionSolver for PartitionedSolver {
         // is owed here through it; a kernel driven without the engine
         // could reach this with one owed, so it is sealed first (host
         // edits only, never the advance path).
-        let routed = self.floating_route(triples).into_owned();
+        // FLOATSRC6 (B): borrowed where nothing floats (no copy per edit).
+        let routed = self.floating_route(triples);
         let triples = &routed[..];
         self.seal_rail_slope();
         self.host_edit = true;
@@ -7287,7 +7288,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
-        let routed = self.floating_route(triples).into_owned();
+        let routed = self.floating_route(triples);
         self.source_params_at(&routed, now)
     }
 

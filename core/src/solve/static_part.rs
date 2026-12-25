@@ -152,6 +152,17 @@ struct StaticStamp {
 /// at `voltages`.
 #[cold]
 #[inline(never)]
+/// A kernel terminal's current in the source walk, kept out of line
+/// (FLOATSRC6 (B)): inlined, `KernelSet::terminal_current`'s dispatch over
+/// every family opens its blocks on each pass of the walk's term loop, so a
+/// new family (the floating source) cost a block per term on boards with no
+/// kernel at all (the SAP-1: 579480 terms over 4 s). The arm runs only for a
+/// kernel's terminal; the value is the same call's.
+#[inline(never)]
+fn kernel_term_current(set: &KernelSet, family: KernelFamily, index: u32, terminal: usize, voltages: &[f64]) -> f64 {
+    set.terminal_current(family, index, terminal, voltages)
+}
+
 fn stamp_element_current(stamp: &StaticStamp, voltages: &[f64]) -> f64 {
     let mut v = [0.0; crate::solve::MAX_ELEMENT_PINS];
     for (slot, &node) in v.iter_mut().zip(&stamp.pins) {
@@ -4569,7 +4580,7 @@ impl StaticPartitionSolver {
                         leaving = if plus { leaving + i } else { leaving - i };
                     }
                     Term::Kernel { family, index, terminal } => {
-                        leaving += self.kcl_kernels.terminal_current(family, index, terminal as usize, &self.voltages);
+                        leaving += kernel_term_current(&self.kcl_kernels, family, index, terminal as usize, &self.voltages);
                     }
                     Term::Shunt => {
                         leaving += NODE_RSHUNT_G * self.voltages[self.resolved[k].child_node];
