@@ -554,6 +554,53 @@ mod tests {
         assert_eq!(c2 - c1, 4.0, "stat 9 must grow by exactly 4 across one full period");
     }
 
+    /// NE555FULL1 (release blocker 43): the LIVEPOLL1 sweep's astable (RA =
+    /// 1 kohm, RB = 10 kohm, C = 1 / (ln2 (RA + 2 RB) f), ideal 5 V) runs
+    /// +1.0917 % slow against TI SLFS022K eq. (3), T = 0.693 (RA + 2 RB) C, at
+    /// every f. The reference here is this model's own closed form, not
+    /// classic: exact 1/3 and 2/3 thresholds (so t_high = (RA + RB) C ln 2),
+    /// zero delay (DELAY = 0 on an ne555), and the discharge through RB into
+    /// DIS_R_OHM in parallel with RA, whose Thevenin source V_th = vs k,
+    /// k = 10 / (RA + 10), lifts the discharge floor and lengthens t_low by
+    /// +2.29 %. The offset is the 10 ohm DIS on-resistance carrying RA's
+    /// 5 mA, nothing else. Checked closed-form and, at three frequencies
+    /// including 20 kHz, on a forced stepped partition.
+    #[test]
+    fn livepoll_sweep_period_is_the_models_closed_form_at_every_frequency() {
+        let (ra, rb) = (1000.0_f64, 10000.0_f64);
+        let k = DIS_R_OHM / (ra + DIS_R_OHM);
+        let rd = rb + ra * DIS_R_OHM / (ra + DIS_R_OHM);
+        let rel = |a: f64, b: f64| ((a - b) / b).abs();
+        // 1e-7 closed-form: the 1e-12 S node shunts (W0 point 2) the closed
+        // form drops are ~(RA + RB) 1e-12 = 1.1e-8 relative at this RB (the
+        // textbook test above, at 2 kohm, holds 1e-8).
+        for &(f, force_stepped, tol) in &[
+            (1.0, false, 1e-7), (10.0, false, 1e-7), (50.0, false, 1e-7), (100.0, false, 1e-7), (500.0, false, 1e-7),
+            (1000.0, false, 1e-7), (5000.0, false, 1e-7), (10000.0, false, 1e-7), (20000.0, false, 1e-7),
+            (50.0, true, 1e-4), (1000.0, true, 1e-4), (20000.0, true, 1e-4),
+        ] {
+            let c = 1.0 / (2.0_f64.ln() * (ra + 2.0 * rb) * f);
+            let t_high = (ra + rb) * c * 2.0_f64.ln();
+            let t_low = rd * c * ((2.0 - 3.0 * k) / (1.0 - 3.0 * k)).ln();
+            let period = t_high + t_low;
+            let mut engine = Engine::load(&astable_program(ra, rb, c, force_stepped)).unwrap();
+            engine.trace_enable(true);
+            engine.advance(5.0 / f).unwrap();
+            let trace = slot0_trace(&engine);
+            let rises: Vec<f64> = trace.iter().filter(|&&(_, v)| v == 1.0).map(|&(t, _)| t).collect();
+            let falls: Vec<f64> = trace.iter().filter(|&&(_, v)| v == 0.0).map(|&(t, _)| t).collect();
+            assert!(rises.len() >= 3 && falls.len() >= 3, "f={f}: rises={rises:?} falls={falls:?}");
+            let got = (rises[rises.len() - 1] - rises[0]) / (rises.len() - 1) as f64;
+            let got_high = falls[falls.len() - 1] - rises[falls.len() - 2];
+            println!(
+                "f={f} stepped={force_stepped} period_us={:.6} closed_form_us={:.6} ideal_us={:.6} vs_closed_form={:+.6}% vs_ideal={:+.4}% t_high_us={:.6} closed_high_us={:.6}",
+                got * 1e6, period * 1e6, 1e6 / f, (got / period - 1.0) * 100.0, (got * f - 1.0) * 100.0, got_high * 1e6, t_high * 1e6
+            );
+            assert!(rel(got, period) < tol, "f={f} stepped={force_stepped}: period {got}, closed form {period}");
+            assert!(rel(got_high, t_high) < tol, "f={f} stepped={force_stepped}: t_high {got_high}, closed form {t_high}");
+        }
+    }
+
     // ---- item 5: the RST watch releases reset at the RC crossing ----------
 
     #[test]
