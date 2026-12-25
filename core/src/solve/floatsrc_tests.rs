@@ -411,3 +411,41 @@ fn f10_bat_stepped_a_floating_source_charging_a_capacitor_from_a_cells_rail_is_b
         // charge, is 1.4e-3 relative off: FLOATSRC3 NOTES, open item.
     }
 }
+
+// ---- FLOATSRC3 item 4: the island read-out ----
+
+#[test]
+fn islands_name_each_nodes_reference() {
+    // Island 0: V1 (1 -> 0) and R 1 - 2. Island 3: V2 (4 -> 3, its return
+    // anchored by the compiler's section anchor at 3) and R 4 - 3; node 5
+    // joins it through R 5 - 4. Node 6 is on no record: its own island.
+    let anchor = dev(kinds::SECTION_ANCHOR, 5, &[3], vec![], vec![]);
+    let p = program(7, vec![vsrc(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), vsrc(2, 4, 3, 3.0), resistor(3, 4, 3, 1000.0), resistor(4, 5, 4, 1000.0), anchor]);
+    let e = Engine::load(&p).unwrap();
+    assert_eq!(e.islands(), &[0, 0, 0, 3, 3, 3, 6]);
+    // The anchor, not the lowest node, names an island: anchored at 4 instead.
+    let anchor4 = dev(kinds::SECTION_ANCHOR, 5, &[4], vec![], vec![]);
+    let p4 = program(7, vec![vsrc(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), vsrc(2, 4, 3, 3.0), resistor(3, 4, 3, 1000.0), resistor(4, 5, 4, 1000.0), anchor4]);
+    assert_eq!(crate::engine::island_ids(&p4), vec![0, 0, 0, 4, 4, 4, 6]);
+}
+
+#[test]
+fn islands_keep_galvanically_isolated_sides_apart() {
+    // An opto's LED (1, 0) and transistor (3, 4, 5) sides, and a coupled
+    // inductor's windings (2, 0) and (6, 7), are islands of their own; no
+    // anchors, so each isolated island is named by its lowest node.
+    let opto = dev(kinds::OPTO_NPN, 0, &[1, 0, 3, 4, 5], vec![0.0; crate::devices::opto::param::COUNT], vec![]);
+    let coupled = dev(kinds::COUPLED_INDUCTOR, 1, &[2, 0, 6, 7], vec![1e-3, 1e-3, 0.9, 0.1, 0.1], vec![]);
+    let p = program(8, vec![opto, coupled]);
+    assert_eq!(crate::engine::island_ids(&p), vec![0, 0, 0, 3, 3, 3, 6, 6]);
+}
+
+#[test]
+fn a_floating_source_joins_its_terminals_into_one_island() {
+    // F7's loop: the floating source (3 -> 2) shares the datum's island; its
+    // internal nodes (`w`, the branch unknown) are not program nodes.
+    let p = program(4, vec![vsrc(0, 1, 0, 5.0), resistor(1, 1, 2, 1000.0), vsrc(2, 3, 2, 3.0), resistor(3, 3, 0, 1000.0)]);
+    let e = Engine::load(&p).unwrap();
+    assert_eq!(e.islands(), &[0, 0, 0, 0]);
+    assert_eq!(e.voltages().len(), 4);
+}
