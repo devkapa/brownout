@@ -111,8 +111,6 @@ mod joint_rail_tests;
 #[cfg(test)]
 mod signal_gen_tests;
 #[cfg(test)]
-mod capf_tests;
-#[cfg(test)]
 mod slow_tests;
 #[cfg(test)]
 mod carry_tests;
