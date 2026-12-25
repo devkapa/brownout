@@ -100,6 +100,7 @@
     "test:core-suites": "vitest run -c vitest.core-suites.config.ts",
     "test:core-notyet": "vitest run -c vitest.core-notyet.config.ts",
     "test:core-frames": "tsx scripts/core-frames-gate.ts",
+    "test:core-closedform": "vitest run -c vitest.core-closedform.config.ts",
     "classification:totals": "tsx scripts/classification-totals.ts",
     "ngspice:reference": "tsx scripts/ngspice-reference.ts",
     "census:declines": "tsx scripts/decline-census.ts",
