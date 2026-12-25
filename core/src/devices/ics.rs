@@ -840,11 +840,13 @@ impl IcEvaluator {
     /// (`(driver, committed, pending (target, due))`), with the timers the
     /// state needs (an EEPROM write in flight). An EEPROM carried from
     /// another image starts afresh, drivers included, as classic's does. A
-    /// record whose counts do not fit the IC is `Err`.
+    /// record whose counts do not fit the IC is `Err`. EDGELOAD2: also the
+    /// ICs seeded, which the load's first settle pass leaves out
+    /// (`Kernel::settle_carried`).
     #[allow(clippy::type_complexity)]
-    pub fn carry_seed(&mut self, block: &[f64]) -> Result<(Vec<(DriverId, Option<Mode>, Option<(Mode, f64)>)>, Vec<(DeviceId, f64, u64)>), String> {
+    pub fn carry_seed(&mut self, block: &[f64]) -> Result<(Vec<(DriverId, Option<Mode>, Option<(Mode, f64)>)>, Vec<(DeviceId, f64, u64)>, Vec<DeviceId>), String> {
         use crate::carry;
-        let (mut drivers, mut timers) = (Vec::new(), Vec::new());
+        let (mut drivers, mut timers, mut seeded) = (Vec::new(), Vec::new(), Vec::new());
         for r in carry::records(block)? {
             // A board carried onto the same program comes back whole (the
             // host maps it onto the same id, kind and hex); onto other
@@ -920,6 +922,7 @@ impl IcEvaluator {
             }
             entry.last_reads = seed.reads;
             entry.family_slots.copy_from_slice(seed.slots);
+            seeded.push(DeviceId(entry.device_index as u32));
             // EDGELOAD1: a carried chip keeps its carried edge history, so an
             // edge the reload makes against it is real. (One carried while
             // unpowered takes its levels again at the reload's first live
@@ -937,7 +940,7 @@ impl IcEvaluator {
             }
             drivers.extend(entry.output_drivers.iter().zip(seed.drivers).map(|(&id, (committed, pending))| (id, committed, pending)));
         }
-        Ok((drivers, timers))
+        Ok((drivers, timers, seeded))
     }
 
     pub fn reader_ids(&self) -> Vec<DeviceId> {

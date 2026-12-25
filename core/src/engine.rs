@@ -1357,9 +1357,11 @@ impl Engine {
         // like `solve::ic_tests`'s own `IcHarness` build order (that
         // module's own doc comment).
         let mut ic_evaluator = ics::register(&mut kernel, program);
+        let mut carried_readers = Vec::new();
         if !program.carry.is_empty() {
             // W2c: carried IC state, drivers and timers, before the settle.
-            let (drivers, timers) = ic_evaluator.carry_seed(&program.carry).map_err(BoError::malformed)?;
+            let (drivers, timers, seeded) = ic_evaluator.carry_seed(&program.carry).map_err(BoError::malformed)?;
+            carried_readers = seeded;
             for (id, committed, pending) in drivers {
                 kernel.seed_driver(id, committed, pending);
             }
@@ -1386,7 +1388,7 @@ impl Engine {
             Some(audio) => kernel.set_evaluator(Box::new(WithTelemetry { inner: evaluator, audio: Box::new(audio) }) as Box<dyn DeviceEvaluator>),
             None => kernel.set_evaluator(evaluator),
         }
-        kernel.settle(program.options.start_time, &all_partitions, &all_readers).map_err(map_kernel_error)?;
+        kernel.settle_carried(program.options.start_time, &all_partitions, &all_readers, &carried_readers).map_err(map_kernel_error)?;
         // Move coalescing starts after the load instant (Rails point 3): the
         // load acts on every move, so switching it off from here on is the
         // build without it, bit for bit. On by default

@@ -2702,8 +2702,24 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
     /// ([`Self::latch_owns_livelock`]) and leaves the answer for
     /// [`take_latched_livelock`]; the error is the same either way.
     pub fn settle(&mut self, now: f64, all_partitions: &[PartitionId], all_readers: &[DeviceId]) -> Result<(), KernelError> {
+        self.settle_carried(now, all_partitions, all_readers, &[])
+    }
+
+    /// [`Self::settle`] for a reload (W2c): `carried` are the readers seeded
+    /// from a carry, whose drivers hold carried levels and transitions in
+    /// flight. EDGELOAD2: the first frozen pass evaluates its readers before
+    /// any solve, every partition node still at zero (BATRAIL5, in
+    /// [`Self::run_settle_pass`]). A fresh reader's request there is zeroed
+    /// and taken back at the next pass; a carried driver's keeps its real
+    /// delay (classic's seed solve), so a request read off those zeros
+    /// re-timed the transition it carried (the 189's `/o3`, due 5 ns late
+    /// after a reload 5 ns past a clock rise) and overwrote the carried last
+    /// reads. Classic seed-solves the carried levels before any IC reads
+    /// them: here the carried readers sit out the first pass, whose resolve
+    /// is that seed solve, and read from the second on.
+    pub fn settle_carried(&mut self, now: f64, all_partitions: &[PartitionId], all_readers: &[DeviceId], carried: &[DeviceId]) -> Result<(), KernelError> {
         LATCHED_LIVELOCK.with(|l| l.set(false));
-        let result = self.settle_steps(now, all_partitions, all_readers);
+        let result = self.settle_steps(now, all_partitions, all_readers, carried);
         if matches!(result, Err(KernelError::Livelock { .. })) && self.latch_owns_livelock(all_partitions, all_readers) {
             LATCHED_LIVELOCK.with(|l| l.set(true));
         }
@@ -2724,9 +2740,16 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
         free.len() < all_readers.len() && self.run_to_fixed_point(all_partitions, &free, false, true).is_ok()
     }
 
-    fn settle_steps(&mut self, now: f64, all_partitions: &[PartitionId], all_readers: &[DeviceId]) -> Result<(), KernelError> {
+    fn settle_steps(&mut self, now: f64, all_partitions: &[PartitionId], all_readers: &[DeviceId], carried: &[DeviceId]) -> Result<(), KernelError> {
         self.time = now;
-        self.run_to_fixed_point(all_partitions, all_readers, false, true)?;
+        if carried.is_empty() {
+            self.run_to_fixed_point(all_partitions, all_readers, false, true)?;
+        } else {
+            let fresh: Vec<DeviceId> = all_readers.iter().copied().filter(|r| !carried.contains(r)).collect();
+            let mut resolve_all_once = true;
+            self.run_settle_pass(all_partitions, &fresh, false, &mut resolve_all_once)?;
+            self.run_to_fixed_point(all_partitions, all_readers, false, false)?;
+        }
 
         let mut edge_pass_dirty: Vec<PartitionId> = Vec::new();
         for &reader in all_readers {
