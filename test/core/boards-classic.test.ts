@@ -322,40 +322,81 @@ describe("MCU board interrupts and ADC on the core vs classic", () => {
     return frames.map((f) => nets.reduce((v, net, bit) => v | ((f.netV[net]! > 2.5 ? 1 : 0) << bit), 0));
   }
 
-  /** Core frame `k` against classic frame `k + 1`, where both held their sample over the frame before. */
-  function worstLsb(run: Run): { worst: number; compared: number; where: string } {
+  /**
+   * AVCC1 (release blocker 61): the core reads against the board's own AVCC, its 5 V rail above GND (a USB Uno's sits
+   * near 4.98 V under its idle draw), classic against avr8js's constant 5.0 V. ATmega328/P (Atmel-42735B) section 28.7
+   * p.315: ADC = floor(VIN * 1024 / VREF), clamped to 1023; REFS 01 (analogRead's DEFAULT) is AVCC, Table 28-3 p.316.
+   * The formula is evaluated on the core's own frame volts (A0 and the rail, above GND); the rail must hold still to
+   * 1 uV over the frames compared, so its frame value is the one at the sample-and-hold instant. A sample shown over
+   * frames k - 1 and k was taken by the end of frame k - 1, and no earlier than 14 frames (1.4 ms, H = 0.1 ms) before
+   * that: adc_bits's loop is one conversion (13 ADC clocks of 8 us, ~0.1 ms) plus delay(1), so the latest sample
+   * shown is under 1.4 ms old. With A0 still or rising it lies between the formula on frame k - 15's A0 and on frame
+   * k - 1's: exactly the formula for a still A0.
+   * Which sample a frame holds, and when it changes, is still classic's: core frame `k` against classic frame `k + 1`,
+   * where both held their sample over the frame before, each read back to volts against its own reference
+   * (count * VREF / 1024) and agreeing within one LSB of classic's 5.0 V (the bound the classic-only test held).
+   */
+  function againstAvcc(run: Run): { compared: number; worstV: number; whereV: string; misses: string[] } {
     const core = samples(run, run.core);
     const classic = samples(run, run.classic);
-    let worst = 0;
-    let compared = 0;
-    let where = "";
+    const net = (p: string) => run.core0.getNetIdForPin("U1", p)!;
+    const [a0, v5, gnd] = [net("a0"), net("5v"), net("gnd")];
+    const avcc = (k: number) => run.core[k]!.netV[v5]! - run.core[k]!.netV[gnd]!;
+    let [compared, worstV, whereV] = [0, 0, ""];
+    const misses: string[] = [];
     for (let k = 20; k + 1 < core.length; k++) {
       if (core[k] !== core[k - 1] || classic[k + 1] !== classic[k]) continue;
       compared++;
-      const d = Math.abs(core[k]! - classic[k + 1]!);
-      if (d > worst) [worst, where] = [d, `step ${k}: core ${core[k]} classic ${classic[k + 1]}`];
+      expect(Math.abs(avcc(k) - avcc(k - 1)), `rail still over frame ${k}`).toBeLessThan(1e-6);
+      const formula = (j: number) => Math.min(1023, Math.floor(((run.core[j]!.netV[a0]! - run.core[j]!.netV[gnd]!) * 1024) / avcc(j)));
+      const [lo, hi] = [formula(k - 15), formula(k - 1)];
+      if ((core[k]! < lo || core[k]! > hi) && misses.length < 5) misses.push(`frame ${k}: core ${core[k]} formula ${lo}..${hi}`);
+      const d = Math.abs((core[k]! * avcc(k)) / 1024 - (classic[k + 1]! * 5) / 1024);
+      if (d > worstV) [worstV, whereV] = [d, `step ${k}: core ${core[k]} on ${avcc(k)} V, classic ${classic[k + 1]} on 5 V`];
     }
-    return { worst, compared, where };
+    return { compared, worstV, whereV, misses };
   }
 
   for (const kind of ["arduino_uno", "arduino_nano"] as Board[]) {
-    it(`${kind}: analogRead of a 10k/22k divider matches classic within 1 LSB`, () => {
+    it(`${kind}: analogRead of a 10k/22k divider reads against the board's own AVCC, its samples classic's`, () => {
       const parts = [resistor("RA", 10000), resistor("RB", 22000)];
       const wires = [wire("U1", "5v", "RA", "a"), wire("RA", "b", "U1", "a0"), wire("U1", "a0", "RB", "a"), wire("RB", "b", "U1", "gnd")];
       const run = runBoth(boardCircuit(kind, hexOf("adc_bits"), parts, wires), 400);
-      const { worst, compared, where } = worstLsb(run);
+      const { compared, worstV, whereV, misses } = againstAvcc(run);
       expect(compared).toBeGreaterThan(300);
-      expect(worst, where).toBeLessThanOrEqual(1);
-      expect(samples(run, run.core).at(-1)).toBeGreaterThan(600);
+      expect(misses, "the datasheet formula on the core's AVCC").toEqual([]);
+      expect(worstV, whereV).toBeLessThanOrEqual(5 / 1024);
+      // The divider's ratio, 22/32 of the rail whatever it is: floor(0.6875 * 1024) = 704 (one under at the boundary).
+      expect([703, 704]).toContain(samples(run, run.core).at(-1));
     });
 
-    it(`${kind}: analogRead of an RC charging node (100k into 10 uF) matches classic within 1 LSB`, () => {
+    it(`${kind}: analogRead of a divider of a rail sagging under a 47 ohm load reads ratiometrically (AVCC1)`, () => {
+      // The rail (USB through the board's path, under its idle draw and 47 ohm) sits measurably below 5 V; A0 on a
+      // 10k/15k divider of it reads floor(15/25 * 1024) = 614 whatever the rail (section 28.7 p.315, VREF = AVCC),
+      // where a fixed 5.0 V reference reads A0's volts over 5.0 (610 at 4.97 V).
+      const parts = [resistor("RL", 47), resistor("RA", 10000), resistor("RB", 15000)];
+      const wires = [wire("U1", "5v", "RL", "a"), wire("RL", "b", "U1", "gnd"), wire("U1", "5v", "RA", "a"), wire("RA", "b", "U1", "a0"), wire("U1", "a0", "RB", "a"), wire("RB", "b", "U1", "gnd")];
+      const run = runBoth(boardCircuit(kind, hexOf("adc_bits"), parts, wires), 400);
+      const net = (p: string) => run.core0.getNetIdForPin("U1", p)!;
+      const last = run.core.at(-1)!;
+      const rail = last.netV[net("5v")]! - last.netV[net("gnd")]!;
+      expect(rail, "the rail sags measurably under the load").toBeLessThan(4.97);
+      const s = samples(run, run.core);
+      expect(s.slice(100), `rail ${rail} V`).toEqual(s.slice(100).map(() => Math.floor((15 / 25) * 1024)));
+      const { compared, worstV, whereV, misses } = againstAvcc(run);
+      expect(compared).toBeGreaterThan(300);
+      expect(misses).toEqual([]);
+      expect(worstV, whereV).toBeLessThanOrEqual(5 / 1024);
+    });
+
+    it(`${kind}: analogRead of an RC charging node (100k into 10 uF) reads against the board's own AVCC, its samples classic's`, () => {
       const parts = [resistor("RC", 100000), capacitor("C1", 10e-6)];
       const wires = [wire("U1", "5v", "RC", "a"), wire("RC", "b", "U1", "a0"), wire("U1", "a0", "C1", "a"), wire("C1", "b", "U1", "gnd")];
       const run = runBoth(boardCircuit(kind, hexOf("adc_bits"), parts, wires), 2000);
-      const { worst, compared, where } = worstLsb(run);
+      const { compared, worstV, whereV, misses } = againstAvcc(run);
       expect(compared).toBeGreaterThan(1000);
-      expect(worst, where).toBeLessThanOrEqual(1);
+      expect(misses, "the datasheet formula on the core's AVCC, between the frames around the sample").toEqual([]);
+      expect(worstV, whereV).toBeLessThanOrEqual(5 / 1024);
       const s = samples(run, run.core);
       expect(s.at(-1)! - s[50]!).toBeGreaterThan(100);
     });
