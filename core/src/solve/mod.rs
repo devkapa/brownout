@@ -111,6 +111,10 @@ mod joint_rail_tests;
 #[cfg(test)]
 mod signal_gen_tests;
 #[cfg(test)]
+mod floatsrc_tests;
+#[cfg(test)]
+mod floatsrc_f8_tests;
+#[cfg(test)]
 mod capf_tests;
 #[cfg(test)]
 mod slow_tests;
@@ -3999,6 +4003,10 @@ pub struct PartitionedSolver {
     /// equivalent, `(record, series resistor, sign)`: the record's `elementI`
     /// is `sign` times the resistor's current (`partition::Thevenin`).
     thevenin: crate::shared::Shared<[(usize, usize, f64)]>,
+    /// FLOATSRC2: each floating ideal source rewritten to its kernel,
+    /// `(record, copy)`: a live edit of the record is its copy's
+    /// (`partition::expand_floating_sources`).
+    floating: crate::shared::Shared<[(usize, usize)]>,
     /// Per dynamic partition, by global index (`DynOut::default()` for the
     /// rest): what it publishes.
     dyn_out: crate::shared::Shared<[DynOut]>,
@@ -4289,9 +4297,25 @@ impl PartitionedSolver {
 }
 
 impl PartitionedSolver {
+    /// FLOATSRC2: `triples` with each floating record's index replaced by
+    /// its copy's, which holds the source's live value.
+    fn floating_route<'a>(&self, triples: &'a [(usize, usize, f64)]) -> std::borrow::Cow<'a, [(usize, usize, f64)]> {
+        if self.floating.is_empty() {
+            return std::borrow::Cow::Borrowed(triples);
+        }
+        std::borrow::Cow::Owned(triples.iter().map(|&(d, p, v)| (self.floating.iter().find(|f| f.0 == d).map_or(d, |f| f.1), p, v)).collect())
+    }
+
     pub fn build(program: &Program) -> Result<Self, BoError> {
         #[cfg(test)]
         curvature::hook::clear();
+        // FLOATSRC2: a floating ideal source runs as its branch-unknown
+        // kernel, its value fixed on a node of its own.
+        let floating_expanded = partition::expand_floating_sources(program)?;
+        let (program, floating) = match floating_expanded.as_ref() {
+            Some((p, pairs)) => (p, pairs.clone()),
+            None => (program, Vec::new()),
+        };
         // W1h H3b: a moving Norton drive runs as its Thevenin equivalent.
         let expanded = partition::expand_moving_drives(program)?;
         let (program, thevenin) = match expanded.as_ref() {
@@ -4665,6 +4689,7 @@ impl PartitionedSolver {
             i_hint: f64::INFINITY,
             derived_devices: derived_devices.into(),
             thevenin: thevenin.into(),
+            floating: floating.into(),
             dyn_out: dyn_out.into(),
             cf_parts: cf_parts.into(),
             stepped_parts: stepped_parts.into(),
@@ -7151,6 +7176,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn validate_params(&self, triples: &[(usize, usize, f64)]) -> Result<(), String> {
+        let triples = &*self.floating_route(triples);
         for &(device_index, param_index, value) in triples {
             if !value.is_finite() {
                 return Err(format!("device {device_index} param {param_index}: value {value} is not finite"));
@@ -7189,6 +7215,8 @@ impl PartitionSolver for PartitionedSolver {
         // is owed here through it; a kernel driven without the engine
         // could reach this with one owed, so it is sealed first (host
         // edits only, never the advance path).
+        let routed = self.floating_route(triples).into_owned();
+        let triples = &routed[..];
         self.seal_rail_slope();
         self.host_edit = true;
         let mut touched = BTreeSet::new();
@@ -7230,6 +7258,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn param_value(&self, device_index: usize, param_index: usize) -> Option<f64> {
+        let device_index = self.floating.iter().find(|f| f.0 == device_index).map_or(device_index, |f| f.1);
         if self.device_kinds.get(device_index) == Some(&kinds::VOLTAGE_SOURCE) {
             return (param_index == 0).then(|| self.wave.constant[device_index]);
         }
@@ -7237,7 +7266,8 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
-        self.source_params_at(triples, now)
+        let routed = self.floating_route(triples).into_owned();
+        self.source_params_at(&routed, now)
     }
 
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
@@ -9296,6 +9326,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.i_hint, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.derived_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.thevenin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.floating, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dyn_out, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cf_parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stepped_parts, w); }

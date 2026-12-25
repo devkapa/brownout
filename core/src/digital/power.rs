@@ -482,13 +482,15 @@ pub fn r_out_curve(ic: &IcRecord) -> SupplyCurve {
 /// whether or not the *other* threshold happened to be fixed.
 ///
 /// An MCU board's record sets `cmos_ratio` (W4AVR-8), so its test is asked
-/// only inside that branch: classic `_sampleArduinoInputs` reads the ABSOLUTE
-/// pin volts against `0.6 * (v(5v) - v(gnd))`, one threshold (no dead band);
-/// the levels read `v - v_gnd`, so it is carried relative to gnd.
-fn thresholds_for(ic: &IcRecord, vs: f64, v_gnd: f64) -> (f64, f64) {
+/// only inside that branch: one threshold (no dead band), `0.6 * (v(5v) -
+/// v(gnd))`, against the pin's volts above the board's own GND, as the levels
+/// read `v - v_gnd` (classic `_visitBoardPins` since 411c2a3c, FLOATSRC4 item
+/// 1). It used to be the absolute pin volts, `0.6 * vs - v_gnd` here: right
+/// only for a board whose GND is the circuit's reference.
+fn thresholds_for(ic: &IcRecord, vs: f64, _v_gnd: f64) -> (f64, f64) {
     if ic.cmos_ratio {
         if is_board(ic) {
-            let vth = 0.6 * vs - v_gnd;
+            let vth = 0.6 * vs;
             return (vth, vth);
         }
         return (f64::max(0.2, 0.3 * vs), f64::max(0.4, 0.7 * vs));
@@ -581,6 +583,24 @@ mod tests {
                     assert!((dg - fd).abs() <= 1e-6 * want, "io_max {io_max:?} vs {vs}: slope {dg} against {fd}");
                 }
             }
+        }
+    }
+
+    /// FLOATSRC4 item 1: a board reads its pins against its own GND (classic
+    /// `_visitBoardPins`, 411c2a3c). The levels compare `v - v_gnd` with these
+    /// thresholds, so they are `0.6 * vs` wherever the GND sits: a board
+    /// lifted 3 V reads a pin at its own GND (3 V absolute) low, where the old
+    /// `0.6 * vs - v_gnd` (0 V) read it high.
+    #[cfg(feature = "avr")]
+    #[test]
+    fn a_boards_read_level_stands_on_its_own_gnd() {
+        let ic = IcRecord { kind: crate::kinds::ARDUINO_UNO, cmos_ratio: true, plain: false, vcc_min: 2.7, vcc_max: 5.5, ..base_ic() };
+        for v_gnd in [0.0, 3.0, -3.0, 0.25] {
+            let p = ic_power(&ic, v_gnd + 5.0, v_gnd);
+            let vth = 0.6 * ((v_gnd + 5.0) - v_gnd);
+            assert_eq!((p.vil, p.vih), (vth, vth), "GND at {v_gnd} V");
+            // A pin at the board's own GND is low, one at its 5V high.
+            assert!(v_gnd - p.v_gnd < p.vil && (v_gnd + 5.0) - p.v_gnd >= p.vih, "GND at {v_gnd} V");
         }
     }
 

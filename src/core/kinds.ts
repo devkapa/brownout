@@ -501,6 +501,18 @@ export const CORE_KIND_CODES = {
   speaker: 127,
 } as const;
 
+/**
+ * FLOATSRC2: kind codes the core uses on its own and never reads from a
+ * program (core/src/kinds.rs `FLOATING_SOURCE`, refused by the program reader
+ * as `-2`): reserved here so no compiled kind takes them. `floating_source`
+ * is the core's rewrite of an ideal source neither of whose terminals reaches
+ * the datum (core/src/partition.rs `expand_floating_sources`); the compiler
+ * emits the source as given.
+ */
+export const CORE_INTERNAL_KIND_CODES = {
+  floating_source: 129,
+} as const;
+
 export type CoreKindCodeName = keyof typeof CORE_KIND_CODES;
 
 /** A kind's record shape, mirroring core/src/kinds.rs `KindShape`. */
