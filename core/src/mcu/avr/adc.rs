@@ -27,6 +27,12 @@ const MUX5: u8 = 0x8;
 const REFS_MASK: u8 = 0x3;
 const REFS_SHIFT: u8 = 6;
 
+/// VBG, the bandgap reference: 1.1 V typical (min 1.0, max 1.2; Atmel-42735B
+/// Table 32-7 p.370, at VCC = 2.7 V, TA = 25 C). The internal 1.1 V
+/// reference (REFS 11) and the 1.1V (VBG) input (MUX 1110, Table 28-4
+/// p.317) are this typical value (release blocker 46's running list).
+pub const VBG_TYPICAL: f64 = 1.1;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MuxInput {
     SingleEnded(usize),
@@ -39,7 +45,7 @@ fn mux_channel(ch: u8) -> MuxInput {
     match ch {
         0..=7 => MuxInput::SingleEnded(ch as usize),
         8 => MuxInput::Temperature,
-        14 => MuxInput::Constant(1.1),
+        14 => MuxInput::Constant(VBG_TYPICAL),
         _ => MuxInput::Constant(0.0),
     }
 }
@@ -63,8 +69,15 @@ pub struct AdcSample {
 pub struct Adc {
     /// `channelValues`: volts per channel; unset channels read 0.
     pub channel_values: [f64; NUM_CHANNELS],
+    /// AVCC and AREF, volts: avr8js's constant 5.0 until a host gives the
+    /// board's own (AVCC1, release blocker 61: `set_adc_reference`, at each
+    /// conversion's sample-and-hold instant).
     pub avcc: f64,
     pub aref: f64,
+    /// AVCC1: whether the host wires AREF to a net (`set_adc_reference`
+    /// with `Some`). Unwired, AREF is the board's AREF capacitor alone
+    /// (`adc_take_sample`).
+    pub aref_wired: bool,
     pub converting: bool,
     pub conversion_cycles: i64,
     pub interrupt: Interrupt,
@@ -84,6 +97,7 @@ impl Adc {
             channel_values: [0.0; NUM_CHANNELS],
             avcc: 5.0,
             aref: 5.0,
+            aref_wired: false,
             converting: false,
             conversion_cycles: 25,
             interrupt: Interrupt {
@@ -128,7 +142,7 @@ impl Cpu {
         match (self.data[ADMUX] >> REFS_SHIFT) & REFS_MASK {
             0 => adc.aref,
             1 | 2 => adc.avcc,
-            _ => 1.1,
+            _ => VBG_TYPICAL,
         }
     }
 
@@ -142,7 +156,12 @@ impl Cpu {
             self.p.adc_reads.push(input);
         }
         let cycles = self.adc_sample_cycles();
-        if let (true, MuxInput::SingleEnded(_)) = (self.p.adc.as_ref().unwrap().defer, input) {
+        // AVCC1 (release blocker 61): every input waits for its
+        // sample-and-hold instant, the 1.1 V bandgap and the temperature
+        // sensor too: the reference (AVCC on most sketches) is the board's
+        // own at that instant, so a bandgap read against AVCC (a sketch
+        // measuring its supply) reads the supply it has then.
+        if self.p.adc.as_ref().unwrap().defer {
             let adc = self.p.adc.as_ref().unwrap();
             let p = self.adc_prescaler() as u64;
             let start = adc.enabled_at + (self.cycles.saturating_sub(adc.enabled_at) / p + 1) * p;
@@ -167,6 +186,20 @@ impl Cpu {
     pub fn adc_take_sample(&mut self) {
         let Some(s) = self.p.adc.as_mut().and_then(|a| a.sample.take()) else { return };
         let result = self.adc_result(s.input);
+        // AVCC1: with an internal reference selected (REFS 01, 10 read as
+        // AVCC, or 11) the AREF pin carries VREF (Atmel-42735B section
+        // 28.5.2 p.311: "In either case, the external AREF pin is directly
+        // connected to the ADC"; Table 28-3 p.316: "with external capacitor
+        // at AREF pin"), so an unwired AREF's capacitor (the Uno's and the
+        // Nano's 100 nF on AREF) holds it. REFS 00 turns the internal
+        // reference off ("AREF, Internal Vref turned off"), leaving that
+        // charge as VREF; leakage is not modelled (the datasheet gives no
+        // AREF leakage figure).
+        let refs = (self.data[ADMUX] >> REFS_SHIFT) & REFS_MASK;
+        if refs != 0 && !self.p.adc.as_ref().unwrap().aref_wired {
+            let v = self.adc_reference_voltage();
+            self.p.adc.as_mut().unwrap().aref = v;
+        }
         self.add_clock_event_arg(EV_ADC_READ, result, s.done.saturating_sub(self.cycles) as i64);
     }
 
@@ -232,6 +265,23 @@ impl Cpu {
         false
     }
 
+    /// AVCC1 (release blocker 61), host side: the board's AVCC (its 5 V
+    /// rail above its GND: AVCC ties to the rail on the Uno and the Nano)
+    /// and AREF (`Some` when AREF is wired to a net, its volts; `None`
+    /// leaves the AREF capacitor's charge), given at a conversion's
+    /// sample-and-hold instant. VREF per REFS (Atmel-42735B Table 28-3
+    /// p.316) is `adc_reference_voltage`; ADC = VIN * 1024 / VREF (section
+    /// 28.7 p.315), floored and held to 0x3FF.
+    pub fn set_adc_reference(&mut self, avcc: f64, aref: Option<f64>) {
+        if let Some(adc) = self.p.adc.as_mut() {
+            adc.avcc = avcc;
+            adc.aref_wired = aref.is_some();
+            if let Some(v) = aref {
+                adc.aref = v;
+            }
+        }
+    }
+
     /// Host side: `adc.channelValues[channel] = volts` (what
     /// `ArduinoMcu.setAnalogVolts` does after clamping).
     pub fn set_adc_channel(&mut self, channel: usize, volts: f64) {
@@ -274,6 +324,7 @@ impl crate::snapshot::HeapBytes for Adc {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.channel_values, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.avcc, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.aref, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.aref_wired, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.converting, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.conversion_cycles, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.interrupt, w); }

@@ -930,3 +930,89 @@ fn unoidle1_an_empty_hex_uno_keeps_its_pins_high_z_and_draws_its_idle_current() 
         assert!((i[2].abs() - 0.045).abs() <= 1e-9, "t {t}: supply current {} A", i[2]);
     }
 }
+
+// AVCC1 (release blocker 61): the ADC reads against the board's own AVCC.
+// ATmega328/P (Atmel-42735B-ATmega328/P_Datasheet_Complete-11/2016) section
+// 28.7 p.315: ADC = VIN * 1024 / VREF; Table 28-3 p.316: REFS 01 is AVCC,
+// which the Uno ties to its 5 V rail. adc_bits.ino (`analogRead(A0)` every
+// 1 ms; REFS 01, A0) shows the 10 bits on D2-D11.
+
+const ADC_BITS: &str = include_str!("../../../../test/sim/engine/__fixtures__/adc_bits.hex");
+
+/// The count adc_bits shows: D2..D11 (nodes 4..13 in `uno`), bit k on D(2+k),
+/// HIGH above half the rail (node 1).
+fn adc_bits_shown(e: &Engine) -> u32 {
+    let v = e.voltages();
+    let rail = v[1] - v[0];
+    (0..10).fold(0, |m, k| m | (u32::from(v[4 + k] - v[0] > rail / 2.0) << k))
+}
+
+/// A0 (node 16) on a 10k/10k divider of the board's 5 V (node 1); with
+/// `uno`'s 1 Mohm from A0 to ground the ratio is (10k || 1M) / (10k + 10k || 1M),
+/// whatever the rail: the datasheet's count is floor(ratio * 1024) = 509.
+fn ratiometric_count() -> u32 {
+    let rp: f64 = 1.0 / (1.0 / 1e4 + 1.0 / 1e6);
+    ((rp / (1e4 + rp)) * 1024.0).floor() as u32
+}
+
+fn with_rail_divider(mut p: Program) -> Program {
+    p.devices.push(dev(kinds::RESISTOR, 40, &[1, 16], vec![1e4]));
+    p.devices.push(dev(kinds::RESISTOR, 41, &[16, 0], vec![1e4]));
+    p
+}
+
+/// The Uno's 5 V fed from a 5 V source through 2 ohm with a 50 ohm load on
+/// the rail beside the board's own idle draw sits near 4.73 V; a divider of
+/// that rail on A0 reads the ratiometric count (509), not A0's volts over a
+/// fixed 5.0 V (481, what both engines read before AVCC1).
+#[test]
+fn avcc1_analog_read_of_a_sagging_rail_divider_reads_against_the_rail() {
+    assert_eq!(ratiometric_count(), 509);
+    let mut p = with_rail_divider(uno(ADC_BITS));
+    p.devices[2] = dev(kinds::VOLTAGE_SOURCE, 2, &[23, 0], vec![5.0]);
+    p.devices.push(dev(kinds::RESISTOR, 42, &[23, 1], vec![2.0]));
+    p.devices.push(dev(kinds::RESISTOR, 43, &[1, 0], vec![50.0]));
+    p.node_count = 24;
+    let mut e = Engine::load(&p).unwrap();
+    for t in [0.15, 0.2, 0.25] {
+        e.advance(t).unwrap();
+        let v = e.voltages();
+        let (rail, a0) = (v[1] - v[0], v[16] - v[0]);
+        assert!(rail < 4.8 && rail > 4.6, "the rail sags measurably: {rail}");
+        let fixed = (a0 * 1024.0 / 5.0).floor() as u32;
+        assert_eq!(adc_bits_shown(&e), ratiometric_count(), "t {t}: A0 {a0} V on a {rail} V rail; floor(A0 * 1024 / AVCC) = 509 (a fixed 5.0 V gives {fixed})");
+    }
+}
+
+/// The rail moving under the board (a 4.0-5.0 V, 50 Hz triangle as its
+/// supply): AVCC is read at each sample's sample-and-hold instant with A0,
+/// so every sample of the rail's divider reads the ratiometric count; a
+/// reference read at another instant (or a fixed 5.0 V) would read the
+/// rail's motion (407-509 over the triangle at a fixed 5.0 V).
+#[test]
+fn avcc1_analog_read_of_a_moving_rail_divider_takes_avcc_at_the_sample_instant() {
+    use crate::kinds::signal_gen_param as sg;
+    let mut p = with_rail_divider(uno(ADC_BITS));
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_TRIANGLE as f64;
+    params[sg::AMPLITUDE] = 0.5;
+    params[sg::OFFSET] = 4.5;
+    params[sg::FREQUENCY] = 50.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    p.devices[2] = Device { kind: kinds::SIGNAL_GEN, component_index: 2, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
+    let mut e = Engine::load(&p).unwrap();
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    let mut seen = std::collections::BTreeMap::new();
+    let mut t = 0.1;
+    while t < 0.14 {
+        e.advance(t).unwrap();
+        let rail = e.voltages()[1];
+        lo = lo.min(rail);
+        hi = hi.max(rail);
+        *seen.entry(adc_bits_shown(&e)).or_insert(0) += 1;
+        t += 2.5e-4;
+    }
+    assert!(lo < 4.1 && hi > 4.9, "the rail moves over the triangle: {lo}..{hi}");
+    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), vec![ratiometric_count()], "every sample reads floor(ratio * 1024): {seen:?}");
+}

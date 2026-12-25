@@ -121,8 +121,10 @@ struct Checkpoint {
 enum Given {
     /// Input levels, for the pins in `mask` (bit per board pin).
     Pins { mask: u32, levels: u32 },
-    /// ADC channel voltages, for the channels in `mask`.
-    Adc { mask: u8, volts: [f64; 8] },
+    /// ADC channel voltages, for the channels in `mask`, with the
+    /// reference the sample read them against (AVCC1: AVCC, and AREF when
+    /// wired).
+    Adc { mask: u8, volts: [f64; 8], avcc: f64, aref: Option<f64> },
     /// `Checkpoint::bytes[from..to]` typed on the receiver.
     Serial { from: u32, to: u32 },
     /// W4AVR-32: a DHT's power and ambient, as the kernel gave it.
@@ -146,12 +148,13 @@ impl Checkpoint {
                     }
                 }
             }
-            Given::Adc { mask, volts } => {
+            Given::Adc { mask, volts, avcc, aref } => {
                 for (ch, &v) in volts.iter().enumerate() {
                     if mask & (1 << ch) != 0 {
                         board.cpu.set_adc_channel(ch, v);
                     }
                 }
+                board.cpu.set_adc_reference(avcc, aref);
             }
             Given::Serial { from, to } => board.cpu.serial_write(&bytes[from as usize..to as usize]),
             Given::Dht(ref dht) => board.cpu.give_dht(dht),
@@ -301,6 +304,10 @@ pub struct BoardHost {
     /// at its first edge and starts again once that is due), so a level a
     /// batched read past it should have seen is given from there.
     ran_from: u64,
+    /// AVCC1 (release blocker 61): the ADC reference the device last gave
+    /// (`set_adc_reference`): AVCC, and AREF when wired. Served to the board
+    /// at each conversion's sample-and-hold instant (`Stop::AdcStart`).
+    adc_reference: (f64, Option<f64>),
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -323,7 +330,7 @@ impl BoardHost {
     /// cannot be missed. The spare checkpoint is an allocation kept for
     /// reuse, never state (its clone is empty): each side keeps its own.
     pub fn copy_from(&mut self, src: &Self) {
-        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from } = src;
+        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference } = src;
         self.board.copy_from(board);
         self.origin_time = *origin_time;
         self.origin_cycle = *origin_cycle;
@@ -376,6 +383,7 @@ impl BoardHost {
         self.mxs.clone_from(mxs);
         self.heard_mask = *heard_mask;
         self.ran_from = *ran_from;
+        self.adc_reference = *adc_reference;
     }
 }
 
@@ -394,7 +402,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0 }
+        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None) }
     }
 
     /// A board powered from `start` (it is checked at the first `service`),
@@ -466,16 +474,31 @@ impl BoardHost {
     /// `now`: the board stands at a conversion's sample-and-hold instant
     /// (`Stop::AdcStart`) not yet served. `None` while unpowered or paused.
     pub fn adc_due(&self, now: f64) -> Option<usize> {
+        match self.adc_input_due(now) {
+            Some(super::adc::MuxInput::SingleEnded(ch)) => Some(ch),
+            _ => None,
+        }
+    }
+
+    /// AVCC1 (release blocker 61): the input of the conversion whose
+    /// sample is due by `now`, any input (the bandgap reads against the
+    /// reference at its sample too). `None` while unpowered or paused.
+    pub fn adc_input_due(&self, now: f64) -> Option<super::adc::MuxInput> {
         if self.off_since.is_some() || self.dbg.paused_at().is_some() {
             return None;
         }
         match (self.pending, self.board.cpu.p.adc.as_ref().and_then(|a| a.sample)) {
-            (Some(Pending { at, stop: Stop::AdcStart }), Some(s)) if at <= now => match s.input {
-                super::adc::MuxInput::SingleEnded(ch) => Some(ch),
-                _ => None,
-            },
+            (Some(Pending { at, stop: Stop::AdcStart }), Some(s)) if at <= now => Some(s.input),
             _ => None,
         }
+    }
+
+    /// AVCC1 (release blocker 61): the ADC reference the device sees now:
+    /// `avcc` the board's AVCC (its 5 V rail above its GND), `aref` the
+    /// AREF pin's volts when wired, `None` unwired. The board takes it at
+    /// the next sample served (`Stop::AdcStart`), as it takes the channels.
+    pub fn set_adc_reference(&mut self, avcc: f64, aref: Option<f64>) {
+        self.adc_reference = (avcc, aref);
     }
 
     /// The time of the next stop, the device timer to schedule; `None` while
@@ -595,7 +618,11 @@ impl BoardHost {
                                 volts[ch] = v;
                             }
                         }
-                        self.log(Given::Adc { mask, volts });
+                        // AVCC1 (release blocker 61): the reference the
+                        // device gave for this instant (`set_adc_reference`).
+                        let (avcc, aref) = self.adc_reference;
+                        self.board.cpu.set_adc_reference(avcc, aref);
+                        self.log(Given::Adc { mask, volts, avcc, aref });
                     }
                     Stop::Edge | Stop::Deadline | Stop::Watch | Stop::Paused => {}
                 },
@@ -1347,7 +1374,7 @@ impl crate::snapshot::HeapBytes for Given {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         match self {
             Given::Pins { mask, levels } => crate::snapshot::HeapBytes::heap_bytes(mask, w) + crate::snapshot::HeapBytes::heap_bytes(levels, w),
-            Given::Adc { mask, volts } => crate::snapshot::HeapBytes::heap_bytes(mask, w) + crate::snapshot::HeapBytes::heap_bytes(volts, w),
+            Given::Adc { mask, volts, avcc, aref } => crate::snapshot::HeapBytes::heap_bytes(mask, w) + crate::snapshot::HeapBytes::heap_bytes(volts, w) + crate::snapshot::HeapBytes::heap_bytes(avcc, w) + crate::snapshot::HeapBytes::heap_bytes(aref, w),
             Given::Serial { from, to } => crate::snapshot::HeapBytes::heap_bytes(from, w) + crate::snapshot::HeapBytes::heap_bytes(to, w),
             Given::Dht(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Given::Bmp280(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
@@ -1386,6 +1413,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.mxs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.heard_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ran_from, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_reference, w); }
         n
     }
 }

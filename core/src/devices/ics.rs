@@ -102,6 +102,10 @@ struct AvrState {
     /// instant the last sample on one asked for its re-solve.
     adc_pins: u8,
     sampled: f64,
+    /// AVCC1 (release blocker 61): whether the board's 5 V or GND node is on
+    /// a dynamic partition: its AVCC, the ADC's reference, is then re-solved
+    /// at a sample's instant as a dynamic channel pin is.
+    vref_sampled: bool,
     /// W4AVR-30: the DHTs on this board's pins (`kinds::DHT` records naming
     /// it), in program order.
     parts: Vec<PartLink>,
@@ -128,7 +132,7 @@ impl AvrState {
     /// POLL3 (release blocker 39): the pre-image `IcEvaluator::save` takes
     /// at each evaluation, refilled in place (`BoardHost::copy_from`).
     fn copy_from(&mut self, source: &Self) {
-        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, parts, buses, servos, lcds, mxs } = source;
+        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, vref_sampled, parts, buses, servos, lcds, mxs } = source;
         self.host.copy_from(host);
         self.armed = *armed;
         self.tag = *tag;
@@ -136,6 +140,7 @@ impl AvrState {
         self.over = *over;
         self.adc_pins = *adc_pins;
         self.sampled = *sampled;
+        self.vref_sampled = *vref_sampled;
         self.parts.clone_from(parts);
         self.buses.clone_from(buses);
         self.servos.clone_from(servos);
@@ -1127,11 +1132,25 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     // instant: re-solve it here and serve the sample at the evaluation that
     // follows (its Timer at `now`), with the volts solved at `now`. A pin on
     // a static partition (its voltage moves only at events) asks nothing.
-    if state.adc_pins != 0 && state.sampled != now && power.powered {
-        if let Some(ch) = state.host.adc_due(now).filter(|&ch| state.adc_pins & (1 << ch) != 0) {
-            if let Some(p) = logic.get(14 + ch) {
+    // AVCC1 (release blocker 61): the reference, AVCC, is the board's own
+    // 5 V above its GND at the same instant (a supply on a dynamic partition
+    // re-solved there with the pin), whatever the input (the 1.1 V bandgap
+    // read against AVCC too).
+    if (state.adc_pins != 0 || state.vref_sampled) && state.sampled != now && power.powered {
+        if let Some(input) = state.host.adc_input_due(now) {
+            let pin = match input {
+                crate::mcu::avr::adc::MuxInput::SingleEnded(ch) if state.adc_pins & (1 << ch) != 0 => logic.get(14 + ch),
+                _ => None,
+            };
+            if pin.is_some() || state.vref_sampled {
                 state.sampled = now;
-                out.push(DriverRequest::BoardSample { node: p.node as u32 });
+                if let Some(p) = pin {
+                    out.push(DriverRequest::BoardSample { node: p.node as u32 });
+                }
+                if state.vref_sampled {
+                    out.push(DriverRequest::BoardSample { node: ic.vcc.node as u32 });
+                    out.push(DriverRequest::BoardSample { node: ic.gnd.node as u32 });
+                }
                 out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: now, tag: state.tag });
                 return;
             }
@@ -1142,6 +1161,11 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     }
     // EDGEIC6b: the BOD's hysteresis; `powered` is the supply above VBOT-.
     let released = power.powered && digital::power::board_released(vs);
+    // AVCC1 (release blocker 61): AVCC ties to the board's 5 V rail (Uno R3
+    // and Nano: the `5v` pin, the record's supply), read here as the
+    // channels are (`vs`, its volts above GND); AREF is not a record pin
+    // (`compile/boards.ts`), so it is unwired: its capacitor's charge.
+    state.host.set_adc_reference(vs, None);
     state.host.service_bod(now, power.powered, released, level, adc);
     if !state.buses.is_empty() {
         switch_part_loads(state, live, out);
@@ -1820,7 +1844,7 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
     }
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
     let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start) } else { crate::mcu::avr::host::BoardHost::booting(words, start) };
-    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
+    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -1878,6 +1902,8 @@ fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl
     let Family::Avr(state) = family else { return };
     // POLL4: the ADC channels (A0-A7, logic pins 14-21) a sample must re-solve.
     state.adc_pins = (0..8usize).filter(|&ch| record.logic.get(14 + ch).is_some_and(|p| sampled_node(p.node))).fold(0u8, |m, ch| m | 1 << ch);
+    // AVCC1: and the supply AVCC is read from.
+    state.vref_sampled = sampled_node(record.vcc.node) || sampled_node(record.gnd.node);
     // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
     // (`avr_evaluate`), so a supply that moves between events moves every
     // pin's level with it, a fixed one's too: such a board stops at each read.
@@ -4686,6 +4712,7 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_pins, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sampled, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vref_sampled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buses, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }

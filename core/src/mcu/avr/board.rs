@@ -191,6 +191,9 @@ impl AvrBoard {
         // instant, an `AdcStart` stop there.
         if let Some(adc) = cpu.p.adc.as_mut() {
             adc.defer = true;
+            // AVCC1: the AREF capacitor starts discharged; the host gives
+            // AVCC (and a wired AREF) at each sample (`set_adc_reference`).
+            adc.aref = 0.0;
         }
         let mut drive = [PinState::Input; BOARD_PINS];
         for (pin, d) in drive.iter_mut().enumerate() {
