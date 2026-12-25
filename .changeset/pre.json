@@ -1,0 +1,8 @@
+{
+  "mode": "pre",
+  "tag": "next",
+  "initialVersions": {
+    "brownout": "0.10.0"
+  },
+  "changesets": []
+}
