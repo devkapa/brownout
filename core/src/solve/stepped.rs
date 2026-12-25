@@ -9284,7 +9284,13 @@ impl SteppedSolver {
             // A Norton's current is `(E - u)/r` at the solution alone, so the
             // coarse step's stage and end (`x_c` from the extrapolation and
             // the fine end) need no other state.
-            let extrapolated = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref().map(|g| (f, g)));
+            // FLOATSRC5: only the pairs that block extrapolates (a linear
+            // partition, `exact_trbdf2_extrapolates`). A junction partition's
+            // extrapolated TR-BDF2 pair (`junction_extrap`, iterated, never
+            // linear) also carries `coarse_g`, and billing it here moved the
+            // exact-mode readings of fixtures 49 and 77 (an LED on the cell's
+            // partition) in the 13th digit: it keeps the bill it had.
+            let extrapolated = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref().map(|g| (f, g))).filter(|_| exact_trbdf2_extrapolates(shape, &ic_ctx));
             debug_assert!(extrapolated.is_none() || matches!(e.kind, crate::solve::ExactKind::Norton { .. }));
             (part.pend_charge, part.pend_i_src, peak) = match (&half, extrapolated) {
                 (Some(mid), Some((fine, coarse_g))) => {
