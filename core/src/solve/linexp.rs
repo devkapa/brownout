@@ -76,7 +76,12 @@ pub(super) fn qualifies(shape: &DynShape, ic_ctx: &IcStampCtx, n_states: usize) 
         return false;
     }
     let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
-    (!shape.inductors.is_empty() || !shape.coupled.is_empty())
+    // CAPF1: a capacitor-only partition reading a running sine takes the
+    // exact step too. The trapezoid held its voltage to W0 at four steps a
+    // period, but its current, `(v_s - v_c) / R` behind a large `R`, moved
+    // with where the host's frames cut the steps (board 93: 0.8 mV of `v_c`,
+    // 14 W0 of current, at frames of one period).
+    (!shape.inductors.is_empty() || !shape.coupled.is_empty() || sine_driven(shape, &ic_ctx.bnd, ic_ctx.ramps))
         && !shape.iterates()
         && shape.junctions.is_empty()
         && shape.kernels.is_none()
@@ -366,6 +371,12 @@ fn drive_over(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, t0: f64, t1
     }
 }
 
+/// Whether a boundary node of the partition follows a running sine.
+fn sine_driven(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>) -> bool {
+    let Some(ramps) = ramps.filter(|r| r.any_ramping()) else { return false };
+    boundary_nodes(shape, bnd).into_iter().any(|node| ramps.ramping.get(node).copied().unwrap_or(false) && ramps.sine_term(node).is_some())
+}
+
 /// How far from `t0` the boundary's running ramps stay straight: the
 /// earliest span end among the ramping boundary nodes (infinite when none
 /// ramps), so the exact step ends at a ramp's corner rather than spanning it.
@@ -502,6 +513,51 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     let end = sys.result(shape, &at(t1), &ideal, &y1, s1);
     let mid = sys.result(shape, &at(tm), &ideal, &ym, sm);
     Some((end, mid))
+}
+
+/// CAPF2: `node`'s mean over `[t0, t1]` as the boundary moves it in an exact
+/// step: held, a straight ramp (the step ends at a ramp's corner,
+/// [`ramp_reach`]), or past its delay a running sine `c + b sin(theta)`,
+/// whose mean is `c + b sin(theta_mid) sinc(w h / 2)` (the closed form, in
+/// the form that keeps its digits at a short step).
+pub(super) fn mean_value(bnd: &Bnd, ramps: Option<&RampEval>, node: usize, t0: f64, t1: f64) -> f64 {
+    let v0 = bnd.at_time(ramps, t0).get(node);
+    let Some(r) = ramps.filter(|r| r.ramping.get(node).copied().unwrap_or(false)) else { return v0 };
+    if let Some((b, om, d, phi)) = r.sine_motion(node, t0) {
+        let (th0, half) = (om * (t0 - d) + phi, 0.5 * om * (t1 - t0));
+        let sinc = if half.abs() < 1e-4 { 1.0 - half * half / 6.0 } else { half.sin() / half };
+        return v0 + b * ((th0 + half).sin() * sinc - th0.sin());
+    }
+    0.5 * (v0 + bnd.at_time(ramps, t1).get(node))
+}
+
+/// CAPF2: an exact step's mean over `[t0, t0 + h]`, from `s0` to the `s1` it
+/// reached, for the charge: every current of the partition is affine in its
+/// states and its boundary, so its integral over the step is `h` times its
+/// value at the mean states under the mean boundary ([`mean_value`]). The
+/// states' mean comes from the ODE itself, `A mean(s) = (s1 - s0) / h -
+/// mean(b)`, so each capacitor's mean current is its `C (vc1 - vc0) / h` and
+/// every other current is the closed form's integral, where the trapezoid
+/// over the step's mid point and end (what the charge weighed before) was
+/// not. `None` where `A` is singular or the system is not the step's (the
+/// charge then weighs the step's points as before; the step is untouched).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn mean(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, n_values: usize, t0: f64, h: f64, s0: &[f64], s1: &[f64]) -> Option<StepResult> {
+    let sys = cache.as_deref()?;
+    let n = s0.len();
+    if !(h > 0.0) || sys.n != n || s1.len() != n || sys.modal.is_none() {
+        return None;
+    }
+    let ideal = ideal_slots(shape, shape.n);
+    let mut vm = vec![0.0; n_values];
+    for node in boundary_nodes(shape, &ic_ctx.bnd) {
+        *vm.get_mut(node)? = mean_value(&ic_ctx.bnd, ic_ctx.ramps, node, t0, t0 + h);
+    }
+    let bm = Bnd::new(&vm);
+    let (ym, b) = sys.instant(shape, live_params, &bm, &ideal)?;
+    let rhs: Vec<f64> = (0..n).map(|k| (s1[k] - s0[k]) / h - b[k]).collect();
+    let sm = crate::lu::solve(sys.a.clone(), n, rhs).ok()?;
+    sm.iter().all(|v| v.is_finite()).then(|| sys.result(shape, &bm, &ideal, &ym, sm))
 }
 
 /// LINEXP5: whether a partition holding a winding and a junction (or a
