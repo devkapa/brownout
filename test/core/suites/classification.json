@@ -14035,13 +14035,13 @@
         {
           "describe": "circuits the readback must not touch",
           "name": "reads a 74HC165 with no MCU at step end byte-identically",
-          "status": "portable",
+          "status": "classic-only",
           "kinds": [
             "74hc165",
             "clock_gen",
             "voltage_source"
           ],
-          "reason": "P0-IC: the core's 74hc165 getIcState carries classic's whole record, { shift, lastClk, lastLoad } (bo_engine_device_state's 165 layout appended lastClk and lastLoad); netV and digitalState already matched classic's bit for bit, so the per-step digest equals classic's. Runs on the core through the adapter. Was: Builds 74hc165, not on the core yet."
+          "reason": "EDGELOAD3 (release blocker 37, coordinator ruling): CP is high at load (the clock_gen starts in its high half), a level on the core, so the core shifts five times (0x1F, rises at 1-5 ms; SN74HC165 shifts on CP's low-to-high transition) where classic's phantom edge at load makes six (0x3F) and this case's digest is classic's. The core side is test/core/edge-at-load.test.ts (74hc165 CP high at load). Was portable: P0-IC: the core's 74hc165 getIcState carries classic's whole record; netV and digitalState matched classic's bit for bit."
         },
         {
           "describe": "a Raspberry Pi Pico reading a 74HC165 mid-step",
