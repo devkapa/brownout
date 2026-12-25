@@ -1554,11 +1554,17 @@ mod tests {
     }
 
     #[test]
-    fn a_floating_source_is_unsupported_topology() {
-        // node1/node2 are a pair, but neither ever reaches the datum.
+    fn a_floating_source_is_carried_by_its_branch_unknown() {
+        // node1/node2 are a pair, but neither ever reaches the datum. Before
+        // FLOATSRC2 this declined -3; now the source is carried (blocker 57):
+        // V(1) - V(2) = 5 exactly, nothing flows (no path closes its loop),
+        // and both nodes sit at the datum's potential through their shunts
+        // (V(1) = 2.5, V(2) = -2.5, symmetric by the equal node shunts).
         let p = program(3, vec![source(0, 1, 2, 5.0)]);
-        let err = Engine::load(&p).unwrap_err();
-        assert_eq!(err.code, ERR_UNSUPPORTED_TOPOLOGY);
+        let e = Engine::load(&p).unwrap();
+        assert!((e.voltages()[1] - e.voltages()[2] - 5.0).abs() <= 1e-9, "{:?}", e.voltages());
+        assert!((e.voltages()[1] - 2.5).abs() <= 1e-6, "{:?}", e.voltages());
+        assert!(e.currents()[0].abs() <= 1e-9, "{:?}", e.currents());
     }
 
     #[test]

@@ -593,6 +593,12 @@ impl Program {
         let shape = kinds::shape(kind_code).ok_or_else(|| {
             BoError::unknown_kind(format!("device[{index}]: unknown kind code {kind_code}"))
         })?;
+        // FLOATSRC2: `floating_source` is the solver's own rewrite of a
+        // floating ideal source (`partition::expand_floating_sources`), never
+        // a record a program may carry.
+        if kind_code == kinds::FLOATING_SOURCE {
+            return Err(BoError::unknown_kind(format!("device[{index}]: kind code {kind_code} (floating_source) is internal")));
+        }
 
         if pin_count < shape.pins || pin_count > shape.pins_max {
             let expected = if shape.pins == shape.pins_max {
@@ -892,6 +898,21 @@ mod tests {
         let data = build(2.0, &[dev]);
         let err = Program::parse(&data).unwrap_err();
         assert_eq!(err.code, -2, "unknown-but-well-formed kind code is ERR_UNKNOWN_KIND");
+    }
+
+    /// FLOATSRC2 F8: `floating_source` (129) is the solver's own rewrite of a
+    /// floating ideal source, so a program naming it is refused as `-2`.
+    #[test]
+    fn the_internal_floating_source_kind_is_refused() {
+        let mut dev = vec![kinds::FLOATING_SOURCE as f64, 0.0, 3.0];
+        for node in [0.0, 1.0, 1.0] {
+            dev.extend(simple_pin(node));
+        }
+        dev.push(0.0);
+        dev.push(0.0);
+        let err = Program::parse(&build(2.0, &[dev])).unwrap_err();
+        assert_eq!(err.code, -2);
+        assert!(err.message.contains("internal"), "{}", err.message);
     }
 
     #[test]

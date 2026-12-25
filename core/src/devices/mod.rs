@@ -39,6 +39,7 @@
 //!   stamps them by node.
 
 pub(crate) mod analog_switch;
+pub(crate) mod floating_source;
 pub mod audio;
 pub mod battery;
 pub mod comparator;

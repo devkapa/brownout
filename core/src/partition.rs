@@ -1244,6 +1244,22 @@ pub(crate) fn drives_a_fixed_node(ic: &digital::IcRecord, logic_index: usize, fi
 /// `bench_psu` with no limit and the four waveform kinds, each at its value
 /// at `START_TIME` (Sources point 4). A hub candidate is not an ideal source.
 fn derive_fixed_nodes(program: &Program, n: usize) -> Result<(Vec<Option<f64>>, Vec<ResolvedSource>, Vec<usize>), BoError> {
+    let (fixed, resolved, anchor_nodes, floating) = derive_fixed_nodes_report(program, n)?;
+    if let Some(&device_index) = floating.first() {
+        let device = &program.devices[device_index];
+        let name = kinds::shape(device.kind).map_or("source", |s| s.name);
+        return Err(BoError::unsupported_topology(format!("{name} (component {}): floating — neither terminal is reachable from the datum", device.component_index)));
+    }
+    Ok((fixed, resolved, anchor_nodes))
+}
+
+/// FLOATSRC2: [`derive_fixed_nodes`]'s propagation, with the floating sources
+/// reported rather than raised: every ideal source left unresolved with both
+/// terminals free (constant or waveform), in device order. Still `-3` for a
+/// source with both terminals fixed (a loop through the datum) and for any
+/// cycle among the floating sources themselves, `pos == neg` included (a
+/// union-find over their terminal pairs): MNA is singular on either.
+pub(crate) fn derive_fixed_nodes_report(program: &Program, n: usize) -> Result<(Vec<Option<f64>>, Vec<ResolvedSource>, Vec<usize>, Vec<usize>), BoError> {
     let mut fixed: Vec<Option<f64>> = vec![None; n];
     fixed[0] = Some(0.0);
     let mut resolved = Vec::new();
@@ -1312,21 +1328,40 @@ fn derive_fixed_nodes(program: &Program, n: usize) -> Result<(Vec<Option<f64>>, 
         }
     }
 
+    let mut floating = Vec::new();
     for (si, &device_index) in source_indices.iter().enumerate() {
         if is_resolved[si] {
             continue;
         }
         let device = &program.devices[device_index];
         let (pos, neg) = (device.pins[0].node, device.pins[1].node);
-        let name = kinds::shape(device.kind).map_or("source", |s| s.name);
-        return Err(BoError::unsupported_topology(if fixed[pos].is_some() && fixed[neg].is_some() {
-            format!("{name} (component {}): both terminals already fixed — a loop of ideal sources", device.component_index)
-        } else {
-            format!("{name} (component {}): floating — neither terminal is reachable from the datum", device.component_index)
-        }));
+        if fixed[pos].is_some() && fixed[neg].is_some() {
+            let name = kinds::shape(device.kind).map_or("source", |s| s.name);
+            return Err(BoError::unsupported_topology(format!("{name} (component {}): both terminals already fixed — a loop of ideal sources", device.component_index)));
+        }
+        floating.push(device_index);
+    }
+    // A cycle among the floating sources (two in parallel, a ring, or one
+    // whose terminals share a node) fixes no branch current: MNA is singular.
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for &device_index in &floating {
+        let device = &program.devices[device_index];
+        let (a, b) = (root(&mut parent, device.pins[0].node), root(&mut parent, device.pins[1].node));
+        if a == b {
+            let name = kinds::shape(device.kind).map_or("source", |s| s.name);
+            return Err(BoError::unsupported_topology(format!("{name} (component {}): floating, and it closes a loop of ideal sources", device.component_index)));
+        }
+        parent[a] = b;
     }
 
-    Ok((fixed, resolved, anchor_nodes))
+    Ok((fixed, resolved, anchor_nodes, floating))
 }
 
 /// A Norton `signal_gen` whose drive moves between its events, rewritten to
@@ -1416,6 +1451,50 @@ pub(crate) fn expand_kernel_internals(program: &Program) -> Option<Program> {
         }
     }
     Some(Program { node_count, options: program.options, digital_slot_count: program.digital_slot_count, channel_slot_count: program.channel_slot_count, devices, carry: program.carry.clone() })
+}
+
+/// FLOATSRC2: the program the solver runs when an ideal source floats (both
+/// terminals free after the propagation, [`derive_fixed_nodes_report`]),
+/// `None` otherwise, so every program that loaded before runs as it did, bit
+/// for bit. Each floating record becomes a `floating_source` kernel
+/// (`devices::floating_source`) in place, keeping its index, component and
+/// terminals `[pos, neg]`, with a third pin on a node of its own, `w`; a copy
+/// of the record as given (kind, params, blob and so its digital slot) is
+/// appended after every device, from `w` to the datum, so the propagation
+/// fixes `w` at the source's value, `E(t)` of a waveform included, through
+/// every path an anchored source takes (events, resolved ramps, the sine).
+/// The kernel's branch unknown (its internal node, which
+/// [`expand_kernel_internals`] appends) holds `V(pos) - V(neg) = V(w)`. No
+/// reader names `w` or the copy: the engine publishes the program's own nodes
+/// and devices alone. Returns the (record, copy) pairs, which route a live
+/// edit of the record to its copy.
+pub(crate) fn expand_floating_sources(program: &Program) -> Result<Option<(Program, Vec<(usize, usize)>)>, BoError> {
+    if !program.devices.iter().any(is_ideal_source) {
+        return Ok(None);
+    }
+    let (_, _, _, floating) = derive_fixed_nodes_report(program, program.node_count)?;
+    if floating.is_empty() {
+        return Ok(None);
+    }
+    let mut devices = program.devices.clone();
+    let mut node_count = program.node_count;
+    let mut pairs = Vec::with_capacity(floating.len());
+    for &d in &floating {
+        let original = &program.devices[d];
+        let w = crate::program::PinRecord { node: node_count, ..original.pins[0] };
+        node_count += 1;
+        let mut carrier = original.clone();
+        carrier.pins = vec![w, crate::program::PinRecord { node: 0, ..original.pins[1] }];
+        let record = &mut devices[d];
+        record.kind = kinds::FLOATING_SOURCE;
+        record.pins = vec![original.pins[0], original.pins[1], w];
+        record.params = Vec::new();
+        record.blob = Vec::new();
+        pairs.push((d, devices.len()));
+        devices.push(carrier);
+    }
+    let expanded = Program { node_count, options: program.options, digital_slot_count: program.digital_slot_count, channel_slot_count: program.channel_slot_count, devices, carry: program.carry.clone() };
+    Ok(Some((expanded, pairs)))
 }
 
 /// A Norton `signal_gen` whose drive moves between its events runs as its
@@ -1549,7 +1628,12 @@ fn classify_hub(program: &Program, fixed: &[Option<f64>], resolved: &[ResolvedSo
     // without the kind keep the shortcut. W3X4: per hub, never per board: only
     // a converter whose input this rail carries (`carries_dcdc_input`) counts.
     let feeds_dcdc = device.kind == kinds::BENCH_PSU && carries_dcdc_input(program, fixed, rail, ret);
-    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || regime_on_rail || nonlinear_charge || feeds_dcdc, u0 }))
+    // FLOATSRC2 (coordinator, blocker 57): a floating source with a terminal
+    // on the rail (`expand_floating_sources`) puts the hub in exact mode, as
+    // a regime kernel there does, so the rail is an unknown of the source's
+    // partition and its branch row holds against it.
+    let floating_on_rail = program.devices.iter().any(|d| d.kind == kinds::FLOATING_SOURCE && d.pins[..2].iter().any(|p| p.node == rail));
+    Ok(Some(RailTopology { device: device_index, rail, ret, exact: program.options.no_rail_shortcut || regime_on_rail || nonlinear_charge || feeds_dcdc || floating_on_rail, u0 }))
 }
 
 /// W3-H: two hub candidates on one rail node (`hub_sections`): two supplies

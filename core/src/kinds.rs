@@ -142,6 +142,12 @@ pub const BUZZER: u32 = 126;
 pub const SPEAKER: u32 = 127;
 /// The HC-SR04 ranger (`devices::hcsr04`).
 pub const HCSR04: u32 = 128;
+/// FLOATSRC2: an ideal source with no terminal reachable from the datum,
+/// carried by its branch unknown (`devices::floating_source`). Internal: only
+/// `partition::expand_floating_sources` writes it, and the program reader
+/// refuses it (`program.rs`), so no program names it. Records `[pos, neg, w,
+/// X]`: `w` the node its value is fixed on, `X` the branch unknown.
+pub const FLOATING_SOURCE: u32 = 129;
 
 /// W3-C2: the tl431 shunt reference, a device kernel (`devices::shunt_ref`;
 /// D-K). It has no supply range, so it is outside the 40-89 IC block, where
@@ -1577,6 +1583,7 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: SCR, name: "scr", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: TRIAC, name: "triac", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: ANALOG_SWITCH, name: "analog_switch", pins: 3, pins_max: 3, params: crate::devices::analog_switch::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::analog_switch::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: FLOATING_SOURCE, name: "floating_source", pins: 3, pins_max: 4, params: 0, blob: BlobShape::Exact(0), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },
