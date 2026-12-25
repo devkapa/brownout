@@ -149,6 +149,8 @@ mod coalesce_kinds_tests;
 #[cfg(test)]
 mod coalesce_ic_tests;
 #[cfg(test)]
+mod bandq_tests;
+#[cfg(test)]
 mod rpfix_tests;
 #[cfg(test)]
 mod coalv_tests;
@@ -282,6 +284,29 @@ pub trait PartitionSolver {
     /// currents) only when asked, because they are pure functions of the
     /// published state, does that work here. Default: nothing owed.
     fn prepare_readout(&mut self) {}
+
+    /// BANDQ1 (release blocker 51, ruling (b)): brings the readings to the
+    /// reading instant `now` (the engine's time), after
+    /// [`Self::prepare_readout`]. A solver whose readings are not its
+    /// working arrays (a cell rail read on its line between solves) builds
+    /// them here. Default: the working arrays are the readings.
+    fn build_readout(&mut self, _now: f64) {}
+
+    /// The node voltages as read at the last [`Self::build_readout`]
+    /// (`bo_engine_node_voltages`), which the kernel never evaluates on.
+    fn readout_voltages(&self) -> &[f64] {
+        self.voltages()
+    }
+
+    /// The device currents as read, beside [`Self::readout_voltages`].
+    fn readout_currents(&self) -> &[f64] {
+        self.currents()
+    }
+
+    /// The channel slots as read, beside [`Self::readout_voltages`].
+    fn readout_channels(&self) -> &[f64] {
+        self.channels()
+    }
 
     /// Owned copies of every array [`Self::resolve_dirty`] can mutate —
     /// today exactly `voltages()` and `currents()`, the only two this trait
@@ -1041,6 +1066,22 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn prepare_readout(&mut self) {
         (**self).prepare_readout()
+    }
+
+    fn build_readout(&mut self, now: f64) {
+        (**self).build_readout(now)
+    }
+
+    fn readout_voltages(&self) -> &[f64] {
+        (**self).readout_voltages()
+    }
+
+    fn readout_currents(&self) -> &[f64] {
+        (**self).readout_currents()
+    }
+
+    fn readout_channels(&self) -> &[f64] {
+        (**self).readout_channels()
     }
 
     fn channels(&self) -> &[f64] {
@@ -3889,6 +3930,15 @@ pub struct PartitionedSolver {
     /// The `now` of the publish that set `derived_dirty` (a floating pull's
     /// target depends on time).
     derived_now: f64,
+    /// BANDQ1: the readings at the reading instant where they are not the
+    /// working arrays (`readout_on`): the cell rail on its line between
+    /// solves and every static hub node on its line in it, and the currents
+    /// and channels the readout passes give on those voltages
+    /// ([`Self::build_readout_at`]).
+    readout_v: Vec<f64>,
+    readout_i: Vec<f64>,
+    readout_c: Vec<f64>,
+    readout_on: bool,
     /// Whether every coefficient of the readout pass is bounded well inside
     /// the f64 range, so that with bounded voltages no derived value can
     /// overflow (see [`Self::lazy_static_ok`]). Fixed at load.
@@ -4600,6 +4650,10 @@ impl PartitionedSolver {
             channels: vec![0.0; channel_slot_count],
             derived_dirty: false,
             derived_now: 0.0,
+            readout_v: Vec::new(),
+            readout_i: Vec::new(),
+            readout_c: Vec::new(),
+            readout_on: false,
             lazy_static_ok: false,
             partition_cap_devices: partition_cap_devices.into(),
             kcl_scratch: (crate::shared::Scratch::default(), crate::shared::Scratch::default()),
@@ -5977,6 +6031,58 @@ impl PartitionedSolver {
         self.kcl_scratch.1.put(scratch.1);
     }
 
+    /// BANDQ1 (release blocker 51, ruling (b), item 3): the readings at the
+    /// reading instant `now` on a cell rail read on its straight line
+    /// between solves (`rail_line_at`). The rail node reads the line, each
+    /// static hub node its line in the rail (`hub_node_line`, as the
+    /// observer's samples and the charge integrals read them), every
+    /// resistor and switch touching a moved node its current on those
+    /// voltages, and the readout passes (sources, ICs, junctions, LEDs and
+    /// their channels, kernels) run again on them. The working arrays, which
+    /// the kernel evaluates on and the solves stand on, are untouched:
+    /// readings only. Off the line the readings are the working arrays.
+    fn build_readout_at(&mut self, now: f64) {
+        self.readout_on = false;
+        let Some(u) = self.rail_line_at(now) else { return };
+        let Some(rail) = self.hub.as_ref().map(|h| h.node) else { return };
+        let mut v = std::mem::take(&mut self.readout_v);
+        v.clone_from(&self.voltages);
+        v[rail] = u;
+        for (n, x) in v.iter_mut().enumerate().skip(1) {
+            if n != rail {
+                if let Some((a, s)) = self.static_solver.hub_node_line(n) {
+                    *x = a + s * u;
+                }
+            }
+        }
+        let mut i = std::mem::take(&mut self.readout_i);
+        i.clone_from(&self.currents);
+        let mut c = std::mem::take(&mut self.readout_c);
+        c.clone_from(&self.channels);
+        self.static_solver.stamp_currents_at(&v, &self.voltages, &mut i);
+        let drivers = Rc::clone(&self.driver_snapshot);
+        let mut scratch = (self.kcl_scratch.0.take(), self.kcl_scratch.1.take());
+        std::mem::swap(&mut self.voltages, &mut v);
+        self.publish_fixed_pair_capacitors(&mut i, now);
+        self.recompute_source_currents(&mut i, &mut scratch, now, &drivers);
+        self.publish_ne555_currents(&mut i, &drivers);
+        self.publish_led_devices(&mut i, &mut c);
+        self.publish_array_devices(&mut i, &mut c);
+        if !self.kernels.is_empty() {
+            self.with_kernel_charge(now, |charge| self.kernels.publish_element_currents_charged(&self.voltages, &mut i, charge));
+        }
+        for &(d, r, sign) in &self.thevenin {
+            i[d] = sign * i[r];
+        }
+        std::mem::swap(&mut self.voltages, &mut v);
+        self.kcl_scratch.0.put(scratch.0);
+        self.kcl_scratch.1.put(scratch.1);
+        self.readout_v = v;
+        self.readout_i = i;
+        self.readout_c = c;
+        self.readout_on = true;
+    }
+
     /// The tail every publish point ends its readout with: the eager passes
     /// (`compute_derived`) when a derived value could be non-finite, else
     /// only a note that they are owed.
@@ -6978,6 +7084,22 @@ impl PartitionSolver for PartitionedSolver {
         }
     }
 
+    fn build_readout(&mut self, now: f64) {
+        self.build_readout_at(now);
+    }
+
+    fn readout_voltages(&self) -> &[f64] {
+        if self.readout_on { &self.readout_v } else { &self.voltages }
+    }
+
+    fn readout_currents(&self) -> &[f64] {
+        if self.readout_on { &self.readout_i } else { self.currents() }
+    }
+
+    fn readout_channels(&self) -> &[f64] {
+        if self.readout_on { &self.readout_c } else { self.channels() }
+    }
+
     /// The raw arrays, not [`Self::currents`]: the pass is never run for a
     /// snapshot. A slot it still owes is captured stale;
     /// [`PartitionSolver::dynamic_snapshot`] captures the flag that says so,
@@ -6989,6 +7111,8 @@ impl PartitionSolver for PartitionedSolver {
     fn restore(&mut self, snapshot: (Vec<f64>, Vec<f64>)) {
         self.voltages = snapshot.0;
         self.currents = snapshot.1;
+        // The readings are built again from what is back (`build_readout`).
+        self.readout_on = false;
         // Values from before the bounds were last exact are back.
         self.v_hint = f64::INFINITY;
         self.i_hint = f64::INFINITY;
@@ -9157,6 +9281,10 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.channels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.derived_dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.derived_now, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_i, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_on, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lazy_static_ok, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.partition_cap_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_scratch, w); }

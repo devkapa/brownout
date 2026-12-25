@@ -303,6 +303,13 @@ struct IcEntry {
     /// all NaN and never written or read: its slots instead come from driver
     /// levels, exactly as W1c already did.
     family_slots: Vec<f64>,
+    /// EDGELOAD1: a sequential or memory IC's next powered evaluations, up to
+    /// and including the first with edges live, take its clocked inputs as
+    /// levels (`SeqState::take_levels`, `digital::memory::take_levels`). Set
+    /// at registration and by every live evaluation that finds the chip
+    /// unpowered; a carried IC keeps its carried edge history unless its
+    /// carried readout was unpowered. Always false for the other families.
+    takes_levels: bool,
     /// Whether the open rollback window's journal already holds this IC's
     /// pre-image (`saved`).
     journaled: bool,
@@ -430,6 +437,7 @@ struct Saved {
     family: Family,
     last_reads: Option<Vec<bool>>,
     family_slots: Vec<f64>,
+    takes_levels: bool,
 }
 
 /// The production IC evaluator. One instance covers every IC in a loaded
@@ -583,6 +591,7 @@ impl IcEvaluator {
         }
         entry.journaled = true;
         entry.saved.last_reads.clone_from(&entry.last_reads);
+        entry.saved.takes_levels = entry.takes_levels;
         if entry.saves_state {
             entry.saved.family.clone_from(&entry.family);
             entry.saved.family_slots.clone_from(&entry.family_slots);
@@ -730,6 +739,8 @@ impl IcEvaluator {
                 // there too.
                 if acting_on_edges {
                     take_power_loss(&mut entry.family, ic.kind, v_vcc, v_gnd);
+                    // EDGELOAD1: its inputs are levels again when power returns.
+                    entry.takes_levels = matches!(entry.family, Family::Sequential(_) | Family::Memory(_));
                 }
                 for s in entry.family_slots.iter_mut() {
                     slots_changed |= set_slot(s, f64::NAN);
@@ -797,11 +808,17 @@ impl IcEvaluator {
                 digital::delay::driver_requests_into(ic, &entry.output_drivers, &self.results, levels, previous.as_deref(), live, out);
             }
             Family::Sequential(state) => {
+                if entry.takes_levels {
+                    entry.takes_levels = take_sequential_levels(state, ic, levels, acting_on_edges);
+                }
                 digital::sequential::evaluate_into(ic, state, levels, previous.as_deref(), acting_on_edges, now, &mut self.family_out);
                 slots_changed = store_slots(&mut entry.family_slots, &self.family_out.slots);
                 family_requests_into(entry.device_index, &entry.output_drivers, &self.family_out, live, out);
             }
             Family::Memory(state) => {
+                if entry.takes_levels {
+                    entry.takes_levels = take_memory_levels(state, ic, levels, acting_on_edges);
+                }
                 digital::memory::evaluate_into(ic, state, levels, previous.as_deref(), acting_on_edges, now, &mut self.family_out);
                 slots_changed = store_slots(&mut entry.family_slots, &self.family_out.slots);
                 family_requests_into(entry.device_index, &entry.output_drivers, &self.family_out, live, out);
@@ -849,11 +866,13 @@ impl IcEvaluator {
     /// (`(driver, committed, pending (target, due))`), with the timers the
     /// state needs (an EEPROM write in flight). An EEPROM carried from
     /// another image starts afresh, drivers included, as classic's does. A
-    /// record whose counts do not fit the IC is `Err`.
+    /// record whose counts do not fit the IC is `Err`. EDGELOAD2: also the
+    /// ICs seeded, which the load's first settle pass leaves out
+    /// (`Kernel::settle_carried`).
     #[allow(clippy::type_complexity)]
-    pub fn carry_seed(&mut self, block: &[f64]) -> Result<(Vec<(DriverId, Option<Mode>, Option<(Mode, f64)>)>, Vec<(DeviceId, f64, u64)>), String> {
+    pub fn carry_seed(&mut self, block: &[f64]) -> Result<(Vec<(DriverId, Option<Mode>, Option<(Mode, f64)>)>, Vec<(DeviceId, f64, u64)>, Vec<DeviceId>), String> {
         use crate::carry;
-        let (mut drivers, mut timers) = (Vec::new(), Vec::new());
+        let (mut drivers, mut timers, mut seeded) = (Vec::new(), Vec::new(), Vec::new());
         for r in carry::records(block)? {
             // A board carried onto the same program comes back whole (the
             // host maps it onto the same id, kind and hex); onto other
@@ -929,6 +948,12 @@ impl IcEvaluator {
             }
             entry.last_reads = seed.reads;
             entry.family_slots.copy_from_slice(seed.slots);
+            seeded.push(DeviceId(entry.device_index as u32));
+            // EDGELOAD1: a carried chip keeps its carried edge history, so an
+            // edge the reload makes against it is real. (One carried while
+            // unpowered takes its levels again at the reload's first live
+            // evaluation that finds it unpowered.)
+            entry.takes_levels = false;
             // A preloaded RAM carried while its supply was out has taken its
             // power loss (the words are the preload again) but its outputs
             // still hold the level of the word it lost. Seeded, they would
@@ -941,7 +966,7 @@ impl IcEvaluator {
             }
             drivers.extend(entry.output_drivers.iter().zip(seed.drivers).map(|(&id, (committed, pending))| (id, committed, pending)));
         }
-        Ok((drivers, timers))
+        Ok((drivers, timers, seeded))
     }
 
     pub fn reader_ids(&self) -> Vec<DeviceId> {
@@ -978,6 +1003,25 @@ fn is_board_family(family: &Family) -> bool {
     return matches!(family, Family::Avr(_) | Family::Part | Family::Pico(_));
     #[cfg(not(feature = "rp2040"))]
     return matches!(family, Family::Avr(_) | Family::Part);
+}
+
+/// EDGELOAD1: a powered evaluation of a sequential IC that takes its clocked
+/// inputs as levels (`IcEntry::takes_levels`); returns whether the next one
+/// still does (until the first with edges live has). Cold and out of line:
+/// it runs only from the load or a power loss.
+#[cold]
+#[inline(never)]
+fn take_sequential_levels(state: &mut digital::sequential::SeqState, ic: &IcRecord, reads: &[bool], acting_on_edges: bool) -> bool {
+    state.take_levels(ic, reads);
+    !acting_on_edges
+}
+
+/// [`take_sequential_levels`] for a memory IC.
+#[cold]
+#[inline(never)]
+fn take_memory_levels(state: &mut digital::memory::MemState, ic: &IcRecord, reads: &[bool], acting_on_edges: bool) -> bool {
+    digital::memory::take_levels(ic, state, reads);
+    !acting_on_edges
 }
 
 /// An unpowered sequential or memory IC evaluated with edges live
@@ -1986,18 +2030,19 @@ impl DeviceEvaluator for IcEvaluator {
     /// only the ICs an instant wrote); it stays as the whole-state form of
     /// the same rollback.
     fn snapshot(&self) -> Box<dyn std::any::Any> {
-        Box::new(self.ics.iter().map(|e| (e.family.clone(), e.last_reads.clone(), e.family_slots.clone())).collect::<Vec<(Family, Option<Vec<bool>>, Vec<f64>)>>())
+        Box::new(self.ics.iter().map(|e| (e.family.clone(), e.last_reads.clone(), e.family_slots.clone(), e.takes_levels)).collect::<Vec<(Family, Option<Vec<bool>>, Vec<f64>, bool)>>())
     }
 
     fn restore(&mut self, snapshot: Box<dyn std::any::Any>) {
         let states = *snapshot
-            .downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>)>>()
+            .downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>, bool)>>()
             .expect("IcEvaluator::restore: snapshot was not produced by IcEvaluator::snapshot");
         debug_assert_eq!(states.len(), self.ics.len(), "one state tuple per registered IC");
-        for (entry, (family, last_reads, family_slots)) in self.ics.iter_mut().zip(states) {
+        for (entry, (family, last_reads, family_slots, takes_levels)) in self.ics.iter_mut().zip(states) {
             entry.family = family;
             entry.last_reads = last_reads;
             entry.family_slots = family_slots;
+            entry.takes_levels = takes_levels;
             // W4AVR-16 (0a): the solver's board watches are not in this
             // snapshot, so the board sends its set again at its next
             // evaluation (no set is all ones: a board has 20 pins).
@@ -2036,6 +2081,7 @@ impl DeviceEvaluator for IcEvaluator {
         for &at in &self.journal {
             let entry = &mut self.ics[at as usize];
             std::mem::swap(&mut entry.last_reads, &mut entry.saved.last_reads);
+            entry.takes_levels = entry.saved.takes_levels;
             if entry.saves_state {
                 std::mem::swap(&mut entry.family, &mut entry.saved.family);
                 std::mem::swap(&mut entry.family_slots, &mut entry.saved.family_slots);
@@ -2665,7 +2711,8 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         // output-capable pin for a combinational IC, `family_slots`' own count
         // for the others.
         let published_len = if matches!(family, Family::Combinational { .. }) { output_drivers.len() } else { family_slots.len() };
-        let saved = Saved { family: family.clone(), last_reads: None, family_slots: family_slots.clone() };
+        let takes_levels = matches!(family, Family::Sequential(_) | Family::Memory(_));
+        let saved = Saved { family: family.clone(), last_reads: None, family_slots: family_slots.clone(), takes_levels };
         let saves_state = !matches!(family, Family::Combinational { .. }) || record.schmitt.is_some();
         ics.push(IcEntry {
             device_index,
@@ -2674,6 +2721,7 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             family,
             last_reads: None,
             family_slots,
+            takes_levels,
             journaled: false,
             saved,
             saves_state,
@@ -2900,10 +2948,10 @@ mod tests {
     }
 
     /// The whole per-IC evaluator state, as text: what `snapshot` captures
-    /// (family state, `last_reads`, `family_slots`, in registration order).
+    /// (family state, `last_reads`, `family_slots`, `takes_levels`, in registration order).
     fn state_dump(kernel: &Kernel<PartitionedSolver, IcEvaluator>) -> String {
         let boxed = kernel.evaluator().snapshot();
-        let states = boxed.downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>)>>().expect("IcEvaluator::snapshot's own shape");
+        let states = boxed.downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>, bool)>>().expect("IcEvaluator::snapshot's own shape");
         format!("{states:?}")
     }
 
@@ -4734,6 +4782,7 @@ impl crate::snapshot::HeapBytes for IcEntry {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_reads, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family_slots, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.takes_levels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.saved, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.saves_state, w); }
@@ -4764,6 +4813,7 @@ impl crate::snapshot::HeapBytes for Saved {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_reads, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family_slots, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.takes_levels, w); }
         n
     }
 }

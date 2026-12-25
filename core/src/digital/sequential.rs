@@ -150,6 +150,30 @@ impl SeqState {
         }
     }
 
+    /// EDGELOAD1 (coordinator ruling, release blocker 37): an input already
+    /// past its threshold when the chip gets power is a level, not an edge.
+    /// At every powered evaluation from the load, or from an evaluation that
+    /// found the chip unpowered, up to and including the first with edges
+    /// live, each input whose transition the chip acts on takes its level
+    /// from `reads`, so that evaluation sees no transition on it. An input
+    /// that moves after that is a real edge. One rule for the load and for a
+    /// supply that comes back (MEMLOSS1 or a dip that keeps the state).
+    pub fn take_levels(&mut self, ic: &IcRecord, reads: &[bool]) {
+        match self {
+            // `/clr clk ...`: the clock is pin 1 on both.
+            SeqState::Ls161 { last_clk, .. } | SeqState::Ls173 { last_clk, .. } => *last_clk = reads[1],
+            SeqState::Hc74 { last_clk1, last_clk2, .. } => {
+                *last_clk1 = reads[2];
+                *last_clk2 = reads[9];
+            }
+            SeqState::Hc595(st) => st.take_levels(ic, reads),
+            SeqState::Hc165(st) => st.take_levels(reads),
+            SeqState::Cd4017(st) => st.last_clk = reads[counters::CD4017_SCHMITT_PIN],
+            SeqState::Cd4060(st) => st.last_clk = reads[0],
+            SeqState::Cd4511(st) => st.take_levels(reads),
+        }
+    }
+
     /// MEMLOSS1: a chip whose supply fell below its forget level
     /// (`digital::power::forget_level`) powers up as in a new circuit:
     /// classic's `icStateAfterPowerLoss`, its power-on record with every

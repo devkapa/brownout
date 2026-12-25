@@ -117,7 +117,12 @@ function agrees(reader: string, shape: string, T: number) {
   for (const frame of [T, 1 / 60, 1e-3]) {
     const got = core(c, T, frame);
     const qa = got.trace.filter((x) => x.key === "u/qa").map((x) => x.t);
-    expect(got.count, `${reader} ${shape}, frames of ${frame}: count`).toBe(ref.count);
+    // EDGELOAD3 (release blocker 37, coordinator ruling): a reader output already high when the 74LS161 gets power
+    // is a level, not a clock edge, so the count is the clock's rises after the load, mod 16, from the power-on 0;
+    // QA toggles on each (SN74LS161A SDLS060: synchronous 4-bit binary counter, counts on CLK's positive transition).
+    // Classic counted that level as a rise at its load (QA high from the load, every edge after it the opposite way,
+    // its count one more: 15 cases, ship-logs/edgeload3/sine-probe.log), a classic limit.
+    expect(got.count, `${reader} ${shape}, frames of ${frame}: count`).toBe(qa.length % 16);
     expect(qa.length, `${reader} ${shape}, frames of ${frame}: qa edges`).toBe(ref.qa.length);
     qa.forEach((t, i) => expect(Math.abs(t - ref.qa[i]!), `${reader} ${shape}, frames of ${frame}: qa edge ${i} at ${t} vs ${ref.qa[i]}`).toBeLessThan(5e-6));
   }

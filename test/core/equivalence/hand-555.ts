@@ -85,12 +85,26 @@ export interface HandEdges {
 export const V_ON = 4.05;
 /** The pack's EMF the corpus boards load at (5 V). */
 export const PACK_V = 5;
+/** A 74LS161's operating minimum as the core powers it: 0.9 x 4.75 V (core/src/digital/power.rs `powered_window_ls`). */
+export const V_ON_LS = 4.275;
+
+/**
+ * EDGELOAD3 (coordinator ruling): the instant the counter on the same rail gets power, its supply passing V_ON_LS on the
+ * rise E (1 - e^(-t / (r C_rail))): r C_rail ln(E / (E - V_ON_LS)) (78: 81.7 us); 0 on a steady rail. A clock already
+ * high then is a level (SN74LS161A SDLS060 counts on CLK's positive transition); a rise after it counts.
+ */
+export function counterPowerOnS(model: HandModel): number {
+  const tau = railUpOffsetS(model);
+  return tau > 0 ? tau * Math.log(PACK_V / (PACK_V - V_ON_LS)) : 0;
+}
 
 /**
  * BATRAIL18 (ruling R124): the power-on rise. From load the rail rises as E (1 - e^(-t / (r C_rail))) and OUT goes high
  * when the 555 powers, at V_ON: t = r C_rail ln(E / (E - V_ON)) (77: 73.1 us, 78: 70.2 us, 79: 73.1 us). A steady rail
  * (no r or no rail capacitor) has none: the 555 is powered at load. The core has the same cold power-up (one rise before
- * any fall), and the counter of board 78 counts it (the hand count was `1 + rises` before this rise was listed).
+ * any fall). EDGELOAD3 (release blocker 37, coordinator ruling): the counter of board 78 counts only the rises after it
+ * gets power itself (`counterPowerOnS`); this one comes before (70.2 us against 81.7 us), so OUT is already high when
+ * the counter gets power: a level, not a count.
  */
 export function powerOnRiseS(model: HandModel): number | undefined {
   const tau = railUpOffsetS(model);
@@ -132,7 +146,9 @@ export function handEdges(model: HandModel, endS: number): HandEdges {
     if (t > endS) break;
     down.push(t);
   }
-  return { up, down, periodS: tH + tL, duty: tH / (tH + tL), finalCount: ((on !== undefined ? 0 : 1) + up.length) % 16 };
+  // EDGELOAD3: OUT high at load (a steady rail) or high before the counter gets power is a level; count the rises after.
+  const powered = counterPowerOnS(model);
+  return { up, down, periodS: tH + tL, duty: tH / (tH + tL), finalCount: up.filter((u) => u > powered).length % 16 };
 }
 
 /** The same quantities read off measured edge lists. */

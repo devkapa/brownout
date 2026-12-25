@@ -79,7 +79,7 @@ describe("the handBound marker (ruling R122 (a))", () => {
 
   it("a hand value the model does not derive is a fixture error, not a verdict", () => {
     const { entry, circuit } = named("78-");
-    const stale: CorpusEntry = { ...entry, handBound: { ...entry.handBound!, hand: { ...entry.handBound!.hand, finalCount: 8 } } };
+    const stale: CorpusEntry = { ...entry, handBound: { ...entry.handBound!, hand: { ...entry.handBound!.hand, finalCount: 9 } } };
     expect(() => runHandBoundEntry(stale, circuit)).toThrow(/final count/);
   });
 

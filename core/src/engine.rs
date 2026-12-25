@@ -482,7 +482,7 @@ impl Engine {
     /// internal node of its own (W1h H3b, `partition::expand_moving_drives`),
     /// appended after the program's, which no reader names.
     pub fn voltages(&self) -> &[f64] {
-        &self.kernel.solver().voltages()[..self.node_count]
+        &self.kernel.solver().readout_voltages()[..self.node_count]
     }
 
     /// The full path's solve of the present state (`full::assemble`), one
@@ -572,7 +572,7 @@ impl Engine {
     /// generator and its series resistor) are left out, as [`Self::voltages`]
     /// leaves out their node.
     pub fn currents(&self) -> &[f64] {
-        &self.kernel.solver().currents()[..self.device_count]
+        &self.kernel.solver().readout_currents()[..self.device_count]
     }
 
     /// Every voltage the solver holds, the internal nodes past the program's
@@ -745,7 +745,7 @@ impl Engine {
     /// A solver that publishes none (empty, every mock) leaves the slots as
     /// they are.
     fn copy_channels(&mut self) {
-        let published = self.kernel.solver().channels();
+        let published = self.kernel.solver().readout_channels();
         if published.len() == self.readout.channel_slots().len() {
             self.readout.channel_slots_mut().copy_from_slice(published);
         }
@@ -758,7 +758,9 @@ impl Engine {
     /// [`Self::apply_digital_writes`], on failure as well as success, so
     /// `currents()` and `channels()` are always current between calls.
     fn finish_readout(&mut self) {
+        let now = self.kernel.time();
         self.kernel.solver_mut().prepare_readout();
+        self.kernel.solver_mut().build_readout(now);
         // Nothing to copy into, for a program with no channel slot.
         if !self.readout.channel_slots().is_empty() {
             self.copy_channels();
@@ -1357,9 +1359,11 @@ impl Engine {
         // like `solve::ic_tests`'s own `IcHarness` build order (that
         // module's own doc comment).
         let mut ic_evaluator = ics::register(&mut kernel, program);
+        let mut carried_readers = Vec::new();
         if !program.carry.is_empty() {
             // W2c: carried IC state, drivers and timers, before the settle.
-            let (drivers, timers) = ic_evaluator.carry_seed(&program.carry).map_err(BoError::malformed)?;
+            let (drivers, timers, seeded) = ic_evaluator.carry_seed(&program.carry).map_err(BoError::malformed)?;
+            carried_readers = seeded;
             for (id, committed, pending) in drivers {
                 kernel.seed_driver(id, committed, pending);
             }
@@ -1386,7 +1390,7 @@ impl Engine {
             Some(audio) => kernel.set_evaluator(Box::new(WithTelemetry { inner: evaluator, audio: Box::new(audio) }) as Box<dyn DeviceEvaluator>),
             None => kernel.set_evaluator(evaluator),
         }
-        kernel.settle(program.options.start_time, &all_partitions, &all_readers).map_err(map_kernel_error)?;
+        kernel.settle_carried(program.options.start_time, &all_partitions, &all_readers, &carried_readers).map_err(map_kernel_error)?;
         // Move coalescing starts after the load instant (Rails point 3): the
         // load acts on every move, so switching it off from here on is the
         // build without it, bit for bit. On by default

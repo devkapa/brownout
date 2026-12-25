@@ -1713,9 +1713,13 @@ nets' fingerprint, each kind-gated), and the new program's `CARRY` block
   a carried driver is no first observation: its transitions take their
   real delays, not the settle's zero override, as classic's seed solve
   times them from the carried `delay:` slots (classic's seed solve sits 1
-  ps after the load time, the core's at it). The carried edge history
-  (`lastClk`, `lastWE`, `/WE` and `/CE`) makes an edge the reload made act
-  in the edge pass. The integrator
+  ps after the load time, the core's at it). The carried ICs sit out the
+  settle's first pass (`Kernel::settle_carried`, EDGELOAD2), which reads
+  every node at zero before any solve: its resolve is the seed solve of the
+  carried levels, and they read from the second pass on. Read off those
+  zeros, a carried driver's request kept its real delay and re-timed the
+  transition it carried. The carried edge history (`lastClk`, `lastWE`,
+  `/WE` and `/CE`) makes an edge the reload made act in the edge pass. The integrator
   history is not carried, so the first step is backward Euler, as classic
   forces after a load. The cold-device span widens over carried charges
   (see the thermal, failures and warnings section).
@@ -3585,11 +3589,11 @@ References are to spec §4.1 and §4.2.1-4.2.3 and classic's
 7. **Load** (decision 8). The frozen settle drives classic's stamp view of
    the power-on state, with the live paths live (161 RCO from ENT, 173 M/N,
    74hc74 `/pre` and `/clr`). The one edge pass then runs point 5 with every
-   `lastClk` at 0: a clock already reading HIGH gives classic's phantom rising
-   edge (optimization-equivalence's count 1 at 1 ms), and a held clear clears.
-   The requests of that pass carry their real delays, so the phantom edge's Q
-   changes land at `START_TIME + clkQ`, where classic's land on its next
-   solve; the slots at `START_TIME` already show the post-edge state.
+   clocked input's history taken from its read (the edge-at-load rule
+   below): a clock already reading HIGH is a level, not an edge, so nothing
+   is clocked (classic's phantom rising edge, its count 1 at 1 ms, is a
+   classic limit), and a held clear clears. The requests of that pass carry
+   their real delays.
 8. **Readouts** (Q-O8, decision 6: mirror classic). A slot holds the register
    value after the latest evaluation, not a driver level: it changes at the
    evaluation that changes the state, ahead of the pin by the delay (classic
@@ -3600,6 +3604,30 @@ References are to spec §4.1 and §4.2.1-4.2.3 and classic's
 9. **Events and stats.** A register needs no events of its own: W1c's watches
    on every read pin and its bucket events wake it. Its output commits are
    ordinary commits, and every evaluation counts toward stat 12.
+
+## Edge history at load and at supply return (EDGELOAD, release blocker 37)
+
+Coordinator ruling: an input already past its threshold when a chip gets
+power is a level, not an edge, for every edge-triggered part, and a chip
+whose supply comes back agrees with one freshly loaded. One rule, in one
+place (`devices::ics` `IcEntry::takes_levels`, `SeqState::take_levels`,
+`digital::memory::take_levels`): from the load, and from every evaluation
+with edges live that finds the chip unpowered (a power loss below the
+forget level or a dip that keeps the state alike), each powered evaluation
+up to and including the first with edges live takes every clocked input's
+`last` level from its read. That covers the 161, 173 and 74hc74 clocks, the
+595's SRCLK and RCLK, the 165's CP, the 4017's CLK, the 4060's phi I
+(falling), the 4511's LE, the 189's `/we` and the EEPROMs' `/we` and `/ce`
+(no address latched at power-up). A carried chip keeps its carried history
+(a reload's edge against it is real); the flag is journaled and
+snapshotted. The exception is an input that crosses its threshold after the
+chip is powered, as one charged through an RC from the load: that is a real
+edge and acts at its crossing, RC ln(5/(5-VT)) rising or RC ln(5/VT)
+falling (`test/core/edge-at-load.test.ts`). Not covered: the MAX7219's
+CLK and LOAD and the HD44780's E, which a board's part path decodes
+(`update_mxs`, `update_lcds`), not this one. Classic takes the phantom edge
+at load and at supply return (its `lastClk` seeded 0, `icStateAfterPowerLoss`
+keeping the last levels): a classic limit, not followed.
 
 ## Kernel semantics: memories (W1d)
 
@@ -3613,7 +3641,8 @@ References are to spec §4.2.4-4.2.5.
    record carries one (point 2a), and `lastWE = 1`. EEPROM: the
    blob's image, `lastWeHigh = lastCeHigh = true`, no pending write,
    `pollReads = 0`, SDP locked at step 0, `dirty = false`. So the settle's edge
-   pass sees no write edge (no phantom write, as classic).
+   pass sees no write edge (no phantom write, as classic), and a `/we` and
+   `/ce` both LOW at the load latch no address (the edge-at-load rule).
 
    2a. **RAM preload** (coordinator ruling 2026-11-13; "RAM preload" under
    Kind codes and records). A 189 with a preload starts with `mem` equal to
@@ -3624,8 +3653,9 @@ References are to spec §4.2.4-4.2.5.
    live (W1c points 1 and 1a: its supply outside its window, or a power
    hold; a chip sliding on its edge is powered). It changes `mem` and
    nothing else: `lastWE`, `lastReads` and the drivers freeze as point 9 of
-   W1c has them, so `/we` reading HIGH at power-up after an outage that
-   found it LOW is still a write edge. The load settle's frozen passes are
+   W1c has them, and the next powered evaluations take `/we` as a level (the
+   edge-at-load rule), so `/we` reading HIGH at power-up after an outage
+   that found it LOW writes nothing. The load settle's frozen passes are
    not a power loss, though their first evaluates every IC before any supply
    is solved: a carried 189 keeps its carried words (a test pins it, and
    fails with the guard removed). Classic clears at the committed pass that
@@ -4304,9 +4334,9 @@ records").
    A monostable with TRIG high and THR low at load fires one pulse from
    `vc = 0` (0.110406 s in classic, 0.109861 s in the model, for 100 kΩ and
    1 µF). An astable's first HIGH runs from `vc = 0` to `vUpper` (ln 3 in
-   place of ln 2). A register clocked by an astable 555 still takes
-   classic's phantom rising edge, because TRIG below `vLower` at load
-   resolves HIGH, the same as classic's default.
+   place of ln 2). A register clocked by an astable 555 whose OUT is HIGH at
+   load takes no edge from it (the edge-at-load rule); classic takes its
+   phantom rising edge there.
 10. **Power loss** (W1c point 9; §5.2 "Unpowered"). While unpowered, a 555
     stamps nothing and reads, writes and requests nothing. `outHigh` holds,
     the slot is `NaN`, the current is 0, and a commit that comes due is held.
@@ -8462,8 +8492,9 @@ Recorded at the W1g integration. None changes a rule above until it lands.
       the other level-sensitive inputs named here, this departs from
       classic's seed stamp (decision 7).
    2. Run exactly ONE edge pass: every reader is evaluated once with edges
-      live. Classic's phantom rising edge (`lastClk` seeded 0 while the clock
-      is already HIGH) is kept.
+      live. A clocked input's history is its read (the edge-at-load rule), so
+      classic's phantom rising edge (`lastClk` seeded 0 while the clock is
+      already HIGH) is not taken.
    3. Whatever that edge pass requests is ordinary simulation from then on:
       it goes through the inertial rules with its real delays and is drained
       at `START_TIME` by the normal delta cycle, exactly as an advance to

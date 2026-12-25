@@ -2013,6 +2013,16 @@ pub struct RailState {
     /// The latest instant the held line allows (absolute; infinite without
     /// a line history).
     pub cad_t: f64,
+    /// BANDQ1 (release blocker 51, ruling (b)): a battery rail that nothing
+    /// models between its solves (no rail capacitor segment, no coupled cell
+    /// path, no stepped hub partition) is read on its straight line from the
+    /// last solve, `(t0, u0, rate)`: `u0` the rail as solved at `t0`, `rate`
+    /// the drain's `du/dsoc dsoc/dt` at the draws held there. Readings only:
+    /// the 10 uV band still schedules the solves.
+    pub line: Option<(f64, f64, f64)>,
+    /// The latest instant that line stays within its bound of the true rail
+    /// (`rails::line_bound_until`); infinite when the band comes first.
+    pub line_until: f64,
     /// Running sums over the static and stepped contributions: `sum (i - g
     /// u_p)` and `sum g`, and how many updates since the last recompute.
     pub a_run: f64,
@@ -2498,6 +2508,90 @@ pub fn held_charge(held_i: f64, held_cf: &[CfTerm], dt: f64) -> f64 {
         q += term.charge(dt);
     }
     q
+}
+
+/// BANDQ1 (release blocker 51, ruling (b)): the slope of a draining cell's
+/// rail at a solve, `du/dt = du/dsoc dsoc/dt`, at the solved rail `u` with
+/// the draws linear in it, `I = a0 + g u` (the same line `rail_watches`
+/// gives the 10 uV band, without the follow bound it adds there). The rail
+/// is read on `u + rate (t - t0)` until the next solve. 0 when nothing
+/// drains the cell.
+pub fn battery_line_rate(model: &BatteryModel, soc: f64, a0: f64, g: f64, u: f64) -> f64 {
+    let draw = a0 + g * u;
+    if !(draw > 0.0 && soc > 0.0) {
+        return 0.0;
+    }
+    let r = model.resistance(soc);
+    let (de, dr) = soc_slopes(model, soc);
+    (de - dr * draw) / (1.0 + r * g) * (-draw / model.capacity_coulombs())
+}
+
+/// The true rail's second derivative in time at SoC `s` on the same model
+/// the line comes from. Between two solves the draws are linear in the rail,
+/// `I = a0 + g u`, and the rail is the cell's own solution,
+/// `u = U(s) = (E(s) - R(s) a0) / (1 + R(s) g)`, with `ds/dt = -I / Q`. So
+/// `u' = U_s s'` and `u'' = U_ss s'^2 + U_s s''`, `s'' = -g u' / Q`. Inside
+/// one OCV-table segment `E` is linear (`de`, its slope there); `R` is
+/// smooth (`R_base (1 + depA (1 - s)^depP / (s + depK))`), its derivatives
+/// taken by central differences on the scale `s + depK` it bends on.
+fn battery_rail_curvature(model: &BatteryModel, s: f64, a0: f64, g: f64, de: f64) -> f64 {
+    if !(s > 0.0) {
+        return 0.0;
+    }
+    let h = (1e-3 * (s + model.dep_k.max(0.0))).min(0.5 * s).min(0.5 * (1.0 - s).max(0.0)).max(1e-12);
+    let (rm, r, rp) = (model.resistance(s - h), model.resistance(s), model.resistance(s + h));
+    let (r_s, r_ss) = ((rp - rm) / (2.0 * h), (rp - 2.0 * r + rm) / (h * h));
+    let q = model.capacity_coulombs();
+    let m = 1.0 + r * g;
+    let u = (model.emf(s) - r * a0) / m;
+    let u_s = (de - r_s * a0 - u * r_s * g) / m;
+    let u_ss = (-r_ss * a0 - 2.0 * u_s * r_s * g - u * r_ss * g) / m;
+    let s_dot = -(a0 + g * u) / q;
+    let s_ddot = -g * u_s * s_dot / q;
+    u_ss * s_dot * s_dot + u_s * s_ddot
+}
+
+/// BANDQ1 item 2: the latest instant the rail's straight line
+/// ([`battery_line_rate`]) stays within its bound of the true rail. The
+/// line is the true rail's tangent at the solve, so `tau` after it they part
+/// by at most `max |u''| tau^2 / 2` over the interval
+/// ([`battery_rail_curvature`]). Without this the rail solves again when the
+/// band's line has moved `RAIL_DRIFT_V` (`tau_b = RAIL_DRIFT_V / |rate|`) or
+/// the SoC reaches the knot below (`tau_k`), whichever first; a rail whose
+/// slope is near zero at the solve while `R(soc)` bends (a cell near full,
+/// `(1 - soc)^depP`) holds a near-flat line while the rail falls away from
+/// it. `|u''|` is taken at both ends of the interval (`R` and the draw's
+/// feedback bend monotonically inside one OCV segment, so the larger end
+/// bounds it), and the interval shrunk to `sqrt(2 budget / max |u''|)`
+/// until that holds over it. The budget is `CELL_READING_SLACK` of the
+/// rail's W0 (100 uV + 1e-3 |u|), the slack every other held reading of the
+/// rail keeps. Infinite when the band or the knot comes first (every board
+/// whose cell does not bend that hard), else `now + tau`.
+pub fn line_bound_until(model: &BatteryModel, soc: f64, a0: f64, g: f64, u: f64, rate: f64, now: f64) -> f64 {
+    let draw = a0 + g * u;
+    if !(rate != 0.0 && rate.is_finite() && draw > 0.0 && soc > 0.0) {
+        return f64::INFINITY;
+    }
+    let q = model.capacity_coulombs();
+    let below = model.next_knot_below(soc).unwrap_or(0.0);
+    let (de, _) = soc_slopes(model, soc);
+    let s_dot = draw / q;
+    let end = (RAIL_DRIFT_V / rate.abs()).min((soc - below) / s_dot);
+    let budget = CELL_READING_SLACK * (100e-6 + 1e-3 * u.abs());
+    let c0 = battery_rail_curvature(model, soc, a0, g, de).abs();
+    let mut tau = end;
+    for _ in 0..8 {
+        let c = c0.max(battery_rail_curvature(model, (soc - s_dot * tau).max(below), a0, g, de).abs());
+        if !(0.5 * c * tau * tau > budget) {
+            break;
+        }
+        tau = (2.0 * budget / c).sqrt();
+    }
+    if tau < end {
+        now + tau
+    } else {
+        f64::INFINITY
+    }
 }
 
 /// The slope of `OCV(soc) * ocvScale` and of `R(soc)` just below `soc`, where
@@ -4242,6 +4336,8 @@ impl crate::snapshot::HeapBytes for RailState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cad_d, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cad_rho_prev, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cad_t, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.line, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.line_until, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.a_run, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.g_run, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.updates, w); }
