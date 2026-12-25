@@ -131,26 +131,28 @@ const lineOf = (serial: string, name: string) => new RegExp(`^${name} (.*)\\r$`,
 describe("a pin read straight after a drive", () => {
   for (const h of [1e-3, 1e-4, 1.7e-5]) {
     describe(`stepping ${h * 1e6} us`, () => {
-      const { serial } = run(loopback(), h, 0.02);
+      // Run at the first case, not while the file is collected: a core that declines the circuit throws in a case.
+      let ran: { serial: string } | undefined;
+      const result = () => (ran ??= run(loopback(), h, 0.02));
 
       it("reads a pull-up it has just turned on", () => {
-        expect(lineOf(serial, "pull")).toBe("1");
+        expect(lineOf(result().serial, "pull")).toBe("1");
       });
 
       it("reads what a jumper carries, by digitalWrite and one instruction after a port write", () => {
-        expect(lineOf(serial, "wire")).toBe("B2 5");
+        expect(lineOf(result().serial, "wire")).toBe("B2 5");
       });
 
       it("reads a divider's voltage with analogRead", () => {
-        const [high, low] = lineOf(serial, "adc")!.split(" ").map(Number);
+        const [high, low] = lineOf(result().serial, "adc")!.split(" ").map(Number);
         expect(high).toBeGreaterThan(505);
         expect(high).toBeLessThan(515);
         expect(low).toBe(0);
       });
 
       it("reads through logic gates", () => {
-        expect(lineOf(serial, "gate")).toBe("B2 4D");
-        expect(serial).toContain("done");
+        expect(lineOf(result().serial, "gate")).toBe("B2 4D");
+        expect(result().serial).toContain("done");
       });
     });
   }
@@ -196,25 +198,27 @@ describe("a line read straight after a drive, over many steps", () => {
 
   for (const h of [1e-3, 1e-4, 2e-5, 1e-5]) {
     describe(`stepping ${h * 1e6} us`, () => {
-      const { serial } = run(edges(2), h, 0.075);
+      // Run at the first case, not while the file is collected: a core that declines the circuit throws in a case.
+      let ran: { serial: string } | undefined;
+      const result = () => (ran ??= run(edges(2), h, 0.075));
 
       it("interrupts once for each edge", () => {
-        expect(lineOf(serial, "edges")).toBe("10 20 10");
+        expect(lineOf(result().serial, "edges")).toBe("10 20 10");
       });
 
       it("reads an RC line high when it has charged, wherever in a step the charge begins", () => {
         // 10k and 2 nF: 20 us. The input reads high at 0.6 VCC, 0.916 time constants after the drive: 18.3 us, 293 ticks.
-        const [least, most, fell] = lineOf(serial, "charge")!.split(" ").map(Number);
+        const [least, most, fell] = lineOf(result().serial, "charge")!.split(" ").map(Number);
         expect(least).toBeGreaterThan(293 * 0.85);
         expect(most).toBeLessThan(293 * 1.2);
         expect(fell).toBe(0);
       });
 
       it("converts the level the board itself puts on an ADC pin", () => {
-        const [high, low] = lineOf(serial, "own")!.split(" ").map(Number);
+        const [high, low] = lineOf(result().serial, "own")!.split(" ").map(Number);
         expect(high).toBeGreaterThan(1000);
         expect(low).toBeLessThan(10);
-        expect(serial).toContain("done");
+        expect(result().serial).toContain("done");
       });
     });
   }
