@@ -49,6 +49,7 @@ const W_SPSR: u16 = 27;
 const W_TWCR: u16 = 28;
 const W_EECR: u16 = 29;
 const W_TWSR: u16 = 30;
+const W_PCICR: u16 = 31;
 
 const R_TCNT: u16 = 1;
 const R_UDR: u16 = 2;
@@ -88,6 +89,7 @@ impl Cpu {
         if let Some(pc) = pc {
             self.p.hook_w[pc.pcifr as usize] = code(W_PCIFR, i);
             self.p.hook_w[pc.pcmsk as usize] = code(W_PCMSK, i);
+            self.p.hook_w[pc.pcicr as usize] = code(W_PCICR, i);
         }
     }
 
@@ -229,6 +231,7 @@ impl Cpu {
             W_EXT_FLAG => self.hook_external(addr, ExtHook::Flag, value),
             W_PCIFR => self.hook_pcifr(value),
             W_PCMSK => self.hook_pcmsk(addr, value),
+            W_PCICR => self.hook_pcicr(addr, value),
             W_TCNT => {
                 self.hook_timer_tcnt(i, value);
                 return false;

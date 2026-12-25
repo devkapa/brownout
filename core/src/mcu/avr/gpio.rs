@@ -270,25 +270,32 @@ impl Cpu {
     fn port_toggle_interrupt(&mut self, p: usize, pin: u8, rising: bool) {
         let cfg = self.p.ports[p].config.external[pin as usize];
         if let (Some(cfg), Some(mut ext)) = (cfg, self.p.ports[p].ext_ints[pin as usize]) {
-            if self.data[cfg.eimsk as usize] & (1 << cfg.index) != 0 {
-                let configuration = (self.data[cfg.eicr as usize] >> cfg.isc_offset) & 3;
-                let generate;
-                ext.constant = false;
-                match configuration {
-                    0 => {
-                        generate = !rising;
-                        ext.constant = true;
+            // INTR3 (release blocker 35): 7810D 12.2.3 (p.55) sets INTFn on
+            // the edge the ISC bits select whatever EIMSK holds (EIMSK and
+            // SREG-I gate only the jump; `set_interrupt_flag` queues it only
+            // when enabled, and the EIMSK write's `update_interrupt_enable`
+            // lets a pending flag in), and never sets it in level mode
+            // ("always cleared"): a low level queues its interrupt directly,
+            // as a constant one, only while enabled. avr8js raised INTFn only
+            // while EIMSK was on, so an edge between detachInterrupt and a
+            // re-attach was lost, and set it in level mode.
+            let configuration = (self.data[cfg.eicr as usize] >> cfg.isc_offset) & 3;
+            ext.constant = configuration == 0;
+            self.p.ports[p].ext_ints[pin as usize] = Some(ext);
+            match configuration {
+                0 => {
+                    if self.data[cfg.eimsk as usize] & (1 << cfg.index) != 0 {
+                        if rising {
+                            self.clear_interrupt(ext, true);
+                        } else {
+                            self.queue_interrupt(ext);
+                        }
                     }
-                    1 => generate = true,
-                    2 => generate = !rising,
-                    _ => generate = rising,
                 }
-                self.p.ports[p].ext_ints[pin as usize] = Some(ext);
-                if generate {
-                    self.set_interrupt_flag(ext);
-                } else if ext.constant {
-                    self.clear_interrupt(ext, true);
-                }
+                1 => self.set_interrupt_flag(ext),
+                2 if !rising => self.set_interrupt_flag(ext),
+                3 if rising => self.set_interrupt_flag(ext),
+                _ => {}
             }
         }
         let pc = self.p.ports[p].config.pin_change;
@@ -389,6 +396,14 @@ impl Cpu {
             }
             for pin in 0..8 {
                 let Some(ext) = self.p.ports[g].ext_ints[pin] else { continue };
+                // INTR3 (release blocker 35): INTFn "is always cleared" while
+                // ISC selects the low level (7810D 12.2.3, p.55); an enabled
+                // low pin re-queues its level interrupt just below.
+                if let Some(cfg) = self.p.ports[g].config.external[pin] {
+                    if (self.data[cfg.eicr as usize] >> cfg.isc_offset) & 3 == 0 {
+                        self.clear_interrupt(ext, true);
+                    }
+                }
                 if kind == ExtHook::Mask {
                     self.update_interrupt_enable(ext, value);
                 }
@@ -411,7 +426,19 @@ impl Cpu {
         }
     }
 
+    /// INTR3 (release blocker 35): PCMSKn gates a pin into PCIFn and is no
+    /// enable (7810D 12.2.4-12.2.7, Figure 12-1, p.53-57). avr8js re-ran
+    /// each port's PCINT against the written PCMSK value's bits as if they
+    /// were PCICR's, which let a pending PCIF in with PCICR clear (and
+    /// dropped it with PCICR set); the store now changes nothing pending.
     pub(crate) fn hook_pcmsk(&mut self, register: usize, value: u8) {
+        self.data[register] = value;
+    }
+
+    /// INTR3 (release blocker 35): PCIEn in PCICR enables the group's jump
+    /// (12.2.4, p.55); a PCIFn already set fires as soon as it is enabled,
+    /// as an EIMSK write lets a pending INTFn in. avr8js had no PCICR hook.
+    pub(crate) fn hook_pcicr(&mut self, register: usize, value: u8) {
         self.data[register] = value;
         for g in 0..self.p.ports.len() {
             if !self.p.ports[g].attached {

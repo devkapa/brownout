@@ -443,6 +443,11 @@ pub mod gpio_spec {
     /// upstream: `should a sticky INT0 interrupt while the pin level is low`
     #[test]
     fn should_a_sticky_int0_interrupt_while_the_pin_level_is_low() {
+        // INTR3 (release blocker 35): departs from upstream, which raises
+        // INTF0 on the falling edge in level mode and holds it set. 7810D
+        // 12.2.3 (p.55): the flag "is always cleared when INT0 is configured
+        // as a level interrupt"; the low level still interrupts, and keeps
+        // interrupting, while held (section 12, p.53).
         let mut cpu = Cpu::new(vec![0; 1024], 8192);
         cpu.attach_port(PORT_D);
         cpu.write_data((EIMSK) as i32, (1 << INT0) as u8);
@@ -451,19 +456,17 @@ pub mod gpio_spec {
         cpu.set_pin(PORT_D, (PD2) as u8, true);
         assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (0) as i64);
         cpu.set_pin(PORT_D, (PD2) as u8, false);
-        assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (1 << INT0) as i64);
-        // This is a sticky interrupt, verify we can't clear the flag:
-        cpu.write_data((EIFR) as i32, (1 << INT0) as u8);
-        assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (1 << INT0) as i64);
+        assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (0) as i64);
         cpu.data[(SREG) as usize] = (0x80) as u8;  // SREG: I------- (enable interrupts)
         cpu.tick();
         assert_eq!(((cpu.pc as i64)) as i64, (PC_INT_INT0) as i64);
         assert_eq!(((cpu.cycles as i64)) as i64, (2) as i64);
-        // Flag shouldn't be cleared, as the interrupt is sticky
-        assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (1 << INT0) as i64);
-        // But it will be cleared as soon as the pin goes high.
-        cpu.set_pin(PORT_D, (PD2) as u8, true);
+        // Still pending while the pin is low (sticky), with the flag clear.
+        assert_eq!(cpu.next_interrupt, PC_INT_INT0 as i32);
         assert_eq!(((cpu.data[(EIFR) as usize] as i64)) as i64, (0) as i64);
+        // And no longer once the pin goes high.
+        cpu.set_pin(PORT_D, (PD2) as u8, true);
+        assert_eq!(cpu.next_interrupt, -1);
     }
 
     /// upstream: `should generate a pin change interrupt when PB3 (PCINT3) goes high`

@@ -85,6 +85,117 @@ fn int0_edge_modes_follow_eicra_table_12_2() {
     }
 }
 
+/// INTR3 (release blocker 35): the Arduino core's attachInterrupt (arduino:avr
+/// 1.8.7 WInterrupts.c) writes EICRA's ISC bits, then sets EIMSK's bit, and
+/// never touches EIFR; detachInterrupt only clears the EIMSK bit.
+fn attach_int0(cpu: &mut Cpu, isc: u8) {
+    let eicra = cpu.data[0x69];
+    w(cpu, 0x69, (eicra & !3) | isc);
+    let eimsk = cpu.data[0x3d];
+    w(cpu, 0x3d, eimsk | 1);
+}
+
+fn detach_int0(cpu: &mut Cpu) {
+    let eimsk = cpu.data[0x3d];
+    w(cpu, 0x3d, eimsk & !1);
+}
+
+#[test]
+fn int0_edge_while_detached_latches_intf0_and_fires_at_the_reattach_12_2_3() {
+    // 7810D 12.2.3 (p.55): INTF0 is set when an edge or logic change on INT0
+    // triggers an interrupt request; SREG-I and INT0 in EIMSK only gate the
+    // jump. So an edge between detach and re-attach leaves INTF0 set, and the
+    // re-attach (which leaves EIFR alone) lets it in at once.
+    for isc in [1u8, 2, 3] {
+        let mut cpu = cpu_with(|c| c.attach_port(PORT_D));
+        let first_low = isc != 2; // FALLING needs the pin high first
+        cpu.set_pin(PORT_D, 2, !first_low);
+        attach_int0(&mut cpu, isc);
+        detach_int0(&mut cpu);
+        w(&mut cpu, 0x3c, 1); // no flag from before
+        cpu.set_pin(PORT_D, 2, first_low);
+        assert_eq!(cpu.data[0x3c] & 1, 1, "ISC0={isc}: the selected edge sets INTF0 with EIMSK clear");
+        assert_eq!(cpu.next_interrupt, -1, "ISC0={isc}: no jump while masked");
+        attach_int0(&mut cpu, isc);
+        assert_eq!(cpu.next_interrupt, 2, "ISC0={isc}: the pending flag fires at the re-attach");
+    }
+}
+
+#[test]
+fn int0_bounce_after_detach_in_the_handler_fires_at_the_reattach_12_2_3() {
+    // A button-debounce sketch: FALLING, the handler detaches, the contact
+    // bounces, the sketch re-attaches after its delay. The ISR's jump clears
+    // INTF0 (12.2.3); the bounce's falling edge sets it again while masked,
+    // so the re-attach takes it at once (the datasheet's behaviour the Arduino
+    // core inherits by never clearing EIFR).
+    let mut cpu = cpu_with(|c| c.attach_port(PORT_D));
+    cpu.set_pin(PORT_D, 2, true);
+    attach_int0(&mut cpu, 2);
+    cpu.data[0x5f] |= 0x80; // SREG-I
+    cpu.set_pin(PORT_D, 2, false); // the press
+    assert_eq!(cpu.next_interrupt, 2);
+    cpu.tick();
+    assert_eq!(cpu.pc, 2, "the press is taken");
+    assert_eq!(cpu.data[0x3c] & 1, 0, "the jump clears INTF0");
+    detach_int0(&mut cpu); // in the handler
+    cpu.set_pin(PORT_D, 2, true); // bounce
+    cpu.set_pin(PORT_D, 2, false);
+    cpu.set_pin(PORT_D, 2, true);
+    assert_eq!(cpu.data[0x3c] & 1, 1, "the bounce's falling edge is latched");
+    assert_eq!(cpu.next_interrupt, -1);
+    cpu.pc = 0x100;
+    cpu.data[0x5f] |= 0x80; // the handler's RETI
+    attach_int0(&mut cpu, 2); // after the delay
+    cpu.tick();
+    assert_eq!(cpu.pc, 2, "the pending bounce fires at the re-attach");
+}
+
+#[test]
+fn int0_low_level_never_latches_intf0_12_2_3() {
+    // 12.2.3 (p.55): "This flag is always cleared when INT0 is configured as a
+    // level interrupt." Masked, a low level leaves no flag (and nothing fires
+    // at a later attach in an edge mode); enabled, the low level interrupts
+    // while held (section 12, p.53) with INTF0 still clear.
+    let mut cpu = cpu_with(|c| c.attach_port(PORT_D));
+    cpu.set_pin(PORT_D, 2, true);
+    w(&mut cpu, 0x69, 0); // ISC0 = 00, EIMSK clear
+    cpu.set_pin(PORT_D, 2, false);
+    assert_eq!(cpu.data[0x3c] & 1, 0, "masked low level: no flag");
+    w(&mut cpu, 0x69, 2); // FALLING, masked: the next fall latches
+    cpu.set_pin(PORT_D, 2, true);
+    cpu.set_pin(PORT_D, 2, false);
+    assert_eq!(cpu.data[0x3c] & 1, 1, "latched in an edge mode");
+    w(&mut cpu, 0x69, 0);
+    assert_eq!(cpu.data[0x3c] & 1, 0, "cleared once ISC0 selects the level");
+    cpu.set_pin(PORT_D, 2, true);
+    attach_int0(&mut cpu, 3);
+    assert_eq!(cpu.next_interrupt, -1, "nothing pending from the level mode");
+    detach_int0(&mut cpu);
+    w(&mut cpu, 0x69, 0);
+    w(&mut cpu, 0x3d, 1);
+    cpu.set_pin(PORT_D, 2, false);
+    assert_eq!(cpu.next_interrupt, 2, "an enabled low level interrupts");
+    assert_eq!(cpu.data[0x3c] & 1, 0, "with INTF0 clear");
+    cpu.set_pin(PORT_D, 2, true);
+    assert_eq!(cpu.next_interrupt, -1, "and stops when the level goes high");
+}
+
+#[test]
+fn pcif_latched_while_pcicr_is_off_fires_when_pcicr_enables_the_group_12_2_4() {
+    // 12.2.4-12.2.5 (p.55-56) and Figure 12-1: a change on a PCMSK0-enabled
+    // pin sets PCIF0; PCIE0 in PCICR only gates the jump, so enabling it with
+    // PCIF0 set interrupts at once, and a PCMSK0 write is no enable.
+    let mut cpu = cpu_with(|c| c.attach_port(PORT_B));
+    w(&mut cpu, 0x6b, 0x01); // PCMSK0: PCINT0 (PB0)
+    cpu.set_pin(PORT_B, 0, true);
+    assert_eq!(cpu.data[0x3b] & 1, 1, "PCIF0 set with PCICR clear");
+    assert_eq!(cpu.next_interrupt, -1);
+    w(&mut cpu, 0x6b, 0x01); // a PCMSK0 write does not enable
+    assert_eq!(cpu.next_interrupt, -1, "PCMSK0 is no enable");
+    w(&mut cpu, 0x68, 0x01); // PCICR: PCIE0
+    assert_eq!(cpu.next_interrupt, 6, "the pending PCIF0 fires when PCIE0 is set");
+}
+
 #[test]
 fn timer0_prescalers_follow_table_14_9() {
     // CS02:0 = 1..5: clk/1, /8, /64, /256, /1024. TCNT0 advances by one every
@@ -214,21 +325,6 @@ fn adc_left_adjust_and_reference_selection() {
 }
 
 // ---- named departures from the datasheet -------------------------------------------
-
-#[test]
-fn reference_quirk_pcmsk_write_enables_pin_change_interrupts_from_its_own_bits() {
-    // The datasheet: PCICR bit PCIEn enables a pin-change interrupt. avr8js
-    // has no PCICR hook; a PCMSK write re-evaluates every port's PCINT
-    // interrupt against the written PCMSK value's bits 0-2.
-    let mut cpu = cpu_with(|c| {
-        c.attach_port(PORT_B);
-    });
-    cpu.data[0x68] = 0; // PCICR: PCINT0 disabled
-    w(&mut cpu, 0x6b, 0x00);
-    cpu.data[0x3b] = 1; // PCIF0 flagged
-    w(&mut cpu, 0x6b, 0x01); // PCMSK0 = PCINT0 only
-    assert_eq!(cpu.next_interrupt, 6, "queued although PCICR is 0");
-}
 
 #[test]
 fn reference_quirk_tifr_write_stores_the_value_instead_of_clearing_on_one() {

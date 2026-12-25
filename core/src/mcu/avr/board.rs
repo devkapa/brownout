@@ -104,10 +104,11 @@ pub struct AvrBoard {
     /// is done once, not once per instruction.
     read_kind: std::rc::Rc<Vec<u8>>,
     /// `interrupt_inputs` as of the last instruction run, and the EIMSK
-    /// (INT0/INT1 bits), PCMSK0, PCMSK1 and PCMSK2 bytes it was worked out
-    /// from: an IRQ_CHECK store recomputes it only when one of those moved.
+    /// (INT0/INT1 bits), PCMSK0, PCMSK1, PCMSK2 and EICRA (ISC bits) bytes it
+    /// was worked out from: an IRQ_CHECK store recomputes it only when one of
+    /// those moved.
     irq_mask: u32,
-    irq_regs: [u8; 4],
+    irq_regs: [u8; 5],
     /// W4AVR-43: the board pins (bit per pin) whose level moves only at a
     /// kernel event that evaluates the board (`set_batch_pins`), and the
     /// pins that are inputs (Input or InputPullUp) as of the last
@@ -129,6 +130,8 @@ const STORE_CHECK: u8 = 4;
 /// to EIMSK or PCMSKn, or a store through a pointer.
 const IRQ_CHECK: u8 = 8;
 const EIMSK: i32 = 0x3d;
+/// INTR3: EICRA, whose ISC bits decide whether INTFn latches while masked.
+const EICRA: i32 = 0x69;
 const PCMSK: [i32; 3] = [0x6b, 0x6c, 0x6d];
 
 /// W4AVR-17 (0d): `copy_from` is a clone into the target's buffers (a
@@ -165,15 +168,15 @@ impl AvrBoard {
         }
         let read_kind = std::rc::Rc::new((0..cpu.prog.len() as i32).map(|pc| read_kind(&cpu, pc)).collect());
         let input_mask = input_mask_of(&drive);
-        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 4], batch_pins: 0, input_mask, batched_read_end: 0 };
+        let mut board = AvrBoard { cpu, drive, edges: Vec::new(), read_cleared: false, read_kind, irq_mask: 0, irq_regs: [0; 5], batch_pins: 0, input_mask, batched_read_end: 0 };
         board.irq_regs = board.irq_registers();
         board.irq_mask = board.interrupt_inputs();
         board
     }
 
-    fn irq_registers(&self) -> [u8; 4] {
+    fn irq_registers(&self) -> [u8; 5] {
         let d = &self.cpu.data;
-        [d[EIMSK as usize] & 3, d[PCMSK[0] as usize], d[PCMSK[1] as usize], d[PCMSK[2] as usize]]
+        [d[EIMSK as usize] & 3, d[PCMSK[0] as usize], d[PCMSK[1] as usize], d[PCMSK[2] as usize], d[EICRA as usize] & 0xf]
     }
 
     /// Whether `other` shares this board's per-word read table (a clone
@@ -210,7 +213,8 @@ impl AvrBoard {
 
     /// W4-AVR P3b: the board pins (bit per pin) whose level change an
     /// interrupt sees, as of the last instruction run: an input (Input or
-    /// InputPullUp) with its INT0/INT1 enabled in EIMSK, or with its PCMSKn
+    /// InputPullUp) with its INT0/INT1 enabled in EIMSK or its ISC bits on
+    /// an edge (INTR3), or with its PCMSKn
     /// bit set. avr8js raises PCIFR on a masked pin's change whatever PCICR
     /// holds (`toggleInterrupt`), so the flag is kept on time even before
     /// the sketch enables the group.
@@ -223,7 +227,10 @@ impl AvrBoard {
             }
             let (port, bit) = port_bit(pin);
             let cfg = super::gpio::port_config(port as usize);
-            let ext = cfg.external[bit as usize].is_some_and(|e| data[e.eimsk as usize] & (1 << e.index) != 0);
+            // INTR3 (release blocker 35): INTFn latches the selected edge
+            // with EIMSK clear too (7810D 12.2.3), so a pin is watched while
+            // its ISC bits select an edge, not only while it is enabled.
+            let ext = cfg.external[bit as usize].is_some_and(|e| data[e.eimsk as usize] & (1 << e.index) != 0 || (data[e.eicr as usize] >> e.isc_offset) & 3 != 0);
             let pc = cfg.pin_change.is_some_and(|pc| pc.mask & (1 << bit) != 0 && data[pc.pcmsk as usize] & (1 << (bit + pc.offset)) != 0);
             if ext || pc {
                 mask |= 1 << pin;
@@ -377,7 +384,7 @@ fn read_kind(cpu: &Cpu, pc: i32) -> u8 {
         Op::Lac | Op::Las | Op::Lat | Op::Xch => READ_POINTER | STORE_CHECK | IRQ_CHECK,
         Op::Sts => cpu.word(pc + 1).map_or(READ_NEVER, |a| match a as i32 {
             ADCSRA => STORE_CHECK,
-            a if a == EIMSK || PCMSK.contains(&a) => IRQ_CHECK,
+            a if a == EIMSK || a == EICRA || PCMSK.contains(&a) => IRQ_CHECK,
             _ => READ_NEVER,
         }),
         Op::Out => if ((o & 0xf) | ((o & 0x600) >> 5)) + 32 == EIMSK { IRQ_CHECK } else { READ_NEVER },
@@ -422,7 +429,7 @@ pub fn reads_pin_register(cpu: &Cpu) -> bool {
     PIN_REGISTERS.contains(&addr)
 }
 
-/// INTR1: whether the instruction at PC stores to EIMSK or a PCMSKn (the
+/// INTR1: whether the instruction at PC stores to EIMSK, a PCMSKn or (INTR3) EICRA (the
 /// registers `interrupt_inputs` reads), from its encoding and the pointer
 /// registers before it runs: OUT, SBI and CBI on EIMSK, STS, ST/STD through
 /// X, Y or Z, and XCH/LAS/LAC/LAT through Z.
@@ -450,7 +457,7 @@ pub fn stores_irq_register(cpu: &Cpu) -> bool {
         Op::Lac | Op::Las | Op::Lat | Op::Xch => z,
         _ => return false,
     };
-    addr == EIMSK || PCMSK.contains(&addr)
+    addr == EIMSK || addr == EICRA || PCMSK.contains(&addr)
 }
 
 /// Whether the instruction at PC stores to ADCSRA with ADSC set (an ADC

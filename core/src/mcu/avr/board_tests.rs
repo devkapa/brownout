@@ -163,3 +163,20 @@ fn adc_start_stops_before_the_store_that_sets_adsc() {
     b.cpu.data[16] = 0x87;
     assert!(!starts_adc(&b.cpu), "ADSC clear");
 }
+
+/// INTR3 (release blocker 35): INTFn latches the selected edge with EIMSK
+/// clear (7810D 12.2.3, p.55), so the store to EICRA that selects an edge
+/// starts the pin's watch (as an EIMSK store does), its levels read first,
+/// and a detached pin whose ISC still selects an edge stays watched.
+#[test]
+fn an_eicra_store_selecting_an_edge_watches_int0_with_eimsk_clear() {
+    // ldi r16,0x02 ; sts EICRA,r16 ; rjmp .-2
+    let prog = vec![0xE002, 0x9300, 0x0069, 0xCFFF];
+    let mut b = AvrBoard::new(prog);
+    assert_eq!(b.interrupt_inputs() & (1 << 2), 0, "ISC0 = 00, EIMSK clear: unwatched");
+    assert_eq!(b.advance(1_000, true), Stop::InputRead, "the store reads the inputs first");
+    assert_eq!(b.cpu.pc, 1);
+    assert_eq!(b.advance(1_000, true), Stop::Watch, "the store starts the watch");
+    assert_eq!(b.cpu.data[0x3d] & 1, 0, "EIMSK still clear");
+    assert_ne!(b.interrupt_inputs() & (1 << 2), 0, "FALLING selected: D2 watched");
+}
