@@ -9931,7 +9931,17 @@ fn attempt_step(
         census::note_trial(census::PATH_EXTRAP_TRBDF2);
         return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
     }
-    let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
+    // EXACT-R1 (ruling 53, route (i)): a partition holding a free IC supply
+    // (the USB 5 V net, a supply behind a resistor) is iterated for the
+    // chip's supply-dependent stamp, so `trap_run` is false and it stepped
+    // by the plain TR-BDF2 pair, committing the fine half: its relative
+    // error grew step by step through an RC tail on a pin (pin-rc-10us-usb's
+    // i(c) 19 W0 off the closed form 5 tau after the rise). It takes the
+    // junction partition's step instead, as a partition with a junction on
+    // that net already did (the USB + LED boards, within 4e-5 of ngspice):
+    // the current terms, the TR-BDF2 halves, the Newton polish and the
+    // extrapolated TR-BDF2 commit (CAPERR4; L-stable, so no rate guard).
+    let junction_partition = !trap_run && ic_ctx.cc.is_none() && (shape.iterates() || ic_ctx.free_supply);
     let _polish_guard = PolishGuard;
     // LINEXP5: a trapezoid partition (the trapezoid integration option)
     // holding a winding and a junction is polished as a junction partition

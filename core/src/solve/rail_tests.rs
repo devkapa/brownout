@@ -18522,18 +18522,16 @@ fn fixture_38() -> Program {
 }
 
 #[test]
-// R96's open item, still open: TR-BDF2 brings the current from 326 to 16 W0
-// at 3 ms, not yet within this 5 W0. An expected failure, so the gate stays
-// green while the gap is recorded; when it passes, `should_panic` fails the
-// gate, and this attribute comes off with the item.
-#[should_panic(expected = "off the closed form")]
 fn a_backward_euler_supply_partition_keeps_its_capacitor_current_to_the_closed_form() {
-    // R96's open item. Fixture 38's supply partition steps by backward Euler
-    // (it holds the 74HC14's free supply); the chip draws nothing from it, so
-    // it is a plain RC: v = 5 (1 - exp(-t / tau)), the current through the
-    // 5 kohm and the 100 nF both 1 mA exp(-t / tau), tau = 0.5 ms. Its
-    // step-doubling bounds the voltage to W0 per step but never the current,
-    // a small decaying difference: 323 W0 off at 3 ms (218 before INT-ACC).
+    // R96's item, closed by EXACT-R1. Fixture 38's supply partition holds the
+    // 74HC14's free supply, so it is iterated and never takes the trapezoid;
+    // the chip draws nothing from it, so it is a plain RC: v = 5 (1 - exp(-t
+    // / tau)), the current through the 5 kohm and the 100 nF both 1 mA
+    // exp(-t / tau), tau = 0.5 ms. Under backward Euler its step-doubling
+    // bounded the voltage to W0 per step but never the current: 323 W0 off at
+    // 3 ms (218 before INT-ACC); the plain TR-BDF2 pair took it to 16 W0.
+    // EXACT-R1 (ruling 53, route (i)) gives it the junction partition's
+    // extrapolated TR-BDF2 step: 0.11 W0 at worst, held here to W0.
     let p = fixture_38();
     let mut rig = Rig::load(&p).unwrap();
     let tau = 5e-4;
@@ -18547,7 +18545,7 @@ fn a_backward_euler_supply_partition_keeps_its_capacitor_current_to_the_closed_f
     }
     eprintln!("fixture 38's supply, W0 off the closed form (t, v, rf, cd): {off:.2?}; {} steps", rig.s().stepped_steps());
     for &(t, v, rf, cd) in &off {
-        assert!(v <= 1.0 && rf <= 5.0 && cd <= 5.0, "at {t} s: the supply {v:.2} W0, rf {rf:.1} W0, cd {cd:.1} W0 off the closed form (all: {off:.2?})");
+        assert!(v <= 1.0 && rf <= 1.0 && cd <= 1.0, "at {t} s: the supply {v:.2} W0, rf {rf:.1} W0, cd {cd:.1} W0 off the closed form (all: {off:.2?})");
     }
 }
 
