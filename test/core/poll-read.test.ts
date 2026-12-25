@@ -23,6 +23,10 @@ import { initCore } from "../../src/core/wasm.js";
 import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { FRAMES, pollCircuit, runPoll } from "./poll-read-circuit.js";
 import "../setup/register-mcu-modules.js";
+import { readFileSync } from "node:fs";
+import { cloneArduinoUnoPins } from "../../src/circuit/arduino.js";
+import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { avrRunningEngine } from "./suites/avr-running-engine.js";
 
 const SINE_HIGH_US = (0.5 - Math.asin(0.2) / Math.PI) * 1000;
 const PULSE_TOL = 3;
@@ -70,6 +74,42 @@ describe("a polled read sees the solved voltage at the instant of the read (POLL
         expect(v, `read at ${t * 1e6} us: ${v} vs ${at.join(",")}`).toBeGreaterThanOrEqual(Math.min(...at) - ADC_TOL);
         expect(v, `read at ${t * 1e6} us: ${v} vs ${at.join(",")}`).toBeLessThanOrEqual(Math.max(...at) + ADC_TOL);
       }
+    });
+  }
+});
+
+// POLL2 step 0: the release-blocker finding's own circuit, sketch and engine path (UNJUDGED2, devolt ship-logs/unjudged2
+// probe-poll-core.log): mcu-pin-sync's "a waveform on wiring the program drives" with sine_edges_poll.ino, an Uno past
+// its start-up (the core-suites stand-in, avrRunning), no 5 V source and no 74HC04, stepped by engine.step. D8 is
+// 100/101 of a 1 kHz 2.5 +- 2.5 V sine (D2 low through 100k, the sine through 1k), so the closed form is POLL1's: two
+// crossings of VIH a period, 40 in 20 ms (one either way for the window's phase). At fec2b81d the core read 0 (1 ms
+// frames) and 3 (1/60 s, whole run): reads took the level of the partition's last commit, 300-700 us apart.
+// POLL1's own count cases passed at fec2b81d only because of their 74HC04 (the D12 marker): with it the sine's
+// partition took twice the steps (464 vs 232 stepped steps over the run, devolt ship-logs/poll2/step0-variants.log), so
+// a read stale by up to one step still caught every crossing (E 39); without it the same circuit read E 11.
+describe("the finding's circuit: a tight PINB loop on a sine the board does not drive (POLL2)", () => {
+  const hex = readFileSync(new URL("../sim/engine/__fixtures__/sine_edges_poll.hex", import.meta.url), "utf-8");
+  const part = (id: string, kind: string, pins: string[], params: Record<string, number> = {}) => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
+  const wire = (a: string, ap: string, b: string, bp: string) => ({ from_component: a, from_pin: ap, to_component: b, to_pin: bp });
+  for (const [frameName, frame] of [["1 ms", 1e-3], ["1/60 s", 1 / 60], ["40 ms", 0.04]] as const) {
+    it(`counts 40 level changes in 20 ms, ${frameName} frames`, () => {
+      const engine = avrRunningEngine();
+      engine.load({
+        components: [
+          { id: "uno", kind: "arduino_uno", pins: cloneArduinoUnoPins().map((p) => ({ id: p.id })), params: { vcc: 5, hex, usb_power: 1 } },
+          part("r", "resistor", ["a", "b"], { resistance: 100_000 }), part("rg", "resistor", ["a", "b"], { resistance: 1000 }),
+          part("gen", "signal_gen", ["pos", "neg"], { frequency: 1000, amplitude: 2.5, offset: 2.5 }),
+        ],
+        wires: [wire("uno", "d2", "r", "a"), wire("r", "b", "uno", "d8"), wire("gen", "pos", "rg", "a"), wire("rg", "b", "uno", "d8"), wire("gen", "neg", "uno", "gnd")],
+      } as SimCircuit);
+      let serial = "";
+      for (let i = 0; i < Math.ceil(0.04 / frame) && !/E \d+\r?\n/.test(serial); i++) {
+        engine.step(frame);
+        serial += engine.drainSerialOutput().uno ?? "";
+      }
+      const n = Number(/E (\d+)/.exec(serial)?.[1]);
+      expect(n, serial).toBeGreaterThanOrEqual(39);
+      expect(n, serial).toBeLessThanOrEqual(41);
     });
   }
 });
