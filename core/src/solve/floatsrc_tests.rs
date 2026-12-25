@@ -384,9 +384,10 @@ fn f10_bat_stepped_a_floating_source_charging_a_capacitor_from_a_cells_rail_is_b
     // exp(-t/tau)), tau = (500 + Rr) C; the rail V = Vr - Rr I_b, I_b =
     // (Vr + 2 - V(3))/(500 + Rr); the cell's charge drained, the integral of
     // (E - V)/r, is t E/(1000 + r) + 1000/(1000 + r) C V(3). Held at 1, 2 and
-    // 4 tau: the voltages to W0, the charge to 1 nA t + 1e-3 of itself. A
-    // guard: green on the base too (the cell bills the charge its partition
-    // moved through the rail terminal, BATRAIL7, not `exact_rail_draw`).
+    // 4 tau: the voltages to W0, the charge to 1 nA t + 1e-3 of itself, the
+    // source's current to A0. The charge is a guard, green on the base too
+    // (the cell bills the charge its partition moved through the rail
+    // terminal, BATRAIL7, not `exact_rail_draw`).
     let (emf, r, c) = (5.0, 0.1, 10e-6);
     let p = program(4, vec![battery(0, 1, 0, emf, r), resistor(1, 1, 0, 1000.0), vsrc(2, 2, 1, 2.0), resistor(3, 2, 3, 500.0), capacitor(4, 3, 0, c)]);
     let mut e = Engine::load(&p).unwrap();
@@ -404,11 +405,12 @@ fn f10_bat_stepped_a_floating_source_charging_a_capacitor_from_a_cells_rail_is_b
         let want = t * emf / (1000.0 + r) + 1000.0 / (1000.0 + r) * c * v3;
         let drained = (1.0 - e.device_state(0).unwrap()[0]) * 3600.0;
         assert!((drained - want).abs() <= 1e-9 * t + 1e-3 * want, "charge drained at {k} tau: {drained:e} C, want {want:e} C");
-        // The source's current is not held to A0 here: the exact hub's
-        // stepped partition steps on its error estimate alone (no rate bound
-        // on a hub partition, `linear_trap_ok`), and V(3) at 2 tau sits
-        // 1.3e-3 V off (inside W0), so I_b, a small difference late in the
-        // charge, is 1.4e-3 relative off: FLOATSRC3 NOTES, open item.
+        // FLOATSRC4 item 2: the source's current to A0 (1 nA + 1e-3 |I_b|).
+        // I_b is a small difference late in the charge; the exact hub's
+        // stepped partition used to step on its error estimate alone (no
+        // rate bound on an exact-mode hub partition), 1.4e-3 relative off at
+        // 2 tau.
+        w0_i(&format!("source elementI at {k} tau"), e.currents()[2], -ib);
     }
 }
 
@@ -448,4 +450,108 @@ fn a_floating_source_joins_its_terminals_into_one_island() {
     let e = Engine::load(&p).unwrap();
     assert_eq!(e.islands(), &[0, 0, 0, 0]);
     assert_eq!(e.voltages().len(), 4);
+}
+
+#[test]
+fn exact_mode_partitions_hold_an_rc_current_to_a0() {
+    // FLOATSRC4 item 2, without a floating source: exact mode (here forced,
+    // `no_rail_shortcut`) and a 5 V, 0.1 ohm cell on node 1 with 1 kohm to
+    // the datum, charging 10 uF on node 3 through 500 ohm (the rail's own
+    // partition); and a partition exact mode leaves off the rail: an ideal
+    // 5 V on node 4 charging 10 uF on node 5 through 500 ohm. Closed forms:
+    // V(3) = Vr (1 - exp(-t/tau)), Vr = E 1000/(1000 + r), tau = (500 + Rr)
+    // C, Rr = r 1000/(1000 + r), I = (Vr - V(3))/(500 + Rr); V(5) = 5 (1 -
+    // exp(-t/tau5)), tau5 = 500 C. Each current to A0 (1 nA + 1e-3 |I|) at
+    // 0.1, 1, 2, 3 and 4 tau, the voltages to W0. The rail's partition read
+    // its current 1.7e-3 relative off at 2 tau (TR-BDF2 on its error
+    // estimate alone, never extrapolated): red on the base.
+    let (emf, r, c) = (5.0, 0.1, 10e-6);
+    let mut p = program(6, vec![battery(0, 1, 0, emf, r), resistor(1, 1, 0, 1000.0), resistor(2, 1, 3, 500.0), capacitor(3, 3, 0, c), vsrc(4, 4, 0, 5.0), resistor(5, 4, 5, 500.0), capacitor(6, 5, 0, c)]);
+    p.options.no_rail_shortcut = true;
+    let mut e = Engine::load(&p).unwrap();
+    let (vr, rr) = (emf * 1000.0 / (1000.0 + r), r * 1000.0 / (1000.0 + r));
+    let tau = (500.0 + rr) * c;
+    for k in [0.1, 1.0, 2.0, 3.0, 4.0] {
+        let t = k * tau;
+        e.advance(t).unwrap();
+        let v3 = vr * (1.0 - (-k as f64).exp());
+        w0_v(&format!("V(3) at {k} tau"), e.voltages()[3], v3);
+        w0_i(&format!("rail partition's RC current at {k} tau"), e.currents()[2], (vr - v3) / (500.0 + rr));
+        let v5 = 5.0 * (1.0 - (-t / (500.0 * c)).exp());
+        w0_v(&format!("V(5) at {k} tau"), e.voltages()[5], v5);
+        w0_i(&format!("other partition's RC current at {k} tau"), e.currents()[5], (5.0 - v5) / 500.0);
+    }
+}
+
+#[test]
+fn a_capacitor_held_through_a_tie_to_a_fixed_node_has_no_mode() {
+    // FLOATSRC4 item 3: `reduce_branch_ties` on a partition whose floating
+    // source runs from a node it does not solve (fixed: its neg, `None`) to
+    // local 0 (its pos), x its branch unknown at local 1; 1 uF from local 0
+    // to the datum; 1 kohm from local 0 to local 2, 2 kohm from local 2 to
+    // the datum, 10 nF on local 2. V(0) is the fixed node plus E: for the
+    // modes it is fixed, its capacitor has none, and the network is the
+    // anchored twin's, local 2 alone with G = 1/1000 + 1/2000 to the fixed
+    // class: the bound 2 G / C. It used to give no bound at all (`None`).
+    use crate::solve::stepped::{rate_from_matrix, reduce_branch_ties};
+    let (g1, g2) = (1.0 / 1000.0, 1.0 / 2000.0);
+    let n = 3;
+    let mut a = vec![0.0; n * n];
+    let mut stamp = |r: usize, c: usize, v: f64| a[r * n + c] += v;
+    stamp(0, 0, g1);
+    stamp(0, 2, -g1);
+    stamp(2, 0, -g1);
+    stamp(2, 2, g1 + g2);
+    // The branch: +x into pos's row, the row V(pos) - V(neg) = E.
+    stamp(0, 1, 1.0);
+    stamp(1, 0, 1.0);
+    let caps = [(Some(0), None, 1e-6, 0.0), (Some(2), None, 10e-9, 0.0)];
+    let (m_a, m, m_caps) = reduce_branch_ties(&a, n, &caps, &[(Some(0), None, Some(1))]).expect("a capacitor on a node a tie fixes has no mode, not no bound");
+    assert_eq!(m, 1);
+    assert_eq!(m_caps, vec![(Some(0), None, 10e-9, 0.0)]);
+    let twin = rate_from_matrix(&[g1 + g2], 1, &[(Some(0), None, 10e-9, 0.0)]).unwrap();
+    assert_eq!(rate_from_matrix(&m_a, m, &m_caps), Some(twin));
+    assert!((twin - 2.0 * (g1 + g2) / 10e-9).abs() <= 1e-12 * twin, "bound {twin:e}");
+}
+
+#[test]
+#[ignore = "FLOATSRC4 item 5: a measurement (steps, wall, rail dip), not a check; numbers in ship-logs/floatsrc4/NOTES.md"]
+fn floatsrc4_hub_exact_mode_cost_and_power_on_dip() {
+    // A floating 2 V source on a hub rail (exact mode), from the rail (neg)
+    // to node 2, 500 ohm to node 3, 10 uF to the datum, 1 kohm on the rail;
+    // against its anchored twin (default mode, no floating source on the
+    // rail): the PSU's twin feeds node 2 from an ideal 7 V on the datum, the
+    // cell's charges 10 uF on node 3 through 500 ohm from the rail itself.
+    // 1 s of simulated time in 1 ms frames, the first 1 ms in 10 us frames;
+    // the rail's worst distance below its closed form (the PSU's 5 V; the
+    // cell's Vr - Rr I_b(t) with I_b the RC's current) over the run.
+    use std::time::Instant;
+    let (emf, r, c) = (5.0, 0.1, 10e-6);
+    let (vr, rr) = (emf * 1000.0 / (1000.0 + r), r * 1000.0 / (1000.0 + r));
+    let psu = |ci| dev(kinds::BENCH_PSU, ci, &[1, 0], vec![5.0, 1.0], vec![]);
+    let cases: Vec<(&str, Program, f64)> = vec![
+        ("psu floating", program(4, vec![psu(0), resistor(1, 1, 0, 1000.0), vsrc(2, 2, 1, 2.0), resistor(3, 2, 3, 500.0), capacitor(4, 3, 0, c)]), 2.0),
+        ("psu twin", program(4, vec![psu(0), resistor(1, 1, 0, 1000.0), vsrc(2, 2, 0, 7.0), resistor(3, 2, 3, 500.0), capacitor(4, 3, 0, c)]), f64::NAN),
+        ("cell floating", program(4, vec![battery(0, 1, 0, emf, r), resistor(1, 1, 0, 1000.0), vsrc(2, 2, 1, 2.0), resistor(3, 2, 3, 500.0), capacitor(4, 3, 0, c)]), 2.0),
+        ("cell twin", program(4, vec![battery(0, 1, 0, emf, r), resistor(1, 1, 0, 1000.0), resistor(2, 2, 0, 1e6), resistor(3, 1, 3, 500.0), capacitor(4, 3, 0, c)]), 0.0),
+    ];
+    for (name, p, e0) in cases {
+        let start = Instant::now();
+        let mut e = Engine::load(&p).unwrap();
+        let mut worst: f64 = 0.0;
+        let mut t = 0.0;
+        while t < 1.0 - 1e-12 {
+            t += if t < 1e-3 - 1e-12 { 1e-5 } else { 1e-3 };
+            e.advance(t).unwrap();
+            let want = if name.starts_with("psu") {
+                5.0
+            } else {
+                let tau = (500.0 + rr) * c;
+                vr - rr * (vr + e0) * (-t / tau).exp() / (500.0 + rr)
+            };
+            worst = worst.max(want - e.voltages()[1]);
+        }
+        let wall = start.elapsed().as_secs_f64();
+        println!("FLOATSRC4-5 {name}: stepped steps {} newton {} rail moves {} wall {:.3} ms per simulated s; rail below its closed form by at most {:.3e} V", e.stat(10), e.stat(11), e.stat(14), wall * 1e3, worst);
+    }
 }

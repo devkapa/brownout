@@ -9275,13 +9275,39 @@ impl SteppedSolver {
             };
             let i_start = part.i_src;
             let peak;
-            (part.pend_charge, part.pend_i_src, peak) = match &half {
-                Some(mid) => {
+            // FLOATSRC4 item 2: an extrapolated TR-BDF2 pair (`attempt_step`
+            // on exact mode's cell partition, a Norton source alone) commits
+            // `fine + (fine - coarse) / 3`, so it bills the same combination
+            // of the fine pair's and the coarse step's quadratures: each
+            // capacitor's charge moves by exactly that combination of its
+            // two `C dv`, and the bill stays conserved with the integrator.
+            // A Norton's current is `(E - u)/r` at the solution alone, so the
+            // coarse step's stage and end (`x_c` from the extrapolation and
+            // the fine end) need no other state.
+            let extrapolated = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref().map(|g| (f, g)));
+            debug_assert!(extrapolated.is_none() || matches!(e.kind, crate::solve::ExactKind::Norton { .. }));
+            (part.pend_charge, part.pend_i_src, peak) = match (&half, extrapolated) {
+                (Some(mid), Some((fine, coarse_g))) => {
+                    let mut fine_half = accepted.clone();
+                    fine_half.x.clone_from(&fine.x);
+                    let (q_a, i_mid, p_a) = sub(t0, h / 2.0, &vc0, &i_prev, i_start, mid);
+                    let (q_b, _, p_b) = sub(t0 + h / 2.0, h / 2.0, &mid.vc, &mid.i, i_mid, &fine_half);
+                    let g = TRBDF2_GAMMA;
+                    let k = 1.0 / (g * (2.0 - g));
+                    let (h_g, h_2) = (g * h, h * (1.0 - g) / (2.0 - g));
+                    let x_c: Vec<f64> = accepted.x.iter().zip(&fine.x).map(|(ex, f)| f - 3.0 * (ex - f)).collect();
+                    let i_g = draw(t0 + h_g, h_g, &vc0, &i_prev, &coarse_g.x, Method::Trap);
+                    let i_c = draw(t0 + h, h_2, &vc0, &i_prev, &x_c, Method::Be);
+                    let (q_f, q_c) = (q_a + q_b, k * 0.5 * h_g * (i_start + i_g) + h_2 * i_c);
+                    let i_end = draw(t0 + h, h / 2.0, &mid.vc, &mid.i, &accepted.x, Method::Be);
+                    (q_f + (q_f - q_c) / 3.0, i_end, p_a.max(p_b).max(i_g).max(i_c).max(i_end))
+                }
+                (Some(mid), None) => {
                     let (q_a, i_mid, p_a) = sub(t0, h / 2.0, &vc0, &i_prev, i_start, mid);
                     let (q_b, i_end, p_b) = sub(t0 + h / 2.0, h / 2.0, &mid.vc, &mid.i, i_mid, &accepted);
                     (q_a + q_b, i_end, p_a.max(p_b))
                 }
-                None => sub(t0, h, &vc0, &i_prev, i_start, &accepted),
+                (None, _) => sub(t0, h, &vc0, &i_prev, i_start, &accepted),
             };
             // The hold's check at commit (X555C): `cell_hold_reach` bounds
             // the step a priori from the draw the last step ended on and the
@@ -9849,6 +9875,20 @@ fn attempt_step(
     if rate.is_some_and(|rate| rate * h > extrap_limit()) && h > 4.02 * H_MIN && !trbdf2_off() {
         return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
     }
+    // FLOATSRC4 item 2: exact mode's rail partition steps by TR-BDF2 (X555,
+    // `plan_step`'s `trb`), never the trapezoid, so the extrapolation above
+    // never reached it and its pair stepped on its error estimate alone: a
+    // cell charging 10 uF through 500 ohm read its current 1.7e-3 relative
+    // off at 2 tau, 4.5e-3 at 4 tau, where the same RC on any other
+    // partition reads it within 4e-7. Where the same bound holds (a linear
+    // RC network, its modes real), the TR-BDF2 pair is extrapolated, as a
+    // partition past the trapezoid's limit is (CAPERR4).
+    if method == Method::Be && !at_floor && h > 4.02 * H_MIN && TRB.with(|f| f.get()) && exact_trbdf2_extrapolates(shape, ic_ctx) && !extrap_off() && !trbdf2_off() {
+        let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h);
+        if fastest_rate_bound(shape, live_params, ic_ctx, &bnd, x0).is_some() {
+            return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
+        }
+    }
     let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
     let _polish_guard = PolishGuard;
     // LINEXP5: a trapezoid partition (the trapezoid integration option)
@@ -10350,8 +10390,28 @@ const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
 /// amplification reaches 1.075 within 1.4 degrees of the imaginary axis, so
 /// an LC mode (a crystal's, Q of 1e4 to 1e5) would grow under it; its step
 /// stays the plain trapezoid, whose amplification on the imaginary axis is 1.
+///
+/// FLOATSRC4 item 2: an exact-mode partition that does not hold the rail is
+/// any other partition (exact mode merged every reader of the rail into the
+/// rail's), and qualifies. The rail's own does not here: its TR-BDF2 pair is
+/// extrapolated in `attempt_step` instead, under [`exact_trbdf2_extrapolates`].
 fn linear_trap_ok(shape: &DynShape, ic_ctx: &IcStampCtx) -> bool {
-    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && !shape.iterates() && ic_ctx.rail.is_none()
+    let exact_ok = ic_ctx.exact.is_none_or(|e| e.partition != ic_ctx.p_idx);
+    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && exact_ok && !shape.iterates() && ic_ctx.rail.is_none()
+}
+
+/// FLOATSRC4 item 2: whether exact mode's rail partition may extrapolate its
+/// TR-BDF2 pair: linear as [`linear_trap_ok`] asks of any partition, with a
+/// cell's Norton stamp (a conductance to the datum, which
+/// [`fastest_rate_bound`] stamps). Not a PSU's: in CC (an injection) it
+/// changed the exact-mode readings of fixtures 44-47 and 51 (rail
+/// capacitors), unjudged (FLOATSRC4 NOTES); in CV, or as an `r = 0` cell, a
+/// source row fixes the rail. Not under the trapezoid option either, whose
+/// cell partition steps by the trapezoid: extrapolated, the cell's moving E
+/// rang its draining capacitor (`a_step_failing_on_a_ring_alone_is_taken_
+/// above_the_floor`).
+fn exact_trbdf2_extrapolates(shape: &DynShape, ic_ctx: &IcStampCtx) -> bool {
+    ic_ctx.exact.is_some_and(|e| e.partition == ic_ctx.p_idx && matches!(e.kind, crate::solve::ExactKind::Norton { .. })) && linear_trap_ok(shape, &IcStampCtx { exact: None, ..*ic_ctx })
 }
 
 #[cfg(test)]
@@ -10428,6 +10488,13 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
     let mut b = vec![0.0; n];
     stamp_linear_base(shape, n, &mut a, &mut b, live_params, bnd);
     stamp_ics_into_dyn(n, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x0);
+    // FLOATSRC4 item 2: exact mode's source on the rail's partition, as the
+    // step stamps it: a cell's Norton conductance (`exact_trbdf2_extrapolates`
+    // admits no other kind there).
+    // Another kind is left as it was (no stamp).
+    if let Some(crate::solve::ExactStamp { local, kind: crate::solve::ExactKind::Norton { g, .. }, .. }) = ic_ctx.exact.filter(|e| e.partition == ic_ctx.p_idx) {
+        a[local * n + local] += g;
+    }
     let mut caps: Vec<(Option<usize>, Option<usize>, f64, f64)> = shape.capacitors.iter().map(|cap| (bnd.local(&cap.pins[0]), bnd.local(&cap.pins[1]), cap.c, cap.esr)).collect();
     if let Some(set) = &shape.kernels {
         crate::solve::stamp_shape_kernels(shape, n, &mut a, &mut b, x0, bnd);
@@ -10457,8 +10524,10 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
 /// result by [`rate_from_matrix`]). A tie to a node the partition does not
 /// solve fixes the other end too: its row and column go, its conductances
 /// staying on the others' diagonals. Capacitances map with their nodes; one
-/// across a tie (both ends merged) has no mode. `None` where a branch unknown
-/// is not local or a capacitance reaches a fixed node through a tie.
+/// across a tie (both ends merged) has no mode, and neither has one whose
+/// ends both sit in the fixed class, a node held at a fixed node plus E
+/// through a tie included (FLOATSRC4 item 3). `None` where a branch unknown
+/// is not local or a capacitance reaches a branch unknown.
 pub(crate) fn reduce_branch_ties(a: &[f64], n: usize, caps: &[(Option<usize>, Option<usize>, f64, f64)], ties: &[(Option<usize>, Option<usize>, Option<usize>)]) -> Option<(Vec<f64>, usize, Vec<(Option<usize>, Option<usize>, f64, f64)>)> {
     // Union-find over the n local nodes and the fixed nodes (index n).
     let mut up: Vec<usize> = (0..=n).collect();
@@ -10508,12 +10577,17 @@ pub(crate) fn reduce_branch_ties(a: &[f64], n: usize, caps: &[(Option<usize>, Op
             match p {
                 None => Ok(None),
                 Some(l) if l < n && class[l].is_some() => Ok(class[l]),
-                // A local node merged into the fixed class, or a branch unknown.
+                // FLOATSRC4 item 3: a local node merged into the fixed class
+                // through a tie sits at a fixed node plus E, an input: for
+                // the modes it is fixed, as on the anchored twin.
+                Some(l) if l < n && !dropped[l] => Ok(None),
+                // A branch unknown.
                 Some(_) => Err(()),
             }
         };
         let (Ok(q0), Ok(q1)) = (side(p0), side(p1)) else { return None };
-        if q0.is_some() && q0 == q1 {
+        // Across a tie (both ends one node) or between fixed nodes: no mode.
+        if q0 == q1 {
             continue;
         }
         mapped.push((q0, q1, c, esr));
