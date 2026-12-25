@@ -587,6 +587,15 @@ impl PartitionSolver for MultiHubSolver {
         self.parts.iter().map(|p| p.trap_fallbacks()).sum()
     }
 
+    fn census_stat(&self, k: u32) -> f64 {
+        // Stat 50 is a largest, every other a count.
+        if k == 20 {
+            self.parts.iter().map(|p| p.census_stat(k)).fold(0.0, f64::max)
+        } else {
+            self.parts.iter().map(|p| p.census_stat(k)).sum()
+        }
+    }
+
     fn charge_kcl_approximate(&self) -> f64 {
         self.parts.iter().map(|p| p.charge_kcl_approximate()).sum()
     }
