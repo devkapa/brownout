@@ -113,6 +113,8 @@ mod signal_gen_tests;
 #[cfg(test)]
 mod capf_tests;
 #[cfg(test)]
+mod census_tests;
+#[cfg(test)]
 mod slow_tests;
 #[cfg(test)]
 mod carry_tests;
@@ -380,6 +382,13 @@ pub trait PartitionSolver {
     /// INT-ACC (R81): how many times a trapezoidal stepped partition fell
     /// back to backward Euler on a ring (stat `27`).
     fn trap_fallbacks(&self) -> f64 {
+        0.0
+    }
+
+    /// EXACT-R0: stat `30 + k` (core/README.md, "Stat indices"; the paths
+    /// and decline reasons of `stepped::census`). Default `0.0`: only a
+    /// solver with partitions reports anything else.
+    fn census_stat(&self, _k: u32) -> f64 {
         0.0
     }
 
@@ -1110,6 +1119,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn trap_fallbacks(&self) -> f64 {
         (**self).trap_fallbacks()
+    }
+
+    fn census_stat(&self, k: u32) -> f64 {
+        (**self).census_stat(k)
     }
 
     fn charge_kcl_approximate(&self) -> f64 {
@@ -7140,6 +7153,14 @@ impl PartitionSolver for PartitionedSolver {
 
     fn trap_fallbacks(&self) -> f64 {
         self.stepped.trap_fallbacks()
+    }
+
+    fn census_stat(&self, k: u32) -> f64 {
+        if k == 20 {
+            self.closed_form.partitions() as f64
+        } else {
+            self.stepped.census_stat(k)
+        }
     }
 
     fn charge_kcl_approximate(&self) -> f64 {

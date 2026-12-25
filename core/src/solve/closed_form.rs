@@ -774,6 +774,11 @@ impl ClosedFormSolver {
         true
     }
 
+    /// EXACT-R0 (stat 50): how many ClosedForm partitions this holds.
+    pub fn partitions(&self) -> usize {
+        self.parts.len()
+    }
+
     /// Contract stat 8 (closed-form segments built), summed over every
     /// partition.
     pub fn segments_built(&self) -> f64 {

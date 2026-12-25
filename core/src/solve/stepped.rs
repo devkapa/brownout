@@ -4111,6 +4111,15 @@ struct Partition {
     /// R81 (1): times this partition fell back from the trapezoid to
     /// backward Euler (stat `27`). NOT rolled back, as `steps_taken` is not.
     trap_fallbacks: u64,
+    /// EXACT-R0: the committed steps by the path that took them
+    /// (`census::PATH_*`) and by every reason the step was not the exact one
+    /// (`census::DECLINE_*`, one count per reason held), stats 30-70. The
+    /// pending step's path and reasons are set where it is planned
+    /// (`plan_step_cut`). NOT rolled back, as `steps_taken` is not.
+    pend_path: u8,
+    pend_declines: u32,
+    path_steps: [u64; census::PATHS],
+    decline_steps: [u64; census::DECLINES],
     newton_iterations: u64,
     /// Other Stepped partitions holding a supply node of an IC that watches
     /// one of this partition's nodes (`SteppedSolver::add_supply_dependency`).
@@ -4345,6 +4354,10 @@ impl Partition {
             watches: HashMap::new(),
             steps_taken: 0,
             trap_fallbacks: 0,
+            pend_path: census::PATH_OTHER,
+            pend_declines: 0,
+            path_steps: [0; census::PATHS],
+            decline_steps: [0; census::DECLINES],
             newton_iterations: 0,
             supply_deps: Vec::new(),
             prev_t: t0,
@@ -6882,6 +6895,35 @@ impl SteppedSolver {
         self.partitions.values().map(|p| p.trap_fallbacks as f64).sum()
     }
 
+    /// EXACT-R0 stats 30-70 less 30, every Stepped partition's (the
+    /// closed-form count, `k` 20, is the partitioned solver's): `k` 0-9
+    /// committed steps by `census::PATH_*`; 10-19 partitions that committed
+    /// at least one step on that path; 21 Stepped partitions; 22 the largest
+    /// Stepped partition's state count; 23-40 partitions that committed at
+    /// least one non-exact step declined for `census::DECLINE_*` `k - 23`.
+    pub fn census_stat(&self, k: u32) -> f64 {
+        let k = k as usize;
+        let parts = || self.partitions.values();
+        match k {
+            0..=9 => parts().map(|p| p.path_steps[k] as f64).sum(),
+            10..=19 => parts().filter(|p| p.path_steps[k - 10] > 0).count() as f64,
+            21 => parts().count() as f64,
+            22 => parts().map(|p| p.vc.len()).max().unwrap_or(0) as f64,
+            23..=40 => parts().filter(|p| p.decline_steps[k - 23] > 0).count() as f64,
+            _ => 0.0,
+        }
+    }
+
+    /// EXACT-R0's test seam (EXACT1's `EXACT_DECLINES`): per Stepped
+    /// partition, its index, state count, committed steps, steps by path and
+    /// steps by decline reason.
+    #[cfg(test)]
+    pub(crate) fn census_rows(&self) -> Vec<(usize, usize, u64, [u64; census::PATHS], [u64; census::DECLINES])> {
+        let mut rows: Vec<_> = self.partitions.iter().map(|(&i, p)| (i, p.vc.len(), p.steps_taken, p.path_steps, p.decline_steps)).collect();
+        rows.sort_by_key(|r| r.0);
+        rows
+    }
+
     pub fn newton_iterations(&self) -> f64 {
         self.partitions.values().map(|p| p.newton_iterations as f64).sum()
     }
@@ -8015,6 +8057,12 @@ impl SteppedSolver {
         }
         part.trap_off |= part.pend_trap_off;
         part.steps_taken += 1;
+        part.path_steps[part.pend_path as usize] += 1;
+        if part.pend_path != census::PATH_EXACT {
+            for (r, n) in part.decline_steps.iter_mut().enumerate() {
+                *n += u64::from(part.pend_declines >> r & 1);
+            }
+        }
     }
 
     /// pec3's `_syncDynamic` (`:694-703`), generalized for BE/trap: takes
@@ -8445,6 +8493,31 @@ impl SteppedSolver {
             && !part.regimes
             && !held_here
             && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        // EXACT-R0: every reason this step is not the exact one, counted at
+        // its commit (`census`). Reads only; the path is chosen above.
+        let declines = {
+            use census::*;
+            let shape = &part.shape;
+            let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
+            let bit = |held: bool, r: usize| u32::from(held) << r;
+            bit(shape.inductors.is_empty() && shape.coupled.is_empty() && !linexp::sine_driven(shape, &ic_ctx.bnd, ic_ctx.ramps), DECLINE_NO_WINDING_OR_SINE)
+                | bit(shape.iterates() || !shape.junctions.is_empty(), DECLINE_JUNCTION)
+                | bit(shape.kernels.is_some() || holds_state_devices(shape), DECLINE_KERNEL)
+                | bit(!shape.thermistors.is_empty(), DECLINE_THERMISTOR)
+                | bit(n != part.vc.len() || n > crate::solve::modal::MAX_N, DECLINE_STATES)
+                | bit(ic_ctx.cc.is_some(), DECLINE_CC_RAIL)
+                | bit(ic_ctx.rail.is_some(), DECLINE_RAIL)
+                | bit(ic_ctx.exact.is_some(), DECLINE_EXACT_RAIL)
+                | bit(ic_ctx.iterated, DECLINE_ITERATED)
+                | bit(ic_ctx.free_supply, DECLINE_FREE_SUPPLY)
+                | bit(ic_ctx.keep_lu, DECLINE_KEEP_LU)
+                | bit(ic_ctx.bnd.ext.is_some() || ic_ctx.bnd.lin.is_some(), DECLINE_BOUNDARY)
+                | bit(!part.watches.is_empty(), DECLINE_WATCH)
+                | bit(part.regimes, DECLINE_REGIME)
+                | bit(held_here, DECLINE_HELD)
+                | bit(ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node))), DECLINE_IC_PIN)
+        };
+        let mut path = census::PATH_OTHER;
         let linexp_h = if linexp_ok {
             let reach = linexp::ramp_reach(&part.shape, &ic_ctx.bnd, ic_ctx.ramps, part.t);
             if reach > H_MIN { linexp_h.min(reach) } else { linexp_h }
@@ -8501,6 +8574,7 @@ impl SteppedSolver {
             if static_path {
                 match static_window(&part.shape, live_params, &vc0, &x0, &i_prev, part.t, h, &mut part.newton_iterations, &ic_ctx) {
                     Ok((h_s, step, held)) => {
+                        path = census::PATH_STATIC;
                         h = h_s;
                         accepted = step;
                         half = None;
@@ -8522,6 +8596,7 @@ impl SteppedSolver {
             }
             loop {
                 if let Some((step, mid)) = linexp_step.take() {
+                    path = census::PATH_EXACT;
                     exact_vc = Some(step.vc.clone());
                     h = linexp_h;
                     ratio = 0.0;
@@ -8545,6 +8620,7 @@ impl SteppedSolver {
                         Some((step, r)) if r <= 1.0 || h <= H_MIN * 1.01 => {
                             #[cfg(test)]
                             linexp::ROSENBROCK_STEPS.with(|c| c.set(c.get() + 1));
+                            path = census::PATH_ROSENBROCK;
                             ratio = r;
                             accepted = step;
                             half = None;
@@ -8563,7 +8639,8 @@ impl SteppedSolver {
                 }
                 #[cfg(test)]
                 DOUBLING_TRIALS.with(|c| c.set(c.get() + 1));
-                let attempt = if holding && held_table.get().is_none() {
+                let held_trial = holding && held_table.get().is_none();
+                let attempt = if held_trial {
                     attempt_held(&mut part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, &mut ends)
                 } else {
                     attempt_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, keep_coarse.then_some(&mut coarse_x))
@@ -8611,6 +8688,7 @@ impl SteppedSolver {
                         // At the floor there is no smaller step: it is taken,
                         // and its estimate holds the next one there (R78 (a)).
                         if ratio <= 1.0 || h <= H_MIN * 1.01 {
+                            path = if held_trial { census::PATH_OTHER } else { census::last_trial() };
                             accepted = step;
                             half = mid;
                             // A ring inside R77's tolerance passes, and a shorter
@@ -9568,6 +9646,8 @@ impl SteppedSolver {
         }
         part.pend_cc = ic_ctx.cc;
         part.pend_rail_q = accepted.rail_q;
+        part.pend_path = path;
+        part.pend_declines = declines | u32::from(linexp_ok && path != census::PATH_EXACT) << census::DECLINE_EXACT_REFUSED | u32::from(method != Method::Trap) << census::DECLINE_NOT_TRAP;
         part.pend_t = part.t + h;
         part.has_pend = true;
         part.version += 1;
@@ -9846,7 +9926,9 @@ fn attempt_step(
     } else {
         None
     };
+    census::note_trial(if method == Method::Trap { census::PATH_PLAIN_TRAP } else { census::PATH_PLAIN_BE });
     if rate.is_some_and(|rate| rate * h > extrap_limit()) && h > 4.02 * H_MIN && !trbdf2_off() {
+        census::note_trial(census::PATH_EXTRAP_TRBDF2);
         return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
     }
     let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
@@ -9944,6 +10026,7 @@ fn attempt_step(
         if ratio > FLOOR_EXTRAP_RATIO && junction_extrap_at_floor(junction_partition, ic_ctx) && method == Method::Be && coarse.stage.is_none() {
             let ex = extrapolate_be(coarse, mid, fine, shape_n);
             let (ratio, rest) = floor_second_order(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, &ex).unwrap_or((ratio, rest));
+            census::note_trial(census::PATH_JUNCTION_EXTRAP);
             return Ok((ex, ratio, None, ringing, rest));
         }
         return Ok((coarse, ratio, None, ringing, rest));
@@ -9966,11 +10049,16 @@ fn attempt_step(
                 ex.vc[i] += (ex.vc[i] - coarse.vc[i]) / 3.0;
                 ex.i[i] += (ex.i[i] - coarse.i[i]) / 3.0;
             }
+            census::note_trial(census::PATH_EXTRAP_TRAP);
             return Ok((ex, ratio, Some(mid), ringing, rest));
         }
     }
     if junction_extrap {
+        census::note_trial(census::PATH_JUNCTION_EXTRAP);
         return Ok((extrapolate_trbdf2(coarse, fine, vc0, shape_n), ratio, Some(mid), ringing, rest));
+    }
+    if method == Method::Be && fine.stage.is_some() {
+        census::note_trial(census::PATH_PLAIN_TRBDF2);
     }
     Ok((fine, ratio, Some(mid), ringing, rest))
 }
@@ -10340,6 +10428,87 @@ thread_local! { pub(crate) static EXTRAP_TRBDF2: std::cell::Cell<u64> = const { 
 /// for bit what it was. The bound is an upper estimate of the fastest rate,
 /// so 10 and not 20 (R136).
 const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
+
+/// EXACT-R0 (release blocker 50, round R0 of EXACT1's design): which path
+/// committed each stepped step, and why the step was not the exact one.
+/// Counters only: nothing here changes a step. Read as stats 30-70
+/// (core/README.md, "Stat indices") and, in tests, per partition through
+/// [`SteppedSolver::census_rows`].
+pub(crate) mod census {
+    /// The exact modal step (LINEXP).
+    pub const PATH_EXACT: u8 = 0;
+    /// LINEXP5's exponential Rosenbrock-Euler step.
+    pub const PATH_ROSENBROCK: u8 = 1;
+    /// CAPERR2: the Richardson-extrapolated trapezoid pair.
+    pub const PATH_EXTRAP_TRAP: u8 = 2;
+    /// CAPERR4: a linear partition's extrapolated TR-BDF2 pair (past the
+    /// trapezoid's rate guard).
+    pub const PATH_EXTRAP_TRBDF2: u8 = 3;
+    /// W3-D1c / W3-T5: a junction partition's extrapolated pair.
+    pub const PATH_JUNCTION_EXTRAP: u8 = 4;
+    /// The trapezoid pair's fine half, not extrapolated.
+    pub const PATH_PLAIN_TRAP: u8 = 5;
+    /// Backward Euler, not extrapolated.
+    pub const PATH_PLAIN_BE: u8 = 6;
+    /// TR-BDF2 (R96), not extrapolated.
+    pub const PATH_PLAIN_TRBDF2: u8 = 7;
+    /// R178: a static window step.
+    pub const PATH_STATIC: u8 = 8;
+    /// A held step (`attempt_held`, `hold_around`) or any other.
+    pub const PATH_OTHER: u8 = 9;
+    pub const PATHS: usize = 10;
+
+    // Every reason a step held, as bits (a step may hold several). The
+    // first seventeen are the clauses of `linexp::qualifies` and the plan's
+    // `linexp_ok`, which also cover `linear_trap_ok`'s.
+    /// Capacitors only, with no winding and no running sine (LINEXP's shape).
+    pub const DECLINE_NO_WINDING_OR_SINE: usize = 0;
+    /// A stamped junction (LED, diode) or an iterated stamp.
+    pub const DECLINE_JUNCTION: usize = 1;
+    /// A device kernel (BJT, MOSFET, regulator) or a state device.
+    pub const DECLINE_KERNEL: usize = 2;
+    pub const DECLINE_THERMISTOR: usize = 3;
+    /// More states than `modal::MAX_N` (32), or a state the shape does not
+    /// count.
+    pub const DECLINE_STATES: usize = 4;
+    pub const DECLINE_CC_RAIL: usize = 5;
+    /// A hub rail boundary (`ic_ctx.rail`).
+    pub const DECLINE_RAIL: usize = 6;
+    /// Exact mode's rail partition.
+    pub const DECLINE_EXACT_RAIL: usize = 7;
+    /// An IC stamp that follows its own iterate (`ic_ctx.iterated`).
+    pub const DECLINE_ITERATED: usize = 8;
+    /// A free IC supply node in the partition (a USB board's 5V net).
+    pub const DECLINE_FREE_SUPPLY: usize = 9;
+    /// A hub partition that keeps its factorization (`keep_lu`).
+    pub const DECLINE_KEEP_LU: usize = 10;
+    /// An external or linearised boundary (`bnd.ext`, `bnd.lin`).
+    pub const DECLINE_BOUNDARY: usize = 11;
+    pub const DECLINE_WATCH: usize = 12;
+    pub const DECLINE_REGIME: usize = 13;
+    pub const DECLINE_HELD: usize = 14;
+    /// An IC supply, ground or logic pin node in the partition.
+    pub const DECLINE_IC_PIN: usize = 15;
+    /// Qualified, and the exact step itself declined (`linexp::attempt`).
+    pub const DECLINE_EXACT_REFUSED: usize = 16;
+    /// The step was backward Euler or TR-BDF2 by the plan's method (after a
+    /// discontinuity, a fallback, the rail), so no trapezoid to extrapolate.
+    pub const DECLINE_NOT_TRAP: usize = 17;
+    pub const DECLINES: usize = 18;
+
+    thread_local! {
+        /// The path of the last trial `attempt_step` returned.
+        static TRIAL_PATH: std::cell::Cell<u8> = const { std::cell::Cell::new(PATH_OTHER) };
+    }
+
+    pub(super) fn note_trial(path: u8) {
+        TRIAL_PATH.with(|c| c.set(path));
+    }
+
+    pub(super) fn last_trial() -> u8 {
+        TRIAL_PATH.with(|c| c.get())
+    }
+}
 
 /// A partition whose step the extrapolation may take: linear (no stamped
 /// junction, no free IC supply), no hub (`keep_lu`), no CC rail, not exact
@@ -12230,6 +12399,10 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watches, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.steps_taken, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trap_fallbacks, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_path, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_declines, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.path_steps, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.decline_steps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.newton_iterations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.supply_deps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.prev_t, w); }

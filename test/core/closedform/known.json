@@ -55,11 +55,34 @@
     "pin-rc-50us-usb @ whole :: i(c) rise+5tau",
     "pin-rc-50us-usb @ whole :: v(c.a) fall+3tau",
     "pin-rc-50us-usb @ whole :: v(c.a) fall+5tau",
+    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+0.1tau",
+    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+1tau",
+    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+3tau",
+    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+5tau",
+    "pin-rc-50us-usb-led-toggle @ 1 ms :: v(c.a) fall+0.1tau",
+    "pin-rc-50us-usb-led-toggle @ 1 ms :: v(c.a) fall+1tau",
+    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+0.1tau",
+    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+1tau",
+    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+3tau",
+    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+5tau",
+    "pin-rc-50us-usb-led-toggle @ 1/60 s :: v(c.a) fall+0.1tau",
+    "pin-rc-50us-usb-led-toggle @ 1/60 s :: v(c.a) fall+1tau",
+    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+0.1tau",
+    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+1tau",
+    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+3tau",
+    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+5tau",
+    "pin-rc-50us-usb-led-toggle @ whole :: v(c.a) fall+0.1tau",
+    "pin-rc-50us-usb-led-toggle @ whole :: v(c.a) fall+1tau",
     "pin-rl-50us @ 1 ms :: route",
     "pin-rl-50us @ 1/60 s :: route",
     "pin-rl-50us @ whole :: route",
     "switch-rl-100us @ 1 ms :: route",
     "switch-rl-100us @ 1/60 s :: route",
     "switch-rl-100us @ whole :: route"
-  ]
+  ],
+  "_reasons": {
+    "pin-rc-*-usb": "CFGATE1: the USB rail's free supply makes the D8 partition iterated, so it steps by plain TR-BDF2 (EXACT-R0 census: path plainTrbdf2, declines iterated + freeSupply + icPin + noWindingOrSine), not extrapolated.",
+    "pin-rl-50us, switch-rl-100us": "route: classic (unsupported-kind:inductor).",
+    "pin-rc-50us-usb-led-toggle": "EXACT-R0: not a solver error. The AVR core's CBI takes one cycle (avr8js reference quirk, core/src/mcu/avr/instr.rs:14, 'the manual says two'); the reference times the edges by the manual's two, and one CBI (D13) sits between the D8 rise and fall, so the fall lands 62.5 ns early: -1.25e-3 on every fall reading of the 50 us tail (-6e-5 at 1 ms, inside W0). Every rise reading and every rail and LED reading is within 4e-5 of ngspice."
+  }
 }
