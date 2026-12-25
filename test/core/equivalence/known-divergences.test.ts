@@ -447,6 +447,7 @@ describe("the widened cone (S1): a frozen display's whole downstream, and nothin
   }
 
   const q1Half = { componentId: "u_div", outputPins: new Set(["q1", "q1_n"]) };
+  const PHANTOM_555_ONLY = KNOWN_DIVERGENCES.filter((d) => d.id === "w1-0-startup-phantom-edge-74hc74-555-rst-low");
   const net = (c: SimCircuit, componentId: string, pinId: string): string => findNetIdForPin(c, componentId, pinId);
 
   it("includes a 138 output driving a seg7 through a resistor: the decoder, the resistor, the seg7, and the nets between", () => {
@@ -514,7 +515,9 @@ describe("the widened cone (S1): a frozen display's whole downstream, and nothin
       m("elementI", "psu"), // the supply current: the display draws some, but so does the CPU
       m("netV", net(c, "psu", "pos")), // the rail itself
     ];
-    const result = classifyMismatches(c, [...explained, ...cpu]);
+    // The 555 registration alone: the board's 74HC74 half 2 (CLK2 on Q1-bar, high at power-on) and the unwired
+    // 74LS173 CLK are also clocked inputs high at load, which edgeload-clocked-input-high-at-load seeds on its own.
+    const result = classifyMismatches(c, [...explained, ...cpu], PHANTOM_555_ONLY);
     expect(result.known.map((h) => `${h.mismatch.category}:${h.mismatch.id}`).sort()).toEqual(explained.map((x) => `${x.category}:${x.id}`).sort());
     expect(result.unexplained.map((x) => `${x.category}:${x.id}`).sort()).toEqual(cpu.map((x) => `${x.category}:${x.id}`).sort());
   });
@@ -523,7 +526,9 @@ describe("the widened cone (S1): a frozen display's whole downstream, and nothin
     const c = displayBoard();
     const running: SimCircuit = { ...c, wires: c.wires.map((w) => (w.from_component === "u_555" && w.from_pin === "4" ? { ...w, to_pin: "pos", to_component: "psu" } : w)) };
     // RST on the supply, TRIG and THR unwired (both read 0 V): TRIG below 1/3 vS resolves HIGH, so there is no phantom edge to excuse.
-    const result = classifyMismatches(running, [{ sampleTime: 0, category: "digitalState", id: "u_sel/y0n", classicValue: 1, coreValue: 0, detail: "differs" }]);
+    // The 555 registration alone (its OUT high at load is a clocked input high at load for the 74HC74, a level under
+    // the EDGELOAD ruling: edgeload-clocked-input-high-at-load seeds that, not this registration).
+    const result = classifyMismatches(running, [{ sampleTime: 0, category: "digitalState", id: "u_sel/y0n", classicValue: 1, coreValue: 0, detail: "differs" }], PHANTOM_555_ONLY);
     expect(result.known).toEqual([]);
     expect(result.unexplained).toHaveLength(1);
   });

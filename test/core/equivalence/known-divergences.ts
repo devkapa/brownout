@@ -60,6 +60,7 @@ import { icPinMap } from "../../../src/sim/engine/digital.js";
 import { specsForComponent, thresholdsFor, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { datasheetPairS } from "../../../src/parts/datasheet-delays.js";
 import { collectClassicSamples } from "./sample.js";
+import { CoreEngine } from "../../../src/core/engine.js";
 import type { Mismatch } from "./types.js";
 
 // ─── Digital output pins ────────────────────────────────────────────────────
@@ -821,6 +822,62 @@ function seedsForHc595CoincidentCapture(circuit: SimCircuit, run?: ComparedRun):
   return seeds;
 }
 
+/**
+ * The edge-triggered inputs of the sequential chips EDGELOAD1 made levels at load, with the outputs each one clocks:
+ * a 74LS161's CLK, a 74HC74 half's CLK, a 74LS173's CLK, a 74HC595's SRCLK and RCLK, a 74HC165's CP, a CD4017's CLK
+ * and a CD4511's LE (its positive transition latches the code).
+ */
+const CLOCKED_INPUTS: ReadonlyArray<{ readonly kind: string; readonly pin: string; readonly outputs?: ReadonlySet<string> }> = [
+  { kind: "74ls161", pin: "clk" },
+  { kind: "74hc74", pin: "clk1", outputs: HC74_HALVES[0]!.outputPins },
+  { kind: "74hc74", pin: "clk2", outputs: HC74_HALVES[1]!.outputPins },
+  { kind: "74ls173", pin: "clk" },
+  { kind: "74hc595", pin: "srclk" },
+  { kind: "74hc595", pin: "rclk" },
+  { kind: "74hc165", pin: "cp" },
+  { kind: "cd4017", pin: "clk" },
+  { kind: "cd4511", pin: "le" },
+];
+
+/**
+ * EDGELOAD (release blocker 37): every sequential chip with a clocked input the core reads past its VIH at load, its
+ * supply already at its working level then. The core's load reading decides it (the core loads the board once here,
+ * reads the input's net and the chip's vcc - gnd at t = 0); no core, no seed.
+ */
+function seedsForClockedInputHighAtLoad(circuit: SimCircuit): DivergenceSeed[] {
+  if (!circuit.components.some((c) => CLOCKED_INPUTS.some((x) => x.kind === c.kind))) return [];
+  let netV: Record<string, number>;
+  let engine: CoreEngine;
+  try {
+    engine = new CoreEngine();
+    engine.load(circuit);
+    netV = engine.getNetV();
+  } catch {
+    return [];
+  }
+  const at = (id: string, pin: string): number | null => {
+    const net = engine.getNetIdForPin(id, pin);
+    if (net === undefined) return null;
+    return netV[net] ?? (net === "0" ? 0 : null);
+  };
+  const seeds: DivergenceSeed[] = [];
+  for (const comp of circuit.components) {
+    for (const input of CLOCKED_INPUTS) {
+      if (input.kind !== comp.kind) continue;
+      const v = at(comp.id, input.pin);
+      const vcc = at(comp.id, "vcc");
+      const gnd = at(comp.id, "gnd") ?? 0;
+      if (v === null || vcc === null) continue;
+      const vs = vcc - gnd;
+      const specs = specsForComponent(comp);
+      const vmin = specs?.vcc_range?.min ?? 0;
+      if (!(vs > 0) || vs < vmin) continue;
+      if (v - gnd >= thresholdsFor(specs, vs).vih) seeds.push({ componentId: comp.id, outputPins: input.outputs ?? digitalOutputPins(comp.kind) });
+    }
+  }
+  return seeds;
+}
+
 export const KNOWN_DIVERGENCES: readonly KnownDivergence[] = [
   {
     id: "w1-0-startup-phantom-edge-74hc74-555-rst-low",
@@ -834,6 +891,19 @@ export const KNOWN_DIVERGENCES: readonly KnownDivergence[] = [
       "forever. Ruled correct-and-documented by the owner, not a bug in either engine; the CPU-visible " +
       "state is unaffected.",
     seeds: seedsForZeroAtLoad555ClockedHc74,
+  },
+  {
+    id: "edgeload-clocked-input-high-at-load",
+    decisionRef: "Release blocker 37, coordinator ruling (EDGELOAD3): an input already past its threshold when the chip gets power is a level, not an edge; core/README.md, the edge-at-load rule (EDGELOAD2 step 4)",
+    reason:
+      "A sequential chip whose clocked input (a 74LS161's CLK, a 74HC74's CLK, a 74LS173's CLK, a 74HC595's SRCLK or " +
+      "RCLK, a 74HC165's CP, a CD4017's CLK, a CD4511's LE) is already high when it gets power takes no edge on the " +
+      "core: a level, as the ruling has it (the datasheets clock on the input's low-to-high transition, and there is " +
+      "none). Classic seeds the input low and takes its first reading as a rise, clocking the chip once at load: a " +
+      "counter one count ahead, a register one shift ahead, a latch holding the code at load. The chip's outputs and " +
+      "what they drive differ from then on; classic is deleted in 1.0.0 and this is a classic limit, not followed.",
+    seeds: seedsForClockedInputHighAtLoad,
+    excusesLoadFailuresAndSupply: true,
   },
   {
     id: "28c16-28c256-io6-write-poll-step-grid",
@@ -966,6 +1036,13 @@ function mismatchIsInCone(circuit: SimCircuit, built: CoreNodeBuild, cone: Diver
         const ownerId = mismatch.id.slice(0, slash);
         const pin = mismatch.id.slice(slash + 1);
         if (cone.seedPins.get(ownerId)?.has(pin)) return true;
+      } else {
+        // A bare component key is the chip's whole digital state: covered when every one of its outputs is seeded
+        // (EDGELOAD4: a 74LS161's count, its whole package clocked at load), never by one half of a package.
+        const seeded = cone.seedPins.get(mismatch.id);
+        const kind = circuit.components.find((c) => c.id === mismatch.id)?.kind;
+        const all = kind === undefined ? new Set<string>() : digitalOutputPins(kind);
+        if (seeded && all.size > 0 && [...all].every((pin) => seeded.has(pin))) return true;
       }
       return [...cone.components].some((coneId) => mismatch.id === coneId || mismatch.id.startsWith(`${coneId}/`));
     }
@@ -1016,6 +1093,7 @@ function excusedOutputInstants(
     if (mismatch.category === "digitalState") {
       const slash = mismatch.id.indexOf("/");
       if (slash >= 0 && cone.seedPins.get(mismatch.id.slice(0, slash))?.has(mismatch.id.slice(slash + 1))) instants.add(mismatch.sampleTime);
+      if (slash < 0 && cone.seedPins.has(mismatch.id)) instants.add(mismatch.sampleTime);
     }
   }
   return instants;
