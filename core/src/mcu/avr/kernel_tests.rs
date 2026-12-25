@@ -865,7 +865,7 @@ fn batched_reads_agree_with_read_stops_on_a_moving_supply() {
 /// another mask (D3 now behind 1 kohm into 1 uF, which moves between
 /// events), then a change on D2 at the reload's instant, which rewinds the
 /// board below the cycle its new mask was logged at. The rewound board
-/// keeps the new mask: it stops at its reads of D3 as the charge crosses.
+/// keeps the new mask (POLL1: D3 batched, its crossings watched).
 #[test]
 fn batched_reads_agree_with_read_stops_after_a_reload_changes_the_mask() {
     // 7.1 ms into the sketch, after the board's start-up delay (EDGEIC5).
@@ -890,7 +890,9 @@ fn batched_reads_agree_with_read_stops_after_a_reload_changes_the_mask() {
     let edits = vec![(t, Edit::Params(vec![(1, 0, 5.0), (25, 0, 5.0)])), (t + 4.0e-3, Edit::Params(vec![(25, 0, 0.0)])), (t + 6.0e-3, Edit::Params(vec![(1, 0, 0.0), (25, 0, 5.0)]))];
     let (want, _) = run_mode(&load(true), true, t + 0.012, 5e-5, &edits, &[0]);
     let (got, mask) = run_mode(&load(false), false, t + 0.012, 5e-5, &edits, &[0]);
-    assert_eq!(mask & 0b1000, 0, "D3 on the RC does not batch: {mask:#x}");
+    // POLL1: D3 on the RC is on a Stepped partition, which the board watches
+    // (its crossings come with an evaluation at their instant), so it batches.
+    assert_ne!(mask & 0b1000, 0, "D3 on the RC batches, watched: {mask:#x}");
     assert_eq!(got.len(), want.len());
     for (g, w) in got.iter().zip(&want) {
         assert!(g.1 == w.1, "after the reload: batched and stop-per-read runs differ first at {} s: {}", w.0, first_difference(&g.1, &w.1));
