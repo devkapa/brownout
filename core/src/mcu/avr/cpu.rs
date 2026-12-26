@@ -59,6 +59,8 @@ pub const EV_EEPROM_READY: u32 = EV_BASE + 0x25;
 pub const EV_TWI_DONE: u32 = EV_BASE + 0x26; // arg: TWI_DONE_* (twi.rs)
 pub const EV_USART_RX_SAMPLE: u32 = EV_BASE + 0x27; // arg: the byte | receiver generation << 8
 pub const EV_USART_RX_END: u32 = EV_BASE + 0x28;
+/// SLEEP1: the watchdog's timeout (sleep.rs); 0x29 is parts.rs' EV_PIN_TARGET.
+pub const EV_WDT: u32 = EV_BASE + 0x40;
 
 /// Peripheral state. Empty until `attach_arduino_peripherals`; the hook
 /// tables are indexed by data address and hold `(kind << 8) | index`, 0 for
@@ -156,12 +158,17 @@ pub struct Cpu {
     /// Count of `WDR` instructions (the reference calls `onWatchdogReset`).
     pub watchdog_resets: u64,
     pub p: Periph,
+    /// SLEEP1: asleep, or a watchdog reset waits (`pw`): the board runs no
+    /// instruction but `sleep_advance`.
+    pub halted: bool,
+    /// SLEEP1: the sleep mode and the watchdog (sleep.rs).
+    pub pw: super::sleep::Power,
 }
 
 /// W4AVR-17 (0d): `copy_from` (see `AvrBoard::copy_from`).
 impl Cpu {
     pub fn copy_from(&mut self, src: &Self) {
-        let Cpu { prog, data, pc, cycles, pc22_bits, pending_interrupts, next_interrupt, max_interrupt, irq_hold, clock_events, io_trap, io_hit, watchdog_resets, p } = src;
+        let Cpu { prog, data, pc, cycles, pc22_bits, pending_interrupts, next_interrupt, max_interrupt, irq_hold, clock_events, io_trap, io_hit, watchdog_resets, p, halted, pw } = src;
         if !std::rc::Rc::ptr_eq(&self.prog, prog) {
             self.prog = prog.clone();
         }
@@ -178,6 +185,8 @@ impl Cpu {
         self.io_hit = *io_hit;
         self.watchdog_resets = *watchdog_resets;
         self.p.copy_from(p);
+        self.halted = *halted;
+        self.pw.copy_from(pw);
     }
 }
 
@@ -199,6 +208,8 @@ impl Cpu {
             io_hit: None,
             watchdog_resets: 0,
             p: Periph::default(),
+            halted: false,
+            pw: super::sleep::Power::default(),
         };
         cpu.reset();
         cpu
@@ -469,6 +480,9 @@ impl Cpu {
                 if !interrupt.constant {
                     self.clear_interrupt(interrupt, true);
                 }
+                if interrupt.address == super::sleep::WDT_VECTOR && self.p.attached {
+                    self.wdt_vector_taken();
+                }
             }
         }
     }
@@ -545,6 +559,8 @@ impl crate::snapshot::HeapBytes for Cpu {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.io_hit, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watchdog_resets, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.p, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.halted, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pw, w); }
         n
     }
 }

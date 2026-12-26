@@ -292,6 +292,9 @@ impl Cpu {
                         }
                     }
                 }
+                // SLEEP1: edge detection is clocked by clkIO (Table 14-1
+                // note 3: only a level wakes from the modes that stop it).
+                _ if self.sleep_stops_io() => {}
                 1 => self.set_interrupt_flag(ext),
                 2 if !rising => self.set_interrupt_flag(ext),
                 3 if rising => self.set_interrupt_flag(ext),
