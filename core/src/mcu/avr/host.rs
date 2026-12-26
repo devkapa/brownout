@@ -49,6 +49,13 @@ pub const AVR_LOW_FUSE: u8 = 0xFF;
 /// delay and the start-up time". Only CKSEL[3:1] = 100-111 (low power
 /// crystal) is modelled; any other clock source fails the build.
 pub const fn avr_start_up_cycles(low_fuse: u8) -> u64 {
+    let (start_ck, reset_ck, time_out_us) = table_13_4(low_fuse);
+    time_out_us * CLOCK_MHZ + start_ck + reset_ck
+}
+
+/// Table 13-4 p.52's row for `low_fuse`: (start-up time from Power-down and
+/// Power-save in CK, the reset's extra CK, the reset time-out in us).
+const fn table_13_4(low_fuse: u8) -> (u64, u64, u64) {
     assert!((low_fuse & 0x0F) >> 1 >= 0b100, "not a low power crystal CKSEL");
     let cksel0 = low_fuse & 1;
     let sut = (low_fuse >> 4) & 0b11;
@@ -63,7 +70,7 @@ pub const fn avr_start_up_cycles(low_fuse: u8) -> u64 {
         (1, 0b10) => (16 * 1024, 14, 4100),
         _ => (16 * 1024, 14, 65_000),
     };
-    time_out_us * CLOCK_MHZ + start_ck + reset_ck
+    (start_ck, reset_ck, time_out_us)
 }
 
 /// `CLOCK_HZ` in whole MHz, for the exact cycle arithmetic above.
@@ -78,6 +85,12 @@ const CLOCK_MHZ: u64 = 16;
 /// never reaches a floor or a ceil. Classic's twin is
 /// src/sim/engine/arduino.ts AVR_START_UP_CYCLES; the two must agree.
 pub const AVR_START_UP_CYCLES: u64 = avr_start_up_cycles(AVR_LOW_FUSE);
+
+/// SLEEP1: the wake-up delay from Power-down and Power-save on the board's
+/// fuses, Table 13-4 p.52's "Start-up Time from Power-down and Power-save"
+/// column (14.6 p.64: "defined by the same CKSEL Fuses that define the
+/// Reset Time-out period"): 16K CK for low fuse 0xFF.
+pub const AVR_SLEEP_START_UP_CYCLES: u64 = table_13_4(AVR_LOW_FUSE).0;
 
 /// `AVR_START_UP_CYCLES` in seconds (66.024875 ms), for display and tests
 /// only, derived from the integer as classic's AVR_START_UP_S is.

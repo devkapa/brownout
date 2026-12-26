@@ -802,7 +802,9 @@ pub fn avr_instruction(cpu: &mut Cpu) {
                 skip(cpu);
             }
         }
-        Op::Sleep | Op::Spm | Op::SpmInc => {}
+        // SLEEP1: SLEEP stops the core when SMCR.SE is set (sleep.rs).
+        Op::Sleep => cpu.sleep_instruction(),
+        Op::Spm | Op::SpmInc => {}
         Op::Sts => {
             let v = cpu.data[dd(o)];
             if let Some(a) = cpu.word(cpu.pc + 1) {
@@ -896,6 +898,7 @@ pub fn avr_instruction(cpu: &mut Cpu) {
         }
         Op::Wdr => {
             cpu.watchdog_resets += 1;
+            cpu.wdt_restart();
         }
         Op::Xch => {
             // Direct data[] access, as in the reference (no peripheral hook).

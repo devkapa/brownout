@@ -111,6 +111,21 @@ pub struct Usart {
 }
 
 impl Usart {
+    /// SLEEP1: a watchdog reset's new USART takes the old one's output and
+    /// the bytes typed but not yet received (`AvrBoard::watchdog_reset`):
+    /// the host reads them by count, and a reset does not unsend a byte.
+    pub fn carry_logs(&mut self, old: &mut Usart) {
+        std::mem::swap(&mut self.tx, &mut old.tx);
+        std::mem::swap(&mut self.tx_cycles, &mut old.tx_cycles);
+        std::mem::swap(&mut self.rx_queue, &mut old.rx_queue);
+        std::mem::swap(&mut self.lines, &mut old.lines);
+        std::mem::swap(&mut self.line_buffer, &mut old.line_buffer);
+        self.tx_dropped = old.tx_dropped;
+        self.tx_count = old.tx_count;
+        self.tx_hash = old.tx_hash;
+        self.lines_dropped = old.lines_dropped;
+    }
+
     pub fn new(freq_hz: u32) -> Usart {
         let irq = |address: u8, flag_mask: u8, enable_mask: u8, constant: bool| Interrupt {
             address,
