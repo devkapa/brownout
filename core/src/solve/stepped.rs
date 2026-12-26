@@ -8317,6 +8317,13 @@ impl SteppedSolver {
         // supply is the trial, interpolated, and a threshold at any instant
         // of the step is one of its values, not the last published one.
         let traces = self.supply_traces(p_idx);
+        // EXACT-R2B: another partition's watch reads this one's trial as
+        // its supply (`SupplyTrace`), interpolated between the trial's ends,
+        // so the trial must be short enough for that chord to follow it:
+        // the exact step's one long step (10 tau and more) would hand the
+        // watcher's threshold a chord far off the exponential, so such a
+        // partition declines it (`census::DECLINE_WATCH`).
+        let supplies_a_watch = self.partitions.iter().any(|(&q, other)| q != p_idx && other.supply_deps.contains(&p_idx));
         let ics = &self.ics;
         let node_owner = &self.node_owner;
         let scratch = &mut self.threshold_scratch;
@@ -8503,7 +8510,7 @@ impl SteppedSolver {
         // there; each is a fixed Thevenin piece over the step or the step
         // declines (`linexp::ic_pieces`), asked only once every other clause
         // holds.
-        let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && part.watches.is_empty() && !part.regimes && !held_here;
+        let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && part.watches.is_empty() && !supplies_a_watch && !part.regimes && !held_here;
         let mut ic_pieces = if linexp_shape { Some(linexp::ic_pieces(&ic_ctx, &x0)) } else { None };
         let linexp_ok = matches!(ic_pieces, Some(Ok(_)));
         // EXACT-R0: every reason this step is not the exact one, counted at
@@ -8525,7 +8532,7 @@ impl SteppedSolver {
                 | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::FreeSupply))), DECLINE_FREE_SUPPLY)
                 | bit(ic_ctx.keep_lu, DECLINE_KEEP_LU)
                 | bit(ic_ctx.bnd.ext.is_some() || ic_ctx.bnd.lin.is_some(), DECLINE_BOUNDARY)
-                | bit(!part.watches.is_empty(), DECLINE_WATCH)
+                | bit(!part.watches.is_empty() || supplies_a_watch, DECLINE_WATCH)
                 | bit(part.regimes, DECLINE_REGIME)
                 | bit(held_here, DECLINE_HELD)
                 | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::Pull))), DECLINE_IC_PIN)
@@ -10581,6 +10588,8 @@ pub(crate) mod census {
     pub const DECLINE_KEEP_LU: usize = 10;
     /// An external or linearised boundary (`bnd.ext`, `bnd.lin`).
     pub const DECLINE_BOUNDARY: usize = 11;
+    /// A watch on the partition, or another partition's watch reading its
+    /// trial as a supply (`supply_deps`, EXACT-R2B).
     pub const DECLINE_WATCH: usize = 12;
     pub const DECLINE_REGIME: usize = 13;
     pub const DECLINE_HELD: usize = 14;
@@ -12178,15 +12187,31 @@ mod tests {
         };
 
         // Without the dependency the watcher takes the whole 2 ms: this is the step the cap has to cut.
+        // The control's supplier reads no watch, so it would take the exact step (below); it takes the stepper's 100 us trial here, as the dependent case's does.
+        LINEXP_OFF.with(|c| c.set(true));
         let (mut control, supplier, watcher) = supplier_and_watcher(false);
         let control_supplier_end = plan_supplier(&mut control, supplier);
         let control_end = plan_watcher(&mut control, watcher, ACTIVE_H_MAX);
         assert_eq!(control_end, ACTIVE_H_MAX, "the watcher's own control takes the full active step");
         assert!(control_end > 10.0 * control_supplier_end, "and that is far past the supplier's trial ({control_supplier_end})");
+        LINEXP_OFF.with(|c| c.set(false));
+
+        // EXACT-R2B: with no watch reading it, the supplier takes the exact step, one long
+        // step on the RC's closed form, 5 (1 - e^(-t / 1 ms)).
+        let (mut free, supplier, _) = supplier_and_watcher(false);
+        free.partitions.get_mut(&supplier).unwrap().h = 1e-4;
+        free.plan_step(supplier, f64::INFINITY, &[], &live, &voltages).unwrap();
+        let part = &free.partitions[&supplier];
+        let (t1, v1) = (part.pend_t, part.pend_x[part.shape.nodes.iter().position(|&n| n == 2).unwrap()]);
+        assert!(t1 > 10.0 * 1e-4, "the exact step is not the controller's 100 us: {t1}");
+        let want = 5.0 * (1.0 - (-t1 / 1e-3).exp());
+        assert!((v1 - want).abs() <= 1e-9 + 1e-9 * want, "the exact step to {t1}: {v1} vs the closed form {want}");
 
         // With it, the step ends where the supplier's trial ends and not a moment later.
+        // The supplier declines the exact step (a watch reads its trial as a supply, EXACT-R2B).
         let (mut st, supplier, watcher) = supplier_and_watcher(true);
         let supplier_end = plan_supplier(&mut st, supplier);
+        assert_ne!(st.partitions[&supplier].pend_declines & (1 << census::DECLINE_WATCH), 0, "the census counts the supplier's decline under watch");
         let watcher_end = plan_watcher(&mut st, watcher, ACTIVE_H_MAX);
         assert!(watcher_end <= supplier_end + 1e-15, "watcher pend_t {watcher_end} must not exceed the supplier's {supplier_end}");
         assert!((watcher_end - supplier_end).abs() < 1e-15, "and it is the cap that ends it, not something shorter: {watcher_end} vs {supplier_end}");
