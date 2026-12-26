@@ -880,6 +880,19 @@ impl BoardHost {
         Some((d.lit() != (later % 2 == 1), d.writes, next))
     }
 
+    /// SLEEP3: the chip load (`Cpu::chip_load`) as of `now`, `None` when no
+    /// sleep or wake the board has run came at or before it (the load shown
+    /// stands), and the next sleep's or wake's instant still ahead.
+    pub fn chip_load(&mut self, now: f64) -> (Option<u16>, Option<f64>) {
+        let by = self.off_since.map_or(now, |off| off.min(now));
+        let moves = &self.board.cpu.pw.load_moves;
+        let heard = moves.iter().take_while(|m| self.time_of(m.0) <= by).count();
+        let load = if heard == moves.len() { Some(self.board.cpu.chip_load()) } else { heard.checked_sub(1).map(|k| moves[k].1) };
+        let next = if self.off_since.is_none() { moves.get(heard).map(|m| self.time_of(m.0)) } else { None };
+        self.board.cpu.pw.load_moves.drain(..heard);
+        (load, next)
+    }
+
     pub fn give_bmp280(&mut self, given: &Bmp280Given) {
         use super::parts::I2cPart;
         let changed = matches!(self.board.cpu.p.parts.i2c.get(given.index as usize), Some(I2cPart::Bmp280(b)) if b.changed_by(given));

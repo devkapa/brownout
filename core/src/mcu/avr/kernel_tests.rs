@@ -1082,3 +1082,74 @@ fn avcc1_analog_read_of_a_moving_rail_divider_takes_avcc_at_the_sample_instant()
     assert!(lo < 4.1 && hi > 4.9, "the rail moves over the triangle: {lo}..{hi}");
     assert_eq!(seen.keys().copied().collect::<Vec<_>>(), vec![ratiometric_count()], "every sample reads floor(ratio * 1024): {seen:?}");
 }
+
+/// SLEEP3: `uno`'s circuit running `tail` after a 16.4 ms delay loop
+/// (r19:r18 counted down from 0: 65,536 x 4 cycles), its idle resistor the
+/// board's rest without the awake chip (compile/boards.ts for a program
+/// that can sleep): 45 mA less `ICC_ACTIVE_A`.
+fn sleeper(tail: &[u16]) -> Program {
+    let mut words = vec![0xE020, 0xE030, 0x5021, 0x4030, 0xF7E9];
+    words.extend_from_slice(tail);
+    let mut p = uno("");
+    p.devices[0].blob.truncate(21);
+    p.devices[0].blob.extend(words.iter().map(|&w| f64::from(w)));
+    p.devices[3].params[0] = 5.0 / (0.045 - super::sleep::ICC_ACTIVE_A);
+    p
+}
+
+/// The 5 V source's current (device 2) at `t`: 5 pA over the loads, the
+/// solver's 1e-12 S gmin on the 5 V node, so the checks hold to 0.1 nA.
+fn supply_at(e: &mut Engine, t: f64) -> f64 {
+    e.advance(t).unwrap();
+    e.currents()[2].abs()
+}
+
+/// Awake (4 ms after the start-up) the board draws its 45 mA; asleep (the
+/// delay loop ends 16.4 ms after it) the chip draws `asleep_a` in place of
+/// its awake share: the board's 5 V current drops by the datasheet's
+/// difference, and the regulator, USB chip and LED's 35 mA stay.
+fn assert_sleep_current(tail: &[u16], asleep_a: f64) {
+    use super::sleep::ICC_ACTIVE_A;
+    let mut e = Engine::load(&sleeper(tail)).unwrap();
+    let awake = supply_at(&mut e, AVR_START_UP_S + 4e-3);
+    let asleep = supply_at(&mut e, AVR_START_UP_S + 30e-3);
+    assert!((awake - 0.045).abs() < 1e-10, "awake {awake}");
+    assert!((asleep - (0.045 - ICC_ACTIVE_A + asleep_a)).abs() < 1e-10, "asleep {asleep}, want {}", 0.045 - ICC_ACTIVE_A + asleep_a);
+}
+
+#[test]
+fn a_board_in_power_down_draws_figure_34_11_in_place_of_figure_34_2() {
+    // SMCR = SM power-down | SE; SLEEP; RJMP . (no interrupt, no watchdog:
+    // it sleeps on).
+    assert_sleep_current(&[0xE005, 0xBF03, 0x9588, 0xCFFF], super::sleep::ICC_POWER_DOWN_A);
+}
+
+#[test]
+fn a_board_in_power_down_with_the_watchdog_on_draws_figure_34_12() {
+    // WDTCSR = WDIE (interrupt mode, no reset; SREG.I clear, so it wakes
+    // nothing), then power-down.
+    use super::sleep::{ICC_POWER_DOWN_A, ICC_WDT_A};
+    assert_sleep_current(&[0xE400, 0x9300, 0x0060, 0xE005, 0xBF03, 0x9588, 0xCFFF], ICC_POWER_DOWN_A + ICC_WDT_A);
+    assert!((ICC_POWER_DOWN_A + ICC_WDT_A - 6.54e-6).abs() < 1e-18);
+}
+
+#[test]
+fn a_board_idle_with_the_adc_on_draws_figure_34_7_and_table_34_2_s_adc() {
+    // ADCSRA = ADEN, then SMCR = SM idle | SE; SLEEP.
+    use super::sleep::{ICC_ADC_IDLE_A, ICC_IDLE_A};
+    assert_sleep_current(&[0xE800, 0x9300, 0x007A, 0xE001, 0xBF03, 0x9588, 0xCFFF], ICC_IDLE_A + ICC_ADC_IDLE_A);
+    assert!((ICC_ADC_IDLE_A - 0.221 * 2.405e-3).abs() < 1e-18);
+}
+
+#[test]
+fn a_program_with_no_sleep_keeps_the_one_idle_resistor() {
+    // The same delay loop then RJMP .: no SLEEP in flash, no chip load; the
+    // full 45 mA resistor alone draws the board's current, as classic.
+    let mut p = sleeper(&[0xCFFF]);
+    p.devices[3].params[0] = 5.0 / 0.045;
+    let mut e = Engine::load(&p).unwrap();
+    for t in [AVR_START_UP_S + 4e-3, AVR_START_UP_S + 30e-3] {
+        let i = supply_at(&mut e, t);
+        assert!((i - 0.045).abs() < 1e-10, "{i}");
+    }
+}

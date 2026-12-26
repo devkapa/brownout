@@ -207,10 +207,18 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   } else if (kind === "arduino_uno") {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.ptc_fuse, componentIndex, pins: [v5, v5], params: [...UNO_USB_PTC] });
   }
-  if (idle > 0) {
-    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / idle)] });
+  // SLEEP3: a program that can sleep (its flash holds the SLEEP opcode) has its awake chip's share of the idle current
+  // (ICC_ACTIVE_A, capped at the idle current) as the core's switched chip load (core/src/devices/ics.rs
+  // `chip_load_conductances`, the same rule), so the resistor carries the rest: regulator, USB chip, power LED.
+  const rest = idle > 0 && words.includes(SLEEP_OPCODE) ? idle - Math.min(ICC_ACTIVE_A, idle) : idle;
+  if (rest > 0) {
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / rest)] });
   }
 }
+
+/** SLEEP3: core/src/mcu/avr/sleep.rs `SLEEP_OPCODE` and `ICC_ACTIVE_A` (Atmel-42735B Figure 34-2, 5.0 V at 16 MHz). */
+const SLEEP_OPCODE = 0x9588;
+const ICC_ACTIVE_A = 9.67e-3;
 
 /** The Pico's logic pins in record order (classic rp2040.ts `PIN_MAP`, core/src/kinds.rs `PICO_LOGIC_PINS`). */
 export const PICO_LOGIC_PINS: readonly string[] = [...Array.from({ length: 23 }, (_, i) => `gp${i}`), "gp25", "gp26", "gp27", "gp28"];

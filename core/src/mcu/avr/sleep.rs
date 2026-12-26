@@ -57,6 +57,8 @@ const AS2: u8 = 0x20;
 const ADCSRA: usize = 0x7a;
 const ADEN: u8 = 0x80;
 const ADSC: u8 = 0x40;
+const PRR: usize = 0x64;
+const PRADC: u8 = 0x01;
 const SE: u8 = 1;
 pub const WDRF: u8 = 0x08;
 const WDIF: u8 = 0x80;
@@ -84,6 +86,54 @@ const STANDBY_START_UP_CYCLES: u64 = 6;
 pub const WDT_OSC_HZ: u64 = 128_000;
 /// CPU cycles per watchdog oscillator cycle (exactly 125 at 16 MHz).
 pub const WDT_CK_CYCLES: u64 = CLOCK_HZ as u64 / WDT_OSC_HZ;
+/// SLEEP3: the chip's supply current per sleep mode at the board's 5 V /
+/// 16 MHz, 25 C typical, read off Atmel-42735B section 34.1's figures
+/// (pages 404-411; read-off precision and method in ship-logs/sleep3/NOTES.md).
+/// The board draws them from its `5v` as its chip load (`CHIP_LOADS_A`),
+/// the rest of the board's idle current (regulator, USB chip, power LED)
+/// staying on. Figure 34-2 (active, external clock, 5.0 V at 16 MHz):
+/// 9.67 mA +- 0.1. It is the awake chip's share of the board's idle current.
+pub const ICC_ACTIVE_A: f64 = 9.67e-3;
+/// Figure 34-7 (idle, 5.0 V at 16 MHz): 2.405 mA +- 0.03.
+pub const ICC_IDLE_A: f64 = 2.405e-3;
+/// Figure 34-11 (power-down, WDT off, 25 C at 5.0 V): 0.136 uA +- 0.01.
+pub const ICC_POWER_DOWN_A: f64 = 0.136e-6;
+/// Figure 34-13 (power-save, WDT off, 32 kHz TOSC crystal running, 25 C at
+/// 5.0 V): 0.651 uA +- 0.01, the only power-save figure (an Uno or Nano has
+/// no TOSC crystal: what its oscillator adds is in this figure).
+pub const ICC_POWER_SAVE_A: f64 = 0.651e-6;
+/// Figure 34-14 (standby, WDT off, 5.0 V) gives 1, 2, 4 and 6 MHz only
+/// (resonator: 0.0540, 0.0733, 0.101, 0.1275 mA) and the datasheet states no
+/// scaling for it: the least-squares line through the four, at 16 MHz,
+/// 0.273 mA (an extrapolation: +- 0.02 mA).
+pub const ICC_STANDBY_A: f64 = 0.273e-3;
+/// 14.9 p.65: Extended Standby is Power-save with the oscillator running,
+/// so standby plus what the 32 kHz oscillator adds (34-13 less 34-11).
+pub const ICC_EXTENDED_STANDBY_A: f64 = ICC_STANDBY_A + (ICC_POWER_SAVE_A - ICC_POWER_DOWN_A);
+/// Table 34-2 p.408-409 (the datasheet's stated scaling, "compared to Idle"):
+/// an enabled ADC adds 22.1% of the idle current (Figure 34-7), in Idle and
+/// in ADC Noise Reduction (clkADC runs, 14.4); ADEN set and PRR.PRADC clear.
+pub const ICC_ADC_IDLE_A: f64 = 0.221 * ICC_IDLE_A;
+/// Section 34.1 p.403: the watchdog's current is the difference of Figure
+/// 34-12 (WDT on, 25 C at 5.0 V: 6.54 uA +- 0.1) and Figure 34-11.
+pub const ICC_WDT_A: f64 = 6.54e-6 - ICC_POWER_DOWN_A;
+/// ADC Noise Reduction stops clkCPU, clkIO and clkFLASH and keeps the
+/// oscillator (Table 14-1): no figure; taken as standby's (oscillator on,
+/// every clock off) plus the ADC (`ICC_ADC_IDLE_A`) when it is on.
+pub const ICC_ADC_NOISE_REDUCTION_A: f64 = ICC_STANDBY_A;
+/// The chip load, one board driver each (`devices::ics`), bit k of
+/// `Cpu::chip_load`: a base per mode (awake, idle, ADC NR, power-down,
+/// power-save, standby, extended standby), then the ADC and the watchdog.
+/// Awake, the board's idle current is classic's (`ICC_ACTIVE_A` of it is
+/// the chip's); the per-module currents awake (Table 34-2's active column)
+/// are not added: they are inside that measured figure.
+pub const CHIP_LOADS_A: [f64; 9] = [ICC_ACTIVE_A, ICC_IDLE_A, ICC_ADC_NOISE_REDUCTION_A, ICC_POWER_DOWN_A, ICC_POWER_SAVE_A, ICC_STANDBY_A, ICC_EXTENDED_STANDBY_A, ICC_ADC_IDLE_A, ICC_WDT_A];
+const LOAD_ADC: u16 = 1 << 7;
+const LOAD_WDT: u16 = 1 << 8;
+/// The SLEEP opcode: a program whose flash holds none never leaves Active
+/// mode, so its board keeps classic's one idle resistor (`devices::ics`).
+pub const SLEEP_OPCODE: u16 = 0x9588;
+
 /// Table 16-1 p.82: WDT is vector 7, word 0x000C.
 pub const WDT_VECTOR: u8 = 0x0c;
 const WDT_INTERRUPT: Interrupt = Interrupt { address: WDT_VECTOR, flag_register: WDTCSR as u16, flag_mask: WDIF, enable_register: WDTCSR as u16, enable_mask: WDIE, constant: false, inverse_flag: false };
@@ -119,17 +169,20 @@ pub struct Power {
     /// BOOTRST and BOOTSZ), 0 for a bare chip, whose reset runs no
     /// bootloader (boot.rs).
     pub boot_start: u16,
+    /// SLEEP3: the chip load (`Cpu::chip_load`) from each sleep's and each
+    /// wake's cycle, until the board takes it (`BoardHost::chip_load`).
+    pub load_moves: Vec<(u64, u16)>,
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Power { mode: AWAKE, entering: false, slept_at: 0, wake_at: u64::MAX, frozen: Vec::new(), reset_at: None, wdt_running: false, wdt_from: 0, wdce_until: 0, boot_start: 0 }
+        Power { mode: AWAKE, entering: false, slept_at: 0, wake_at: u64::MAX, frozen: Vec::new(), reset_at: None, wdt_running: false, wdt_from: 0, wdce_until: 0, boot_start: 0, load_moves: Vec::new() }
     }
 }
 
 impl Power {
     pub fn copy_from(&mut self, src: &Self) {
-        let Power { mode, entering, slept_at, wake_at, frozen, reset_at, wdt_running, wdt_from, wdce_until, boot_start } = src;
+        let Power { mode, entering, slept_at, wake_at, frozen, reset_at, wdt_running, wdt_from, wdce_until, boot_start, load_moves } = src;
         self.mode = *mode;
         self.entering = *entering;
         self.slept_at = *slept_at;
@@ -140,6 +193,7 @@ impl Power {
         self.wdt_from = *wdt_from;
         self.wdce_until = *wdce_until;
         self.boot_start = *boot_start;
+        self.load_moves.clone_from(load_moves);
     }
 }
 
@@ -197,6 +251,29 @@ impl Cpu {
     /// instruction. `irq_hold` keeps the tick that follows from serving an
     /// interrupt: one pending now wakes the core through the start-up, as any
     /// other.
+    /// SLEEP3: which of `CHIP_LOADS_A` the chip draws now (bit k: load k).
+    pub fn chip_load(&self) -> u16 {
+        let mode = if self.pw.entering { AWAKE } else { self.pw.mode };
+        let base = match mode {
+            AWAKE => return 1,
+            ADC_NOISE_REDUCTION => 2,
+            POWER_DOWN => 3,
+            POWER_SAVE => 4,
+            STANDBY => 5,
+            EXTENDED_STANDBY => 6,
+            _ => 1,
+        };
+        let adc = self.data[ADCSRA] & ADEN != 0 && self.data[PRR] & PRADC == 0;
+        let mut bits = 1 << base;
+        if adc && base <= 2 {
+            bits |= LOAD_ADC;
+        }
+        if self.pw.wdt_running {
+            bits |= LOAD_WDT;
+        }
+        bits
+    }
+
     pub fn sleep_instruction(&mut self) {
         let smcr = self.data[SMCR];
         if smcr & SE == 0 || !self.p.attached {
@@ -226,6 +303,8 @@ impl Cpu {
                 self.pw.frozen.push(ClockEvent { cycles: ev.cycles.saturating_sub(now), ..ev });
             }
         }
+        let load = self.chip_load();
+        self.pw.load_moves.push((now, load));
         if mode == ADC_NOISE_REDUCTION && self.p.adc.as_ref().is_some_and(|a| !a.converting) && self.data[ADCSRA] & ADEN != 0 {
             let old = self.data[ADCSRA];
             self.hook_adcsra(old | ADSC, old);
@@ -288,6 +367,7 @@ impl Cpu {
         }
         self.pw.mode = AWAKE;
         self.pw.wake_at = u64::MAX;
+        self.pw.load_moves.push((now, self.chip_load()));
         self.halted = false;
         self.cycles += WAKE_HALT_CYCLES;
         self.tick();
@@ -393,6 +473,7 @@ impl crate::snapshot::HeapBytes for Power {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdt_from, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdce_until, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_start, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.load_moves, w); }
         n
     }
 }

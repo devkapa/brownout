@@ -125,6 +125,11 @@ struct AvrState {
     /// (`kinds::MAX7219` records naming it), in program order:
     /// `host.mxs[k]` is `mxs[k]`'s registers.
     mxs: Vec<MxLink>,
+    /// SLEEP3: the first of the chip-load drivers (`sleep::CHIP_LOADS_A`,
+    /// `chip_load_drivers`), `None` for a board without them, and the load
+    /// they show (`u16::MAX` before the first evaluation).
+    chip_at: Option<usize>,
+    chip: u16,
 }
 
 #[cfg(feature = "avr")]
@@ -132,7 +137,9 @@ impl AvrState {
     /// POLL3 (release blocker 39): the pre-image `IcEvaluator::save` takes
     /// at each evaluation, refilled in place (`BoardHost::copy_from`).
     fn copy_from(&mut self, source: &Self) {
-        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, vref_sampled, parts, buses, servos, lcds, mxs } = source;
+        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, vref_sampled, parts, buses, servos, lcds, mxs, chip_at, chip } = source;
+        self.chip_at = *chip_at;
+        self.chip = *chip;
         self.host.copy_from(host);
         self.armed = *armed;
         self.tag = *tag;
@@ -1173,6 +1180,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     state.host.set_adc_reference(vs, None);
     state.host.service_bod(now, power.powered, released, level, adc);
     let part_next = if state.buses.is_empty() { None } else { switch_part_loads(state, now, live, out) };
+    let chip_next = switch_chip_load(state, drivers, now, live, out);
     // W4AVR-38: the edges shown on a servo's or an LCD's pins since the
     // last evaluation, its buffer handed back for the next.
     let mut heard = std::mem::take(&mut state.host.heard);
@@ -1236,7 +1244,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         push_level(out, live, drivers[pin], drive, delays);
         push_level(out, live, drivers[BOARD_PINS + pin], pull, delays);
     }
-    let next = [state.host.next_time(), servo_next, part_next].into_iter().flatten().reduce(f64::min);
+    let next = [state.host.next_time(), servo_next, part_next, chip_next].into_iter().flatten().reduce(f64::min);
     if next.is_some() && next != state.armed {
         state.tag += 1;
         out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: next.unwrap(), tag: state.tag });
@@ -1444,6 +1452,44 @@ fn switch_part_loads(state: &mut AvrState, now: f64, live: Option<&[Driver]>, ou
         push_level(out, live, driver, if lit { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
     }
     next
+}
+
+/// SLEEP3: the chip's supply current per sleep mode (`sleep::CHIP_LOADS_A`),
+/// one driver each on the board's `5v` (`chip_load_drivers`), LOW while the
+/// chip draws it: switched at each sleep's and wake's own instant, as the
+/// SSD1306's lit load; returns the next such instant still ahead.
+#[cfg(feature = "avr")]
+fn switch_chip_load(state: &mut AvrState, drivers: &[DriverId], now: f64, live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+    use crate::mcu::avr::sleep::CHIP_LOADS_A;
+    let (load, next) = state.host.chip_load(now);
+    let chip = drivers.get(state.chip_at? ..state.chip_at? + CHIP_LOADS_A.len())?;
+    if let Some(load) = load.filter(|&l| l != state.chip) {
+        state.chip = load;
+        for (k, &d) in chip.iter().enumerate() {
+            push_level(out, live, d, if load & (1 << k) != 0 { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
+        }
+    }
+    next
+}
+
+/// SLEEP3: the conductance of each chip load for an Uno or Nano whose flash
+/// holds a SLEEP (`sleep::SLEEP_OPCODE`): `CHIP_LOADS_A[k]` at the record's
+/// `vcc`, scaled down when the board's idle current is under the awake
+/// chip's (`ICC_ACTIVE_A`). compile/boards.ts takes the same awake share out
+/// of the board's idle resistor, so awake the two together are classic's.
+#[cfg(feature = "avr")]
+fn chip_load_conductances(device: &Device, logic_len: usize) -> Option<[f64; 9]> {
+    use crate::mcu::avr::sleep::{CHIP_LOADS_A, ICC_ACTIVE_A, SLEEP_OPCODE};
+    use kinds::board_param::{IDLE_CURRENT, VCC};
+    if device.kind != kinds::ARDUINO_UNO && device.kind != kinds::ARDUINO_NANO {
+        return None;
+    }
+    let (vcc, idle) = (device.params[VCC], device.params[IDLE_CURRENT]);
+    if !(idle > 0.0) || !device.blob.get(1 + logic_len..)?.iter().any(|&w| w == f64::from(SLEEP_OPCODE)) {
+        return None;
+    }
+    let scale = ICC_ACTIVE_A.min(idle) / ICC_ACTIVE_A;
+    Some(CHIP_LOADS_A.map(|a| scale * a / vcc))
 }
 
 /// W4AVR-40: classic servoModel's `commitState`, on the board's cold path:
@@ -1856,7 +1902,7 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
     // SLEEP2: the board's bootloader runs on each reset (mcu/avr/boot.rs).
     let boot = crate::mcu::avr::boot::boot_start_of(device.kind);
     let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start).with_boot(boot, false) } else { crate::mcu::avr::host::BoardHost::booting(words, start).with_boot(boot, crate::mcu::avr::boot::POWER_ON_BOOT) };
-    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
+    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index), chip_at: None, chip: u16::MAX };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -2723,6 +2769,19 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
                 output_drivers.push(kernel.add_driver(driver, partition));
             }
         }
+        // SLEEP3: a sleeping Uno's or Nano's chip load, after its pull-ups.
+        #[cfg(feature = "avr")]
+        let chip_at = chip_load_conductances(device, record.logic.len()).map(|loads| {
+            let at = output_drivers.len();
+            let partition = kernel.solver().partition_of_node(record.vcc.node).or_else(|| kernel.solver().partition_of_node(record.gnd.node));
+            for g in loads {
+                let mut driver = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
+                driver.stage = DriverStage::Pullup;
+                driver.conductance = g;
+                output_drivers.push(kernel.add_driver(driver, partition));
+            }
+            at
+        });
 
         let slot_count = kinds::shape(record.kind).map_or(0, |s| (s.digital_slots)(record.logic.len() + 2));
         let family = if digital::is_sequential_ic(record.kind) {
@@ -2736,6 +2795,10 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             // The kernel clock is still 0 here (it settles at start_time
             // after registration); a board loaded by a reload powers up then.
             let mut family = board_family(program, device, record.logic.len(), program.options.start_time);
+            #[cfg(feature = "avr")]
+            if let Family::Avr(state) = &mut family {
+                state.chip_at = chip_at;
+            }
             set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node), |node| kernel.solver().board_watchable_node(node), |node| kernel.solver().board_sampled_node(node));
             family
         } else if digital::is_board_part(record.kind) {
@@ -4730,6 +4793,8 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lcds, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.mxs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.chip_at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.chip, w); }
         n
     }
 }
