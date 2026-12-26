@@ -130,6 +130,10 @@ struct AvrState {
     /// they show (`u16::MAX` before the first evaluation).
     chip_at: Option<usize>,
     chip: u16,
+    /// RESETAREF: the drivers of AREF's RREF and RESET's pull-up, when wired
+    /// (`register`, after the chip loads).
+    aref_at: Option<usize>,
+    reset_at: Option<usize>,
 }
 
 #[cfg(feature = "avr")]
@@ -137,7 +141,9 @@ impl AvrState {
     /// POLL3 (release blocker 39): the pre-image `IcEvaluator::save` takes
     /// at each evaluation, refilled in place (`BoardHost::copy_from`).
     fn copy_from(&mut self, source: &Self) {
-        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, vref_sampled, parts, buses, servos, lcds, mxs, chip_at, chip } = source;
+        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, vref_sampled, parts, buses, servos, lcds, mxs, chip_at, chip, aref_at, reset_at } = source;
+        self.aref_at = *aref_at;
+        self.reset_at = *reset_at;
         self.chip_at = *chip_at;
         self.chip = *chip;
         self.host.copy_from(host);
@@ -1164,6 +1170,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
                 if state.vref_sampled {
                     out.push(DriverRequest::BoardSample { node: ic.vcc.node as u32 });
                     out.push(DriverRequest::BoardSample { node: ic.gnd.node as u32 });
+                    if let Some(p) = board_chip_pin(ic, 0) {
+                        out.push(DriverRequest::BoardSample { node: p.node as u32 });
+                    }
                 }
                 out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: now, tag: state.tag });
                 return;
@@ -1177,9 +1186,12 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     let released = power.powered && digital::power::board_released(vs);
     // AVCC1 (release blocker 61): AVCC ties to the board's 5 V rail (Uno R3
     // and Nano: the `5v` pin, the record's supply), read here as the
-    // channels are (`vs`, its volts above GND); AREF is not a record pin
-    // (`compile/boards.ts`), so it is unwired: its capacitor's charge.
-    state.host.set_adc_reference(vs, None);
+    // channels are (`vs`, its volts above GND). RESETAREF (blocker 66): AREF
+    // wired is its net's volts above GND (with REFS 00 the ADC converts
+    // against it, Atmel-42735B 28.5.2 p.311, Table 28-3 p.316); unwired, its
+    // capacitor's charge (`adc.rs`).
+    let aref = board_chip_pin(ic, 0).map(|p| (voltages[p.node] - v_gnd).clamp(0.0, vs));
+    state.host.set_adc_reference(vs, aref);
     state.host.service_bod(now, power.powered, released, level, adc);
     let part_next = if state.buses.is_empty() { None } else { switch_part_loads(state, now, live, out) };
     let chip_next = switch_chip_load(state, drivers, now, live, out);
@@ -1245,6 +1257,10 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         let pull = if matches!(pull, Mode::High) && datum_pullup(ic, pin) { Mode::Low } else { pull };
         push_level(out, live, drivers[pin], drive, delays);
         push_level(out, live, drivers[BOARD_PINS + pin], pull, delays);
+    }
+    // RESETAREF: AREF's RREF to GND while powered (Table 32-11 p.374).
+    if let Some(at) = state.aref_at {
+        push_level(out, live, drivers[at], Mode::Low, delays);
     }
     let next = [state.host.next_time(), servo_next, part_next, chip_next].into_iter().flatten().reduce(f64::min);
     if next.is_some() && next != state.armed {
@@ -1904,7 +1920,7 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
     // SLEEP2: the board's bootloader runs on each reset (mcu/avr/boot.rs).
     let boot = crate::mcu::avr::boot::boot_start_of(device.kind);
     let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start).with_boot(boot, false) } else { crate::mcu::avr::host::BoardHost::booting(words, start).with_boot(boot, crate::mcu::avr::boot::POWER_ON_BOOT) };
-    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index), chip_at: None, chip: u16::MAX };
+    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index), chip_at: None, chip: u16::MAX, aref_at: None, reset_at: None };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -1964,7 +1980,7 @@ fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl
     let io = &record.logic[..kinds::board_io_pins(record.kind).min(record.logic.len())];
     state.adc_pins = (0..8usize).filter(|&ch| io.get(14 + ch).is_some_and(|p| sampled_node(p.node))).fold(0u8, |m, ch| m | 1 << ch);
     // AVCC1: and the supply AVCC is read from.
-    state.vref_sampled = sampled_node(record.vcc.node) || sampled_node(record.gnd.node);
+    state.vref_sampled = sampled_node(record.vcc.node) || sampled_node(record.gnd.node) || board_chip_pin(record, 0).is_some_and(|p| sampled_node(p.node));
     // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
     // (`avr_evaluate`), so a supply that moves between events moves every
     // pin's level with it, a fixed one's too: such a board stops at each read.
@@ -2021,6 +2037,25 @@ fn board_family(_: &Program, _: &Device, _: usize, _: f64) -> Family {
 /// end, with nothing on the common driver path. A pin on the datum with the
 /// board's `gnd` elsewhere has no such end and stamps nothing, as before
 /// W4AVR-22.
+/// RESETAREF (blockers 66, 71): an Uno's or Nano's chip pin `k` (0 AREF,
+/// 1 RESET) when its record carries it (`kinds::BOARD_CHIP_PINS`) and it is
+/// wired (an open one stands on GND's node and stamps nothing).
+#[cfg(feature = "avr")]
+fn board_chip_pin(ic: &IcRecord, k: usize) -> Option<&crate::digital::IcPin> {
+    if !matches!(ic.kind, kinds::ARDUINO_UNO | kinds::ARDUINO_NANO) {
+        return None;
+    }
+    let io = kinds::board_io_pins(ic.kind);
+    (ic.logic.len() == io + kinds::BOARD_CHIP_PINS).then(|| &ic.logic[io + k]).filter(|p| !p.open)
+}
+
+/// RESETAREF: AREF's reference input resistance, RREF 50 kohm typical
+/// (Atmel-42735B Table 32-11 p.374; the 7810D-AVR-01/15 datasheet's Table
+/// 28-8 gives 22.4 / 32 / 41.6 kohm). The ADC's reference ladder from AREF
+/// to GND (28.5.2: "the external AREF pin is directly connected to the ADC").
+#[cfg(feature = "avr")]
+const AREF_RREF_OHMS: f64 = 50e3;
+
 fn datum_pullup(ic: &IcRecord, pin: usize) -> bool {
     ic.logic[pin].node == 0 && ic.gnd.node == 0 && ic.vcc.node != 0
 }
@@ -2786,6 +2821,19 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             at
         });
 
+        // RESETAREF: AREF's reference input resistance to GND (RREF), after
+        // the chip loads; nothing when AREF is on GND's node itself.
+        #[cfg(feature = "avr")]
+        let aref_at = board_chip_pin(&record, 0).filter(|p| p.node != record.gnd.node).map(|p| {
+            let at = output_drivers.len();
+            let partition = kernel.solver().partition_of_node(p.node).or_else(|| kernel.solver().partition_of_node(record.gnd.node));
+            let mut driver = Driver::new_ic_output(p.node, record.vcc.node, record.gnd.node, device_index, false);
+            driver.stage = DriverStage::Pullup;
+            driver.conductance = 1.0 / AREF_RREF_OHMS;
+            output_drivers.push(kernel.add_driver(driver, partition));
+            at
+        });
+
         let slot_count = kinds::shape(record.kind).map_or(0, |s| (s.digital_slots)(record.logic.len() + 2));
         let family = if digital::is_sequential_ic(record.kind) {
             Family::Sequential(digital::sequential::SeqState::power_on(&record))
@@ -2800,6 +2848,7 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             let mut family = board_family(program, device, record.logic.len(), program.options.start_time);
             #[cfg(feature = "avr")]
             if let Family::Avr(state) = &mut family {
+                state.aref_at = aref_at;
                 state.chip_at = chip_at;
             }
             set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node), |node| kernel.solver().board_watchable_node(node), |node| kernel.solver().board_sampled_node(node));
@@ -4798,6 +4847,8 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.mxs, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chip_at, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.chip, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.aref_at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset_at, w); }
         n
     }
 }
