@@ -459,7 +459,9 @@ fn the_same_rc_without_its_winding_does_extrapolate() {
     // The control for the two tests above: the ringdown's resistor and
     // capacitor with the winding replaced by a 10 ohm return take
     // extrapolated steps, so the counters the tests read do count.
-    // Forced stepped: one capacitor alone is a closed form.
+    // Forced stepped: one capacitor alone is a closed form. EXACT-R2 round 1
+    // steps it exactly, so the exact step is off for this control.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     let mut p = program(3, vec![capacitor(0, 1, 0, 1e-6), resistor(1, 1, 2, 10.0), resistor(2, 2, 0, 10.0)], Options { force_stepped: true, ..trap() });
     p.carry = carried_charge(0, 5.0);
     let mut e = Engine::load(&p).unwrap();
