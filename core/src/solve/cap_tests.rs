@@ -728,6 +728,9 @@ fn extrapolated_by_a_step_of(p: &Program, h: f64) -> (u64, u64) {
 
 #[test]
 fn the_extrapolation_takes_a_step_whose_rate_bound_times_h_is_9_9_and_leaves_one_at_10_1() {
+    // EXACT-R2 round 1 steps a capacitor-only partition exactly: this tests
+    // the stepped pair's own machinery, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     // The guard: the fastest rate bounded by Gershgorin (`2 G_ii / c_i`) times
     // the step is at most 10. On one RC with the source settled, a host stop
     // `h` after the last commit is one accepted step of exactly `h`. Past it
@@ -769,6 +772,9 @@ fn a_partition_with_no_rate_bound_is_bit_for_bit_the_plain_trapezoid() {
 
 #[test]
 fn a_snapshot_a_rollback_and_a_carried_reload_need_nothing_the_extrapolation_adds() {
+    // EXACT-R2 round 1 steps a capacitor-only partition exactly: this tests
+    // the stepped pair's own machinery, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     // The extrapolation commits the state a step already carries (x, vc, i): no
     // field is added, so a snapshot put back replays bit for bit, and the carry
     // buffer is the length it was. At 50 ohm the replayed span takes extrapolated
@@ -810,6 +816,9 @@ fn a_snapshot_a_rollback_and_a_carried_reload_need_nothing_the_extrapolation_add
 
 #[test]
 fn an_extrapolated_ladders_charge_bill_is_c_dvc_of_what_it_published_and_a_failed_advance_after_one_changes_nothing() {
+    // EXACT-R2 round 1 steps a capacitor-only partition exactly: this tests
+    // the stepped pair's own machinery, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     for (rs, trbdf2) in [(50.0, false), (5.0, true)] {
         extrapolated_ladders_bill(rs, trbdf2);
     }
@@ -1054,6 +1063,9 @@ fn the_extrapolated_tr_bdf2_on_the_complex_plane_is_bounded_by_1_075_in_a_sliver
 
 #[test]
 fn a_fast_mode_at_10_to_1e5_steps_of_its_rate_after_a_discontinuity_never_grows_nor_reads_worse_than_the_plain_trapezoid() {
+    // EXACT-R2 round 1 steps a capacitor-only partition exactly: this tests
+    // the stepped pair's own machinery, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     // CAPERR4 item 2: as the P test above but from 10 to 1e5 steps of the fast
     // rate, the first step after the source's edge a coarse backward Euler one.
     // Past the guard the step is the extrapolated TR-BDF2: every reading within

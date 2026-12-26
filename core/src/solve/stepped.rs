@@ -65,6 +65,11 @@ use std::collections::HashMap;
 
 #[path = "linexp.rs"]
 mod linexp;
+/// Test seam: every partition off the exact step (tests of the stepped
+/// pairs' own machinery on capacitor-only boards, which EXACT-R2 round 1
+/// otherwise steps exactly).
+#[cfg(test)]
+pub(crate) use linexp::LINEXP_OFF;
 /// LINEXP5 test seams: no Rosenbrock step on this thread while `off`, and the
 /// Rosenbrock steps this thread has accepted (reset by `off`).
 #[cfg(test)]
@@ -8506,7 +8511,7 @@ impl SteppedSolver {
             let shape = &part.shape;
             let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
             let bit = |held: bool, r: usize| u32::from(held) << r;
-            bit(shape.inductors.is_empty() && shape.coupled.is_empty() && !linexp::sine_driven(shape, &ic_ctx.bnd, ic_ctx.ramps), DECLINE_NO_WINDING_OR_SINE)
+            bit(n == 0, DECLINE_NO_WINDING_OR_SINE)
                 | bit(shape.iterates() || !shape.junctions.is_empty(), DECLINE_JUNCTION)
                 | bit(shape.kernels.is_some() || holds_state_devices(shape), DECLINE_KERNEL)
                 | bit(!shape.thermistors.is_empty(), DECLINE_THERMISTOR)
@@ -10540,7 +10545,9 @@ pub(crate) mod census {
     // Every reason a step held, as bits (a step may hold several). The
     // first seventeen are the clauses of `linexp::qualifies` and the plan's
     // `linexp_ok`, which also cover `linear_trap_ok`'s.
-    /// Capacitors only, with no winding and no running sine (LINEXP's shape).
+    /// No state at all. Until EXACT-R2 round 1 this was "capacitors only,
+    /// with no winding and no running sine"; capacitor-only partitions now
+    /// qualify, and the slot keeps its index for the stats layout.
     pub const DECLINE_NO_WINDING_OR_SINE: usize = 0;
     /// A stamped junction (LED, diode) or an iterated stamp.
     pub const DECLINE_JUNCTION: usize = 1;
