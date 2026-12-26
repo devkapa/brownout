@@ -190,15 +190,6 @@ pub(super) fn ic_pieces(ic_ctx: &IcStampCtx, x0: &[f64]) -> Result<IcPieces, IcD
     Ok(IcPieces { branches, guards })
 }
 
-/// Whether every guarded IC is still on its step-start piece and power
-/// verdict at the local solution `x` under `bnd`.
-fn guards_hold(ic_ctx: &IcStampCtx, guards: &[SupplyGuard], x: &[f64], bnd: &Bnd) -> bool {
-    guards.iter().all(|(pos, vcc, gnd, kinks, piece, on)| {
-        let (v_vcc, v_gnd) = (pin_voltage(vcc, x, bnd), pin_voltage(gnd, x, bnd));
-        piece_index(*kinks, (v_vcc - v_gnd).max(0.0)) == *piece && digital::power::powered(&ic_ctx.ics[*pos].1, v_vcc, v_gnd) == *on
-    })
-}
-
 fn ideal_slots(shape: &DynShape, size: usize) -> Vec<Option<usize>> {
     let mut next = size;
     shape
@@ -519,7 +510,6 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     let tm = t0 + 0.5 * h;
     let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
     let drive = drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t1)?;
-    let line_drive = matches!(drive, Drive::Line);
     let (y0a, b0) = sys.instant(shape, live_params, &at(t0), &ideal)?;
     let (y1, b1) = sys.instant(shape, live_params, &at(t1), &ideal)?;
     let (ym, bm) = sys.instant(shape, live_params, &at(tm), &ideal)?;
@@ -616,29 +606,15 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     }
     let end = sys.result(shape, &at(t1), &ideal, &y1, s1);
     let mid = sys.result(shape, &at(tm), &ideal, &ym, sm);
-    // EXACT-R2 round 2: an IC whose supply is in the partition keeps its
-    // piece and power verdict at the mid point, the end and eight samples
-    // between, or the step declines (a kink or the window crossed inside
-    // it; round 3's crossing search cuts the step there instead).
+    // EXACT-R2 round 2 (orchestrator review): an IC whose supply is in the
+    // partition (`guards`) declines the step. Its piece and power verdict
+    // hold only while the supply stays off every kink, and the supply over a
+    // step of n modes can turn up to n times between samples (EXACT1 DESIGN
+    // round 2: "until then the decline is the guard"); a sampled check is not
+    // a proof, and a missed crossing would be a silent wrong answer. Round 3's
+    // crossing search (Rolle recursion on `Modal::terms`) admits these.
     if !guards.is_empty() {
-        if !guards_hold(ic_ctx, &guards, &mid.x, &at(tm)) || !guards_hold(ic_ctx, &guards, &end.x, &at(t1)) {
-            return None;
-        }
-        if line_drive {
-            let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
-            let mut sk = vec![0.0; n];
-            for k in 1..=8 {
-                let tk = t0 + h * f64::from(k) / 9.0;
-                let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
-                md.at(s0, &b0, &du, tk - t0, ws, &mut sk).ok()?;
-                let (yk, _) = sys.instant(shape, live_params, &at(tk), &ideal)?;
-                if !guards_hold(ic_ctx, &guards, &sys.result(shape, &at(tk), &ideal, &yk, sk.clone()).x, &at(tk)) {
-                    return None;
-                }
-            }
-        } else {
-            return None;
-        }
+        return None;
     }
     #[cfg(test)]
     LINEXP_STEPS.with(|c| c.set(c.get() + 1));
