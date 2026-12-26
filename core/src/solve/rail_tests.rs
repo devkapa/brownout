@@ -18666,6 +18666,39 @@ fn a_backward_euler_supply_partition_keeps_its_capacitor_current_to_the_closed_f
 }
 
 #[test]
+fn a_free_supply_partitions_unmoved_iterations_cost_no_solve_and_change_no_bit() {
+    // PICOADC (blocker 72). Fixture 38's supply partition is iterated only for
+    // the 74HC14's power on its free supply, and polished since EXACT-R1
+    // (6179a502): every polish restamped and solved a system whose bits were
+    // the last iteration's. Newton now takes such an iteration as it stands
+    // where the chip's power is unmoved to the bit. References: the same run
+    // with every iteration solved in full (each voltage, current and the
+    // Newton iteration count to the bit), and the RC's closed form (the
+    // supply v = 5 (1 - exp(-t / tau)), tau = 0.5 ms, within W0).
+    let run = |full: bool| {
+        let _off = full.then(newton::hooks::reuse_off);
+        let before = newton::hooks::reused();
+        let mut rig = Rig::load(&fixture_38()).unwrap();
+        let mut frames = Vec::new();
+        for k in 1..=60 {
+            rig.advance(k as f64 * 1e-4).unwrap();
+            frames.push((rig.s().voltages().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), rig.s().currents().iter().map(|i| i.to_bits()).collect::<Vec<_>>()));
+        }
+        let t = 6e-3;
+        let off = (rig.v(2) - 5.0 * (1.0 - (-t / 5e-4f64).exp())).abs() / (1e-4 + 1e-3 * 5.0);
+        (frames, rig.s().newton_iterations(), newton::hooks::reused() - before, off)
+    };
+    let (full, full_iters, full_reused, full_off) = run(true);
+    let (fast, fast_iters, fast_reused, fast_off) = run(false);
+    eprintln!("fixture 38: {full_iters} Newton iterations, {fast_reused} taken as they stood; supply {fast_off:.3} W0 off the closed form at 6 ms");
+    assert_eq!(full_reused, 0, "the full run reused an iteration");
+    assert!(fast_reused > 0, "no iteration was taken as it stood");
+    assert_eq!(full_iters.to_bits(), fast_iters.to_bits(), "the Newton iteration count moved");
+    assert!(full == fast, "a voltage or current moved");
+    assert!(full_off <= 1.0 && fast_off <= 1.0, "the supply {fast_off:.2} W0 off the closed form");
+}
+
+#[test]
 fn a_gate_ground_pin_coupled_to_a_clock_keeps_to_the_fine_reference_after_each_edge() {
     // R96's open item, cold 360/3: the 74LS00's ground pin (node 4) is
     // coupled to the clock's node by 0.52 uF; 100 us after each edge its

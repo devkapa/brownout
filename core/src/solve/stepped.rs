@@ -1324,6 +1324,7 @@ fn solve_step_noting(
         if slopes && (linear || !ic_ctx.free_supply || h > H_MIN * 1.01) {
             break;
         }
+        let reuse_ok = !slopes && noting.is_none() && shape.junctions.is_empty() && shape.kernels.is_none();
         let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
             if let (false, Some((gated, flips))) = (slopes, noting.as_mut()) {
                 for (k, &(d, ic)) in gated.iter().enumerate() {
@@ -1357,6 +1358,15 @@ fn solve_step_noting(
         // N1V item 2: a kernel's `limit` between iterates.
         let solved = match &shape.kernels {
             Some(set) => newton::solve_limited_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp, |new, old| set.limit(new, old, &bnd)),
+            // PICOADC (blocker 72): where the ICs' power is the stamp's one
+            // reading of the iterate (no junction, no kernel, no supply
+            // slopes, nothing noted per stamp), an iteration about an iterate
+            // whose chips' power is the last one's to the bit restamps the
+            // same system, so Newton takes it as it stands
+            // (`newton::solve_keeping_factors_reusing`).
+            None if reuse_ok => newton::solve_keeping_factors_reusing(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp, |xa: &[f64], xb: &[f64]| {
+                crate::solve::ic_powers_unmoved(ic_ctx.ics, ic_ctx.node_owner, &bnd, ic_ctx.p_idx, xa, xb)
+            }),
             None => newton::solve_keeping_factors_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp),
         };
         let (mut r, mut factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;

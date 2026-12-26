@@ -3018,6 +3018,39 @@ pub(crate) fn stamp_ics_into_dyn(
     ic_elements(now, drivers, ics, node_owner, bnd, p_idx, x, |pa, pb, g, ieq| stamp_two_terminal(size, a, b, pa, pb, g, ieq, bnd));
 }
 
+/// True when every IC power [`ic_elements`] reads takes the same bits about
+/// `xa` as about `xb` (PICOADC, blocker 72): the only way its stamp moves with
+/// the iterate, so [`stamp_ics_into_dyn`] then fills the same bits about both.
+/// An IC with neither supply node free in `p_idx` reads its power from the
+/// boundary alone and is passed over; the rest are judged exactly as
+/// `ic_elements` reads them (the verdict, the supply, the drive weight and
+/// the thresholds, field by field to the bit). Superset of the ICs it stamps
+/// (it does not ask `touches`), so it can only answer false more often.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ic_powers_unmoved(ics: &[(usize, digital::IcRecord)], node_owner: &HashMap<usize, (usize, usize)>, bnd: &Bnd, p_idx: usize, xa: &[f64], xb: &[f64]) -> bool {
+    ics.iter().all(|(device_index, ic)| {
+        let vcc_pin = owner_pin(node_owner, p_idx, ic.vcc.node);
+        let gnd_pin = owner_pin(node_owner, p_idx, ic.gnd.node);
+        if vcc_pin.local.is_none() && gnd_pin.local.is_none() {
+            return true;
+        }
+        let at = |x: &[f64]| {
+            let mut power = digital::power::ic_power(ic, pin_voltage(&vcc_pin, x, bnd), pin_voltage(&gnd_pin, x, bnd));
+            digital::power::hold_onto(&mut power, ic, bnd.power_voltage(&vcc_pin, x), bnd.power_voltage(&gnd_pin, x), bnd.hold(*device_index));
+            power
+        };
+        ic_power_bits(&at(xa)) == ic_power_bits(&at(xb))
+    })
+}
+
+/// Every field of an [`digital::power::IcPower`] as bits (destructured, so a
+/// new field is a compile error here until it is judged).
+type IcPowerBits = (bool, u64, u64, u64, u64, u64, Option<(u64, u64)>, u64);
+fn ic_power_bits(p: &digital::power::IcPower) -> IcPowerBits {
+    let digital::power::IcPower { powered, v_gnd, vs, r_out, vil, vih, schmitt, weight } = *p;
+    (powered, v_gnd.to_bits(), vs.to_bits(), r_out.to_bits(), vil.to_bits(), vih.to_bits(), schmitt.map(|(a, b)| (a.to_bits(), b.to_bits())), weight.to_bits())
+}
+
 /// `ic_elements`' node lookups, out of its closures and forced inline: W4AVR-6
 /// found the closures called out of line (~1 % more wasm work for a battery
 /// SAP-1) once the `avr` feature's code shifted LLVM's inlining; the answers
