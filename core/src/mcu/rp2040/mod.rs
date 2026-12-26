@@ -74,6 +74,8 @@ mod r7e_tests;
 #[cfg(all(test, feature = "avr"))]
 mod r7g_tests;
 #[cfg(test)]
+mod sleep_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod upstream_tests;

@@ -9,6 +9,8 @@ pub const CPUID: u32 = 0xd00;
 pub const ICSR: u32 = 0xd04;
 pub const VTOR: u32 = 0xd08;
 pub const SHPR2: u32 = 0xd1c;
+/// SLEEP4: the System Control Register (Table 109 p.90).
+pub const SCR: u32 = 0xd10;
 pub const SHPR3: u32 = 0xd20;
 pub const SYST_CSR: u32 = 0x010;
 pub const SYST_RVR: u32 = 0x014;
@@ -107,6 +109,10 @@ impl Rp2040 {
         if self.ppb.systick_int_enable {
             self.cpu.pending_systick = true;
             self.cpu.interrupts_updated = true;
+            // SLEEP4: the SysTick exception wakes a WFI or WFE as any
+            // exception does (datasheet 2.4.2.8.2-3 p.70-71); the reference
+            // left the core waiting (`tests.rs` systick_wakes_wfi).
+            self.exception_pended();
         }
         let reload = self.ppb.systick_reload as f64;
         self.ppb.systick_timer.set(reload, self.clock.nanos);
@@ -120,6 +126,7 @@ impl Rp2040 {
         let cpu = &self.cpu;
         match offset {
             CPUID => 0x410c_c601,
+            SCR => cpu.scr,
             ICSR => {
                 let pending = cpu.pending_interrupts != 0 || cpu.pending_pendsv || cpu.pending_systick || cpu.pending_svcall;
                 (if cpu.pending_nmi { NMIPENDSET } else { 0 })
@@ -215,6 +222,7 @@ impl Rp2040 {
                 }
                 self.cpu.interrupts_updated = true;
             }
+            SCR => self.cpu.scr = value & 0x16,
             SHPR2 => self.cpu.shpr2 = value,
             SHPR3 => self.cpu.shpr3 = value,
             SYST_CSR => {

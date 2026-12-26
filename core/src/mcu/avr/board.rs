@@ -459,7 +459,8 @@ impl AvrBoard {
     /// p.52), its clock carried on so the host's timeline holds. The EEPROM,
     /// the parts on the pins and bus, and the serial and bus logs the host
     /// reads by count carry over; MCUSR keeps its flags and gains WDRF, which
-    /// holds WDE set (15.9.1, 15.9.2), so the watchdog runs on at 16 ms. Every
+    /// holds WDE set (15.9.1, 15.9.2), so the watchdog runs on at 16 ms on a
+    /// bare chip; a board's bootloader then runs (SLEEP2, boot.rs). Every
     /// pin that was not an input becomes one at `at`.
     fn watchdog_reset(&mut self, at: u64) {
         let mut fresh = AvrBoard::new((*self.cpu.prog).clone());
@@ -476,6 +477,10 @@ impl AvrBoard {
         fresh.cpu.data[super::sleep::MCUSR] = self.cpu.data[super::sleep::MCUSR] | super::sleep::WDRF;
         fresh.cpu.data[super::sleep::WDTCSR] = super::sleep::WDE;
         fresh.cpu.wdt_schedule();
+        // SLEEP2: a board with a boot section runs its bootloader first
+        // (boot.rs: optiboot clears MCUSR and stops the watchdog).
+        fresh.cpu.pw.boot_start = self.cpu.pw.boot_start;
+        fresh.cpu.run_bootloader();
         fresh.cpu.watchdog_resets = self.cpu.watchdog_resets;
         let mut edges = std::mem::take(&mut self.edges);
         for pin in 0..BOARD_PINS {

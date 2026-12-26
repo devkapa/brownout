@@ -1057,20 +1057,19 @@ fn systick_counts_down_at_125_mhz_and_sets_countflag() {
 }
 
 #[test]
-fn reference_quirk_systick_does_not_wake_wfi() {
-    // ARMv6-M: a pending SysTick wakes WFI. In rp2040js the SysTick alarm
-    // pends the exception but nothing clears `waiting`; only a peripheral
-    // IRQ line (setInterrupt) does. The Simulator loop keeps fast-forwarding.
+fn systick_wakes_wfi_as_armv6m_does() {
+    // SLEEP4 re-target (was reference_quirk_systick_does_not_wake_wfi): in
+    // rp2040js the SysTick alarm pends the exception but nothing clears
+    // `waiting`. RP2040 datasheet 2.4.2.8.3 p.70-71: an asynchronous
+    // exception that would preempt ends the WFI, so the core takes SysTick.
     let mut m = machine_with_vectors(&[0xbf30, 0xbf00]);
     m.ppb_write(super::ppb::SYST_RVR, 99);
     m.ppb_write(super::ppb::SYST_CSR, 0b111);
     m.step(); // WFI
-    for _ in 0..3 {
-        m.step();
-    }
-    assert!(m.cpu.waiting);
-    assert!(m.cpu.pending_systick);
-    assert_eq!(m.cpu.ipsr, 0);
+    m.step(); // asleep to the reload: SysTick wakes and is taken
+    assert!(!m.cpu.waiting);
+    assert!(!m.cpu.pending_systick);
+    assert_eq!(m.cpu.ipsr, 15);
 }
 
 #[test]

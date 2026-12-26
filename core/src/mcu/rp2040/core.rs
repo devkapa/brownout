@@ -27,6 +27,8 @@ pub const SYSM_PRIMASK: u32 = 16;
 pub const SYSM_CONTROL: u32 = 20;
 
 const LOWEST_PRIORITY: i32 = 4;
+pub const SCR_SLEEPONEXIT: u32 = 1 << 1;
+pub const SCR_SEVONPEND: u32 = 1 << 4;
 /// `IRQ.RTC`: interrupts above it are software-only and clear on entry.
 pub const MAX_HARDWARE_IRQ: u32 = 25;
 
@@ -44,6 +46,12 @@ pub struct Cpu {
     pub cycles: u64,
     pub event_registered: bool,
     pub waiting: bool,
+    /// SLEEP4: the wait is a WFE's (false: a WFI's or sleep-on-exit's), which
+    /// wake on different events (datasheet 2.4.2.8.2 / 2.4.2.8.3 p.70-71).
+    pub wfe_wait: bool,
+    /// SLEEP4: M0PLUS SCR (Table 109 p.90): SEVONPEND (bit 4), SLEEPDEEP (2),
+    /// SLEEPONEXIT (1). The reference has no SCR.
+    pub scr: u32,
     pub n: bool,
     pub z: bool,
     pub c: bool,
@@ -85,6 +93,8 @@ impl Cpu {
             cycles: 0,
             event_registered: false,
             waiting: false,
+            wfe_wait: false,
+            scr: 0,
             n: false,
             z: false,
             c: false,
@@ -399,6 +409,16 @@ impl Rp2040 {
         self.cpu.ipsr = if force_thread { 0 } else { psr & 0x3f };
         self.cpu.interrupts_updated = true;
         self.cpu.event_registered = true;
+        // SLEEP4: SCR.SLEEPONEXIT (2.4.5.1.2 p.77, Table 109 p.90): a return
+        // from Handler to Thread mode enters sleep as a WFI does. Modelled as
+        // the return completing, then the wait (the hardware may skip the
+        // unstacking; the program sees the same state when it next runs).
+        // A wake-up event already pending (an exception that preempts Thread
+        // mode) means no sleep: the core tail-chains into it instead.
+        if !self.cpu.handler_mode && self.cpu.scr & SCR_SLEEPONEXIT != 0 && !self.preempts_ignoring_primask() {
+            self.cpu.waiting = true;
+            self.cpu.wfe_wait = false;
+        }
     }
 
     /// `setInterrupt`: a peripheral's IRQ line.
@@ -407,27 +427,63 @@ impl Rp2040 {
         if value && self.cpu.pending_interrupts & bit == 0 {
             self.cpu.pending_interrupts |= bit;
             self.cpu.interrupts_updated = true;
-            if self.cpu.waiting && self.check_for_interrupts() {
-                self.cpu.waiting = false;
-            }
+            self.exception_pended();
         } else if !value {
             self.cpu.pending_interrupts &= !bit;
         }
     }
 
+    /// SLEEP4: an exception entered the pending state (`enabled`: an IRQ
+    /// enabled in the NVIC, or a system exception). RP2040 datasheet:
+    /// - 2.4.2.8.3 p.70-71: WFI wakes on an exception that would preempt with
+    ///   PRIMASK.PM 0; with PM 1 it wakes WITHOUT taking it;
+    /// - 2.4.2.8.2 p.70: WFE wakes on an exception that preempts (PM honoured),
+    ///   or on any exception entering pending while SCR.SEVONPEND is set
+    ///   (Table 109 p.90: disabled interrupts included); a wake-up event that
+    ///   finds no WFE waiting sets the Event Register.
+    /// The reference wakes either wait on a taken exception alone, and takes
+    /// it with PRIMASK set (its `checkForInterrupts` ignored PM while waiting).
+    pub(crate) fn exception_pended(&mut self) {
+        let sevonpend = self.cpu.scr & SCR_SEVONPEND != 0;
+        if self.cpu.waiting {
+            if self.check_for_interrupts() {
+                self.cpu.waiting = false;
+            } else if !self.cpu.wfe_wait {
+                if self.preempts_ignoring_primask() {
+                    self.cpu.waiting = false;
+                }
+            } else if sevonpend {
+                self.cpu.waiting = false;
+            }
+        } else if sevonpend {
+            self.cpu.event_registered = true;
+        }
+    }
+
+    /// Whether a pending exception would preempt the current execution
+    /// priority were PRIMASK.PM 0 (the WFI wake rule, 2.4.2.8.3).
+    fn preempts_ignoring_primask(&self) -> bool {
+        let cpu = &self.cpu;
+        if cpu.pending_nmi {
+            return true;
+        }
+        let current = cpu.exception_priority(cpu.ipsr);
+        let set = cpu.pending_interrupts & cpu.enabled_interrupts;
+        (0..current).any(|p| {
+            set & cpu.interrupt_priorities[p as usize] != 0
+                || (cpu.pending_svcall && p == cpu.svcall_priority())
+                || (cpu.pending_pendsv && p == cpu.pendsv_priority())
+                || (cpu.pending_systick && p == cpu.systick_priority())
+        })
+    }
+
     /// `checkForInterrupts`: takes the highest-priority pending exception
-    /// that preempts, if any.
+    /// that preempts, if any. SLEEP4: PRIMASK holds while the core waits too
+    /// (the reference raised the bar to the active exception's priority
+    /// alone while waiting: a WFI with PM set took the interrupt).
     pub fn check_for_interrupts(&mut self) -> bool {
         let cpu = &self.cpu;
-        let current_priority = if cpu.waiting {
-            if cpu.pm {
-                cpu.exception_priority(cpu.ipsr)
-            } else {
-                LOWEST_PRIORITY
-            }
-        } else {
-            cpu.exception_priority(cpu.ipsr).min(if cpu.pm { 0 } else { LOWEST_PRIORITY })
-        };
+        let current_priority = cpu.exception_priority(cpu.ipsr).min(if cpu.pm { 0 } else { LOWEST_PRIORITY });
         let interrupt_set = cpu.pending_interrupts & cpu.enabled_interrupts;
         let (svp, stp, psp) = (cpu.svcall_priority(), cpu.systick_priority(), cpu.pendsv_priority());
         if self.cpu.pending_nmi {
@@ -1209,12 +1265,19 @@ impl Rp2040 {
                 self.cpu.event_registered = false;
             } else {
                 self.cpu.waiting = true;
+                self.cpu.wfe_wait = true;
             }
         }
         // WFI
         else if opcode == 0b1011111100110000 {
             delta += 1;
-            self.cpu.waiting = true;
+            // 2.4.2.8.3: a WFI wake-up event already pending (an exception
+            // that would preempt with PRIMASK.PM 0, PM set or not) ends the
+            // WFI at once: the disable-check-WFI idiom relies on it.
+            if !self.preempts_ignoring_primask() {
+                self.cpu.waiting = true;
+                self.cpu.wfe_wait = false;
+            }
         }
         // YIELD
         else if opcode == 0b1011111100010000 {
@@ -1239,6 +1302,8 @@ impl crate::snapshot::HeapBytes for Cpu {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cycles, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.event_registered, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.waiting, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.wfe_wait, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.scr, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.n, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.z, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }

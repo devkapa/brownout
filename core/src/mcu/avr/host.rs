@@ -426,6 +426,20 @@ impl BoardHost {
         BoardHost { lead: AVR_START_UP_CYCLES, ..Self::new(prog, start) }
     }
 
+    /// SLEEP2: the board's boot reset address (boot.rs `boot_start_of`),
+    /// whose bootloader a watchdog reset runs; `power_on` runs it now too,
+    /// from cycle 0. Power-on and brown-out run it in hardware as well (26
+    /// cycles on the Uno, 794 on the Nano), but the board keeps the bare
+    /// chip's power-on timeline (`power_on` false, `POWER_ON_BOOT`) while the
+    /// classic-referenced board tests time the sketch from cycle 0 (NOTES).
+    pub fn with_boot(mut self, boot_start: u16, power_on: bool) -> Self {
+        self.board.cpu.pw.boot_start = boot_start;
+        if power_on {
+            self.board.cpu.run_bootloader();
+        }
+        self
+    }
+
     pub fn time_of(&self, cycle: u64) -> f64 {
         if cycle >= self.origin_cycle {
             // The lead joins the cycle count before the one division, so a
@@ -866,6 +880,19 @@ impl BoardHost {
         Some((d.lit() != (later % 2 == 1), d.writes, next))
     }
 
+    /// SLEEP3: the chip load (`Cpu::chip_load`) as of `now`, `None` when no
+    /// sleep or wake the board has run came at or before it (the load shown
+    /// stands), and the next sleep's or wake's instant still ahead.
+    pub fn chip_load(&mut self, now: f64) -> (Option<u16>, Option<f64>) {
+        let by = self.off_since.map_or(now, |off| off.min(now));
+        let moves = &self.board.cpu.pw.load_moves;
+        let heard = moves.iter().take_while(|m| self.time_of(m.0) <= by).count();
+        let load = if heard == moves.len() { Some(self.board.cpu.chip_load()) } else { heard.checked_sub(1).map(|k| moves[k].1) };
+        let next = if self.off_since.is_none() { moves.get(heard).map(|m| self.time_of(m.0)) } else { None };
+        self.board.cpu.pw.load_moves.drain(..heard);
+        (load, next)
+    }
+
     pub fn give_bmp280(&mut self, given: &Bmp280Given) {
         use super::parts::I2cPart;
         let changed = matches!(self.board.cpu.p.parts.i2c.get(given.index as usize), Some(I2cPart::Bmp280(b)) if b.changed_by(given));
@@ -1193,6 +1220,12 @@ impl BoardHost {
         fresh.cpu.eeprom_memory_mut().copy_from_slice(self.board.cpu.eeprom_memory());
         std::mem::swap(&mut fresh.cpu.p.parts, &mut self.board.cpu.p.parts);
         fresh.cpu.parts_after_board_reset();
+        // SLEEP2: the boot section carries; a power-on or brown-out reset
+        // runs the bootloader only with `POWER_ON_BOOT` (`with_boot`).
+        fresh.cpu.pw.boot_start = self.board.cpu.pw.boot_start;
+        if super::boot::POWER_ON_BOOT {
+            fresh.cpu.run_bootloader();
+        }
         self.board = fresh;
         for (pin, s) in self.shown.iter_mut().enumerate() {
             *s = self.board.drive_state(pin);
