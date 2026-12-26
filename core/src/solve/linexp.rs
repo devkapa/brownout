@@ -54,6 +54,9 @@ pub(super) struct ExactSys {
     sines: Vec<(f64, Vec<f64>, Vec<f64>, Vec<f64>)>,
     /// Per moving boundary node, `db / du` (the system is affine in the boundary).
     betas: Vec<(usize, Vec<f64>)>,
+    /// The step's IC pieces (`ic_pieces`), set by each `attempt`: their
+    /// conductances are in `key`, their injections read by `instant`.
+    ic: Vec<Branch>,
 }
 
 /// The most particular solutions kept per system.
@@ -96,11 +99,104 @@ pub(super) fn qualifies(shape: &DynShape, ic_ctx: &IcStampCtx, n_states: usize) 
         && ic_ctx.cc.is_none()
         && ic_ctx.rail.is_none()
         && ic_ctx.exact.is_none()
-        && !ic_ctx.iterated
-        && !ic_ctx.free_supply
+        // EXACT-R2 round 2: a free IC supply alone no longer declines (it is
+        // what makes such a partition `iterated`, the shape's own iterating
+        // stamps declined above); `ic_pieces` admits its ICs one by one.
+        && (!ic_ctx.iterated || ic_ctx.free_supply)
         && !ic_ctx.keep_lu
         && ic_ctx.bnd.ext.is_none()
         && ic_ctx.bnd.lin.is_none()
+}
+
+/// EXACT-R2 round 2: why an IC's stamp in the partition is not a fixed
+/// piece over the step (the census's IC-pin and free-supply declines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IcDecline {
+    /// A floating input's pull (`digital::floating::pull`): its target moves
+    /// with time and the supply.
+    Pull,
+    /// An IC with its supply in the partition whose `R_out` is on the
+    /// middle piece of `power::r_out_curve` (`vs / (4 io_max)`, the TTL
+    /// current limit), held or sliding on its power edge, or driving
+    /// through a stage other than a plain logic output or an MCU pull-up.
+    FreeSupply,
+}
+
+/// An IC with its supply in the partition, whose branches are fixed only
+/// while its supply difference stays on one constant piece of its `R_out`
+/// curve and on one side of its power window: `(position in ics, vcc, gnd,
+/// kinks, piece, powered)`, checked at the step's sample points.
+type SupplyGuard = (usize, DynPin, DynPin, [f64; 2], usize, bool);
+
+/// The IC branches the exact step stamps, each a fixed Thevenin piece over
+/// the step, and the guards that keep them fixed.
+pub(super) struct IcPieces {
+    branches: Vec<Branch>,
+    guards: Vec<SupplyGuard>,
+}
+
+fn piece_index(kinks: [f64; 2], vs: f64) -> usize {
+    if vs <= kinks[0] {
+        0
+    } else if vs <= kinks[1] {
+        1
+    } else {
+        2
+    }
+}
+
+/// EXACT-R2 round 2 (EXACT1 DESIGN point 2b): the partition's IC and MCU
+/// pins as fixed Thevenin pieces. Every branch `solve::ic_elements` stamps
+/// is read once at the step start's local solution `x0`: a driver is a
+/// conductance from its pin to its IC's `vcc` or `gnd` node, which is
+/// linear in the partition's unknowns whatever the supply does as long as
+/// the conductance holds. With a fixed supply it holds over the whole step
+/// (a level change or driver commit is an event that ends the step). With
+/// the supply in the partition (a USB board's 5V net) it holds while `vs`
+/// stays on a constant piece of `r_out_curve` (an MCU pin's 50 ohm always;
+/// a logic IC's 50 ohm floor or 1 kohm ceiling) and on one side of the
+/// power window; the middle piece declines (round 5), and a kink crossed
+/// inside the step declines it too until round 3's watches cut it there.
+pub(super) fn ic_pieces(ic_ctx: &IcStampCtx, x0: &[f64]) -> Result<IcPieces, IcDecline> {
+    let (mut branches, mut guards) = (Vec::new(), Vec::new());
+    if ic_ctx.ics.is_empty() {
+        return Ok(IcPieces { branches, guards });
+    }
+    let mine = |node: usize| matches!(ic_ctx.node_owner.get(&node), Some(&(p, _)) if p == ic_ctx.p_idx);
+    let pin = |node: usize| match ic_ctx.node_owner.get(&node) {
+        Some(&(p, l)) if p == ic_ctx.p_idx => DynPin { local: Some(l), node },
+        _ => DynPin { local: None, node },
+    };
+    for (pos, (device, ic)) in ic_ctx.ics.iter().enumerate() {
+        if ic.logic.iter().any(|p| p.open && p.floating_input && !p.open_high && mine(p.node)) {
+            return Err(IcDecline::Pull);
+        }
+        if !(mine(ic.vcc.node) || mine(ic.gnd.node)) {
+            continue;
+        }
+        let stages_fixed = ic_ctx.drivers.iter().filter(|d| d.device == *device).all(|d| matches!(d.stage, crate::drivers::DriverStage::Logic | crate::drivers::DriverStage::Pullup));
+        let free_hold = matches!(ic_ctx.bnd.hold(*device).kind, digital::power::HoldKind::Free) && !ic_ctx.slides.get(*device).copied().unwrap_or(false);
+        let (vcc, gnd) = (pin(ic.vcc.node), pin(ic.gnd.node));
+        let (v_vcc, v_gnd) = (pin_voltage(&vcc, x0, &ic_ctx.bnd), pin_voltage(&gnd, x0, &ic_ctx.bnd));
+        let vs = (v_vcc - v_gnd).max(0.0);
+        let curve = digital::power::r_out_curve(ic);
+        let piece = piece_index(curve.kinks, vs);
+        if !stages_fixed || !free_hold || curve.pieces[piece].1 != 0.0 {
+            return Err(IcDecline::FreeSupply);
+        }
+        guards.push((pos, vcc, gnd, curve.kinks, piece, digital::power::powered(ic, v_vcc, v_gnd)));
+    }
+    crate::solve::ic_elements(ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, &ic_ctx.bnd, ic_ctx.p_idx, x0, |pa, pb, g, ieq| branches.push((*pa, *pb, g, ieq)));
+    Ok(IcPieces { branches, guards })
+}
+
+/// Whether every guarded IC is still on its step-start piece and power
+/// verdict at the local solution `x` under `bnd`.
+fn guards_hold(ic_ctx: &IcStampCtx, guards: &[SupplyGuard], x: &[f64], bnd: &Bnd) -> bool {
+    guards.iter().all(|(pos, vcc, gnd, kinks, piece, on)| {
+        let (v_vcc, v_gnd) = (pin_voltage(vcc, x, bnd), pin_voltage(gnd, x, bnd));
+        piece_index(*kinks, (v_vcc - v_gnd).max(0.0)) == *piece && digital::power::powered(&ic_ctx.ics[*pos].1, v_vcc, v_gnd) == *on
+    })
 }
 
 fn ideal_slots(shape: &DynShape, size: usize) -> Vec<Option<usize>> {
@@ -125,8 +221,11 @@ fn winding_dcr(r: f64) -> f64 {
 /// companions' `h -> 0` limits. `inj` false leaves the sources' own
 /// injections out (the homogeneous solves).
 #[allow(clippy::too_many_arguments)]
-fn assemble(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, size: usize, big: usize, ideal: &[Option<usize>], s: &[f64], inj: bool, mat: &mut [f64], rhs: &mut [f64]) {
+#[allow(clippy::too_many_arguments)]
+fn assemble(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic: &[Branch], bnd: &Bnd, size: usize, big: usize, ideal: &[Option<usize>], s: &[f64], inj: bool, mat: &mut [f64], rhs: &mut [f64]) {
     assemble_with(shape, Lin::Live(live_params), bnd, size, big, ideal, s, inj, mat, rhs);
+    // EXACT-R2 round 2: the IC pieces (`ic_pieces`), in the key with the rest.
+    ic.iter().for_each(|(pa, pb, g, i)| stamp_two_terminal(big, mat, rhs, pa, pb, *g, if inj { *i } else { 0.0 }, bnd));
 }
 
 /// A linear element's branch, `(pin_a, pin_b, g, injection)`, as
@@ -233,15 +332,16 @@ fn derive(shape: &DynShape, bnd: &Bnd, size: usize, ideal: &[Option<usize>], y: 
 }
 
 impl ExactSys {
-    fn build(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd) -> ExactSys {
-        let mut sys = ExactSys { key, size, big, n, lu: None, xs: vec![0.0; big * n], a: vec![0.0; n * n], modal: None, ws: None, sines: Vec::new(), betas: Vec::new() };
+    #[allow(clippy::too_many_arguments)]
+    fn build(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic: Vec<Branch>, key: Vec<f64>, size: usize, big: usize, n: usize, ideal: &[Option<usize>], zero: &Bnd) -> ExactSys {
+        let mut sys = ExactSys { key, size, big, n, lu: None, xs: vec![0.0; big * n], a: vec![0.0; n * n], modal: None, ws: None, sines: Vec::new(), betas: Vec::new(), ic };
         let Ok(lu) = lu_factor(sys.key.clone(), big) else { return sys };
         let (mut mat, mut rhs) = (vec![0.0; big * big], vec![0.0; big]);
         let (mut e, mut ds, mut io) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
         for k in 0..n {
             e.iter_mut().for_each(|v| *v = 0.0);
             e[k] = 1.0;
-            assemble(shape, live_params, zero, size, big, ideal, &e, false, &mut mat, &mut rhs);
+            assemble(shape, live_params, &sys.ic, zero, size, big, ideal, &e, false, &mut mat, &mut rhs);
             if lu.solve(&mut rhs).is_err() {
                 return sys;
             }
@@ -270,7 +370,7 @@ impl ExactSys {
     fn instant(&self, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, bnd: &Bnd, ideal: &[Option<usize>]) -> Option<(Vec<f64>, Vec<f64>)> {
         let (mut mat, mut y) = (vec![0.0; self.big * self.big], vec![0.0; self.big]);
         let zeros = vec![0.0; self.n];
-        assemble(shape, live_params, bnd, self.size, self.big, ideal, &zeros, true, &mut mat, &mut y);
+        assemble(shape, live_params, &self.ic, bnd, self.size, self.big, ideal, &zeros, true, &mut mat, &mut y);
         self.lu.as_ref()?.solve(&mut y).ok()?;
         let (mut b, mut io) = (vec![0.0; self.n], vec![0.0; self.n]);
         derive(shape, bnd, self.size, ideal, &y, &zeros, &mut b, &mut io);
@@ -391,10 +491,12 @@ pub(super) fn ramp_reach(shape: &DynShape, bnd: &Bnd, ramps: Option<&RampEval>, 
 /// The exact step over `[t0, t0 + h]` from the states `s0`, with its mid
 /// point; `None` sends the plan to the trapezoid.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, n_values: usize, t0: f64, h: f64, s0: &[f64]) -> Option<(StepResult, StepResult)> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, ic_ctx: &IcStampCtx, ic: IcPieces, n_values: usize, t0: f64, h: f64, s0: &[f64]) -> Option<(StepResult, StepResult)> {
     if !(h > 0.0) || !h.is_finite() {
         return None;
     }
+    let IcPieces { branches, guards } = ic;
     let size = shape.n;
     let ideal = ideal_slots(shape, size);
     let big = size + ideal.iter().flatten().count();
@@ -402,10 +504,14 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     let zeros = vec![0.0; n_values];
     let zero = Bnd::new(&zeros);
     let (mut key, mut rhs) = (vec![0.0; big * big], vec![0.0; big]);
-    assemble(shape, live_params, &zero, size, big, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
+    assemble(shape, live_params, &branches, &zero, size, big, &ideal, &vec![0.0; n], false, &mut key, &mut rhs);
     let hit = cache.as_ref().is_some_and(|c| c.big == big && c.n == n && c.key.iter().zip(&key).all(|(a, b)| a.to_bits() == b.to_bits()));
-    if !hit {
-        *cache = Some(Box::new(ExactSys::build(shape, live_params, key, size, big, n, &ideal, &zero)));
+    if hit {
+        // Same conductances; a pull-free IC piece has no injection, but the
+        // list is the step's own either way.
+        cache.as_deref_mut()?.ic = branches;
+    } else {
+        *cache = Some(Box::new(ExactSys::build(shape, live_params, branches, key, size, big, n, &ideal, &zero)));
     }
     let sys = cache.as_deref_mut()?;
     sys.modal.as_ref()?;
@@ -413,6 +519,7 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     let tm = t0 + 0.5 * h;
     let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
     let drive = drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t1)?;
+    let line_drive = matches!(drive, Drive::Line);
     let (y0a, b0) = sys.instant(shape, live_params, &at(t0), &ideal)?;
     let (y1, b1) = sys.instant(shape, live_params, &at(t1), &ideal)?;
     let (ym, bm) = sys.instant(shape, live_params, &at(tm), &ideal)?;
@@ -507,10 +614,34 @@ pub(super) fn attempt(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_
     if !s1.iter().chain(&sm).all(|v| v.is_finite()) {
         return None;
     }
-    #[cfg(test)]
-    LINEXP_STEPS.with(|c| c.set(c.get() + 1));
     let end = sys.result(shape, &at(t1), &ideal, &y1, s1);
     let mid = sys.result(shape, &at(tm), &ideal, &ym, sm);
+    // EXACT-R2 round 2: an IC whose supply is in the partition keeps its
+    // piece and power verdict at the mid point, the end and eight samples
+    // between, or the step declines (a kink or the window crossed inside
+    // it; round 3's crossing search cuts the step there instead).
+    if !guards.is_empty() {
+        if !guards_hold(ic_ctx, &guards, &mid.x, &at(tm)) || !guards_hold(ic_ctx, &guards, &end.x, &at(t1)) {
+            return None;
+        }
+        if line_drive {
+            let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
+            let mut sk = vec![0.0; n];
+            for k in 1..=8 {
+                let tk = t0 + h * f64::from(k) / 9.0;
+                let (md, ws) = (sys.modal.as_ref()?, sys.ws.as_mut()?);
+                md.at(s0, &b0, &du, tk - t0, ws, &mut sk).ok()?;
+                let (yk, _) = sys.instant(shape, live_params, &at(tk), &ideal)?;
+                if !guards_hold(ic_ctx, &guards, &sys.result(shape, &at(tk), &ideal, &yk, sk.clone()).x, &at(tk)) {
+                    return None;
+                }
+            }
+        } else {
+            return None;
+        }
+    }
+    #[cfg(test)]
+    LINEXP_STEPS.with(|c| c.set(c.get() + 1));
     Some((end, mid))
 }
 
@@ -670,7 +801,7 @@ pub(super) fn attempt_rosenbrock(
     key.iter_mut().zip(&aj).for_each(|(k, a)| *k += a);
     let hit = cache.as_ref().is_some_and(|c| c.big == size && c.n == n && c.key.iter().zip(&key).all(|(a, b)| a.to_bits() == b.to_bits()));
     if !hit {
-        *cache = Some(Box::new(ExactSys::build(shape, live_params, key, size, size, n, &ideal, &zero)));
+        *cache = Some(Box::new(ExactSys::build(shape, live_params, Vec::new(), key, size, size, n, &ideal, &zero)));
     }
     let sys = cache.as_deref_mut()?;
     sys.modal.as_ref()?;
@@ -797,6 +928,17 @@ impl crate::snapshot::HeapBytes for ExactSys {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ws, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sines, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.betas, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.ic, w); }
         n
+    }
+}
+
+impl crate::snapshot::HeapBytes for IcDecline {
+    #[allow(unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        match self {
+            IcDecline::Pull => 0,
+            IcDecline::FreeSupply => 0,
+        }
     }
 }

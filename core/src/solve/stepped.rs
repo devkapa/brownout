@@ -8499,11 +8499,13 @@ impl SteppedSolver {
         // controller has nothing to hold. Anything else, or a system the
         // exact step declines, takes the trapezoid below.
         let linexp_h = H_MAX.min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
-        let linexp_ok = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len())
-            && part.watches.is_empty()
-            && !part.regimes
-            && !held_here
-            && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        // EXACT-R2 round 2: IC and MCU pins no longer decline by being
+        // there; each is a fixed Thevenin piece over the step or the step
+        // declines (`linexp::ic_pieces`), asked only once every other clause
+        // holds.
+        let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && part.watches.is_empty() && !part.regimes && !held_here;
+        let mut ic_pieces = if linexp_shape { Some(linexp::ic_pieces(&ic_ctx, &x0)) } else { None };
+        let linexp_ok = matches!(ic_pieces, Some(Ok(_)));
         // EXACT-R0: every reason this step is not the exact one, counted at
         // its commit (`census`). Reads only; the path is chosen above.
         let declines = {
@@ -8519,14 +8521,14 @@ impl SteppedSolver {
                 | bit(ic_ctx.cc.is_some(), DECLINE_CC_RAIL)
                 | bit(ic_ctx.rail.is_some(), DECLINE_RAIL)
                 | bit(ic_ctx.exact.is_some(), DECLINE_EXACT_RAIL)
-                | bit(ic_ctx.iterated, DECLINE_ITERATED)
-                | bit(ic_ctx.free_supply, DECLINE_FREE_SUPPLY)
+                | bit(ic_ctx.iterated && !ic_ctx.free_supply, DECLINE_ITERATED)
+                | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::FreeSupply))), DECLINE_FREE_SUPPLY)
                 | bit(ic_ctx.keep_lu, DECLINE_KEEP_LU)
                 | bit(ic_ctx.bnd.ext.is_some() || ic_ctx.bnd.lin.is_some(), DECLINE_BOUNDARY)
                 | bit(!part.watches.is_empty(), DECLINE_WATCH)
                 | bit(part.regimes, DECLINE_REGIME)
                 | bit(held_here, DECLINE_HELD)
-                | bit(ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node))), DECLINE_IC_PIN)
+                | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::Pull))), DECLINE_IC_PIN)
         };
         let mut path = census::PATH_OTHER;
         let linexp_h = if linexp_ok {
@@ -8535,7 +8537,10 @@ impl SteppedSolver {
         } else {
             linexp_h
         };
-        let mut linexp_step = if linexp_ok { linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, linexp_h, &part.vc) } else { None };
+        let mut linexp_step = match ic_pieces.take() {
+            Some(Ok(pieces)) => linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, pieces, voltages.len(), part.t, linexp_h, &part.vc),
+            _ => None,
+        };
         // LINEXP5: a partition holding a winding and a junction, with no IC
         // pin, watch or hold on it, tries the exponential Rosenbrock-Euler
         // step (`linexp::attempt_rosenbrock`) at the controller's `h` first,
@@ -10562,9 +10567,15 @@ pub(crate) mod census {
     pub const DECLINE_RAIL: usize = 6;
     /// Exact mode's rail partition.
     pub const DECLINE_EXACT_RAIL: usize = 7;
-    /// An IC stamp that follows its own iterate (`ic_ctx.iterated`).
+    /// An IC stamp that follows its own iterate (`ic_ctx.iterated`) for a
+    /// reason other than a free IC supply (EXACT-R2: that one is
+    /// [`DECLINE_FREE_SUPPLY`]'s, by IC).
     pub const DECLINE_ITERATED: usize = 8;
-    /// A free IC supply node in the partition (a USB board's 5V net).
+    /// An IC with its supply in the partition (a USB board's 5V net) whose
+    /// stamp is not a fixed piece (`linexp::IcDecline::FreeSupply`: the
+    /// middle `R_out` piece, a hold or slide, a stage other than a logic
+    /// output or MCU pull-up). Until EXACT-R2 round 2, any free supply.
+    /// Asked, like [`DECLINE_IC_PIN`], only when every other clause holds.
     pub const DECLINE_FREE_SUPPLY: usize = 9;
     /// A hub partition that keeps its factorization (`keep_lu`).
     pub const DECLINE_KEEP_LU: usize = 10;
@@ -10573,7 +10584,8 @@ pub(crate) mod census {
     pub const DECLINE_WATCH: usize = 12;
     pub const DECLINE_REGIME: usize = 13;
     pub const DECLINE_HELD: usize = 14;
-    /// An IC supply, ground or logic pin node in the partition.
+    /// A floating input's pull in the partition (`linexp::IcDecline::Pull`).
+    /// Until EXACT-R2 round 2, any IC supply, ground or logic pin node.
     pub const DECLINE_IC_PIN: usize = 15;
     /// Qualified, and the exact step itself declined (`linexp::attempt`).
     pub const DECLINE_EXACT_REFUSED: usize = 16;
