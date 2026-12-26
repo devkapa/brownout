@@ -168,10 +168,14 @@ fn adc_start_stops_at_the_sample_and_hold_instant() {
     let write = s.done - 25 * 128;
     assert!(write >= adc.enabled_at && write < adc.enabled_at + 128, "the result lands 25 ADC clocks after the write, inside ADEN's first ADC clock");
     b.cpu.set_adc_channel(0, 2.5);
+    // ADMUX 0: REFS 00, AREF (Atmel-42735B Table 28-3 p.316). AVCC1: AREF
+    // wired at 5 V (the reference avr8js assumed); unwired it would be the
+    // AREF capacitor, discharged from power-up.
+    b.cpu.set_adc_reference(5.0, Some(5.0));
     assert_eq!(b.advance(s.done + 10, true), Stop::Deadline, "the sample is taken; nothing else stops");
     assert!(b.cpu.p.adc.as_ref().unwrap().sample.is_none());
     let v = b.cpu.data[0x78] as u32 | (b.cpu.data[0x79] as u32) << 8;
-    assert_eq!(v, 512, "floor(1024 * 2.5 / 5)");
+    assert_eq!(v, 512, "floor(1024 * 2.5 / 5) (section 28.7 p.315)");
     b.cpu.pc = 6;
     b.cpu.set16(30, 0x7a);
     assert!(starts_adc(&b.cpu), "ST Z with Z = ADCSRA and ADSC set");
@@ -320,4 +324,50 @@ fn avrcyc2_a_nop_run_after_sei_takes_the_pending_interrupt_one_nop_in() {
         assert_eq!((b.cpu.data[top - 1], b.cpu.data[top]), (0x01, 0xd6), "returns to the word after the NOP that follows SEI");
     }
     assert_eq!(record(&plain), record(&ahead));
+}
+
+/// AVCC1 (release blocker 61): the 1.1 V bandgap input (MUX 1110,
+/// Atmel-42735B Table 28-4 p.317) read against AVCC (REFS 01, Table 28-3
+/// p.316) waits for its sample-and-hold instant like a pin, and reads the
+/// AVCC the board has there: floor(1.1 * 1024 / 4.5) = 250 (section 28.7
+/// p.315; VBG 1.1 V typical, Table 32-7 p.370), not against 5.0 V (225).
+#[test]
+fn avcc1_a_bandgap_conversion_reads_against_the_avcc_at_its_sample() {
+    // ldi r16,0x4E ; sts ADMUX,r16 ; ldi r17,0x87 ; sts ADCSRA,r17 ; ldi r16,0xC7 ; sts ADCSRA,r16 ; rjmp .-2
+    let prog = vec![0xE40E, 0x9300, 0x007C, 0xE817, 0x9310, 0x007A, 0xEC07, 0x9300, 0x007A, 0xCFFF];
+    let mut b = AvrBoard::new(prog);
+    assert_eq!(b.advance(1_000_000, true), Stop::AdcStart, "the bandgap conversion stops at its sample");
+    let s = b.cpu.p.adc.as_ref().unwrap().sample.expect("a conversion waits for its sample");
+    b.cpu.p.adc.as_mut().unwrap().avcc = 4.5;
+    assert_eq!(b.advance(s.done + 10, true), Stop::Deadline);
+    let v = b.cpu.data[0x78] as u32 | (b.cpu.data[0x79] as u32) << 8;
+    assert_eq!(v, (1.1f64 * 1024.0 / 4.5).floor() as u32);
+    assert_eq!(v, 250);
+}
+
+/// AVCC1: an unwired AREF is the board's AREF capacitor, charged to VREF
+/// while an internal reference is selected (Atmel-42735B section 28.5.2
+/// p.311: the AREF pin is directly connected to the ADC; Table 28-3 p.316:
+/// AVCC "with external capacitor at AREF pin") and holding that charge once
+/// REFS 00 turns the internal reference off. A conversion against AVCC at
+/// 4.0 V, then one against the unwired AREF: both read 2.5 V as
+/// floor(2.5 * 1024 / 4.0) = 640 (avr8js's constant AREF of 5.0 read 512).
+#[test]
+fn avcc1_an_unwired_aref_holds_the_reference_its_capacitor_was_charged_to() {
+    // ldi r16,0x40 ; sts ADMUX,r16 ; ldi r17,0x87 ; sts ADCSRA,r17 ; ldi r16,0xC7 ; sts ADCSRA,r16
+    // 1: lds r18,ADCSRA ; sbrc r18,6 ; rjmp 1b
+    // ldi r16,0x00 ; sts ADMUX,r16 ; ldi r16,0xC7 ; sts ADCSRA,r16 ; rjmp .-2
+    let prog = vec![
+        0xE400, 0x9300, 0x007C, 0xE817, 0x9310, 0x007A, 0xEC07, 0x9300, 0x007A, 0x9120, 0x007A, 0xFD26, 0xCFFC, 0xE000, 0x9300, 0x007C, 0xEC07, 0x9300, 0x007A, 0xCFFF,
+    ];
+    let mut b = AvrBoard::new(prog);
+    let result = |b: &AvrBoard| b.cpu.data[0x78] as u32 | (b.cpu.data[0x79] as u32) << 8;
+    assert_eq!(b.advance(10_000_000, true), Stop::AdcStart, "the AVCC conversion's sample");
+    b.cpu.set_adc_channel(0, 2.5);
+    b.cpu.p.adc.as_mut().unwrap().avcc = 4.0;
+    assert_eq!(b.advance(10_000_000, true), Stop::AdcStart, "the AREF conversion's sample");
+    assert_eq!(result(&b), 640, "floor(2.5 * 1024 / 4.0) against AVCC");
+    let s = b.cpu.p.adc.as_ref().unwrap().sample.unwrap();
+    assert_eq!(b.advance(s.done + 10, true), Stop::Deadline);
+    assert_eq!(result(&b), 640, "the unwired AREF holds the 4.0 V its capacitor took");
 }
