@@ -131,6 +131,9 @@ fn f7_a_floating_source_charging_one_capacitor_steps_on_the_rc_law() {
 
 #[test]
 fn f7b_a_floating_source_charging_one_capacitor_matches_its_anchored_twin() {
+    // EXACT-R2 round 1 steps capacitor-only partitions exactly; this tests
+    // the stepped pair, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     // The source turned round (pos = p, neg = q): V(q) = 2 (1 - exp(-t/RC)),
     // V(p) = V(q) + 3, elementI = (2 - V(q)) / 1000 (the loop current enters
     // pos: the source absorbs, positive; the twin's source delivers it,

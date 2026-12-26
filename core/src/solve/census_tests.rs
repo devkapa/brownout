@@ -113,14 +113,28 @@ fn a_sine_driven_rc_steps_exactly_and_declines_nothing() {
 }
 
 #[test]
-fn a_two_capacitor_ladder_takes_the_extrapolated_trapezoid_and_declines_for_its_dc_drive() {
+fn a_two_capacitor_ladder_steps_exactly_and_declines_nothing() {
+    // EXACT-R2 round 1: a capacitor-only partition under a constant boundary
+    // takes the exact step (it took the extrapolated trapezoid, declined for
+    // its DC drive, before). Every committed step is the exact one.
+    let e = run(&ladder(), 0.02);
+    assert!(steps(&e, PATH_EXACT) > 0.0);
+    assert_eq!(steps(&e, PATH_EXACT), e.stat(10), "every committed step exact");
+    assert_eq!(parts_on(&e, PATH_EXACT), 1.0);
+    for r in [DECLINE_NO_WINDING_OR_SINE, DECLINE_JUNCTION, DECLINE_FREE_SUPPLY, DECLINE_IC_PIN, DECLINE_WATCH, DECLINE_STATES] {
+        assert_eq!(parts_declined(&e, r), 0.0, "reason {r}");
+    }
+}
+
+#[test]
+fn with_the_exact_step_off_the_ladder_takes_the_extrapolated_trapezoid() {
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     let e = run(&ladder(), 0.02);
     assert_eq!(steps(&e, PATH_EXACT), 0.0);
     assert!(steps(&e, PATH_EXTRAP_TRAP) + steps(&e, PATH_EXTRAP_TRBDF2) > 0.0, "CAPERR2/4 path");
     // The first steps (backward Euler after the load, then a trapezoid pair at
     // the floor, which the extrapolation skips) are plain; 55 to 1 measured.
     assert!(steps(&e, PATH_PLAIN_TRAP) <= 2.0 && steps(&e, PATH_EXTRAP_TRAP) > 20.0 * steps(&e, PATH_PLAIN_TRAP));
-    assert_eq!(parts_declined(&e, DECLINE_NO_WINDING_OR_SINE), 1.0);
     for r in [DECLINE_JUNCTION, DECLINE_FREE_SUPPLY, DECLINE_IC_PIN, DECLINE_WATCH, DECLINE_STATES] {
         assert_eq!(parts_declined(&e, r), 0.0, "reason {r}");
     }
@@ -131,5 +145,6 @@ fn a_junction_on_the_ladder_declines_the_exact_step_and_the_extrapolated_trapezo
     let e = run(&ladder_led(), 0.02);
     assert_eq!(steps(&e, PATH_EXACT) + steps(&e, PATH_EXTRAP_TRAP) + steps(&e, PATH_EXTRAP_TRBDF2), 0.0);
     assert_eq!(parts_declined(&e, DECLINE_JUNCTION), 1.0);
-    assert_eq!(parts_declined(&e, DECLINE_NO_WINDING_OR_SINE), 1.0);
+    // EXACT-R2 round 1: the capacitors alone no longer decline.
+    assert_eq!(parts_declined(&e, DECLINE_NO_WINDING_OR_SINE), 0.0);
 }

@@ -65,6 +65,11 @@ use std::collections::HashMap;
 
 #[path = "linexp.rs"]
 mod linexp;
+/// Test seam: every partition off the exact step (tests of the stepped
+/// pairs' own machinery on capacitor-only boards, which EXACT-R2 round 1
+/// otherwise steps exactly).
+#[cfg(test)]
+pub(crate) use linexp::LINEXP_OFF;
 /// LINEXP5 test seams: no Rosenbrock step on this thread while `off`, and the
 /// Rosenbrock steps this thread has accepted (reset by `off`).
 #[cfg(test)]
@@ -8312,6 +8317,13 @@ impl SteppedSolver {
         // supply is the trial, interpolated, and a threshold at any instant
         // of the step is one of its values, not the last published one.
         let traces = self.supply_traces(p_idx);
+        // EXACT-R2B: another partition's watch reads this one's trial as
+        // its supply (`SupplyTrace`), interpolated between the trial's ends,
+        // so the trial must be short enough for that chord to follow it:
+        // the exact step's one long step (10 tau and more) would hand the
+        // watcher's threshold a chord far off the exponential, so such a
+        // partition declines it (`census::DECLINE_WATCH`).
+        let supplies_a_watch = self.partitions.iter().any(|(&q, other)| q != p_idx && other.supply_deps.contains(&p_idx));
         let ics = &self.ics;
         let node_owner = &self.node_owner;
         let scratch = &mut self.threshold_scratch;
@@ -8494,11 +8506,13 @@ impl SteppedSolver {
         // controller has nothing to hold. Anything else, or a system the
         // exact step declines, takes the trapezoid below.
         let linexp_h = H_MAX.min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
-        let linexp_ok = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len())
-            && part.watches.is_empty()
-            && !part.regimes
-            && !held_here
-            && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        // EXACT-R2 round 2: IC and MCU pins no longer decline by being
+        // there; each is a fixed Thevenin piece over the step or the step
+        // declines (`linexp::ic_pieces`), asked only once every other clause
+        // holds.
+        let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && part.watches.is_empty() && !supplies_a_watch && !part.regimes && !held_here;
+        let mut ic_pieces = if linexp_shape { Some(linexp::ic_pieces(&ic_ctx, &x0)) } else { None };
+        let linexp_ok = matches!(ic_pieces, Some(Ok(_)));
         // EXACT-R0: every reason this step is not the exact one, counted at
         // its commit (`census`). Reads only; the path is chosen above.
         let declines = {
@@ -8506,7 +8520,7 @@ impl SteppedSolver {
             let shape = &part.shape;
             let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
             let bit = |held: bool, r: usize| u32::from(held) << r;
-            bit(shape.inductors.is_empty() && shape.coupled.is_empty() && !linexp::sine_driven(shape, &ic_ctx.bnd, ic_ctx.ramps), DECLINE_NO_WINDING_OR_SINE)
+            bit(n == 0, DECLINE_NO_WINDING_OR_SINE)
                 | bit(shape.iterates() || !shape.junctions.is_empty(), DECLINE_JUNCTION)
                 | bit(shape.kernels.is_some() || holds_state_devices(shape), DECLINE_KERNEL)
                 | bit(!shape.thermistors.is_empty(), DECLINE_THERMISTOR)
@@ -8514,14 +8528,14 @@ impl SteppedSolver {
                 | bit(ic_ctx.cc.is_some(), DECLINE_CC_RAIL)
                 | bit(ic_ctx.rail.is_some(), DECLINE_RAIL)
                 | bit(ic_ctx.exact.is_some(), DECLINE_EXACT_RAIL)
-                | bit(ic_ctx.iterated, DECLINE_ITERATED)
-                | bit(ic_ctx.free_supply, DECLINE_FREE_SUPPLY)
+                | bit(ic_ctx.iterated && !ic_ctx.free_supply, DECLINE_ITERATED)
+                | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::FreeSupply))), DECLINE_FREE_SUPPLY)
                 | bit(ic_ctx.keep_lu, DECLINE_KEEP_LU)
                 | bit(ic_ctx.bnd.ext.is_some() || ic_ctx.bnd.lin.is_some(), DECLINE_BOUNDARY)
-                | bit(!part.watches.is_empty(), DECLINE_WATCH)
+                | bit(!part.watches.is_empty() || supplies_a_watch, DECLINE_WATCH)
                 | bit(part.regimes, DECLINE_REGIME)
                 | bit(held_here, DECLINE_HELD)
-                | bit(ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node))), DECLINE_IC_PIN)
+                | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::Pull))), DECLINE_IC_PIN)
         };
         let mut path = census::PATH_OTHER;
         let linexp_h = if linexp_ok {
@@ -8530,7 +8544,10 @@ impl SteppedSolver {
         } else {
             linexp_h
         };
-        let mut linexp_step = if linexp_ok { linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, linexp_h, &part.vc) } else { None };
+        let mut linexp_step = match ic_pieces.take() {
+            Some(Ok(pieces)) => linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, pieces, voltages.len(), part.t, linexp_h, &part.vc),
+            _ => None,
+        };
         // LINEXP5: a partition holding a winding and a junction, with no IC
         // pin, watch or hold on it, tries the exponential Rosenbrock-Euler
         // step (`linexp::attempt_rosenbrock`) at the controller's `h` first,
@@ -10540,7 +10557,9 @@ pub(crate) mod census {
     // Every reason a step held, as bits (a step may hold several). The
     // first seventeen are the clauses of `linexp::qualifies` and the plan's
     // `linexp_ok`, which also cover `linear_trap_ok`'s.
-    /// Capacitors only, with no winding and no running sine (LINEXP's shape).
+    /// No state at all. Until EXACT-R2 round 1 this was "capacitors only,
+    /// with no winding and no running sine"; capacitor-only partitions now
+    /// qualify, and the slot keeps its index for the stats layout.
     pub const DECLINE_NO_WINDING_OR_SINE: usize = 0;
     /// A stamped junction (LED, diode) or an iterated stamp.
     pub const DECLINE_JUNCTION: usize = 1;
@@ -10555,18 +10574,27 @@ pub(crate) mod census {
     pub const DECLINE_RAIL: usize = 6;
     /// Exact mode's rail partition.
     pub const DECLINE_EXACT_RAIL: usize = 7;
-    /// An IC stamp that follows its own iterate (`ic_ctx.iterated`).
+    /// An IC stamp that follows its own iterate (`ic_ctx.iterated`) for a
+    /// reason other than a free IC supply (EXACT-R2: that one is
+    /// [`DECLINE_FREE_SUPPLY`]'s, by IC).
     pub const DECLINE_ITERATED: usize = 8;
-    /// A free IC supply node in the partition (a USB board's 5V net).
+    /// An IC with its supply in the partition (a USB board's 5V net) whose
+    /// stamp is not a fixed piece (`linexp::IcDecline::FreeSupply`: the
+    /// middle `R_out` piece, a hold or slide, a stage other than a logic
+    /// output or MCU pull-up). Until EXACT-R2 round 2, any free supply.
+    /// Asked, like [`DECLINE_IC_PIN`], only when every other clause holds.
     pub const DECLINE_FREE_SUPPLY: usize = 9;
     /// A hub partition that keeps its factorization (`keep_lu`).
     pub const DECLINE_KEEP_LU: usize = 10;
     /// An external or linearised boundary (`bnd.ext`, `bnd.lin`).
     pub const DECLINE_BOUNDARY: usize = 11;
+    /// A watch on the partition, or another partition's watch reading its
+    /// trial as a supply (`supply_deps`, EXACT-R2B).
     pub const DECLINE_WATCH: usize = 12;
     pub const DECLINE_REGIME: usize = 13;
     pub const DECLINE_HELD: usize = 14;
-    /// An IC supply, ground or logic pin node in the partition.
+    /// A floating input's pull in the partition (`linexp::IcDecline::Pull`).
+    /// Until EXACT-R2 round 2, any IC supply, ground or logic pin node.
     pub const DECLINE_IC_PIN: usize = 15;
     /// Qualified, and the exact step itself declined (`linexp::attempt`).
     pub const DECLINE_EXACT_REFUSED: usize = 16;
@@ -11576,8 +11604,31 @@ mod tests {
         (v + mode1 * e1.0 + mode2 * e2.0, v + mode1 * e1.1 + mode2 * e2.1)
     }
 
+    /// [`ladder_reference`] with the solver's node shunt `g` (`NODE_RSHUNT_G`,
+    /// 1e-12 S) from each free node to the datum, which moves the ladder by
+    /// up to `V g (r1 + r2)` (1e-8 V here): `x(t) = x_inf + sum k_i e^(l_i t) e_i`,
+    /// `A x_inf = -b`, `x(0) = 0`. The same eigendecomposition, written
+    /// independently of this module's numerics.
+    fn ladder_reference_shunted(v: f64, r1: f64, c1: f64, r2: f64, c2: f64, g: f64, t: f64) -> (f64, f64) {
+        let (a11, a12) = (-(1.0 / r1 + 1.0 / r2 + g) / c1, 1.0 / (r2 * c1));
+        let (a21, a22) = (1.0 / (r2 * c2), -(1.0 / r2 + g) / c2);
+        let b1 = v / (r1 * c1);
+        let det = a11 * a22 - a12 * a21;
+        let (x1_inf, x2_inf) = (-b1 * a22 / det, b1 * a21 / det);
+        let (tr, disc) = (a11 + a22, (a11 + a22).powi(2) - 4.0 * det);
+        let (l1, l2) = ((tr + disc.sqrt()) / 2.0, (tr - disc.sqrt()) / 2.0);
+        let (e1, e2) = ((a12, l1 - a11), (a12, l2 - a11));
+        let det_m = e1.0 * e2.1 - e2.0 * e1.1;
+        let k1 = (-x1_inf * e2.1 + e2.0 * x2_inf) / det_m;
+        let k2 = (-e1.0 * x2_inf + x1_inf * e1.1) / det_m;
+        let (m1, m2) = (k1 * (l1 * t).exp(), k2 * (l2 * t).exp());
+        (x1_inf + m1 * e1.0 + m2 * e2.0, x2_inf + m1 * e1.1 + m2 * e2.1)
+    }
+
     #[test]
     fn two_capacitor_ladder_converges_to_the_eigendecomposition_reference() {
+        // Pins the stepper's Newton route (row B3); the exact step on this ladder is checked against the same reference below.
+        LINEXP_OFF.with(|c| c.set(true));
         let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
         let p = ladder_program(v, r1, c1, r2, c2);
         let mut st = build(&p);
@@ -11605,6 +11656,27 @@ mod tests {
         }
         assert!(st.steps_taken() > 0.0);
         assert!(st.newton_iterations() > 0.0, "every step must route through Newton (W1 plan row B3), even converging in one iteration");
+    }
+
+    /// EXACT-R2B: the same ladder on the exact step (EXACT-R2 round 1 admits
+    /// capacitor-only partitions) lands on the eigendecomposition reference
+    /// itself, not within the stepper's 2 %.
+    #[test]
+    fn two_capacitor_ladder_on_the_exact_step_is_the_eigendecomposition_reference() {
+        let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
+        let p = ladder_program(v, r1, c1, r2, c2);
+        let mut st = build(&p);
+        let mut voltages = vec![0.0, v, 0.0, 0.0];
+        let mut currents = vec![0.0; 5];
+        st.resolve_dirty(&[0], 0.0, &[], &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        for &t in &[1e-4, 5e-4, 1e-3, 3e-3, 2e-2] {
+            let (mut vv, mut cc) = (voltages.clone(), currents.clone());
+            st.sync_to(t, &[], &HashMap::new(), &mut vv, &mut cc).unwrap();
+            let (expected_v1, expected_v2) = ladder_reference_shunted(v, r1, c1, r2, c2, crate::solve::static_part::NODE_RSHUNT_G, t);
+            assert!((vv[2] - expected_v1).abs() < 1e-11, "t={t}: node1 got {} expected {}", vv[2], expected_v1);
+            assert!((vv[3] - expected_v2).abs() < 1e-11, "t={t}: node2 got {} expected {}", vv[3], expected_v2);
+        }
+        assert_eq!(st.newton_iterations(), 0.0, "the exact step solves no Newton system");
     }
 
     /// Section 2 of the W1b review, contract point 5: a stepped partition's
@@ -11676,6 +11748,8 @@ mod tests {
     /// spec §7.4), not merely approximately.
     #[test]
     fn discrete_charge_conservation_under_force_stepped_matches_be_exactly() {
+        // Pins BE's discrete law (dq = i h); the exact step's charge is the closed form's, checked in the sibling below.
+        LINEXP_OFF.with(|c| c.set(true));
         let mut options = Options::default();
         options.force_stepped = true;
         let (v, r, c) = (5.0, 1000.0, 1e-6);
@@ -11701,6 +11775,33 @@ mod tests {
         let expected_dq = i_accepted * accepted_h;
         assert!((dq - expected_dq).abs() < 1e-15, "dq={dq} expected={expected_dq}");
         let _ = h;
+    }
+
+    /// EXACT-R2B: the same force-stepped RC on the exact step. Its charge
+    /// change is the closed form's, `C V (1 - e^(-h / tau))`, the integral of
+    /// its current `(V / R) e^(-t / tau)` over the step, and the current at
+    /// the step's end is that current's value there.
+    #[test]
+    fn a_force_stepped_rc_on_the_exact_step_moves_the_closed_forms_charge() {
+        let mut options = Options::default();
+        options.force_stepped = true;
+        let (v, r, c) = (5.0, 1000.0, 1e-6);
+        let tau = r * c;
+        let p = program(3, vec![source(0, 1, 0, v), resistor(1, 1, 2, r), capacitor(2, 2, 0, c, 0.0, 0.0)], options);
+        let mut st = build(&p);
+        let mut voltages = vec![0.0, v, 0.0];
+        let mut currents = vec![0.0; 3];
+        st.resolve_dirty(&[0], 0.0, &[], &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        let vc_before = st.partitions[&0].vc[0];
+        assert_eq!(vc_before, 0.0);
+        st.plan_step(0, f64::INFINITY, &[], &HashMap::new(), &voltages).unwrap();
+        let part = &st.partitions[&0];
+        let h = part.pend_t;
+        let dq = c * (part.pend_vc[0] - vc_before);
+        let want_dq = c * v * (1.0 - (-h / tau).exp());
+        assert!((dq - want_dq).abs() <= 1e-9 * want_dq, "h={h}: dq={dq} vs the closed form's {want_dq}");
+        let want_i = v / r * (-h / tau).exp();
+        assert!((part.pend_i[0] - want_i).abs() <= 1e-12 + 1e-9 * want_i, "h={h}: i={} vs {want_i}", part.pend_i[0]);
     }
 
     /// Spec §7.2.3: a discontinuity (a switch toggle or driver commit — here
@@ -11852,6 +11953,8 @@ mod tests {
     /// something that only works alongside a registered watch.
     #[test]
     fn resolve_dirty_handle_step_and_sync_to_all_report_the_ic_reader_of_a_changed_node() {
+        // Pins the stepper's many short commits before 5e-4; the exact step's one long commit is checked in the sibling below.
+        LINEXP_OFF.with(|c| c.set(true));
         let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
         let mut devices = vec![
             source(0, 1, 0, v),
@@ -11881,6 +11984,37 @@ mod tests {
         // sync_to: the horizon clamp, well past several more committed steps.
         let readers = st.sync_to(5e-4, &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
         assert!(readers.contains(&DeviceId(5)), "sync_to must report the ic reader when node2 changes, got {readers:?}");
+    }
+
+    /// EXACT-R2B: the same ladder and unwatched 74LS04 reader on the exact
+    /// step. Every commit still reports the reader, and the commit lands on
+    /// the ladder's eigendecomposition reference. (The kernel watches every
+    /// read pin on a Stepped partition, `register_ic_read_pin_watches`, and a watch
+    /// declines the exact step, so an unwatched reader on a long exact step
+    /// is this solver-level test's alone.)
+    #[test]
+    fn the_exact_step_reports_the_ic_reader_at_every_commit_and_lands_on_the_ladders_reference() {
+        let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
+        let mut devices = vec![source(0, 1, 0, v), resistor(1, 1, 2, r1), capacitor(2, 2, 0, c1, 0.0, 0.0), resistor(3, 2, 3, r2), capacitor(4, 3, 0, c2, 0.0, 0.0)];
+        devices.push(ls04_reading(5, 1, 0, 2, 4));
+        let p = program(5, devices, Options::default());
+        let mut st = build(&p);
+        let mut voltages = vec![0.0, v, 0.0, 0.0, 0.0];
+        let mut currents = vec![0.0; 6];
+        let readers = st.resolve_dirty(&[0], 0.0, &[], &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        assert!(readers.contains(&DeviceId(5)), "resolve_dirty: {readers:?}");
+        let now = st.partitions[&0].pend_t;
+        let readers = st.handle_step(0, now, &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        assert!(readers.contains(&DeviceId(5)), "handle_step: {readers:?}");
+        let check = |t: f64, vv: &[f64]| {
+            let (w1, w2) = ladder_reference_shunted(v, r1, c1, r2, c2, crate::solve::static_part::NODE_RSHUNT_G, t);
+            assert!((vv[2] - w1).abs() < 1e-11 && (vv[3] - w2).abs() < 1e-11, "t={t}: ({}, {}) vs ({w1}, {w2})", vv[2], vv[3]);
+        };
+        check(now, &voltages);
+        let t2 = now + 1e-3;
+        let readers = st.sync_to(t2, &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        assert!(readers.contains(&DeviceId(5)), "sync_to past the commit: {readers:?}");
+        check(t2, &voltages);
     }
 
     // ---- W1e: junctions in a stepped partition (LEDs point 8) --------------
@@ -12159,15 +12293,31 @@ mod tests {
         };
 
         // Without the dependency the watcher takes the whole 2 ms: this is the step the cap has to cut.
+        // The control's supplier reads no watch, so it would take the exact step (below); it takes the stepper's 100 us trial here, as the dependent case's does.
+        LINEXP_OFF.with(|c| c.set(true));
         let (mut control, supplier, watcher) = supplier_and_watcher(false);
         let control_supplier_end = plan_supplier(&mut control, supplier);
         let control_end = plan_watcher(&mut control, watcher, ACTIVE_H_MAX);
         assert_eq!(control_end, ACTIVE_H_MAX, "the watcher's own control takes the full active step");
         assert!(control_end > 10.0 * control_supplier_end, "and that is far past the supplier's trial ({control_supplier_end})");
+        LINEXP_OFF.with(|c| c.set(false));
+
+        // EXACT-R2B: with no watch reading it, the supplier takes the exact step, one long
+        // step on the RC's closed form, 5 (1 - e^(-t / 1 ms)).
+        let (mut free, supplier, _) = supplier_and_watcher(false);
+        free.partitions.get_mut(&supplier).unwrap().h = 1e-4;
+        free.plan_step(supplier, f64::INFINITY, &[], &live, &voltages).unwrap();
+        let part = &free.partitions[&supplier];
+        let (t1, v1) = (part.pend_t, part.pend_x[part.shape.nodes.iter().position(|&n| n == 2).unwrap()]);
+        assert!(t1 > 10.0 * 1e-4, "the exact step is not the controller's 100 us: {t1}");
+        let want = 5.0 * (1.0 - (-t1 / 1e-3).exp());
+        assert!((v1 - want).abs() <= 1e-9 + 1e-9 * want, "the exact step to {t1}: {v1} vs the closed form {want}");
 
         // With it, the step ends where the supplier's trial ends and not a moment later.
+        // The supplier declines the exact step (a watch reads its trial as a supply, EXACT-R2B).
         let (mut st, supplier, watcher) = supplier_and_watcher(true);
         let supplier_end = plan_supplier(&mut st, supplier);
+        assert_ne!(st.partitions[&supplier].pend_declines & (1 << census::DECLINE_WATCH), 0, "the census counts the supplier's decline under watch");
         let watcher_end = plan_watcher(&mut st, watcher, ACTIVE_H_MAX);
         assert!(watcher_end <= supplier_end + 1e-15, "watcher pend_t {watcher_end} must not exceed the supplier's {supplier_end}");
         assert!((watcher_end - supplier_end).abs() < 1e-15, "and it is the cap that ends it, not something shorter: {watcher_end} vs {supplier_end}");

@@ -692,6 +692,9 @@ fn n4_a_charged_kernel_diode_tracks_an_rk4_truth_at_six_cadences_and_never_extra
 
 #[test]
 fn n5_a_linear_charged_kernel_extrapolates_as_the_capacitor_does_and_matches_its_closed_form_at_six_cadences() {
+    // EXACT-R2 round 1 steps capacitor-only partitions exactly; this tests
+    // the stepped pair, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     // N5 item 1: a capacitor kernel (`q = C v`, a linear kind) is a linear
     // partition, so its trapezoid steps extrapolate where a capacitor's do
     // (R164 "keep extrapolation working"), counted on the solver's own
