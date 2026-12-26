@@ -1142,6 +1142,22 @@ fn a_board_idle_with_the_adc_on_draws_figure_34_7_and_table_34_2_s_adc() {
 }
 
 #[test]
+fn power_save_and_extended_standby_draw_the_32_khz_oscillator_only_while_as2_runs_it() {
+    // 14.6 p.65: with ASSR.AS2 clear the Timer/Counter oscillator is stopped
+    // in sleep, so power-save draws power-down's figure 34-11 and extended
+    // standby standby's (an Uno or Nano has no TOSC crystal); figure 34-13's
+    // 0.651 uA holds only with AS2 set (orchestrator review of SLEEP3).
+    use super::sleep::{ICC_EXTENDED_STANDBY_A, ICC_POWER_DOWN_A, ICC_POWER_SAVE_A, ICC_STANDBY_A};
+    // SMCR = SM power-save | SE; SLEEP; RJMP .
+    assert_sleep_current(&[0xE007, 0xBF03, 0x9588, 0xCFFF], ICC_POWER_DOWN_A);
+    // SMCR = SM extended standby | SE; SLEEP; RJMP .
+    assert_sleep_current(&[0xE00F, 0xBF03, 0x9588, 0xCFFF], ICC_STANDBY_A);
+    // ASSR = AS2 first: the oscillator runs and its share is drawn.
+    assert_sleep_current(&[0xE200, 0x9300, 0x00B6, 0xE007, 0xBF03, 0x9588, 0xCFFF], ICC_POWER_SAVE_A);
+    assert_sleep_current(&[0xE200, 0x9300, 0x00B6, 0xE00F, 0xBF03, 0x9588, 0xCFFF], ICC_EXTENDED_STANDBY_A);
+}
+
+#[test]
 fn a_program_with_no_sleep_keeps_the_one_idle_resistor() {
     // The same delay loop then RJMP .: no SLEEP in flash, no chip load; the
     // full 45 mA resistor alone draws the board's current, as classic.

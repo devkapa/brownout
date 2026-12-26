@@ -99,8 +99,11 @@ pub const ICC_IDLE_A: f64 = 2.405e-3;
 /// Figure 34-11 (power-down, WDT off, 25 C at 5.0 V): 0.136 uA +- 0.01.
 pub const ICC_POWER_DOWN_A: f64 = 0.136e-6;
 /// Figure 34-13 (power-save, WDT off, 32 kHz TOSC crystal running, 25 C at
-/// 5.0 V): 0.651 uA +- 0.01, the only power-save figure (an Uno or Nano has
-/// no TOSC crystal: what its oscillator adds is in this figure).
+/// 5.0 V): 0.651 uA +- 0.01, the only power-save figure. It holds only while
+/// ASSR.AS2 runs the Timer/Counter oscillator: 14.6 p.65, "If Timer/Counter2
+/// is not using the asynchronous clock, the Timer/Counter Oscillator is
+/// stopped during sleep", so power-save with AS2 clear (an Uno's or Nano's
+/// usual case: no TOSC crystal) draws power-down's figure (`chip_load`).
 pub const ICC_POWER_SAVE_A: f64 = 0.651e-6;
 /// Figure 34-14 (standby, WDT off, 5.0 V) gives 1, 2, 4 and 6 MHz only
 /// (resonator: 0.0540, 0.0733, 0.101, 0.1275 mA) and the datasheet states no
@@ -108,7 +111,8 @@ pub const ICC_POWER_SAVE_A: f64 = 0.651e-6;
 /// 0.273 mA (an extrapolation: +- 0.02 mA).
 pub const ICC_STANDBY_A: f64 = 0.273e-3;
 /// 14.9 p.65: Extended Standby is Power-save with the oscillator running,
-/// so standby plus what the 32 kHz oscillator adds (34-13 less 34-11).
+/// so standby plus what the 32 kHz oscillator adds (34-13 less 34-11) while
+/// AS2 runs it, standby's figure with AS2 clear (`chip_load`).
 pub const ICC_EXTENDED_STANDBY_A: f64 = ICC_STANDBY_A + (ICC_POWER_SAVE_A - ICC_POWER_DOWN_A);
 /// Table 34-2 p.408-409 (the datasheet's stated scaling, "compared to Idle"):
 /// an enabled ADC adds 22.1% of the idle current (Figure 34-7), in Idle and
@@ -258,9 +262,12 @@ impl Cpu {
             AWAKE => return 1,
             ADC_NOISE_REDUCTION => 2,
             POWER_DOWN => 3,
-            POWER_SAVE => 4,
+            // The Timer/Counter oscillator's share only while AS2 runs it (14.6).
+            POWER_SAVE if self.data[ASSR] & AS2 != 0 => 4,
+            POWER_SAVE => 3,
             STANDBY => 5,
-            EXTENDED_STANDBY => 6,
+            EXTENDED_STANDBY if self.data[ASSR] & AS2 != 0 => 6,
+            EXTENDED_STANDBY => 5,
             _ => 1,
         };
         let adc = self.data[ADCSRA] & ADEN != 0 && self.data[PRR] & PRADC == 0;
