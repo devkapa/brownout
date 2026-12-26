@@ -4475,6 +4475,8 @@ fn a_resolved_ramp_is_a_linear_boundary_with_stepped_readers_and_an_exact_crossi
         p.options.force_stepped = true;
         p
     };
+    // Pins the stepper's BE/trapezoid recursion; the exact step on this RC is checked against `exact` below.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     let rig = Rig::load(&stepped(devices())).unwrap();
     let p = rig.s().local_index[2].unwrap().0;
     assert_eq!(rig.s().partition_kinds[p], PartitionKind::Stepped, "a stepped partition reading a resolved ramp");
@@ -4545,6 +4547,37 @@ fn a_resolved_ramp_is_a_linear_boundary_with_stepped_readers_and_an_exact_crossi
     eprintln!("ramp RC: {checked} single steps, worst against the recursion {worst_be:.3e}, against the exact continuous response {worst_exact:.3e}; steps {}", e.stat(10));
     e.advance(5.6e-3).unwrap();
     assert_eq!(e.digital_slots()[0], 0.0, "the slot back at 0 past the fall's midpoint");
+    // EXACT-R2B: the same RC on the exact step (EXACT-R2 round 1), cut at the
+    // ramp's corners (`linexp::ramp_reach`), is the continuous response at
+    // every instant, and the gate's fall is where it was. The response here
+    // carries the node shunt `g` (`NODE_RSHUNT_G`, 1e-12 S: a = (1 + g R) / tau),
+    // which moves it by up to 5 g R = 5e-9 V from `exact`.
+    let (g, tau) = (crate::solve::static_part::NODE_RSHUNT_G, 1e-3);
+    let a = (1.0 + g * 1000.0) / tau;
+    let v_top = 5.0 / (tau * a);
+    let v_corner = (5000.0 / (tau * a)) * (1e-3 - 1.0 / a + (-a * 1e-3).exp() / a);
+    let exact = |t: f64| if t <= 1e-3 { (5000.0 / (tau * a)) * (t - 1.0 / a + (-a * t).exp() / a) } else { v_top + (v_corner - v_top) * (-a * (t - 1e-3)).exp() };
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(false));
+    let mut e = Engine::load(&stepped(devices())).unwrap();
+    let (mut fall_exact, mut worst, mut instants) = (None, 0.0f64, 0u32);
+    loop {
+        let t = e.next_event_time();
+        if t > 3e-3 {
+            break;
+        }
+        e.advance(t).unwrap();
+        close(e.voltages()[1], pulse_voltage(t), 1e-12, &format!("the node at {t:e}"));
+        // At a corner the published node is the restart's 1 ps backward Euler seed from the step's value, as above.
+        let want = if [1e-3, 5e-3, 6e-3].contains(&t) { exact(t) + (1e-12 / tau) * (pulse_voltage(t) - exact(t)) } else { exact(t) };
+        worst = worst.max((e.voltages()[2] - want).abs());
+        instants += 1;
+        if fall_exact.is_none() && e.digital_slots()[1] == 0.0 {
+            fall_exact = Some(t);
+        }
+    }
+    eprintln!("ramp RC exact step: {instants} instants, worst against the exact continuous response {worst:.3e}; steps {}", e.stat(10));
+    assert!(worst < 1e-11, "the exact step against the continuous response: {worst:e}");
+    close(fall_exact.expect("1y fell on the ramp"), t_cross + 10e-9, 1e-15, "1y falls a delay after the exact crossing, on the exact step too");
     // A capacitor straight across the ramp node loads (RAMP6's port, R178):
     // it carries C s over the 5000 V/s rise and nothing on the flat top.
     let mut d = devices();
