@@ -499,7 +499,8 @@ classic's `Is 2.4e-6, n 1.0, Vt 0.025693` at any ambient, `vf` 0, `iRated` 0 for
 damage limit, no thermal record); the idle load a `resistor` `5v`-`gnd`. The
 board's `elementI` is its USB source's current alone (0 with `usbPower` 0). Semantics: powered while `v(5v) - v(gnd) > 3.0`; outputs 50 ohm
 to `5v`/`gnd`; an `input-pullup` pin 35 kohm to `5v` (driver stage `Pullup`); a pin
-reads HIGH when its absolute volts are `>= 0.6 * (v(5v) - v(gnd))`; the program
+reads HIGH when its volts above the board's GND are `>= 0.6 * (v(5v) - v(gnd))`, and the
+ADC is given the volts above that GND (FLOATSRC4 item 1; the Pico likewise on `3v3`); the program
 runs ahead to its next stop, a device timer.
 
 **IC logic pins**, after `vcc` and `gnd` (`icPinMap`, src/sim/engine/digital.ts;
@@ -1269,6 +1270,7 @@ export lands in its list in the same change that adds it.
 | `bo_engine_time` | `(h) -> f64` | Current simulation time. | v1 |
 | `bo_engine_node_count` / `bo_engine_node_voltages` | `(h) -> u32` / `(h) -> *const f64` | `N` volts, node 0 = 0. | v1 |
 | `bo_engine_device_count` / `bo_engine_device_currents` | `(h) -> u32` / `(h) -> *const f64` | One current per device record, in record order. | v1 |
+| `bo_engine_node_islands` | `(h) -> *const u32` | `N` island ids, one per node (Readouts, islands): nodes with different ids share no reference. | v2, FLOATSRC3 |
 | `bo_engine_stat` | `(h, i: u32) -> f64` | Counters (below). Unknown `i` gives `NaN`. Index 11 counts static iterations too from W1e (below). | v1 |
 | `bo_error_ptr` / `bo_error_len` | `() -> *const u8` / `() -> u32` | UTF-8 message for the most recent non-zero return. | v1 |
 | `bo_engine_set_option` | `(h, key: u32, value: f64) -> i32` | Change an option after load. Key 2 takes effect at the next event; keys 1 and 3-8 are load-time only (`-8` after load). `FORCE_STEPPED` and `NO_RAIL_SHORTCUT` are load-time only because each decides partition classification or membership, which is fixed at load. | v2 (W1a); key 3 load-time only from W1f |
@@ -2226,6 +2228,29 @@ within 9.0e-6 W (0.48 of it), and every one of 247,438 logic edges kept,
 the furthest 4.3e-9 s off. The visits left are the rail's
 millivolt steps at digital commits, which move a series resistor by 2 to
 100 widths.
+
+FLOATSRC3 adds **islands** (engine side only; no facade reads them yet):
+`Engine::islands()` / `bo_engine_node_islands(h) -> *const u32`, one id per
+program node, fixed at load (`engine::island_ids`). An island is a set of nodes
+joined through device records: every pin of a record joins, as the compiler's
+section union joins a part's pins (`supplyReturnUnion`), except the
+galvanically isolated kinds, whose groups join apart (`opto_npn`: LED pins,
+transistor pins; `coupled_inductor`: each winding); a `section_anchor` joins
+nothing. The id is the island's reference node: `0` for the island holding the
+datum, else the lowest node a `section_anchor` fixes in it, else (an island
+with no anchor) its lowest node. Two nodes with different ids share no
+reference: a difference of their voltages (a probe or scope across islands) is
+an artefact of the anchor choice, the same on classic and the core, and
+physically meaningless. A floating ideal source (FLOATSRC2) joins its two
+terminals like any record; the nodes the engine adds for it (`w`, its branch
+unknown) are not program nodes and have no id. Known gap: a supply-gated part
+the compiler keeps out of its union (`noSupplyReturnIds`) joins its pins here.
+
+**The anchor choice is fixed per island** (Section anchor record): the return
+pin of the first source in circuit order within the island, else its lowest
+net row. Adding a part on another island changes neither, so every reading of
+an island is unchanged, bit for bit, when an unrelated part is added on
+another (`test/core/floating-source.test.ts`, "anchor stability").
 
 ## Kernel semantics: the static solve (W0)
 

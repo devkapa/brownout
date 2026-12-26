@@ -57,6 +57,14 @@ pub(crate) struct MultiHubSolver {
     buckets: Vec<(u64, u32)>,
     /// W3-H3 stage 1b: section -> its joint rails (two or more hubs).
     joint: Vec<Option<Box<JointRails>>>,
+    /// FLOATSRC6 (A): the readings at the reading instant where a section's
+    /// are not its working arrays (BANDQ1, a cell rail read on its line),
+    /// merged as the working arrays are; `readout_on` is false where no
+    /// section's are, and the readings are the merged working arrays.
+    readout_v: Vec<f64>,
+    readout_i: Vec<f64>,
+    readout_c: Vec<f64>,
+    readout_on: bool,
 }
 
 /// How many re-linearisations a joint rail settle takes at most: a linear
@@ -381,6 +389,10 @@ impl MultiHubSolver {
             charge_armed: Vec::new(),
             buckets: Vec::new(),
             joint,
+            readout_v: Vec::new(),
+            readout_i: Vec::new(),
+            readout_c: Vec::new(),
+            readout_on: false,
         };
         // A joint section's partitions solve once at the nominal rails, so
         // its first draws are read from a solve, then its rails settle.
@@ -552,6 +564,58 @@ impl PartitionSolver for MultiHubSolver {
         self.merge_readout();
     }
 
+    /// FLOATSRC6 (A): each section brings its readings to `now` (BANDQ1,
+    /// ruling (b)), merged by the sections' node and device maps as
+    /// `merge_voltages` and `merge_readout` merge the working arrays. Before
+    /// this the sections' lines were never read here, so a cell's rail read
+    /// as last solved in a program with a second hub and on its line alone:
+    /// an unrelated island moved its readings (ruling 57's anchor stability).
+    fn build_readout(&mut self, now: f64) {
+        self.readout_on = false;
+        let mut any = false;
+        for p in &mut self.parts {
+            p.build_readout(now);
+            any |= p.readout_on;
+        }
+        if !any {
+            return;
+        }
+        let mut v = std::mem::take(&mut self.readout_v);
+        v.clear();
+        v.extend(self.node_section.iter().enumerate().map(|(n, &s)| if s == u32::MAX { 0.0 } else { self.parts[s as usize].readout_voltages()[n] }));
+        let len = self.parts[0].currents.len();
+        let mut i = std::mem::take(&mut self.readout_i);
+        i.clear();
+        i.extend((0..len).map(|d| {
+            let s = if d < self.device_section.len() { self.device_section[d] as usize } else { 0 };
+            self.parts[s].readout_currents().get(d).copied().unwrap_or(0.0)
+        }));
+        let mut c = std::mem::take(&mut self.readout_c);
+        c.clear();
+        c.resize(self.parts[0].channels.len(), 0.0);
+        for p in &self.parts {
+            for (x, y) in c.iter_mut().zip(p.readout_channels().iter()) {
+                *x += y;
+            }
+        }
+        self.readout_v = v;
+        self.readout_i = i;
+        self.readout_c = c;
+        self.readout_on = true;
+    }
+
+    fn readout_voltages(&self) -> &[f64] {
+        if self.readout_on { &self.readout_v } else { &self.voltages }
+    }
+
+    fn readout_currents(&self) -> &[f64] {
+        if self.readout_on { &self.readout_i } else { &self.currents }
+    }
+
+    fn readout_channels(&self) -> &[f64] {
+        if self.readout_on { &self.readout_c } else { &self.channels }
+    }
+
     fn snapshot(&self) -> (Vec<f64>, Vec<f64>) {
         (self.voltages.clone(), self.currents.clone())
     }
@@ -561,6 +625,8 @@ impl PartitionSolver for MultiHubSolver {
             p.restore(snapshot.clone());
         }
         (self.voltages, self.currents) = snapshot;
+        // The readings are built again from what is back (`build_readout`).
+        self.readout_on = false;
     }
 
     fn set_no_solution_cache(&mut self, off: bool) {
@@ -1184,6 +1250,10 @@ impl crate::snapshot::HeapBytes for MultiHubSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.charge_armed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buckets, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.joint, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_i, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_on, w); }
         n
     }
 }

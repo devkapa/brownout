@@ -2339,16 +2339,25 @@ fn n14_no_fixed_node_stacks_on_the_hub_rail_so_a_direct_kernels_rail_rate_is_the
     // rail is fixed and `classify_hub` refuses it (and refuses any ideal
     // source or `signal_gen` with a pin on the rail). A 1 V source from the
     // rail to node 2 and a charged kernel from 2 to ground, on a bench
-    // supply's rail and a cell's: floating; with 2 also held at 3 V from
-    // ground: the rail fixed.
+    // supply's rail and a cell's: floating, which since FLOATSRC2 is carried
+    // by its branch unknown with the hub in exact mode (the rail an unknown
+    // of the source's partition), so no fixed node stacks on the rail still;
+    // with 2 also held at 3 V from ground: the rail fixed.
     let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![5.0, 0.02], blob: vec![] };
-    for rail in [psu, battery(0, 1, 0, 5.0, 0.5)] {
+    for (what, rail) in [("psu", psu), ("cell", battery(0, 1, 0, 5.0, 0.5))] {
         let p = program(3, vec![rail.clone(), source(1, 2, 1, 1.0), resistor(2, 1, 0, 1e3), kernel_cap(3, 2, 0, 1e-6)]);
-        declines_with(&p, "floating");
+        let mut e = Engine::load(&p).unwrap_or_else(|err| panic!("{what}: {}", err.message));
+        e.advance(50e-3).unwrap();
+        // The source's law, exactly; on the PSU, CV at 5 V (5 mA under the
+        // 20 mA limit) puts node 2 at 6 V once the kernel has charged.
+        assert!((e.voltages()[2] - e.voltages()[1] - 1.0).abs() <= 1e-9, "{what}: {:?}", e.voltages());
+        if what == "psu" {
+            assert!((e.voltages()[1] - 5.0).abs() <= 100e-6 + 5e-3, "{what}: rail {}", e.voltages()[1]);
+        }
         let p = program(3, vec![rail, source(1, 2, 1, 1.0), resistor(2, 1, 0, 1e3), kernel_cap(3, 2, 0, 1e-6), source(4, 2, 0, 3.0)]);
         declines_with(&p, "hub rail is fixed by an ideal source");
     }
-    println!("N14 item 2: both boards decline on both rails");
+    println!("N14 item 2: the floating boards carry the source, the fixed ones decline");
 }
 
 /// A bench supply (`v`, 20 mA limit) into 1 kohm, and a 1 uF charge from

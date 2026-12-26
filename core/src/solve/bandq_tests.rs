@@ -272,3 +272,53 @@ fn the_rail_is_continuous_where_its_line_meets_a_stepped_partition() {
     assert!(jump <= 1.0, "the rail jumped {jump:.4} W0 beyond the reference's own step where the regimes meet");
     assert!(worst <= 1.0, "a reading {worst:.4} W0 off the reference");
 }
+
+/// FLOATSRC6 (A): a cell `cell` (device 0 or 2 by `first`) on `rail` into
+/// `r_load`, beside an unrelated second cell on its own load, or alone.
+fn cells(first: Option<bool>) -> Program {
+    let pin = |node: usize| PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 };
+    let cell = |ci: usize, rail: usize, cap: f64| Device {
+        kind: kinds::BATTERY_PACK,
+        component_index: ci,
+        pins: vec![pin(rail), pin(0)],
+        params: vec![1.0, 0.9, 1.0, 0.0, 2.0, 0.05, cap, 0.8, 0.0],
+        blob: vec![2.0, 0.0, 4.4, 1.0, 5.4],
+    };
+    let load = |ci: usize, rail: usize, r: f64| Device { kind: kinds::RESISTOR, component_index: ci, pins: vec![pin(rail), pin(0)], params: vec![r], blob: vec![] };
+    let ours = [cell(0, 1, 10e-6), load(1, 1, 100.0)];
+    let other = [cell(2, 2, 20e-6), load(3, 2, 470.0)];
+    let (devices, node_count) = match first {
+        None => (ours.to_vec(), 2),
+        Some(true) => ([other.clone(), ours.clone()].concat(), 3),
+        Some(false) => ([ours.clone(), other.clone()].concat(), 3),
+    };
+    Program { carry: Vec::new(), node_count, options: Default::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
+}
+
+/// FLOATSRC6 (A), ruling 57's anchor stability: an unrelated island (a
+/// second cell, so the program loads as two hub sections) listed before or
+/// after leaves the first cell's readings bit-identical, and they are the
+/// continuous rail ruling (b) publishes: the cell's terminal law at the
+/// reading instant, `u = E(soc) - R(soc) I` from `device_state` and its own
+/// published current (the reference `every_reporter_reads_...` uses). The
+/// sections read the working arrays (the rail as last solved) before the
+/// fix: 0.35 uV off on the app's 5 V pack (test/core/floating-source.test.ts).
+#[test]
+fn an_unrelated_cell_island_leaves_a_cells_readings_on_its_line_bit_identical() {
+    for t in [0.0123, 0.044131, 0.095119] {
+        let mut alone = Engine::load(&cells(None)).unwrap();
+        alone.advance(t).unwrap();
+        let (v, i) = (alone.voltages()[1], alone.currents()[..2].to_vec());
+        for first in [true, false] {
+            let mut e = Engine::load(&cells(Some(first))).unwrap();
+            e.advance(t).unwrap();
+            let k = if first { 2 } else { 0 };
+            let (vg, ig) = (e.voltages()[1], [e.currents()[k], e.currents()[k + 1]]);
+            let st = e.device_state(k as u32).unwrap().to_vec();
+            let law = st[1] - st[2] * ig[0].abs();
+            assert!((vg - law).abs() <= 1e-9, "t {t} first {first}: the rail reads {vg} V, the cell's law {law} V ({:e} V off)", vg - law);
+            assert!(vg.to_bits() == v.to_bits(), "t {t} first {first}: the rail {vg} V vs {v} V alone");
+            assert!(ig[0].to_bits() == i[0].to_bits() && ig[1].to_bits() == i[1].to_bits(), "t {t} first {first}: currents {ig:?} vs {i:?} alone");
+        }
+    }
+}

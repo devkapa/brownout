@@ -265,6 +265,14 @@ pub extern "C" fn bo_engine_node_voltages(h: u32) -> *const f64 {
     with_engine(h, std::ptr::null(), |e| e.voltages().as_ptr())
 }
 
+/// FLOATSRC3 item 4: `N` island ids, one per node (core/README.md, Readouts,
+/// "Islands"): nodes with different ids share no reference. Fixed at load;
+/// valid until the next call on this engine.
+#[no_mangle]
+pub extern "C" fn bo_engine_node_islands(h: u32) -> *const u32 {
+    with_engine(h, std::ptr::null(), |e| e.islands().as_ptr())
+}
+
 #[no_mangle]
 pub extern "C" fn bo_engine_device_count(h: u32) -> u32 {
     with_engine(h, 0, |e| e.device_count())
