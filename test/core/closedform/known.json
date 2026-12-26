@@ -1,24 +1,6 @@
 {
   "_doc": "CFGATE1: closed-form findings the gate (closedform.gate.ts) knows, each an open defect (release blocker 50: partitions denied the exact step run a stepped pair: the trapezoid, or TR-BDF2 when iterated). Remove a line when its fix lands: the gate fails on a listed finding it no longer sees (STALE) and on any finding not listed (NEW). Key: '<case> @ <frame> :: <reading> <probe>'.",
   "known": [
-    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+0.1tau",
-    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+1tau",
-    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+3tau",
-    "pin-rc-50us-usb-led-toggle @ 1 ms :: i(c) fall+5tau",
-    "pin-rc-50us-usb-led-toggle @ 1 ms :: v(c.a) fall+0.1tau",
-    "pin-rc-50us-usb-led-toggle @ 1 ms :: v(c.a) fall+1tau",
-    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+0.1tau",
-    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+1tau",
-    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+3tau",
-    "pin-rc-50us-usb-led-toggle @ 1/60 s :: i(c) fall+5tau",
-    "pin-rc-50us-usb-led-toggle @ 1/60 s :: v(c.a) fall+0.1tau",
-    "pin-rc-50us-usb-led-toggle @ 1/60 s :: v(c.a) fall+1tau",
-    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+0.1tau",
-    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+1tau",
-    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+3tau",
-    "pin-rc-50us-usb-led-toggle @ whole :: i(c) fall+5tau",
-    "pin-rc-50us-usb-led-toggle @ whole :: v(c.a) fall+0.1tau",
-    "pin-rc-50us-usb-led-toggle @ whole :: v(c.a) fall+1tau",
     "pin-rl-50us @ 1 ms :: route",
     "pin-rl-50us @ 1/60 s :: route",
     "pin-rl-50us @ whole :: route",
@@ -28,7 +10,6 @@
   ],
   "_reasons": {
     "pin-rc-*-usb (none left)": "EXACT-R1 (ruling 53, route (i)): the 54 keys went. The USB rail's free supply made the D8 partition iterated, so it stepped by the plain TR-BDF2 pair (EXACT-R0 census); it now takes the junction partition's extrapolated TR-BDF2 step. Worst reading against the closed form 0.046 W0 (pin-rc-10us-usb i(c) fall+5tau), was 19.1 W0.",
-    "pin-rl-50us, switch-rl-100us": "route: classic (unsupported-kind:inductor).",
-    "pin-rc-50us-usb-led-toggle": "EXACT-R0: not a solver error. The AVR core's CBI takes one cycle (avr8js reference quirk, core/src/mcu/avr/instr.rs:14, 'the manual says two'); the reference times the edges by the manual's two, and one CBI (D13) sits between the D8 rise and fall, so the fall lands 62.5 ns early: -1.25e-3 on every fall reading of the 50 us tail (-6e-5 at 1 ms, inside W0). Every rise reading and every rail and LED reading is within 4e-5 of ngspice."
+    "pin-rl-50us, switch-rl-100us": "route: classic (unsupported-kind:inductor)."
   }
 }
