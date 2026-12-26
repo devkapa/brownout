@@ -6,8 +6,12 @@
  * `[slotBase, pinFlags x L, flash words...]`: the hex parsed to the 16384
  * program words of the ATmega328P's flash (`parseIntelHex`, zero-filled;
  * classic's buffer is 32768 words, the upper half always zero).
- * Pins classic never stamps (`vin`, `3v3`, `aref`, `io_ref`, `reset`) are not
- * in the record; `gnd2` and `reset2` are net unions (graph.ts), not stamps.
+ * Pins classic never stamps (`vin`, `3v3`, `io_ref`) are not in the record;
+ * `gnd2` and `reset2` are net unions (graph.ts), not stamps. RESETAREF
+ * (release blockers 66 and 71): `aref` and `reset` follow the logic pins
+ * (`BOARD_CHIP_PINS`) when the component declares both; one left unwired is
+ * an open pin on the board's `gnd` node (the core stamps nothing on it), so
+ * a document that wires neither runs as before.
  *
  * The supply is existing records, no new solver physics (classic `stamp`,
  * case "arduino_uno"): with `usb_power` on, the Uno's USB branch is a
@@ -70,6 +74,9 @@ const BOARD_FLASH_WORDS = 16384;
 
 const DIGITAL = Array.from({ length: 14 }, (_, i) => `d${i}`);
 const ANALOG = Array.from({ length: 6 }, (_, i) => `a${i}`);
+
+/** RESETAREF: the ATmega328P's own pins after the logic pins, in record order (core/src/kinds.rs `BOARD_CHIP_PINS`). */
+export const BOARD_CHIP_PINS: readonly string[] = ["aref", "reset"];
 
 /** The board's logic pins in record order. */
 export function boardLogicPins(kind: string): string[] {
@@ -178,13 +185,20 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
 
   const v5 = boardPin(ctx, component, "5v");
   const gnd = boardPin(ctx, component, "gnd");
+  // RESETAREF: AREF and RESET when declared; an unwired one is open on `gnd`'s node (no node of its own).
+  const chip = BOARD_CHIP_PINS.every((id) => declared.has(id))
+    ? BOARD_CHIP_PINS.map((id) => {
+        const p = ctx.pin(kind, component.id, id);
+        return p.open ? { ...p, node: gnd.node } : p;
+      })
+    : [];
   ctx.addComponentDevice(component, {
     kindCode: CORE_KIND_CODES[kind as "arduino_uno" | "arduino_nano"],
     componentIndex,
-    pins: [v5, gnd, ...logic.map((id) => boardPin(ctx, component, id))],
+    pins: [v5, gnd, ...logic.map((id) => boardPin(ctx, component, id)), ...chip],
     params: [vcc, usb ? 1 : 0, idle],
     // The board publishes no digital slot in P2: the base is carried, unread.
-    blob: [ctx.digitalSlots.count, ...logic.map(() => 0), ...words],
+    blob: [ctx.digitalSlots.count, ...logic.map(() => 0), ...chip.map(() => 0), ...words],
   });
   if (usb) {
     const m = ctx.built.internalNodes.get(component.id);

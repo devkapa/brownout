@@ -1135,7 +1135,9 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     // reference reads what its pins carry above its GND.
     let v_gnd = power.v_gnd;
     let level = |pin: usize| voltages[logic[pin].node] - v_gnd >= vth;
-    let adc = |ch: usize| match logic.get(14 + ch) {
+    // RESETAREF: the ADC channels are I/O pins 14.. (AREF and RESET follow the I/O pins).
+    let io = &logic[..kinds::board_io_pins(ic.kind).min(logic.len())];
+    let adc = |ch: usize| match io.get(14 + ch) {
         Some(p) => Some((voltages[p.node] - v_gnd).clamp(0.0, vs)),
         None => None,
     };
@@ -1151,7 +1153,7 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     if (state.adc_pins != 0 || state.vref_sampled) && state.sampled != now && power.powered {
         if let Some(input) = state.host.adc_input_due(now) {
             let pin = match input {
-                crate::mcu::avr::adc::MuxInput::SingleEnded(ch) if state.adc_pins & (1 << ch) != 0 => logic.get(14 + ch),
+                crate::mcu::avr::adc::MuxInput::SingleEnded(ch) if state.adc_pins & (1 << ch) != 0 => io.get(14 + ch),
                 _ => None,
             };
             if pin.is_some() || state.vref_sampled {
@@ -1959,7 +1961,8 @@ const SSD1306_ASLEEP_OHMS: f64 = 500_000.0;
 fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool, watchable_node: impl Fn(usize) -> bool, sampled_node: impl Fn(usize) -> bool) {
     let Family::Avr(state) = family else { return };
     // POLL4: the ADC channels (A0-A7, logic pins 14-21) a sample must re-solve.
-    state.adc_pins = (0..8usize).filter(|&ch| record.logic.get(14 + ch).is_some_and(|p| sampled_node(p.node))).fold(0u8, |m, ch| m | 1 << ch);
+    let io = &record.logic[..kinds::board_io_pins(record.kind).min(record.logic.len())];
+    state.adc_pins = (0..8usize).filter(|&ch| io.get(14 + ch).is_some_and(|p| sampled_node(p.node))).fold(0u8, |m, ch| m | 1 << ch);
     // AVCC1: and the supply AVCC is read from.
     state.vref_sampled = sampled_node(record.vcc.node) || sampled_node(record.gnd.node);
     // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
