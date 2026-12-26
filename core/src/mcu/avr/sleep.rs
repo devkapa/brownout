@@ -115,17 +115,21 @@ pub struct Power {
     pub wdt_from: u64,
     /// The WDCE window is open before this cycle.
     pub wdce_until: u64,
+    /// SLEEP2: the board's boot reset address in words (its high fuse's
+    /// BOOTRST and BOOTSZ), 0 for a bare chip, whose reset runs no
+    /// bootloader (boot.rs).
+    pub boot_start: u16,
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Power { mode: AWAKE, entering: false, slept_at: 0, wake_at: u64::MAX, frozen: Vec::new(), reset_at: None, wdt_running: false, wdt_from: 0, wdce_until: 0 }
+        Power { mode: AWAKE, entering: false, slept_at: 0, wake_at: u64::MAX, frozen: Vec::new(), reset_at: None, wdt_running: false, wdt_from: 0, wdce_until: 0, boot_start: 0 }
     }
 }
 
 impl Power {
     pub fn copy_from(&mut self, src: &Self) {
-        let Power { mode, entering, slept_at, wake_at, frozen, reset_at, wdt_running, wdt_from, wdce_until } = src;
+        let Power { mode, entering, slept_at, wake_at, frozen, reset_at, wdt_running, wdt_from, wdce_until, boot_start } = src;
         self.mode = *mode;
         self.entering = *entering;
         self.slept_at = *slept_at;
@@ -135,6 +139,7 @@ impl Power {
         self.wdt_running = *wdt_running;
         self.wdt_from = *wdt_from;
         self.wdce_until = *wdce_until;
+        self.boot_start = *boot_start;
     }
 }
 
@@ -387,6 +392,7 @@ impl crate::snapshot::HeapBytes for Power {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdt_running, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdt_from, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdce_until, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_start, w); }
         n
     }
 }

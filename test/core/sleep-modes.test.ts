@@ -13,7 +13,10 @@
  * - The watchdog (D4 grounded): Interrupt mode at WDP 0 wakes power-down every 2K cycles of its 128 kHz oscillator
  *   (Table 15-2 p.81, 13.7 p.55: 16 ms), each wake toggling D13 in WDT_vect, so like edges (two apart, one gate
  *   direction) are 32 ms apart to the cycle. Then System Reset mode: the next timeout resets the board, which boots
- *   again (13.2.2 p.50: time-out and start-up) and prints MCUSR with WDRF (bit 3) set (15.9.1 p.79): "mcusr=8".
+ *   again (13.2.2 p.50: time-out and start-up). The chip sets WDRF (bit 3, 15.9.1 p.79), but the Uno's reset runs
+ *   optiboot first (SLEEP2, core/src/mcu/avr/boot.rs; arduino:avr 1.8.7 optiboot.c 287-290: `ch = MCUSR; MCUSR = 0;`,
+ *   and appStart turns the watchdog off), so the sketch reads "mcusr=0" (SLEEP1 expected the bare chip's "mcusr=8"),
+ *   and, D4 still grounded, starts the watchdog run again; its next reset falls after the run's end.
  * Classic (avr8js) has neither sleep nor a watchdog, so it is no reference here.
  */
 import { readFileSync } from "node:fs";
@@ -82,9 +85,9 @@ describe("SLEEP1: AVR sleep modes and the watchdog (Atmel-42735B sections 14, 15
       expect(rise[0] - 0.1).toBeLessThanOrEqual(WAKE_TO_SBI + RESPONSE);
     });
 
-    it(`watchdog: interrupt mode wakes power-down every 16 ms, then system reset mode resets with WDRF (frame ${frame})`, () => {
+    it(`watchdog: interrupt mode wakes power-down every 16 ms, then system reset mode resets through optiboot (frame ${frame})`, () => {
       const { d13, serial } = run(circuit(true), 0.32, frame);
-      expect(serial).toBe("mcusr=0\r\nmcusr=8\r\n");
+      expect(serial).toBe("mcusr=0\r\nmcusr=0\r\n");
       // The gate's output moves first at the first toggle (D13 floating, then DDRB's low, read alike); the six
       // toggles are the first six entries.
       const toggles = d13.slice(0, 6);

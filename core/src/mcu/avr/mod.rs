@@ -33,6 +33,7 @@ pub mod max7219;
 pub mod parts;
 pub mod periph;
 pub mod servo;
+pub mod boot;
 pub mod sleep;
 pub mod spi;
 pub mod ssd1306;
@@ -60,6 +61,8 @@ mod upstream_periph_tests;
 mod upstream_comms_tests;
 #[cfg(test)]
 mod sleep_tests;
+#[cfg(test)]
+mod boot_tests;
 
 pub use cpu::{Cpu, IoHit};
 pub use instr::{avr_instruction, decode, Op};

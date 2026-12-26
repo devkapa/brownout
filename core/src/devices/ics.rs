@@ -1853,7 +1853,9 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
         return pico_family(device, logic_len, start);
     }
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start) } else { crate::mcu::avr::host::BoardHost::booting(words, start) };
+    // SLEEP2: the board's bootloader runs on each reset (mcu/avr/boot.rs).
+    let boot = crate::mcu::avr::boot::boot_start_of(device.kind);
+    let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start).with_boot(boot, false) } else { crate::mcu::avr::host::BoardHost::booting(words, start).with_boot(boot, crate::mcu::avr::boot::POWER_ON_BOOT) };
     let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
