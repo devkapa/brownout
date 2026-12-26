@@ -17,6 +17,9 @@ import { RP2040Mcu } from "../../../src/sim/engine/rp2040.js";
 import { SimEngine, type SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { anyStep, PinReadCheck, randomProgram } from "./pin-read-programs.js";
 
+// core-notyet aliases this file's SimEngine to the core adapter, which alone has the static `over`.
+const ON_CORE = typeof (SimEngine as unknown as { over?: unknown }).over === "function";
+
 type Component = SimCircuit["components"][number];
 
 const fixture = (name: string) => readFileSync(join(__dirname, `__fixtures__/${name}.hex`), "utf-8");
@@ -120,11 +123,13 @@ describe("a board whose GND is not the circuit's reference", () => {
   };
   /**
    * The ADC count the board's program read for `volts` above its own GND, to the datasheet's 2 LSB (ATmega328P 24.7:
-   * VIN * 1024 / VREF). VREF is the model's AVCC, a fixed 5 V on both engines (avr8js's default, FLOATSRC4 NOTES): the
-   * Uno's real AVCC is its 5V rail, which sags a few tens of mV under these loads.
+   * VIN * 1024 / VREF). VREF is the model's AVCC: on the core the board's own 5V rail above its GND (AVCC1, release
+   * blocker 61; it sags a few tens of mV under these loads), on classic avr8js's constant 5.0 V.
    */
-  const adcNear = (got: string | undefined, volts: number, what: string) =>
-    expect(Math.abs(Number(got) - (volts * 1024) / 5), `${what}: ADC ${got} for ${volts} V`).toBeLessThanOrEqual(2);
+  const adcNear = (got: string | undefined, volts: number, what: string, avcc: number) => {
+    const vref = ON_CORE ? avcc : 5;
+    expect(Math.abs(Number(got) - (volts * 1024) / vref), `${what}: ADC ${got} for ${volts} V on ${vref} V`).toBeLessThanOrEqual(2);
+  };
   /** GP10-GP12 as 0/1 against the Pico's own GND, once GP13 is up (each pin loaded by 100k to that GND). */
   const shownLevels = (loaded: SimCircuit): number[] => {
     const shown = ["gp10", "gp11", "gp12", "gp13"];
@@ -236,8 +241,8 @@ describe("a board whose GND is not the circuit's reference", () => {
     // The volts on each A0 above its own GND (the bound the fed volts were held to), and what its program read of them.
     expect(above("low", "a0")).toBeCloseTo(3.5, 1);
     expect(above("high", "a0")).toBeCloseTo(1.5, 1);
-    adcNear(low![2], above("low", "a0"), "low");
-    adcNear(high![2], above("high", "a0"), "high");
+    adcNear(low![2], above("low", "a0"), "low", above("low", "5v"));
+    adcNear(high![2], above("high", "a0"), "high", above("high", "5v"));
   });
 
   it("reads over a resistor in its ground wire", () => {
@@ -253,6 +258,6 @@ describe("a board whose GND is not the circuit's reference", () => {
     // The divider's closed form, half the rail above the GND, to W0 (100 uV + 1e-3 |v|).
     const half = above("board", "5v") / 2;
     expect(Math.abs(above("board", "a0") - half)).toBeLessThanOrEqual(1e-4 + 1e-3 * Math.abs(half));
-    adcNear(got![2], above("board", "a0"), "board");
+    adcNear(got![2], above("board", "a0"), "board", above("board", "5v"));
   });
 });
