@@ -426,16 +426,18 @@ impl BoardHost {
         BoardHost { lead: AVR_START_UP_CYCLES, ..Self::new(prog, start) }
     }
 
-    /// SLEEP2: the board's boot reset address (boot.rs `boot_start_of`),
-    /// whose bootloader a watchdog reset runs; `power_on` runs it now too,
-    /// from cycle 0. Power-on and brown-out run it in hardware as well (26
-    /// cycles on the Uno, 794 on the Nano), but the board keeps the bare
-    /// chip's power-on timeline (`power_on` false, `POWER_ON_BOOT`) while the
-    /// classic-referenced board tests time the sketch from cycle 0 (NOTES).
+    /// SLEEP2 / RESETAREF2: the board's reset vector (boot.rs
+    /// `reset_vector_of`: the boot reset address when the flash holds a
+    /// registered bootloader, else 0), which watchdog and external resets
+    /// start from; `power_on` starts there now too, from cycle 0. Power-on
+    /// and brown-out use it in hardware as well, but the board keeps the
+    /// bare chip's power-on timeline (`power_on` false, `POWER_ON_BOOT`)
+    /// while the classic-referenced board tests time the sketch from cycle 0
+    /// (release blocker 68).
     pub fn with_boot(mut self, boot_start: u16, power_on: bool) -> Self {
         self.board.cpu.pw.boot_start = boot_start;
         if power_on {
-            self.board.cpu.run_bootloader();
+            self.board.cpu.boot_reset();
         }
         self
     }
@@ -1220,11 +1222,12 @@ impl BoardHost {
         fresh.cpu.eeprom_memory_mut().copy_from_slice(self.board.cpu.eeprom_memory());
         std::mem::swap(&mut fresh.cpu.p.parts, &mut self.board.cpu.p.parts);
         fresh.cpu.parts_after_board_reset();
-        // SLEEP2: the boot section carries; a power-on or brown-out reset
-        // runs the bootloader only with `POWER_ON_BOOT` (`with_boot`).
+        // SLEEP2 / RESETAREF2: the reset vector carries (boot.rs
+        // `reset_vector_of`); a power-on or brown-out reset uses it only with
+        // `POWER_ON_BOOT` (`with_boot`).
         fresh.cpu.pw.boot_start = self.board.cpu.pw.boot_start;
         if super::boot::POWER_ON_BOOT {
-            fresh.cpu.run_bootloader();
+            fresh.cpu.boot_reset();
         }
         self.board = fresh;
         for (pin, s) in self.shown.iter_mut().enumerate() {

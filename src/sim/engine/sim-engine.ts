@@ -701,7 +701,8 @@ export type SimWarningCode =
   | "transistor_overcurrent"
   | "missing_flyback"
   | "rail_ic_power_chatter"
-  | "gate_loop_oscillation";
+  | "gate_loop_oscillation"
+  | "bootloader_not_run";
 
 /**
  * A latched, session-only advisory: a condition the engine measured (or saw

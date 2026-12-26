@@ -64,6 +64,25 @@ export function getMcuFirmware(kind: string): Uint8Array | undefined {
 }
 
 /**
+ * RESETAREF2 (release blocker 71): an AVR board kind's bootloader image, registered by the host at runtime as the
+ * Pico's firmware is (`setMcuFirmware`): the bytes of the Intel HEX file the board's core ships (for `arduino_uno` and
+ * `arduino_nano`, arduino:avr's bootloaders/optiboot/optiboot_atmega328.hex). brownout carries no bootloader (optiboot
+ * is GPL v2). The compiler lays the image into the board's flash at its own load address, where the chip's reset
+ * vector finds it (BOOTRST programmed): watchdog and external resets then run its code. With none registered a reset
+ * starts the sketch at word 0, as an ATmega328P with BOOTRST unprogrammed, and the run raises the
+ * `bootloader_not_run` warning. `null` removes a registration. Takes effect at the next load.
+ */
+const _bootloaderByKind = new Map<string, Uint8Array>();
+
+export function setMcuBootloader(kind: string, image: Uint8Array | null): void {
+  if (image) _bootloaderByKind.set(kind, image);
+  else _bootloaderByKind.delete(kind);
+}
+export function getMcuBootloader(kind: string): Uint8Array | undefined {
+  return _bootloaderByKind.get(kind);
+}
+
+/**
  * Program image loaded into a core. Arduino boards run a compiled Intel HEX
  * (`hex`); MicroPython boards (Pico) will run source (`script`). Only the
  * field(s) relevant to the target kind are read by `mcuFactory`.

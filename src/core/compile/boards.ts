@@ -34,7 +34,7 @@
  */
 
 import { ARDUINO_IO_PINS, parseIntelHex } from "../../sim/engine/arduino.js";
-import { getMcuFirmware } from "../../sim/engine/mcu.js";
+import { getMcuBootloader, getMcuFirmware } from "../../sim/engine/mcu.js";
 import { bootromB1 } from "../../sim/engine/rp2040-bootrom.js";
 import { dhtAmbient } from "../../sim/engine/devices/dht.js";
 import { bmp280Ambient } from "../../sim/engine/devices/bmp280.js";
@@ -177,6 +177,14 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
     return;
   }
   words.length = Math.min(words.length, BOARD_FLASH_WORDS);
+  // RESETAREF2: the bootloader the host registered for the kind (`setMcuBootloader`, as the Pico's firmware), laid
+  // into the flash at its own load address (the boot section, where the reset vector finds it: core/src/mcu/avr/
+  // boot.rs `reset_vector_of`). None: the flash is the sketch alone and resets start it at word 0.
+  const flashWords = boardFlashWithBootloader(kind, words);
+  if (typeof flashWords === "string") {
+    ctx.reasons.add(`malformed:${component.id}:${flashWords}`);
+    return;
+  }
 
   if (drivesAnRcLine(ctx, component, logic)) {
     ctx.reasons.add(`topology:board-driven-rc-read:${component.id}`);
@@ -198,7 +206,7 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
     pins: [v5, gnd, ...logic.map((id) => boardPin(ctx, component, id)), ...chip],
     params: [vcc, usb ? 1 : 0, idle],
     // The board publishes no digital slot in P2: the base is carried, unread.
-    blob: [ctx.digitalSlots.count, ...logic.map(() => 0), ...chip.map(() => 0), ...words],
+    blob: [ctx.digitalSlots.count, ...logic.map(() => 0), ...chip.map(() => 0), ...flashWords],
   });
   if (usb) {
     const m = ctx.built.internalNodes.get(component.id);
@@ -228,6 +236,34 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   if (rest > 0) {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / rest)] });
   }
+}
+
+/**
+ * RESETAREF2: `sketch` (flash words) with the kind's registered bootloader image laid over it, each image word at its
+ * own address, the flash then running to the end of the image; the sketch alone with none registered. A string names
+ * why the pair cannot load: an image that is not Intel HEX, one reaching past the 16384 words, or a sketch with
+ * words where the image sits.
+ */
+function boardFlashWithBootloader(kind: string, sketch: number[]): number[] | string {
+  const image = getMcuBootloader(kind);
+  if (!image) return sketch;
+  let bytes: Uint8Array;
+  try {
+    bytes = parseIntelHex(new TextDecoder().decode(image));
+  } catch {
+    return "bootloader-hex";
+  }
+  const flash = [...sketch];
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    const w = bytes[i]! | (bytes[i + 1]! << 8);
+    if (w === 0) continue;
+    const at = i >> 1;
+    if (at >= BOARD_FLASH_WORDS) return "bootloader-past-flash";
+    if ((flash[at] ?? 0) !== 0) return "hex-in-boot-section";
+    while (flash.length < at) flash.push(0);
+    flash[at] = w;
+  }
+  return flash;
 }
 
 /** SLEEP3: core/src/mcu/avr/sleep.rs `SLEEP_OPCODE` and `ICC_ACTIVE_A` (Atmel-42735B Figure 34-2, 5.0 V at 16 MHz). */

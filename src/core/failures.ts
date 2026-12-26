@@ -27,6 +27,7 @@ import {
   type ThermalRuntimeReadout,
 } from "../sim/engine/sim-engine.js";
 import { stepThermalDevice, type ThermalDeviceProfile } from "../sim/thermal-physics.js";
+import { getMcuBootloader } from "../sim/engine/mcu.js";
 
 // ─── Records ────────────────────────────────────────────────────────────────
 
@@ -409,6 +410,24 @@ export function flybackTopology(circuit: SimCircuit, nets: readonly Net[]): Flyb
 }
 
 /**
+ * RESETAREF2 (release blocker 71): an Uno or a Nano whose kind has no bootloader image registered
+ * (`setMcuBootloader`). Its flash holds the sketch alone, so its resets start the sketch at word 0, as an ATmega328P
+ * with BOOTRST unprogrammed: none of the bootloader's time, its serial replies or what it does to MCUSR and the
+ * watchdog. Not classic's (its own words); the host surfaces it once, like any warning.
+ */
+export function bootloaderNotRunWarning(component: SimCircuit["components"][number], since: number): SimWarning | null {
+  if (component.kind !== "arduino_uno" && component.kind !== "arduino_nano") return null;
+  if (getMcuBootloader(component.kind)) return null;
+  return {
+    componentId: component.id,
+    code: "bootloader_not_run",
+    since,
+    message: `${component.id} is not running a bootloader: none is registered for ${component.kind}, so its resets start the sketch directly, without the bootloader's start-up time or serial replies.`,
+    detail: `setMcuBootloader("${component.kind}", <the board core's bootloader .hex>) registers one; resets then start at the boot reset address.`,
+  };
+}
+
+/**
  * The facade's warnings and their announce queue, with classic's semantics
  * (`_latchWarning`, `_pruneUnannouncedWarnings`, `takeNewWarnings`,
  * `_evaluateStaticWarnings`; SE:5719-5726, 2488, 5809): a warning is queued
@@ -440,6 +459,14 @@ export class WarningLedger {
         this.latch(key, warning);
       } else {
         this.warnings.delete(key);
+      }
+      // RESETAREF2: not classic's (classic runs no bootloader and says nothing).
+      const bootKey = warningKey("bootloader_not_run", component.id);
+      const boot = bootloaderNotRunWarning(component, since);
+      if (boot) {
+        this.latch(bootKey, boot);
+      } else {
+        this.warnings.delete(bootKey);
       }
     }
     this.prune();

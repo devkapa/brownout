@@ -1503,7 +1503,13 @@ fn chip_load_conductances(device: &Device, logic_len: usize) -> Option<[f64; 9]>
         return None;
     }
     let (vcc, idle) = (device.params[VCC], device.params[IDLE_CURRENT]);
-    if !(idle > 0.0) || !device.blob.get(1 + logic_len..)?.iter().any(|&w| w == f64::from(SLEEP_OPCODE)) {
+    // RESETAREF2: the sketch's words only, not a registered bootloader's in
+    // the boot section (compile/boards.ts scans the hex before laying the
+    // image in).
+    let words = device.blob.get(1 + logic_len..)?;
+    let boot = crate::mcu::avr::boot::boot_start_of(device.kind) as usize;
+    let sketch = if boot != 0 && words.get(boot..).is_some_and(|b| b.iter().any(|&w| w != 0.0)) { &words[..boot] } else { words };
+    if !(idle > 0.0) || !sketch.iter().any(|&w| w == f64::from(SLEEP_OPCODE)) {
         return None;
     }
     let scale = ICC_ACTIVE_A.min(idle) / ICC_ACTIVE_A;
@@ -1917,8 +1923,9 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
         return pico_family(device, logic_len, start);
     }
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    // SLEEP2: the board's bootloader runs on each reset (mcu/avr/boot.rs).
-    let boot = crate::mcu::avr::boot::boot_start_of(device.kind);
+    // SLEEP2 / RESETAREF2: the reset vector from the flash (mcu/avr/boot.rs
+    // `reset_vector_of`): the registered bootloader's boot reset address, or 0.
+    let boot = crate::mcu::avr::boot::reset_vector_of(device.kind, &words);
     let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start).with_boot(boot, false) } else { crate::mcu::avr::host::BoardHost::booting(words, start).with_boot(boot, crate::mcu::avr::boot::POWER_ON_BOOT) };
     let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index), chip_at: None, chip: u16::MAX, aref_at: None, reset_at: None };
     attach_parts(&mut state);

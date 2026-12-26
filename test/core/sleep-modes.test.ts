@@ -14,8 +14,9 @@
  *   (Table 15-2 p.81, 13.7 p.55: 16 ms), each wake toggling D13 in WDT_vect, so like edges (two apart, one gate
  *   direction) are 32 ms apart to the cycle. Then System Reset mode: the next timeout resets the board, which boots
  *   again (13.2.2 p.50: time-out and start-up). The chip sets WDRF (bit 3, 15.9.1 p.79), but the Uno's reset runs
- *   optiboot first (SLEEP2, core/src/mcu/avr/boot.rs; optiboot in arduino:avr 1.8.7 clears MCUSR
- *   and switches the watchdog off), so the sketch reads "mcusr=0" (SLEEP1 expected the bare chip's "mcusr=8"),
+ *   its bootloader first, the image registered here (RESETAREF2: arduino:avr 1.8.7's optiboot, read at test time by
+ *   test/setup/avr-bootloader-image.ts, run from flash by core/src/mcu/avr/boot.rs; it clears MCUSR and switches the
+ *   watchdog off), so the sketch reads "mcusr=0" (SLEEP1 expected the bare chip's "mcusr=8"),
  *   and, D4 still grounded, starts the watchdog run again; its next reset falls after the run's end.
  * Classic (avr8js) has neither sleep nor a watchdog, so it is no reference here.
  */
@@ -27,6 +28,8 @@ import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { cloneArduinoUnoPins } from "../../src/circuit/arduino.js";
 import "../setup/register-mcu-modules.js";
+import { setMcuBootloader } from "../../src/sim/engine/mcu.js";
+import { AVR_BOOTLOADER_IMAGE, needsImage } from "../setup/avr-bootloader-image.js";
 
 type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
@@ -69,6 +72,7 @@ function run(c: SimCircuit, T: number, frame: number): { d13: number[]; serial: 
 
 describe("SLEEP1: AVR sleep modes and the watchdog (Atmel-42735B sections 14, 15.8)", () => {
   beforeAll(async () => {
+    setMcuBootloader("arduino_uno", AVR_BOOTLOADER_IMAGE);
     await initCore();
   });
 
@@ -85,7 +89,7 @@ describe("SLEEP1: AVR sleep modes and the watchdog (Atmel-42735B sections 14, 15
       expect(rise[0] - 0.1).toBeLessThanOrEqual(WAKE_TO_SBI + RESPONSE);
     });
 
-    it(`watchdog: interrupt mode wakes power-down every 16 ms, then system reset mode resets through optiboot (frame ${frame})`, () => {
+    it.skipIf(!AVR_BOOTLOADER_IMAGE)(needsImage(`watchdog: interrupt mode wakes power-down every 16 ms, then system reset mode resets through the registered bootloader (frame ${frame})`), () => {
       const { d13, serial } = run(circuit(true), 0.32, frame);
       expect(serial).toBe("mcusr=0\r\nmcusr=0\r\n");
       // The gate's output moves first at the first toggle (D13 floating, then DDRB's low, read alike); the six

@@ -477,10 +477,11 @@ impl AvrBoard {
         fresh.cpu.data[super::sleep::MCUSR] = self.cpu.data[super::sleep::MCUSR] | super::sleep::WDRF;
         fresh.cpu.data[super::sleep::WDTCSR] = super::sleep::WDE;
         fresh.cpu.wdt_schedule();
-        // SLEEP2: a board with a boot section runs its bootloader first
-        // (boot.rs: optiboot clears MCUSR and stops the watchdog).
+        // SLEEP2 / RESETAREF2: the chip restarts at its reset vector (boot.rs
+        // `reset_vector_of`): the registered bootloader's own code runs, and
+        // what it does with MCUSR and the watchdog is its instructions'.
         fresh.cpu.pw.boot_start = self.cpu.pw.boot_start;
-        fresh.cpu.run_bootloader();
+        fresh.cpu.boot_reset();
         fresh.cpu.watchdog_resets = self.cpu.watchdog_resets;
         let mut edges = std::mem::take(&mut self.edges);
         for pin in 0..BOARD_PINS {
