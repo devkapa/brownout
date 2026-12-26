@@ -1084,6 +1084,20 @@ pub fn take_search_runaway() -> Option<String> {
     SEARCH_OUT.with(|o| o.borrow_mut().take())
 }
 
+/// CORE1R: fails the current call as a search runaway does (the kernel's
+/// delta cycle, or the engine call outside one, takes it at its end), for a
+/// device evaluation that cannot return an error: a Pico program launching
+/// core 1 (`mcu::rp2040::host::CORE1_LAUNCH_REASON`). The first failure
+/// raised in a call is kept.
+pub fn raise_cycle_failure(message: String) {
+    SEARCH_OUT.with(|o| {
+        let mut o = o.borrow_mut();
+        if o.is_none() {
+            *o = Some(message);
+        }
+    });
+}
+
 /// Starts a search's count.
 fn begin_search() {
     SEARCH_LEFT.with(|l| l.set((SEARCH_BUDGET.with(|b| b.get()), false, true)));

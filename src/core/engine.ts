@@ -64,6 +64,7 @@ import {
 import {
   BENCH_PSU_BACK_DRIVEN,
   BENCH_PSU_CC_RAIL_BRANCHES,
+  PICO_CORE1_LAUNCH,
   CoreInitError,
   CoreLoadError,
   CoreNotInitializedError,
@@ -206,6 +207,8 @@ function mapLoadFailure(code: number, message: string): CoreUnsupportedError | C
     if (message.startsWith(BENCH_PSU_BACK_DRIVEN)) return new CoreUnsupportedError([BENCH_PSU_BACK_DRIVEN]);
     // The M3 guard (core/README.md, Rails): a rail capacitor beside stepped and closed-form branches.
     if (message.startsWith(BENCH_PSU_CC_RAIL_BRANCHES)) return new CoreUnsupportedError([BENCH_PSU_CC_RAIL_BRANCHES]);
+    // CORE1R: a Pico program that launches core 1.
+    if (message.startsWith(PICO_CORE1_LAUNCH)) return new CoreUnsupportedError([PICO_CORE1_LAUNCH]);
     return new CoreUnsupportedError([`solve-failed:${message}`]);
   }
   // -1 (malformed), -2 (unknown kind code — a TS/Rust drift bug, see above),

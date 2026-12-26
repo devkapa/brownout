@@ -140,6 +140,17 @@ export class CoreLoadError extends Error {
 export const BENCH_PSU_BACK_DRIVEN = "bench-psu-back-driven";
 
 /**
+ * CORE1R (ruling 61 (e), release blocker 69): the reason a Raspberry Pi Pico
+ * gives when its program launches core 1 (the SDK's launch sequence through
+ * the SIO FIFO, RP2040 datasheet 2.8.2). The core's RP2040 runs core 0 only,
+ * so the program is reported, never run on one core: part-way through a run
+ * the advance fails with `mid-run:` before it, as a back-driven bench supply
+ * does (at load, a decline with this reason). Rust's message starts with it
+ * (`mcu::rp2040::host::CORE1_LAUNCH_REASON`).
+ */
+export const PICO_CORE1_LAUNCH = "pico-core1-launch";
+
+/**
  * The reason a default-mode `bench_psu` rail gives at load when it has a
  * capacitor to a fixed node and an esr-0 capacitor loop through the rail into
  * a stepped capacitor branch, beside a closed-form capacitor branch: the core

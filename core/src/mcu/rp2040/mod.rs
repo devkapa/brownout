@@ -76,6 +76,8 @@ mod r7g_tests;
 #[cfg(test)]
 mod sleep_tests;
 #[cfg(test)]
+mod core1_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod upstream_tests;
@@ -126,12 +128,19 @@ pub enum Stop {
     /// WFI/WFE with no alarm left to wake it: the reference would spin on a
     /// zero-length tick forever. Nothing executed.
     Idle,
+    /// CORE1R (ruling 61 (e), blocker 69): core 0 sent the last word of the
+    /// core-1 launch sequence (`0, 0, 1, VTOR, SP, entry`, datasheet 2.8.2
+    /// p.132-133) through the SIO FIFO: core 1 would start running `entry`
+    /// here, and the port has one core, so the program is reported
+    /// unsupported instead of running on one core. The write completed
+    /// (core 1's bootrom has the word).
+    Core1Launch { entry: u32, sp: u32, vtor: u32 },
 }
 
 impl Stop {
     /// Whether the step that hit this stop completed as the reference's did.
     pub fn step_completed(&self) -> bool {
-        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample)
+        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Launch { .. })
     }
 }
 
@@ -540,6 +549,7 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::AdcSample => 0,
             Stop::Break { code } => crate::snapshot::HeapBytes::heap_bytes(code, w),
             Stop::Idle => 0,
+            Stop::Core1Launch { entry, sp, vtor } => crate::snapshot::HeapBytes::heap_bytes(entry, w) + crate::snapshot::HeapBytes::heap_bytes(sp, w) + crate::snapshot::HeapBytes::heap_bytes(vtor, w),
         }
     }
 }

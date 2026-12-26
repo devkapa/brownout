@@ -35,11 +35,21 @@ use super::sio::{PIN_HIGH, PIN_LOW};
 /// time), as the AVR host's HORIZON_CYCLES.
 pub const HORIZON: f64 = 1e-3;
 
+/// CORE1R (ruling 61 (e), blocker 69): the reason a Pico's program fails the
+/// run with when it launches core 1, which the port does not have (one core,
+/// CPUID 0). It goes the way of the core's other mid-run decline
+/// (`solve::BACK_DRIVE_REASON`): the advance fails with a message that
+/// starts with it, and the host reads `mid-run:pico-core1-launch`
+/// (src/core/errors.ts `PICO_CORE1_LAUNCH`).
+pub const CORE1_LAUNCH_REASON: &str = "pico-core1-launch";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Due {
     Read,
     Adc(u32),
     Horizon,
+    /// CORE1R: the board halted on a core-1 launch at this time.
+    Core1Launch { entry: u32 },
 }
 
 #[derive(Clone)]
@@ -202,6 +212,8 @@ impl PicoHost {
         let mut changed = self.show_due(now);
         loop {
             match self.pending {
+                // CORE1R: the board stays halted at the launch; nothing runs.
+                Some((_, Due::Core1Launch { .. })) => break,
                 Some((at, due)) if at <= now => {
                     self.pending = None;
                     // An interrupt input changed at any stop is given
@@ -232,6 +244,9 @@ impl PicoHost {
                 Stop::InputRead { .. } => Some((at, Due::Read)),
                 Stop::AdcSample { channel } => Some((at, Due::Adc(channel))),
                 Stop::Deadline | Stop::Edge => Some((at, Due::Horizon)),
+                // CORE1R: kept due at the launch's instant, where the run
+                // fails (`core1_launch`).
+                Stop::Halt(super::Stop::Core1Launch { entry, .. }) => Some((at, Due::Core1Launch { entry })),
                 // A halted board runs no more; what it drove stays.
                 Stop::Halt(_) => None,
             };
@@ -241,6 +256,17 @@ impl PicoHost {
             }
         }
         changed
+    }
+
+    /// CORE1R: the message the run fails with once `now` reaches the
+    /// instant the program launched core 1 (`CORE1_LAUNCH_REASON` first).
+    pub fn core1_launch(&self, now: f64) -> Option<String> {
+        match self.pending {
+            Some((at, Due::Core1Launch { entry })) if at <= now => Some(format!(
+                "{CORE1_LAUNCH_REASON}: the Pico's program launched core 1 (entry {entry:#010x}) at {at} s; the RP2040 model runs core 0 only (release blocker 69)"
+            )),
+            _ => None,
+        }
     }
 
     fn show_due(&mut self, now: f64) -> bool {
@@ -267,6 +293,7 @@ impl crate::snapshot::HeapBytes for Due {
             Due::Read => 0,
             Due::Adc(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Due::Horizon => 0,
+            Due::Core1Launch { entry } => crate::snapshot::HeapBytes::heap_bytes(entry, w),
         }
     }
 }
