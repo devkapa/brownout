@@ -131,7 +131,18 @@ pub const ICC_ADC_NOISE_REDUCTION_A: f64 = ICC_STANDBY_A;
 /// Awake, the board's idle current is classic's (`ICC_ACTIVE_A` of it is
 /// the chip's); the per-module currents awake (Table 34-2's active column)
 /// are not added: they are inside that measured figure.
-pub const CHIP_LOADS_A: [f64; 9] = [ICC_ACTIVE_A, ICC_IDLE_A, ICC_ADC_NOISE_REDUCTION_A, ICC_POWER_DOWN_A, ICC_POWER_SAVE_A, ICC_STANDBY_A, ICC_EXTENDED_STANDBY_A, ICC_ADC_IDLE_A, ICC_WDT_A];
+pub const CHIP_LOADS_A: [f64; 10] = [ICC_ACTIVE_A, ICC_IDLE_A, ICC_ADC_NOISE_REDUCTION_A, ICC_POWER_DOWN_A, ICC_POWER_SAVE_A, ICC_STANDBY_A, ICC_EXTENDED_STANDBY_A, ICC_ADC_IDLE_A, ICC_WDT_A, ICC_RESET_A];
+/// RESETAREF (blocker 71): the reset supply current, 5.0 V at 16 MHz,
+/// 2.02 mA +- 0.03 (Atmel-42735B Figure 34-46 p.426, 34.1.13: "excluding
+/// current through the reset pull-up"; read off in SLEEP4 NOTES). Drawn
+/// held in reset (RESET low, or the BOD between VBOT- and VBOT+ powered)
+/// and through a reset's start-up time-out. Below VBOT- the board is
+/// unpowered and its chip loads stamp nothing (the IC power gate): at 16 MHz
+/// below 4.5 V Figure 34-46 has no curve (the 2.7 V one ends near 12 MHz,
+/// outside the speed grade of 32.3), so no figure applies there.
+pub const ICC_RESET_A: f64 = 2.02e-3;
+/// RESETAREF: the chip-load bit of [`ICC_RESET_A`].
+pub const LOAD_RESET: u16 = 1 << 9;
 const LOAD_ADC: u16 = 1 << 7;
 const LOAD_WDT: u16 = 1 << 8;
 /// The SLEEP opcode: a program whose flash holds none never leaves Active

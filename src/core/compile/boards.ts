@@ -200,6 +200,7 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
         return p.open ? { ...p, node: gnd.node } : p;
       })
     : [];
+  const resetWired = chip.length === 2 && !chip[1]!.open;
   ctx.addComponentDevice(component, {
     kindCode: CORE_KIND_CODES[kind as "arduino_uno" | "arduino_nano"],
     componentIndex,
@@ -232,7 +233,8 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   // SLEEP3: a program that can sleep (its flash holds the SLEEP opcode) has its awake chip's share of the idle current
   // (ICC_ACTIVE_A, capped at the idle current) as the core's switched chip load (core/src/devices/ics.rs
   // `chip_load_conductances`, the same rule), so the resistor carries the rest: regulator, USB chip, power LED.
-  const rest = idle > 0 && words.includes(SLEEP_OPCODE) ? idle - Math.min(ICC_ACTIVE_A, idle) : idle;
+  // RESETAREF: a wired RESET switches the chip load too (the reset supply current while held), the same rule.
+  const rest = idle > 0 && (words.includes(SLEEP_OPCODE) || resetWired) ? idle - Math.min(ICC_ACTIVE_A, idle) : idle;
   if (rest > 0) {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / rest)] });
   }
