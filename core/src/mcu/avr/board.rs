@@ -482,6 +482,9 @@ impl AvrBoard {
         // what it does with MCUSR and the watchdog is its instructions'.
         fresh.cpu.pw.boot_start = self.cpu.pw.boot_start;
         fresh.cpu.boot_reset();
+        // RESETAREF4 item 1: with no bootloader registered this reset ran
+        // none; the host reports the first (`BoardHost::boot_skip`).
+        fresh.cpu.pw.boot_skip = self.cpu.pw.boot_skip.or((fresh.cpu.pw.boot_start == 0).then_some(at));
         fresh.cpu.watchdog_resets = self.cpu.watchdog_resets;
         let mut edges = std::mem::take(&mut self.edges);
         for pin in 0..BOARD_PINS {

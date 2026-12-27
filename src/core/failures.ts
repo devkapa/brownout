@@ -27,7 +27,6 @@ import {
   type ThermalRuntimeReadout,
 } from "../sim/engine/sim-engine.js";
 import { stepThermalDevice, type ThermalDeviceProfile } from "../sim/thermal-physics.js";
-import { getMcuBootloader } from "../sim/engine/mcu.js";
 
 // ─── Records ────────────────────────────────────────────────────────────────
 
@@ -410,20 +409,20 @@ export function flybackTopology(circuit: SimCircuit, nets: readonly Net[]): Flyb
 }
 
 /**
- * RESETAREF2 (release blocker 71): an Uno or a Nano whose kind has no bootloader image registered
- * (`setMcuBootloader`). Its flash holds the sketch alone, so its resets start the sketch at word 0, as an ATmega328P
- * with BOOTRST unprogrammed: none of the bootloader's time, its serial replies or what it does to MCUSR and the
- * watchdog. Not classic's (its own words); the host surfaces it once, like any warning.
+ * RESETAREF4 (release blocker 71): a reset of an Uno or a Nano that would have run the bootloader (a watchdog reset,
+ * or an external reset's release) ran none, because the host registered no image for the board's kind
+ * (`setMcuBootloader`): the sketch started directly, as on an ATmega328P with BOOTRST unprogrammed. Raised once per
+ * run, at that reset's time (`since`), from the board's report (`bo_engine_board_call` op 17); a run with no such reset
+ * raises nothing. A power-on runs no bootloader either way (blocker 68), so it raises nothing. Not classic's (its own
+ * words; classic runs no bootloader and says nothing).
  */
-export function bootloaderNotRunWarning(component: SimCircuit["components"][number], since: number): SimWarning | null {
-  if (component.kind !== "arduino_uno" && component.kind !== "arduino_nano") return null;
-  if (getMcuBootloader(component.kind)) return null;
+export function bootloaderNotRunWarning(componentId: string, kind: string, since: number): SimWarning {
   return {
-    componentId: component.id,
+    componentId,
     code: "bootloader_not_run",
     since,
-    message: `${component.id} is not running a bootloader: none is registered for ${component.kind}, so its resets start the sketch directly, without the bootloader's start-up time or serial replies.`,
-    detail: `setMcuBootloader("${component.kind}", <the board core's bootloader .hex>) registers one; resets then start at the boot reset address.`,
+    message: `${componentId} reset without running its bootloader, because the host registered no bootloader image for ${kind}: the sketch started directly. A sketch that resets itself with the watchdog may keep resetting: after a watchdog reset the chip keeps the watchdog on (WDRF forces WDE), and with no bootloader to turn it off, only the sketch can.`,
+    detail: `setMcuBootloader("${kind}", <the board core's bootloader .hex>) registers one; resets then run it from the boot reset address (ATmega328P datasheet 15.9.2: WDRF overrides WDE).`,
   };
 }
 
@@ -459,14 +458,6 @@ export class WarningLedger {
         this.latch(key, warning);
       } else {
         this.warnings.delete(key);
-      }
-      // RESETAREF2: not classic's (classic runs no bootloader and says nothing).
-      const bootKey = warningKey("bootloader_not_run", component.id);
-      const boot = bootloaderNotRunWarning(component, since);
-      if (boot) {
-        this.latch(bootKey, boot);
-      } else {
-        this.warnings.delete(bootKey);
       }
     }
     this.prune();

@@ -59,6 +59,8 @@ import {
   thermalReadout,
   WarningLedger,
   warningFromRecord,
+  bootloaderNotRunWarning,
+  warningKey,
   type CoreSlowRecord,
 } from "./failures.js";
 import {
@@ -1240,12 +1242,17 @@ export class CoreEngine implements EngineReadout {
     return out;
   }
 
-  /** The board's CPU (PC as a byte address, SP, SREG, a copy of r0-r31, cycles); a running board's as it stands. */
+  /**
+   * The board's CPU (PC as a byte address, SP, SREG, a copy of r0-r31, cycles); a running board's as it stands.
+   * RESETAREF4: with `bootloaderSkippedAt`, the time of the run's first reset that ran no bootloader because none is
+   * registered for the board's kind (`getMcuBootloader`), or null: the host's machine-readable report, raised or not.
+   */
   mcuDebugSnapshot(componentId: string): McuDebugSnapshot | null {
     const device = this._boardDevices().get(componentId);
     if (device === undefined) return null;
     const v = this._boardCall(device, 9);
-    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)) };
+    const skipped = v[36];
+    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)), bootloaderSkippedAt: skipped === undefined || Number.isNaN(skipped) ? null : skipped };
   }
 
   /** A copy of `length` bytes of the board's data space from `address`, cut short at RAMEND. */
@@ -1701,6 +1708,7 @@ export class CoreEngine implements EngineReadout {
    */
   getWarnings(): Record<string, SimWarning> {
     this._latchRustWarnings();
+    this._latchBootSkips();
     return this._warnings.all();
   }
 
@@ -1711,6 +1719,7 @@ export class CoreEngine implements EngineReadout {
    */
   takeNewWarnings(): SimWarning[] {
     this._latchRustWarnings();
+    this._latchBootSkips();
     return this._warnings.takeNew();
   }
 
@@ -1880,6 +1889,20 @@ export class CoreEngine implements EngineReadout {
         throw new CoreInitError(`brownout/core: bo_engine_records channel 1: ${(error as Error).message} (core/README.md, W1g point 11)`);
       }
       this._warnings.latch(decoded.key, decoded.warning);
+    }
+  }
+
+  /**
+   * RESETAREF4 item 1: `bootloader_not_run`, once per run, for each Uno or Nano whose reset ran no bootloader because
+   * none is registered for its kind (`bo_engine_board_call` op 17: the time of the first such reset once the engine
+   * has reached it). `latch` keeps the first; nothing is latched for a board that has not reset.
+   */
+  private _latchBootSkips(): void {
+    const compiled = this._requireLoaded();
+    for (const [id, device] of this._boardDevices()) {
+      const at = this._boardCall(device, 17);
+      if (at.length === 0) continue;
+      this._warnings.latch(warningKey("bootloader_not_run", id), bootloaderNotRunWarning(id, compiled.devices[device]!.kind, at[0]!));
     }
   }
 

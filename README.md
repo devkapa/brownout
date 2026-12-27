@@ -283,6 +283,40 @@ const uno = mcuFactory("arduino_uno", { hex: blinkHex });
 setRp2040Module((await import("brownout/mcu/rp2040")).RP2040Mcu);
 ```
 
+### Arduino bootloader
+
+The Uno's and Nano's reset runs the board's bootloader (optiboot) only if the
+host registers its image. Register it once per board kind, before loading:
+
+```ts
+import { setMcuBootloader, getMcuBootloader } from "brownout/mcu";
+
+// The Intel HEX file's bytes, as the Arduino AVR core ships it.
+setMcuBootloader("arduino_uno", optibootHexBytes);
+setMcuBootloader("arduino_nano", optibootHexBytes);
+getMcuBootloader("arduino_uno"); // the registered image, or undefined
+```
+
+The image is `bootloaders/optiboot/optiboot_atmega328.hex` in the Arduino AVR
+core (arduino:avr) 1.8.7,
+https://github.com/arduino/ArduinoCore-avr/tree/1.8.7/bootloaders/optiboot,
+which the Arduino IDE also installs (on macOS under
+`~/Library/Arduino15/packages/arduino/hardware/avr/1.8.7/`). Optiboot is GPL
+v2 and brownout is MIT, so brownout does not bundle it.
+
+With an image registered, a watchdog reset or the release of an external reset
+(RESET pulled low) runs it from the boot reset address, with its start-up time
+and its own handling of MCUSR and the watchdog. Without one, those resets start
+the sketch at address 0 directly, as an ATmega328P with BOOTRST unprogrammed.
+The first such reset in a run raises the `bootloader_not_run` warning
+(`getWarnings`, `takeNewWarnings`) at that reset's time: once per run, and
+never for a run with no such reset. A sketch that resets itself with the
+watchdog may then keep resetting, because after a watchdog reset the chip
+holds the watchdog on (WDRF forces WDE, datasheet 15.9.2) and no bootloader is
+there to turn it off. The same fact reaches the host without the warning as
+`bootloaderSkippedAt` in the core's `mcuDebugSnapshot()` (the time of that
+reset, or `null`). A power-on runs no bootloader either way for now.
+
 An Arduino with firmware but no registered avr8js throws a clear
 install-avr8js error (an explicit "run this" request should not look like a
 solver bug). A Pico without firmware or module stays inert until both are

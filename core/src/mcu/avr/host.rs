@@ -335,6 +335,12 @@ pub struct BoardHost {
     /// brown-out) not yet handed out when the release's new machine replaced
     /// the old one; the next `serial_take` hands them out first.
     carried: Vec<u8>,
+    /// RESETAREF4 item 1: the time of the run's first reset that ran no
+    /// bootloader (none registered) on a machine since replaced: an
+    /// external reset's release, or an old machine's watchdog reset
+    /// (`Power::boot_skip`). `boot_skip` reports it, or the present
+    /// machine's.
+    boot_skip_t: Option<f64>,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -357,9 +363,10 @@ impl BoardHost {
     /// cannot be missed. The spare checkpoint is an allocation kept for
     /// reuse, never state (its clone is empty): each side keeps its own.
     pub fn copy_from(&mut self, src: &Self) {
-        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried } = src;
+        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried, boot_skip_t } = src;
         self.ext_low = *ext_low;
         self.carried.clone_from(carried);
+        self.boot_skip_t = *boot_skip_t;
         self.ext_held = *ext_held;
         self.held = *held;
         self.board.copy_from(board);
@@ -433,7 +440,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new() }
+        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new(), boot_skip_t: None }
     }
 
     /// A board powered from `start` (it is checked at the first `service`),
@@ -643,6 +650,9 @@ impl BoardHost {
                 // RESETAREF3 item 2: the bytes sent by the hold outlive the
                 // old machine; the rest it never sent.
                 let kept = self.serial_take_to(self.sent_by(off));
+                // RESETAREF4 item 1: the old machine's first bootloader-less
+                // watchdog reset outlives it if it came by the hold.
+                self.carry_boot_skip(self.cycle_by(off));
                 // DECAP1: under the `AVR_RUNNING` seed (`new`: no lead) a
                 // board unpowered from the load on and never run since (a
                 // decoupling capacitor on its supply starts at 0 V) is
@@ -1102,6 +1112,28 @@ impl BoardHost {
         out
     }
 
+    /// RESETAREF4 item 1: the time of the run's first reset that ran no
+    /// bootloader because none is registered (a watchdog reset, or an
+    /// external reset's release; a power-on runs none either way, blocker
+    /// 68), once its time has come at `now`; `None` while there is none.
+    /// The host raises the `bootloader_not_run` warning from it (op 17) and
+    /// reports it in the debug snapshot (op 9).
+    pub fn boot_skip(&self, now: f64) -> Option<f64> {
+        self.boot_skip_t.or_else(|| {
+            let c = self.board.cpu.pw.boot_skip?;
+            (c <= self.drain_limit(now)).then(|| self.event_time(c))
+        })
+    }
+
+    /// RESETAREF4 item 1: before a reset replaces the machine, its first
+    /// bootloader-less watchdog reset at or before cycle `by` (and where the
+    /// board stands) becomes the run's (`boot_skip_t`).
+    fn carry_boot_skip(&mut self, by: u64) {
+        if self.boot_skip_t.is_none() {
+            self.boot_skip_t = self.board.cpu.pw.boot_skip.filter(|&c| c <= by.min(self.board.cpu.cycles)).map(|c| self.event_time(c));
+        }
+    }
+
     /// RESETAREF3 item 2: the last start cycle of a byte whose frame ended
     /// by `off`'s cycle (the frame `usart_cycles_per_char` long).
     fn sent_by(&self, off: f64) -> u64 {
@@ -1141,7 +1173,8 @@ impl BoardHost {
     /// program byte addresses), 6 step (`args` min SP, then the addresses),
     /// 7 resume, 11 reset, each returning true (evaluate again); 8 paused
     /// at (the address, or nothing while running), 9 debug snapshot (pc,
-    /// sp, sreg, cycles, r0..r31), 10 read data (`args` address, length:
+    /// sp, sreg, cycles, r0..r31, then RESETAREF4's `boot_skip` time or
+    /// NaN), 17 the `boot_skip` time (nothing while none), 10 read data (`args` address, length:
     /// the bytes).
     pub fn call(&mut self, now: f64, op: u32, args: &[f64], out: &mut Vec<f64>) -> Result<bool, String> {
         use super::bus::{BusEvent, I2cKind};
@@ -1212,6 +1245,7 @@ impl BoardHost {
                 let cpu = &at.as_ref().unwrap_or(&self.board).cpu;
                 out.extend_from_slice(&[f64::from(cpu.pc as u32 * 2), f64::from(cpu.sp()), f64::from(cpu.sreg()), cpu.cycles as f64]);
                 out.extend(cpu.data[..32].iter().map(|&b| f64::from(b)));
+                out.push(self.boot_skip(now).unwrap_or(f64::NAN));
             }
             10 => {
                 let n = |k: usize| args.get(k).copied().unwrap_or(0.0).max(0.0).min(1e9) as usize;
@@ -1219,9 +1253,11 @@ impl BoardHost {
                 out.extend(at.as_ref().unwrap_or(&self.board).cpu.read_data_range(n(0), n(1)).into_iter().map(f64::from));
             }
             11 => {
+                self.carry_boot_skip(self.cycle_by(now));
                 self.reset(now);
                 return Ok(true);
             }
+            17 => out.extend(self.boot_skip(now)),
             _ => return Err(format!("board call: unknown op {op}")),
         }
         Ok(false)
@@ -1327,6 +1363,11 @@ impl BoardHost {
         if ext {
             fresh.cpu.data[super::sleep::MCUSR] = self.board.cpu.data[super::sleep::MCUSR] | super::boot::EXTRF;
             fresh.cpu.boot_reset();
+            // RESETAREF4 item 1: an external reset with no bootloader
+            // registered starts the sketch directly, at the release.
+            if fresh.cpu.pw.boot_start == 0 && self.boot_skip_t.is_none() {
+                self.boot_skip_t = Some(now);
+            }
         } else if super::boot::POWER_ON_BOOT {
             fresh.cpu.boot_reset();
         }
@@ -1593,6 +1634,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ext_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_skip_t, w); }
         n
     }
 }

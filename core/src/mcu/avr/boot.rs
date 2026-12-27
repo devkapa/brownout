@@ -27,7 +27,8 @@
 //! With an image in the boot section the reset vector is the boot reset
 //! address (`boot_start_of`); with none it is word 0, the sketch's first
 //! instruction, as on an ATmega328P with BOOTRST unprogrammed (and the host
-//! raises the `bootloader_not_run` warning). Watchdog and external resets go
+//! raises the `bootloader_not_run` warning at the first such watchdog or
+//! external reset, RESETAREF4: `BoardHost::boot_skip`). Watchdog and external resets go
 //! through the vector now; power-on and brown-out keep word 0 for the moment
 //! (`POWER_ON_BOOT`, release blocker 68).
 

@@ -13,7 +13,7 @@
  *   avr-bootloader-image.ts) the image's own code runs from the boot section; it flashes D13, waits about a second for
  *   an upload, and its watchdog then resets the chip into the sketch (core/src/mcu/avr/boot_tests.rs times it to the
  *   cycle, the numbers used here). With none the sketch starts at word 0 right after the start-up, as an ATmega328P
- *   with BOOTRST unprogrammed, and the run raises the `bootloader_not_run` warning.
+ *   with BOOTRST unprogrammed, and the release raises the `bootloader_not_run` warning (RESETAREF4: at the reset).
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
@@ -154,7 +154,8 @@ describe("RESETAREF: RESET held low holds the chip in reset (blocker 71)", () =>
       register(kind, null);
       const e = new CoreEngine();
       e.load(resetCircuit(kind));
-      expect(bootWarned(e), "bootloader_not_run").toBe(true);
+      // RESETAREF4: raised at the release (the reset that skipped the bootloader), not at load.
+      expect(bootWarned(e), "no bootloader_not_run before any reset").toBe(false);
       e.advance(0.1);
       expect(loadI(e)).toBeGreaterThan(DRIVEN_A);
       expect(e.setParams([{ componentId: "vr", params: { voltage: 0 } }])).toBe(true);
@@ -167,6 +168,7 @@ describe("RESETAREF: RESET held low holds the chip in reset (blocker 71)", () =>
       expect(loadI(e), "still in the start-up").toBeLessThan(1e-9);
       e.advance(BARE_D12_S + 20e-6);
       expect(loadI(e), "the sketch's first instructions").toBeGreaterThan(DRIVEN_A);
+      expect(bootWarned(e), "bootloader_not_run after the release").toBe(true);
     });
 
     it.skipIf(!AVR_BOOTLOADER_IMAGE)(needsImage(`${kind}: released with the bootloader registered, the image's external-reset path runs, then the sketch (timed against the image)`), () => {
