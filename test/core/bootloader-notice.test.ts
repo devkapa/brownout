@@ -4,7 +4,8 @@
  * sketch directly (BOOTRST unprogrammed, Atmel-42735B-ATmega328/P_Datasheet_Complete-11/2016 Table 31-6 p.349). The
  * warning is raised once per run, at the first such reset's time: a watchdog reset or an external reset's release.
  * A run with no reset raises nothing (power-on runs no bootloader either way, blocker 68); with an image registered
- * nothing is raised. The board's debug snapshot carries the same fact for hosts (`bootloaderSkippedAt`).
+ * nothing is raised. The board's debug snapshot carries the same fact for hosts (`bootloaderSkippedAt`, absent while
+ * there is none).
  * References (closed forms from the datasheet):
  * - Watchdog: WDE set, WDP 0: a system reset 2K (2048) watchdog oscillator cycles later (Table 15-2 p.81) at the
  *   typical 128 kHz (13.7 p.55, 15.8.2 p.76): 2048 x 125 = 256,000 CPU cycles at 16 MHz. After it WDRF holds WDE set
@@ -90,7 +91,7 @@ describe("RESETAREF4 item 1: bootloader_not_run only at a reset that skipped the
       e.advance(0.2);
       expect(loadI(e), "the sketch runs").toBeGreaterThan(DRIVEN_A);
       expect(notices(e), "after 0.2 s").toHaveLength(0);
-      expect(skippedAt(e), "the report: none").toBeNull();
+      expect(skippedAt(e), "the report: none").toBeUndefined();
     });
 
     it(`${kind}, no image: a watchdog-reset sketch raises it once, at the first reset (256,000 cycles after WDE), not at load`, () => {
@@ -101,7 +102,7 @@ describe("RESETAREF4 item 1: bootloader_not_run only at a reset that skipped the
       e.advance(FIRST_WDT_RESET_S - 20e-6);
       expect(loadI(e), "before the reset: D12 driven").toBeGreaterThan(DRIVEN_A);
       expect(e.takeNewWarnings().filter((x) => x.code === "bootloader_not_run"), "before the first reset").toHaveLength(0);
-      expect(skippedAt(e), "the report before the reset").toBeNull();
+      expect(skippedAt(e), "the report before the reset").toBeUndefined();
       e.advance(FIRST_WDT_RESET_S + 20e-6);
       expect(loadI(e), "reset: D12 an input").toBeLessThan(1e-9);
       const first = e.takeNewWarnings().filter((x) => x.code === "bootloader_not_run");
@@ -150,7 +151,7 @@ describe("RESETAREF4 item 1: bootloader_not_run only at a reset that skipped the
         wdt.load(board(kind, WDT_LOOP, false));
         wdt.advance(0.3);
         expect(notices(wdt), "watchdog resets through the image").toHaveLength(0);
-        expect(skippedAt(wdt)).toBeNull();
+        expect(skippedAt(wdt)).toBeUndefined();
         const ext = new CoreEngine();
         ext.load(board(kind, D12_HIGH, true));
         ext.advance(0.1);
@@ -159,7 +160,7 @@ describe("RESETAREF4 item 1: bootloader_not_run only at a reset that skipped the
         ext.setParams([{ componentId: "vr", params: { voltage: 5 } }]);
         ext.advance(0.3);
         expect(notices(ext), "external reset through the image").toHaveLength(0);
-        expect(skippedAt(ext)).toBeNull();
+        expect(skippedAt(ext)).toBeUndefined();
       } finally {
         register(kind, null);
       }

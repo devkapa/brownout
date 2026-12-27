@@ -107,9 +107,9 @@ export interface McuDebugSnapshot {
   cycles: number;
   /**
    * RESETAREF4 (the core only): the time (s) of the run's first watchdog or external reset that ran no bootloader
-   * because none is registered for the board's kind (`getMcuBootloader`), or null while there is none.
+   * because none is registered for the board's kind (`getMcuBootloader`); absent while there is none.
    */
-  bootloaderSkippedAt?: number | null;
+  bootloaderSkippedAt?: number;
 }
 
 /**

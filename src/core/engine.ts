@@ -1245,14 +1245,17 @@ export class CoreEngine implements EngineReadout {
   /**
    * The board's CPU (PC as a byte address, SP, SREG, a copy of r0-r31, cycles); a running board's as it stands.
    * RESETAREF4: with `bootloaderSkippedAt`, the time of the run's first reset that ran no bootloader because none is
-   * registered for the board's kind (`getMcuBootloader`), or null: the host's machine-readable report, raised or not.
+   * registered for the board's kind (`getMcuBootloader`), absent while there is none: the host's machine-readable report,
+   * raised or not.
    */
   mcuDebugSnapshot(componentId: string): McuDebugSnapshot | null {
     const device = this._boardDevices().get(componentId);
     if (device === undefined) return null;
     const v = this._boardCall(device, 9);
     const skipped = v[36];
-    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)), bootloaderSkippedAt: skipped === undefined || Number.isNaN(skipped) ? null : skipped };
+    // Absent while there is none, so the snapshot of a board that never skipped is classic's shape.
+    const report = skipped === undefined || Number.isNaN(skipped) ? {} : { bootloaderSkippedAt: skipped };
+    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)), ...report };
   }
 
   /** A copy of `length` bytes of the board's data space from `address`, cut short at RAMEND. */

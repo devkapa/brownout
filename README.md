@@ -315,7 +315,7 @@ watchdog may then keep resetting, because after a watchdog reset the chip
 holds the watchdog on (WDRF forces WDE, datasheet 15.9.2) and no bootloader is
 there to turn it off. The same fact reaches the host without the warning as
 `bootloaderSkippedAt` in the core's `mcuDebugSnapshot()` (the time of that
-reset, or `null`). A power-on runs no bootloader either way for now.
+reset; absent while there is none). A power-on runs no bootloader either way for now.
 
 An Arduino with firmware but no registered avr8js throws a clear
 install-avr8js error (an explicit "run this" request should not look like a
