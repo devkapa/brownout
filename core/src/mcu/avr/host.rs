@@ -341,6 +341,10 @@ pub struct BoardHost {
     /// (`Power::boot_skip`). `boot_skip` reports it, or the present
     /// machine's.
     boot_skip_t: Option<f64>,
+    /// RESETAREF4 item 2: `carried` for the bus events: those whose frames
+    /// ended by the hold, with their times, not yet handed out when the
+    /// release's new machine replaced the old one.
+    carried_bus: Vec<(f64, super::bus::BusEvent)>,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -363,10 +367,11 @@ impl BoardHost {
     /// cannot be missed. The spare checkpoint is an allocation kept for
     /// reuse, never state (its clone is empty): each side keeps its own.
     pub fn copy_from(&mut self, src: &Self) {
-        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried, boot_skip_t } = src;
+        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried, boot_skip_t, carried_bus } = src;
         self.ext_low = *ext_low;
         self.carried.clone_from(carried);
         self.boot_skip_t = *boot_skip_t;
+        self.carried_bus.clone_from(carried_bus);
         self.ext_held = *ext_held;
         self.held = *held;
         self.board.copy_from(board);
@@ -440,7 +445,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new(), boot_skip_t: None }
+        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new(), boot_skip_t: None, carried_bus: Vec::new() }
     }
 
     /// A board powered from `start` (it is checked at the first `service`),
@@ -650,6 +655,9 @@ impl BoardHost {
                 // RESETAREF3 item 2: the bytes sent by the hold outlive the
                 // old machine; the rest it never sent.
                 let kept = self.serial_take_to(self.sent_by(off));
+                // RESETAREF4 item 2: and the bus events of those frames.
+                let off_cycle = self.cycle_by(off).min(self.board.cpu.cycles);
+                let kept_bus = self.bus_take_to(off_cycle, Some(off_cycle));
                 // RESETAREF4 item 1: the old machine's first bootloader-less
                 // watchdog reset outlives it if it came by the hold.
                 self.carry_boot_skip(self.cycle_by(off));
@@ -663,6 +671,7 @@ impl BoardHost {
                 let load_power_up = self.lead == 0 && self.pending.is_none() && self.board.cpu.cycles == 0 && off <= self.origin_time;
                 self.reset(now);
                 self.carried.extend(kept);
+                self.carried_bus.extend(kept_bus);
                 if load_power_up {
                     self.lead = 0;
                 }
@@ -1265,15 +1274,37 @@ impl BoardHost {
 
     /// W4AVR-24, `ArduinoMcu.drainBusEvents`: the bus events whose time has
     /// come at `now`, each with its start time, and the board's dropped count.
+    ///
+    /// RESETAREF4 item 2: held in reset or unpowered since `off`, as the
+    /// serial bytes (`serial_take`): a UART frame the program sent that had
+    /// not ended by the hold was cut (TxD tri-stated, Atmel-42735B 15.1 p.72,
+    /// 24.7 p.231) and is never handed out; one that had ended is, however
+    /// late the host drains (`carried_bus` past the release).
     pub fn bus_take(&mut self, now: f64) -> (Vec<(f64, super::bus::BusEvent)>, u64) {
-        let limit = self.drain_limit(now);
+        let (limit, cut) = match self.off_since {
+            Some(off) if off <= now => {
+                let off_cycle = self.cycle_by(off).min(self.board.cpu.cycles);
+                (off_cycle, Some(off_cycle))
+            }
+            _ => (self.drain_limit(now), None),
+        };
+        let mut out = std::mem::take(&mut self.carried_bus);
+        out.extend(self.bus_take_to(limit, cut));
+        (out, self.board.cpu.bus_dropped())
+    }
+
+    /// The bus events starting at or before `limit`, past the marks, less
+    /// the program's UART frames still on the wire at cycle `cut`.
+    fn bus_take_to(&mut self, limit: u64, cut: Option<u64>) -> Vec<(f64, super::bus::BusEvent)> {
+        use super::bus::BusEvent;
         let mark = self.bus_mark;
         let mut out = Vec::new();
         let n = self.board.cpu.p.bus.events.iter().take_while(|e| e.cycle() <= limit).count();
         let taken: Vec<_> = self.board.cpu.p.bus.events.drain(..n).collect();
         let mut at = MarkCount::new(mark, self.bus_at_mark, limit);
         for e in taken {
-            if at.due(e.cycle()) {
+            let cut_short = matches!(e, BusEvent::Uart { tx: true, cycle, cycles, .. } if cut.is_some_and(|c| cycle + cycles.max(0) as u64 > c));
+            if at.due(e.cycle()) && !cut_short {
                 out.push((self.event_time(e.cycle()), e));
             }
         }
@@ -1284,7 +1315,7 @@ impl BoardHost {
         let keep = self.checkpoint.as_ref().map_or(self.bus_mark, |cp| cp.board.cpu.cycles.min(self.bus_mark));
         let old = self.spans.iter().enumerate().take_while(|&(k, _)| self.spans.get(k + 1).map_or(self.origin_cycle, |n| n.0) <= keep).count();
         self.spans.drain(..old);
-        (out, self.board.cpu.bus_dropped())
+        out
     }
 
     /// W4AVR-28: a running board that has run past `now`, as it stood at
@@ -1635,6 +1666,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_skip_t, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried_bus, w); }
         n
     }
 }
