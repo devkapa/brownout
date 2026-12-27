@@ -149,3 +149,76 @@ describe("RESETAREF3 item 1: an RC on RESET holds and releases the chip at its c
     expect(loadI(e), "the sketch, a start-up after the VIH crossing").toBeGreaterThan(DRIVEN_A);
   });
 });
+
+describe("RESETAREF3 item 2: no byte the chip had not finished sending at the hold reaches the host", () => {
+  /** SERIAL_COUNT with RESET on `vr`; held and released once, so the sketch's cycle 0 is `t0`. */
+  function printing(): { e: CoreEngine; t0: number } {
+    const e = new CoreEngine();
+    e.load(board(SERIAL_COUNT, [part("vr", "voltage_source", ["pos", "neg"], { voltage: 5 })], [w("vr", "pos", "U1", "reset"), w("vr", "neg", "vcc", "neg")]));
+    e.advance(0.01);
+    e.setParams([{ componentId: "vr", params: { voltage: 0 } }]);
+    e.advance(0.02);
+    e.drainSerialOutput();
+    e.setParams([{ componentId: "vr", params: { voltage: 5 } }]);
+    return { e, t0: 0.02 + START_UP_S };
+  }
+  /**
+   * The hold instant: half-way through byte 1000's frame, its start taken from an identical run with no reset (the
+   * board's UART traffic, `drainMcuBusEvents`, each byte's start `t` and its frame `cycles`: 160, 8N1 at UBRR0 = 0).
+   * The sketch's polling makes the gaps 160-166 cycles, so the start is read, not counted. Bytes 0..999 have ended
+   * by then; byte 1000 is cut.
+   */
+  const N = 1000;
+  const holdAt = (t0: number): number => {
+    const { e } = printing();
+    e.advance(t0 + 0.0101);
+    const tx = (e.drainMcuBusEvents()["U1"] ?? []).filter((x) => x.bus === "uart");
+    const cut = tx[N] as unknown as { t: number; cycles: number };
+    const last = tx[N - 1] as unknown as { t: number; cycles: number };
+    expect(cut.cycles).toBe(FRAME_CYCLES);
+    expect(last.t + FRAME_CYCLES / CLOCK_HZ).toBeLessThan(cut.t + FRAME_CYCLES / 2 / CLOCK_HZ);
+    return cut.t + FRAME_CYCLES / 2 / CLOCK_HZ;
+  };
+  const expected = Array.from({ length: N }, (_, k) => String.fromCharCode(k & 0xff)).join("");
+  const drained = (e: CoreEngine): string => e.drainSerialOutput()["U1"] ?? "";
+
+  it("RESET low mid-frame, drained while held: exactly the bytes whose frames ended by then; none after the release", () => {
+    const { e, t0 } = printing();
+    const hold = holdAt(t0);
+    e.advance(hold);
+    e.setParams([{ componentId: "vr", params: { voltage: 0 } }]);
+    e.advance(hold + 1e-3);
+    const out = drained(e);
+    expect(out.length, "bytes delivered").toBe(N);
+    expect(out === expected, "0, 1, ... 999 (mod 256)").toBe(true);
+    e.setParams([{ componentId: "vr", params: { voltage: 5 } }]);
+    e.advance(hold + 2e-3);
+    expect(drained(e), "nothing past the hold, after the release").toBe("");
+  });
+
+  it("RESET low mid-frame, drained only after the release: the bytes sent before the hold still arrive", () => {
+    const { e, t0 } = printing();
+    const hold = holdAt(t0);
+    e.advance(hold);
+    e.setParams([{ componentId: "vr", params: { voltage: 0 } }]);
+    e.advance(hold + 1e-3);
+    e.setParams([{ componentId: "vr", params: { voltage: 5 } }]);
+    e.advance(hold + 2e-3);
+    const out = drained(e);
+    expect(out.length, "bytes delivered").toBe(N);
+    expect(out === expected, "0, 1, ... 999 (mod 256)").toBe(true);
+  });
+
+  it("a brown-out mid-frame (VCC to 2 V, under VBOT-): the same bytes, the cut one dropped", () => {
+    const { e, t0 } = printing();
+    const hold = holdAt(t0);
+    e.advance(hold);
+    e.setParams([{ componentId: "vcc", params: { voltage: 2 } }]);
+    e.advance(hold + 1e-3);
+    e.setParams([{ componentId: "vcc", params: { voltage: 5 } }]);
+    e.advance(hold + 2e-3);
+    const out = drained(e);
+    expect(out.length, "bytes delivered").toBe(N);
+    expect(out === expected, "0, 1, ... 999 (mod 256)").toBe(true);
+  });
+});

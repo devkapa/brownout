@@ -331,6 +331,10 @@ pub struct BoardHost {
     ext_low: bool,
     ext_held: bool,
     held: bool,
+    /// RESETAREF3 item 2: bytes whose frames ended by a hold (RESET low or a
+    /// brown-out) not yet handed out when the release's new machine replaced
+    /// the old one; the next `serial_take` hands them out first.
+    carried: Vec<u8>,
 }
 
 /// The storage behind `BoardHost.spare`. It holds no state the host reads,
@@ -353,8 +357,9 @@ impl BoardHost {
     /// cannot be missed. The spare checkpoint is an allocation kept for
     /// reuse, never state (its clone is empty): each side keeps its own.
     pub fn copy_from(&mut self, src: &Self) {
-        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held } = src;
+        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried } = src;
         self.ext_low = *ext_low;
+        self.carried.clone_from(carried);
         self.ext_held = *ext_held;
         self.held = *held;
         self.board.copy_from(board);
@@ -428,7 +433,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false }
+        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new() }
     }
 
     /// A board powered from `start` (it is checked at the first `service`),
@@ -635,6 +640,9 @@ impl BoardHost {
             // powered at the same instant; classic, which judges the solved
             // step, sees no outage there.
             if off < now {
+                // RESETAREF3 item 2: the bytes sent by the hold outlive the
+                // old machine; the rest it never sent.
+                let kept = self.serial_take_to(self.sent_by(off));
                 // DECAP1: under the `AVR_RUNNING` seed (`new`: no lead) a
                 // board unpowered from the load on and never run since (a
                 // decoupling capacitor on its supply starts at 0 V) is
@@ -644,6 +652,7 @@ impl BoardHost {
                 // other outage, and every booting board, waits it out.
                 let load_power_up = self.lead == 0 && self.pending.is_none() && self.board.cpu.cycles == 0 && off <= self.origin_time;
                 self.reset(now);
+                self.carried.extend(kept);
                 if load_power_up {
                     self.lead = 0;
                 }
@@ -1075,8 +1084,33 @@ impl BoardHost {
     /// W4AVR-24, `ArduinoMcu.drainSerialOutput`: the bytes the sketch sent
     /// whose time has come at `now`, oldest first. A board that ran ahead
     /// keeps the later ones for a later call.
+    ///
+    /// RESETAREF3 item 2: held in reset or unpowered since `off`, only the
+    /// bytes whose frames ended by then (`sent_by`): "The I/O ports of the
+    /// AVR are immediately reset to their initial state when a reset source
+    /// goes active" (Atmel-42735B 15.1 p.72), so the transmitter loses the
+    /// TxD pin it overrides (24.7 p.231) mid-frame, the tri-stated pin (the
+    /// hold's `shown`) leaving the frame cut short of its stop bit; that
+    /// byte, and any the board ran ahead to past the hold, was never sent.
     pub fn serial_take(&mut self, now: f64) -> Vec<u8> {
-        let limit = self.drain_limit(now);
+        let limit = match self.off_since {
+            Some(off) if off <= now => self.sent_by(off),
+            _ => self.drain_limit(now),
+        };
+        let mut out = std::mem::take(&mut self.carried);
+        out.extend(self.serial_take_to(limit));
+        out
+    }
+
+    /// RESETAREF3 item 2: the last start cycle of a byte whose frame ended
+    /// by `off`'s cycle (the frame `usart_cycles_per_char` long).
+    fn sent_by(&self, off: f64) -> u64 {
+        let frame = self.board.cpu.usart_cycles_per_char().max(0) as u64;
+        self.cycle_by(off).min(self.board.cpu.cycles).saturating_sub(frame)
+    }
+
+    /// The bytes whose start cycle is at or before `limit`, past the marks.
+    fn serial_take_to(&mut self, limit: u64) -> Vec<u8> {
         let mark = self.serial_mark;
         let Some(u) = self.board.cpu.p.usart.as_mut() else { return Vec::new() };
         let mut out = Vec::new();
@@ -1558,6 +1592,7 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ext_low, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ext_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried, w); }
         n
     }
 }

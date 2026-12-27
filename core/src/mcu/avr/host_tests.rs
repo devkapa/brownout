@@ -771,7 +771,14 @@ fn a_drain_while_unpowered_hands_out_nothing_past_the_power_loss() {
     assert!(want > 10, "the sketch prints before the power loss: {want}");
     assert!(events.iter().all(|(t, _)| *t <= off), "an event dated past the power loss: {:?}", events.last().map(|e| e.0));
     assert_eq!(events.len(), want);
-    assert_eq!(bytes.len(), want, "one byte per UART event");
+    // RESETAREF3 item 2: a byte reaches the host only if its frame ended by
+    // the power loss (a frame the loss cuts was never sent whole).
+    assert_eq!(bytes.len(), sent_by(&plain, (off * CLOCK_HZ) as u64), "one byte per UART frame ended by the power loss");
+}
+
+/// RESETAREF3 item 2: the UART frames `board` sent that ended by `cycle`.
+fn sent_by(board: &AvrBoard, cycle: u64) -> usize {
+    board.cpu.p.bus.events.iter().filter(|e| matches!(e, super::bus::BusEvent::Uart { tx: true, cycle: c, cycles, .. } if c + *cycles as u64 <= cycle)).count()
 }
 
 /// W4AVR-46, R176 (EDGEIC6; was: the events held over an outage came out
@@ -802,7 +809,12 @@ fn events_before_an_outage_keep_their_times_and_the_sketch_prints_anew_after_it(
     want.extend(plain_times(end - boot).into_iter().map(|t| t + boot));
     assert!(before > 10 && want.len() > before + 10, "{before} then {}", want.len());
     assert_eq!(events.len(), want.len());
-    assert_eq!(bytes.len(), want.len());
+    // RESETAREF3 item 2: the frame the power loss cut is no byte.
+    let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
+    while plain.advance((off * CLOCK_HZ) as u64, false) != Stop::Deadline {}
+    let cut = before - sent_by(&plain, (off * CLOCK_HZ) as u64);
+    assert_eq!(cut, 1, "the power loss falls inside a frame");
+    assert_eq!(bytes.len(), want.len() - cut);
     for ((g, _), w) in events.iter().zip(&want) {
         assert!((g - w).abs() < 1e-9, "{g} vs {w}");
     }
