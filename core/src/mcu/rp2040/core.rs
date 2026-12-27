@@ -28,6 +28,24 @@ pub const SYSM_CONTROL: u32 = 20;
 
 const LOWEST_PRIORITY: i32 = 4;
 pub const SCR_SLEEPONEXIT: u32 = 1 << 1;
+
+/// PICOEXC (blocker 70): Cortex-M0+ exception entry, 15 cycles from the pend
+/// to the handler's first instruction. "The worst case interrupt latency,
+/// for the highest priority active interrupt in a zero wait-state system
+/// not using jitter suppression, is 15 cycles": ARM Cortex-M0+ TRM DDI 0484C
+/// (ID011713) 3.6.1 p.3-10, the same sentence in the RP2040 Datasheet
+/// 2.4.3.6.1 p.75. RP2040 SRAM and the AHB-Lite fabric are zero-wait (DS
+/// 2.6.2 p.123, 2.1 p.15) and the model charges no wait states anywhere, so
+/// the figure is charged as written: it is the worst case (no source gives
+/// a typical figure or the conditions under which it is less). Charged on
+/// every entry, the WFI/WFE wake included, except a tail-chain (an entry
+/// right after an exception return) and a late arrival (an entry before the
+/// previous entry's handler ran an instruction): no ARM or Raspberry Pi
+/// document read gives a cycle figure for exception return, tail-chaining or
+/// late arrival on the M0+, so those stay at 0 (ship-logs/picoexc/NOTES.md).
+pub const ENTRY_CYCLES: u32 = 15;
+const EXC_CHAIN_RETURNED: u8 = 1;
+const EXC_CHAIN_ENTERED: u8 = 2;
 pub const SCR_SEVONPEND: u32 = 1 << 4;
 /// `IRQ.RTC`: interrupts above it are software-only and clear on entry.
 pub const MAX_HARDWARE_IRQ: u32 = 25;
@@ -52,6 +70,17 @@ pub struct Cpu {
     /// SLEEP4: M0PLUS SCR (Table 109 p.90): SEVONPEND (bit 4), SLEEPDEEP (2),
     /// SLEEPONEXIT (1). The reference has no SCR.
     pub scr: u32,
+    /// PICOEXC (blocker 70): an exception entry still to be charged, as the
+    /// clock time (ns) its request became able to preempt. The next
+    /// `execute_instruction` spends what is left of [`ENTRY_CYCLES`] since
+    /// then as a step of its own, before the handler's first instruction.
+    pub entry_since: Option<f64>,
+    /// PICOEXC: what the core did last at the exception level, for the
+    /// entries that are not charged [`ENTRY_CYCLES`]: `EXC_CHAIN_RETURNED`
+    /// (an exception return, so an entry now is a tail-chain) or
+    /// `EXC_CHAIN_ENTERED` (an entry whose handler has not run an instruction
+    /// yet, so an entry now is a late arrival); 0 once an instruction runs.
+    pub exc_chain: u8,
     pub n: bool,
     pub z: bool,
     pub c: bool,
@@ -95,6 +124,8 @@ impl Cpu {
             waiting: false,
             wfe_wait: false,
             scr: 0,
+            entry_since: None,
+            exc_chain: 0,
             n: false,
             z: false,
             c: false,
@@ -361,6 +392,15 @@ impl Rp2040 {
         self.cpu.ipsr = exception_number;
         self.cpu.switch_stack(false);
         self.cpu.event_registered = true;
+        // PICOEXC: the entry's cycles (ENTRY_CYCLES), not for a tail-chain or
+        // a late arrival (no sourced figure: 0).
+        if self.cpu.exc_chain == 0 {
+            // A request with no noted time (an instruction's own, or one an
+            // instruction unmasked) became able to preempt just now.
+            let noted = self.requests.iter().find(|r| r.0 == exception_number);
+            self.cpu.entry_since = Some(noted.map_or(self.clock.nanos, |r| r.1));
+        }
+        self.cpu.exc_chain = EXC_CHAIN_ENTERED;
         let vector = self.cpu.vtor.wrapping_add(exception_number.wrapping_mul(4));
         self.cpu.r[PC] = self.read_u32(vector);
     }
@@ -409,6 +449,7 @@ impl Rp2040 {
         self.cpu.ipsr = if force_thread { 0 } else { psr & 0x3f };
         self.cpu.interrupts_updated = true;
         self.cpu.event_registered = true;
+        self.cpu.exc_chain = EXC_CHAIN_RETURNED;
         // SLEEP4: SCR.SLEEPONEXIT (2.4.5.1.2 p.77, Table 109 p.90): a return
         // from Handler to Thread mode enters sleep as a WFI does. Modelled as
         // the return completing, then the wait (the hardware may skip the
@@ -418,6 +459,8 @@ impl Rp2040 {
         if !self.cpu.handler_mode && self.cpu.scr & SCR_SLEEPONEXIT != 0 && !self.preempts_ignoring_primask() {
             self.cpu.waiting = true;
             self.cpu.wfe_wait = false;
+            // PICOEXC: the wake from this sleep is an entry, not a tail-chain.
+            self.cpu.exc_chain = 0;
         }
     }
 
@@ -427,9 +470,28 @@ impl Rp2040 {
         if value && self.cpu.pending_interrupts & bit == 0 {
             self.cpu.pending_interrupts |= bit;
             self.cpu.interrupts_updated = true;
+            self.note_request(16 + (irq & 31));
             self.exception_pended();
         } else if !value {
             self.cpu.pending_interrupts &= !bit;
+        }
+    }
+
+    /// PICOEXC: records when the request for `exception_number` was raised,
+    /// if it can preempt as of then: PRIMASK clear, enabled, and above the
+    /// execution priority, both now and before the instruction in progress.
+    /// One it cannot is timed from the boundary it becomes able to preempt at.
+    pub(crate) fn note_request(&mut self, exception_number: u32) {
+        let cpu = &self.cpu;
+        let able = |pm: bool, ipsr: u32, enabled: u32| {
+            !pm && (exception_number < 16 || enabled & (1u32 << (exception_number - 16)) != 0)
+                && cpu.exception_priority(exception_number) < cpu.exception_priority(ipsr)
+        };
+        let (pm, ipsr, enabled) = self.before_instruction;
+        if able(cpu.pm, cpu.ipsr, cpu.enabled_interrupts) && able(pm, ipsr, enabled) {
+            let at = self.raise_nanos.unwrap_or(self.clock.nanos);
+            self.requests.retain(|r| r.0 != exception_number);
+            self.requests.push((exception_number, at));
         }
     }
 
@@ -595,6 +657,22 @@ impl Rp2040 {
         if self.cpu.interrupts_updated && self.check_for_interrupts() {
             self.cpu.waiting = false;
         }
+        // PICOEXC: an exception entry's cycles elapse as a step of their own,
+        // before the handler's first instruction runs (that instruction's
+        // effects, a pin toggle, land ENTRY_CYCLES after the entry began).
+        // What is left of ENTRY_CYCLES since the request: the rest of the
+        // instruction then in progress counts towards it.
+        if let Some(since) = self.cpu.entry_since.take() {
+            let elapsed = (self.clock.nanos - since) / super::CYCLE_NANOS;
+            let stall = (ENTRY_CYCLES as f64 - elapsed + 1e-6).floor().max(0.0) as u32;
+            if stall != 0 {
+                self.cpu.cycles += stall as u64;
+                return stall;
+            }
+        }
+        self.cpu.exc_chain = 0;
+        self.before_instruction = (self.cpu.pm, self.cpu.ipsr, self.cpu.enabled_interrupts);
+        self.instruction_nanos = self.clock.nanos;
         let opcode_pc = self.cpu.r[PC] & !1;
         let opcode = self.read_u16(opcode_pc);
         let wide = opcode >> 12 == 0b1111 || opcode >> 11 == 0b11101;
@@ -1287,6 +1365,9 @@ impl Rp2040 {
             self.warnings += 1;
         }
         self.cpu.cycles += delta as u64;
+        // An instruction's own requests take effect at its completion, the
+        // next boundary: only those raised as the clock moves are timed.
+        self.requests.clear();
         delta
     }
 }
@@ -1304,6 +1385,8 @@ impl crate::snapshot::HeapBytes for Cpu {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.waiting, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wfe_wait, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scr, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.entry_since, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.exc_chain, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.n, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.z, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.c, w); }

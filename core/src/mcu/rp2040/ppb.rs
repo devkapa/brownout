@@ -2,7 +2,7 @@
 //! SysTick, ported from rp2040js 1.3.3 (MIT): `src/peripherals/ppb.ts`.
 
 use super::clock::{AlarmId, PeriodicAlarm, Timer32, TimerMode};
-use super::core::MAX_HARDWARE_IRQ;
+use super::core::{EXC_SYSTICK, MAX_HARDWARE_IRQ};
 use super::Rp2040;
 
 pub const CPUID: u32 = 0xd00;
@@ -109,6 +109,7 @@ impl Rp2040 {
         if self.ppb.systick_int_enable {
             self.cpu.pending_systick = true;
             self.cpu.interrupts_updated = true;
+            self.note_request(EXC_SYSTICK);
             // SLEEP4: the SysTick exception wakes a WFI or WFE as any
             // exception does (datasheet 2.4.2.8.2-3 p.70-71); the reference
             // left the core waiting (`tests.rs` systick_wakes_wfi).

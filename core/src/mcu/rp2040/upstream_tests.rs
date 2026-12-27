@@ -150,6 +150,12 @@ fn put(m: &mut Rp2040, addr: u32, op: u32) {
 fn step(m: &mut Rp2040) {
     m.execute_instruction();
 }
+/// PICOEXC (blocker 70), a divergence from rp2040js by design: an exception
+/// entry's 15 cycles (Cortex-M0+ TRM DDI 0484C 3.6.1 p.3-10) are a step of
+/// their own, before the handler's first instruction.
+fn entry_step(m: &mut Rp2040) {
+    assert_eq!(m.execute_instruction(), super::core::ENTRY_CYCLES);
+}
 fn nzcv(m: &Rp2040) -> (bool, bool, bool, bool) {
     (m.cpu.n, m.cpu.z, m.cpu.c, m.cpu.v)
 }
@@ -807,6 +813,7 @@ fn svc_raises_svcall() {
     m.write_u16(SVCALL_HANDLER, movs(R0, 0x55));
     step(&mut m);
     assert!(m.cpu.pending_svcall);
+    entry_step(&mut m);
     step(&mut m);
     assert!(!m.cpu.pending_svcall);
     assert_eq!((m.cpu.pc(), r(&m, R0)), (SVCALL_HANDLER + 2, 0x55));
@@ -857,6 +864,7 @@ fn executes_an_exception_handler_and_returns() {
     m.write_u32(0x1000_0000 + 17 * 4, INT1_HANDLER);
     m.write_u16(INT1_HANDLER, movs(R0, 0x55));
     m.write_u16(INT1_HANDLER + 2, bx(LR));
+    entry_step(&mut m);
     step(&mut m);
     assert_eq!((m.cpu.ipsr, m.cpu.pc(), r(&m, R0)), (17, INT1_HANDLER + 2, 0x55));
     step(&mut m);
@@ -876,6 +884,7 @@ fn returns_from_an_exception_with_pop_pc() {
     m.write_u16(INT1_HANDLER, push(true, 0b0111_0000));
     m.write_u16(INT1_HANDLER + 2, movs(R4, 42));
     m.write_u16(INT1_HANDLER + 4, pop(true, 0b0111_0000));
+    entry_step(&mut m);
     step(&mut m);
     assert_eq!((m.cpu.ipsr, m.cpu.pc()), (17, INT1_HANDLER + 2));
     step(&mut m);
