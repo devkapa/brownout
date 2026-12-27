@@ -1192,11 +1192,14 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     // capacitor's charge (`adc.rs`).
     let aref = board_chip_pin(ic, 0).map(|p| (voltages[p.node] - v_gnd).clamp(0.0, vs));
     state.host.set_adc_reference(vs, aref);
-    // RESETAREF (blocker 71): RESET read at the board's own pin level, 0.6
-    // of its supply, inside the datasheet's VRST band (0.2-0.9 VCC, Table
-    // 32-7 p.370); unwired, its pull-up holds it high.
+    // RESETAREF3 item 3 (blocker 71): RESET read through its own input's
+    // typical thresholds with their hysteresis (`reset_thresholds`): a low
+    // RESET reads high again only above VIH, a high one low only below VIL;
+    // unwired, its pull-up holds it high.
     if let Some(p) = board_chip_pin(ic, 1) {
-        state.host.set_external_reset(voltages[p.node] - v_gnd < vth);
+        let (vil, vih) = reset_thresholds(vs);
+        let v = voltages[p.node] - v_gnd;
+        state.host.set_external_reset(if state.host.external_reset() { v < vih } else { v < vil });
     }
     state.host.service_bod(now, power.powered, released, level, adc);
     let part_next = if state.buses.is_empty() { None } else { switch_part_loads(state, now, live, out) };
@@ -2083,6 +2086,45 @@ const AREF_RREF_OHMS: f64 = 50e3;
 /// kohm (Table 32-2 p.366, "Reset Pull-up Resistor").
 #[cfg(feature = "avr")]
 const RESET_PULLUP_OHMS: f64 = 5.0 / 108e-6;
+
+/// RESETAREF3 item 3: the RESET input's typical thresholds against VCC,
+/// 25 C, read off Atmel-42735B Figure 34-28 (VIH, "Reset Input Threshold
+/// Voltage vs. VCC", read as '1') and Figure 34-29 (VIL, read as '0'), both
+/// p.418, at the grid's VCC columns: +-0.02 V at 4.0-5.5 V (the four
+/// temperature curves overlap there), +-0.03 V below (the 25 C curve picked
+/// as the one whose VIH - VIL matches Figure 34-30's 25 C hysteresis).
+/// Columns: VCC, VIL, VIH.
+#[cfg(feature = "avr")]
+const RESET_THRESHOLDS: [(f64, f64, f64); 9] = [
+    (1.8, 0.77, 1.18),
+    (2.0, 0.86, 1.23),
+    (2.5, 1.07, 1.35),
+    (3.0, 1.28, 1.45),
+    (3.5, 1.49, 1.57),
+    (4.0, 1.70, 1.79),
+    (4.5, 1.91, 1.99),
+    (5.0, 2.12, 2.20),
+    (5.5, 2.33, 2.41),
+];
+
+/// RESETAREF3 item 3: RESET's (VIL, VIH) above the board's GND at supply
+/// `vs`, linear between Figure 34-28/29's columns and in proportion to `vs`
+/// past either end (the figures stop at 1.8 and 5.5 V).
+#[cfg(feature = "avr")]
+pub(crate) fn reset_thresholds(vs: f64) -> (f64, f64) {
+    let t = &RESET_THRESHOLDS;
+    let (first, last) = (t[0], t[t.len() - 1]);
+    if vs <= first.0 {
+        return (first.1 * vs / first.0, first.2 * vs / first.0);
+    }
+    if vs >= last.0 {
+        return (last.1 * vs / last.0, last.2 * vs / last.0);
+    }
+    let k = t.iter().position(|r| r.0 >= vs).unwrap_or(t.len() - 1).max(1);
+    let (a, b) = (t[k - 1], t[k]);
+    let f = (vs - a.0) / (b.0 - a.0);
+    (a.1 + f * (b.1 - a.1), a.2 + f * (b.2 - a.2))
+}
 
 fn datum_pullup(ic: &IcRecord, pin: usize) -> bool {
     ic.logic[pin].node == 0 && ic.gnd.node == 0 && ic.vcc.node != 0

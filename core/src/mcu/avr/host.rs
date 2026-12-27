@@ -553,6 +553,12 @@ impl BoardHost {
         self.ext_low = low;
     }
 
+    /// RESETAREF3: the RESET level last given (`set_external_reset`): the
+    /// input's hysteresis reads from it.
+    pub fn external_reset(&self) -> bool {
+        self.ext_low
+    }
+
     /// The time of the next stop, the device timer to schedule; `None` while
     /// unpowered.
     pub fn next_time(&self) -> Option<f64> {
