@@ -75,7 +75,7 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
-import type { McuBusEvent, McuDebugSnapshot, PinDriveState } from "../sim/engine/mcu.js";
+import type { McuBusEvent, McuDebugSnapshot, McuResetCause, PinDriveState } from "../sim/engine/mcu.js";
 import { BOARD_KINDS, MCU_BOARD_KINDS, PICO_LOGIC_PINS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
@@ -1230,9 +1230,14 @@ export class CoreEngine implements EngineReadout {
     this._boardInput(componentId, 7);
   }
 
-  /** Reset (restart) the board: its clock boots at the engine's time. */
-  resetArduino(componentId: string): void {
-    this._boardInput(componentId, 11);
+  /**
+   * Reset (restart) the board: its clock boots at the engine's time. `cause` (`McuResetCause`) makes it the reset of an
+   * Uno's or Nano's button or upload, which runs the registered bootloader; without one, or with no image registered,
+   * the sketch starts at address 0 with MCUSR 0. Boards other than the Uno and Nano are not affected by it.
+   */
+  resetArduino(componentId: string, cause?: McuResetCause): void {
+    const code = cause === "button" ? 1 : cause === "upload" ? 2 : undefined;
+    this._boardInput(componentId, 11, code === undefined ? undefined : Float64Array.of(code));
   }
 
   /** Paused boards, keyed by component id, with the address each is paused at; {} while all run. */

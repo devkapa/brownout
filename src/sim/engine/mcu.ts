@@ -85,6 +85,9 @@ export function getMcuBootloader(kind: string): Uint8Array | undefined {
   return _bootloaderByKind.get(kind);
 }
 
+/** RESETCAUSE: why `resetArduino` resets a board: its reset button, or the upload of a new program. */
+export type McuResetCause = "button" | "upload";
+
 /**
  * Program image loaded into a core. Arduino boards run a compiled Intel HEX
  * (`hex`); MicroPython boards (Pico) will run source (`script`). Only the

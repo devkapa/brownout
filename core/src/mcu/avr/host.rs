@@ -1299,8 +1299,13 @@ impl BoardHost {
                 out.extend(at.as_ref().unwrap_or(&self.board).cpu.read_data_range(n(0), n(1)).into_iter().map(f64::from));
             }
             11 => {
-                self.carry_boot_skip(self.cycle_by(now));
-                self.reset(now, 0);
+                match args.first() {
+                    Some(&c) if c == 1.0 || c == 2.0 => self.caused_reset(now, c == 2.0),
+                    _ => {
+                        self.carry_boot_skip(self.cycle_by(now));
+                        self.reset(now, 0);
+                    }
+                }
                 return Ok(true);
             }
             17 => out.extend(self.boot_skip(now)),
@@ -1472,6 +1477,44 @@ impl BoardHost {
         if self.off_since.is_some() {
             self.off_since = Some(now);
         }
+    }
+
+    /// RESETCAUSE (op 11 with a cause): the reset a real board's button
+    /// (`upload` false) or an upload makes. With a bootloader registered, on
+    /// a powered board not held in reset, the chip starts at its reset vector
+    /// after the start-up: a button as an external reset released (MCUSR
+    /// gains EXTRF, 15.9.1 p.79), an upload as the watchdog reset the
+    /// bootloader ends it with (WDRF, WDE forced on, 15.9.2 p.81). What was
+    /// sent by `now` is kept, as across a RESET hold. Otherwise the reset is
+    /// the one without a cause; with no bootloader it also counts as a reset
+    /// that ran none (`boot_skip`), which the one without a cause does not.
+    fn caused_reset(&mut self, now: f64, upload: bool) {
+        let image = self.board.cpu.pw.boot_start != 0;
+        let running = self.off_since.is_none();
+        if !(image && running) {
+            self.carry_boot_skip(self.cycle_by(now));
+            self.reset(now, 0);
+            if !image && running && self.boot_skip_t.is_none() {
+                self.boot_skip_t = Some(now);
+            }
+            return;
+        }
+        self.rewind_to(self.cycle_near(now), 0);
+        let kept = self.sent_by(now).map_or_else(Vec::new, |limit| self.serial_take_to(limit));
+        let off_cycle = self.cycle_by(now).min(self.board.cpu.cycles);
+        let kept_bus = self.bus_take_to(off_cycle, Some(off_cycle));
+        let flag = if upload { super::sleep::WDRF } else { super::boot::EXTRF };
+        let mcusr = self.board.cpu.data[super::sleep::MCUSR] | flag;
+        self.reset(now, 0);
+        self.carried.extend(kept);
+        self.carried_bus.extend(kept_bus);
+        let cpu = &mut self.board.cpu;
+        cpu.data[super::sleep::MCUSR] = mcusr;
+        if upload {
+            cpu.data[super::sleep::WDTCSR] = super::sleep::WDE;
+            cpu.wdt_schedule();
+        }
+        cpu.boot_reset();
     }
 
     /// W4AVR-24, `ArduinoMcu.writeSerialInput`: `bytes` queue on the
