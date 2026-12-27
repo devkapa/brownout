@@ -75,7 +75,7 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
-import type { McuBusEvent, McuDebugSnapshot, PinDriveState } from "../sim/engine/mcu.js";
+import type { McuBusEvent, McuDebugSnapshot, McuResetCause, PinDriveState } from "../sim/engine/mcu.js";
 import { BOARD_KINDS, MCU_BOARD_KINDS, PICO_LOGIC_PINS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
@@ -1230,9 +1230,14 @@ export class CoreEngine implements EngineReadout {
     this._boardInput(componentId, 7);
   }
 
-  /** Reset (restart) the board: its clock boots at the engine's time. */
-  resetArduino(componentId: string): void {
-    this._boardInput(componentId, 11);
+  /**
+   * Reset (restart) the board: its clock boots at the engine's time. `cause` (`McuResetCause`) makes it the reset of an
+   * Uno's or Nano's button or upload, which runs the registered bootloader; without one, or with no image registered,
+   * the sketch starts at address 0 with MCUSR 0. Boards other than the Uno and Nano are not affected by it.
+   */
+  resetArduino(componentId: string, cause?: McuResetCause): void {
+    const code = cause === "button" ? 1 : cause === "upload" ? 2 : undefined;
+    this._boardInput(componentId, 11, code === undefined ? undefined : Float64Array.of(code));
   }
 
   /** Paused boards, keyed by component id, with the address each is paused at; {} while all run. */
@@ -1259,6 +1264,16 @@ export class CoreEngine implements EngineReadout {
     // Absent while there is none, so the snapshot of a board that never skipped is classic's shape.
     const report = skipped === undefined || Number.isNaN(skipped) ? {} : { bootloaderSkippedAt: skipped };
     return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)), ...report };
+  }
+
+  /**
+   * BOOTPOR: the engine time of the run's first power-on or brown-out reset that ran no bootloader because none is
+   * registered for the board's kind (`getMcuBootloader`), absent while there is none. Raises no warning, and is apart
+   * from `mcuDebugSnapshot` so a snapshot keeps classic's shape.
+   */
+  mcuPowerOnBootloaderSkippedAt(componentId: string): number | undefined {
+    const device = this._boardDevices().get(componentId);
+    return device === undefined ? undefined : this._boardCall(device, 18)[0];
   }
 
   /** A copy of `length` bytes of the board's data space from `address`, cut short at RAMEND. */

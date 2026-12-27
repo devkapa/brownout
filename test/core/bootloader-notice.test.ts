@@ -3,7 +3,7 @@
  * image registered for the board's kind (`setMcuBootloader`), a reset that would have run the bootloader starts the
  * sketch directly (BOOTRST unprogrammed, Atmel-42735B-ATmega328/P_Datasheet_Complete-11/2016 Table 31-6 p.349). The
  * warning is raised once per run, at the first such reset's time: a watchdog reset or an external reset's release.
- * A run with no reset raises nothing (power-on runs no bootloader either way, blocker 68); with an image registered
+ * A run with no reset raises nothing (a power-on raises nothing, image or not); with an image registered
  * nothing is raised. The board's debug snapshot carries the same fact for hosts (`bootloaderSkippedAt`, absent while
  * there is none).
  * References (closed forms from the datasheet):

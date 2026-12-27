@@ -1949,7 +1949,7 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
     // SLEEP2 / RESETAREF2: the reset vector from the flash (mcu/avr/boot.rs
     // `reset_vector_of`): the registered bootloader's boot reset address, or 0.
     let boot = crate::mcu::avr::boot::reset_vector_of(device.kind, &words);
-    let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start).with_boot(boot, false) } else { crate::mcu::avr::host::BoardHost::booting(words, start).with_boot(boot, crate::mcu::avr::boot::POWER_ON_BOOT) };
+    let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start).with_boot(boot, false) } else { crate::mcu::avr::host::BoardHost::booting(words, start).with_boot(boot, true) };
     let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index), chip_at: None, chip: u16::MAX, aref_at: None, reset_at: None };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))

@@ -50,7 +50,7 @@ import { classifyOpenPins } from "./open-pins.js";
 import { clockVoltage, evalCD4511, evalCombinationalIC, evalSeg7, IC_OPEN_HIGH_PINS, icPinMap, openInputReadsHigh, pulseVoltage } from "./digital.js";
 import { ARDUINO_IO_PINS, AVR_START_UP_CYCLES, AVR_START_UP_S, AVR_VBOT_MINUS, AVR_VBOT_PLUS, type PinEvent } from "./arduino.js";
 import {
-  type McuBusEvent, type McuDebugSnapshot, type MicrocontrollerCore, type PinDriveState, mcuFactory,
+  type McuBusEvent, type McuDebugSnapshot, type McuResetCause, type MicrocontrollerCore, type PinDriveState, mcuFactory,
 } from "./mcu.js";
 import { type EdgeWindow, NOTHING_FOLLOWED, type PinIsland, type PinReadings, PinSync, type StepRecord } from "./pin-sync.js";
 import { type I2cDevice, Ssd1306 } from "./i2c-devices.js";
@@ -6792,8 +6792,11 @@ export class SimEngine {
     return this.state.arduinos.get(componentId)?.readEeprom?.() ?? null;
   }
 
-  /** Reset (restart) the simulated MCU for the given component id. */
-  resetArduino(componentId: string): void {
+  /**
+   * Reset (restart) the simulated MCU for the given component id. `_cause` (`McuResetCause`) is accepted and ignored:
+   * this engine runs no bootloader, so every reset starts the program at its first instruction.
+   */
+  resetArduino(componentId: string, _cause?: McuResetCause): void {
     const mcu = this.state.arduinos.get(componentId);
     if (mcu) {
       mcu.reset();

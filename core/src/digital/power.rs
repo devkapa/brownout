@@ -60,6 +60,11 @@ const GATE_R_OUT: f64 = 50.0;
 /// BOD alone decides.
 pub const AVR_VBOT: f64 = 2.7;
 
+/// The power-on reset threshold VPOT, falling, 1.0 V typical (Atmel-42735B
+/// Table 32-7 p.370): an outage that takes the supply to or below it ends in
+/// a power-on reset (MCUSR.PORF), a shallower one in a brown-out reset (BORF).
+pub const AVR_VPOT_FALLING: f64 = 1.0;
+
 /// The BOD's hysteresis VHYST, 50 mV typical (Table 32-7 Reset, Brown-out and
 /// Internal Voltage Characteristics, p.370). Section 15.5 Brown-out Detection
 /// (p.74): "VBOT+ = VBOT + VHYST/2 and VBOT- = VBOT - VHYST/2"; the reset is

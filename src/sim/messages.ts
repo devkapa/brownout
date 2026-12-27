@@ -6,6 +6,7 @@
  */
 
 import type { Net, SimCircuit, SimFailure } from "./engine/sim-engine.js";
+import type { McuResetCause } from "./engine/mcu.js";
 
 /**
  * One worker batch's solver health on the classic engine. `engine` is optional
@@ -372,7 +373,7 @@ export type WorkerIn =
   | { type: "resume" }
   | { type: "coldReset" }      // cold reset: zero all element state first
   | { type: "resetFailures" }  // clear session-only simulated component failures
-  | { type: "resetArduino"; componentId: string }  // pulse MCU RESET for the given board
+  | { type: "resetArduino"; componentId: string; cause?: McuResetCause }  // pulse MCU RESET for the given board; cause as resetArduino(id, cause)
   // micro:bit edge-pin drives (P0/P1/P2) pushed from the client-side embedded sim,
   // so the engine can stamp them onto the breadboard. Keyed by de:volt pin id (p0/p1/p2).
   | { type: "microbitDrive"; componentId: string; drives: Record<string, { mode: "digital" | "analog"; value: number }> }

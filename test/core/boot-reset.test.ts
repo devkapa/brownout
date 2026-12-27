@@ -11,9 +11,9 @@
  *   WDRF, whose WDE stays forced on at 16 ms (Atmel-42735B 15.9.2 p.81): that reset-loops.
  * - The boot reset address (high fuse, BOOTRST programmed): the Uno's 0xDE puts it at word 0x3F00 (BOOTSZ 11,
  *   optiboot's first word); the Nano's 0xDA at word 0x3C00 (BOOTSZ 01, Atmel-42735B Table 30-7 p.343, Table 31-6 p.349), so a Nano runs the 768
- *   erased words below optiboot first, one cycle each, before optiboot's same 26 cycles: after the watchdog reset the
- *   same image's D13 rise comes 768 cycles later on the Nano than on the Uno. (Power-on and brown-out stay on the bare
- *   chip's timeline for now, boot.rs POWER_ON_BOOT: the first boots of both boards are alike to the cycle.)
+ *   erased words below optiboot first, one cycle each, before optiboot's same 26 cycles. Power-on runs the image too
+ *   (BOOTPOR, release blocker 68), so the same sketch's D13 rise comes 768 cycles later on the Nano than on the Uno
+ *   at the first boot, and 2 x 768 after the watchdog reset (one slide from each boot).
  * RESETAREF2: the bootloader is the image registered here (`setMcuBootloader`), arduino:avr 1.8.7's optiboot read at
  * test time (test/setup/avr-bootloader-image.ts, never copied into this repository) and run from flash by the core;
  * the cycle counts above are what running it gives. Without the file these tests skip, naming it.
@@ -88,12 +88,12 @@ describe("SLEEP2: the board's bootloader on each reset (optiboot, arduino:avr 1.
     }
   }
 
-  it.skipIf(!AVR_BOOTLOADER_IMAGE)(needsImage("after the watchdog reset the Nano's D13 rise comes 768 cycles after the Uno's: its boot reset address is 0x3C00"), () => {
+  it.skipIf(!AVR_BOOTLOADER_IMAGE)(needsImage("the Nano's D13 rise comes 768 cycles after the Uno's per boot: its boot reset address is 0x3C00"), () => {
     const uno = rises(run(circuit("arduino_uno"), 0.25, 0.25).d13);
     const nano = rises(run(circuit("arduino_nano"), 0.25, 0.25).d13);
     expect(uno.length, `uno ${uno}`).toBeGreaterThanOrEqual(2);
     expect(nano.length, `nano ${nano}`).toBeGreaterThanOrEqual(2);
-    expect(Math.abs(nano[0] - uno[0]), `first boots: uno ${uno[0]} nano ${nano[0]}`).toBeLessThan(0.5 / CLOCK_HZ);
-    expect(Math.abs(nano[1] - uno[1] - NANO_SLIDE / CLOCK_HZ), `uno ${uno} nano ${nano}`).toBeLessThan(0.5 / CLOCK_HZ);
+    expect(Math.abs(nano[0] - uno[0] - NANO_SLIDE / CLOCK_HZ), `first boots: uno ${uno[0]} nano ${nano[0]}`).toBeLessThan(0.5 / CLOCK_HZ);
+    expect(Math.abs(nano[1] - uno[1] - (2 * NANO_SLIDE) / CLOCK_HZ), `uno ${uno} nano ${nano}`).toBeLessThan(0.5 / CLOCK_HZ);
   });
 });

@@ -413,7 +413,7 @@ export function flybackTopology(circuit: SimCircuit, nets: readonly Net[]): Flyb
  * or an external reset's release) ran none, because the host registered no image for the board's kind
  * (`setMcuBootloader`): the sketch started directly, as on an ATmega328P with BOOTRST unprogrammed. Raised once per
  * run, at that reset's time (`since`), from the board's report (`bo_engine_board_call` op 17); a run with no such reset
- * raises nothing. A power-on runs no bootloader either way (blocker 68), so it raises nothing. Not classic's (its own
+ * raises nothing. A power-on or brown-out with no image raises nothing either (`mcuPowerOnBootloaderSkippedAt` reports it). Not classic's (its own
  * words; classic runs no bootloader and says nothing).
  */
 export function bootloaderNotRunWarning(componentId: string, kind: string, since: number): SimWarning {

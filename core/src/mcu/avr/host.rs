@@ -341,6 +341,12 @@ pub struct BoardHost {
     /// (`Power::boot_skip`). `boot_skip` reports it, or the present
     /// machine's.
     boot_skip_t: Option<f64>,
+    /// BOOTPOR: the MCUSR flag the present power loss will leave (`boot::PORF`
+    /// or `BORF`), 0 while the supply has not been lost.
+    lost: u8,
+    /// BOOTPOR: the time of the run's first power-on or brown-out reset that
+    /// ran no bootloader because none is registered (`power_skip`).
+    power_skip_t: Option<f64>,
     /// RESETAREF4 item 2: `carried` for the bus events: those whose frames
     /// ended by the hold, with their times, not yet handed out when the
     /// release's new machine replaced the old one.
@@ -367,10 +373,12 @@ impl BoardHost {
     /// cannot be missed. The spare checkpoint is an allocation kept for
     /// reuse, never state (its clone is empty): each side keeps its own.
     pub fn copy_from(&mut self, src: &Self) {
-        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried, boot_skip_t, carried_bus } = src;
+        let BoardHost { board, origin_time, origin_cycle, lead, pending, shown, queued, off_since, given, checkpoint, spare: _, serial_mark, bus_mark, serial_at_mark, bus_at_mark, spans, dbg, paused_time, resumed, servos, heard, lcds, mxs, heard_mask, ran_from, adc_reference, ext_low, ext_held, held, carried, boot_skip_t, lost, power_skip_t, carried_bus } = src;
         self.ext_low = *ext_low;
         self.carried.clone_from(carried);
         self.boot_skip_t = *boot_skip_t;
+        self.lost = *lost;
+        self.power_skip_t = *power_skip_t;
         self.carried_bus.clone_from(carried_bus);
         self.ext_held = *ext_held;
         self.held = *held;
@@ -445,7 +453,7 @@ impl BoardHost {
         for (pin, s) in shown.iter_mut().enumerate() {
             *s = board.drive_state(pin);
         }
-        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new(), boot_skip_t: None, carried_bus: Vec::new() }
+        BoardHost { board, origin_time: start, origin_cycle: 0, lead: 0, pending: None, shown, queued: Vec::new(), off_since: None, given: 0, checkpoint: None, spare: CheckpointSpare(None), serial_mark: 0, bus_mark: 0, serial_at_mark: 0, bus_at_mark: 0, spans: Vec::new(), dbg: Debugger::default(), paused_time: 0.0, resumed: None, servos: Vec::new(), heard: Vec::new(), lcds: Vec::new(), mxs: Vec::new(), heard_mask: 0, ran_from: 0, adc_reference: (5.0, None), ext_low: false, ext_held: false, held: false, carried: Vec::new(), boot_skip_t: None, lost: 0, power_skip_t: None, carried_bus: Vec::new() }
     }
 
     /// A board powered from `start` (it is checked at the first `service`),
@@ -456,15 +464,14 @@ impl BoardHost {
 
     /// SLEEP2 / RESETAREF2: the board's reset vector (boot.rs
     /// `reset_vector_of`: the boot reset address when the flash holds a
-    /// registered bootloader, else 0), which watchdog and external resets
-    /// start from; `power_on` starts there now too, from cycle 0. Power-on
-    /// and brown-out use it in hardware as well, but the board keeps the
-    /// bare chip's power-on timeline (`power_on` false, `POWER_ON_BOOT`)
-    /// while the classic-referenced board tests time the sketch from cycle 0
-    /// (release blocker 68).
+    /// registered bootloader, else 0), which every reset starts from.
+    /// `power_on` is the load's own power-on (BOOTPOR, release blocker 68):
+    /// with a bootloader it starts there with MCUSR.PORF. The `AVR_RUNNING`
+    /// seed passes false: its sketch is already running.
     pub fn with_boot(mut self, boot_start: u16, power_on: bool) -> Self {
         self.board.cpu.pw.boot_start = boot_start;
-        if power_on {
+        if power_on && boot_start != 0 {
+            self.board.cpu.data[super::sleep::MCUSR] = super::boot::PORF;
             self.board.cpu.boot_reset();
         }
         self
@@ -610,8 +617,21 @@ impl BoardHost {
             if self.off_since.is_none() {
                 self.off_since = Some(now);
             }
+            // BOOTPOR: which reset this outage ends in. A chip not yet run
+            // since the load is powering on, however high its supply stands.
+            let never_run = self.board.cpu.cycles == 0 && self.off_since.is_some_and(|off| off <= self.origin_time);
+            if never_run || self.adc_reference.0 <= crate::digital::power::AVR_VPOT_FALLING {
+                self.lost = super::boot::PORF;
+            } else if self.lost == 0 {
+                self.lost = super::boot::BORF;
+            }
             self.held = false;
             return false;
+        }
+        // BOOTPOR: a booting board's first start with no bootloader
+        // registered runs the sketch directly; reported, not warned.
+        if self.power_skip_t.is_none() && self.lead > 0 && self.board.cpu.pw.boot_start == 0 && (released || self.off_since.is_none()) {
+            self.power_skip_t = Some(now);
         }
         // RESETAREF: RESET low holds the chip from this instant, whatever the
         // BOD says (a pulse of no time is none: `off < now` below).
@@ -643,6 +663,7 @@ impl BoardHost {
         }
         self.held = false;
         if let Some(off) = self.off_since.take() {
+            let lost = std::mem::take(&mut self.lost);
             // R176 (EDGEIC6): at or below VBOT the chip was held in reset;
             // power back, it takes the start-up from reset and runs the
             // sketch from address 0, its EEPROM kept (`reset`). This
@@ -669,11 +690,14 @@ impl BoardHost {
                 // the load and judges the board after a step's solve. Any
                 // other outage, and every booting board, waits it out.
                 let load_power_up = self.lead == 0 && self.pending.is_none() && self.board.cpu.cycles == 0 && off <= self.origin_time;
-                self.reset(now);
+                self.reset(now, lost);
                 self.carried.extend(kept);
                 self.carried_bus.extend(kept_bus);
                 if load_power_up {
+                    // The seed's sketch is already running: no bootloader.
                     self.lead = 0;
+                    self.board.cpu.pc = 0;
+                    self.board.cpu.data[super::sleep::MCUSR] = 0;
                 }
             }
         }
@@ -1125,8 +1149,7 @@ impl BoardHost {
 
     /// RESETAREF4 item 1: the time of the run's first reset that ran no
     /// bootloader because none is registered (a watchdog reset, or an
-    /// external reset's release; a power-on runs none either way, blocker
-    /// 68), once its time has come at `now`; `None` while there is none.
+    /// external reset's release; a power-on or brown-out is `power_skip`'s), once its time has come at `now`; `None` while there is none.
     /// The host raises the `bootloader_not_run` warning from it (op 17) and
     /// reports it in the debug snapshot (op 9).
     pub fn boot_skip(&self, now: f64) -> Option<f64> {
@@ -1134,6 +1157,14 @@ impl BoardHost {
             let c = self.board.cpu.pw.boot_skip?;
             (c <= self.drain_limit(now)).then(|| self.event_time(c))
         })
+    }
+
+    /// BOOTPOR: the time of the run's first power-on or brown-out reset that
+    /// ran no bootloader because none is registered (op 18). No warning: a
+    /// board's bootloader hands a power-on straight to the sketch, so the run
+    /// differs only by its cycles.
+    pub fn power_skip(&self) -> Option<f64> {
+        self.power_skip_t
     }
 
     /// RESETAREF4 item 1: before a reset replaces the machine, its first
@@ -1268,11 +1299,17 @@ impl BoardHost {
                 out.extend(at.as_ref().unwrap_or(&self.board).cpu.read_data_range(n(0), n(1)).into_iter().map(f64::from));
             }
             11 => {
-                self.carry_boot_skip(self.cycle_by(now));
-                self.reset(now);
+                match args.first() {
+                    Some(&c) if c == 1.0 || c == 2.0 => self.caused_reset(now, c == 2.0),
+                    _ => {
+                        self.carry_boot_skip(self.cycle_by(now));
+                        self.reset(now, 0);
+                    }
+                }
                 return Ok(true);
             }
             17 => out.extend(self.boot_skip(now)),
+            18 => out.extend(self.power_skip()),
             _ => return Err(format!("board call: unknown op {op}")),
         }
         Ok(false)
@@ -1383,7 +1420,10 @@ impl BoardHost {
     /// `eepromBackend` and its pin and TWI targets). The data space starts
     /// zero-filled, the new machine's deterministic fill: real SRAM holds
     /// undefined values after power-up (the datasheet gives none).
-    fn reset(&mut self, now: f64) {
+    ///
+    /// BOOTPOR: `lost` is the MCUSR flag of the power loss that ended (0 for
+    /// none: the host's own reset, or an external reset alone).
+    fn reset(&mut self, now: f64, lost: u8) {
         // RESETAREF2: released from an external reset, MCUSR keeps its flags
         // and gains EXTRF (Atmel-42735B 15.9.1 p.79: only a power-on reset
         // or a written zero clears a flag), and the chip starts at its reset
@@ -1394,19 +1434,25 @@ impl BoardHost {
         fresh.cpu.eeprom_memory_mut().copy_from_slice(self.board.cpu.eeprom_memory());
         std::mem::swap(&mut fresh.cpu.p.parts, &mut self.board.cpu.p.parts);
         fresh.cpu.parts_after_board_reset();
-        // SLEEP2: the reset vector carries; a power-on or brown-out reset
-        // uses it only with `POWER_ON_BOOT` (`with_boot`).
+        // SLEEP2: the reset vector carries.
         fresh.cpu.pw.boot_start = self.board.cpu.pw.boot_start;
+        // BOOTPOR (15.9.1): a power-on leaves PORF alone, a brown-out adds
+        // BORF; then the chip starts at its reset vector. With no bootloader
+        // MCUSR stays 0, what a board's bootloader hands the sketch.
+        if lost != 0 && fresh.cpu.pw.boot_start != 0 {
+            let kept = if lost == super::boot::PORF { 0 } else { self.board.cpu.data[super::sleep::MCUSR] };
+            fresh.cpu.data[super::sleep::MCUSR] = kept | lost;
+            fresh.cpu.boot_reset();
+        }
         if ext {
-            fresh.cpu.data[super::sleep::MCUSR] = self.board.cpu.data[super::sleep::MCUSR] | super::boot::EXTRF;
+            let kept = if lost != 0 && fresh.cpu.pw.boot_start != 0 { fresh.cpu.data[super::sleep::MCUSR] } else { self.board.cpu.data[super::sleep::MCUSR] };
+            fresh.cpu.data[super::sleep::MCUSR] = kept | super::boot::EXTRF;
             fresh.cpu.boot_reset();
             // RESETAREF4 item 1: an external reset with no bootloader
             // registered starts the sketch directly, at the release.
             if fresh.cpu.pw.boot_start == 0 && self.boot_skip_t.is_none() {
                 self.boot_skip_t = Some(now);
             }
-        } else if super::boot::POWER_ON_BOOT {
-            fresh.cpu.boot_reset();
         }
         self.board = fresh;
         for (pin, s) in self.shown.iter_mut().enumerate() {
@@ -1431,6 +1477,44 @@ impl BoardHost {
         if self.off_since.is_some() {
             self.off_since = Some(now);
         }
+    }
+
+    /// RESETCAUSE (op 11 with a cause): the reset a real board's button
+    /// (`upload` false) or an upload makes. With a bootloader registered, on
+    /// a powered board not held in reset, the chip starts at its reset vector
+    /// after the start-up: a button as an external reset released (MCUSR
+    /// gains EXTRF, 15.9.1 p.79), an upload as the watchdog reset the
+    /// bootloader ends it with (WDRF, WDE forced on, 15.9.2 p.81). What was
+    /// sent by `now` is kept, as across a RESET hold. Otherwise the reset is
+    /// the one without a cause; with no bootloader it also counts as a reset
+    /// that ran none (`boot_skip`), which the one without a cause does not.
+    fn caused_reset(&mut self, now: f64, upload: bool) {
+        let image = self.board.cpu.pw.boot_start != 0;
+        let running = self.off_since.is_none();
+        if !(image && running) {
+            self.carry_boot_skip(self.cycle_by(now));
+            self.reset(now, 0);
+            if !image && running && self.boot_skip_t.is_none() {
+                self.boot_skip_t = Some(now);
+            }
+            return;
+        }
+        self.rewind_to(self.cycle_near(now), 0);
+        let kept = self.sent_by(now).map_or_else(Vec::new, |limit| self.serial_take_to(limit));
+        let off_cycle = self.cycle_by(now).min(self.board.cpu.cycles);
+        let kept_bus = self.bus_take_to(off_cycle, Some(off_cycle));
+        let flag = if upload { super::sleep::WDRF } else { super::boot::EXTRF };
+        let mcusr = self.board.cpu.data[super::sleep::MCUSR] | flag;
+        self.reset(now, 0);
+        self.carried.extend(kept);
+        self.carried_bus.extend(kept_bus);
+        let cpu = &mut self.board.cpu;
+        cpu.data[super::sleep::MCUSR] = mcusr;
+        if upload {
+            cpu.data[super::sleep::WDTCSR] = super::sleep::WDE;
+            cpu.wdt_schedule();
+        }
+        cpu.boot_reset();
     }
 
     /// W4AVR-24, `ArduinoMcu.writeSerialInput`: `bytes` queue on the
@@ -1672,6 +1756,8 @@ impl crate::snapshot::HeapBytes for BoardHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_skip_t, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lost, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.power_skip_t, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.carried_bus, w); }
         n
     }
