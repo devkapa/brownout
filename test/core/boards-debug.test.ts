@@ -301,9 +301,23 @@ describe("MCU board bus event times across a power loss (W4AVR-26, R176)", () =>
       runTo(both, 150);
       for (const e of both) e.load(supplied(kind, 0));
       runTo(both, 180);
-      // Still paused while held in reset (nobody resumed it). The bytes made before the pause, drained now.
+      // Still paused while held in reset (nobody resumed it). The bytes made before the pause, drained now:
+      // the power loss cuts a frame the paused chip had not finished (the hold tri-states TxD, datasheet 15.1
+      // p.72 and 24.7 p.231), so core drains only the frames that ended by the pause. Classic keeps its
+      // start-time rule and also delivers the cut one. Here the sketch's byte at cycle 2446 is 190 cycles into
+      // its 16,640-cycle frame (UBRR0 207, U2X0) when the breakpoint pauses the chip at cycle 2636.
       for (const e of both) expect(e.pausedMcus()).toEqual({ U1: A });
-      expectSameUart(uart(classic), uart(core), 1);
+      {
+        const paused = core.mcuDebugSnapshot("U1")!.cycles;
+        const io = core.readMcuData("U1", 0xc0, 6)!;
+        const frame = ((io[4]! | (io[5]! << 8)) + 1) * (io[0]! & 2 ? 8 : 16) * 10;
+        const ca = uart(classic);
+        const cb = uart(core);
+        const ended = ca.filter((x) => x.cycle + frame <= paused);
+        expect(ca.length - ended.length, "exactly one frame cut by the power loss").toBe(1);
+        expect(cb.length).toBe(ended.length);
+        expectSameUart(ended, cb, 0);
+      }
       // Classic's overrun lag (classicLag) belongs to the old machine's cycles; the reset starts a new count.
       classicLag = [];
       const on = (LEAD + k) * H;
