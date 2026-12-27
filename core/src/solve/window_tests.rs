@@ -1194,10 +1194,6 @@ fn a_supply_partition_brought_up_to_a_pins_step_goes_back_with_the_rollback() {
 #[test]
 fn edge3_a_replanned_supply_partition_has_its_readers_planned_against_the_new_trial() {
     use super::stepped::DEPENDENT_REPLANS;
-    // EXACT-R3: the reader's watched RC now takes the exact step, which runs
-    // to the supply's trial end (the sibling below); "the step it first
-    // planned" is the stepper's controller, so this contract pins it.
-    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     let p = a_stepped_pin_beside_a_stepped_supply();
     let mut s = PartitionedSolver::build(&p).unwrap();
     let (supply, pin) = (s.partition_of_node(2).unwrap().0 as usize, s.partition_of_node(3).unwrap().0 as usize);
@@ -1215,29 +1211,35 @@ fn edge3_a_replanned_supply_partition_has_its_readers_planned_against_the_new_tr
     assert_eq!(DEPENDENT_REPLANS.with(|c| c.get()), 1);
     assert!(end(&s, pin) <= end(&s, supply) + 1e-15, "and ends within the replanned supply trial");
     assert_eq!(end(&s, pin), pin_end, "from the state it first planned from, it plans the step it first planned");
-    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(false));
 }
 
-/// EXACT-R3 sibling of the EDGE3 test above: the reader's watched RC (its
-/// 74ls04's thresholds read the stepped supply's trial) takes the exact
-/// step, which runs to the end of the supply's pending trial and no further,
-/// on the first plan and again after the supply's trial is planned again
-/// (the reader is planned again with it).
+/// EXACT-R3B sibling of the EDGE3 test above: the reader's watched RC reads
+/// its 74ls04's thresholds off the stepped supply's pending trial, which
+/// moves, so the exact step declines (`exact_thresholds`; fixture 38 in
+/// rail_tests measures why) and the reader plans the stepper's step, the one
+/// it plans with the exact step switched off, on the first plan and again
+/// after the supply's trial is planned again.
 #[test]
-fn edge3_an_exact_reader_ends_its_step_at_the_supply_trial_it_reads() {
-    let p = a_stepped_pin_beside_a_stepped_supply();
-    let mut s = PartitionedSolver::build(&p).unwrap();
-    let (supply, pin) = (s.partition_of_node(2).unwrap().0 as usize, s.partition_of_node(3).unwrap().0 as usize);
-    let all = everything(&s);
-    s.resolve_dirty(&all, 0.0, &[]).unwrap();
-    let end = |s: &PartitionedSolver, q: usize| s.stepped.pending_end(q, &s.voltages).expect("a trial pending").t1;
-    assert_eq!(end(&s, pin), end(&s, supply), "the exact reader runs to the supply trial's end");
-    let mut readers = Vec::new();
-    let (live, drivers) = (s.live_params.clone(), Vec::new());
-    s.stepped.replan(&[supply], 0.0, &drivers, &drivers, &live, &mut s.voltages, &mut s.currents, &mut readers).unwrap();
-    let planned = s.stepped.replan_dependents(supply, 0.0, &drivers, &live, &s.voltages).unwrap();
-    assert_eq!(planned, vec![pin]);
-    assert_eq!(end(&s, pin), end(&s, supply), "and to the replanned trial's end");
+fn edge3_a_reader_on_a_moving_supply_plans_the_steppers_step() {
+    let ends = |off: bool| {
+        crate::solve::stepped::LINEXP_OFF.with(|c| c.set(off));
+        let p = a_stepped_pin_beside_a_stepped_supply();
+        let mut s = PartitionedSolver::build(&p).unwrap();
+        let (supply, pin) = (s.partition_of_node(2).unwrap().0 as usize, s.partition_of_node(3).unwrap().0 as usize);
+        let all = everything(&s);
+        s.resolve_dirty(&all, 0.0, &[]).unwrap();
+        let end = |s: &PartitionedSolver, q: usize| s.stepped.pending_end(q, &s.voltages).expect("a trial pending").t1;
+        let first = (end(&s, supply), end(&s, pin));
+        let mut readers = Vec::new();
+        let (live, drivers) = (s.live_params.clone(), Vec::new());
+        s.stepped.replan(&[supply], 0.0, &drivers, &drivers, &live, &mut s.voltages, &mut s.currents, &mut readers).unwrap();
+        let planned = s.stepped.replan_dependents(supply, 0.0, &drivers, &live, &s.voltages).unwrap();
+        assert_eq!(planned, vec![pin]);
+        crate::solve::stepped::LINEXP_OFF.with(|c| c.set(false));
+        (first, (end(&s, supply), end(&s, pin)))
+    };
+    let (exact, stepper) = (ends(false), ends(true));
+    assert_eq!(exact, stepper, "the reader's trials (supply, reader; first plan, after the replan) are the stepper's");
 }
 
 // ---- a table someone else holds, the source-walk guard, and `restore` -------
