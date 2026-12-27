@@ -9,8 +9,11 @@
 //! the model charges every access zero wait states, so the figure applies
 //! as written: 15 cycles from the pend to the handler's first instruction.
 //!
-//! Each case pends at an instruction boundary (NOPs of 1 cycle, 8 ns at
-//! 125 MHz), so nothing of an instruction in progress adds to the latency.
+//! The 15 cycles run from the request, so the instruction in progress when
+//! it is raised counts towards them; a request that cannot preempt when
+//! raised (PRIMASK) is timed from when it can. The first three cases pend at
+//! an instruction boundary (NOPs of 1 cycle, 8 ns at 125 MHz), the rest
+//! inside a 2-cycle instruction or under PRIMASK.
 //! The handler's first instruction toggles GPIO2 through SIO GPIO_OUT_XOR;
 //! its step's start time is when that instruction runs.
 
@@ -29,6 +32,13 @@ const WFI: u16 = 0xbf30;
 const STR_R1_R0: u16 = 0x6001; // STR r1, [r0, #0]
 const BX_LR: u16 = 0x4770;
 const NVIC_ISER: u32 = 0x100;
+const SYST_CSR: u32 = 0x010;
+const SYST_RVR: u32 = 0x014;
+const SYST_CVR: u32 = 0x018;
+/// LDR r2, [r3, #0]: 2 cycles from SRAM (TRM Table 3-1).
+const LDR_R2_R3: u16 = 0x681a;
+const CPSID: u16 = 0xb672;
+const CPSIE: u16 = 0xb662;
 
 /// The sourced figure (TRM 3.6.1 p.3-10; RP2040 DS 2.4.3.6.1 p.75).
 const ENTRY: f64 = 15.0;
@@ -118,4 +128,80 @@ fn wfi_wake_reaches_the_isr_s_first_instruction_15_cycles_after_the_pend() {
     assert!(m.cpu.waiting, "asleep until the alarm");
     let first = first_toggle_nanos(&mut m);
     assert_eq!(latency_cycles(2000.0, first), ENTRY, "first ISR instruction at {first} ns");
+}
+
+/// NOPs, then an LDR from SRAM starting at cycle `at`.
+fn ldr_at(at: usize) -> Rp2040 {
+    let mut code = vec![NOP; at];
+    code.push(LDR_R2_R3);
+    let mut m = machine(&code);
+    m.cpu.r[3] = RAM + 0x100;
+    m
+}
+
+#[test]
+fn a_request_during_an_ldr_is_15_cycles_from_the_request() {
+    // The LDR runs over cycles 249-250; the alarm fires at 2000 ns, cycle 250.
+    let mut m = ldr_at(249);
+    m.write_u32(TIMER + 0x38, 1);
+    m.ppb_write(NVIC_ISER, 1 << 0);
+    m.write_u32(TIMER + 0x10, 2);
+    let first = first_toggle_nanos(&mut m);
+    assert_eq!(latency_cycles(2000.0, first), ENTRY, "first ISR instruction at {first} ns");
+}
+
+#[test]
+fn a_scheduled_input_due_during_an_ldr_is_15_cycles_from_its_cycle() {
+    // The LDR runs over cycles 10-11; GPIO3 rises at cycle 11.
+    let mut m = ldr_at(10);
+    m.write_u32(PADS_BANK0 + 4 + 4 * 3, 0x40);
+    m.write_u32(IO_BANK0 + 0x100, 0b1000 << 12);
+    m.ppb_write(NVIC_ISER, 1 << 13);
+    m.inputs.push(ScheduledInput { at_cycle: 11.0, pin: 3, level: true });
+    let first = first_toggle_nanos(&mut m);
+    assert_eq!(latency_cycles(11.0 * CYCLE_NANOS, first), ENTRY, "first ISR instruction at {first} ns");
+}
+
+#[test]
+fn a_systick_during_an_ldr_is_15_cycles_from_the_request() {
+    // A NOP, then LDRs: each starts on an odd cycle and covers the next.
+    let mut code = vec![LDR_R2_R3; 200];
+    code[0] = NOP;
+    let mut m = machine(&code);
+    m.cpu.r[3] = RAM + 0x100;
+    m.ppb_write(SYST_RVR, 101);
+    m.ppb_write(SYST_CVR, 0);
+    m.ppb_write(SYST_CSR, 0b111);
+    let at = m.clock.alarms.iter().find(|a| a.0 == clock::AlarmId::Systick).expect("SysTick scheduled").1;
+    assert_eq!((at / CYCLE_NANOS) % 2.0, 0.0, "the reload at {at} ns is inside an LDR");
+    let first = first_toggle_nanos(&mut m);
+    assert_eq!(latency_cycles(at, first), ENTRY, "first ISR instruction at {first} ns");
+}
+
+#[test]
+fn a_request_during_the_wfi_instruction_is_15_cycles_from_the_request() {
+    // WFI (2 cycles) over cycles 249-250, the alarm at cycle 250.
+    let mut code = vec![NOP; 249];
+    code.push(WFI);
+    let mut m = machine(&code);
+    m.write_u32(TIMER + 0x38, 1);
+    m.ppb_write(NVIC_ISER, 1 << 0);
+    m.write_u32(TIMER + 0x10, 2);
+    let first = first_toggle_nanos(&mut m);
+    assert_eq!(latency_cycles(2000.0, first), ENTRY, "first ISR instruction at {first} ns");
+}
+
+#[test]
+fn a_request_pending_under_primask_is_15_cycles_from_the_cpsie() {
+    // CPSID; the alarm fires at cycle 250 while masked; CPSIE at cycle 400
+    // (1 cycle) completes at cycle 401.
+    let mut code = vec![NOP; 401];
+    code[0] = CPSID;
+    code[400] = CPSIE;
+    let mut m = machine(&code);
+    m.write_u32(TIMER + 0x38, 1);
+    m.ppb_write(NVIC_ISER, 1 << 0);
+    m.write_u32(TIMER + 0x10, 2);
+    let first = first_toggle_nanos(&mut m);
+    assert_eq!(latency_cycles(401.0 * CYCLE_NANOS, first), ENTRY, "first ISR instruction at {first} ns");
 }

@@ -225,6 +225,15 @@ pub struct Rp2040 {
     pub dpram: Vec<u8>,
     pub clock: Clock,
     pub ppb: Ppb,
+    /// PICOEXC: (exception number, ns) of each request raised since the last
+    /// instruction that could preempt when raised (`note_request`).
+    pub requests: Vec<(u32, f64)>,
+    /// PICOEXC: (PRIMASK, IPSR, NVIC enables) and the start time of the last
+    /// instruction run.
+    pub before_instruction: (bool, u32, u32),
+    pub instruction_nanos: f64,
+    /// PICOEXC: the time a scheduled input applied late was due at.
+    pub raise_nanos: Option<f64>,
     pub sio: Sio,
     pub periph: Periph,
     pub stop: Option<Stop>,
@@ -286,6 +295,10 @@ impl Rp2040 {
             host_inputs: Vec::new(),
             pin_events: Vec::new(),
             host_turn_steps: 0,
+            requests: Vec::new(),
+            before_instruction: (false, 0, 0),
+            instruction_nanos: 0.0,
+            raise_nanos: None,
             pio_sim_time: false,
             pio_next_cycle: u64::MAX,
         };
@@ -357,6 +370,7 @@ impl Rp2040 {
         while i < self.inputs.len() {
             if self.inputs[i].at_cycle <= now_cycle {
                 let inp = self.inputs.remove(i);
+                self.raised_at(inp.at_cycle);
                 self.set_input_value(inp.pin, inp.level);
             } else {
                 i += 1;
@@ -366,6 +380,7 @@ impl Rp2040 {
         while i < self.repl_inputs.len() {
             if self.repl_inputs[i].at_cycle <= now_cycle {
                 let inp = self.repl_inputs.remove(i);
+                self.raised_at(inp.at_cycle);
                 self.cdc_send(&inp.bytes);
             } else {
                 i += 1;
@@ -375,6 +390,7 @@ impl Rp2040 {
         while i < self.host_inputs.len() {
             if self.host_inputs[i].at_cycle <= now_cycle {
                 let inp = self.host_inputs.remove(i);
+                self.raised_at(inp.at_cycle);
                 if inp.kind == 0 {
                     self.adc_set_channel(inp.a as usize, inp.b);
                 } else {
@@ -384,6 +400,13 @@ impl Rp2040 {
                 i += 1;
             }
         }
+        self.raise_nanos = None;
+    }
+
+    /// PICOEXC: a running core's requests from a scheduled input date from the
+    /// cycle it was due at (mid-instruction), not the boundary that applies it.
+    fn raised_at(&mut self, at_cycle: f64) {
+        self.raise_nanos = (!self.cpu.waiting).then(|| (at_cycle * CYCLE_NANOS).max(self.instruction_nanos));
     }
 
     /// The earliest cycle any scheduled input is due at.
@@ -629,6 +652,10 @@ impl crate::snapshot::HeapBytes for Rp2040 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dpram, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.clock, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ppb, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.requests, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.before_instruction, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.instruction_nanos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.raise_nanos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sio, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.periph, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stop, w); }

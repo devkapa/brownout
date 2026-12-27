@@ -70,10 +70,11 @@ pub struct Cpu {
     /// SLEEP4: M0PLUS SCR (Table 109 p.90): SEVONPEND (bit 4), SLEEPDEEP (2),
     /// SLEEPONEXIT (1). The reference has no SCR.
     pub scr: u32,
-    /// PICOEXC (blocker 70): cycles of an exception entry still to elapse
-    /// before the handler's first instruction (see [`ENTRY_CYCLES`]). The
-    /// next `execute_instruction` spends them as a step of its own.
-    pub entry_stall: u32,
+    /// PICOEXC (blocker 70): an exception entry still to be charged, as the
+    /// clock time (ns) its request became able to preempt. The next
+    /// `execute_instruction` spends what is left of [`ENTRY_CYCLES`] since
+    /// then as a step of its own, before the handler's first instruction.
+    pub entry_since: Option<f64>,
     /// PICOEXC: what the core did last at the exception level, for the
     /// entries that are not charged [`ENTRY_CYCLES`]: `EXC_CHAIN_RETURNED`
     /// (an exception return, so an entry now is a tail-chain) or
@@ -123,7 +124,7 @@ impl Cpu {
             waiting: false,
             wfe_wait: false,
             scr: 0,
-            entry_stall: 0,
+            entry_since: None,
             exc_chain: 0,
             n: false,
             z: false,
@@ -394,7 +395,10 @@ impl Rp2040 {
         // PICOEXC: the entry's cycles (ENTRY_CYCLES), not for a tail-chain or
         // a late arrival (no sourced figure: 0).
         if self.cpu.exc_chain == 0 {
-            self.cpu.entry_stall += ENTRY_CYCLES;
+            // A request with no noted time (an instruction's own, or one an
+            // instruction unmasked) became able to preempt just now.
+            let noted = self.requests.iter().find(|r| r.0 == exception_number);
+            self.cpu.entry_since = Some(noted.map_or(self.clock.nanos, |r| r.1));
         }
         self.cpu.exc_chain = EXC_CHAIN_ENTERED;
         let vector = self.cpu.vtor.wrapping_add(exception_number.wrapping_mul(4));
@@ -466,9 +470,28 @@ impl Rp2040 {
         if value && self.cpu.pending_interrupts & bit == 0 {
             self.cpu.pending_interrupts |= bit;
             self.cpu.interrupts_updated = true;
+            self.note_request(16 + (irq & 31));
             self.exception_pended();
         } else if !value {
             self.cpu.pending_interrupts &= !bit;
+        }
+    }
+
+    /// PICOEXC: records when the request for `exception_number` was raised,
+    /// if it can preempt as of then: PRIMASK clear, enabled, and above the
+    /// execution priority, both now and before the instruction in progress.
+    /// One it cannot is timed from the boundary it becomes able to preempt at.
+    pub(crate) fn note_request(&mut self, exception_number: u32) {
+        let cpu = &self.cpu;
+        let able = |pm: bool, ipsr: u32, enabled: u32| {
+            !pm && (exception_number < 16 || enabled & (1u32 << (exception_number - 16)) != 0)
+                && cpu.exception_priority(exception_number) < cpu.exception_priority(ipsr)
+        };
+        let (pm, ipsr, enabled) = self.before_instruction;
+        if able(cpu.pm, cpu.ipsr, cpu.enabled_interrupts) && able(pm, ipsr, enabled) {
+            let at = self.raise_nanos.unwrap_or(self.clock.nanos);
+            self.requests.retain(|r| r.0 != exception_number);
+            self.requests.push((exception_number, at));
         }
     }
 
@@ -637,12 +660,19 @@ impl Rp2040 {
         // PICOEXC: an exception entry's cycles elapse as a step of their own,
         // before the handler's first instruction runs (that instruction's
         // effects, a pin toggle, land ENTRY_CYCLES after the entry began).
-        if self.cpu.entry_stall != 0 {
-            let stall = std::mem::take(&mut self.cpu.entry_stall);
-            self.cpu.cycles += stall as u64;
-            return stall;
+        // What is left of ENTRY_CYCLES since the request: the rest of the
+        // instruction then in progress counts towards it.
+        if let Some(since) = self.cpu.entry_since.take() {
+            let elapsed = (self.clock.nanos - since) / super::CYCLE_NANOS;
+            let stall = (ENTRY_CYCLES as f64 - elapsed + 1e-6).floor().max(0.0) as u32;
+            if stall != 0 {
+                self.cpu.cycles += stall as u64;
+                return stall;
+            }
         }
         self.cpu.exc_chain = 0;
+        self.before_instruction = (self.cpu.pm, self.cpu.ipsr, self.cpu.enabled_interrupts);
+        self.instruction_nanos = self.clock.nanos;
         let opcode_pc = self.cpu.r[PC] & !1;
         let opcode = self.read_u16(opcode_pc);
         let wide = opcode >> 12 == 0b1111 || opcode >> 11 == 0b11101;
@@ -1335,6 +1365,9 @@ impl Rp2040 {
             self.warnings += 1;
         }
         self.cpu.cycles += delta as u64;
+        // An instruction's own requests take effect at its completion, the
+        // next boundary: only those raised as the clock moves are timed.
+        self.requests.clear();
         delta
     }
 }
@@ -1352,7 +1385,7 @@ impl crate::snapshot::HeapBytes for Cpu {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.waiting, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wfe_wait, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.scr, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.entry_stall, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.entry_since, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.exc_chain, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.n, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.z, w); }
