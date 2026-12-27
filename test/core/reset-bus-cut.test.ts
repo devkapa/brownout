@@ -141,3 +141,42 @@ describe("RESETAREF4 item 2: the bus events show no byte the chip had not finish
     expect(serialOf(e) === asText(tx), "serial bytes = bus events").toBe(true);
   });
 });
+
+describe("RESETAREF4 item 3: a byte is judged by its own frame length, not the baud rate at the hold", () => {
+  /** The byte's start and frame, from a run with no hold. */
+  function slowByte(): Tx {
+    const e = new CoreEngine();
+    e.load(board(SLOW_THEN_FAST));
+    e.advance(START_UP_S + 0.01);
+    const tx = txOf(e);
+    expect(tx, "one byte").toHaveLength(1);
+    expect(tx[0]!.value).toBe(0x55);
+    expect(tx[0]!.cycles, "16,640 cycles: 9600 baud 8N1 at UBRR0 = 103").toBe(SLOW_FRAME);
+    return tx[0]!;
+  }
+  function heldAfter(cycles: number): { serial: string; tx: Tx[] } {
+    const start = slowByte().t;
+    const e = new CoreEngine();
+    e.load(board(SLOW_THEN_FAST));
+    const hold = start + cycles / CLOCK_HZ;
+    e.advance(hold);
+    e.setParams([{ componentId: "vr", params: { voltage: 0 } }]);
+    e.advance(hold + 2e-3);
+    const held = { serial: serialOf(e), tx: txOf(e) };
+    e.setParams([{ componentId: "vr", params: { voltage: 5 } }]);
+    e.advance(hold + 3e-3);
+    return { serial: held.serial + serialOf(e), tx: [...held.tx, ...txOf(e)] };
+  }
+
+  it("held 8,000 cycles into the 9600-baud frame, UBRR0 set to 1 Mbaud after it left: the byte is cut (serial and bus events)", () => {
+    const { serial, tx } = heldAfter(8000);
+    expect(serial, "serial bytes").toBe("");
+    expect(tx, "UART tx events").toHaveLength(0);
+  });
+
+  it("held 17,000 cycles in, past the frame's 16,640: the byte arrives (serial and bus events)", () => {
+    const { serial, tx } = heldAfter(17000);
+    expect(serial).toBe("\u0055");
+    expect(tx.map((x) => x.value)).toEqual([0x55]);
+  });
+});

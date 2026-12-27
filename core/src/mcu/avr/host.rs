@@ -654,7 +654,7 @@ impl BoardHost {
             if off < now {
                 // RESETAREF3 item 2: the bytes sent by the hold outlive the
                 // old machine; the rest it never sent.
-                let kept = self.serial_take_to(self.sent_by(off));
+                let kept = self.sent_by(off).map_or_else(Vec::new, |limit| self.serial_take_to(limit));
                 // RESETAREF4 item 2: and the bus events of those frames.
                 let off_cycle = self.cycle_by(off).min(self.board.cpu.cycles);
                 let kept_bus = self.bus_take_to(off_cycle, Some(off_cycle));
@@ -1114,10 +1114,12 @@ impl BoardHost {
     pub fn serial_take(&mut self, now: f64) -> Vec<u8> {
         let limit = match self.off_since {
             Some(off) if off <= now => self.sent_by(off),
-            _ => self.drain_limit(now),
+            _ => Some(self.drain_limit(now)),
         };
         let mut out = std::mem::take(&mut self.carried);
-        out.extend(self.serial_take_to(limit));
+        if let Some(limit) = limit {
+            out.extend(self.serial_take_to(limit));
+        }
         out
     }
 
@@ -1144,10 +1146,13 @@ impl BoardHost {
     }
 
     /// RESETAREF3 item 2: the last start cycle of a byte whose frame ended
-    /// by `off`'s cycle (the frame `usart_cycles_per_char` long).
-    fn sent_by(&self, off: f64) -> u64 {
-        let frame = self.board.cpu.usart_cycles_per_char().max(0) as u64;
-        self.cycle_by(off).min(self.board.cpu.cycles).saturating_sub(frame)
+    /// by `off`'s cycle; `None` while no queued byte's has. RESETAREF4 item
+    /// 3: each byte by its own frame (`Usart::tx_ends`, the frame the baud
+    /// rate made when it went out), not the rate at the hold.
+    fn sent_by(&self, off: f64) -> Option<u64> {
+        let off_cycle = self.cycle_by(off).min(self.board.cpu.cycles);
+        let u = self.board.cpu.p.usart.as_ref()?;
+        u.tx_cycles.iter().zip(&u.tx_ends).take_while(|&(_, &end)| end <= off_cycle).last().map(|(&start, _)| start)
     }
 
     /// The bytes whose start cycle is at or before `limit`, past the marks.
@@ -1161,6 +1166,7 @@ impl BoardHost {
                 break;
             }
             u.tx_cycles.pop_front();
+            u.tx_ends.pop_front();
             let b = u.tx.pop_front().expect("tx and tx_cycles move together");
             if at.due(c) {
                 out.push(b);
