@@ -76,6 +76,8 @@ mod r7g_tests;
 #[cfg(test)]
 mod sleep_tests;
 #[cfg(test)]
+mod exc_tests;
+#[cfg(test)]
 mod core1_tests;
 #[cfg(test)]
 mod tests;

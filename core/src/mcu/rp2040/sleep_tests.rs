@@ -204,7 +204,8 @@ fn sleeponexit_sleeps_on_the_return_to_thread_mode() {
     m.ppb_write(SCR_OFFSET, 1 << 1);
     m.ppb_write(0x100, 1 << 26);
     m.set_interrupt(26, true);
-    m.execute_instruction(); // takes IRQ 26, runs BX LR
+    assert_eq!(m.execute_instruction(), super::core::ENTRY_CYCLES, "PICOEXC: takes IRQ 26, the entry's step");
+    m.execute_instruction(); // runs BX LR
     assert_eq!(m.cpu.ipsr, 0, "back in Thread mode");
     assert!(m.cpu.waiting, "asleep on exit");
     assert_eq!(m.cpu.r[15], CODE);
@@ -248,9 +249,12 @@ fn sleeponexit_tail_chains_into_a_pending_interrupt_instead_of_sleeping() {
     m.ppb_write(0x100, (1 << 26) | (1 << 27));
     m.set_interrupt(26, true); // software-only IRQs: they clear on entry
     m.set_interrupt(27, true);
-    m.execute_instruction(); // takes IRQ 26, runs BX LR: IRQ 27 still pending
+    assert_eq!(m.execute_instruction(), super::core::ENTRY_CYCLES, "PICOEXC: takes IRQ 26, the entry's step");
+    m.execute_instruction(); // runs BX LR: IRQ 27 still pending
     assert!(!m.cpu.waiting, "IRQ 27 pending: no sleep");
-    m.execute_instruction(); // takes IRQ 27, runs BX LR
+    // Takes IRQ 27 by tail-chaining: no sourced figure, 0 cycles (PICOEXC),
+    // so the entry and the handler's BX LR are one step.
+    assert_eq!(m.execute_instruction(), 2); // BX LR (2 cycles, TRM Table 3-1)
     assert!(m.cpu.waiting, "nothing pending now: asleep on exit");
     assert_eq!(m.cpu.ipsr, 0);
 }
