@@ -8570,8 +8570,8 @@ impl SteppedSolver {
         // step where the node is past its threshold by at most
         // `CROSS_TOLERANCE_V`, as the stepper's refinement lands it, and the
         // step is taken again exactly to that instant. A watch the search
-        // cannot read (a threshold not a parabola in time, a supply moving
-        // across a family's kink, a winding's complex rates) declines the
+        // cannot read (a threshold not a parabola in time, a supply that
+        // moves over the step, a winding's complex rates) declines the
         // exact step (`census::DECLINE_WATCH`).
         let linexp_h = if linexp_step.is_some() && !part.watches.is_empty() {
             let t0 = part.t;
@@ -11352,29 +11352,28 @@ fn exact_watch_readers(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn
 
 /// EXACT-R3: the threshold `index` of every watch as a parabola in
 /// `tau = t - t0` over `[0, h]`, `a0 + a1 tau + a2 tau^2`, read from the
-/// watch's own function at five instants. A threshold is affine in its IC's
-/// supply (`digital::power::ic_power`, `ne555::watch_thresholds`) and the
-/// supply is held fixed or is another partition's trial, a parabola in time
-/// (`SupplyTrace`), so three instants fix it and two more check it; the
-/// families whose thresholds bend with the supply decline while it moves: a
-/// board (RESET's table, `levels::reset_thresholds`) and a logic IC whose
-/// supply spans one of `threshold_kinks` or zero.
+/// watch's own function at five instants (three fix it, two check it), the
+/// IC's supply held fixed over the step.
+///
+/// A supply that moves over the step (another stepped partition's pending
+/// trial, `SupplyTrace`) declines (EXACT-R3B). Its trajectory is the
+/// parabola through the trial's ends and the commit before, which is off
+/// the supply by its third derivative times the step cubed; the closed form
+/// lands the crossing within `CROSS_TOLERANCE_V` of that parabola, not of
+/// the threshold. Fixture 38 (74HC14, supply 5 V through 5 kohm into
+/// 100 nF): at 1 ms frames the threshold read 1.65e-4 V above 2.7/5 of the
+/// supply's closed form at the crossing (a 122 us supply trial) and 1y fell
+/// 180 ns late, against 11 ns on the stepper, whose shorter steps keep the
+/// supply's trials short.
 #[allow(clippy::too_many_arguments)]
 fn exact_thresholds(ic: &digital::IcRecord, thresholds: &SharedThresholdFn, traces: &[SupplyTrace], env: &mut ThresholdEnv, x0: &[f64], t0: f64, h: f64) -> Option<Vec<([f64; 3], bool)>> {
-    let moving = traces.iter().any(|tr| tr.t1 > tr.t0 && tr.nodes.iter().any(|&n| n == ic.vcc.node || n == ic.gnd.node));
-    if moving {
-        // The trace is one parabola only from its own start on.
-        if traces.iter().any(|tr| tr.t1 > tr.t0 && tr.t0 > t0 + 1e-15 && tr.nodes.iter().any(|&n| n == ic.vcc.node || n == ic.gnd.node)) {
-            return None;
-        }
+    if traces.iter().any(|tr| tr.t1 > tr.t0 && tr.nodes.iter().any(|&n| n == ic.vcc.node || n == ic.gnd.node)) {
+        return None;
     }
     let us = [0.0, 0.25, 0.5, 0.75, 1.0];
     let mut lists = Vec::with_capacity(5);
-    let mut vs = [0.0; 5];
-    for (k, u) in us.iter().enumerate() {
-        let arr = env.at(x0, t0 + u * h, None);
-        vs[k] = arr[ic.vcc.node] - arr[ic.gnd.node];
-        lists.push(thresholds(arr));
+    for u in us {
+        lists.push(thresholds(env.at(x0, t0 + u * h, None)));
     }
     if lists.iter().any(|l| l.len() != lists[0].len()) {
         return None;
@@ -11391,31 +11390,6 @@ fn exact_thresholds(ic: &digital::IcRecord, thresholds: &SharedThresholdFn, trac
         }
         Some([f0, b / h, c / (h * h)])
     };
-    if moving {
-        let affine = if ic.kind == crate::kinds::NE555 {
-            Some(([0.0; 2], 0))
-        } else if digital::power::is_board(ic) {
-            None
-        } else {
-            Some(digital::power::threshold_kinks(ic))
-        };
-        let (kinks, nk) = affine?;
-        let q = fit(vs)?;
-        let mut lo = vs[0].min(vs[4]);
-        let mut hi = vs[0].max(vs[4]);
-        if q[2] != 0.0 {
-            let tv = -q[1] / (2.0 * q[2]);
-            if tv > 0.0 && tv < h {
-                let v = q[0] + q[1] * tv + q[2] * tv * tv;
-                lo = lo.min(v);
-                hi = hi.max(v);
-            }
-        }
-        let margin = 1e-9 * (1.0 + hi.abs());
-        if !(lo > margin) || kinks[..nk].iter().any(|&k| k >= lo - margin && k <= hi + margin) {
-            return None;
-        }
-    }
     (0..lists[0].len())
         .map(|i| {
             if lists.iter().any(|l| l[i].rising != lists[0][i].rising) {
