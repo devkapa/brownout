@@ -107,3 +107,45 @@ describe("RESETAREF3 item 3: RESET reads through its typical thresholds (Figures
     expect(loadI(run), "past VIH: released, the sketch after the start-up").toBeGreaterThan(DRIVEN_A);
   });
 });
+
+describe("RESETAREF3 item 1: an RC on RESET holds and releases the chip at its crossing instant", () => {
+  // `vb` (the button side) through 10 kohm to RESET, 100 nF from RESET to GND, RESET's own pull-up to 5 V.
+  const R = 10e3;
+  const C = 100e-9;
+  const rth = (R * RESET_PULLUP_OHMS) / (R + RESET_PULLUP_OHMS);
+  const tau = rth * C;
+  /** vb = 0: RESET settles at the divider's 5 V x R / (R + Rpull). */
+  const vLow = (5 * R) / (R + RESET_PULLUP_OHMS);
+  const PRESS_S = 0.1;
+  const fallCross = PRESS_S + tau * Math.log((5 - vLow) / (VIL_5V - vLow));
+  const RELEASE_S = 0.11; // 12 tau after the press: RESET within 1e-5 of vLow
+  const riseCross = RELEASE_S + tau * Math.log((5 - vLow) / (5 - VIH_5V));
+  const firstD12 = riseCross + START_UP_S + 2 / CLOCK_HZ;
+
+  it("hold at the falling VIL crossing and release at the rising VIH crossing, each within 5 us of the closed form", () => {
+    const e = new CoreEngine();
+    e.load(
+      board(D12_HIGH, load([part("vb", "voltage_source", ["pos", "neg"], { voltage: 5 }), part("rr", "resistor", ["a", "b"], { resistance: R }), part("cr", "capacitor", ["a", "b"], { capacitance: C })]), [
+        w("vb", "neg", "vcc", "neg"),
+        w("rr", "a", "vb", "pos"),
+        w("rr", "b", "U1", "reset"),
+        w("cr", "a", "U1", "reset"),
+        w("cr", "b", "vcc", "neg"),
+        ...d12Load,
+      ]),
+    );
+    e.advance(PRESS_S);
+    expect(loadI(e)).toBeGreaterThan(DRIVEN_A);
+    expect(e.setParams([{ componentId: "vb", params: { voltage: 0 } }])).toBe(true);
+    e.advance(fallCross - EDGE_S);
+    expect(loadI(e), "before the VIL crossing: running").toBeGreaterThan(DRIVEN_A);
+    e.advance(fallCross + EDGE_S);
+    expect(loadI(e), "after the VIL crossing: held").toBeLessThan(1e-9);
+    e.advance(RELEASE_S);
+    expect(e.setParams([{ componentId: "vb", params: { voltage: 5 } }])).toBe(true);
+    e.advance(firstD12 - EDGE_S);
+    expect(loadI(e), "start-up from the VIH crossing not over").toBeLessThan(1e-9);
+    e.advance(firstD12 + EDGE_S);
+    expect(loadI(e), "the sketch, a start-up after the VIH crossing").toBeGreaterThan(DRIVEN_A);
+  });
+});
