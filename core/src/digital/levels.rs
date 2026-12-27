@@ -104,10 +104,63 @@ pub fn watch_thresholds(ic: &IcRecord, power: &IcPower, pin: &IcPin) -> Vec<f64>
     if pin.open {
         return Vec::new();
     }
+    // RESETAREF3 item 1: an Uno's or Nano's RESET is watched at its own
+    // thresholds (`reset_thresholds`), the levels `devices::ics` reads it at,
+    // so an RC on RESET holds and releases the chip at the crossing instant.
+    if is_board_reset(ic, pin) {
+        let (vil, vih) = reset_thresholds(power.vs);
+        return vec![power.v_gnd + vil, power.v_gnd + vih];
+    }
     match power.schmitt {
         Some((vt_minus, vt_plus)) if reads_through_schmitt(ic, pin) => vec![power.v_gnd + vt_minus, power.v_gnd + vt_plus],
         _ => vec![power.v_gnd + power.vil, power.v_gnd + power.vih],
     }
+}
+
+/// RESETAREF3: whether `pin` is the RESET of an Uno or Nano record that
+/// carries the chip pins (`kinds::BOARD_CHIP_PINS`: AREF, then RESET).
+fn is_board_reset(ic: &IcRecord, pin: &IcPin) -> bool {
+    matches!(ic.kind, crate::kinds::ARDUINO_UNO | crate::kinds::ARDUINO_NANO) && {
+        let io = crate::kinds::board_io_pins(ic.kind);
+        ic.logic.len() == io + crate::kinds::BOARD_CHIP_PINS && ic.logic[io + 1] == *pin
+    }
+}
+
+/// RESETAREF3 item 3: the RESET input's typical thresholds against VCC,
+/// 25 C, read off Atmel-42735B Figure 34-28 (VIH, "Reset Input Threshold
+/// Voltage vs. VCC", read as '1') and Figure 34-29 (VIL, read as '0'), both
+/// p.418, at the grid's VCC columns: +-0.02 V at 4.0-5.5 V (the four
+/// temperature curves overlap there), +-0.03 V below (the 25 C curve picked
+/// as the one whose VIH - VIL matches Figure 34-30's 25 C hysteresis).
+/// Columns: VCC, VIL, VIH.
+const RESET_THRESHOLDS: [(f64, f64, f64); 9] = [
+    (1.8, 0.77, 1.18),
+    (2.0, 0.86, 1.23),
+    (2.5, 1.07, 1.35),
+    (3.0, 1.28, 1.45),
+    (3.5, 1.49, 1.57),
+    (4.0, 1.70, 1.79),
+    (4.5, 1.91, 1.99),
+    (5.0, 2.12, 2.20),
+    (5.5, 2.33, 2.41),
+];
+
+/// RESETAREF3 item 3: RESET's (VIL, VIH) above the board's GND at supply
+/// `vs`, linear between Figure 34-28/29's columns and in proportion to `vs`
+/// past either end (the figures stop at 1.8 and 5.5 V).
+pub(crate) fn reset_thresholds(vs: f64) -> (f64, f64) {
+    let t = &RESET_THRESHOLDS;
+    let (first, last) = (t[0], t[t.len() - 1]);
+    if vs <= first.0 {
+        return (first.1 * vs / first.0, first.2 * vs / first.0);
+    }
+    if vs >= last.0 {
+        return (last.1 * vs / last.0, last.2 * vs / last.0);
+    }
+    let k = t.iter().position(|r| r.0 >= vs).unwrap_or(t.len() - 1).max(1);
+    let (a, b) = (t[k - 1], t[k]);
+    let f = (vs - a.0) / (b.0 - a.0);
+    (a.1 + f * (b.1 - a.1), a.2 + f * (b.2 - a.2))
 }
 
 /// Whether `pin` reads through the Schmitt thresholds of a part that has them:

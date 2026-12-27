@@ -131,7 +131,18 @@ pub const ICC_ADC_NOISE_REDUCTION_A: f64 = ICC_STANDBY_A;
 /// Awake, the board's idle current is classic's (`ICC_ACTIVE_A` of it is
 /// the chip's); the per-module currents awake (Table 34-2's active column)
 /// are not added: they are inside that measured figure.
-pub const CHIP_LOADS_A: [f64; 9] = [ICC_ACTIVE_A, ICC_IDLE_A, ICC_ADC_NOISE_REDUCTION_A, ICC_POWER_DOWN_A, ICC_POWER_SAVE_A, ICC_STANDBY_A, ICC_EXTENDED_STANDBY_A, ICC_ADC_IDLE_A, ICC_WDT_A];
+pub const CHIP_LOADS_A: [f64; 10] = [ICC_ACTIVE_A, ICC_IDLE_A, ICC_ADC_NOISE_REDUCTION_A, ICC_POWER_DOWN_A, ICC_POWER_SAVE_A, ICC_STANDBY_A, ICC_EXTENDED_STANDBY_A, ICC_ADC_IDLE_A, ICC_WDT_A, ICC_RESET_A];
+/// RESETAREF (blocker 71): the reset supply current, 5.0 V at 16 MHz,
+/// 2.02 mA +- 0.03 (Atmel-42735B Figure 34-46 p.426, 34.1.13: "excluding
+/// current through the reset pull-up"; read off in SLEEP4 NOTES). Drawn
+/// held in reset (RESET low, or the BOD between VBOT- and VBOT+ powered)
+/// and through a reset's start-up time-out. Below VBOT- the board is
+/// unpowered and its chip loads stamp nothing (the IC power gate): at 16 MHz
+/// below 4.5 V Figure 34-46 has no curve (the 2.7 V one ends near 12 MHz,
+/// outside the speed grade of 32.3), so no figure applies there.
+pub const ICC_RESET_A: f64 = 2.02e-3;
+/// RESETAREF: the chip-load bit of [`ICC_RESET_A`].
+pub const LOAD_RESET: u16 = 1 << 9;
 const LOAD_ADC: u16 = 1 << 7;
 const LOAD_WDT: u16 = 1 << 8;
 /// The SLEEP opcode: a program whose flash holds none never leaves Active
@@ -173,6 +184,10 @@ pub struct Power {
     /// BOOTRST and BOOTSZ), 0 for a bare chip, whose reset runs no
     /// bootloader (boot.rs).
     pub boot_start: u16,
+    /// RESETAREF4 item 1: the cycle of this board's first watchdog reset
+    /// that ran no bootloader (`boot_start` 0: none registered), carried
+    /// across its watchdog resets (`AvrBoard::watchdog_reset`).
+    pub boot_skip: Option<u64>,
     /// SLEEP3: the chip load (`Cpu::chip_load`) from each sleep's and each
     /// wake's cycle, until the board takes it (`BoardHost::chip_load`).
     pub load_moves: Vec<(u64, u16)>,
@@ -180,13 +195,13 @@ pub struct Power {
 
 impl Default for Power {
     fn default() -> Self {
-        Power { mode: AWAKE, entering: false, slept_at: 0, wake_at: u64::MAX, frozen: Vec::new(), reset_at: None, wdt_running: false, wdt_from: 0, wdce_until: 0, boot_start: 0, load_moves: Vec::new() }
+        Power { mode: AWAKE, entering: false, slept_at: 0, wake_at: u64::MAX, frozen: Vec::new(), reset_at: None, wdt_running: false, wdt_from: 0, wdce_until: 0, boot_start: 0, boot_skip: None, load_moves: Vec::new() }
     }
 }
 
 impl Power {
     pub fn copy_from(&mut self, src: &Self) {
-        let Power { mode, entering, slept_at, wake_at, frozen, reset_at, wdt_running, wdt_from, wdce_until, boot_start, load_moves } = src;
+        let Power { mode, entering, slept_at, wake_at, frozen, reset_at, wdt_running, wdt_from, wdce_until, boot_start, boot_skip, load_moves } = src;
         self.mode = *mode;
         self.entering = *entering;
         self.slept_at = *slept_at;
@@ -197,6 +212,7 @@ impl Power {
         self.wdt_from = *wdt_from;
         self.wdce_until = *wdce_until;
         self.boot_start = *boot_start;
+        self.boot_skip = *boot_skip;
         self.load_moves.clone_from(load_moves);
     }
 }
@@ -480,6 +496,7 @@ impl crate::snapshot::HeapBytes for Power {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdt_from, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.wdce_until, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_start, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.boot_skip, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.load_moves, w); }
         n
     }

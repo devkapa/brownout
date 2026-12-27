@@ -409,6 +409,24 @@ export function flybackTopology(circuit: SimCircuit, nets: readonly Net[]): Flyb
 }
 
 /**
+ * RESETAREF4 (release blocker 71): a reset of an Uno or a Nano that would have run the bootloader (a watchdog reset,
+ * or an external reset's release) ran none, because the host registered no image for the board's kind
+ * (`setMcuBootloader`): the sketch started directly, as on an ATmega328P with BOOTRST unprogrammed. Raised once per
+ * run, at that reset's time (`since`), from the board's report (`bo_engine_board_call` op 17); a run with no such reset
+ * raises nothing. A power-on runs no bootloader either way (blocker 68), so it raises nothing. Not classic's (its own
+ * words; classic runs no bootloader and says nothing).
+ */
+export function bootloaderNotRunWarning(componentId: string, kind: string, since: number): SimWarning {
+  return {
+    componentId,
+    code: "bootloader_not_run",
+    since,
+    message: `${componentId} reset without running its bootloader, because the host registered no bootloader image for ${kind}: the sketch started directly. A sketch that resets itself with the watchdog may keep resetting: after a watchdog reset the chip keeps the watchdog on (WDRF forces WDE), and with no bootloader to turn it off, only the sketch can.`,
+    detail: `setMcuBootloader("${kind}", <the board core's bootloader .hex>) registers one; resets then run it from the boot reset address (ATmega328P datasheet 15.9.2: WDRF overrides WDE).`,
+  };
+}
+
+/**
  * The facade's warnings and their announce queue, with classic's semantics
  * (`_latchWarning`, `_pruneUnannouncedWarnings`, `takeNewWarnings`,
  * `_evaluateStaticWarnings`; SE:5719-5726, 2488, 5809): a warning is queued

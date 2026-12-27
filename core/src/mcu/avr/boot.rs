@@ -1,58 +1,51 @@
-//! SLEEP2 (release blocker 56): the board's bootloader on each reset.
+//! SLEEP2 / RESETAREF2 (release blockers 56, 71): the board's bootloader on
+//! each reset, run from flash.
 //!
-//! The Uno and the Nano have BOOTRST programmed, so every reset starts at
-//! the boot section, not at word 0 (Atmel-42735B Table 31-6 p.349:
-//! BOOTRST, BOOTSZ; Table 30-7 p.343: the boot reset address per BOOTSZ). arduino:avr 1.8.7's boards.txt gives both records the
-//! same image, bootloaders/optiboot/optiboot_atmega328.hex at 0x7E00
-//! (word 0x3F00), and the fuses: Uno high 0xDE (BOOTSZ 11: 256 words, the
-//! boot reset address 0x3F00, optiboot's first word), Nano high 0xDA
-//! (BOOTSZ 01: 1024 words, 0x3C00). A Nano therefore first runs the 768
-//! erased words below optiboot. The core's flash reads 0 (NOP) there and
-//! real flash 0xFFFF, which the datasheet leaves undocumented (bit 3 set,
-//! no opcode); taken as one cycle a word either way (as SBRS r31,7 it is
-//! one cycle a word too: skipping the next 0xFFFF takes two for two words).
-//! A sketch reaching 0x7800 (past the Nano's 30720-byte upload limit) is
-//! not modelled.
+//! The Uno and the Nano ship with BOOTRST programmed, so a reset starts at
+//! the boot section, not at word 0 (Atmel-42735B Table 31-6 p.349: BOOTRST,
+//! BOOTSZ; Table 30-7 p.343: the boot reset address per BOOTSZ). arduino:avr
+//! 1.8.7's boards.txt gives the Uno high fuse 0xDE (BOOTSZ 11: 256 words,
+//! boot reset address 0x3F00) and the Nano 0xDA (BOOTSZ 01: 1024 words,
+//! 0x3C00), and both the same bootloader image, which loads at byte 0x7E00
+//! (word 0x3F00). A Nano therefore first runs the 768 words below that
+//! image. The core's flash reads 0 (NOP) there and real flash 0xFFFF, which
+//! the datasheet leaves undocumented (bit 3 set, no opcode); taken as one
+//! cycle a word either way (as SBRS r31,7 it is one cycle a word too:
+//! skipping the next 0xFFFF takes two for two words). A sketch reaching the
+//! boot section is not modelled.
 //!
-//! The image is optiboot 4.4 (GPL v2, not part of this crate; source:
-//! https://github.com/arduino/ArduinoCore-avr/tree/1.8.7/bootloaders/optiboot).
-//! On entry it reads the reset cause from MCUSR and clears the register.
-//! After any reset but an external one it switches the watchdog off and
-//! jumps to the sketch at word 0: 26 cycles from its first instruction to
-//! the sketch's first, counted instruction by instruction from the listing
-//! arduino:avr installs beside the image (OPTIBOOT_APP_START_CYCLES). The
-//! sketch then starts with MCUSR 0 (this version hands no reset cause on),
-//! the watchdog off, r1, r24, r30 and r31 at 0, r25 at 0x18, and one return
-//! address (word 0x3F05) left on the stack, since optiboot reaches the
-//! sketch through a call that never returns. That is the path of power-on
-//! (PORF), brown-out (BORF) and watchdog (WDRF) resets. The core has no
-//! external reset (no RESET pin): after one, optiboot listens on the serial
-//! port for an upload for about a second, then resets itself through the
-//! watchdog onto the path above (NOTES).
+//! The bootloader is not part of this crate. The host registers an image per
+//! board kind at runtime (TypeScript `setMcuBootloader`, as it registers the
+//! Pico's MicroPython firmware) and the compiler writes it into the record's
+//! flash at its own load address. arduino:avr's image is optiboot 4.4 (GPL
+//! v2; https://github.com/arduino/ArduinoCore-avr/tree/1.8.7/bootloaders/optiboot),
+//! which this crate neither contains nor imitates: the CPU executes the
+//! registered words like any other code, so the bootloader's time, its
+//! registers, its serial traffic and what it leaves for the sketch are the
+//! instructions' own.
+//!
+//! With an image in the boot section the reset vector is the boot reset
+//! address (`boot_start_of`); with none it is word 0, the sketch's first
+//! instruction, as on an ATmega328P with BOOTRST unprogrammed (and the host
+//! raises the `bootloader_not_run` warning at the first such watchdog or
+//! external reset, RESETAREF4: `BoardHost::boot_skip`). Watchdog and external resets go
+//! through the vector now; power-on and brown-out keep word 0 for the moment
+//! (`POWER_ON_BOOT`, release blocker 68).
 
 use super::cpu::Cpu;
-use super::sleep::{MCUSR, WDTCSR};
 
-/// Optiboot's first word on the ATmega328P (0x7E00 bytes).
+/// The bootloader image's first word on the ATmega328P (byte 0x7E00), the
+/// Uno's boot reset address.
 pub const OPTIBOOT_START: u16 = 0x3f00;
 
-/// Cycles from optiboot's first instruction to the sketch's first (the
-/// module note).
-pub const OPTIBOOT_APP_START_CYCLES: u64 = 26;
-
-/// Whether a power-on or brown-out reset runs the bootloader's 26 (794)
-/// cycles before the sketch, as the hardware does. Off for now (an interim
-/// step, logged as a release blocker): those resets keep the bare chip's
-/// timeline, the sketch at cycle 0, because 60 board tests (bmp280/boards/
-/// boards-debug/boards-serial/hd44780/max7219/servo/ssd1306-classic) time
-/// it against classic, which runs no bootloader (SLEEP2 NOTES). MCUSR and
-/// the watchdog are as optiboot leaves them either way (0 and off: the core
-/// sets no PORF). Watchdog resets always run the bootloader.
+/// Whether a power-on or brown-out reset starts at the boot reset address,
+/// as the hardware does. Off for now (an interim step, release blocker 68):
+/// those resets keep the bare chip's timeline, the sketch at cycle 0,
+/// because 60 board tests (bmp280/boards/boards-debug/boards-serial/hd44780/
+/// max7219/servo/ssd1306-classic) time it against classic, which runs no
+/// bootloader (SLEEP2 NOTES). Watchdog and external resets always use the
+/// reset vector ([`Cpu::boot_reset`]).
 pub const POWER_ON_BOOT: bool = false;
-
-/// The return address optiboot's call into the sketch leaves on the stack
-/// (0x7E0A bytes).
-const OPTIBOOT_RETURN_WORD: u16 = 0x3f05;
 
 /// The boot reset address of a board kind from its high fuse in
 /// boards.txt (Uno 0xDE, Nano 0xDA), 0 for none (a bare chip: BOOTRST
@@ -65,31 +58,78 @@ pub fn boot_start_of(kind: u32) -> u16 {
     }
 }
 
-impl Cpu {
-    /// Runs the board's bootloader from a reset's release (cycle `cycles`,
-    /// PC at the boot reset address): its time and what it leaves, the
-    /// sketch's first instruction at word 0 next. Nothing for a bare chip.
-    pub fn run_bootloader(&mut self) {
-        let start = self.pw.boot_start;
-        if start == 0 {
-            return;
-        }
-        let slide = OPTIBOOT_START.saturating_sub(start) as u64;
-        self.data[1] = 0;
-        self.data[MCUSR] = 0;
-        let sp = self.sp();
-        self.data[sp as usize] = OPTIBOOT_RETURN_WORD as u8;
-        self.data[sp as usize - 1] = (OPTIBOOT_RETURN_WORD >> 8) as u8;
-        self.set_sp(sp - 2);
-        self.data[24] = 0;
-        self.data[25] = 0x18;
-        self.data[30] = 0;
-        self.data[31] = 0;
-        // WDCE|WDE then 0 within the timed sequence's four cycles, MCUSR
-        // already clear (15.9.2): the watchdog stops.
-        self.data[WDTCSR] = 0;
-        self.wdt_schedule();
-        self.pc = 0;
-        self.cycles += slide + OPTIBOOT_APP_START_CYCLES;
+/// The reset vector a board's flash gives it: its boot reset address when
+/// the boot section holds a bootloader (any non-zero word from that address
+/// on: the host registered an image and the compiler wrote it there), else
+/// word 0 (no bootloader: the sketch starts directly).
+pub fn reset_vector_of(kind: u32, prog: &[u16]) -> u16 {
+    let start = boot_start_of(kind);
+    if start != 0 && prog.get(start as usize..).is_some_and(|boot| boot.iter().any(|&w| w != 0)) {
+        start
+    } else {
+        0
     }
+}
+
+impl Cpu {
+    /// A reset's release: the program counter at the reset vector (the boot
+    /// reset address with a bootloader, `reset_vector_of`), from which the
+    /// flash's own code runs. Nothing else is set here: MCUSR and the
+    /// watchdog are the reset's (15.9.1-15.9.2), the rest the new machine's.
+    pub fn boot_reset(&mut self) {
+        self.pc = i32::from(self.pw.boot_start);
+    }
+}
+
+/// MCUSR's External Reset Flag (Atmel-42735B 15.9.1 p.79, bit 1).
+pub const EXTRF: u8 = 1 << 1;
+
+/// RESETAREF2 test support: the bootloader image the tests run, read at
+/// test time from the path in `BROWNOUT_AVR_BOOTLOADER_HEX`, or else
+/// arduino:avr 1.8.7's as the Arduino IDE installs it on macOS. Never
+/// copied into the repository (GPL v2). `Err` names the missing file, for
+/// the caller's visible skip.
+#[cfg(test)]
+pub fn test_bootloader_words() -> Result<Vec<u16>, String> {
+    let path = std::env::var("BROWNOUT_AVR_BOOTLOADER_HEX").unwrap_or_else(|_| {
+        format!("{}/Library/Arduino15/packages/arduino/hardware/avr/1.8.7/bootloaders/optiboot/optiboot_atmega328.hex", std::env::var("HOME").unwrap_or_default())
+    });
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let mut bytes = vec![0u8; 0x8000];
+    let mut base = 0usize;
+    let mut top = 0usize;
+    for line in text.lines().map(str::trim).filter(|l| l.starts_with(':')) {
+        let raw: Vec<u8> = (1..line.len()).step_by(2).filter_map(|i| u8::from_str_radix(line.get(i..i + 2)?, 16).ok()).collect();
+        let (len, addr, kind) = (raw[0] as usize, (raw[1] as usize) << 8 | raw[2] as usize, raw[3]);
+        match kind {
+            0 => {
+                for (k, &b) in raw[4..4 + len].iter().enumerate() {
+                    bytes[base + addr + k] = b;
+                }
+                top = top.max(base + addr + len);
+            }
+            2 => base = ((raw[4] as usize) << 8 | raw[5] as usize) << 4,
+            4 => base = ((raw[4] as usize) << 8 | raw[5] as usize) << 16,
+            _ => {}
+        }
+    }
+    bytes.truncate((top + 1) & !1);
+    Ok(bytes.chunks(2).map(|c| u16::from(c[0]) | u16::from(c[1]) << 8).collect())
+}
+
+/// RESETAREF2 test support: `sketch` with the test bootloader image laid
+/// over it (each image word at its own address, the flash grown with zeros),
+/// or the visible-skip message.
+#[cfg(test)]
+pub fn with_test_bootloader(mut sketch: Vec<u16>) -> Result<Vec<u16>, String> {
+    let image = test_bootloader_words()?;
+    if sketch.len() < image.len() {
+        sketch.resize(image.len(), 0);
+    }
+    for (k, &w) in image.iter().enumerate() {
+        if w != 0 {
+            sketch[k] = w;
+        }
+    }
+    Ok(sketch)
 }

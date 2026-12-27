@@ -130,6 +130,21 @@ pub const THERMAL: u32 = 91;
 /// have no shape and the reader rejects them as unknown kinds.
 pub const ARDUINO_UNO: u32 = 100;
 pub const ARDUINO_NANO: u32 = 101;
+/// RESETAREF (release blockers 66, 71): the ATmega328P's own pins an Uno or
+/// Nano record carries after its logic pins when the document declares them
+/// (compile/boards.ts `BOARD_CHIP_PINS`): AREF, then RESET. A record with
+/// them has two more pins (and two more pin flags) than one without.
+pub const BOARD_CHIP_PINS: usize = 2;
+
+/// RESETAREF: an Uno's or Nano's I/O pins (`d0..d13`, `a0..a5`, the Nano's
+/// `a6 a7`): the record's logic pins before [`BOARD_CHIP_PINS`].
+pub fn board_io_pins(kind: u32) -> usize {
+    if kind == ARDUINO_NANO {
+        22
+    } else {
+        20
+    }
+}
 /// W7-R7 P2: the Raspberry Pi Pico (`Family::Pico`, `mcu::rp2040`). Only with
 /// both `avr` (the board machinery) and `rp2040` (the machine).
 pub const RASPBERRY_PI_PICO: u32 = 102;
@@ -777,6 +792,10 @@ fn board_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), Str
         return Err(format!("slot base must be a non-negative integer, got {}", blob[0]));
     }
     let logic = pin_count.saturating_sub(2);
+    // RESETAREF: the I/O pins (an even count, 20 or 22), and AREF with RESET or neither.
+    if logic % 2 != 0 {
+        return Err(format!("a board has its I/O pins and AREF with RESET or neither, got {logic} logic pins"));
+    }
     if let Some(bad) = blob[1..=logic].iter().find(|v| !is_code_in(**v, PIN_FLOATING_INPUT | PIN_OPEN_COLLECTOR)) {
         return Err(format!("pin flags must be an integer in [0, 3], got {bad}"));
     }
@@ -1525,9 +1544,9 @@ const SHAPES: &[KindShape] = &[
     // MCU boards (block 100-109): `5v`, `gnd`, then the logic pins; the board
     // publishes no digital slot in P2 (its slot base is carried, unread).
     #[cfg(feature = "avr")]
-    KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22 + BOARD_CHIP_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
-    KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24 + BOARD_CHIP_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(all(feature = "avr", feature = "rp2040"))]
     KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: pico_param::COUNT, blob: BlobShape::AtLeast(3 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]

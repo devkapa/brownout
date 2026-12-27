@@ -814,8 +814,9 @@ function icShape(logic: number, outputs: number, pairs = 0): CoreRecordShape {
 /** Shapes of the kinds ported so far. Grows per sub-wave, in step with core/src/kinds.rs. */
 export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<number, CoreRecordShape>([
   [CORE_KIND_CODES.resistor, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [] }],
-  [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 22, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
-  [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 24, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
+  // RESETAREF: two more pins (AREF, RESET; compile/boards.ts `BOARD_CHIP_PINS`) when the document declares them.
+  [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 24, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
+  [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 26, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
   // W7-R7d: `[3v3, gnd, 27 logic pins]`, `[vcc, usb_power, idle, stepS]`, blob `[slotBase, flags x 27, n, rom x n, m, flash x m, script...]`.
   [CORE_KIND_CODES.raspberry_pi_pico, { pins: 29, pinsMax: 29, params: 4, blob: { atLeast: 30 }, liveParams: [] }],
   // `[vcc, gnd, data]`, the 13 IC params then `[variant, humidity, celsius]`, blob `[slotBase, dataFlags, board + 1, boardPin]`.

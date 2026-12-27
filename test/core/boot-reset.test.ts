@@ -1,6 +1,6 @@
 /**
  * SLEEP2 (release blocker 56): the reset path of the Uno and the Nano runs their bootloader, as arduino:avr 1.8.7
- * ships it (bootloaders/optiboot/optiboot.c and optiboot_atmega328.lst, the image both boards' records name: boards.txt
+ * ships it (bootloaders/optiboot/optiboot_atmega328.hex, https://github.com/arduino/ArduinoCore-avr/tree/1.8.7/bootloaders/optiboot, the image both boards' records name: boards.txt
  * uno.bootloader.file and nano.menu.cpu.atmega328.bootloader.file). The sketch is
  * test/sim/engine/__fixtures__/wdt_swreset.ino (arduino-cli 1.4.1, arduino:avr 1.8.7, built for the Uno; the same
  * image runs on both boards).
@@ -14,6 +14,9 @@
  *   erased words below optiboot first, one cycle each, before optiboot's same 26 cycles: after the watchdog reset the
  *   same image's D13 rise comes 768 cycles later on the Nano than on the Uno. (Power-on and brown-out stay on the bare
  *   chip's timeline for now, boot.rs POWER_ON_BOOT: the first boots of both boards are alike to the cycle.)
+ * RESETAREF2: the bootloader is the image registered here (`setMcuBootloader`), arduino:avr 1.8.7's optiboot read at
+ * test time (test/setup/avr-bootloader-image.ts, never copied into this repository) and run from flash by the core;
+ * the cycle counts above are what running it gives. Without the file these tests skip, naming it.
  * Classic (avr8js) runs no bootloader and has no watchdog, so it is no reference here.
  */
 import { readFileSync } from "node:fs";
@@ -24,6 +27,8 @@ import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { cloneArduinoUnoPins } from "../../src/circuit/arduino.js";
 import "../setup/register-mcu-modules.js";
+import { setMcuBootloader } from "../../src/sim/engine/mcu.js";
+import { AVR_BOOTLOADER_IMAGE, needsImage } from "../setup/avr-bootloader-image.js";
 
 type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
@@ -67,12 +72,14 @@ function rises(d13: { t: number; v: number }[]): number[] {
 
 describe("SLEEP2: the board's bootloader on each reset (optiboot, arduino:avr 1.8.7)", () => {
   beforeAll(async () => {
+    setMcuBootloader("arduino_uno", AVR_BOOTLOADER_IMAGE);
+    setMcuBootloader("arduino_nano", AVR_BOOTLOADER_IMAGE);
     await initCore();
   });
 
   for (const kind of ["arduino_uno", "arduino_nano"] as const) {
     for (const frame of [0.1, 1 / 60]) {
-      it(`${kind}: wdt_enable(WDTO_15MS) restarts once, the sketch reads MCUSR 0 and runs on (frame ${frame})`, () => {
+      it.skipIf(!AVR_BOOTLOADER_IMAGE)(needsImage(`${kind}: wdt_enable(WDTO_15MS) restarts once, the sketch reads MCUSR 0 and runs on (frame ${frame})`), () => {
         const { d13, serial } = run(circuit(kind), 0.4, frame);
         expect(serial).toBe("boot n=255 mcusr=0\r\nboot n=0 mcusr=0\r\nrun\r\n");
         // Runs on: D13 toggles every 10 ms to the end of the run.
@@ -81,7 +88,7 @@ describe("SLEEP2: the board's bootloader on each reset (optiboot, arduino:avr 1.
     }
   }
 
-  it("after the watchdog reset the Nano's D13 rise comes 768 cycles after the Uno's: its boot reset address is 0x3C00", () => {
+  it.skipIf(!AVR_BOOTLOADER_IMAGE)(needsImage("after the watchdog reset the Nano's D13 rise comes 768 cycles after the Uno's: its boot reset address is 0x3C00"), () => {
     const uno = rises(run(circuit("arduino_uno"), 0.25, 0.25).d13);
     const nano = rises(run(circuit("arduino_nano"), 0.25, 0.25).d13);
     expect(uno.length, `uno ${uno}`).toBeGreaterThanOrEqual(2);
