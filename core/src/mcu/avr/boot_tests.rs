@@ -72,7 +72,8 @@ fn image_or_skip(sketch: Vec<u16>, test: &str) -> Option<Vec<u16>> {
 
 /// The Uno (word 0x3F00) and the Nano (word 0x3C00: 768 erased words, one
 /// cycle each, run first) with the image in flash: power-on starts the
-/// sketch at cycle 0 (`POWER_ON_BOOT` off); the watchdog reset starts at the
+/// sketch at cycle 0 (the board is made without a `boot_reset`; the host's
+/// power-on is tested in test/core/bootloader-power-on.test.ts); the watchdog reset starts at the
 /// reset vector and the image's own code runs, which clears MCUSR and stops
 /// the watchdog, so the sketch sees no WDRF (no D13) and its own `sts
 /// WDTCSR` starts the next count. The bare chip's next reset comes 16 ms
@@ -88,7 +89,7 @@ fn a_watchdog_reset_runs_the_registered_image_which_clears_mcusr_and_stops_the_w
         run(&mut b, 2 * (PERIOD + AVR_START_UP_CYCLES) + 2_000);
         let edges = b.take_edges();
         let d12 = rises(&edges, D12);
-        assert_eq!(d12[0], TO_D12_CLEAR, "kind {kind}: power-on runs the sketch from cycle 0");
+        assert_eq!(d12[0], TO_D12_CLEAR, "kind {kind}: the sketch runs from cycle 0");
         let reset1 = d12[0] + 3 + PERIOD;
         assert_eq!(inputs(&edges, D12)[0], reset1, "kind {kind}");
         assert_eq!(d12[1], reset1 + AVR_START_UP_CYCLES + boot + TO_D12_CLEAR, "kind {kind}: {edges:?}");

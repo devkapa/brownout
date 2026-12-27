@@ -304,9 +304,10 @@ which the Arduino IDE also installs (on macOS under
 `~/Library/Arduino15/packages/arduino/hardware/avr/1.8.7/`). Optiboot is GPL
 v2 and brownout is MIT, so brownout does not bundle it.
 
-With an image registered, a watchdog reset or the release of an external reset
-(RESET pulled low) runs it from the boot reset address, with its start-up time
-and its own handling of MCUSR and the watchdog. Without one, those resets start
+With an image registered, every reset runs it from the boot reset address
+(power-on, brown-out, a watchdog reset, the release of an external reset with
+RESET pulled low), with its start-up time and its own handling of MCUSR and the
+watchdog. Without one, those resets start
 the sketch at address 0 directly, as an ATmega328P with BOOTRST unprogrammed.
 The first such reset in a run raises the `bootloader_not_run` warning
 (`getWarnings`, `takeNewWarnings`) at that reset's time: once per run, and
@@ -315,7 +316,10 @@ watchdog may then keep resetting, because after a watchdog reset the chip
 holds the watchdog on (WDRF forces WDE, datasheet 15.9.2) and no bootloader is
 there to turn it off. The same fact reaches the host without the warning as
 `bootloaderSkippedAt` in the core's `mcuDebugSnapshot()` (the time of that
-reset; absent while there is none). A power-on runs no bootloader either way for now.
+reset; absent while there is none). A power-on or brown-out with no image raises
+nothing: a board's bootloader hands those straight to the sketch, so the run
+differs only by the bootloader's cycles. The core's
+`mcuPowerOnBootloaderSkippedAt()` reports the first.
 
 An Arduino with firmware but no registered avr8js throws a clear
 install-avr8js error (an explicit "run this" request should not look like a

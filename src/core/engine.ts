@@ -1261,6 +1261,16 @@ export class CoreEngine implements EngineReadout {
     return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)), ...report };
   }
 
+  /**
+   * BOOTPOR: the engine time of the run's first power-on or brown-out reset that ran no bootloader because none is
+   * registered for the board's kind (`getMcuBootloader`), absent while there is none. Raises no warning, and is apart
+   * from `mcuDebugSnapshot` so a snapshot keeps classic's shape.
+   */
+  mcuPowerOnBootloaderSkippedAt(componentId: string): number | undefined {
+    const device = this._boardDevices().get(componentId);
+    return device === undefined ? undefined : this._boardCall(device, 18)[0];
+  }
+
   /** A copy of `length` bytes of the board's data space from `address`, cut short at RAMEND. */
   readMcuData(componentId: string, address: number, length: number): Uint8Array | null {
     const device = this._boardDevices().get(componentId);

@@ -68,8 +68,9 @@ export function getMcuFirmware(kind: string): Uint8Array | undefined {
  * Pico's firmware is (`setMcuFirmware`): the bytes of the Intel HEX file the board's core ships (for `arduino_uno` and
  * `arduino_nano`, arduino:avr's bootloaders/optiboot/optiboot_atmega328.hex). brownout carries no bootloader (optiboot
  * is GPL v2). The compiler lays the image into the board's flash at its own load address, where the chip's reset
- * vector finds it (BOOTRST programmed): watchdog and external resets then run its code. With none registered a reset
- * starts the sketch at word 0, as an ATmega328P with BOOTRST unprogrammed; the first such watchdog or external
+ * vector finds it (BOOTRST programmed): every reset then runs its code, power-on and brown-out included. With none
+ * registered a reset starts the sketch at word 0 (a power-on or brown-out silently: the core's
+ * `mcuPowerOnBootloaderSkippedAt` reports it), as an ATmega328P with BOOTRST unprogrammed; the first such watchdog or external
  * reset of a run raises the `bootloader_not_run` warning at its time (RESETAREF4), and the board's debug snapshot
  * reports it (`bootloaderSkippedAt`). `getMcuBootloader` tells a host whether a kind has one. `null` removes a
  * registration. Takes effect at the next load.

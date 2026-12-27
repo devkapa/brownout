@@ -28,24 +28,18 @@
 //! address (`boot_start_of`); with none it is word 0, the sketch's first
 //! instruction, as on an ATmega328P with BOOTRST unprogrammed (and the host
 //! raises the `bootloader_not_run` warning at the first such watchdog or
-//! external reset, RESETAREF4: `BoardHost::boot_skip`). Watchdog and external resets go
-//! through the vector now; power-on and brown-out keep word 0 for the moment
-//! (`POWER_ON_BOOT`, release blocker 68).
+//! external reset, RESETAREF4: `BoardHost::boot_skip`). Every reset goes
+//! through the vector (BOOTPOR, release blocker 68): power-on and brown-out
+//! with MCUSR.PORF or BORF, as watchdog and external resets with theirs. With
+//! no image a power-on or brown-out starts the sketch directly with MCUSR 0
+//! (as the board's bootloader, which clears it, would hand it over), raising
+//! no warning: `BoardHost::power_skip` reports it to the host.
 
 use super::cpu::Cpu;
 
 /// The bootloader image's first word on the ATmega328P (byte 0x7E00), the
 /// Uno's boot reset address.
 pub const OPTIBOOT_START: u16 = 0x3f00;
-
-/// Whether a power-on or brown-out reset starts at the boot reset address,
-/// as the hardware does. Off for now (an interim step, release blocker 68):
-/// those resets keep the bare chip's timeline, the sketch at cycle 0,
-/// because 60 board tests (bmp280/boards/boards-debug/boards-serial/hd44780/
-/// max7219/servo/ssd1306-classic) time it against classic, which runs no
-/// bootloader (SLEEP2 NOTES). Watchdog and external resets always use the
-/// reset vector ([`Cpu::boot_reset`]).
-pub const POWER_ON_BOOT: bool = false;
 
 /// The boot reset address of a board kind from its high fuse in
 /// boards.txt (Uno 0xDE, Nano 0xDA), 0 for none (a bare chip: BOOTRST
@@ -80,6 +74,12 @@ impl Cpu {
         self.pc = i32::from(self.pw.boot_start);
     }
 }
+
+/// MCUSR's Power-on Reset Flag (Atmel-42735B 15.9.1 p.79, bit 0).
+pub const PORF: u8 = 1 << 0;
+
+/// MCUSR's Brown-out Reset Flag (Atmel-42735B 15.9.1 p.79, bit 2).
+pub const BORF: u8 = 1 << 2;
 
 /// MCUSR's External Reset Flag (Atmel-42735B 15.9.1 p.79, bit 1).
 pub const EXTRF: u8 = 1 << 1;
