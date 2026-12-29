@@ -16,7 +16,8 @@
 //! - closed forms from instruction cycles (the port's cycle table, which
 //!   the lock-step checks against rp2040js).
 //!
-//! The images are `core1_tests.s` (assembly and build commands there).
+//! The images are `core1_tests.s` and `core1_gpio_tests.s` (assembly and
+//! build commands there).
 //! Everything here compiles on the base commit, for the fail-first run.
 
 use super::board::{PicoBoard, Stop as BoardStop};
@@ -313,3 +314,113 @@ fn the_engine_runs_a_program_that_launches_core1() {
     assert!((v - 3.3).abs() < 0.1, "GP3 {v} V");
 }
 
+
+// ---- PICO2C item 1: the GPIO interrupt per core (IO_BANK0 PROC1_INTE/F/S)
+//
+// RP2040 Datasheet: 2.3.2 p.64 (the GPIO interrupts are one per bank per
+// core: IO_IRQ_BANK0 reaches each core's NVIC from its own PROCn_INTE/INTF/
+// INTS), Table 284 p.239 (PROC1_INTE0..3 at 0x130, INTF at 0x140, INTS at
+// 0x150), Table 303 p.256 (GPIOn's four bits: LEVEL_LOW, LEVEL_HIGH,
+// EDGE_LOW, EDGE_HIGH). Image `core1_gpio_tests.s`, at 0x20004000.
+
+const IMAGE_GPIO: &[u32] = &[
+    0x482f4c2e, 0x60012105, 0x08496d21, 0x6da0d3fc, 0xf000a524, 0x482bf807, 0x6001492b, 0xbf30b662,
+    0xbe03e7fd, 0x461d462b, 0x68282606, 0xd1052800, 0x08496d21, 0x6da1d301, 0xbf40e7fa, 0x08896d21,
+    0x6560d3fc, 0x6d21bf40, 0xd2010849, 0xe7fabf20, 0x42816da1, 0x3504d1e7, 0xd1e63e01, 0x4c174770,
+    0x62634b1a, 0x2156481a, 0x481a6001, 0x6001491a, 0x49154814, 0xb6626001, 0xe7fdbf30, 0x4c0f4b13,
+    0x4f1661e3, 0x61786820, 0x68104a15, 0x4a1561b8, 0x61f86810, 0x49104a14, 0x6a386011, 0x62383001,
+    0x46c04770, 0x00000000, 0x00000000, 0x00000001, 0x20004500, 0x20041000, 0x2000405f, 0xd0000000,
+    0x40014014, 0xe000e100, 0x00002000, 0x00000004, 0x4001c018, 0x40014130, 0x00800000, 0x20003000,
+    0x40014150, 0x40014120, 0x400140f0, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x20040000, 0x20004001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x20004023, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x20041000, 0x2000405f, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x2000407d,
+];
+
+const GPIO_CODE: u32 = 0x2000_4000;
+
+/// A board with the boot ROM and `IMAGE_GPIO`, core 0 at `c_start` with its
+/// vector table at 0x20004400 (IO_IRQ_BANK0 there is `bkpt #3`).
+fn board_gpio() -> PicoBoard {
+    let mut m = Rp2040::new();
+    m.load_bootrom(&super::r7_tests::bootrom());
+    let mut o = (GPIO_CODE - RAM) as usize;
+    for w in IMAGE_GPIO {
+        m.sram[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        o += 4;
+    }
+    m.cpu.vtor = GPIO_CODE + 0x400;
+    m.cpu.r[15] = GPIO_CODE;
+    m.cpu.set_sp(STACK);
+    PicoBoard::from_machine(m)
+}
+
+#[test]
+fn a_gpio_edge_enabled_in_proc1_inte_interrupts_core1_and_not_core0() {
+    let mut b = board_gpio();
+    // Core 1 launched, PROC1_INTE0 GP5 EDGE_HIGH and its IRQ 13 enabled; core
+    // 0 has IRQ 13 enabled too but PROC0_INTE 0.
+    assert_eq!(run_to(&mut b, 200_000.0), "Deadline");
+    assert_eq!(b.m.read_u32(RESULT + 0x20), 0, "no entry before the edge");
+    let _ = b.take_edges();
+    let t = b.m.clock.nanos;
+    b.set_input(5, true);
+    assert_eq!(run_to(&mut b, t + 50_000.0), "Deadline", "core 0 must not take IO_IRQ_BANK0 (its bkpt #3)");
+    // CPUID 1 in the handler, PROC1_INTS0 = GP5 EDGE_HIGH, PROC0_INTS0 = 0,
+    // one entry.
+    let mut r = |o: u32| b.m.read_u32(RESULT + o);
+    assert_eq!([r(0x14), r(0x18), r(0x1c), r(0x20)], [1, 1 << 23, 0, 1]);
+    // Closed form: core 1 sleeps in WFI with IRQ 13 enabled; the edge pends
+    // it at t, the exception entry takes 15 cycles (blocker 70), then two
+    // literal loads (2 cycles each), and the OUT_XOR store's edge is timed
+    // at its issue, as every SIO edge of the port (the lock-step's
+    // rp2040js timing; both_cores_toggle_at_their_single_core_rate): 19.
+    let gp2 = edges(&mut b, 2);
+    assert_eq!(gp2.len(), 1, "{gp2:?}");
+    assert!((gp2[0] - t - 19.0 * CYCLE_NANOS).abs() < 1e-6, "GP2 toggled {} ns after the edge", gp2[0] - t);
+    // A falling edge is not enabled; the next rising one enters again.
+    b.set_input(5, false);
+    let t2 = b.m.clock.nanos;
+    assert_eq!(run_to(&mut b, t2 + 50_000.0), "Deadline");
+    assert_eq!(b.m.read_u32(RESULT + 0x20), 1);
+    b.set_input(5, true);
+    let t3 = b.m.clock.nanos;
+    assert_eq!(run_to(&mut b, t3 + 50_000.0), "Deadline");
+    assert_eq!(b.m.read_u32(RESULT + 0x20), 2);
+    // The register reads: INTE as written, INTS 0 once acknowledged.
+    assert_eq!(b.m.read_u32(0x4001_4130), 1 << 23);
+    assert_eq!(b.m.read_u32(0x4001_4150), 0);
+}

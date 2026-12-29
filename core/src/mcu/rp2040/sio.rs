@@ -102,6 +102,10 @@ pub struct Pin {
     pub irq_enable_mask: u32,
     pub irq_force_mask: u32,
     pub irq_status: u32,
+    /// PICO2C: core 1's PROC1_INTE/INTF bits for this pin (Table 284 p.239);
+    /// the two above are PROC0's. The status (INTR) is shared.
+    pub irq1_enable_mask: u32,
+    pub irq1_force_mask: u32,
     /// GATE3J: the level the input buffer last passed on through
     /// [`Rp2040::board_set_input_value`] (classic `latchEdgesOnChange`'s `last`).
     pub fed_level: bool,
@@ -122,6 +126,8 @@ impl Pin {
             irq_enable_mask: 0,
             irq_force_mask: 0,
             irq_status: 0,
+            irq1_enable_mask: 0,
+            irq1_force_mask: 0,
             fed_level: false,
         }
     }
@@ -136,6 +142,11 @@ impl Pin {
     }
     fn irq_value(&self) -> bool {
         apply_override(self.raw_interrupt(), (self.ctrl >> 28) & 0x3)
+    }
+    /// Core 1's interrupt from this pin: its PROC1 masks, the same CTRL
+    /// IRQOVER as PROC0's (the reference's rule, applied to each core).
+    pub(crate) fn irq1_value(&self) -> bool {
+        apply_override((self.irq_status & self.irq1_enable_mask) | self.irq1_force_mask != 0, (self.ctrl >> 28) & 0x3)
     }
 }
 
@@ -435,12 +446,14 @@ impl Rp2040 {
             self.set_input_value(pin, value);
             return;
         }
-        let (status, mask) = (p.irq_status, p.irq_enable_mask);
+        let (status, mask, mask1) = (p.irq_status, p.irq_enable_mask, p.irq1_enable_mask);
         p.irq_enable_mask = 0;
+        p.irq1_enable_mask = 0;
         self.set_input_value(pin, value);
         let p = &mut self.sio.gpio[i];
         p.irq_status = status;
         p.irq_enable_mask = mask;
+        p.irq1_enable_mask = mask1;
     }
 
     /// `GPIOPin.setInputValue`, for the GPIOs a host drives or a pad
@@ -453,7 +466,7 @@ impl Rp2040 {
         }
         let p = &mut self.sio.gpio[i];
         p.raw_input_value = value;
-        let prev_irq = p.irq_value();
+        let prev_irq = (p.irq_value(), p.irq1_value());
         if value && p.input_enable() {
             p.irq_status |= IRQ_EDGE_HIGH | IRQ_LEVEL_HIGH;
             p.irq_status &= !IRQ_LEVEL_LOW;
@@ -461,19 +474,13 @@ impl Rp2040 {
             p.irq_status |= IRQ_EDGE_LOW | IRQ_LEVEL_LOW;
             p.irq_status &= !IRQ_LEVEL_HIGH;
         }
-        if p.irq_value() != prev_irq {
-            self.update_io_interrupt();
+        if (p.irq_value(), p.irq1_value()) != prev_irq {
+            self.io_update_interrupt();
         }
         if self.sio.gpio[i].ctrl & 0x1f == FUNCTION_PWM {
             self.pwm_gpio_on_input(i);
         }
         self.pio_pin_input_changed(i);
-    }
-
-    /// `RP2040.updateIOInterrupt`.
-    fn update_io_interrupt(&mut self) {
-        let any = self.sio.gpio.iter().any(|p| p.irq_value());
-        self.set_interrupt(IRQ_IO_BANK0, any);
     }
 }
 
@@ -491,6 +498,8 @@ impl crate::snapshot::HeapBytes for Pin {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_enable_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_force_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_status, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq1_enable_mask, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq1_force_mask, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.fed_level, w); }
         n
     }

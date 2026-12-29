@@ -211,13 +211,14 @@ impl PicoBoard {
     }
 
     /// W7-R7 P2: the GPIOs whose IO_BANK0 interrupt is enabled for the
-    /// core (PROC0_INTE, any of level low/high, edge low/high): a level the
+    /// core (PROC0_INTE, or PROC1_INTE for core 1 (PICO2C), any of level
+    /// low/high, edge low/high): a level the
     /// circuit changes there can raise an interrupt, so the host gives it
     /// at the instant it changes, not at the program's next read.
     /// W7-R7c: and the GPIOs a running PIO machine reads
     /// (`Rp2040::pio_input_pins`): the PIO reads pins on its own clock.
     pub fn interrupt_inputs(&self) -> u32 {
-        let irq = self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i);
+        let irq = self.m.sio.gpio.iter().enumerate().filter(|(_, p)| p.irq_enable_mask | p.irq1_enable_mask != 0).fold(0, |m, (i, _)| m | 1 << i);
         irq | self.m.pio_input_pins()
     }
 

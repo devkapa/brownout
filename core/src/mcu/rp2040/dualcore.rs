@@ -7,8 +7,10 @@
 //!   VLD, ROE and WOF in its FIFO_ST, on IRQ 15 (core 0) and 16 (core 1).
 //! - 2.3.2 p.64: each core has its own NVIC with the same interrupts routed
 //!   to it, except the GPIO interrupts (one per bank per core): IO_IRQ_BANK0
-//!   (13) and IO_IRQ_QSPI (14) to core 1 come from the PROC1 interrupt
-//!   registers, which this model does not have yet, so core 1 never sees them.
+//!   (13) to core 1 comes from IO_BANK0's PROC1_INTE/INTF/INTS (Table 284
+//!   p.239, `gpiobank.rs`). IO_IRQ_QSPI (14) is the IO_QSPI bank's, whose
+//!   interrupt registers the model does not have (it never fires on either
+//!   core).
 //! - 2.3.3 p.65: the event signals are cross-wired: SEV on one core sets
 //!   the other core's event register (sticky until a WFE consumes it).
 //! - 2.4.5.1.1 p.77: each core has its own SysTick (and SCR, VTOR, NVIC:
@@ -192,11 +194,25 @@ impl Rp2040 {
     }
 
     /// A peripheral IRQ line reaches the parked core's NVIC too (2.3.2 p.64),
-    /// except the per-core GPIO interrupts.
+    /// except the per-core GPIO interrupts (`set_core_interrupt`).
     pub(crate) fn fan_out_interrupt(&mut self, irq: u32, value: bool) {
         if irq == IRQ_IO_BANK0 || irq == IRQ_IO_QSPI {
             return;
         }
+        self.set_parked_interrupt(irq, value);
+    }
+
+    /// A per-core line (IO_IRQ_BANK0) at core `k`'s NVIC only.
+    pub(crate) fn set_core_interrupt(&mut self, k: usize, irq: u32, value: bool) {
+        if self.active as usize == k {
+            self.set_interrupt_one(irq, value);
+        } else {
+            self.set_parked_interrupt(irq, value);
+        }
+    }
+
+    /// The line at the parked core's NVIC (none while core 1 is held).
+    fn set_parked_interrupt(&mut self, irq: u32, value: bool) {
         if self.active == 0 && self.core1_held {
             return;
         }

@@ -22,6 +22,11 @@ const PROC0_INTE0: u32 = 0x100;
 const PROC0_INTF0: u32 = 0x110;
 const PROC0_INTS0: u32 = 0x120;
 const PROC0_INTS3: u32 = 0x12c;
+/// PICO2C: core 1's interrupt registers (Table 284 p.239).
+const PROC1_INTE0: u32 = 0x130;
+const PROC1_INTF0: u32 = 0x140;
+const PROC1_INTS0: u32 = 0x150;
+const PROC1_INTS3: u32 = 0x15c;
 
 const PADS_VOLTAGE_SELECT: u32 = 0;
 const GPIO_FIRST: u32 = 0x4;
@@ -92,10 +97,19 @@ pub(crate) fn is_input_address(address: u32) -> bool {
 }
 
 impl Rp2040 {
-    /// `RP2040.updateIOInterrupt`.
-    fn io_update_interrupt(&mut self) {
+    /// `RP2040.updateIOInterrupt`, per core: IO_IRQ_BANK0 is one line per
+    /// core, core 0's from PROC0_INTS and core 1's from PROC1_INTS (2.3.2
+    /// p.64). A bare machine (no core 1) drives core 0's alone, as the
+    /// reference does.
+    pub(crate) fn io_update_interrupt(&mut self) {
         let any = self.sio.gpio.iter().any(irq_value);
-        self.set_interrupt(IRQ_IO_BANK0, any);
+        if self.other.is_none() {
+            self.set_interrupt(IRQ_IO_BANK0, any);
+            return;
+        }
+        let any1 = self.sio.gpio.iter().any(|p| p.irq1_value());
+        self.set_core_interrupt(0, IRQ_IO_BANK0, any);
+        self.set_core_interrupt(1, IRQ_IO_BANK0, any1);
     }
 
     /// `rawOutputEnable` and `rawOutputValue`: what the pin's selected
@@ -180,7 +194,7 @@ impl Rp2040 {
             let p = self.sio.gpio[index];
             return if offset & 0x4 != 0 { p.ctrl } else { self.pin_status(&p) };
         }
-        if (INTR0..=PROC0_INTS3).contains(&offset) {
+        if (INTR0..=PROC1_INTS3).contains(&offset) {
             let start = ((offset & 0xf) * 2) as usize;
             let register = offset & !0xf;
             let mut result = 0u32;
@@ -192,6 +206,9 @@ impl Rp2040 {
                     PROC0_INTE0 => result |= pin.irq_enable_mask,
                     PROC0_INTF0 => result |= pin.irq_force_mask,
                     PROC0_INTS0 => result |= (pin.irq_status & pin.irq_enable_mask) | pin.irq_force_mask,
+                    PROC1_INTE0 => result |= pin.irq1_enable_mask,
+                    PROC1_INTF0 => result |= pin.irq1_force_mask,
+                    PROC1_INTS0 => result |= (pin.irq_status & pin.irq1_enable_mask) | pin.irq1_force_mask,
                     _ => {}
                 }
             }
@@ -211,7 +228,7 @@ impl Rp2040 {
             }
             return;
         }
-        if (INTR0..=PROC0_INTS3).contains(&offset) {
+        if (INTR0..=PROC1_INTS3).contains(&offset) {
             let start = ((offset & 0xf) * 2) as usize;
             let register = offset & !0xf;
             for index in 0..8usize {
@@ -244,6 +261,18 @@ impl Rp2040 {
                     PROC0_INTF0 => {
                         if self.sio.gpio[i].irq_force_mask != pin_value {
                             self.sio.gpio[i].irq_force_mask = pin_value;
+                            self.io_update_interrupt();
+                        }
+                    }
+                    PROC1_INTE0 => {
+                        if self.sio.gpio[i].irq1_enable_mask != pin_value {
+                            self.sio.gpio[i].irq1_enable_mask = pin_value;
+                            self.io_update_interrupt();
+                        }
+                    }
+                    PROC1_INTF0 => {
+                        if self.sio.gpio[i].irq1_force_mask != pin_value {
+                            self.sio.gpio[i].irq1_force_mask = pin_value;
                             self.io_update_interrupt();
                         }
                     }
