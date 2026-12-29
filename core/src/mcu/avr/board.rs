@@ -525,13 +525,14 @@ impl AvrBoard {
     }
 }
 
-/// `AvrBoard::nop_run`: from each word, the NOPs up to the next other word
+/// `AvrBoard::nop_run`: from each word, the NOPs and erased words (which run
+/// alike, boot.rs) up to the next other word
 /// or the end of `prog`, capped at `u16::MAX`.
 fn nop_runs(prog: &[u16]) -> Vec<u16> {
     let mut run = vec![0u16; prog.len()];
     let mut n: u16 = 0;
     for (i, &w) in prog.iter().enumerate().rev() {
-        n = if decode(w) == Op::Nop { n.saturating_add(1) } else { 0 };
+        n = if decode(w) == Op::Nop || w == super::boot::ERASED { n.saturating_add(1) } else { 0 };
         run[i] = n;
     }
     run

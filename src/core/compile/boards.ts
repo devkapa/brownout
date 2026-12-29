@@ -4,8 +4,8 @@
  * classic stamps (`5v`, `gnd`, `d0..d13`, `a0..a5`, and the Nano's analog-only
  * `a6 a7`), params `[vcc, usb_power, idle_current]` and the blob
  * `[slotBase, pinFlags x L, flash words...]`: the hex parsed to the 16384
- * program words of the ATmega328P's flash (`parseIntelHex`, zero-filled;
- * classic's buffer is 32768 words, the upper half always zero).
+ * program words of the ATmega328P's flash (`parseIntelHex`; the words the
+ * hex does not cover are erased flash, 0xFFFF; classic's own buffer stays zero-filled).
  * Pins classic never stamps (`vin`, `3v3`, `io_ref`) are not in the record;
  * `gnd2` and `reset2` are net unions (graph.ts), not stamps. RESETAREF
  * (release blockers 66 and 71): `aref` and `reset` follow the logic pins
@@ -163,7 +163,7 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   const hex = String(component.params.hex ?? "");
   let flash: Uint8Array;
   try {
-    flash = parseIntelHex(hex);
+    flash = parseIntelHex(hex, 0xff);
   } catch {
     ctx.reasons.add(`malformed:${component.id}:hex`);
     return;
@@ -172,7 +172,7 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   // words of flash, the record's cap, so a hex reaching past it declines.
   const words: number[] = [];
   for (let i = 0; i + 1 < flash.length; i += 2) words.push(flash[i]! | (flash[i + 1]! << 8));
-  if (words.slice(BOARD_FLASH_WORDS).some((w) => w !== 0)) {
+  if (words.slice(BOARD_FLASH_WORDS).some((w) => w !== ERASED_WORD)) {
     ctx.reasons.add(`malformed:${component.id}:hex-past-flash`);
     return;
   }
@@ -251,22 +251,25 @@ function boardFlashWithBootloader(kind: string, sketch: number[]): number[] | st
   if (!image) return sketch;
   let bytes: Uint8Array;
   try {
-    bytes = parseIntelHex(new TextDecoder().decode(image));
+    bytes = parseIntelHex(new TextDecoder().decode(image), 0xff);
   } catch {
     return "bootloader-hex";
   }
   const flash = [...sketch];
   for (let i = 0; i + 1 < bytes.length; i += 2) {
     const w = bytes[i]! | (bytes[i + 1]! << 8);
-    if (w === 0) continue;
+    if (w === ERASED_WORD) continue;
     const at = i >> 1;
     if (at >= BOARD_FLASH_WORDS) return "bootloader-past-flash";
-    if ((flash[at] ?? 0) !== 0) return "hex-in-boot-section";
-    while (flash.length < at) flash.push(0);
+    if ((flash[at] ?? ERASED_WORD) !== ERASED_WORD) return "hex-in-boot-section";
+    while (flash.length < at) flash.push(ERASED_WORD);
     flash[at] = w;
   }
   return flash;
 }
+
+/** An unprogrammed ATmega328P flash word. */
+const ERASED_WORD = 0xffff;
 
 /** SLEEP3: core/src/mcu/avr/sleep.rs `SLEEP_OPCODE` and `ICC_ACTIVE_A` (Atmel-42735B Figure 34-2, 5.0 V at 16 MHz). */
 const SLEEP_OPCODE = 0x9588;
