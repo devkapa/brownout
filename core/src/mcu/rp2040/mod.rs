@@ -80,6 +80,8 @@ mod exc_tests;
 #[cfg(test)]
 mod core1_tests;
 #[cfg(test)]
+mod watchdog_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod upstream_tests;
@@ -137,12 +139,17 @@ pub enum Stop {
     /// unsupported instead of running on one core. The write completed
     /// (core 1's bootrom has the word).
     Core1Launch { entry: u32, sp: u32, vtor: u32 },
+    /// PICOWDG (release blocker 74): the watchdog reset the chip, by CTRL
+    /// TRIGGER or by its counter reaching zero (datasheet 4.7), with WDSEL
+    /// selecting something. The port has no reset, so the program is reported
+    /// unsupported instead of running on. `at_ns` is the clock then.
+    WatchdogReset { at_ns: u64 },
 }
 
 impl Stop {
     /// Whether the step that hit this stop completed as the reference's did.
     pub fn step_completed(&self) -> bool {
-        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Launch { .. })
+        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Launch { .. } | Stop::WatchdogReset { .. })
     }
 }
 
@@ -575,6 +582,7 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::Break { code } => crate::snapshot::HeapBytes::heap_bytes(code, w),
             Stop::Idle => 0,
             Stop::Core1Launch { entry, sp, vtor } => crate::snapshot::HeapBytes::heap_bytes(entry, w) + crate::snapshot::HeapBytes::heap_bytes(sp, w) + crate::snapshot::HeapBytes::heap_bytes(vtor, w),
+            Stop::WatchdogReset { at_ns } => crate::snapshot::HeapBytes::heap_bytes(at_ns, w),
         }
     }
 }

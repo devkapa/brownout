@@ -339,12 +339,21 @@ real board would see:
 Pass `"button"` for a reset button and `"upload"` after loading a new program.
 A cause changes nothing on other boards (Pico, micro:bit), on an unpowered
 board or one held in reset, or in the classic `SimEngine`, which runs no
-bootloader and ignores it.
+bootloader and ignores it. On a Pico the Rust core does not model the reset
+yet: the board runs on, and the call latches the `pico_reset_unsupported`
+warning (`getWarnings`, `takeNewWarnings`) so a host can say so.
 
 An Arduino with firmware but no registered avr8js throws a clear
 install-avr8js error (an explicit "run this" request should not look like a
 solver bug). A Pico without firmware or module stays inert until both are
 registered; a reload boots it.
+
+The Rust core's Pico runs core 0 only and has no RP2040 reset. A program that
+launches core 1 is reported as unsupported (`pico-core1-launch`), and so is a
+watchdog reset (`machine.reset()`, `watchdog_reboot`, or an enabled watchdog
+that is not fed in time: `pico-watchdog-reset`), until the reset is modelled.
+The run fails at that instant instead of carrying on where a real Pico would
+not.
 
 Neither peer is needed to typecheck. `brownout/mcu` and `brownout/mcu/rp2040`
 both resolve with avr8js/rp2040js absent, and they do so under
