@@ -336,6 +336,20 @@ real board would see:
   ran no bootloader (`bootloader_not_run`, once per run); without a cause it
   does not.
 
+SRAM keeps its bytes through every reset but a power-on, on the Rust core.
+The ATmega328P datasheet (Atmel-42735B, 15.1 p.72) has a reset set the I/O
+registers to their initial values and names no other memory, so a reset by
+the RESET pin (`"button"`, or `resetArduino` with no cause, which is a RESET
+pulse), by the watchdog (`"upload"`, or the sketch's own) or by brown-out
+leaves SRAM as it was; only what the bootloader and the C start-up write
+(`.data`, `.bss`, the stack) changes, and `.noinit` variables survive. The
+datasheet gives no SRAM retention voltage, so the core uses VPOT (the
+power-on reset threshold, Table 32-7) in its place: a brown-out whose supply
+stays above VPOT keeps SRAM, and a supply that falls to VPOT is a power-on
+reset, after which the core starts SRAM zero-filled. The registers r0-r31
+start at 0 after every reset (the datasheet gives them no reset value). The
+classic `SimEngine` zero-fills SRAM on every reset.
+
 Pass `"button"` for a reset button and `"upload"` after loading a new program.
 A cause changes nothing on other boards (Pico, micro:bit), on an unpowered
 board or one held in reset, or in the classic `SimEngine`, which runs no
