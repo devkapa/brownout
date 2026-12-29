@@ -119,6 +119,8 @@ mod capf_tests;
 #[cfg(test)]
 mod census_tests;
 #[cfg(test)]
+mod exact_mean_tests;
+#[cfg(test)]
 mod slow_tests;
 #[cfg(test)]
 mod carry_tests;

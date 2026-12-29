@@ -662,8 +662,71 @@ pub(super) fn mean(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_par
     let bm = Bnd::new(&vm);
     let (ym, b) = sys.instant(shape, live_params, &bm, &ideal)?;
     let rhs: Vec<f64> = (0..n).map(|k| (s1[k] - s0[k]) / h - b[k]).collect();
-    let sm = crate::lu::solve(sys.a.clone(), n, rhs).ok()?;
+    let md = sys.modal.as_ref()?;
+    // EXACT-R4 (ruling 53 R4 item 2): a rate whose `|l h|` is under
+    // `PHI_SWITCH` (a loop of windings with no resistance, a floating
+    // capacitor island: a zero or all but zero eigenvalue) is not divided
+    // by; its mode's mean is the closed form's own integral.
+    let slow = md.blocks().iter().any(|blk| (0..blk.size).any(|i| (md.d()[(blk.start + i) * n + blk.start + i] * h).abs() < PHI_SWITCH));
+    let sm = if slow {
+        let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
+        let (b0, b1) = match drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t0 + h)? {
+            Drive::Line => (sys.instant(shape, live_params, &at(t0), &ideal)?.1, sys.instant(shape, live_params, &at(t0 + h), &ideal)?.1),
+            Drive::Waves { .. } => return None,
+        };
+        let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
+        modal_mean(md, s0, &b0, &du, &rhs, h)?
+    } else {
+        crate::lu::solve(sys.a.clone(), n, rhs).ok()?
+    };
     sm.iter().all(|v| v.is_finite()).then(|| sys.result(shape, &bm, &ideal, &ym, sm))
+}
+
+/// EXACT-R4: below this `|l h|` a mode's mean is its closed form's integral
+/// ([`modal_mean`]); above it, `(y1 - y0) / h` less the forcing's mean over
+/// `l`, whose rounding (`eps |y| / |l h|`, 2.2e-10 of the state here) the
+/// switch keeps far under W0. Steps with no such mode keep the solve they
+/// had (CAPF2), bit for bit.
+const PHI_SWITCH: f64 = 1e-6;
+
+/// EXACT-R4: the states' mean over `[0, h]` in the modal coordinates of
+/// `md` (`x = S y`, `y' = D y + S^-1 (b0 + du t)`), per block. A real rate
+/// with `|z| = |l h| < PHI_SWITCH` integrates its closed form, `mean y =
+/// phi_1(z) y0 + h phi_2(z) g0 + h^2 phi_3(z) g1` (`integral of t^k phi_k(l
+/// t) dt = h^(k+1) phi_(k+1)(l h)`), finite at `l = 0`; every other block
+/// solves `D_j mean y = S^-1 rhs` (`rhs = (s1 - s0) / h - mean b`, the
+/// identity CAPF2 solved whole). `None` where a pair or merged block holds
+/// such a rate.
+fn modal_mean(md: &modal::Modal, s0: &[f64], b0: &[f64], du: &[f64], rhs: &[f64], h: f64) -> Option<Vec<f64>> {
+    let n = s0.len();
+    let (s, sinv, d) = (md.s(), md.s_inv(), md.d());
+    let map = |v: &[f64]| -> Vec<f64> { (0..n).map(|i| (0..n).map(|k| sinv[i * n + k] * v[k]).sum()).collect() };
+    let (y0, g0, g1, r) = (map(s0), map(b0), map(du), map(rhs));
+    let mut my = vec![0.0; n];
+    for blk in md.blocks() {
+        let j = blk.start;
+        let k = blk.size;
+        if blk.kind == modal::BlockKind::Real {
+            let z = d[j * n + j] * h;
+            if z.abs() < PHI_SWITCH {
+                let [_, p1, p2] = modal::real_exp_phi(z);
+                // phi_3 = 1/6 + z/24 + z^2/120 + ...: the next term is under
+                // 1e-21 of it at |z| < 1e-6.
+                let p3 = 1.0 / 6.0 + z * (1.0 / 24.0 + z / 120.0);
+                my[j] = p1 * y0[j] + h * p2 * g0[j] + h * h * p3 * g1[j];
+            } else {
+                my[j] = r[j] / d[j * n + j];
+            }
+            continue;
+        }
+        if (0..k).any(|i| (d[(j + i) * n + j + i] * h).abs() < PHI_SWITCH) {
+            return None;
+        }
+        let blk_d: Vec<f64> = (0..k * k).map(|e| d[(j + e / k) * n + j + e % k]).collect();
+        let sol = crate::lu::solve(blk_d, k, r[j..j + k].to_vec()).ok()?;
+        my[j..j + k].copy_from_slice(&sol);
+    }
+    Some((0..n).map(|i| (0..n).map(|k| s[i * n + k] * my[k]).sum()).collect())
 }
 
 /// LINEXP5: whether a partition holding a winding and a junction (or a
