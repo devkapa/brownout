@@ -62,7 +62,9 @@ function bootLines(kind: Kind, cause: Cause): string[] {
     e.advance(t);
     serial += e.drainSerialOutput().U1 ?? "";
   };
-  const set = (id: string, voltage: number): void => e.setParams([{ componentId: id, params: { voltage } }]);
+  const set = (id: string, voltage: number): void => {
+    e.setParams([{ componentId: id, params: { voltage } }]);
+  };
   to(T_CAUSE);
   switch (cause) {
     case "none":
