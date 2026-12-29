@@ -322,6 +322,14 @@ nothing: a board's bootloader hands those straight to the sketch, so the run
 differs only by the bootloader's cycles. The core's
 `mcuPowerOnBootloaderSkippedAt()` reports the first.
 
+Flash that a sketch does not cover is erased (0xFFFF). The AVR instruction set
+defines no such instruction, so the simulator steps over it in one cycle. When
+an Uno or Nano runs into erased flash below its boot section, because the sketch
+ran off its end or jumped into flash it never filled, the core raises the
+`avr_erased_flash_executed` warning once per run, at that instant. A Nano's way
+through the erased words of its boot section to its bootloader raises nothing,
+and neither does a board with no sketch at all.
+
 `resetArduino(componentId, cause?)` restarts a board; `cause` says which reset a
 real board would see:
 

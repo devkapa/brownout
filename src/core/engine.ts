@@ -60,6 +60,7 @@ import {
   WarningLedger,
   warningFromRecord,
   bootloaderNotRunWarning,
+  erasedFlashExecutedWarning,
   picoResetUnsupportedWarning,
   warningKey,
   type CoreSlowRecord,
@@ -1927,10 +1928,13 @@ export class CoreEngine implements EngineReadout {
    * RESETAREF4 item 1: `bootloader_not_run`, once per run, for each Uno or Nano whose reset ran no bootloader because
    * none is registered for its kind (`bo_engine_board_call` op 17: the time of the first such reset once the engine
    * has reached it). `latch` keeps the first; nothing is latched for a board that has not reset.
+   * The same for `avr_erased_flash_executed` (op 19: the sketch ran into erased flash).
    */
   private _latchBootSkips(): void {
     const compiled = this._requireLoaded();
     for (const [id, device] of this._boardDevices()) {
+      const erased = this._boardCall(device, 19);
+      if (erased.length > 0) this._warnings.latch(warningKey("avr_erased_flash_executed", id), erasedFlashExecutedWarning(id, erased[0]!));
       const at = this._boardCall(device, 17);
       if (at.length === 0) continue;
       this._warnings.latch(warningKey("bootloader_not_run", id), bootloaderNotRunWarning(id, compiled.devices[device]!.kind, at[0]!));

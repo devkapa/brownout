@@ -10,6 +10,7 @@ import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { cloneArduinoUnoPins } from "../../src/circuit/arduino.js";
+import { setMcuBootloader } from "../../src/sim/engine/mcu.js";
 import "../setup/register-mcu-modules.js";
 
 type Component = SimCircuit["components"][number];
@@ -59,5 +60,73 @@ describe("erased flash reads 0xFFFF", () => {
     expect(e.pausedMcus().U1, "back at word 0").toBe(0);
     expect(e.mcuDebugSnapshot("U1")!.cycles - first).toBe(LAP);
     expect([...e.readMcuData("U1", 17, 2)!]).toEqual([0xff, 0xff]);
+  });
+});
+
+/** A board running `words` (none: no sketch), its ground wired. */
+function board(kind: "arduino_uno" | "arduino_nano", words: number[]): CoreEngine {
+  const pins = cloneArduinoUnoPins().map((p) => ({ id: p.id }));
+  if (kind === "arduino_nano") pins.push({ id: "a6" }, { id: "a7" });
+  const e = new CoreEngine();
+  e.load({
+    components: [part("gnd", "ground", ["gnd"]), { id: "U1", kind, pins, params: { vcc: 5, hex: intelHex(words), usb_power: 1 } } as Component],
+    wires: [w("U1", "gnd", "gnd", "gnd")],
+  });
+  return e;
+}
+const erasedWarnings = (e: CoreEngine) => Object.values(e.getWarnings()).filter((x) => x.code === "avr_erased_flash_executed");
+const F_CPU = 16e6;
+/** The start-up from the load's power-on on the fuses: 16K CK + 14 CK + 65 ms (Atmel-42735B Table 13-4 p.52). */
+const START_UP = 16384 + 14 + 65e-3 * F_CPU;
+/** ldi r16,1; ldi r17,2; ldi r18,3, and no loop: the PC is at erased word 3 after 3 cycles. */
+const RUNS_OFF = [0xe001, 0xe012, 0xe023];
+/** rjmp . */
+const LOOPS = [0xcfff];
+
+describe("running erased flash is reported (avr_erased_flash_executed)", () => {
+  it("is raised once, at the instant a sketch runs off its end", () => {
+    const e = board("arduino_uno", RUNS_OFF);
+    e.advance(0.08); // The start-up, then some fourteen laps of the flash.
+    expect(e.takeNewWarnings().filter((x) => x.code === "avr_erased_flash_executed")).toMatchObject([{ componentId: "U1" }]);
+    expect(erasedWarnings(e)[0]!.since).toBeCloseTo((START_UP + 3) / F_CPU, 12);
+    e.advance(0.09);
+    expect(e.takeNewWarnings()).toEqual([]);
+    expect(erasedWarnings(e)).toHaveLength(1);
+  });
+
+  it("is raised for a jump into unprogrammed flash, and outlives a reset made before the host read it", () => {
+    const e = board("arduino_uno", SKETCH);
+    e.advance(0.0661); // Past the start-up and the jump; no warning read yet.
+    e.resetArduino("U1");
+    expect(erasedWarnings(e)).toHaveLength(1);
+    // ldi, ldi, lpm, lpm, rjmp.
+    expect(erasedWarnings(e)[0]!.since).toBeCloseTo((START_UP + 1 + 1 + 3 + 3 + 2) / F_CPU, 12);
+  });
+
+  it("is not raised by a sketch that loops, nor by a board with no sketch", () => {
+    for (const words of [LOOPS, []]) {
+      const e = board("arduino_uno", words);
+      e.advance(0.08);
+      expect(erasedWarnings(e)).toEqual([]);
+    }
+  });
+
+  it("is not raised by the Nano's way through its boot section to its bootloader, only by the sketch running off", () => {
+    // A stand-in bootloader of our own at byte 0x7E00, `jmp 0`: the Nano's boot reset address is word 0x3C00, so its
+    // reset first runs the 768 erased words below the image (arduino:avr 1.8.7 boards.txt, high fuse 0xDA).
+    setMcuBootloader("arduino_nano", new TextEncoder().encode(intelHex([0x940c, 0x0000], 0x7e00)));
+    try {
+      const loops = board("arduino_nano", LOOPS);
+      loops.advance(0.08);
+      expect(loops.mcuDebugSnapshot("U1")!.pc, "in the sketch").toBe(0);
+      expect(erasedWarnings(loops)).toEqual([]);
+      const off = board("arduino_nano", RUNS_OFF);
+      off.advance(0.08);
+      expect(erasedWarnings(off)).toHaveLength(1);
+      // 768 erased words, jmp (3 cycles), three ldi.
+      expect(erasedWarnings(off)[0]!.since).toBeCloseTo((START_UP + 768 + 3 + 3) / F_CPU, 12);
+    } finally {
+      setMcuBootloader("arduino_nano", null);
+    }
   });
 });

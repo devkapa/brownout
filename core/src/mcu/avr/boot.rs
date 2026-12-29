@@ -12,8 +12,11 @@
 //! (DS40002198B) defines no instruction for it (SBRS, 6.101 p.124, is
 //! 1111 111r rrrr 0bbb and 0xFFFF has bit 3 set); the core runs it as it
 //! runs every opcode it does not decode, PC + 1 in one cycle with no other
-//! effect. That is the core's choice, not a datasheet figure, and it is not
-//! reported to the host. A sketch reaching the
+//! effect. That is the core's choice, not a datasheet figure. A PC that
+//! enters erased flash below the boot reset address (the sketch ran off its
+//! end, or jumped into unprogrammed flash) is reported to the host
+//! (`AvrBoard::note_erased`: the `avr_erased_flash_executed` warning); the
+//! Nano's way through its boot section is not. A sketch reaching the
 //! boot section is not modelled.
 //!
 //! The bootloader is not part of this crate. The host registers an image per
