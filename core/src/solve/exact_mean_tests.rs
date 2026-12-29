@@ -220,3 +220,34 @@ fn an_exact_mode_cells_discharge_into_an_rc_is_its_closed_form_integral() {
     }
     assert!(worst <= 1.0, "the cell's discharged charge is {worst:.3} W0 off its closed form");
 }
+
+/// A lossless series LC from 5 V: L from node 1 to node 2, C from node 2 to
+/// ground, no resistance in the loop. The step's A is a pair `+-i w` (its
+/// real part only the 1e-12 S node shunt's), regular: the exact mean is
+/// CAPF2's solve, not the phi form, which takes real rates only.
+fn series_lc(l: f64, c: f64) -> Program {
+    let devices = vec![dev(kinds::VOLTAGE_SOURCE, 0, &[1, 0], vec![5.0]), dev(kinds::INDUCTOR, 1, &[1, 2], vec![l, 0.0, 0.0]), dev(kinds::CAPACITOR, 2, &[2, 0], vec![c, 0.0, 0.0])];
+    Program { carry: Vec::new(), node_count: 3, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
+}
+
+#[test]
+fn a_lossless_lc_tanks_charge_is_its_closed_form_integral() {
+    // EXACT-R4 review: a pair whose real part is all but zero (|re h| under
+    // the phi switch) is still regular. The loop's charge from rest is
+    // C E (1 - cos w t), w = 1 / sqrt(L C).
+    let (l, c): (f64, f64) = (1e-3, 1e-6);
+    let w = 1.0 / (l * c).sqrt();
+    let p = series_lc(l, c);
+    let mut worst: f64 = 0.0;
+    for f in FRAMES {
+        for t in [1e-3, 2.5e-3, 10e-3] {
+            let (e, q) = charged(&p, &[2], t, f);
+            assert!(e.stat(30 + u32::from(PATH_EXACT)) > 0.0, "frame {f} t {t}: the exact step runs");
+            let want = c * 5.0 * (1.0 - (w * t).cos());
+            let off = (q[2] - want).abs() / w0_charge(want, t);
+            eprintln!("lc frame {f} t {t}: capacitor {:e}, want {want:e}, {off:.3e} W0", q[2]);
+            worst = worst.max(off);
+        }
+    }
+    assert!(worst <= 1.0, "the capacitor's charge is {worst:.3} W0 off its closed form");
+}

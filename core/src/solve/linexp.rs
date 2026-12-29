@@ -667,7 +667,9 @@ pub(super) fn mean(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_par
     // `PHI_SWITCH` (a loop of windings with no resistance, a floating
     // capacitor island: a zero or all but zero eigenvalue) is not divided
     // by; its mode's mean is the closed form's own integral.
-    let slow = md.blocks().iter().any(|blk| (0..blk.size).any(|i| (md.d()[(blk.start + i) * n + blk.start + i] * h).abs() < PHI_SWITCH));
+    // Only a real rate is singular there: a pair's diagonal is its real
+    // part, all but zero for a lossless LC, yet the pair is regular.
+    let slow = md.blocks().iter().any(|blk| blk.kind == modal::BlockKind::Real && (md.d()[blk.start * n + blk.start] * h).abs() < PHI_SWITCH);
     let sm = if slow {
         let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
         let (b0, b1) = match drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t0 + h)? {
@@ -695,8 +697,8 @@ const PHI_SWITCH: f64 = 1e-6;
 /// phi_1(z) y0 + h phi_2(z) g0 + h^2 phi_3(z) g1` (`integral of t^k phi_k(l
 /// t) dt = h^(k+1) phi_(k+1)(l h)`), finite at `l = 0`; every other block
 /// solves `D_j mean y = S^-1 rhs` (`rhs = (s1 - s0) / h - mean b`, the
-/// identity CAPF2 solved whole). `None` where a pair or merged block holds
-/// such a rate.
+/// identity CAPF2 solved whole). `None` where a pair or merged block is
+/// singular (its own solve fails), as CAPF2's whole solve was.
 fn modal_mean(md: &modal::Modal, s0: &[f64], b0: &[f64], du: &[f64], rhs: &[f64], h: f64) -> Option<Vec<f64>> {
     let n = s0.len();
     let (s, sinv, d) = (md.s(), md.s_inv(), md.d());
@@ -718,9 +720,6 @@ fn modal_mean(md: &modal::Modal, s0: &[f64], b0: &[f64], du: &[f64], rhs: &[f64]
                 my[j] = r[j] / d[j * n + j];
             }
             continue;
-        }
-        if (0..k).any(|i| (d[(j + i) * n + j + i] * h).abs() < PHI_SWITCH) {
-            return None;
         }
         let blk_d: Vec<f64> = (0..k * k).map(|e| d[(j + e / k) * n + j + e % k]).collect();
         let sol = crate::lu::solve(blk_d, k, r[j..j + k].to_vec()).ok()?;
