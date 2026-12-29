@@ -662,22 +662,28 @@ pub(super) fn mean(cache: &mut Option<Box<ExactSys>>, shape: &DynShape, live_par
     let bm = Bnd::new(&vm);
     let (ym, b) = sys.instant(shape, live_params, &bm, &ideal)?;
     let rhs: Vec<f64> = (0..n).map(|k| (s1[k] - s0[k]) / h - b[k]).collect();
-    let md = sys.modal.as_ref()?;
     // EXACT-R4 (ruling 53 R4 item 2): a rate whose `|l h|` is under
     // `PHI_SWITCH` (a loop of windings with no resistance, a floating
     // capacitor island: a zero or all but zero eigenvalue) is not divided
-    // by; its mode's mean is the closed form's own integral.
-    // Only a real rate is singular there: a pair's diagonal is its real
-    // part, all but zero for a lossless LC, yet the pair is regular.
-    let slow = md.blocks().iter().any(|blk| blk.kind == modal::BlockKind::Real && (md.d()[blk.start * n + blk.start] * h).abs() < PHI_SWITCH);
-    let sm = if slow {
+    // by; its mode's mean is the closed form's own integral. Only a real
+    // rate is singular there: a pair's diagonal is its real part, all but
+    // zero for a lossless LC, yet the pair is regular. The phi form needs
+    // the modal split and a straight-line drive; any other step keeps
+    // CAPF2's solve, as it had before (a sine-driven island included).
+    let slow = sys.modal.as_ref().filter(|md| md.blocks().iter().any(|blk| blk.kind == modal::BlockKind::Real && (md.d()[blk.start * n + blk.start] * h).abs() < PHI_SWITCH));
+    let line = match slow {
+        Some(md) if matches!(drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t0 + h), Some(Drive::Line)) => Some(md),
+        _ => None,
+    };
+    let sm = if let Some(md) = line {
         let at = |t: f64| ic_ctx.bnd.at_time(ic_ctx.ramps, t);
-        let (b0, b1) = match drive_over(shape, &ic_ctx.bnd, ic_ctx.ramps, t0, t0 + h)? {
-            Drive::Line => (sys.instant(shape, live_params, &at(t0), &ideal)?.1, sys.instant(shape, live_params, &at(t0 + h), &ideal)?.1),
-            Drive::Waves { .. } => return None,
-        };
+        let b0 = sys.instant(shape, live_params, &at(t0), &ideal)?.1;
+        let b1 = sys.instant(shape, live_params, &at(t0 + h), &ideal)?.1;
         let du: Vec<f64> = b1.iter().zip(&b0).map(|(e, s)| (e - s) / h).collect();
-        modal_mean(md, s0, &b0, &du, &rhs, h)?
+        match modal_mean(md, s0, &b0, &du, &rhs, h) {
+            Some(m) => m,
+            None => crate::lu::solve(sys.a.clone(), n, rhs).ok()?,
+        }
     } else {
         crate::lu::solve(sys.a.clone(), n, rhs).ok()?
     };
