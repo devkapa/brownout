@@ -386,10 +386,21 @@ impl Rp2040 {
 
     /// Applies every scheduled input due at the current clock cycle, in the
     /// order they were scheduled.
+    ///
+    /// The empty check is inlined into `step` and the work kept out of line:
+    /// left to the compiler, a second caller of `step` (the two-core
+    /// interleave) moved the whole function out of line, a call on every
+    /// instruction (PICO2C cost check, pico-corpus button-pullup +2.9 %).
+    #[inline(always)]
     fn apply_due_inputs(&mut self) {
         if self.inputs.is_empty() && self.repl_inputs.is_empty() && self.host_inputs.is_empty() {
             return;
         }
+        self.apply_due_inputs_now();
+    }
+
+    #[inline(never)]
+    fn apply_due_inputs_now(&mut self) {
         let now_cycle = self.clock.nanos / CYCLE_NANOS;
         let mut i = 0;
         while i < self.inputs.len() {

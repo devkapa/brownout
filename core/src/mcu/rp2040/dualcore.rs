@@ -35,7 +35,7 @@
 //! single-core loop with the internal [`Stop::Core1Wake`]; the board then
 //! runs [`crate::mcu::dual::dual_step`] until core 1 sleeps again.
 
-use super::core::Cpu;
+use super::core::{Cpu, SCR_SEVONPEND};
 use super::interp::Interpolator;
 use super::ppb::Ppb;
 use super::sio::{FIFO_DEPTH, FIFO_ST_ROE, FIFO_ST_WOF};
@@ -199,6 +199,29 @@ impl Rp2040 {
         }
         if self.active == 0 && self.core1_held {
             return;
+        }
+        // The parked core's NVIC directly, where `set_interrupt_one` would
+        // only change the pending bit: a line falling, a line already pending,
+        // or a line this core has not enabled while SEVONPEND is clear (no
+        // request to time, no wake, no event: `note_request` and
+        // `exception_pended` need an enabled line or SEVONPEND). A parked core
+        // never sleeps with a takeable exception pending, so its wake checks
+        // would answer as they did. Swapping both cores' state costs about
+        // two `Cpu` copies; most lines (USB, timer alarms) are core 0's only.
+        if let Some(o) = self.other.as_deref_mut() {
+            let bit = 1u32 << (irq & 31);
+            if !value {
+                o.cpu.pending_interrupts &= !bit;
+                return;
+            }
+            if o.cpu.pending_interrupts & bit != 0 {
+                return;
+            }
+            if o.cpu.enabled_interrupts & bit == 0 && o.cpu.scr & SCR_SEVONPEND == 0 {
+                o.cpu.pending_interrupts |= bit;
+                o.cpu.interrupts_updated = true;
+                return;
+            }
         }
         self.swap_cores();
         let was = self.cpu.waiting;
