@@ -1,7 +1,7 @@
 //! EXACT-R4 (ruling 53 R4, EXACT1 DESIGN round 4): an exact step's charge is
 //! its closed form's integral over the step, not a quadrature of its points.
 use crate::engine::Engine;
-use crate::kinds;
+use crate::kinds::{self, ic_param};
 use crate::program::{Device, Options, PinRecord, Program};
 use crate::solve::stepped::census::PATH_EXACT;
 
@@ -13,6 +13,41 @@ fn dev(kind: u32, ci: usize, pins: &[usize], params: Vec<f64>) -> Device {
     Device { kind, component_index: ci, pins: pins.iter().map(|&n| pin(n)).collect(), params, blob: vec![] }
 }
 
+/// A 74HC14 on `vcc` (catalog figures: V_T+ 2.7, V_T- 1.6 at 5 V, io_max
+/// 20 mA so R_out = 5 / (4 x 0.02) = 62.5 ohm at 5 V, 12 ns): 1A on `a1`,
+/// 1Y on `y1`, the other five inputs on ground and their outputs each on its
+/// own node from `spare`.
+fn hc14(ci: usize, vcc: usize, a1: usize, y1: usize, spare: usize) -> Device {
+    let mut p = vec![0.0; ic_param::COUNT];
+    p[ic_param::VCC_MIN] = 2.0;
+    p[ic_param::VCC_MAX] = 6.0;
+    p[ic_param::FAM_FLAGS] = kinds::FAM_CMOS_RATIO as f64;
+    p[ic_param::SCHMITT] = 1.0;
+    p[ic_param::VT_PLUS] = 2.7;
+    p[ic_param::VT_MINUS] = 1.6;
+    p[ic_param::NOMINAL] = 5.0;
+    p[ic_param::IO_MAX] = 0.02;
+    p[ic_param::DELAY] = 12e-9;
+    let mut pins = vec![vcc, 0, a1, y1];
+    for k in 0..5 {
+        pins.extend([0, spare + k]);
+    }
+    let mut d = dev(kinds::IC_74HC14, ci, &pins, p);
+    d.blob = vec![0.0];
+    d.blob.extend((0..12).map(|i| if i % 2 == 0 { kinds::PIN_FLOATING_INPUT as f64 } else { 0.0 }));
+    d
+}
+
+/// The pin RC: a 5 V rail (node 1), a 74HC14 with 1A on ground so 1Y
+/// (node 2) drives high, R from 1Y to node 3, C from node 3 to ground.
+/// Forced stepped, so its one capacitor takes the exact step (EXACT-R2's
+/// IC pin as a fixed Thevenin piece) rather than the closed-form solver.
+fn pin_rc(r: f64, c: f64) -> Program {
+    let mut options = Options::default();
+    options.force_stepped = true;
+    let devices = vec![dev(kinds::VOLTAGE_SOURCE, 0, &[1, 0], vec![5.0]), hc14(1, 1, 0, 2, 4), dev(kinds::RESISTOR, 2, &[2, 3], vec![r]), dev(kinds::CAPACITOR, 3, &[3, 0], vec![c, 0.0, 0.0])];
+    Program { carry: Vec::new(), node_count: 9, options, digital_slot_count: 64, channel_slot_count: 0, devices }
+}
 
 /// `[t0, t1, charges...]` summed over every frame's take, frames `f` apart to `t`.
 fn charged(p: &Program, armed: &[u32], t: f64, f: f64) -> (Engine, Vec<f64>) {
@@ -104,6 +139,29 @@ fn a_floating_capacitor_islands_charge_is_its_closed_form_integral() {
             assert!(e.stat(30 + u32::from(PATH_EXACT)) > 0.0, "frame {f} t {t}: the exact step runs");
             let want = ceq * 5.0 * (1.0 - (-t / tau).exp());
             for (k, what) in [(2, "resistor"), (3, "C1"), (4, "C2")] {
+                assert!((q[k] - want).abs() <= w0_charge(want, t), "frame {f} t {t}: {what} {:e}, want {want:e}", q[k]);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_exact_pin_rcs_charge_is_c_v0_one_minus_e_to_the_minus_t_over_tau() {
+    // EXACT-R4 item 1. The pin RC (a 74HC14 output, 62.5 ohm Thevenin at
+    // 5 V, through 1 k into 1 uF) on the exact step at 1 ms frames: the
+    // charge through R and into C is C V0 (1 - e^(-T/tau)), tau = (1000 +
+    // 62.5) x 1 uF. Not fail-first: green on base (at most 1.1e-14 C, 2.2e-6
+    // W0, at 1 ms frames; every frame size passes), CAPF2 already weighing every exact step whose A is regular at its
+    // exact mean; it guards that the phi switch leaves this case alone.
+    let (r, c) = (1000.0, 1e-6);
+    let tau = (r + 62.5) * c;
+    let p = pin_rc(r, c);
+    for f in FRAMES {
+        for t in [0.5e-3, 1e-3, 2.5e-3, 10e-3] {
+            let (e, q) = charged(&p, &[2, 3], t, f);
+            assert!(e.stat(30 + u32::from(PATH_EXACT)) > 0.0, "frame {f} t {t}: the exact step runs");
+            let want = c * 5.0 * (1.0 - (-t / tau).exp());
+            for (k, what) in [(2, "resistor"), (3, "capacitor")] {
                 assert!((q[k] - want).abs() <= w0_charge(want, t), "frame {f} t {t}: {what} {:e}, want {want:e}", q[k]);
             }
         }
