@@ -14035,7 +14035,7 @@
             "clock_gen",
             "voltage_source"
           ],
-          "reason": "P0-IC: the core's 74hc165 getIcState carries classic's whole record, { shift, lastClk, lastLoad } (bo_engine_device_state's 165 layout appended lastClk and lastLoad); netV and digitalState already matched classic's bit for bit, so the per-step digest equals classic's. Runs on the core through the adapter. Was: Builds 74hc165, not on the core yet."
+          "reason": "EDGELOAD4 (release blocker 37): runs on the core and asserts the physical read: CP high at load is a level (coordinator ruling), so the register reads 0x00 at 0.5 ms and 0x01, 0x03, 0x07, 0x0F, 0x1F after the rises at 1-5 ms (SN74HC165 shifts on CP's low-to-high transition), with the core digest recorded at EDGELOAD4; classic's extra shift at load (0x3F) is kept on classic only as a classic limit. Was: P0-IC: the core's 74hc165 getIcState carries classic's whole record."
         },
         {
           "describe": "a Raspberry Pi Pico reading a 74HC165 mid-step",

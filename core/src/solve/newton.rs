@@ -199,9 +199,33 @@ where
 /// elimination over unknown `hub` where that pays (`lu::lu_factor_hub`,
 /// ruling R105 part 2: exact mode's rail, the one unknown the board's
 /// blocks share), else whole.
-pub fn solve_keeping_factors_on<F>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, mut stamp: F) -> Result<(NewtonResult, lu::LuFactorization), String>
+pub fn solve_keeping_factors_on<F>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, stamp: F) -> Result<(NewtonResult, lu::LuFactorization), String>
 where
     F: FnMut(&[f64], &mut [f64], &mut [f64]),
+{
+    solve_keeping_factors_reusing(size, n, x_init, linear, polish, hub, stamp, |_, _| false)
+}
+
+/// [`solve_keeping_factors_on`] that skips the work of an iteration whose
+/// stamp is known to be the last one's (PICOADC, blocker 72): `same(at, x)`
+/// answers true only when `stamp(x, ..)` fills exactly the bits
+/// `stamp(at, ..)` filled, `at` the iterate the last factors were stamped
+/// about. That iteration's restamp, factorization and solve would then
+/// return the last solve's answer, `x` itself, through the same factors, so
+/// both are taken as they stand: the result, the factors and the iteration
+/// count (contract stat 11 counts it as run) are the ones the full iteration
+/// gives. A partition whose only stamp that moves with `x` is an IC's power
+/// on a free supply (EXACT-R1's free-supply partition, polished since
+/// 6179a502) passes on the first iterate where its chips' power does not
+/// move, and its confirmation and polish then cost no solve: the Pico
+/// board's ADC run spent 195,162 polishes, every one returning its iterate
+/// to the bit, and took 1.45x the wall time of its unpolished step.
+/// Test builds run every skipped iteration anyway and check the bits.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_keeping_factors_reusing<F, S>(size: usize, n: usize, x_init: &[f64], linear: bool, polish: bool, hub: Option<usize>, mut stamp: F, mut same: S) -> Result<(NewtonResult, lu::LuFactorization), String>
+where
+    F: FnMut(&[f64], &mut [f64], &mut [f64]),
+    S: FnMut(&[f64], &[f64]) -> bool,
 {
     debug_assert!(n <= size);
     debug_assert_eq!(x_init.len(), size);
@@ -211,12 +235,28 @@ where
         hooks::record_initial_guess(x_init);
     }
     let max_iterations = if forced_unconverged { FORCED_UNCONVERGED_ITERATIONS } else { newton_cap() };
+    #[cfg(test)]
+    let mut same = |a: &[f64], b: &[f64]| !hooks::reuse_is_off() && same(a, b);
     let mut x = x_init.to_vec();
     let mut iterations = 0u32;
+    // The last iteration's factors and the iterate they were stamped about,
+    // kept for `same`.
+    let mut last: Option<(lu::LuFactorization, Vec<f64>)> = None;
 
     loop {
         iterations += 1;
-        let (solved, factors) = iterate(size, &x, hub, &mut stamp)?;
+        let (solved, factors) = match last.take() {
+            Some((factors, at)) if !linear && same(&at, &x) => {
+                recycle_parts(Vec::new(), Vec::new(), at);
+                reused(size, &x, factors, hub, &mut stamp)?
+            }
+            stale => {
+                if let Some((factors, at)) = stale {
+                    recycle(factors, at);
+                }
+                iterate(size, &x, hub, &mut stamp)?
+            }
+        };
 
         let mut converged = !forced_unconverged;
         for k in 0..n {
@@ -234,6 +274,12 @@ where
         if converged {
             if polish {
                 iterations += 1;
+                if same(&old, &x) {
+                    recycle_parts(Vec::new(), Vec::new(), old);
+                    let (polished, polish_factors) = reused(size, &x, factors, hub, &mut stamp)?;
+                    recycle_parts(Vec::new(), Vec::new(), x);
+                    return Ok((NewtonResult { x: polished, iterations, converged: true }, polish_factors));
+                }
                 recycle(factors, old);
                 let (polished, polish_factors) = iterate(size, &x, hub, &mut stamp)?;
                 recycle_parts(Vec::new(), Vec::new(), x);
@@ -246,8 +292,27 @@ where
             recycle_parts(Vec::new(), Vec::new(), old);
             return Ok((NewtonResult { x, iterations, converged: false }, factors));
         }
-        recycle(factors, old);
+        last = Some((factors, old));
     }
+}
+
+/// The iteration about `x` whose stamp is the one `factors` were made from,
+/// solved about the iterate that solve returned, `x` itself
+/// ([`solve_keeping_factors_reusing`]): `x` and `factors` as they stand.
+/// Test builds run the iteration and check it returns them to the bit.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn reused<F>(size: usize, x: &[f64], factors: lu::LuFactorization, hub: Option<usize>, stamp: &mut F) -> Result<(Vec<f64>, lu::LuFactorization), String>
+where
+    F: FnMut(&[f64], &mut [f64], &mut [f64]),
+{
+    #[cfg(test)]
+    {
+        let (solved, full) = iterate(size, x, hub, stamp)?;
+        assert!(solved.len() == x.len() && solved.iter().zip(x).all(|(a, b)| a.to_bits() == b.to_bits()), "a reused Newton iteration's answer is not the full iteration's: {solved:?} vs {x:?}");
+        assert_eq!(format!("{full:?}"), format!("{factors:?}"), "a reused Newton iteration's factors are not the full iteration's");
+        hooks::note_reused();
+    }
+    Ok((x.to_vec(), factors))
 }
 
 /// [`solve_keeping_factors_on`] with per-iterate Newton limiting (D-K 1.2,
@@ -722,6 +787,30 @@ pub(crate) mod hooks {
         /// Solves a stalled polish's rounding floor took
         /// (`static_part::step_rounding`).
         static STALL_SOLVES: Cell<u64> = const { Cell::new(0) };
+        /// Iterations `solve_keeping_factors_reusing` took as they stood
+        /// (each checked against the full iteration, `super::reused`).
+        static REUSED: Cell<u64> = const { Cell::new(0) };
+        static REUSE_OFF: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// `solve_keeping_factors_reusing` runs every iteration in full, as
+    /// `solve_keeping_factors_on` does.
+    pub fn reuse_off() -> Guard {
+        REUSE_OFF.with(|c| c.set(true));
+        Guard
+    }
+
+    pub(super) fn reuse_is_off() -> bool {
+        REUSE_OFF.with(|c| c.get())
+    }
+
+    pub fn note_reused() {
+        REUSED.with(|c| c.set(c.get() + 1));
+    }
+
+    /// Iterations reused on this thread so far (read it before and after).
+    pub fn reused() -> u64 {
+        REUSED.with(|c| c.get())
     }
 
     /// Disarms every hook on drop.
@@ -731,6 +820,7 @@ pub(crate) mod hooks {
         fn drop(&mut self) {
             FORCE_UNCONVERGED.with(|c| c.set((0, 0)));
             SKIP_POLISH.with(|c| c.set(false));
+            REUSE_OFF.with(|c| c.set(false));
             HUB_POLISH_CAP.with(|c| c.set(None));
             RECORDED_GUESSES.with(|c| *c.borrow_mut() = None);
             POLISH_NORMS.with(|c| *c.borrow_mut() = None);

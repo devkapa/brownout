@@ -767,11 +767,28 @@ fn a_drain_while_unpowered_hands_out_nothing_past_the_power_loss() {
     // The plain board, run to exactly the power loss: what classic's has.
     let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
     while plain.advance((off * CLOCK_HZ) as u64, false) != Stop::Deadline {}
-    let want = plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= (off * CLOCK_HZ) as u64).count();
+    // RESETAREF4 item 2: the bus events agree with the bytes: the frame the
+    // power loss cut is no event either.
+    let off_cycle = (off * CLOCK_HZ) as u64;
+    let want = plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= off_cycle && !cut_at(e, off_cycle)).count();
     assert!(want > 10, "the sketch prints before the power loss: {want}");
+    assert_eq!(plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= off_cycle && cut_at(e, off_cycle)).count(), 1, "the power loss falls inside a frame");
     assert!(events.iter().all(|(t, _)| *t <= off), "an event dated past the power loss: {:?}", events.last().map(|e| e.0));
     assert_eq!(events.len(), want);
-    assert_eq!(bytes.len(), want, "one byte per UART event");
+    // RESETAREF3 item 2: a byte reaches the host only if its frame ended by
+    // the power loss (a frame the loss cuts was never sent whole).
+    assert_eq!(bytes.len(), sent_by(&plain, (off * CLOCK_HZ) as u64), "one byte per UART frame ended by the power loss");
+}
+
+/// RESETAREF4 item 2: a UART frame the program sent still on the wire at
+/// `cycle` (cut there by a hold).
+fn cut_at(e: &super::bus::BusEvent, cycle: u64) -> bool {
+    matches!(*e, super::bus::BusEvent::Uart { tx: true, cycle: c, cycles, .. } if c + cycles as u64 > cycle)
+}
+
+/// RESETAREF3 item 2: the UART frames `board` sent that ended by `cycle`.
+fn sent_by(board: &AvrBoard, cycle: u64) -> usize {
+    board.cpu.p.bus.events.iter().filter(|e| matches!(e, super::bus::BusEvent::Uart { tx: true, cycle: c, cycles, .. } if c + *cycles as u64 <= cycle)).count()
 }
 
 /// W4AVR-46, R176 (EDGEIC6; was: the events held over an outage came out
@@ -790,18 +807,27 @@ fn events_before_an_outage_keep_their_times_and_the_sketch_prints_anew_after_it(
     run_from(&mut host, on, end, &[on, end, 1.0]);
     events.extend(host.bus_take(end).0);
     bytes.extend(host.serial_take(end));
-    let plain_times = |upto: f64| {
+    // RESETAREF4 item 2: up to the power loss, less the frame it cut (`held`);
+    // a drain of a running board takes a frame by its start, as before.
+    let plain_times = |upto: f64, held: bool| {
         let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
         let ran = (upto * CLOCK_HZ) as u64;
         while plain.advance(ran, false) != Stop::Deadline {}
-        plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= ran).map(|e| e.cycle() as f64 / CLOCK_HZ).collect::<Vec<f64>>()
+        plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= ran && !(held && cut_at(e, ran))).map(|e| e.cycle() as f64 / CLOCK_HZ).collect::<Vec<f64>>()
     };
     let boot = on + super::host::AVR_START_UP_S;
-    let mut want = plain_times(off);
+    let mut want = plain_times(off, true);
     let before = want.len();
-    want.extend(plain_times(end - boot).into_iter().map(|t| t + boot));
+    want.extend(plain_times(end - boot, false).into_iter().map(|t| t + boot));
     assert!(before > 10 && want.len() > before + 10, "{before} then {}", want.len());
     assert_eq!(events.len(), want.len());
+    // RESETAREF3 item 2: the frame the power loss cut is no byte;
+    // RESETAREF4 item 2: nor an event (`want` leaves it out).
+    let mut plain = AvrBoard::new(hex_words(SERIAL_COUNTER));
+    let off_cycle = (off * CLOCK_HZ) as u64;
+    while plain.advance(off_cycle, false) != Stop::Deadline {}
+    assert_eq!(before, sent_by(&plain, off_cycle));
+    assert_eq!(plain.cpu.p.bus.events.iter().filter(|e| e.cycle() <= off_cycle && cut_at(e, off_cycle)).count(), 1, "the power loss falls inside a frame");
     assert_eq!(bytes.len(), want.len());
     for ((g, _), w) in events.iter().zip(&want) {
         assert!((g - w).abs() < 1e-9, "{g} vs {w}");

@@ -321,7 +321,7 @@ describe("unsupported topology -> CoreUnsupportedError with a topology: reason",
     expect(caught!.reasons[0]).toMatch(/^topology:/);
   });
 
-  it("an ideal source joined to the datum only through a resistor (still floating: core/README.md, Rails point 1)", () => {
+  it("an ideal source joined to the datum only through a resistor floats and is carried (FLOATSRC2)", () => {
     const c = circuit(
       [
         part("vs1", "voltage_source", ["pos", "neg"], { voltage: 9 }),
@@ -339,13 +339,16 @@ describe("unsupported topology -> CoreUnsupportedError with a topology: reason",
         wire("rJoin", "b", "vs1", "neg"),
       ],
     );
+    // Closed form: rJoin carries 0 A, so vsFloat.neg sits at 0 V, its pos at 3 V, and vsFloat delivers 3/10 A
+    // (elementI negative while delivering).
     const core = new CoreEngine();
-    expect(() => core.load(c)).toThrow(CoreUnsupportedError);
-    try {
-      core.load(c);
-    } catch (err) {
-      expect((err as CoreUnsupportedError).reasons[0]).toMatch(/^topology:/);
-    }
+    core.load(c);
+    core.advance(1e-3);
+    const v = core.getNetV();
+    const at = (id: string, pin: string) => v[core.getNetIdForPin(id, pin)!]!;
+    expect(Math.abs(at("vsFloat", "neg"))).toBeLessThanOrEqual(100e-6);
+    expect(Math.abs(at("vsFloat", "pos") - 3)).toBeLessThanOrEqual(100e-6 + 3e-3);
+    expect(Math.abs(core.getElementI()["vsFloat"]! + 0.3)).toBeLessThanOrEqual(1e-9 + 3e-4);
   });
 });
 

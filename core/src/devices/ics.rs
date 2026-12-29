@@ -102,6 +102,10 @@ struct AvrState {
     /// instant the last sample on one asked for its re-solve.
     adc_pins: u8,
     sampled: f64,
+    /// AVCC1 (release blocker 61): whether the board's 5 V or GND node is on
+    /// a dynamic partition: its AVCC, the ADC's reference, is then re-solved
+    /// at a sample's instant as a dynamic channel pin is.
+    vref_sampled: bool,
     /// W4AVR-30: the DHTs on this board's pins (`kinds::DHT` records naming
     /// it), in program order.
     parts: Vec<PartLink>,
@@ -121,6 +125,15 @@ struct AvrState {
     /// (`kinds::MAX7219` records naming it), in program order:
     /// `host.mxs[k]` is `mxs[k]`'s registers.
     mxs: Vec<MxLink>,
+    /// SLEEP3: the first of the chip-load drivers (`sleep::CHIP_LOADS_A`,
+    /// `chip_load_drivers`), `None` for a board without them, and the load
+    /// they show (`u16::MAX` before the first evaluation).
+    chip_at: Option<usize>,
+    chip: u16,
+    /// RESETAREF: the drivers of AREF's RREF and RESET's pull-up, when wired
+    /// (`register`, after the chip loads).
+    aref_at: Option<usize>,
+    reset_at: Option<usize>,
 }
 
 #[cfg(feature = "avr")]
@@ -128,7 +141,11 @@ impl AvrState {
     /// POLL3 (release blocker 39): the pre-image `IcEvaluator::save` takes
     /// at each evaluation, refilled in place (`BoardHost::copy_from`).
     fn copy_from(&mut self, source: &Self) {
-        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, parts, buses, servos, lcds, mxs } = source;
+        let AvrState { host, armed, tag, watched, over, adc_pins, sampled, vref_sampled, parts, buses, servos, lcds, mxs, chip_at, chip, aref_at, reset_at } = source;
+        self.aref_at = *aref_at;
+        self.reset_at = *reset_at;
+        self.chip_at = *chip_at;
+        self.chip = *chip;
         self.host.copy_from(host);
         self.armed = *armed;
         self.tag = *tag;
@@ -136,6 +153,7 @@ impl AvrState {
         self.over = *over;
         self.adc_pins = *adc_pins;
         self.sampled = *sampled;
+        self.vref_sampled = *vref_sampled;
         self.parts.clone_from(parts);
         self.buses.clone_from(buses);
         self.servos.clone_from(servos);
@@ -303,6 +321,13 @@ struct IcEntry {
     /// all NaN and never written or read: its slots instead come from driver
     /// levels, exactly as W1c already did.
     family_slots: Vec<f64>,
+    /// EDGELOAD1: a sequential or memory IC's next powered evaluations, up to
+    /// and including the first with edges live, take its clocked inputs as
+    /// levels (`SeqState::take_levels`, `digital::memory::take_levels`). Set
+    /// at registration and by every live evaluation that finds the chip
+    /// unpowered; a carried IC keeps its carried edge history unless its
+    /// carried readout was unpowered. Always false for the other families.
+    takes_levels: bool,
     /// Whether the open rollback window's journal already holds this IC's
     /// pre-image (`saved`).
     journaled: bool,
@@ -430,6 +455,7 @@ struct Saved {
     family: Family,
     last_reads: Option<Vec<bool>>,
     family_slots: Vec<f64>,
+    takes_levels: bool,
 }
 
 /// The production IC evaluator. One instance covers every IC in a loaded
@@ -583,6 +609,7 @@ impl IcEvaluator {
         }
         entry.journaled = true;
         entry.saved.last_reads.clone_from(&entry.last_reads);
+        entry.saved.takes_levels = entry.takes_levels;
         if entry.saves_state {
             entry.saved.family.clone_from(&entry.family);
             entry.saved.family_slots.clone_from(&entry.family_slots);
@@ -730,6 +757,8 @@ impl IcEvaluator {
                 // there too.
                 if acting_on_edges {
                     take_power_loss(&mut entry.family, ic.kind, v_vcc, v_gnd);
+                    // EDGELOAD1: its inputs are levels again when power returns.
+                    entry.takes_levels = matches!(entry.family, Family::Sequential(_) | Family::Memory(_));
                 }
                 for s in entry.family_slots.iter_mut() {
                     slots_changed |= set_slot(s, f64::NAN);
@@ -797,11 +826,17 @@ impl IcEvaluator {
                 digital::delay::driver_requests_into(ic, &entry.output_drivers, &self.results, levels, previous.as_deref(), live, out);
             }
             Family::Sequential(state) => {
+                if entry.takes_levels {
+                    entry.takes_levels = take_sequential_levels(state, ic, levels, acting_on_edges);
+                }
                 digital::sequential::evaluate_into(ic, state, levels, previous.as_deref(), acting_on_edges, now, &mut self.family_out);
                 slots_changed = store_slots(&mut entry.family_slots, &self.family_out.slots);
                 family_requests_into(entry.device_index, &entry.output_drivers, &self.family_out, live, out);
             }
             Family::Memory(state) => {
+                if entry.takes_levels {
+                    entry.takes_levels = take_memory_levels(state, ic, levels, acting_on_edges);
+                }
                 digital::memory::evaluate_into(ic, state, levels, previous.as_deref(), acting_on_edges, now, &mut self.family_out);
                 slots_changed = store_slots(&mut entry.family_slots, &self.family_out.slots);
                 family_requests_into(entry.device_index, &entry.output_drivers, &self.family_out, live, out);
@@ -849,11 +884,13 @@ impl IcEvaluator {
     /// (`(driver, committed, pending (target, due))`), with the timers the
     /// state needs (an EEPROM write in flight). An EEPROM carried from
     /// another image starts afresh, drivers included, as classic's does. A
-    /// record whose counts do not fit the IC is `Err`.
+    /// record whose counts do not fit the IC is `Err`. EDGELOAD2: also the
+    /// ICs seeded, which the load's first settle pass leaves out
+    /// (`Kernel::settle_carried`).
     #[allow(clippy::type_complexity)]
-    pub fn carry_seed(&mut self, block: &[f64]) -> Result<(Vec<(DriverId, Option<Mode>, Option<(Mode, f64)>)>, Vec<(DeviceId, f64, u64)>), String> {
+    pub fn carry_seed(&mut self, block: &[f64]) -> Result<(Vec<(DriverId, Option<Mode>, Option<(Mode, f64)>)>, Vec<(DeviceId, f64, u64)>, Vec<DeviceId>), String> {
         use crate::carry;
-        let (mut drivers, mut timers) = (Vec::new(), Vec::new());
+        let (mut drivers, mut timers, mut seeded) = (Vec::new(), Vec::new(), Vec::new());
         for r in carry::records(block)? {
             // A board carried onto the same program comes back whole (the
             // host maps it onto the same id, kind and hex); onto other
@@ -929,6 +966,12 @@ impl IcEvaluator {
             }
             entry.last_reads = seed.reads;
             entry.family_slots.copy_from_slice(seed.slots);
+            seeded.push(DeviceId(entry.device_index as u32));
+            // EDGELOAD1: a carried chip keeps its carried edge history, so an
+            // edge the reload makes against it is real. (One carried while
+            // unpowered takes its levels again at the reload's first live
+            // evaluation that finds it unpowered.)
+            entry.takes_levels = false;
             // A preloaded RAM carried while its supply was out has taken its
             // power loss (the words are the preload again) but its outputs
             // still hold the level of the word it lost. Seeded, they would
@@ -941,7 +984,7 @@ impl IcEvaluator {
             }
             drivers.extend(entry.output_drivers.iter().zip(seed.drivers).map(|(&id, (committed, pending))| (id, committed, pending)));
         }
-        Ok((drivers, timers))
+        Ok((drivers, timers, seeded))
     }
 
     pub fn reader_ids(&self) -> Vec<DeviceId> {
@@ -978,6 +1021,25 @@ fn is_board_family(family: &Family) -> bool {
     return matches!(family, Family::Avr(_) | Family::Part | Family::Pico(_));
     #[cfg(not(feature = "rp2040"))]
     return matches!(family, Family::Avr(_) | Family::Part);
+}
+
+/// EDGELOAD1: a powered evaluation of a sequential IC that takes its clocked
+/// inputs as levels (`IcEntry::takes_levels`); returns whether the next one
+/// still does (until the first with edges live has). Cold and out of line:
+/// it runs only from the load or a power loss.
+#[cold]
+#[inline(never)]
+fn take_sequential_levels(state: &mut digital::sequential::SeqState, ic: &IcRecord, reads: &[bool], acting_on_edges: bool) -> bool {
+    state.take_levels(ic, reads);
+    !acting_on_edges
+}
+
+/// [`take_sequential_levels`] for a memory IC.
+#[cold]
+#[inline(never)]
+fn take_memory_levels(state: &mut digital::memory::MemState, ic: &IcRecord, reads: &[bool], acting_on_edges: bool) -> bool {
+    digital::memory::take_levels(ic, state, reads);
+    !acting_on_edges
 }
 
 /// An unpowered sequential or memory IC evaluated with edges live
@@ -1073,9 +1135,16 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     let vs = power.vs;
     let vth = 0.6 * vs;
     let logic = &ic.logic;
-    let level = |pin: usize| voltages[logic[pin].node] >= vth;
-    let adc = |ch: usize| match logic.get(14 + ch) {
-        Some(p) => Some(voltages[p.node].clamp(0.0, vs)),
+    // FLOATSRC4 item 1: levels and ADC volts against the board's own GND
+    // (classic `_visitBoardPins`): a board stacked on a battery, with a
+    // resistor in its ground wire or on a supply nothing joins to the
+    // reference reads what its pins carry above its GND.
+    let v_gnd = power.v_gnd;
+    let level = |pin: usize| voltages[logic[pin].node] - v_gnd >= vth;
+    // RESETAREF: the ADC channels are I/O pins 14.. (AREF and RESET follow the I/O pins).
+    let io = &logic[..kinds::board_io_pins(ic.kind).min(logic.len())];
+    let adc = |ch: usize| match io.get(14 + ch) {
+        Some(p) => Some((voltages[p.node] - v_gnd).clamp(0.0, vs)),
         None => None,
     };
     // POLL4 (release blocker 39): the board stands at an ADC sample-and-hold
@@ -1083,11 +1152,28 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     // instant: re-solve it here and serve the sample at the evaluation that
     // follows (its Timer at `now`), with the volts solved at `now`. A pin on
     // a static partition (its voltage moves only at events) asks nothing.
-    if state.adc_pins != 0 && state.sampled != now && power.powered {
-        if let Some(ch) = state.host.adc_due(now).filter(|&ch| state.adc_pins & (1 << ch) != 0) {
-            if let Some(p) = logic.get(14 + ch) {
+    // AVCC1 (release blocker 61): the reference, AVCC, is the board's own
+    // 5 V above its GND at the same instant (a supply on a dynamic partition
+    // re-solved there with the pin), whatever the input (the 1.1 V bandgap
+    // read against AVCC too).
+    if (state.adc_pins != 0 || state.vref_sampled) && state.sampled != now && power.powered {
+        if let Some(input) = state.host.adc_input_due(now) {
+            let pin = match input {
+                crate::mcu::avr::adc::MuxInput::SingleEnded(ch) if state.adc_pins & (1 << ch) != 0 => io.get(14 + ch),
+                _ => None,
+            };
+            if pin.is_some() || state.vref_sampled {
                 state.sampled = now;
-                out.push(DriverRequest::BoardSample { node: p.node as u32 });
+                if let Some(p) = pin {
+                    out.push(DriverRequest::BoardSample { node: p.node as u32 });
+                }
+                if state.vref_sampled {
+                    out.push(DriverRequest::BoardSample { node: ic.vcc.node as u32 });
+                    out.push(DriverRequest::BoardSample { node: ic.gnd.node as u32 });
+                    if let Some(p) = board_chip_pin(ic, 0) {
+                        out.push(DriverRequest::BoardSample { node: p.node as u32 });
+                    }
+                }
                 out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: now, tag: state.tag });
                 return;
             }
@@ -1098,10 +1184,26 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
     }
     // EDGEIC6b: the BOD's hysteresis; `powered` is the supply above VBOT-.
     let released = power.powered && digital::power::board_released(vs);
-    state.host.service_bod(now, power.powered, released, level, adc);
-    if !state.buses.is_empty() {
-        switch_part_loads(state, live, out);
+    // AVCC1 (release blocker 61): AVCC ties to the board's 5 V rail (Uno R3
+    // and Nano: the `5v` pin, the record's supply), read here as the
+    // channels are (`vs`, its volts above GND). RESETAREF (blocker 66): AREF
+    // wired is its net's volts above GND (with REFS 00 the ADC converts
+    // against it, Atmel-42735B 28.5.2 p.311, Table 28-3 p.317); unwired, its
+    // capacitor's charge (`adc.rs`).
+    let aref = board_chip_pin(ic, 0).map(|p| (voltages[p.node] - v_gnd).clamp(0.0, vs));
+    state.host.set_adc_reference(vs, aref);
+    // RESETAREF3 item 3 (blocker 71): RESET read through its own input's
+    // typical thresholds with their hysteresis (`reset_thresholds`): a low
+    // RESET reads high again only above VIH, a high one low only below VIL;
+    // unwired, its pull-up holds it high.
+    if let Some(p) = board_chip_pin(ic, 1) {
+        let (vil, vih) = crate::digital::levels::reset_thresholds(vs);
+        let v = voltages[p.node] - v_gnd;
+        state.host.set_external_reset(if state.host.external_reset() { v < vih } else { v < vil });
     }
+    state.host.service_bod(now, power.powered, released, level, adc);
+    let part_next = if state.buses.is_empty() { None } else { switch_part_loads(state, now, live, out) };
+    let chip_next = switch_chip_load(state, drivers, now, live, out);
     // W4AVR-38: the edges shown on a servo's or an LCD's pins since the
     // last evaluation, its buffer handed back for the next.
     let mut heard = std::mem::take(&mut state.host.heard);
@@ -1165,10 +1267,17 @@ fn avr_evaluate(state: &mut AvrState, ic: &IcRecord, drivers: &[DriverId], devic
         push_level(out, live, drivers[pin], drive, delays);
         push_level(out, live, drivers[BOARD_PINS + pin], pull, delays);
     }
-    let next = match (state.host.next_time(), servo_next) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
+    // RESETAREF: AREF's RREF to GND while powered (Table 32-11 p.374).
+    if let Some(at) = state.aref_at {
+        push_level(out, live, drivers[at], Mode::Low, delays);
+    }
+    // RESETAREF: RESET's pull-up from VCC while powered (a datum RESET's
+    // registers on `5v` and commits LOW, as `datum_pullup`).
+    if let Some(at) = state.reset_at {
+        let datum = board_chip_pin(ic, 1).is_some_and(|p| p.node == 0 && ic.gnd.node == 0);
+        push_level(out, live, drivers[at], if datum { Mode::Low } else { Mode::High }, delays);
+    }
+    let next = [state.host.next_time(), servo_next, part_next, chip_next].into_iter().flatten().reduce(f64::min);
     if next.is_some() && next != state.armed {
         state.tag += 1;
         out.push(DriverRequest::Timer { device: DeviceId(device_index as u32), at: next.unwrap(), tag: state.tag });
@@ -1236,15 +1345,23 @@ fn pico_evaluate(state: &mut PicoState, ic: &IcRecord, drivers: &[DriverId], dev
     for (i, slot) in (0..PICO_LOGIC_PINS.min(ic.logic.len())).map(|i| (i, pico_gpio(i))) {
         logic_of[slot] = i;
     }
+    // FLOATSRC4 item 1: against the board's own GND, as the AVR boards.
+    let v_gnd = voltages[ic.gnd.node];
     let level = |gpio: usize| match logic_of.get(gpio) {
-        Some(&i) if i != usize::MAX => Some(voltages[ic.logic[i].node] >= vth),
+        Some(&i) if i != usize::MAX => Some(voltages[ic.logic[i].node] - v_gnd >= vth),
         _ => None,
     };
     let adc = |ch: usize| match ch {
-        0..=2 if 24 + ch < ic.logic.len() => Some(((voltages[ic.logic[24 + ch].node] / vcc).clamp(0.0, 1.0) * 4095.0).round()),
+        0..=2 if 24 + ch < ic.logic.len() => Some((((voltages[ic.logic[24 + ch].node] - v_gnd) / vcc).clamp(0.0, 1.0) * 4095.0).round()),
         _ => None,
     };
     state.host.service(now, powered, level, adc);
+    // CORE1R (ruling 61 (e)): a program that launched core 1 fails the run at
+    // the launch's instant, as the core's other mid-run decline does, never
+    // running on one core.
+    if let Some(message) = state.host.core1_launch(now) {
+        crate::rails::raise_cycle_failure(message);
+    }
     let over = v_supply > PICO_SUPPLY_ABS_MAX;
     if over || state.over {
         out.push(DriverRequest::SupplyOvervoltage { device, value: v_supply, limit: PICO_SUPPLY_ABS_MAX });
@@ -1354,18 +1471,72 @@ fn update_parts(state: &mut AvrState, now: f64, voltages: &[f64]) {
 /// 500 kohm asleep) follows the board's copy of the controller where the
 /// board stands, switched when that copy changes (lit, or written to): with
 /// two boards on its bus, the one that changed its copy last decides, as
-/// classic's one shared panel has the last write.
+/// classic's one shared panel has the last write. AVRCYC4: lit as of `now`
+/// (`BoardHost::ssd1306_lit`), a byte that turns it over switching it at
+/// the byte's own instant; returns the next such instant still ahead, a time
+/// the board must come back at (as `update_servos`' next arrival).
 #[cfg(feature = "avr")]
-fn switch_part_loads(state: &mut AvrState, live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) {
+fn switch_part_loads(state: &mut AvrState, now: f64, live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+    let mut next: Option<f64> = None;
     for (k, link) in state.buses.iter_mut().enumerate() {
         let Some(driver) = link.lit_driver else { continue };
-        let Some(now) = state.host.ssd1306_lit(k) else { continue };
-        if link.shown == Some(now) {
+        let Some((lit, writes, due)) = state.host.ssd1306_lit(k, now) else { continue };
+        if let Some(t) = due {
+            next = Some(next.map_or(t, |n| n.min(t)));
+        }
+        if link.shown == Some((lit, writes)) {
             continue;
         }
-        link.shown = Some(now);
-        push_level(out, live, driver, if now.0 { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
+        link.shown = Some((lit, writes));
+        push_level(out, live, driver, if lit { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
     }
+    next
+}
+
+/// SLEEP3: the chip's supply current per sleep mode (`sleep::CHIP_LOADS_A`),
+/// one driver each on the board's `5v` (`chip_load_drivers`), LOW while the
+/// chip draws it: switched at each sleep's and wake's own instant, as the
+/// SSD1306's lit load; returns the next such instant still ahead.
+#[cfg(feature = "avr")]
+fn switch_chip_load(state: &mut AvrState, drivers: &[DriverId], now: f64, live: Option<&[Driver]>, out: &mut Vec<DriverRequest>) -> Option<f64> {
+    use crate::mcu::avr::sleep::CHIP_LOADS_A;
+    let (load, next) = state.host.chip_load(now);
+    let chip = drivers.get(state.chip_at? ..state.chip_at? + CHIP_LOADS_A.len())?;
+    if let Some(load) = load.filter(|&l| l != state.chip) {
+        state.chip = load;
+        for (k, &d) in chip.iter().enumerate() {
+            push_level(out, live, d, if load & (1 << k) != 0 { Mode::Low } else { Mode::Hiz }, DelaySet::uniform(0.0));
+        }
+    }
+    next
+}
+
+/// SLEEP3: the conductance of each chip load for an Uno or Nano whose flash
+/// holds a SLEEP (`sleep::SLEEP_OPCODE`): `CHIP_LOADS_A[k]` at the record's
+/// `vcc`, scaled down when the board's idle current is under the awake
+/// chip's (`ICC_ACTIVE_A`). compile/boards.ts takes the same awake share out
+/// of the board's idle resistor, so awake the two together are classic's.
+#[cfg(feature = "avr")]
+fn chip_load_conductances(device: &Device, record: &IcRecord) -> Option<[f64; 10]> {
+    let logic_len = record.logic.len();
+    use crate::mcu::avr::sleep::{CHIP_LOADS_A, ICC_ACTIVE_A, SLEEP_OPCODE};
+    use kinds::board_param::{IDLE_CURRENT, VCC};
+    if device.kind != kinds::ARDUINO_UNO && device.kind != kinds::ARDUINO_NANO {
+        return None;
+    }
+    let (vcc, idle) = (device.params[VCC], device.params[IDLE_CURRENT]);
+    // RESETAREF: a wired RESET switches the chip load too (held in reset).
+    // RESETAREF2: the sketch's words only, not a registered bootloader's in
+    // the boot section (compile/boards.ts scans the hex before laying the
+    // image in).
+    let words = device.blob.get(1 + logic_len..)?;
+    let boot = crate::mcu::avr::boot::boot_start_of(device.kind) as usize;
+    let sketch = if boot != 0 && words.get(boot..).is_some_and(|b| b.iter().any(|&w| w != 0.0)) { &words[..boot] } else { words };
+    if !(idle > 0.0) || !(board_chip_pin(record, 1).is_some() || sketch.iter().any(|&w| w == f64::from(SLEEP_OPCODE))) {
+        return None;
+    }
+    let scale = ICC_ACTIVE_A.min(idle) / ICC_ACTIVE_A;
+    Some(CHIP_LOADS_A.map(|a| scale * a / vcc))
 }
 
 /// W4AVR-40: classic servoModel's `commitState`, on the board's cold path:
@@ -1775,8 +1946,11 @@ fn board_family(program: &Program, device: &Device, logic_len: usize, start: f64
         return pico_family(device, logic_len, start);
     }
     let words: Vec<u16> = device.blob[1 + logic_len..].iter().map(|&w| w as u16).collect();
-    let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start) } else { crate::mcu::avr::host::BoardHost::booting(words, start) };
-    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index) };
+    // SLEEP2 / RESETAREF2: the reset vector from the flash (mcu/avr/boot.rs
+    // `reset_vector_of`): the registered bootloader's boot reset address, or 0.
+    let boot = crate::mcu::avr::boot::reset_vector_of(device.kind, &words);
+    let host = if program.options.avr_running { crate::mcu::avr::host::BoardHost::new(words, start).with_boot(boot, false) } else { crate::mcu::avr::host::BoardHost::booting(words, start).with_boot(boot, true) };
+    let mut state = AvrState { host, armed: None, tag: 0, watched: 0, over: false, adc_pins: 0, sampled: f64::NAN, vref_sampled: false, parts: board_parts(program, device.component_index), buses: board_buses(program, device.component_index), servos: board_servos(program, device.component_index), lcds: board_lcds(program, device.component_index), mxs: board_mxs(program, device.component_index), chip_at: None, chip: u16::MAX, aref_at: None, reset_at: None };
     attach_parts(&mut state);
     Family::Avr(Box::new(state))
 }
@@ -1833,7 +2007,10 @@ const SSD1306_ASLEEP_OHMS: f64 = 500_000.0;
 fn set_board_event_pins(family: &mut Family, record: &IcRecord, event_node: impl Fn(usize) -> bool, watchable_node: impl Fn(usize) -> bool, sampled_node: impl Fn(usize) -> bool) {
     let Family::Avr(state) = family else { return };
     // POLL4: the ADC channels (A0-A7, logic pins 14-21) a sample must re-solve.
-    state.adc_pins = (0..8usize).filter(|&ch| record.logic.get(14 + ch).is_some_and(|p| sampled_node(p.node))).fold(0u8, |m, ch| m | 1 << ch);
+    let io = &record.logic[..kinds::board_io_pins(record.kind).min(record.logic.len())];
+    state.adc_pins = (0..8usize).filter(|&ch| io.get(14 + ch).is_some_and(|p| sampled_node(p.node))).fold(0u8, |m, ch| m | 1 << ch);
+    // AVCC1: and the supply AVCC is read from.
+    state.vref_sampled = sampled_node(record.vcc.node) || sampled_node(record.gnd.node) || board_chip_pin(record, 0).is_some_and(|p| sampled_node(p.node));
     // W4AVR-45: a pin reads HIGH at 0.6 of the board's own supply
     // (`avr_evaluate`), so a supply that moves between events moves every
     // pin's level with it, a fixed one's too: such a board stops at each read.
@@ -1890,6 +2067,32 @@ fn board_family(_: &Program, _: &Device, _: usize, _: f64) -> Family {
 /// end, with nothing on the common driver path. A pin on the datum with the
 /// board's `gnd` elsewhere has no such end and stamps nothing, as before
 /// W4AVR-22.
+/// RESETAREF (blockers 66, 71): an Uno's or Nano's chip pin `k` (0 AREF,
+/// 1 RESET) when its record carries it (`kinds::BOARD_CHIP_PINS`) and it is
+/// wired (an open one stands on GND's node and stamps nothing).
+#[cfg(feature = "avr")]
+fn board_chip_pin(ic: &IcRecord, k: usize) -> Option<&crate::digital::IcPin> {
+    if !matches!(ic.kind, kinds::ARDUINO_UNO | kinds::ARDUINO_NANO) {
+        return None;
+    }
+    let io = kinds::board_io_pins(ic.kind);
+    (ic.logic.len() == io + kinds::BOARD_CHIP_PINS).then(|| &ic.logic[io + k]).filter(|p| !p.open)
+}
+
+/// RESETAREF: AREF's reference input resistance, RREF 50 kohm typical
+/// (Atmel-42735B Table 32-11 p.374; the 7810D-AVR-01/15 datasheet's Table
+/// 28-8 gives 22.4 / 32 / 41.6 kohm). The ADC's reference ladder from AREF
+/// to GND (28.5.2: "the external AREF pin is directly connected to the ADC").
+#[cfg(feature = "avr")]
+const AREF_RREF_OHMS: f64 = 50e3;
+
+/// RESETAREF: RESET's pull-up as a resistor to VCC: 5 V over 108 uA, the
+/// middle of Figure 34-20's 104-112 uA at VRESET = 0 V, VCC = 5 V (p.414,
+/// read off in SLEEP4 NOTES): 46.3 kohm, inside the DC table's RRST 30-60
+/// kohm (Table 32-2 p.366, "Reset Pull-up Resistor").
+#[cfg(feature = "avr")]
+const RESET_PULLUP_OHMS: f64 = 5.0 / 108e-6;
+
 fn datum_pullup(ic: &IcRecord, pin: usize) -> bool {
     ic.logic[pin].node == 0 && ic.gnd.node == 0 && ic.vcc.node != 0
 }
@@ -1986,18 +2189,19 @@ impl DeviceEvaluator for IcEvaluator {
     /// only the ICs an instant wrote); it stays as the whole-state form of
     /// the same rollback.
     fn snapshot(&self) -> Box<dyn std::any::Any> {
-        Box::new(self.ics.iter().map(|e| (e.family.clone(), e.last_reads.clone(), e.family_slots.clone())).collect::<Vec<(Family, Option<Vec<bool>>, Vec<f64>)>>())
+        Box::new(self.ics.iter().map(|e| (e.family.clone(), e.last_reads.clone(), e.family_slots.clone(), e.takes_levels)).collect::<Vec<(Family, Option<Vec<bool>>, Vec<f64>, bool)>>())
     }
 
     fn restore(&mut self, snapshot: Box<dyn std::any::Any>) {
         let states = *snapshot
-            .downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>)>>()
+            .downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>, bool)>>()
             .expect("IcEvaluator::restore: snapshot was not produced by IcEvaluator::snapshot");
         debug_assert_eq!(states.len(), self.ics.len(), "one state tuple per registered IC");
-        for (entry, (family, last_reads, family_slots)) in self.ics.iter_mut().zip(states) {
+        for (entry, (family, last_reads, family_slots, takes_levels)) in self.ics.iter_mut().zip(states) {
             entry.family = family;
             entry.last_reads = last_reads;
             entry.family_slots = family_slots;
+            entry.takes_levels = takes_levels;
             // W4AVR-16 (0a): the solver's board watches are not in this
             // snapshot, so the board sends its set again at its next
             // evaluation (no set is all ones: a board has 20 pins).
@@ -2036,6 +2240,7 @@ impl DeviceEvaluator for IcEvaluator {
         for &at in &self.journal {
             let entry = &mut self.ics[at as usize];
             std::mem::swap(&mut entry.last_reads, &mut entry.saved.last_reads);
+            entry.takes_levels = entry.saved.takes_levels;
             if entry.saves_state {
                 std::mem::swap(&mut entry.family, &mut entry.saved.family);
                 std::mem::swap(&mut entry.family_slots, &mut entry.saved.family_slots);
@@ -2639,6 +2844,46 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
                 output_drivers.push(kernel.add_driver(driver, partition));
             }
         }
+        // SLEEP3: a sleeping Uno's or Nano's chip load, after its pull-ups.
+        #[cfg(feature = "avr")]
+        let chip_at = chip_load_conductances(device, &record).map(|loads| {
+            let at = output_drivers.len();
+            let partition = kernel.solver().partition_of_node(record.vcc.node).or_else(|| kernel.solver().partition_of_node(record.gnd.node));
+            for g in loads {
+                let mut driver = Driver::new_ic_output(record.vcc.node, record.vcc.node, record.gnd.node, device_index, false);
+                driver.stage = DriverStage::Pullup;
+                driver.conductance = g;
+                output_drivers.push(kernel.add_driver(driver, partition));
+            }
+            at
+        });
+
+        // RESETAREF: AREF's reference input resistance to GND (RREF), after
+        // the chip loads; nothing when AREF is on GND's node itself.
+        #[cfg(feature = "avr")]
+        let aref_at = board_chip_pin(&record, 0).filter(|p| p.node != record.gnd.node).map(|p| {
+            let at = output_drivers.len();
+            let partition = kernel.solver().partition_of_node(p.node).or_else(|| kernel.solver().partition_of_node(record.gnd.node));
+            let mut driver = Driver::new_ic_output(p.node, record.vcc.node, record.gnd.node, device_index, false);
+            driver.stage = DriverStage::Pullup;
+            driver.conductance = 1.0 / AREF_RREF_OHMS;
+            output_drivers.push(kernel.add_driver(driver, partition));
+            at
+        });
+        // RESETAREF: RESET's pull-up (Figure 34-20 p.414), from `vcc` to the
+        // pin; on the datum with the board's `gnd` there too, from `vcc` to
+        // `gnd` (`datum_pullup`'s rule). Nothing for RESET on `vcc` itself.
+        #[cfg(feature = "avr")]
+        let reset_at = board_chip_pin(&record, 1).filter(|p| p.node != record.vcc.node && (p.node != 0 || (record.gnd.node == 0 && record.vcc.node != 0))).map(|p| {
+            let at = output_drivers.len();
+            let node = if p.node == 0 { record.vcc.node } else { p.node };
+            let partition = kernel.solver().partition_of_node(node).or_else(|| kernel.solver().partition_of_node(record.vcc.node));
+            let mut driver = Driver::new_ic_output(node, record.vcc.node, record.gnd.node, device_index, false);
+            driver.stage = DriverStage::Pullup;
+            driver.conductance = 1.0 / RESET_PULLUP_OHMS;
+            output_drivers.push(kernel.add_driver(driver, partition));
+            at
+        });
 
         let slot_count = kinds::shape(record.kind).map_or(0, |s| (s.digital_slots)(record.logic.len() + 2));
         let family = if digital::is_sequential_ic(record.kind) {
@@ -2652,6 +2897,12 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             // The kernel clock is still 0 here (it settles at start_time
             // after registration); a board loaded by a reload powers up then.
             let mut family = board_family(program, device, record.logic.len(), program.options.start_time);
+            #[cfg(feature = "avr")]
+            if let Family::Avr(state) = &mut family {
+                state.aref_at = aref_at;
+                state.reset_at = reset_at;
+                state.chip_at = chip_at;
+            }
             set_board_event_pins(&mut family, &record, |node| kernel.solver().board_event_node(node), |node| kernel.solver().board_watchable_node(node), |node| kernel.solver().board_sampled_node(node));
             family
         } else if digital::is_board_part(record.kind) {
@@ -2665,7 +2916,8 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         // output-capable pin for a combinational IC, `family_slots`' own count
         // for the others.
         let published_len = if matches!(family, Family::Combinational { .. }) { output_drivers.len() } else { family_slots.len() };
-        let saved = Saved { family: family.clone(), last_reads: None, family_slots: family_slots.clone() };
+        let takes_levels = matches!(family, Family::Sequential(_) | Family::Memory(_));
+        let saved = Saved { family: family.clone(), last_reads: None, family_slots: family_slots.clone(), takes_levels };
         let saves_state = !matches!(family, Family::Combinational { .. }) || record.schmitt.is_some();
         ics.push(IcEntry {
             device_index,
@@ -2674,6 +2926,7 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
             family,
             last_reads: None,
             family_slots,
+            takes_levels,
             journaled: false,
             saved,
             saves_state,
@@ -2900,10 +3153,10 @@ mod tests {
     }
 
     /// The whole per-IC evaluator state, as text: what `snapshot` captures
-    /// (family state, `last_reads`, `family_slots`, in registration order).
+    /// (family state, `last_reads`, `family_slots`, `takes_levels`, in registration order).
     fn state_dump(kernel: &Kernel<PartitionedSolver, IcEvaluator>) -> String {
         let boxed = kernel.evaluator().snapshot();
-        let states = boxed.downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>)>>().expect("IcEvaluator::snapshot's own shape");
+        let states = boxed.downcast::<Vec<(Family, Option<Vec<bool>>, Vec<f64>, bool)>>().expect("IcEvaluator::snapshot's own shape");
         format!("{states:?}")
     }
 
@@ -4638,11 +4891,16 @@ impl crate::snapshot::HeapBytes for AvrState {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.over, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.adc_pins, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sampled, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.vref_sampled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.buses, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.servos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lcds, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.mxs, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.chip_at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.chip, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.aref_at, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset_at, w); }
         n
     }
 }
@@ -4734,6 +4992,7 @@ impl crate::snapshot::HeapBytes for IcEntry {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_reads, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family_slots, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.takes_levels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaled, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.saved, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.saves_state, w); }
@@ -4764,6 +5023,7 @@ impl crate::snapshot::HeapBytes for Saved {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.last_reads, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.family_slots, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.takes_levels, w); }
         n
     }
 }

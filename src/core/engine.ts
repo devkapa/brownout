@@ -59,11 +59,14 @@ import {
   thermalReadout,
   WarningLedger,
   warningFromRecord,
+  bootloaderNotRunWarning,
+  warningKey,
   type CoreSlowRecord,
 } from "./failures.js";
 import {
   BENCH_PSU_BACK_DRIVEN,
   BENCH_PSU_CC_RAIL_BRANCHES,
+  PICO_CORE1_LAUNCH,
   CoreInitError,
   CoreLoadError,
   CoreNotInitializedError,
@@ -72,7 +75,7 @@ import {
   CoreUnsupportedError,
 } from "./errors.js";
 import type { EngineReadout } from "./surface.js";
-import type { McuBusEvent, McuDebugSnapshot, PinDriveState } from "../sim/engine/mcu.js";
+import type { McuBusEvent, McuDebugSnapshot, McuResetCause, PinDriveState } from "../sim/engine/mcu.js";
 import { BOARD_KINDS, MCU_BOARD_KINDS, PICO_LOGIC_PINS } from "./compile/boards.js";
 import type {
   BatteryRuntimeReadout,
@@ -206,6 +209,8 @@ function mapLoadFailure(code: number, message: string): CoreUnsupportedError | C
     if (message.startsWith(BENCH_PSU_BACK_DRIVEN)) return new CoreUnsupportedError([BENCH_PSU_BACK_DRIVEN]);
     // The M3 guard (core/README.md, Rails): a rail capacitor beside stepped and closed-form branches.
     if (message.startsWith(BENCH_PSU_CC_RAIL_BRANCHES)) return new CoreUnsupportedError([BENCH_PSU_CC_RAIL_BRANCHES]);
+    // CORE1R: a Pico program that launches core 1.
+    if (message.startsWith(PICO_CORE1_LAUNCH)) return new CoreUnsupportedError([PICO_CORE1_LAUNCH]);
     return new CoreUnsupportedError([`solve-failed:${message}`]);
   }
   // -1 (malformed), -2 (unknown kind code — a TS/Rust drift bug, see above),
@@ -1225,9 +1230,14 @@ export class CoreEngine implements EngineReadout {
     this._boardInput(componentId, 7);
   }
 
-  /** Reset (restart) the board: its clock boots at the engine's time. */
-  resetArduino(componentId: string): void {
-    this._boardInput(componentId, 11);
+  /**
+   * Reset (restart) the board: its clock boots at the engine's time. `cause` (`McuResetCause`) makes it the reset of an
+   * Uno's or Nano's button or upload, which runs the registered bootloader; without one, or with no image registered,
+   * the sketch starts at address 0 with MCUSR 0. Boards other than the Uno and Nano are not affected by it.
+   */
+  resetArduino(componentId: string, cause?: McuResetCause): void {
+    const code = cause === "button" ? 1 : cause === "upload" ? 2 : undefined;
+    this._boardInput(componentId, 11, code === undefined ? undefined : Float64Array.of(code));
   }
 
   /** Paused boards, keyed by component id, with the address each is paused at; {} while all run. */
@@ -1240,12 +1250,30 @@ export class CoreEngine implements EngineReadout {
     return out;
   }
 
-  /** The board's CPU (PC as a byte address, SP, SREG, a copy of r0-r31, cycles); a running board's as it stands. */
+  /**
+   * The board's CPU (PC as a byte address, SP, SREG, a copy of r0-r31, cycles); a running board's as it stands.
+   * RESETAREF4: with `bootloaderSkippedAt`, the time of the run's first reset that ran no bootloader because none is
+   * registered for the board's kind (`getMcuBootloader`), absent while there is none: the host's machine-readable report,
+   * raised or not.
+   */
   mcuDebugSnapshot(componentId: string): McuDebugSnapshot | null {
     const device = this._boardDevices().get(componentId);
     if (device === undefined) return null;
     const v = this._boardCall(device, 9);
-    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)) };
+    const skipped = v[36];
+    // Absent while there is none, so the snapshot of a board that never skipped is classic's shape.
+    const report = skipped === undefined || Number.isNaN(skipped) ? {} : { bootloaderSkippedAt: skipped };
+    return { pc: v[0]!, sp: v[1]!, sreg: v[2]!, cycles: v[3]!, registers: Uint8Array.from(v.subarray(4, 36)), ...report };
+  }
+
+  /**
+   * BOOTPOR: the engine time of the run's first power-on or brown-out reset that ran no bootloader because none is
+   * registered for the board's kind (`getMcuBootloader`), absent while there is none. Raises no warning, and is apart
+   * from `mcuDebugSnapshot` so a snapshot keeps classic's shape.
+   */
+  mcuPowerOnBootloaderSkippedAt(componentId: string): number | undefined {
+    const device = this._boardDevices().get(componentId);
+    return device === undefined ? undefined : this._boardCall(device, 18)[0];
   }
 
   /** A copy of `length` bytes of the board's data space from `address`, cut short at RAMEND. */
@@ -1701,6 +1729,7 @@ export class CoreEngine implements EngineReadout {
    */
   getWarnings(): Record<string, SimWarning> {
     this._latchRustWarnings();
+    this._latchBootSkips();
     return this._warnings.all();
   }
 
@@ -1711,6 +1740,7 @@ export class CoreEngine implements EngineReadout {
    */
   takeNewWarnings(): SimWarning[] {
     this._latchRustWarnings();
+    this._latchBootSkips();
     return this._warnings.takeNew();
   }
 
@@ -1880,6 +1910,20 @@ export class CoreEngine implements EngineReadout {
         throw new CoreInitError(`brownout/core: bo_engine_records channel 1: ${(error as Error).message} (core/README.md, W1g point 11)`);
       }
       this._warnings.latch(decoded.key, decoded.warning);
+    }
+  }
+
+  /**
+   * RESETAREF4 item 1: `bootloader_not_run`, once per run, for each Uno or Nano whose reset ran no bootloader because
+   * none is registered for its kind (`bo_engine_board_call` op 17: the time of the first such reset once the engine
+   * has reached it). `latch` keeps the first; nothing is latched for a board that has not reset.
+   */
+  private _latchBootSkips(): void {
+    const compiled = this._requireLoaded();
+    for (const [id, device] of this._boardDevices()) {
+      const at = this._boardCall(device, 17);
+      if (at.length === 0) continue;
+      this._warnings.latch(warningKey("bootloader_not_run", id), bootloaderNotRunWarning(id, compiled.devices[device]!.kind, at[0]!));
     }
   }
 

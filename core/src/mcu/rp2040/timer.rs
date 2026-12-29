@@ -108,11 +108,17 @@ impl Rp2040 {
                 // A negative int32 (see `Periph::write_signed`) truncates toward zero
                 // before the modulo, one microsecond apart from its unsigned twin.
                 let js_value = if self.periph.write_signed { value as i32 as f64 } else { value as f64 };
-                let delta_micros = js_to_u32(js_value - self.clock.nanos / 1000.0);
+                // SLEEP4: RP2040 datasheet 4.6.1 p.510 / 4.6.3 p.511: the counter steps once per
+                // microsecond and the alarm fires when its low 32 bits equal ALARMn, so it fires on
+                // the tick boundary `(counter + delta) us`, not `delta` us after the write (the
+                // reference's rule, early by the write's fraction of a microsecond: SLEEP4 NOTES).
+                let counter = (self.clock.nanos / 1000.0).floor();
+                let delta_micros = js_to_u32(js_value - counter);
                 let a = &mut self.periph.timer.alarms[index];
                 a.armed = true;
                 a.target_micros = value;
-                self.clock.schedule(AlarmId::Timer(index as u8), delta_micros as f64 * 1000.0);
+                let delay = if delta_micros == 0 { 0.0 } else { (counter + delta_micros as f64) * 1000.0 - self.clock.nanos };
+                self.clock.schedule(AlarmId::Timer(index as u8), delay);
             }
             ARMED => {
                 for i in 0..4 {

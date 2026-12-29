@@ -215,7 +215,8 @@ mod usart_spec {
         cpu.data[SREG] = 0x80;
         cpu.tick();
         assert_eq!(cpu.pc, PC_INT_UDRE);
-        assert_eq!(cpu.cycles, 2);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: 2.
+        assert_eq!(cpu.cycles, 4);
         assert_eq!(cpu.data[UCSR0A as usize] & UDRE, 0);
     }
 
@@ -228,7 +229,8 @@ mod usart_spec {
         cpu.cycles = 1_000_000;
         cpu.tick();
         assert_eq!(cpu.pc, PC_INT_TXC);
-        assert_eq!(cpu.cycles, 1_000_000 + 2);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: +2.
+        assert_eq!(cpu.cycles, 1_000_000 + 4);
         assert_eq!(cpu.data[UCSR0A as usize] & TXC, 0);
     }
 
@@ -595,7 +597,8 @@ mod twi_spec {
         cpu.twi_complete_start();
         cpu.tick();
         assert_eq!(cpu.pc, 0x30);
-        assert_eq!(cpu.cycles, 2);
+        // AVRCYC2: the 4-cycle response (7810D section 6.7.1 p.15); avr8js: 2.
+        assert_eq!(cpu.cycles, 4);
         assert_eq!(cpu.data[TWCR as usize] & TWINT, 0);
     }
 

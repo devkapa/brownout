@@ -65,6 +65,11 @@ use std::collections::HashMap;
 
 #[path = "linexp.rs"]
 mod linexp;
+/// Test seam: every partition off the exact step (tests of the stepped
+/// pairs' own machinery on capacitor-only boards, which EXACT-R2 round 1
+/// otherwise steps exactly).
+#[cfg(test)]
+pub(crate) use linexp::LINEXP_OFF;
 /// LINEXP5 test seams: no Rosenbrock step on this thread while `off`, and the
 /// Rosenbrock steps this thread has accepted (reset by `off`).
 #[cfg(test)]
@@ -1319,6 +1324,7 @@ fn solve_step_noting(
         if slopes && (linear || !ic_ctx.free_supply || h > H_MIN * 1.01) {
             break;
         }
+        let reuse_ok = !slopes && noting.is_none() && shape.junctions.is_empty() && shape.kernels.is_none();
         let mut stamp = |x: &[f64], a: &mut [f64], b: &mut [f64]| {
             if let (false, Some((gated, flips))) = (slopes, noting.as_mut()) {
                 for (k, &(d, ic)) in gated.iter().enumerate() {
@@ -1352,6 +1358,15 @@ fn solve_step_noting(
         // N1V item 2: a kernel's `limit` between iterates.
         let solved = match &shape.kernels {
             Some(set) => newton::solve_limited_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp, |new, old| set.limit(new, old, &bnd)),
+            // PICOADC (blocker 72): where the ICs' power is the stamp's one
+            // reading of the iterate (no junction, no kernel, no supply
+            // slopes, nothing noted per stamp), an iteration about an iterate
+            // whose chips' power is the last one's to the bit restamps the
+            // same system, so Newton takes it as it stands
+            // (`newton::solve_keeping_factors_reusing`).
+            None if reuse_ok => newton::solve_keeping_factors_reusing(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp, |xa: &[f64], xb: &[f64]| {
+                crate::solve::ic_powers_unmoved(ic_ctx.ics, ic_ctx.node_owner, &bnd, ic_ctx.p_idx, xa, xb)
+            }),
             None => newton::solve_keeping_factors_on(n, n, x_from, linear, polish && !polish_on, exact.map(|e| e.local), &mut stamp),
         };
         let (mut r, mut factors) = solved.map_err(|e| StepError::Failed(format!("stepped: {e}")))?;
@@ -4111,6 +4126,15 @@ struct Partition {
     /// R81 (1): times this partition fell back from the trapezoid to
     /// backward Euler (stat `27`). NOT rolled back, as `steps_taken` is not.
     trap_fallbacks: u64,
+    /// EXACT-R0: the committed steps by the path that took them
+    /// (`census::PATH_*`) and by every reason the step was not the exact one
+    /// (`census::DECLINE_*`, one count per reason held), stats 30-70. The
+    /// pending step's path and reasons are set where it is planned
+    /// (`plan_step_cut`). NOT rolled back, as `steps_taken` is not.
+    pend_path: u8,
+    pend_declines: u32,
+    path_steps: [u64; census::PATHS],
+    decline_steps: [u64; census::DECLINES],
     newton_iterations: u64,
     /// Other Stepped partitions holding a supply node of an IC that watches
     /// one of this partition's nodes (`SteppedSolver::add_supply_dependency`).
@@ -4253,7 +4277,8 @@ struct Partition {
     pend_dense: PendDense,
     /// Test builds keep the pending trial's first half step, `(its end, x,
     /// capacitor currents)`, and each solved sub-step's TR-BDF2 stage in
-    /// the same form, for [`ExactCommit`].
+    /// the same form, and an extrapolated TR-BDF2 pair's fine end and coarse
+    /// stage (FLOATSRC5), for [`ExactCommit`].
     #[cfg(test)]
     pend_mid: MidHalf,
     /// LINEXP: the exact step's system, keyed by its assembled matrix
@@ -4262,7 +4287,7 @@ struct Partition {
 }
 
 #[cfg(test)]
-type MidHalf = (Option<(f64, Vec<f64>, Vec<f64>)>, Vec<Option<(f64, Vec<f64>, Vec<f64>)>>);
+type MidHalf = (Option<(f64, Vec<f64>, Vec<f64>)>, Vec<Option<(f64, Vec<f64>, Vec<f64>)>>, Option<(Vec<f64>, Vec<f64>, (f64, Vec<f64>, Vec<f64>))>);
 
 /// A stepped hub partition's sensitivity at a committed step, and its band
 /// (Rails point 3, as a static hub partition's `HubSolve`).
@@ -4345,6 +4370,10 @@ impl Partition {
             watches: HashMap::new(),
             steps_taken: 0,
             trap_fallbacks: 0,
+            pend_path: census::PATH_OTHER,
+            pend_declines: 0,
+            path_steps: [0; census::PATHS],
+            decline_steps: [0; census::DECLINES],
             newton_iterations: 0,
             supply_deps: Vec::new(),
             prev_t: t0,
@@ -4384,7 +4413,7 @@ impl Partition {
             cc_switch: false,
             pend_dense: PendDense::default(),
             #[cfg(test)]
-            pend_mid: (None, Vec::new()),
+            pend_mid: (None, Vec::new(), None),
             linexp: None,
         }
     }
@@ -4798,6 +4827,10 @@ pub(crate) struct ExactCommit {
     /// Each solved sub-step's TR-BDF2 stage, `(its end, x, caps)`, in
     /// order (the pair's two halves, or the one step), where it was one.
     pub stages: Vec<Option<(f64, Vec<f64>, CapCurrents)>>,
+    /// FLOATSRC5: an extrapolated TR-BDF2 pair's fine end `(x, caps)` (the
+    /// second half's, where `x` and `caps` are the committed `fine + (fine -
+    /// coarse) / 3`) and its coarse step's stage `(its end, x, caps)`.
+    pub extrap: Option<(Vec<f64>, CapCurrents, (f64, Vec<f64>, CapCurrents))>,
 }
 
 impl SteppedSolver {
@@ -6767,7 +6800,8 @@ impl SteppedSolver {
             let caps = |i: &[f64]| part.shape.capacitors.iter().zip(i).map(|(c, &i)| (c.device_index, i)).collect();
             let mid = part.pend_mid.0.as_ref().map(|(t, x, i)| (*t, x.clone(), caps(i)));
             let stages = part.pend_mid.1.iter().map(|s| s.as_ref().map(|(t, x, i)| (*t, x.clone(), caps(i)))).collect();
-            self.exact_commit_log.push(ExactCommit { t0: part.prev_t, mid, t: part.t, x: part.x.clone(), caps: caps(&part.i_prev), stamp, trap: part.pend_method == Method::Trap, stages });
+            let extrap = part.pend_mid.2.as_ref().map(|(x, i, (tg, xg, ig))| (x.clone(), caps(i), (*tg, xg.clone(), caps(ig))));
+            self.exact_commit_log.push(ExactCommit { t0: part.prev_t, mid, t: part.t, x: part.x.clone(), caps: caps(&part.i_prev), stamp, trap: part.pend_method == Method::Trap, stages, extrap });
         }
         // Rails point 9: the step after this one, if this call plans it,
         // takes E and r from the SoC this one leaves.
@@ -6880,6 +6914,35 @@ impl SteppedSolver {
 
     pub fn trap_fallbacks(&self) -> f64 {
         self.partitions.values().map(|p| p.trap_fallbacks as f64).sum()
+    }
+
+    /// EXACT-R0 stats 30-70 less 30, every Stepped partition's (the
+    /// closed-form count, `k` 20, is the partitioned solver's): `k` 0-9
+    /// committed steps by `census::PATH_*`; 10-19 partitions that committed
+    /// at least one step on that path; 21 Stepped partitions; 22 the largest
+    /// Stepped partition's state count; 23-40 partitions that committed at
+    /// least one non-exact step declined for `census::DECLINE_*` `k - 23`.
+    pub fn census_stat(&self, k: u32) -> f64 {
+        let k = k as usize;
+        let parts = || self.partitions.values();
+        match k {
+            0..=9 => parts().map(|p| p.path_steps[k] as f64).sum(),
+            10..=19 => parts().filter(|p| p.path_steps[k - 10] > 0).count() as f64,
+            21 => parts().count() as f64,
+            22 => parts().map(|p| p.vc.len()).max().unwrap_or(0) as f64,
+            23..=40 => parts().filter(|p| p.decline_steps[k - 23] > 0).count() as f64,
+            _ => 0.0,
+        }
+    }
+
+    /// EXACT-R0's test seam (EXACT1's `EXACT_DECLINES`): per Stepped
+    /// partition, its index, state count, committed steps, steps by path and
+    /// steps by decline reason.
+    #[cfg(test)]
+    pub(crate) fn census_rows(&self) -> Vec<(usize, usize, u64, [u64; census::PATHS], [u64; census::DECLINES])> {
+        let mut rows: Vec<_> = self.partitions.iter().map(|(&i, p)| (i, p.vc.len(), p.steps_taken, p.path_steps, p.decline_steps)).collect();
+        rows.sort_by_key(|r| r.0);
+        rows
     }
 
     pub fn newton_iterations(&self) -> f64 {
@@ -8015,6 +8078,12 @@ impl SteppedSolver {
         }
         part.trap_off |= part.pend_trap_off;
         part.steps_taken += 1;
+        part.path_steps[part.pend_path as usize] += 1;
+        if part.pend_path != census::PATH_EXACT {
+            for (r, n) in part.decline_steps.iter_mut().enumerate() {
+                *n += u64::from(part.pend_declines >> r & 1);
+            }
+        }
     }
 
     /// pec3's `_syncDynamic` (`:694-703`), generalized for BE/trap: takes
@@ -8258,6 +8327,13 @@ impl SteppedSolver {
         // supply is the trial, interpolated, and a threshold at any instant
         // of the step is one of its values, not the last published one.
         let traces = self.supply_traces(p_idx);
+        // EXACT-R2B: another partition's watch reads this one's trial as
+        // its supply (`SupplyTrace`), interpolated between the trial's ends,
+        // so the trial must be short enough for that chord to follow it:
+        // the exact step's one long step (10 tau and more) would hand the
+        // watcher's threshold a chord far off the exponential, so such a
+        // partition declines it (`census::DECLINE_WATCH`).
+        let supplies_a_watch = self.partitions.iter().any(|(&q, other)| q != p_idx && other.supply_deps.contains(&p_idx));
         let ics = &self.ics;
         let node_owner = &self.node_owner;
         let scratch = &mut self.threshold_scratch;
@@ -8440,18 +8516,48 @@ impl SteppedSolver {
         // controller has nothing to hold. Anything else, or a system the
         // exact step declines, takes the trapezoid below.
         let linexp_h = H_MAX.min(horizon - part.t).min(supply_reach).min(part.stress_reach.min(cut).max(H_MIN)).min(hold_reach.max(H_MIN));
-        let linexp_ok = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len())
-            && part.watches.is_empty()
-            && !part.regimes
-            && !held_here
-            && !ics.iter().any(|(_, ic)| in_p(ic.vcc.node) || in_p(ic.gnd.node) || ic.logic.iter().any(|pin| in_p(pin.node)));
+        // EXACT-R2 round 2: IC and MCU pins no longer decline by being
+        // there; each is a fixed Thevenin piece over the step or the step
+        // declines (`linexp::ic_pieces`), asked only once every other clause
+        // holds.
+        let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && part.watches.is_empty() && !supplies_a_watch && !part.regimes && !held_here;
+        let mut ic_pieces = if linexp_shape { Some(linexp::ic_pieces(&ic_ctx, &x0)) } else { None };
+        let linexp_ok = matches!(ic_pieces, Some(Ok(_)));
+        // EXACT-R0: every reason this step is not the exact one, counted at
+        // its commit (`census`). Reads only; the path is chosen above.
+        let declines = {
+            use census::*;
+            let shape = &part.shape;
+            let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
+            let bit = |held: bool, r: usize| u32::from(held) << r;
+            bit(n == 0, DECLINE_NO_WINDING_OR_SINE)
+                | bit(shape.iterates() || !shape.junctions.is_empty(), DECLINE_JUNCTION)
+                | bit(shape.kernels.is_some() || holds_state_devices(shape), DECLINE_KERNEL)
+                | bit(!shape.thermistors.is_empty(), DECLINE_THERMISTOR)
+                | bit(n != part.vc.len() || n > crate::solve::modal::MAX_N, DECLINE_STATES)
+                | bit(ic_ctx.cc.is_some(), DECLINE_CC_RAIL)
+                | bit(ic_ctx.rail.is_some(), DECLINE_RAIL)
+                | bit(ic_ctx.exact.is_some(), DECLINE_EXACT_RAIL)
+                | bit(ic_ctx.iterated && !ic_ctx.free_supply, DECLINE_ITERATED)
+                | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::FreeSupply))), DECLINE_FREE_SUPPLY)
+                | bit(ic_ctx.keep_lu, DECLINE_KEEP_LU)
+                | bit(ic_ctx.bnd.ext.is_some() || ic_ctx.bnd.lin.is_some(), DECLINE_BOUNDARY)
+                | bit(!part.watches.is_empty() || supplies_a_watch, DECLINE_WATCH)
+                | bit(part.regimes, DECLINE_REGIME)
+                | bit(held_here, DECLINE_HELD)
+                | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::Pull))), DECLINE_IC_PIN)
+        };
+        let mut path = census::PATH_OTHER;
         let linexp_h = if linexp_ok {
             let reach = linexp::ramp_reach(&part.shape, &ic_ctx.bnd, ic_ctx.ramps, part.t);
             if reach > H_MIN { linexp_h.min(reach) } else { linexp_h }
         } else {
             linexp_h
         };
-        let mut linexp_step = if linexp_ok { linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, voltages.len(), part.t, linexp_h, &part.vc) } else { None };
+        let mut linexp_step = match ic_pieces.take() {
+            Some(Ok(pieces)) => linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, pieces, voltages.len(), part.t, linexp_h, &part.vc),
+            _ => None,
+        };
         // LINEXP5: a partition holding a winding and a junction, with no IC
         // pin, watch or hold on it, tries the exponential Rosenbrock-Euler
         // step (`linexp::attempt_rosenbrock`) at the controller's `h` first,
@@ -8501,6 +8607,7 @@ impl SteppedSolver {
             if static_path {
                 match static_window(&part.shape, live_params, &vc0, &x0, &i_prev, part.t, h, &mut part.newton_iterations, &ic_ctx) {
                     Ok((h_s, step, held)) => {
+                        path = census::PATH_STATIC;
                         h = h_s;
                         accepted = step;
                         half = None;
@@ -8522,6 +8629,7 @@ impl SteppedSolver {
             }
             loop {
                 if let Some((step, mid)) = linexp_step.take() {
+                    path = census::PATH_EXACT;
                     exact_vc = Some(step.vc.clone());
                     h = linexp_h;
                     ratio = 0.0;
@@ -8545,6 +8653,7 @@ impl SteppedSolver {
                         Some((step, r)) if r <= 1.0 || h <= H_MIN * 1.01 => {
                             #[cfg(test)]
                             linexp::ROSENBROCK_STEPS.with(|c| c.set(c.get() + 1));
+                            path = census::PATH_ROSENBROCK;
                             ratio = r;
                             accepted = step;
                             half = None;
@@ -8563,7 +8672,8 @@ impl SteppedSolver {
                 }
                 #[cfg(test)]
                 DOUBLING_TRIALS.with(|c| c.set(c.get() + 1));
-                let attempt = if holding && held_table.get().is_none() {
+                let held_trial = holding && held_table.get().is_none();
+                let attempt = if held_trial {
                     attempt_held(&mut part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, &mut ends)
                 } else {
                     attempt_step(&part.shape, live_params, h, &vc0, &x0, &i_prev, method, trap_run, shape_n, &mut part.newton_iterations, &ic_ctx, part.t, keep_coarse.then_some(&mut coarse_x))
@@ -8611,6 +8721,7 @@ impl SteppedSolver {
                         // At the floor there is no smaller step: it is taken,
                         // and its estimate holds the next one there (R78 (a)).
                         if ratio <= 1.0 || h <= H_MIN * 1.01 {
+                            path = if held_trial { census::PATH_OTHER } else { census::last_trial() };
                             accepted = step;
                             half = mid;
                             // A ring inside R77's tolerance passes, and a shorter
@@ -9275,13 +9386,45 @@ impl SteppedSolver {
             };
             let i_start = part.i_src;
             let peak;
-            (part.pend_charge, part.pend_i_src, peak) = match &half {
-                Some(mid) => {
+            // FLOATSRC4 item 2: an extrapolated TR-BDF2 pair (`attempt_step`
+            // on exact mode's cell partition, a Norton source alone) commits
+            // `fine + (fine - coarse) / 3`, so it bills the same combination
+            // of the fine pair's and the coarse step's quadratures: each
+            // capacitor's charge moves by exactly that combination of its
+            // two `C dv`, and the bill stays conserved with the integrator.
+            // A Norton's current is `(E - u)/r` at the solution alone, so the
+            // coarse step's stage and end (`x_c` from the extrapolation and
+            // the fine end) need no other state.
+            // FLOATSRC5: only the pairs that block extrapolates (a linear
+            // partition, `exact_trbdf2_extrapolates`). A junction partition's
+            // extrapolated TR-BDF2 pair (`junction_extrap`, iterated, never
+            // linear) also carries `coarse_g`, and billing it here moved the
+            // exact-mode readings of fixtures 49 and 77 (an LED on the cell's
+            // partition) in the 13th digit: it keeps the bill it had.
+            let extrapolated = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref().map(|g| (f, g))).filter(|_| exact_trbdf2_extrapolates(shape, &ic_ctx));
+            debug_assert!(extrapolated.is_none() || matches!(e.kind, crate::solve::ExactKind::Norton { .. }));
+            (part.pend_charge, part.pend_i_src, peak) = match (&half, extrapolated) {
+                (Some(mid), Some((fine, coarse_g))) => {
+                    let mut fine_half = accepted.clone();
+                    fine_half.x.clone_from(&fine.x);
+                    let (q_a, i_mid, p_a) = sub(t0, h / 2.0, &vc0, &i_prev, i_start, mid);
+                    let (q_b, _, p_b) = sub(t0 + h / 2.0, h / 2.0, &mid.vc, &mid.i, i_mid, &fine_half);
+                    let g = TRBDF2_GAMMA;
+                    let k = 1.0 / (g * (2.0 - g));
+                    let (h_g, h_2) = (g * h, h * (1.0 - g) / (2.0 - g));
+                    let x_c: Vec<f64> = accepted.x.iter().zip(&fine.x).map(|(ex, f)| f - 3.0 * (ex - f)).collect();
+                    let i_g = draw(t0 + h_g, h_g, &vc0, &i_prev, &coarse_g.x, Method::Trap);
+                    let i_c = draw(t0 + h, h_2, &vc0, &i_prev, &x_c, Method::Be);
+                    let (q_f, q_c) = (q_a + q_b, k * 0.5 * h_g * (i_start + i_g) + h_2 * i_c);
+                    let i_end = draw(t0 + h, h / 2.0, &mid.vc, &mid.i, &accepted.x, Method::Be);
+                    (q_f + (q_f - q_c) / 3.0, i_end, p_a.max(p_b).max(i_g).max(i_c).max(i_end))
+                }
+                (Some(mid), None) => {
                     let (q_a, i_mid, p_a) = sub(t0, h / 2.0, &vc0, &i_prev, i_start, mid);
                     let (q_b, i_end, p_b) = sub(t0 + h / 2.0, h / 2.0, &mid.vc, &mid.i, i_mid, &accepted);
                     (q_a + q_b, i_end, p_a.max(p_b))
                 }
-                None => sub(t0, h, &vc0, &i_prev, i_start, &accepted),
+                (None, _) => sub(t0, h, &vc0, &i_prev, i_start, &accepted),
             };
             // The hold's check at commit (X555C): `cell_hold_reach` bounds
             // the step a priori from the draw the last step ended on and the
@@ -9501,7 +9644,9 @@ impl SteppedSolver {
                 Some(mid) => vec![stage(part.t, mid), stage(part.t + h / 2.0, &accepted)],
                 None => vec![stage(part.t, &accepted)],
             };
-            part.pend_mid = (half.map(|mid| (part.t + h / 2.0, mid.x, mid.i)), stages);
+            // FLOATSRC5: the pairs the bill extrapolates (as it filters them).
+            let extrap = accepted.fine_end.as_ref().and_then(|f| f.coarse_g.as_ref().filter(|_| exact_trbdf2_extrapolates(&part.shape, &ic_ctx)).map(|g| (f.x.clone(), f.i.clone(), (part.t + TRBDF2_GAMMA * h, g.x.clone(), g.i.clone()))));
+            part.pend_mid = (half.map(|mid| (part.t + h / 2.0, mid.x, mid.i)), stages, extrap);
         }
         #[cfg(test)]
         // W3R4: a step re-solved whole is not audited against the shape's
@@ -9543,7 +9688,7 @@ impl SteppedSolver {
         }
         #[cfg(test)]
         if whole {
-            part.pend_mid = (None, vec![None]);
+            part.pend_mid = (None, vec![None], None);
         }
         let stage_sens = accepted.stage.as_deref().map(|st| (st.h_2, st.vh.clone()));
         part.pend_x = accepted.x;
@@ -9568,6 +9713,8 @@ impl SteppedSolver {
         }
         part.pend_cc = ic_ctx.cc;
         part.pend_rail_q = accepted.rail_q;
+        part.pend_path = path;
+        part.pend_declines = declines | u32::from(linexp_ok && path != census::PATH_EXACT) << census::DECLINE_EXACT_REFUSED | u32::from(method != Method::Trap) << census::DECLINE_NOT_TRAP;
         part.pend_t = part.t + h;
         part.has_pend = true;
         part.version += 1;
@@ -9846,10 +9993,44 @@ fn attempt_step(
     } else {
         None
     };
+    census::note_trial(if method == Method::Trap { census::PATH_PLAIN_TRAP } else { census::PATH_PLAIN_BE });
     if rate.is_some_and(|rate| rate * h > extrap_limit()) && h > 4.02 * H_MIN && !trbdf2_off() {
-        return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x);
+        census::note_trial(census::PATH_EXTRAP_TRBDF2);
+        return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x, trap_run);
     }
-    let junction_partition = !trap_run && ic_ctx.cc.is_none() && shape.iterates();
+    // FLOATSRC4 item 2: exact mode's rail partition steps by TR-BDF2 (X555,
+    // `plan_step`'s `trb`), never the trapezoid, so the extrapolation above
+    // never reached it and its pair stepped on its error estimate alone: a
+    // cell charging 10 uF through 500 ohm read its current 1.7e-3 relative
+    // off at 2 tau, 4.5e-3 at 4 tau, where the same RC on any other
+    // partition reads it within 4e-7. Where the same bound holds (a linear
+    // RC network, its modes real), the TR-BDF2 pair is extrapolated, as a
+    // partition past the trapezoid's limit is (CAPERR4).
+    if method == Method::Be && !at_floor && h > 4.02 * H_MIN && TRB.with(|f| f.get()) && exact_trbdf2_extrapolates(shape, ic_ctx) && !extrap_off() && !trbdf2_off() {
+        let bnd = ic_ctx.bnd.at_time(ic_ctx.ramps, t0 + h);
+        // FLOATSRC5: within the guard CAPERR2's trapezoid extrapolation
+        // keeps (rate x step at most `extrap_limit`): the pair's error
+        // estimate is the asymptotic one only where the step resolves the
+        // fastest mode. Past it the plain pair's L-stable damping stays: a
+        // 1 uF rail capacitor behind a 0.9 ohm cell (tau 0.89 us),
+        // extrapolated at 100 us steps, read its settled current 3.2 nA off
+        // its closed form 0 (`exact_mode_starts_a_battery_rail_capacitor_...`).
+        if fastest_rate_bound(shape, live_params, ic_ctx, &bnd, x0).is_some_and(|rate| rate * h <= extrap_limit()) {
+            census::note_trial(census::PATH_EXTRAP_TRBDF2);
+            return attempt_trbdf2_extrapolated(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, coarse_x, trap_run);
+        }
+    }
+    // EXACT-R1 (ruling 53, route (i)): a partition holding a free IC supply
+    // (the USB 5 V net, a supply behind a resistor) is iterated for the
+    // chip's supply-dependent stamp, so `trap_run` is false and it stepped
+    // by the plain TR-BDF2 pair, committing the fine half: its relative
+    // error grew step by step through an RC tail on a pin (pin-rc-10us-usb's
+    // i(c) 19 W0 off the closed form 5 tau after the rise). It takes the
+    // junction partition's step instead, as a partition with a junction on
+    // that net already did (the USB + LED boards, within 4e-5 of ngspice):
+    // the current terms, the TR-BDF2 halves, the Newton polish and the
+    // extrapolated TR-BDF2 commit (CAPERR4; L-stable, so no rate guard).
+    let junction_partition = !trap_run && ic_ctx.cc.is_none() && (shape.iterates() || ic_ctx.free_supply);
     let _polish_guard = PolishGuard;
     // LINEXP5: a trapezoid partition (the trapezoid integration option)
     // holding a winding and a junction is polished as a junction partition
@@ -9944,6 +10125,7 @@ fn attempt_step(
         if ratio > FLOOR_EXTRAP_RATIO && junction_extrap_at_floor(junction_partition, ic_ctx) && method == Method::Be && coarse.stage.is_none() {
             let ex = extrapolate_be(coarse, mid, fine, shape_n);
             let (ratio, rest) = floor_second_order(shape, live_params, h, vc0, x0, i_prev, shape_n, newton_iters, ic_ctx, t0, &ex).unwrap_or((ratio, rest));
+            census::note_trial(census::PATH_JUNCTION_EXTRAP);
             return Ok((ex, ratio, None, ringing, rest));
         }
         return Ok((coarse, ratio, None, ringing, rest));
@@ -9966,11 +10148,16 @@ fn attempt_step(
                 ex.vc[i] += (ex.vc[i] - coarse.vc[i]) / 3.0;
                 ex.i[i] += (ex.i[i] - coarse.i[i]) / 3.0;
             }
+            census::note_trial(census::PATH_EXTRAP_TRAP);
             return Ok((ex, ratio, Some(mid), ringing, rest));
         }
     }
     if junction_extrap {
+        census::note_trial(census::PATH_JUNCTION_EXTRAP);
         return Ok((extrapolate_trbdf2(coarse, fine, vc0, shape_n), ratio, Some(mid), ringing, rest));
+    }
+    if method == Method::Be && fine.stage.is_some() {
+        census::note_trial(census::PATH_PLAIN_TRBDF2);
     }
     Ok((fine, ratio, Some(mid), ringing, rest))
 }
@@ -10124,11 +10311,18 @@ fn attempt_trbdf2_extrapolated(
     ic_ctx: &IcStampCtx,
     t0: f64,
     coarse_x: Option<&mut Vec<f64>>,
+    trap_run: bool,
 ) -> Result<(StepResult, f64, Option<StepResult>, f64, f64), StepError> {
     let coarse = take_trbdf2(shape, live_params, h, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h)?;
     let mid = take_trbdf2(shape, live_params, h / 2.0, vc0, x0, i_prev, newton_iters, ic_ctx, t0 + h / 2.0)?;
     let fine = take_trbdf2(shape, live_params, h / 2.0, &mid.vc, &mid.x, &mid.i, newton_iters, ic_ctx, t0 + h)?;
-    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), true);
+    // FLOATSRC5: compared as the partition's own pair is (`trap_run`): the
+    // trapezoid route's (CAPERR4) is a trapezoid run's, exact mode's cell
+    // partition (`attempt_step`'s FLOATSRC4 block) is not, and held to the
+    // trapezoid's series-current check, its capacitors' near-zero currents
+    // against `ABS_CURRENT` (no TR-BDF2 rings), the 100 nF drain board
+    // stepped 897k times to 50 ms against 165 unextrapolated.
+    let (ratio, ringing, rest) = compare_pair(&coarse, &mid, &fine, vc0, i_prev, shape_n, shape.capacitors.len(), thermistor_slot(shape, 0), kernel_charge_slot(shape), trap_run);
     // No ring is excused: a shorter step does shrink a TR-BDF2's error.
     let rest = rest.max(ringing);
     if let Some(c) = coarse_x {
@@ -10341,6 +10535,98 @@ thread_local! { pub(crate) static EXTRAP_TRBDF2: std::cell::Cell<u64> = const { 
 /// so 10 and not 20 (R136).
 const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
 
+/// EXACT-R0 (release blocker 50, round R0 of EXACT1's design): which path
+/// committed each stepped step, and why the step was not the exact one.
+/// Counters only: nothing here changes a step. Read as stats 30-70
+/// (core/README.md, "Stat indices") and, in tests, per partition through
+/// [`SteppedSolver::census_rows`].
+pub(crate) mod census {
+    /// The exact modal step (LINEXP).
+    pub const PATH_EXACT: u8 = 0;
+    /// LINEXP5's exponential Rosenbrock-Euler step.
+    pub const PATH_ROSENBROCK: u8 = 1;
+    /// CAPERR2: the Richardson-extrapolated trapezoid pair.
+    pub const PATH_EXTRAP_TRAP: u8 = 2;
+    /// CAPERR4: a linear partition's extrapolated TR-BDF2 pair (past the
+    /// trapezoid's rate guard).
+    pub const PATH_EXTRAP_TRBDF2: u8 = 3;
+    /// W3-D1c / W3-T5: a junction partition's extrapolated pair.
+    pub const PATH_JUNCTION_EXTRAP: u8 = 4;
+    /// The trapezoid pair's fine half, not extrapolated.
+    pub const PATH_PLAIN_TRAP: u8 = 5;
+    /// Backward Euler, not extrapolated.
+    pub const PATH_PLAIN_BE: u8 = 6;
+    /// TR-BDF2 (R96), not extrapolated.
+    pub const PATH_PLAIN_TRBDF2: u8 = 7;
+    /// R178: a static window step.
+    pub const PATH_STATIC: u8 = 8;
+    /// A held step (`attempt_held`, `hold_around`) or any other.
+    pub const PATH_OTHER: u8 = 9;
+    pub const PATHS: usize = 10;
+
+    // Every reason a step held, as bits (a step may hold several). The
+    // first seventeen are the clauses of `linexp::qualifies` and the plan's
+    // `linexp_ok`, which also cover `linear_trap_ok`'s.
+    /// No state at all. Until EXACT-R2 round 1 this was "capacitors only,
+    /// with no winding and no running sine"; capacitor-only partitions now
+    /// qualify, and the slot keeps its index for the stats layout.
+    pub const DECLINE_NO_WINDING_OR_SINE: usize = 0;
+    /// A stamped junction (LED, diode) or an iterated stamp.
+    pub const DECLINE_JUNCTION: usize = 1;
+    /// A device kernel (BJT, MOSFET, regulator) or a state device.
+    pub const DECLINE_KERNEL: usize = 2;
+    pub const DECLINE_THERMISTOR: usize = 3;
+    /// More states than `modal::MAX_N` (32), or a state the shape does not
+    /// count.
+    pub const DECLINE_STATES: usize = 4;
+    pub const DECLINE_CC_RAIL: usize = 5;
+    /// A hub rail boundary (`ic_ctx.rail`).
+    pub const DECLINE_RAIL: usize = 6;
+    /// Exact mode's rail partition.
+    pub const DECLINE_EXACT_RAIL: usize = 7;
+    /// An IC stamp that follows its own iterate (`ic_ctx.iterated`) for a
+    /// reason other than a free IC supply (EXACT-R2: that one is
+    /// [`DECLINE_FREE_SUPPLY`]'s, by IC).
+    pub const DECLINE_ITERATED: usize = 8;
+    /// An IC with its supply in the partition (a USB board's 5V net) whose
+    /// stamp is not a fixed piece (`linexp::IcDecline::FreeSupply`: the
+    /// middle `R_out` piece, a hold or slide, a stage other than a logic
+    /// output or MCU pull-up). Until EXACT-R2 round 2, any free supply.
+    /// Asked, like [`DECLINE_IC_PIN`], only when every other clause holds.
+    pub const DECLINE_FREE_SUPPLY: usize = 9;
+    /// A hub partition that keeps its factorization (`keep_lu`).
+    pub const DECLINE_KEEP_LU: usize = 10;
+    /// An external or linearised boundary (`bnd.ext`, `bnd.lin`).
+    pub const DECLINE_BOUNDARY: usize = 11;
+    /// A watch on the partition, or another partition's watch reading its
+    /// trial as a supply (`supply_deps`, EXACT-R2B).
+    pub const DECLINE_WATCH: usize = 12;
+    pub const DECLINE_REGIME: usize = 13;
+    pub const DECLINE_HELD: usize = 14;
+    /// A floating input's pull in the partition (`linexp::IcDecline::Pull`).
+    /// Until EXACT-R2 round 2, any IC supply, ground or logic pin node.
+    pub const DECLINE_IC_PIN: usize = 15;
+    /// Qualified, and the exact step itself declined (`linexp::attempt`).
+    pub const DECLINE_EXACT_REFUSED: usize = 16;
+    /// The step was backward Euler or TR-BDF2 by the plan's method (after a
+    /// discontinuity, a fallback, the rail), so no trapezoid to extrapolate.
+    pub const DECLINE_NOT_TRAP: usize = 17;
+    pub const DECLINES: usize = 18;
+
+    thread_local! {
+        /// The path of the last trial `attempt_step` returned.
+        static TRIAL_PATH: std::cell::Cell<u8> = const { std::cell::Cell::new(PATH_OTHER) };
+    }
+
+    pub(super) fn note_trial(path: u8) {
+        TRIAL_PATH.with(|c| c.set(path));
+    }
+
+    pub(super) fn last_trial() -> u8 {
+        TRIAL_PATH.with(|c| c.get())
+    }
+}
+
 /// A partition whose step the extrapolation may take: linear (no stamped
 /// junction, no free IC supply), no hub (`keep_lu`), no CC rail, not exact
 /// mode's cell partition.
@@ -10350,8 +10636,28 @@ const EXTRAP_RATE_STEP_MAX: f64 = 10.0;
 /// amplification reaches 1.075 within 1.4 degrees of the imaginary axis, so
 /// an LC mode (a crystal's, Q of 1e4 to 1e5) would grow under it; its step
 /// stays the plain trapezoid, whose amplification on the imaginary axis is 1.
+///
+/// FLOATSRC4 item 2: an exact-mode partition that does not hold the rail is
+/// any other partition (exact mode merged every reader of the rail into the
+/// rail's), and qualifies. The rail's own does not here: its TR-BDF2 pair is
+/// extrapolated in `attempt_step` instead, under [`exact_trbdf2_extrapolates`].
 fn linear_trap_ok(shape: &DynShape, ic_ctx: &IcStampCtx) -> bool {
-    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && ic_ctx.exact.is_none() && !shape.iterates() && ic_ctx.rail.is_none()
+    let exact_ok = ic_ctx.exact.is_none_or(|e| e.partition != ic_ctx.p_idx);
+    !holds_state_devices(shape) && ic_ctx.cc.is_none() && !ic_ctx.iterated && !ic_ctx.free_supply && !ic_ctx.keep_lu && exact_ok && !shape.iterates() && ic_ctx.rail.is_none()
+}
+
+/// FLOATSRC4 item 2: whether exact mode's rail partition may extrapolate its
+/// TR-BDF2 pair: linear as [`linear_trap_ok`] asks of any partition, with a
+/// cell's Norton stamp (a conductance to the datum, which
+/// [`fastest_rate_bound`] stamps). Not a PSU's: in CC (an injection) it
+/// changed the exact-mode readings of fixtures 44-47 and 51 (rail
+/// capacitors), unjudged (FLOATSRC4 NOTES); in CV, or as an `r = 0` cell, a
+/// source row fixes the rail. Not under the trapezoid option either, whose
+/// cell partition steps by the trapezoid: extrapolated, the cell's moving E
+/// rang its draining capacitor (`a_step_failing_on_a_ring_alone_is_taken_
+/// above_the_floor`).
+fn exact_trbdf2_extrapolates(shape: &DynShape, ic_ctx: &IcStampCtx) -> bool {
+    ic_ctx.exact.is_some_and(|e| e.partition == ic_ctx.p_idx && matches!(e.kind, crate::solve::ExactKind::Norton { .. })) && linear_trap_ok(shape, &IcStampCtx { exact: None, ..*ic_ctx })
 }
 
 #[cfg(test)]
@@ -10428,14 +10734,111 @@ fn fastest_rate_bound(shape: &DynShape, live_params: &HashMap<usize, Vec<f64>>, 
     let mut b = vec![0.0; n];
     stamp_linear_base(shape, n, &mut a, &mut b, live_params, bnd);
     stamp_ics_into_dyn(n, &mut a, &mut b, ic_ctx.now, ic_ctx.drivers, ic_ctx.ics, ic_ctx.node_owner, bnd, ic_ctx.p_idx, x0);
+    // FLOATSRC4 item 2: exact mode's source on the rail's partition, as the
+    // step stamps it: a cell's Norton conductance (`exact_trbdf2_extrapolates`
+    // admits no other kind there).
+    // Another kind is left as it was (no stamp).
+    if let Some(crate::solve::ExactStamp { local, kind: crate::solve::ExactKind::Norton { g, .. }, .. }) = ic_ctx.exact.filter(|e| e.partition == ic_ctx.p_idx) {
+        a[local * n + local] += g;
+    }
     let mut caps: Vec<(Option<usize>, Option<usize>, f64, f64)> = shape.capacitors.iter().map(|cap| (bnd.local(&cap.pins[0]), bnd.local(&cap.pins[1]), cap.c, cap.esr)).collect();
     if let Some(set) = &shape.kernels {
         crate::solve::stamp_shape_kernels(shape, n, &mut a, &mut b, x0, bnd);
         if !set.charge_caps(x0, bnd, &mut caps) {
             return None;
         }
+        let ties = set.branch_ties(bnd);
+        if !ties.is_empty() {
+            let (a, m, caps) = reduce_branch_ties(&a, n, &caps, &ties)?;
+            return rate_from_matrix(&a, m, &caps);
+        }
     }
     rate_from_matrix(&a, n, &caps)
+}
+
+/// FLOATSRC3 item 1: the matrix [`rate_from_matrix`] bounds, for a partition
+/// holding floating sources (`devices::floating_source`). Each source's branch
+/// row `V(pos) - V(neg) = E` and its unknown `x` (in `pos`'s and `neg`'s KCL
+/// rows, `+x` and `-x`) are not conductances, so the matrix as stamped is not
+/// diagonally dominant and gives no bound. The branch unknown carries no
+/// state: eliminated (adding `neg`'s row into `pos`'s and substituting `V(neg)
+/// = V(pos) - E`, whose `E` is input, not a mode), the network's modes are
+/// those of the conductance matrix with `pos` and `neg` merged into one node
+/// and `x`'s row and column dropped: the anchored twin's matrix, where the
+/// source's nets are one fixed node. Merging nodes of a conductance network
+/// is a conductance network (symmetric, weakly dominant: checked on the
+/// result by [`rate_from_matrix`]). A tie to a node the partition does not
+/// solve fixes the other end too: its row and column go, its conductances
+/// staying on the others' diagonals. Capacitances map with their nodes; one
+/// across a tie (both ends merged) has no mode, and neither has one whose
+/// ends both sit in the fixed class, a node held at a fixed node plus E
+/// through a tie included (FLOATSRC4 item 3). `None` where a branch unknown
+/// is not local or a capacitance reaches a branch unknown.
+pub(crate) fn reduce_branch_ties(a: &[f64], n: usize, caps: &[(Option<usize>, Option<usize>, f64, f64)], ties: &[(Option<usize>, Option<usize>, Option<usize>)]) -> Option<(Vec<f64>, usize, Vec<(Option<usize>, Option<usize>, f64, f64)>)> {
+    // Union-find over the n local nodes and the fixed nodes (index n).
+    let mut up: Vec<usize> = (0..=n).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut dropped = vec![false; n];
+    for &(p, q, x) in ties {
+        let x = x.filter(|&x| x < n)?;
+        dropped[x] = true;
+        let (rp, rq) = (root(&mut up, p.filter(|&l| l < n).unwrap_or(n)), root(&mut up, q.filter(|&l| l < n).unwrap_or(n)));
+        if rp != rq {
+            // The fixed-node class stays its own root.
+            if rp == n { up[rq] = rp } else { up[rp] = rq }
+        }
+    }
+    let ground = root(&mut up, n);
+    let mut class = vec![None; n];
+    let mut m = 0usize;
+    let mut of_root = vec![None; n + 1];
+    for l in 0..n {
+        let r = root(&mut up, l);
+        if dropped[l] || r == ground {
+            continue;
+        }
+        class[l] = Some(*of_root[r].get_or_insert_with(|| {
+            m += 1;
+            m - 1
+        }));
+    }
+    let mut out = vec![0.0; m * m];
+    for r in 0..n {
+        let Some(cr) = class[r] else { continue };
+        for c in 0..n {
+            if let Some(cc) = class[c] {
+                out[cr * m + cc] += a[r * n + c];
+            }
+        }
+    }
+    let mut mapped = Vec::with_capacity(caps.len());
+    for &(p0, p1, c, esr) in caps {
+        let side = |p: Option<usize>| -> Result<Option<usize>, ()> {
+            match p {
+                None => Ok(None),
+                Some(l) if l < n && class[l].is_some() => Ok(class[l]),
+                // FLOATSRC4 item 3: a local node merged into the fixed class
+                // through a tie sits at a fixed node plus E, an input: for
+                // the modes it is fixed, as on the anchored twin.
+                Some(l) if l < n && !dropped[l] => Ok(None),
+                // A branch unknown.
+                Some(_) => Err(()),
+            }
+        };
+        let (Ok(q0), Ok(q1)) = (side(p0), side(p1)) else { return None };
+        // Across a tie (both ends one node) or between fixed nodes: no mode.
+        if q0 == q1 {
+            continue;
+        }
+        mapped.push((q0, q1, c, esr));
+    }
+    Some((out, m, mapped))
 }
 
 /// [`fastest_rate_bound`]'s argument on the matrix itself: `a` the `n x n`
@@ -11211,8 +11614,31 @@ mod tests {
         (v + mode1 * e1.0 + mode2 * e2.0, v + mode1 * e1.1 + mode2 * e2.1)
     }
 
+    /// [`ladder_reference`] with the solver's node shunt `g` (`NODE_RSHUNT_G`,
+    /// 1e-12 S) from each free node to the datum, which moves the ladder by
+    /// up to `V g (r1 + r2)` (1e-8 V here): `x(t) = x_inf + sum k_i e^(l_i t) e_i`,
+    /// `A x_inf = -b`, `x(0) = 0`. The same eigendecomposition, written
+    /// independently of this module's numerics.
+    fn ladder_reference_shunted(v: f64, r1: f64, c1: f64, r2: f64, c2: f64, g: f64, t: f64) -> (f64, f64) {
+        let (a11, a12) = (-(1.0 / r1 + 1.0 / r2 + g) / c1, 1.0 / (r2 * c1));
+        let (a21, a22) = (1.0 / (r2 * c2), -(1.0 / r2 + g) / c2);
+        let b1 = v / (r1 * c1);
+        let det = a11 * a22 - a12 * a21;
+        let (x1_inf, x2_inf) = (-b1 * a22 / det, b1 * a21 / det);
+        let (tr, disc) = (a11 + a22, (a11 + a22).powi(2) - 4.0 * det);
+        let (l1, l2) = ((tr + disc.sqrt()) / 2.0, (tr - disc.sqrt()) / 2.0);
+        let (e1, e2) = ((a12, l1 - a11), (a12, l2 - a11));
+        let det_m = e1.0 * e2.1 - e2.0 * e1.1;
+        let k1 = (-x1_inf * e2.1 + e2.0 * x2_inf) / det_m;
+        let k2 = (-e1.0 * x2_inf + x1_inf * e1.1) / det_m;
+        let (m1, m2) = (k1 * (l1 * t).exp(), k2 * (l2 * t).exp());
+        (x1_inf + m1 * e1.0 + m2 * e2.0, x2_inf + m1 * e1.1 + m2 * e2.1)
+    }
+
     #[test]
     fn two_capacitor_ladder_converges_to_the_eigendecomposition_reference() {
+        // Pins the stepper's Newton route (row B3); the exact step on this ladder is checked against the same reference below.
+        LINEXP_OFF.with(|c| c.set(true));
         let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
         let p = ladder_program(v, r1, c1, r2, c2);
         let mut st = build(&p);
@@ -11240,6 +11666,27 @@ mod tests {
         }
         assert!(st.steps_taken() > 0.0);
         assert!(st.newton_iterations() > 0.0, "every step must route through Newton (W1 plan row B3), even converging in one iteration");
+    }
+
+    /// EXACT-R2B: the same ladder on the exact step (EXACT-R2 round 1 admits
+    /// capacitor-only partitions) lands on the eigendecomposition reference
+    /// itself, not within the stepper's 2 %.
+    #[test]
+    fn two_capacitor_ladder_on_the_exact_step_is_the_eigendecomposition_reference() {
+        let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
+        let p = ladder_program(v, r1, c1, r2, c2);
+        let mut st = build(&p);
+        let mut voltages = vec![0.0, v, 0.0, 0.0];
+        let mut currents = vec![0.0; 5];
+        st.resolve_dirty(&[0], 0.0, &[], &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        for &t in &[1e-4, 5e-4, 1e-3, 3e-3, 2e-2] {
+            let (mut vv, mut cc) = (voltages.clone(), currents.clone());
+            st.sync_to(t, &[], &HashMap::new(), &mut vv, &mut cc).unwrap();
+            let (expected_v1, expected_v2) = ladder_reference_shunted(v, r1, c1, r2, c2, crate::solve::static_part::NODE_RSHUNT_G, t);
+            assert!((vv[2] - expected_v1).abs() < 1e-11, "t={t}: node1 got {} expected {}", vv[2], expected_v1);
+            assert!((vv[3] - expected_v2).abs() < 1e-11, "t={t}: node2 got {} expected {}", vv[3], expected_v2);
+        }
+        assert_eq!(st.newton_iterations(), 0.0, "the exact step solves no Newton system");
     }
 
     /// Section 2 of the W1b review, contract point 5: a stepped partition's
@@ -11311,6 +11758,8 @@ mod tests {
     /// spec §7.4), not merely approximately.
     #[test]
     fn discrete_charge_conservation_under_force_stepped_matches_be_exactly() {
+        // Pins BE's discrete law (dq = i h); the exact step's charge is the closed form's, checked in the sibling below.
+        LINEXP_OFF.with(|c| c.set(true));
         let mut options = Options::default();
         options.force_stepped = true;
         let (v, r, c) = (5.0, 1000.0, 1e-6);
@@ -11336,6 +11785,33 @@ mod tests {
         let expected_dq = i_accepted * accepted_h;
         assert!((dq - expected_dq).abs() < 1e-15, "dq={dq} expected={expected_dq}");
         let _ = h;
+    }
+
+    /// EXACT-R2B: the same force-stepped RC on the exact step. Its charge
+    /// change is the closed form's, `C V (1 - e^(-h / tau))`, the integral of
+    /// its current `(V / R) e^(-t / tau)` over the step, and the current at
+    /// the step's end is that current's value there.
+    #[test]
+    fn a_force_stepped_rc_on_the_exact_step_moves_the_closed_forms_charge() {
+        let mut options = Options::default();
+        options.force_stepped = true;
+        let (v, r, c) = (5.0, 1000.0, 1e-6);
+        let tau = r * c;
+        let p = program(3, vec![source(0, 1, 0, v), resistor(1, 1, 2, r), capacitor(2, 2, 0, c, 0.0, 0.0)], options);
+        let mut st = build(&p);
+        let mut voltages = vec![0.0, v, 0.0];
+        let mut currents = vec![0.0; 3];
+        st.resolve_dirty(&[0], 0.0, &[], &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        let vc_before = st.partitions[&0].vc[0];
+        assert_eq!(vc_before, 0.0);
+        st.plan_step(0, f64::INFINITY, &[], &HashMap::new(), &voltages).unwrap();
+        let part = &st.partitions[&0];
+        let h = part.pend_t;
+        let dq = c * (part.pend_vc[0] - vc_before);
+        let want_dq = c * v * (1.0 - (-h / tau).exp());
+        assert!((dq - want_dq).abs() <= 1e-9 * want_dq, "h={h}: dq={dq} vs the closed form's {want_dq}");
+        let want_i = v / r * (-h / tau).exp();
+        assert!((part.pend_i[0] - want_i).abs() <= 1e-12 + 1e-9 * want_i, "h={h}: i={} vs {want_i}", part.pend_i[0]);
     }
 
     /// Spec §7.2.3: a discontinuity (a switch toggle or driver commit — here
@@ -11487,6 +11963,8 @@ mod tests {
     /// something that only works alongside a registered watch.
     #[test]
     fn resolve_dirty_handle_step_and_sync_to_all_report_the_ic_reader_of_a_changed_node() {
+        // Pins the stepper's many short commits before 5e-4; the exact step's one long commit is checked in the sibling below.
+        LINEXP_OFF.with(|c| c.set(true));
         let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
         let mut devices = vec![
             source(0, 1, 0, v),
@@ -11516,6 +11994,37 @@ mod tests {
         // sync_to: the horizon clamp, well past several more committed steps.
         let readers = st.sync_to(5e-4, &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
         assert!(readers.contains(&DeviceId(5)), "sync_to must report the ic reader when node2 changes, got {readers:?}");
+    }
+
+    /// EXACT-R2B: the same ladder and unwatched 74LS04 reader on the exact
+    /// step. Every commit still reports the reader, and the commit lands on
+    /// the ladder's eigendecomposition reference. (The kernel watches every
+    /// read pin on a Stepped partition, `register_ic_read_pin_watches`, and a watch
+    /// declines the exact step, so an unwatched reader on a long exact step
+    /// is this solver-level test's alone.)
+    #[test]
+    fn the_exact_step_reports_the_ic_reader_at_every_commit_and_lands_on_the_ladders_reference() {
+        let (v, r1, c1, r2, c2) = (5.0, 1000.0, 1e-6, 1000.0, 1e-6);
+        let mut devices = vec![source(0, 1, 0, v), resistor(1, 1, 2, r1), capacitor(2, 2, 0, c1, 0.0, 0.0), resistor(3, 2, 3, r2), capacitor(4, 3, 0, c2, 0.0, 0.0)];
+        devices.push(ls04_reading(5, 1, 0, 2, 4));
+        let p = program(5, devices, Options::default());
+        let mut st = build(&p);
+        let mut voltages = vec![0.0, v, 0.0, 0.0, 0.0];
+        let mut currents = vec![0.0; 6];
+        let readers = st.resolve_dirty(&[0], 0.0, &[], &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        assert!(readers.contains(&DeviceId(5)), "resolve_dirty: {readers:?}");
+        let now = st.partitions[&0].pend_t;
+        let readers = st.handle_step(0, now, &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        assert!(readers.contains(&DeviceId(5)), "handle_step: {readers:?}");
+        let check = |t: f64, vv: &[f64]| {
+            let (w1, w2) = ladder_reference_shunted(v, r1, c1, r2, c2, crate::solve::static_part::NODE_RSHUNT_G, t);
+            assert!((vv[2] - w1).abs() < 1e-11 && (vv[3] - w2).abs() < 1e-11, "t={t}: ({}, {}) vs ({w1}, {w2})", vv[2], vv[3]);
+        };
+        check(now, &voltages);
+        let t2 = now + 1e-3;
+        let readers = st.sync_to(t2, &[], &HashMap::new(), &mut voltages, &mut currents).unwrap();
+        assert!(readers.contains(&DeviceId(5)), "sync_to past the commit: {readers:?}");
+        check(t2, &voltages);
     }
 
     // ---- W1e: junctions in a stepped partition (LEDs point 8) --------------
@@ -11794,15 +12303,31 @@ mod tests {
         };
 
         // Without the dependency the watcher takes the whole 2 ms: this is the step the cap has to cut.
+        // The control's supplier reads no watch, so it would take the exact step (below); it takes the stepper's 100 us trial here, as the dependent case's does.
+        LINEXP_OFF.with(|c| c.set(true));
         let (mut control, supplier, watcher) = supplier_and_watcher(false);
         let control_supplier_end = plan_supplier(&mut control, supplier);
         let control_end = plan_watcher(&mut control, watcher, ACTIVE_H_MAX);
         assert_eq!(control_end, ACTIVE_H_MAX, "the watcher's own control takes the full active step");
         assert!(control_end > 10.0 * control_supplier_end, "and that is far past the supplier's trial ({control_supplier_end})");
+        LINEXP_OFF.with(|c| c.set(false));
+
+        // EXACT-R2B: with no watch reading it, the supplier takes the exact step, one long
+        // step on the RC's closed form, 5 (1 - e^(-t / 1 ms)).
+        let (mut free, supplier, _) = supplier_and_watcher(false);
+        free.partitions.get_mut(&supplier).unwrap().h = 1e-4;
+        free.plan_step(supplier, f64::INFINITY, &[], &live, &voltages).unwrap();
+        let part = &free.partitions[&supplier];
+        let (t1, v1) = (part.pend_t, part.pend_x[part.shape.nodes.iter().position(|&n| n == 2).unwrap()]);
+        assert!(t1 > 10.0 * 1e-4, "the exact step is not the controller's 100 us: {t1}");
+        let want = 5.0 * (1.0 - (-t1 / 1e-3).exp());
+        assert!((v1 - want).abs() <= 1e-9 + 1e-9 * want, "the exact step to {t1}: {v1} vs the closed form {want}");
 
         // With it, the step ends where the supplier's trial ends and not a moment later.
+        // The supplier declines the exact step (a watch reads its trial as a supply, EXACT-R2B).
         let (mut st, supplier, watcher) = supplier_and_watcher(true);
         let supplier_end = plan_supplier(&mut st, supplier);
+        assert_ne!(st.partitions[&supplier].pend_declines & (1 << census::DECLINE_WATCH), 0, "the census counts the supplier's decline under watch");
         let watcher_end = plan_watcher(&mut st, watcher, ACTIVE_H_MAX);
         assert!(watcher_end <= supplier_end + 1e-15, "watcher pend_t {watcher_end} must not exceed the supplier's {supplier_end}");
         assert!((watcher_end - supplier_end).abs() < 1e-15, "and it is the cap that ends it, not something shorter: {watcher_end} vs {supplier_end}");
@@ -12230,6 +12755,10 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watches, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.steps_taken, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trap_fallbacks, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_path, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_declines, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.path_steps, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.decline_steps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.newton_iterations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.supply_deps, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.prev_t, w); }
@@ -12451,6 +12980,7 @@ impl crate::snapshot::HeapBytes for ExactCommit {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stamp, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.trap, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stages, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.extrap, w); }
         n
     }
 }

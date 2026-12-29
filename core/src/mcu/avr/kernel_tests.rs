@@ -930,3 +930,242 @@ fn unoidle1_an_empty_hex_uno_keeps_its_pins_high_z_and_draws_its_idle_current() 
         assert!((i[2].abs() - 0.045).abs() <= 1e-9, "t {t}: supply current {} A", i[2]);
     }
 }
+
+const ADAFRUIT_SSD1306: &str = include_str!("../../../../test/sim/engine/__fixtures__/adafruit_ssd1306.hex");
+
+/// AVRCYC4: `uno(ADAFRUIT_SSD1306)` with an SSD1306 (device 25) on its bus,
+/// supplied from the board's 5 V.
+fn uno_with_oled() -> Program {
+    use kinds::{ic_param, ssd1306_param};
+    let mut p = uno(ADAFRUIT_SSD1306);
+    let mut params = vec![0.0; ssd1306_param::COUNT];
+    params[ic_param::VCC_MIN] = 1.65;
+    params[ic_param::VCC_MAX] = 5.5;
+    params[ic_param::NOMINAL] = 3.3;
+    params[ssd1306_param::ADDRESS] = 0x3c as f64;
+    params[ssd1306_param::HEIGHT] = 64.0;
+    params[ssd1306_param::EXTERNAL_VCC] = 0.0;
+    p.digital_slot_count = 1;
+    p.devices.push(Device { kind: kinds::SSD1306, component_index: 25, pins: vec![pin(1), pin(0)], params, blob: vec![0.0, 1.0] });
+    p
+}
+
+/// AVRCYC4 item 1: the panel's lit load (classic oled.ts: 250 ohm lit,
+/// 500 kohm asleep) switches at the instant the display-on byte (AFh after
+/// the charge pump's 8Dh 14h, SSD1306 rev 1.1 Table 9-1 and the charge pump
+/// app note) reaches the panel, to the cycle, not where the board's
+/// run-ahead (up to `HORIZON_CYCLES` past the evaluation) has got to.
+/// Reference: the sketch cycle of that byte, 431660, from the manual-timed
+/// avr8js re-run (ship-logs/avrcyc3/NOTES.md, AVRCYC3's bus events held to
+/// it exactly), found again here on a bare board instruction by instruction;
+/// its time is (cycle + the start-up from reset) / 16 MHz.
+#[test]
+fn an_ssd1306_s_lit_load_switches_at_the_display_on_byte_s_cycle() {
+    use super::parts::I2cPart;
+    use super::ssd1306::Ssd1306;
+    let mut b = AvrBoard::new(hex_words(ADAFRUIT_SSD1306));
+    let mut oled = Ssd1306::new(0x3c, 64);
+    oled.powered = true;
+    b.cpu.p.parts.i2c.push(I2cPart::Ssd1306(oled));
+    let lit = |b: &AvrBoard| matches!(&b.cpu.p.parts.i2c[0], I2cPart::Ssd1306(d) if d.lit());
+    while !lit(&b) {
+        assert!(b.cpu.cycles < 2_000_000, "the sketch never lit the panel");
+        let _ = b.advance(b.cpu.cycles + 1, false);
+    }
+    let byte = b.cpu.cycles;
+    assert_eq!(byte, 431_660, "the display-on byte's cycle");
+    let t = (byte + super::host::AVR_START_UP_CYCLES) as f64 / CLOCK_HZ;
+    let cycle = 1.0 / CLOCK_HZ;
+    let mut e = Engine::load(&uno_with_oled()).unwrap();
+    let mut seen = Vec::new();
+    // Every millisecond up to the byte (the frames a 1 ms host would see),
+    // then the cycle before it and the cycle it lands in.
+    let mut at = 1e-3;
+    while at < t - cycle {
+        e.advance(at).unwrap();
+        seen.push((at, e.currents()[25]));
+        at += 1e-3;
+    }
+    for at in [t - cycle, t - 0.5 * cycle, t + 0.5 * cycle, t + cycle] {
+        e.advance(at).unwrap();
+        seen.push((at, e.currents()[25]));
+    }
+    for &(at, i) in &seen {
+        // Lit, the 250 ohm replaces the asleep 500 kohm (`lit.conductance`).
+        let want = if at < t { 5.0 / 500e3 } else { 5.0 / 250.0 };
+        assert!((i - want).abs() <= 1e-9 + 1e-3 * want, "t {at:.9} s (byte at {t:.9} s): panel current {i} A, want {want} A");
+    }
+}
+
+// AVCC1 (release blocker 61): the ADC reads against the board's own AVCC.
+// ATmega328/P (Atmel-42735B-ATmega328/P_Datasheet_Complete-11/2016) section
+// 28.7 p.315: ADC = VIN * 1024 / VREF; Table 28-3 p.316: REFS 01 is AVCC,
+// which the Uno ties to its 5 V rail. adc_bits.ino (`analogRead(A0)` every
+// 1 ms; REFS 01, A0) shows the 10 bits on D2-D11.
+
+const ADC_BITS: &str = include_str!("../../../../test/sim/engine/__fixtures__/adc_bits.hex");
+
+/// The count adc_bits shows: D2..D11 (nodes 4..13 in `uno`), bit k on D(2+k),
+/// HIGH above half the rail (node 1).
+fn adc_bits_shown(e: &Engine) -> u32 {
+    let v = e.voltages();
+    let rail = v[1] - v[0];
+    (0..10).fold(0, |m, k| m | (u32::from(v[4 + k] - v[0] > rail / 2.0) << k))
+}
+
+/// A0 (node 16) on a 10k/10k divider of the board's 5 V (node 1); with
+/// `uno`'s 1 Mohm from A0 to ground the ratio is (10k || 1M) / (10k + 10k || 1M),
+/// whatever the rail: the datasheet's count is floor(ratio * 1024) = 509.
+fn ratiometric_count() -> u32 {
+    let rp: f64 = 1.0 / (1.0 / 1e4 + 1.0 / 1e6);
+    ((rp / (1e4 + rp)) * 1024.0).floor() as u32
+}
+
+fn with_rail_divider(mut p: Program) -> Program {
+    p.devices.push(dev(kinds::RESISTOR, 40, &[1, 16], vec![1e4]));
+    p.devices.push(dev(kinds::RESISTOR, 41, &[16, 0], vec![1e4]));
+    p
+}
+
+/// The Uno's 5 V fed from a 5 V source through 2 ohm with a 50 ohm load on
+/// the rail beside the board's own idle draw sits near 4.73 V; a divider of
+/// that rail on A0 reads the ratiometric count (509), not A0's volts over a
+/// fixed 5.0 V (481, what both engines read before AVCC1).
+#[test]
+fn avcc1_analog_read_of_a_sagging_rail_divider_reads_against_the_rail() {
+    assert_eq!(ratiometric_count(), 509);
+    let mut p = with_rail_divider(uno(ADC_BITS));
+    p.devices[2] = dev(kinds::VOLTAGE_SOURCE, 2, &[23, 0], vec![5.0]);
+    p.devices.push(dev(kinds::RESISTOR, 42, &[23, 1], vec![2.0]));
+    p.devices.push(dev(kinds::RESISTOR, 43, &[1, 0], vec![50.0]));
+    p.node_count = 24;
+    let mut e = Engine::load(&p).unwrap();
+    for t in [0.15, 0.2, 0.25] {
+        e.advance(t).unwrap();
+        let v = e.voltages();
+        let (rail, a0) = (v[1] - v[0], v[16] - v[0]);
+        assert!(rail < 4.8 && rail > 4.6, "the rail sags measurably: {rail}");
+        let fixed = (a0 * 1024.0 / 5.0).floor() as u32;
+        assert_eq!(adc_bits_shown(&e), ratiometric_count(), "t {t}: A0 {a0} V on a {rail} V rail; floor(A0 * 1024 / AVCC) = 509 (a fixed 5.0 V gives {fixed})");
+    }
+}
+
+/// The rail moving under the board (a 4.0-5.0 V, 50 Hz triangle as its
+/// supply): AVCC is read at each sample's sample-and-hold instant with A0,
+/// so every sample of the rail's divider reads the ratiometric count; a
+/// reference read at another instant (or a fixed 5.0 V) would read the
+/// rail's motion (407-509 over the triangle at a fixed 5.0 V).
+#[test]
+fn avcc1_analog_read_of_a_moving_rail_divider_takes_avcc_at_the_sample_instant() {
+    use crate::kinds::signal_gen_param as sg;
+    let mut p = with_rail_divider(uno(ADC_BITS));
+    let mut params = vec![0.0; sg::COUNT];
+    params[sg::WAVEFORM] = sg::SHAPE_TRIANGLE as f64;
+    params[sg::AMPLITUDE] = 0.5;
+    params[sg::OFFSET] = 4.5;
+    params[sg::FREQUENCY] = 50.0;
+    params[sg::DUTY] = 0.5;
+    params[sg::ENABLED] = 1.0;
+    p.devices[2] = Device { kind: kinds::SIGNAL_GEN, component_index: 2, pins: vec![pin(1), pin(0)], params, blob: vec![0.0] };
+    let mut e = Engine::load(&p).unwrap();
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    let mut seen = std::collections::BTreeMap::new();
+    let mut t = 0.1;
+    while t < 0.14 {
+        e.advance(t).unwrap();
+        let rail = e.voltages()[1];
+        lo = lo.min(rail);
+        hi = hi.max(rail);
+        *seen.entry(adc_bits_shown(&e)).or_insert(0) += 1;
+        t += 2.5e-4;
+    }
+    assert!(lo < 4.1 && hi > 4.9, "the rail moves over the triangle: {lo}..{hi}");
+    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), vec![ratiometric_count()], "every sample reads floor(ratio * 1024): {seen:?}");
+}
+
+/// SLEEP3: `uno`'s circuit running `tail` after a 16.4 ms delay loop
+/// (r19:r18 counted down from 0: 65,536 x 4 cycles), its idle resistor the
+/// board's rest without the awake chip (compile/boards.ts for a program
+/// that can sleep): 45 mA less `ICC_ACTIVE_A`.
+fn sleeper(tail: &[u16]) -> Program {
+    let mut words = vec![0xE020, 0xE030, 0x5021, 0x4030, 0xF7E9];
+    words.extend_from_slice(tail);
+    let mut p = uno("");
+    p.devices[0].blob.truncate(21);
+    p.devices[0].blob.extend(words.iter().map(|&w| f64::from(w)));
+    p.devices[3].params[0] = 5.0 / (0.045 - super::sleep::ICC_ACTIVE_A);
+    p
+}
+
+/// The 5 V source's current (device 2) at `t`: 5 pA over the loads, the
+/// solver's 1e-12 S gmin on the 5 V node, so the checks hold to 0.1 nA.
+fn supply_at(e: &mut Engine, t: f64) -> f64 {
+    e.advance(t).unwrap();
+    e.currents()[2].abs()
+}
+
+/// Awake (4 ms after the start-up) the board draws its 45 mA; asleep (the
+/// delay loop ends 16.4 ms after it) the chip draws `asleep_a` in place of
+/// its awake share: the board's 5 V current drops by the datasheet's
+/// difference, and the regulator, USB chip and LED's 35 mA stay.
+fn assert_sleep_current(tail: &[u16], asleep_a: f64) {
+    use super::sleep::ICC_ACTIVE_A;
+    let mut e = Engine::load(&sleeper(tail)).unwrap();
+    let awake = supply_at(&mut e, AVR_START_UP_S + 4e-3);
+    let asleep = supply_at(&mut e, AVR_START_UP_S + 30e-3);
+    assert!((awake - 0.045).abs() < 1e-10, "awake {awake}");
+    assert!((asleep - (0.045 - ICC_ACTIVE_A + asleep_a)).abs() < 1e-10, "asleep {asleep}, want {}", 0.045 - ICC_ACTIVE_A + asleep_a);
+}
+
+#[test]
+fn a_board_in_power_down_draws_figure_34_11_in_place_of_figure_34_2() {
+    // SMCR = SM power-down | SE; SLEEP; RJMP . (no interrupt, no watchdog:
+    // it sleeps on).
+    assert_sleep_current(&[0xE005, 0xBF03, 0x9588, 0xCFFF], super::sleep::ICC_POWER_DOWN_A);
+}
+
+#[test]
+fn a_board_in_power_down_with_the_watchdog_on_draws_figure_34_12() {
+    // WDTCSR = WDIE (interrupt mode, no reset; SREG.I clear, so it wakes
+    // nothing), then power-down.
+    use super::sleep::{ICC_POWER_DOWN_A, ICC_WDT_A};
+    assert_sleep_current(&[0xE400, 0x9300, 0x0060, 0xE005, 0xBF03, 0x9588, 0xCFFF], ICC_POWER_DOWN_A + ICC_WDT_A);
+    assert!((ICC_POWER_DOWN_A + ICC_WDT_A - 6.54e-6).abs() < 1e-18);
+}
+
+#[test]
+fn a_board_idle_with_the_adc_on_draws_figure_34_7_and_table_34_2_s_adc() {
+    // ADCSRA = ADEN, then SMCR = SM idle | SE; SLEEP.
+    use super::sleep::{ICC_ADC_IDLE_A, ICC_IDLE_A};
+    assert_sleep_current(&[0xE800, 0x9300, 0x007A, 0xE001, 0xBF03, 0x9588, 0xCFFF], ICC_IDLE_A + ICC_ADC_IDLE_A);
+    assert!((ICC_ADC_IDLE_A - 0.221 * 2.405e-3).abs() < 1e-18);
+}
+
+#[test]
+fn power_save_and_extended_standby_draw_the_32_khz_oscillator_only_while_as2_runs_it() {
+    // 14.6 p.65: with ASSR.AS2 clear the Timer/Counter oscillator is stopped
+    // in sleep, so power-save draws power-down's figure 34-11 and extended
+    // standby standby's (an Uno or Nano has no TOSC crystal); figure 34-13's
+    // 0.651 uA holds only with AS2 set (orchestrator review of SLEEP3).
+    use super::sleep::{ICC_EXTENDED_STANDBY_A, ICC_POWER_DOWN_A, ICC_POWER_SAVE_A, ICC_STANDBY_A};
+    // SMCR = SM power-save | SE; SLEEP; RJMP .
+    assert_sleep_current(&[0xE007, 0xBF03, 0x9588, 0xCFFF], ICC_POWER_DOWN_A);
+    // SMCR = SM extended standby | SE; SLEEP; RJMP .
+    assert_sleep_current(&[0xE00F, 0xBF03, 0x9588, 0xCFFF], ICC_STANDBY_A);
+    // ASSR = AS2 first: the oscillator runs and its share is drawn.
+    assert_sleep_current(&[0xE200, 0x9300, 0x00B6, 0xE007, 0xBF03, 0x9588, 0xCFFF], ICC_POWER_SAVE_A);
+    assert_sleep_current(&[0xE200, 0x9300, 0x00B6, 0xE00F, 0xBF03, 0x9588, 0xCFFF], ICC_EXTENDED_STANDBY_A);
+}
+
+#[test]
+fn a_program_with_no_sleep_keeps_the_one_idle_resistor() {
+    // The same delay loop then RJMP .: no SLEEP in flash, no chip load; the
+    // full 45 mA resistor alone draws the board's current, as classic.
+    let mut p = sleeper(&[0xCFFF]);
+    p.devices[3].params[0] = 5.0 / 0.045;
+    let mut e = Engine::load(&p).unwrap();
+    for t in [AVR_START_UP_S + 4e-3, AVR_START_UP_S + 30e-3] {
+        let i = supply_at(&mut e, t);
+        assert!((i - 0.045).abs() < 1e-10, "{i}");
+    }
+}

@@ -157,6 +157,11 @@ function runDigest(circuit: SimCircuit, h: number, durationS: number, withoutRea
 }
 
 const NON_MCU_165_DIGEST = "c42a66548f8d2b0a4d184f7919b2ed29824ea4f7";
+// The same case on the core (core-suites), recorded at EDGELOAD4 on wip/edgeload after the
+// read above was derived and checked step by step: 0x1F, CP high at load a level.
+const NON_MCU_165_DIGEST_CORE = "99a45ea2aa50659b7c9c0c89e05293a29573d8b5";
+// core-suites aliases this file's SimEngine to the core adapter, which alone has the static `over`.
+const ON_CORE = typeof (SimEngine as unknown as { over?: unknown }).over === "function";
 
 describe("an Arduino reading a 74HC165 mid-step", () => {
   for (const [h, label] of [[100e-6, "100 us"], [20e-6, "20 us"]] as const) {
@@ -341,9 +346,15 @@ describe("circuits the readback must not touch", () => {
 
   it("reads a 74HC165 with no MCU at step end byte-identically", () => {
     // D0-D7 on rails (0xB2), /PL high, DS high, CP from a 1 kHz clock
-    // source: the leading half-period plus five periods in 5 ms give six
-    // rising edges, so the register reads 0x3F, read once per solve exactly
-    // as before.
+    // source. The physical read (SN74HC165, SCLS116: the register shifts on
+    // CP's low-to-high transition while /PL is high and CP INH low; the
+    // EDGELOAD ruling: an input already past its threshold when the chip gets
+    // power is a level, not an edge): the clock starts in its high half, so
+    // CP is high when the chip gets power at t = 0 and shifts nothing; it
+    // falls at 0.5 ms and rises at 1, 2, 3, 4 and 5 ms. The register powers
+    // up empty (the engine's power-on state, edge-at-load.test.ts powerOn)
+    // and each rise shifts DS's 1 into Q0: 0x01, 0x03, 0x07, 0x0F, 0x1F.
+    // Read once per solve exactly as before.
     const circuit: SimCircuit = {
       components: [
         part("vdd", "voltage_source", ["pos", "neg"], { voltage: 5 }),
@@ -361,10 +372,28 @@ describe("circuits the readback must not touch", () => {
         wire("clk", "out", "u165", "cp"), wire("clk", "gnd", "vdd", "neg"),
       ],
     };
-    const engine = runFixed(circuit, 100e-6, 5e-3);
-    expect((engine.getIcState("u165") ?? {}).shift).toBe(0x3f);
+    const engine = new SimEngine();
+    engine.load(circuit);
+    const reads: number[] = [];
+    let cpAtFirstStep = NaN;
+    for (let i = 0; i < 50; i++) {
+      engine.step(100e-6);
+      if (i === 0) cpAtFirstStep = engine.getNetV()[engine.getNetIdForPin("u165", "cp") ?? ""] ?? NaN;
+      if ((i + 1) % 10 === 5 || i === 49) reads.push(((engine.getIcState("u165") ?? {}).shift as number) ?? -1);
+    }
+    expect(cpAtFirstStep).toBeGreaterThan(2.5);
+    if (ON_CORE) {
+      // Sampled at 0.5 ms (CP has only been high, a level: nothing shifted), mid-period at
+      // 1.5, 2.5, 3.5 and 4.5 ms (off the rise instants, which a step end straddles in
+      // float time), and at the run's end, 5 ms, on the fifth rise.
+      expect(reads).toEqual([0x00, 0x01, 0x03, 0x07, 0x0f, 0x1f]);
+    } else {
+      // A classic limit (classic is deleted in 1.0.0): it takes the clock high
+      // at load as a rise, shifting a sixth 1 in at t = 0.
+      expect(reads).toEqual([0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f]);
+    }
     expect(shadowInstalls(engine)).toBe(0);
-    expect(runDigest(circuit, 100e-6, 5e-3)).toBe(NON_MCU_165_DIGEST);
+    expect(runDigest(circuit, 100e-6, 5e-3)).toBe(ON_CORE ? NON_MCU_165_DIGEST_CORE : NON_MCU_165_DIGEST);
   });
 });
 

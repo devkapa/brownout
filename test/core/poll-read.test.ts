@@ -14,7 +14,10 @@
  * - analogRead (wiring_analog.c) starts a conversion with ADSC. The conversion starts at the ADC clock's next rising
  *   edge (the /128 prescaler, 8 us, counts from ADEN's set in init()) and the input is sampled 1.5 ADC clocks (12 us)
  *   after that start, 13.5 (108 us) for the first conversion after ADEN (ATmega328P 7810D-AVR-01/15 section 23.4,
- *   p.209; Table 23-1, p.210); the result is floor(1024 V / AVCC) (23.7, p.215). The sketch stamps each read with
+ *   p.209; Table 23-1, p.210); the result is floor(1024 V / AVCC) (23.7, p.215), AVCC the board's own 5 V above its
+ *   GND (AVCC1, release blocker 61: the USB Uno's rail sits near 4.98 V under its idle draw and moves by under 0.1 mV
+ *   with its pins, so the closed form is taken at the lowest and the highest AVCC any frame showed, the instant's
+ *   lying between). The sketch stamps each read with
  *   micros() since D12 rose (4 us steps), so a normal read's sample lies 12-28 us after its stamp (the stamp's 4 us,
  *   the call's lead-in up to 4 us, the prescaler phase up to 8 us, then 12 us) and the first read's 108-124 us after:
  *   the reading must lie within ADC_TOL of the closed form's range over that window.
@@ -33,7 +36,7 @@ import { avrRunningEngine } from "./suites/avr-running-engine.js";
 const SINE_HIGH_US = (0.5 - Math.asin(0.2) / Math.PI) * 1000;
 const PULSE_TOL = 3;
 const ADC_TOL = 1;
-const adcAt = (t: number) => Math.min(1023, Math.floor((1024 * (2.5 + 2.5 * Math.sin(2 * Math.PI * 50 * t))) / 5));
+const adcAt = (t: number, avcc: number) => Math.min(1023, Math.floor((1024 * (2.5 + 2.5 * Math.sin(2 * Math.PI * 50 * t))) / avcc));
 
 beforeAll(async () => {
   await initCore();
@@ -67,13 +70,14 @@ describe("a polled read sees the solved voltage at the instant of the read (POLL
     // staircase 300-700 us stale, devolt ship-logs/poll/NOTES.md); the sample is now taken at its sample-and-hold
     // instant, with the partition re-solved there.
     it(`analogRead samples a 50 Hz sine at its conversion's sample-and-hold instant, ${frameName} frames`, () => {
-      const { serial, marker } = runPoll(pollCircuit(4, "slow sine"), frame);
+      const { serial, marker, avcc: [lo, hi] } = runPoll(pollCircuit(4, "slow sine"), frame);
+      expect(hi, "the USB rail sits below 5 V").toBeLessThan(5);
       const reads = [...serial.matchAll(/A (\d+) (\d+)/g)].map((m) => ({ t: Number(m[1]) * 1e-6, v: Number(m[2]) }));
       expect(reads.length, serial).toBe(32);
       expect(marker).toBeGreaterThan(AVR_START_UP_S);
       reads.forEach(({ t, v }, i) => {
         const from = i === 0 ? 108 : 12;
-        const at = Array.from({ length: 33 }, (_, k) => adcAt(marker + t + (from + k * 0.5) * 1e-6));
+        const at = [lo, hi].flatMap((avcc) => Array.from({ length: 33 }, (_, k) => adcAt(marker + t + (from + k * 0.5) * 1e-6, avcc)));
         const msg = `read ${i} at ${Math.round(t * 1e6)} us: ${v} vs ${Math.min(...at)}..${Math.max(...at)}`;
         expect(v, msg).toBeGreaterThanOrEqual(Math.min(...at) - ADC_TOL);
         expect(v, msg).toBeLessThanOrEqual(Math.max(...at) + ADC_TOL);

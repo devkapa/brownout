@@ -329,6 +329,9 @@ pub(super) fn stepped(mut p: Program, trap: bool) -> Program {
 
 #[test]
 fn a_stepped_rc_samples_between_its_commits_within_each_steps_error() {
+    // EXACT-R2 round 1 steps capacitor-only partitions exactly; this tests
+    // the stepped pair, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     let rg = 1000.0 * super::static_part::NODE_RSHUNT_G;
     let truth = |t: f64| 5.0 / (1.0 + rg) * (1.0 - (-t / (1e-3 / (1.0 + rg))).exp());
     // A linear partition steps by the trapezoid under either option (R98:
@@ -426,6 +429,9 @@ fn against_fine(name: &str, p: &Program, nodes: &[u32], interval: f64, steps: &[
 
 #[test]
 fn an_rc_ring_samples_within_each_steps_error_of_a_fine_reference() {
+    // EXACT-R2 round 1 steps capacitor-only partitions exactly; this tests
+    // the stepped pair, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     for trap in [false, true] {
         let mut p = rc_ring();
         p.options.integration = u8::from(trap);
@@ -710,6 +716,9 @@ const CATHODE_BOUND: f64 = 3.5;
 
 #[test]
 fn n6_a_linear_charged_kernel_samples_mid_step_as_the_capacitor_twin() {
+    // EXACT-R2 round 1 steps capacitor-only partitions exactly; this tests
+    // the stepped pair, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     // N6 item 5: a partition of linear kernels steps as the capacitor it
     // stands for (N5 item 1), but its samples between commits read linear in
     // time: the Hermite, the plate and the one-state affine map read only

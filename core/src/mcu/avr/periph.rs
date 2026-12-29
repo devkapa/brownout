@@ -6,7 +6,7 @@
 use super::adc::Adc;
 use super::cpu::{
     Cpu, ClockEvent, EV_ADC_READ, EV_EEMPE_CLEAR, EV_EEPROM_READY, EV_SPI_DONE, EV_TIMER, EV_TWI, EV_TWI_DONE, EV_USART_RX, EV_USART_RX_END, EV_USART_RX_SAMPLE,
-    EV_USART_TX,
+    EV_USART_TX, EV_WDT,
 };
 use super::eeprom::{self, Eeprom, EEPROM_BYTES};
 use super::gpio::{ExtHook, Port, PORT_B, PORT_C, PORT_D};
@@ -50,6 +50,7 @@ const W_TWCR: u16 = 28;
 const W_EECR: u16 = 29;
 const W_TWSR: u16 = 30;
 const W_PCICR: u16 = 31;
+const W_WDTCSR: u16 = 32;
 
 const R_TCNT: u16 = 1;
 const R_UDR: u16 = 2;
@@ -208,6 +209,8 @@ impl Cpu {
         self.p.usart.as_mut().unwrap().udre.constant = true;
         self.attach_spi(CLOCK_HZ);
         self.attach_eeprom(eeprom);
+        // SLEEP1: the watchdog (sleep.rs); avr8js's ArduinoMcu has none.
+        self.p.hook_w[super::sleep::WDTCSR] = code(W_WDTCSR, 0);
     }
 
     pub(crate) fn run_read_hook(&mut self, code: u16, addr: usize) -> u8 {
@@ -275,6 +278,7 @@ impl Cpu {
             W_TWCR => return self.hook_twcr(value),
             W_TWSR => return self.hook_twsr(value, old),
             W_EECR => return self.hook_eecr(value),
+            W_WDTCSR => self.hook_wdtcsr(value),
             _ => return false,
         }
         true
@@ -287,6 +291,8 @@ impl Cpu {
         }
         if ev.id >= EV_TIMER && ev.id < EV_TIMER + 3 {
             self.timer_count((ev.id - EV_TIMER) as usize, true, false);
+        } else if ev.id == EV_WDT {
+            self.wdt_timeout(ev.cycles);
         } else if ev.id == EV_ADC_READ {
             self.adc_complete(ev.arg);
         } else if ev.id == EV_USART_TX {

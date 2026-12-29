@@ -15,6 +15,8 @@ import { AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { setAvr8Module } from "../../src/sim/engine/arduino.js";
+import { loadOn, retimedAvr8, stockAvr8 } from "./avr-manual-time.js";
 import type { DisplayInfo } from "../../src/sim/messages.js";
 
 const H = 1e-3;
@@ -64,15 +66,23 @@ interface Run {
   coreDisplay: Record<string, DisplayInfo>[];
   /** The steps an edit reloaded both engines at. */
   edits: number[];
+  /** Classic on avr8js's own timing (AVRCYC3): the same traffic and frame, only at its own cycles. */
+  stockSerial: Record<string, string>;
+  stockBus: BusEvent[];
+  stockDisplay: Record<string, DisplayInfo>[];
 }
 
 /** Steps both engines to `seconds`; `edits` reloads both with a new circuit at a step. */
 function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circuit: SimCircuit }[] = [], displayEvery = 50): Run {
+  // `classic` runs avr8js on the manual's cycle counts (avr-manual-time.ts), the core's timing; `stock` is classic as
+  // shipped, held to the same bytes, frame and serial text at its own cycles.
   const classic = new SimEngine();
   classic.load(circuit);
+  const stock = new SimEngine();
+  loadOn(stock, circuit, stockAvr8);
   const core = new CoreEngine();
   core.load(circuit);
-  const out: Run = { classic: [], core: [], classicSerial: {}, coreSerial: {}, classicBus: [], coreBus: [], classicDisplay: [], coreDisplay: [], edits: edits.map((e) => e.at) };
+  const out: Run = { classic: [], core: [], classicSerial: {}, coreSerial: {}, classicBus: [], coreBus: [], classicDisplay: [], coreDisplay: [], edits: edits.map((e) => e.at), stockSerial: {}, stockBus: [], stockDisplay: [] };
   const steps = Math.round(seconds / H);
   const add = (into: Record<string, string>, from: Record<string, string>) => {
     for (const [id, text] of Object.entries(from)) into[id] = (into[id] ?? "") + text;
@@ -82,16 +92,21 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
   const lead = Math.ceil(AVR_START_UP_S / H);
   for (let i = 1; i <= lead; i++) {
     classic.step(H);
+    stock.step(H);
     core.advance(i * H);
   }
   for (let i = 1; i <= steps; i++) {
     for (const e of edits) {
       if (e.at === i) {
         classic.load(e.circuit);
+        loadOn(stock, e.circuit, stockAvr8);
         core.load(e.circuit);
       }
     }
     classic.step(H);
+    stock.step(H);
+    add(out.stockSerial, stock.drainSerialOutput());
+    for (const [id, events] of Object.entries(stock.drainMcuBusEvents())) out.stockBus.push(...(events as BusEvent[]).filter((e) => e.bus === "i2c").map((e) => ({ ...e, board: id })));
     core.advance((lead + i) * H);
     add(out.classicSerial, classic.drainSerialOutput());
     add(out.coreSerial, core.drainSerialOutput());
@@ -101,6 +116,7 @@ function runBoth(circuit: SimCircuit, seconds: number, edits: { at: number; circ
     out.core.push({ netV: { ...core.getNetV() }, elementI: { ...core.getElementI() } });
     if (i % displayEvery === 0 || i === steps) {
       out.classicDisplay.push(structuredClone(classic.getDisplayState()));
+      out.stockDisplay.push(structuredClone(stock.getDisplayState()));
       out.coreDisplay.push(core.getDisplayState());
     }
   }
@@ -137,8 +153,14 @@ function worstAligned(run: Run): { v: number; i: number; where: string } {
   return { v, i, where };
 }
 
+/** A bus event's content: its fields without the time or the cycle. */
+const content = (e: object) => JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k !== "t" && k !== "cycle").sort(([a], [b]) => a.localeCompare(b))));
+
 function expectSameBus(run: Run): void {
   expect(run.coreBus.map(key)).toEqual(run.classicBus.map(key));
+  // Classic as shipped sends the same bytes; only their cycles differ (by the manual's counts, asserted above).
+  expect(run.coreBus.map(content)).toEqual(run.stockBus.map(content));
+  expect(run.coreSerial).toEqual(run.stockSerial);
   for (let k = 0; k < run.coreBus.length; k++) expect(Math.abs(run.coreBus[k]!.t - run.classicBus[k]!.t), `event ${k}`).toBeLessThan(1e-9);
 }
 
@@ -152,11 +174,13 @@ function expectW0(run: Run): void {
 function expectSameDisplays(run: Run): void {
   expect(run.coreDisplay.length).toBe(run.classicDisplay.length);
   run.classicDisplay.forEach((want, k) => expect(run.coreDisplay[k], `display sample ${k}`).toEqual(want));
+  expect(run.coreDisplay.at(-1), "classic as shipped: the last frame").toEqual(run.stockDisplay.at(-1));
 }
 
 const lit = (d: DisplayInfo | undefined, x: number, y: number) => (d?.kind === "ssd1306" ? (d.pixels[y * 16 + (x >> 3)]! >> (7 - (x & 7))) & 1 : -1);
 
 beforeAll(async () => {
+  setAvr8Module(retimedAvr8);
   await initCore();
 });
 

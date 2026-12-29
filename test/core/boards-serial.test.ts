@@ -4,6 +4,10 @@
  * lock-stepped ArduinoMcu gives at the same engine time, and typed serial input must arrive at the engine's time.
  * Fixtures are the arduino-cli builds in test/sim/engine/__fixtures__ (serial_counter: Serial.print at 9600 baud;
  * serial_echo: echo upper-cased at 115200; peripherals_ok: EEPROM.write x2, Wire, SPI, then a Serial report).
+ *
+ * AVRCYC3 (ruling 54): "classic" here is avr8js on the manual's cycle counts (avr-manual-time.ts: CBI 2, interrupt
+ * entry 4, the SEI/RETI hold), the core's timing, so cycles, times and debug reads are held to it exactly. Classic as
+ * shipped (2-cycle entry, no hold) sends the same text and bytes at its own cycles: the first test holds it to that.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +16,7 @@ import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
 import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { setAvr8Module, AVR_START_UP_S } from "../../src/sim/engine/arduino.js";
+import { classicClock, loadOn, retimedAvr8, stockAvr8 } from "./avr-manual-time.js";
 
 const FIXTURES = join(__dirname, "../sim/engine/__fixtures__");
 const hexOf = (name: string): string => readFileSync(join(FIXTURES, `${name}.hex`), "utf8");
@@ -60,7 +65,7 @@ function runTo(engines: Engine[], from: number, to: number, at?: (i: number) => 
 
 beforeAll(async () => {
   await initCore();
-  setAvr8Module(await import("avr8js"));
+  setAvr8Module(retimedAvr8);
 });
 
 const BOARDS: Board[] = ["arduino_uno", "arduino_nano"];
@@ -103,6 +108,17 @@ describe("MCU board serial and bus API on the core vs classic (W4AVR-24)", () =>
         expect(evCore[k]!.cycle).toBe(evClassic[k]!.cycle);
         expect(Math.abs(evCore[k]!.t - evClassic[k]!.t)).toBeLessThan(1e-12);
       }
+      // The manual's counts were in play (each UDRE and timer0 entry 2 cycles longer, and pending interrupts held after
+      // RETI), and classic as shipped prints the same bytes, in the same order, at its own (earlier) cycles.
+      const clock = classicClock(classic, "U1");
+      expect(clock.entries).toBeGreaterThan(500);
+      expect(clock.holds.length).toBeGreaterThan(0);
+      const stock = new SimEngine();
+      loadOn(stock, circuit, stockAvr8);
+      for (let i = 1; i <= LEAD + 3000; i++) stock.step(H);
+      const evStock = (stock.drainMcuBusEvents()["U1"] ?? []).filter((e) => e.bus === "uart");
+      expect(evStock.map((e) => (e.bus === "uart" ? e.value : -1)).slice(0, m)).toEqual(evCore.slice(0, m).map((e) => e.value));
+      expect(evStock.slice(0, m).some((e, k) => e.cycle !== evCore[k]!.cycle)).toBe(true);
     });
 
     it(`${kind}: an echo sketch fed with writeSerialInput answers at classic's times`, () => {

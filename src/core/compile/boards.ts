@@ -6,8 +6,12 @@
  * `[slotBase, pinFlags x L, flash words...]`: the hex parsed to the 16384
  * program words of the ATmega328P's flash (`parseIntelHex`, zero-filled;
  * classic's buffer is 32768 words, the upper half always zero).
- * Pins classic never stamps (`vin`, `3v3`, `aref`, `io_ref`, `reset`) are not
- * in the record; `gnd2` and `reset2` are net unions (graph.ts), not stamps.
+ * Pins classic never stamps (`vin`, `3v3`, `io_ref`) are not in the record;
+ * `gnd2` and `reset2` are net unions (graph.ts), not stamps. RESETAREF
+ * (release blockers 66 and 71): `aref` and `reset` follow the logic pins
+ * (`BOARD_CHIP_PINS`) when the component declares both; one left unwired is
+ * an open pin on the board's `gnd` node (the core stamps nothing on it), so
+ * a document that wires neither runs as before.
  *
  * The supply is existing records, no new solver physics (classic `stamp`,
  * case "arduino_uno"): with `usb_power` on, the Uno's USB branch is a
@@ -30,7 +34,7 @@
  */
 
 import { ARDUINO_IO_PINS, parseIntelHex } from "../../sim/engine/arduino.js";
-import { getMcuFirmware } from "../../sim/engine/mcu.js";
+import { getMcuBootloader, getMcuFirmware } from "../../sim/engine/mcu.js";
 import { bootromB1 } from "../../sim/engine/rp2040-bootrom.js";
 import { dhtAmbient } from "../../sim/engine/devices/dht.js";
 import { bmp280Ambient } from "../../sim/engine/devices/bmp280.js";
@@ -70,6 +74,9 @@ const BOARD_FLASH_WORDS = 16384;
 
 const DIGITAL = Array.from({ length: 14 }, (_, i) => `d${i}`);
 const ANALOG = Array.from({ length: 6 }, (_, i) => `a${i}`);
+
+/** RESETAREF: the ATmega328P's own pins after the logic pins, in record order (core/src/kinds.rs `BOARD_CHIP_PINS`). */
+export const BOARD_CHIP_PINS: readonly string[] = ["aref", "reset"];
 
 /** The board's logic pins in record order. */
 export function boardLogicPins(kind: string): string[] {
@@ -170,6 +177,14 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
     return;
   }
   words.length = Math.min(words.length, BOARD_FLASH_WORDS);
+  // RESETAREF2: the bootloader the host registered for the kind (`setMcuBootloader`, as the Pico's firmware), laid
+  // into the flash at its own load address (the boot section, where the reset vector finds it: core/src/mcu/avr/
+  // boot.rs `reset_vector_of`). None: the flash is the sketch alone and resets start it at word 0.
+  const flashWords = boardFlashWithBootloader(kind, words);
+  if (typeof flashWords === "string") {
+    ctx.reasons.add(`malformed:${component.id}:${flashWords}`);
+    return;
+  }
 
   if (drivesAnRcLine(ctx, component, logic)) {
     ctx.reasons.add(`topology:board-driven-rc-read:${component.id}`);
@@ -178,13 +193,21 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
 
   const v5 = boardPin(ctx, component, "5v");
   const gnd = boardPin(ctx, component, "gnd");
+  // RESETAREF: AREF and RESET when declared; an unwired one is open on `gnd`'s node (no node of its own).
+  const chip = BOARD_CHIP_PINS.every((id) => declared.has(id))
+    ? BOARD_CHIP_PINS.map((id) => {
+        const p = ctx.pin(kind, component.id, id);
+        return p.open ? { ...p, node: gnd.node } : p;
+      })
+    : [];
+  const resetWired = chip.length === 2 && !chip[1]!.open;
   ctx.addComponentDevice(component, {
     kindCode: CORE_KIND_CODES[kind as "arduino_uno" | "arduino_nano"],
     componentIndex,
-    pins: [v5, gnd, ...logic.map((id) => boardPin(ctx, component, id))],
+    pins: [v5, gnd, ...logic.map((id) => boardPin(ctx, component, id)), ...chip],
     params: [vcc, usb ? 1 : 0, idle],
     // The board publishes no digital slot in P2: the base is carried, unread.
-    blob: [ctx.digitalSlots.count, ...logic.map(() => 0), ...words],
+    blob: [ctx.digitalSlots.count, ...logic.map(() => 0), ...chip.map(() => 0), ...flashWords],
   });
   if (usb) {
     const m = ctx.built.internalNodes.get(component.id);
@@ -207,10 +230,47 @@ export function compileBoardKind(ctx: KindCompileContext, component: SimComponen
   } else if (kind === "arduino_uno") {
     ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.ptc_fuse, componentIndex, pins: [v5, v5], params: [...UNO_USB_PTC] });
   }
-  if (idle > 0) {
-    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / idle)] });
+  // SLEEP3: a program that can sleep (its flash holds the SLEEP opcode) has its awake chip's share of the idle current
+  // (ICC_ACTIVE_A, capped at the idle current) as the core's switched chip load (core/src/devices/ics.rs
+  // `chip_load_conductances`, the same rule), so the resistor carries the rest: regulator, USB chip, power LED.
+  // RESETAREF: a wired RESET switches the chip load too (the reset supply current while held), the same rule.
+  const rest = idle > 0 && (words.includes(SLEEP_OPCODE) || resetWired) ? idle - Math.min(ICC_ACTIVE_A, idle) : idle;
+  if (rest > 0) {
+    ctx.addComponentDevice(component, { kindCode: CORE_KIND_CODES.resistor, componentIndex, pins: [v5, gnd], params: [Math.max(0.01, vcc / rest)] });
   }
 }
+
+/**
+ * RESETAREF2: `sketch` (flash words) with the kind's registered bootloader image laid over it, each image word at its
+ * own address, the flash then running to the end of the image; the sketch alone with none registered. A string names
+ * why the pair cannot load: an image that is not Intel HEX, one reaching past the 16384 words, or a sketch with
+ * words where the image sits.
+ */
+function boardFlashWithBootloader(kind: string, sketch: number[]): number[] | string {
+  const image = getMcuBootloader(kind);
+  if (!image) return sketch;
+  let bytes: Uint8Array;
+  try {
+    bytes = parseIntelHex(new TextDecoder().decode(image));
+  } catch {
+    return "bootloader-hex";
+  }
+  const flash = [...sketch];
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    const w = bytes[i]! | (bytes[i + 1]! << 8);
+    if (w === 0) continue;
+    const at = i >> 1;
+    if (at >= BOARD_FLASH_WORDS) return "bootloader-past-flash";
+    if ((flash[at] ?? 0) !== 0) return "hex-in-boot-section";
+    while (flash.length < at) flash.push(0);
+    flash[at] = w;
+  }
+  return flash;
+}
+
+/** SLEEP3: core/src/mcu/avr/sleep.rs `SLEEP_OPCODE` and `ICC_ACTIVE_A` (Atmel-42735B Figure 34-2, 5.0 V at 16 MHz). */
+const SLEEP_OPCODE = 0x9588;
+const ICC_ACTIVE_A = 9.67e-3;
 
 /** The Pico's logic pins in record order (classic rp2040.ts `PIN_MAP`, core/src/kinds.rs `PICO_LOGIC_PINS`). */
 export const PICO_LOGIC_PINS: readonly string[] = [...Array.from({ length: 23 }, (_, i) => `gp${i}`), "gp25", "gp26", "gp27", "gp28"];

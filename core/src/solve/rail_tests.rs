@@ -2961,10 +2961,46 @@ type SubStep<'a> = (f64, f64, &'a [f64], &'a [(usize, f64)]);
 /// Committed step `c`'s solved sub-steps: the accepted pair's two half
 /// steps, or the one step.
 fn sub_steps(c: &stepped::ExactCommit) -> Vec<SubStep<'_>> {
+    // FLOATSRC5: an extrapolated TR-BDF2 pair's sub-steps are its fine
+    // pair's (the committed end is `fine + (fine - coarse) / 3`).
+    let (x, caps) = c.extrap.as_ref().map_or((&c.x[..], &c.caps[..]), |(x, caps, _)| (&x[..], &caps[..]));
     match &c.mid {
-        Some((tm, xm, cm)) => vec![(c.t0, *tm, &xm[..], &cm[..]), (*tm, c.t, &c.x[..], &c.caps[..])],
-        None => vec![(c.t0, c.t, &c.x[..], &c.caps[..])],
+        Some((tm, xm, cm)) => vec![(c.t0, *tm, &xm[..], &cm[..]), (*tm, c.t, x, caps)],
+        None => {
+            assert!(c.extrap.is_none(), "an extrapolated step is a pair");
+            vec![(c.t0, c.t, x, caps)]
+        }
     }
+}
+
+/// FLOATSRC5: an extrapolated TR-BDF2 pair's coarse step over the whole
+/// step: its end `(x, caps)`, from the committed end `e = f + (f - c) / 3`
+/// and the fine end `f` (`c = f - 3 (e - f)`), and its logged stage.
+type CoarseStep<'a> = (Vec<f64>, stepped::CapCurrents, &'a (f64, Vec<f64>, stepped::CapCurrents));
+fn coarse_of(c: &stepped::ExactCommit) -> Option<CoarseStep<'_>> {
+    c.extrap.as_ref().map(|(xf, capsf, stage)| {
+        let x = xf.iter().zip(&c.x).map(|(f, e)| f - 3.0 * (e - f)).collect();
+        let caps = capsf.iter().zip(&c.caps).map(|(&(d, f), &(d2, e))| {
+            assert_eq!(d, d2, "the same capacitors");
+            (d, f - 3.0 * (e - f))
+        });
+        (x, caps.collect(), stage)
+    })
+}
+
+/// FLOATSRC5: the Richardson combination an extrapolated TR-BDF2 pair
+/// commits, `q_f + (q_f - q_c) / 3`, of a quantity's quadrature over its
+/// fine pair `q_f` and over its coarse TR-BDF2 step, `q_c = k (gamma h /
+/// 2) (f_0 + f_g) + h_2 f_1` (`f_0` the step's start value, `f_g` and `f_1`
+/// at its stage and end); `q_f` itself elsewhere.
+fn extrapolated(c: &stepped::ExactCommit, q_f: f64, f_0: f64, f: &mut dyn FnMut(&[f64], &[(usize, f64)], f64) -> f64) -> f64 {
+    let Some((x, caps, (tg, xg, capsg))) = coarse_of(c) else { return q_f };
+    let h = c.t - c.t0;
+    let g = 2.0 - 2f64.sqrt();
+    let kk = 1.0 / (g * (2.0 - g));
+    close(*tg, c.t0 + g * h, 1e-15 * c.t, "the coarse stage ends at gamma h");
+    let q_c = kk * (g * h / 2.0) * (f_0 + f(xg, capsg, *tg)) + h * (1.0 - g) / (2.0 - g) * f(&x, &caps, c.t);
+    q_f + (q_f - q_c) / 3.0
 }
 
 /// What [`assert_each_step_charged_at_its_committed_current`] counted.
@@ -3017,6 +3053,7 @@ fn assert_each_step_charged_at_its_committed_current(rig: &Rig, p: &Program, at:
         assert_eq!(c.t0, t0, "{what}: step {k} starts where the last ended");
         let mut want = 0.0;
         let mut scale = 0.0;
+        let i_start = last;
         let subs = sub_steps(c);
         assert_eq!(c.stages.len(), subs.len(), "{what}: step {k} logs a stage slot per sub-step");
         for ((s0, s1, x, caps), stage) in subs.into_iter().zip(&c.stages) {
@@ -3050,6 +3087,18 @@ fn assert_each_step_charged_at_its_committed_current(rig: &Rig, p: &Program, at:
             if s1 == c.t {
                 end_rule += i * (c.t - c.t0);
             }
+        }
+        if c.extrap.is_some() {
+            let current = |x: &[f64], caps: &[(usize, f64)], at: f64| {
+                let (kcl, norton) = source_current_at(rig, p, x, caps, &c.stamp);
+                let norton = norton.unwrap_or_else(|| panic!("{what}: step {k}: an extrapolated step is a Norton cell's"));
+                close(kcl, norton, 1e-9 * kcl.abs() + 1e-12, &format!("{what}: step {k}, the rail's KCL against the Norton branch current at {at} (extrapolated pair)"));
+                scale += norton.abs() * (c.t - c.t0);
+                norton
+            };
+            let mut current = current;
+            want = extrapolated(c, want, i_start.expect("an extrapolated step is never the first"), &mut current);
+            last = Some(current(&c.x, &c.caps, c.t));
         }
         close(bill, want, 1e-9 * scale + 1e-12 * (c.t - c.t0), &format!("{what}: step {k} at {t}, the charge"));
         state = model.advance(&state, bill).state;
@@ -3248,6 +3297,7 @@ fn draining_rail_cap_reference(p: &Program, commits: &[stepped::ExactCommit]) ->
         let ends: Vec<f64> = step.mid.iter().map(|m| m.0).chain([step.t]).collect();
         assert_eq!(step.stages.len(), ends.len(), "step {n}: a stage slot per sub-step");
         let (mut s0, mut q, mut u) = (step.t0, 0.0, 0.0);
+        let start = (vc, ic, draw0);
         for (j, s1) in ends.into_iter().enumerate() {
             let h = s1 - s0;
             let trbdf2 = n > 0 && h > 2.01 * stepped::H_MIN;
@@ -3272,6 +3322,28 @@ fn draining_rail_cap_reference(p: &Program, commits: &[stepped::ExactCommit]) ->
             vc = u;
             draw0 = draw;
             s0 = s1;
+        }
+        // FLOATSRC5: an extrapolated TR-BDF2 pair (a Norton cell's) commits
+        // `fine + (fine - coarse) / 3` of the rail, the capacitor's voltage
+        // and current, and the charge, the coarse step one TR-BDF2 step over
+        // the whole step from its start.
+        if step.extrap.is_some() {
+            assert!(r > 0.0 && step.mid.is_some(), "step {n}: an extrapolated step is a Norton cell's pair");
+            let (vc_0, ic_0, draw_0) = start;
+            let h = step.t - step.t0;
+            let gc_g = 2.0 * c / (g * h);
+            let (u_g, draw_g) = node(e, r, gc_g, gc_g * vc_0 + ic_0);
+            let vh = kk * u_g - mm * vc_0;
+            let h_2 = h * (1.0 - g) / (2.0 - g);
+            let gc = c / h_2;
+            let (u_c, _) = node(e, r, gc, gc * vh);
+            let ic_c = gc * (u_c - vh);
+            let q_c = kk * (g * h / 2.0) * (draw_0 + draw_g) + h_2 * (e - u_c) / r;
+            u += (u - u_c) / 3.0;
+            ic += (ic - ic_c) / 3.0;
+            q += (q - q_c) / 3.0;
+            vc = u;
+            draw0 = (e - u) / r;
         }
         state = model.advance(&state, q).state;
         out.push(DrainStep { t: step.t, e, r, u, draw: draw0, state });
@@ -3592,15 +3664,20 @@ fn exact_mode_bills_conserve_charge_with_the_integrator() {
                     let kk = 1.0 / (g * (2.0 - g));
                     let (mut shunt, mut v0) = (0.0, 0.0);
                     for c in &rig.s().stepped.exact_commit_log {
+                        let (v_start, mut q_f) = (v0, 0.0);
                         for ((s0, s1, x, _), stage) in sub_steps(c).into_iter().zip(&c.stages) {
                             let hs = s1 - s0;
-                            shunt += static_part::NODE_RSHUNT_G
+                            q_f += static_part::NODE_RSHUNT_G
                                 * match stage {
                                     Some((_, xg, _)) => kk * (g * hs / 2.0) * (v0 + both(xg)) + hs * (1.0 - g) / (2.0 - g) * both(x),
                                     None => both(x) * hs,
                                 };
                             v0 = both(x);
                         }
+                        // FLOATSRC5: an extrapolated pair's leak is the same
+                        // combination of its fine pair's and coarse step's.
+                        shunt += extrapolated(c, q_f, static_part::NODE_RSHUNT_G * v_start, &mut |x, _, _| static_part::NODE_RSHUNT_G * both(x));
+                        v0 = both(&c.x);
                     }
                     let held = c * rig.v(1) + c * rig.v(2) + shunt;
                     let q = rig.state(0)[4];
@@ -4041,21 +4118,27 @@ fn hub_classification_declines_what_rails_point_1_declines() {
     // `neg` on a node joined to the datum only through a resistor.
     let m = declines(vec![battery(0, 1, 2, 5.0, 1.0), resistor(1, 1, 2, 100.0), resistor(2, 2, 0, 100.0)], 3);
     assert!(m.contains("return is not fixed at 0 V"), "{m}");
-    // A voltage_source stacked on the rail.
-    // A voltage_source stacked on the rail: the rail is not fixed, so the
-    // propagation never reaches the source, which is floating.
-    let m = declines(vec![battery(0, 1, 0, 5.0, 1.0), source(1, 2, 1, 1.0), resistor(2, 2, 0, 100.0)], 3);
-    assert!(m.contains("floating"), "{m}");
+    // A voltage_source stacked on the rail: the propagation never reaches it,
+    // and since FLOATSRC2 it is carried by its branch unknown (the hub exact):
+    // closed form I = (5 + 1)/(100 + 1), V(1) = 5 - I, V(2) = 100 I.
+    let rig = Rig::load(&program(3, vec![battery(0, 1, 0, 5.0, 1.0), source(1, 2, 1, 1.0), resistor(2, 2, 0, 100.0)])).unwrap();
+    let i = 6.0 / 101.0;
+    for (node, want) in [(1, 5.0 - i), (2, 100.0 * i)] {
+        assert!((rig.v(node) - want).abs() <= 100e-6 + 1e-3 * want.abs(), "stacked source: V({node}) {} vs {want}", rig.v(node));
+    }
     // A battery in parallel with a voltage_source.
     let m = declines(vec![battery(0, 1, 0, 5.0, 1.0), source(1, 1, 0, 5.0), resistor(2, 1, 0, 100.0)], 2);
     assert!(m.contains("fixed by an ideal source"), "{m}");
     // A clock (an ideal waveform source) on the rail.
     let m = declines(vec![battery(0, 1, 0, 5.0, 1.0), clock(1, 1, 0, 1000.0, 0.5, 0), resistor(2, 1, 0, 100.0)], 2);
     assert!(m.contains("fixed by an ideal source"), "{m}");
-    // An ideal source joined to the datum only through resistors is still
-    // floating (Q-O39; the anchor covers only isolated sections).
-    let m = declines(vec![source(0, 1, 2, 5.0), resistor(1, 1, 0, 100.0), resistor(2, 2, 0, 100.0)], 3);
-    assert!(m.contains("floating"), "{m}");
+    // An ideal source joined to the datum only through resistors floats
+    // (Q-O39; the anchor covers only isolated sections) and since FLOATSRC2
+    // is carried: the loop's 25 mA puts V(1) = 2.5 V, V(2) = -2.5 V.
+    let rig = Rig::load(&program(3, vec![source(0, 1, 2, 5.0), resistor(1, 1, 0, 100.0), resistor(2, 2, 0, 100.0)])).unwrap();
+    for (node, want) in [(1, 2.5), (2, -2.5)] {
+        assert!((rig.v(node) - want).abs() <= 100e-6 + 1e-3 * want.abs(), "floating source: V({node}) {} vs {want}", rig.v(node));
+    }
     // {5 V, 0.9 ohm} with 1000 uF across it: r C_rail = 0.9 ms (F4's
     // bat-reservoir-declined until ruling R124 retired `RAIL_TAU_MAX`). It
     // loads now, at any time constant, its rail capacitors a state of the hub
@@ -4392,6 +4475,8 @@ fn a_resolved_ramp_is_a_linear_boundary_with_stepped_readers_and_an_exact_crossi
         p.options.force_stepped = true;
         p
     };
+    // Pins the stepper's BE/trapezoid recursion; the exact step on this RC is checked against `exact` below.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     let rig = Rig::load(&stepped(devices())).unwrap();
     let p = rig.s().local_index[2].unwrap().0;
     assert_eq!(rig.s().partition_kinds[p], PartitionKind::Stepped, "a stepped partition reading a resolved ramp");
@@ -4462,6 +4547,37 @@ fn a_resolved_ramp_is_a_linear_boundary_with_stepped_readers_and_an_exact_crossi
     eprintln!("ramp RC: {checked} single steps, worst against the recursion {worst_be:.3e}, against the exact continuous response {worst_exact:.3e}; steps {}", e.stat(10));
     e.advance(5.6e-3).unwrap();
     assert_eq!(e.digital_slots()[0], 0.0, "the slot back at 0 past the fall's midpoint");
+    // EXACT-R2B: the same RC on the exact step (EXACT-R2 round 1), cut at the
+    // ramp's corners (`linexp::ramp_reach`), is the continuous response at
+    // every instant, and the gate's fall is where it was. The response here
+    // carries the node shunt `g` (`NODE_RSHUNT_G`, 1e-12 S: a = (1 + g R) / tau),
+    // which moves it by up to 5 g R = 5e-9 V from `exact`.
+    let (g, tau) = (crate::solve::static_part::NODE_RSHUNT_G, 1e-3);
+    let a = (1.0 + g * 1000.0) / tau;
+    let v_top = 5.0 / (tau * a);
+    let v_corner = (5000.0 / (tau * a)) * (1e-3 - 1.0 / a + (-a * 1e-3).exp() / a);
+    let exact = |t: f64| if t <= 1e-3 { (5000.0 / (tau * a)) * (t - 1.0 / a + (-a * t).exp() / a) } else { v_top + (v_corner - v_top) * (-a * (t - 1e-3)).exp() };
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(false));
+    let mut e = Engine::load(&stepped(devices())).unwrap();
+    let (mut fall_exact, mut worst, mut instants) = (None, 0.0f64, 0u32);
+    loop {
+        let t = e.next_event_time();
+        if t > 3e-3 {
+            break;
+        }
+        e.advance(t).unwrap();
+        close(e.voltages()[1], pulse_voltage(t), 1e-12, &format!("the node at {t:e}"));
+        // At a corner the published node is the restart's 1 ps backward Euler seed from the step's value, as above.
+        let want = if [1e-3, 5e-3, 6e-3].contains(&t) { exact(t) + (1e-12 / tau) * (pulse_voltage(t) - exact(t)) } else { exact(t) };
+        worst = worst.max((e.voltages()[2] - want).abs());
+        instants += 1;
+        if fall_exact.is_none() && e.digital_slots()[1] == 0.0 {
+            fall_exact = Some(t);
+        }
+    }
+    eprintln!("ramp RC exact step: {instants} instants, worst against the exact continuous response {worst:.3e}; steps {}", e.stat(10));
+    assert!(worst < 1e-11, "the exact step against the continuous response: {worst:e}");
+    close(fall_exact.expect("1y fell on the ramp"), t_cross + 10e-9, 1e-15, "1y falls a delay after the exact crossing, on the exact step too");
     // A capacitor straight across the ramp node loads (RAMP6's port, R178):
     // it carries C s over the 5000 V/s rise and nothing on the flat top.
     let mut d = devices();
@@ -18295,9 +18411,15 @@ fn with_a_clock_only_the_floor_governs_and_without_one_the_scaled_cap_declines_d
     // 2 ms: without a clock the host step declines -7 at exactly the cap, on
     // every run; with one (no cap, only the floor) it completes. At 100 pF,
     // about 16,500 events, both complete.
-    let run = |capacitance: f64, clock: bool| {
+    // EDGELOAD3 (release blocker 37): the cap is checked between instants
+    // (kernel.rs advance_loop), so the decline lands at the first instant
+    // boundary at or past it: exactly 100,000 only when an instant ends there.
+    // Before the edge-at-load ruling the 74HC74's phantom clock edge at load
+    // (the 74HC14's output starts high) put a boundary at 100,000; without it
+    // the boundary is at 100,001. Asserted as the rule, not as either count.
+    let run_capped = |capacitance: f64, clock: bool, cap: u64| {
         let mut rig = Rig::load(&fixture_26(capacitance)).unwrap();
-        rig.k.event_cap = 100_000;
+        rig.k.event_cap = cap;
         let start = rig.k.stats().events_processed;
         let result = if clock {
             let mut now = 0.0;
@@ -18317,13 +18439,20 @@ fn with_a_clock_only_the_floor_governs_and_without_one_the_scaled_cap_declines_d
         };
         (result, rig.k.stats().events_processed - start, rig.k.time())
     };
+    let run = |capacitance: f64, clock: bool| run_capped(capacitance, clock, 100_000);
     let (r, events, t) = run(100e-12, false);
     assert!(r.is_ok() && t == 2e-3 && events < 100_000, "100 pF, no clock: {r:?} at {t} after {events} events");
     assert!(run(100e-12, true).0.is_ok(), "100 pF with a clock");
     let (r, events, t) = run(10e-12, true);
     assert!(r.is_ok() && events > 100_000, "10 pF with a clock: {r:?} after {events} events");
     let first = run(10e-12, false);
-    assert!(matches!(&first.0, Err(KernelError::NoProgress { message, .. }) if message.contains("took 100000 events")), "{:?}", first.0);
+    let taken = first.1;
+    assert!(matches!(&first.0, Err(KernelError::NoProgress { message, .. }) if message.contains(&format!("took {taken} events"))), "{:?}", first.0);
+    assert!((100_000..100_016).contains(&taken), "the decline at the first instant boundary at or past the cap: {taken}");
+    for cap in 100_000..=taken {
+        let capped = run_capped(10e-12, false, cap);
+        assert_eq!((capped.1, capped.2.to_bits()), (taken, first.2.to_bits()), "cap {cap}: no instant boundary between the cap and {taken}");
+    }
     let second = run(10e-12, false);
     assert_eq!((first.1, first.2.to_bits()), (second.1, second.2.to_bits()), "the same decline on every run");
     let _ = t;
@@ -18509,18 +18638,16 @@ fn fixture_38() -> Program {
 }
 
 #[test]
-// R96's open item, still open: TR-BDF2 brings the current from 326 to 16 W0
-// at 3 ms, not yet within this 5 W0. An expected failure, so the gate stays
-// green while the gap is recorded; when it passes, `should_panic` fails the
-// gate, and this attribute comes off with the item.
-#[should_panic(expected = "off the closed form")]
 fn a_backward_euler_supply_partition_keeps_its_capacitor_current_to_the_closed_form() {
-    // R96's open item. Fixture 38's supply partition steps by backward Euler
-    // (it holds the 74HC14's free supply); the chip draws nothing from it, so
-    // it is a plain RC: v = 5 (1 - exp(-t / tau)), the current through the
-    // 5 kohm and the 100 nF both 1 mA exp(-t / tau), tau = 0.5 ms. Its
-    // step-doubling bounds the voltage to W0 per step but never the current,
-    // a small decaying difference: 323 W0 off at 3 ms (218 before INT-ACC).
+    // R96's item, closed by EXACT-R1. Fixture 38's supply partition holds the
+    // 74HC14's free supply, so it is iterated and never takes the trapezoid;
+    // the chip draws nothing from it, so it is a plain RC: v = 5 (1 - exp(-t
+    // / tau)), the current through the 5 kohm and the 100 nF both 1 mA
+    // exp(-t / tau), tau = 0.5 ms. Under backward Euler its step-doubling
+    // bounded the voltage to W0 per step but never the current: 323 W0 off at
+    // 3 ms (218 before INT-ACC); the plain TR-BDF2 pair took it to 16 W0.
+    // EXACT-R1 (ruling 53, route (i)) gives it the junction partition's
+    // extrapolated TR-BDF2 step: 0.11 W0 at worst, held here to W0.
     let p = fixture_38();
     let mut rig = Rig::load(&p).unwrap();
     let tau = 5e-4;
@@ -18534,8 +18661,41 @@ fn a_backward_euler_supply_partition_keeps_its_capacitor_current_to_the_closed_f
     }
     eprintln!("fixture 38's supply, W0 off the closed form (t, v, rf, cd): {off:.2?}; {} steps", rig.s().stepped_steps());
     for &(t, v, rf, cd) in &off {
-        assert!(v <= 1.0 && rf <= 5.0 && cd <= 5.0, "at {t} s: the supply {v:.2} W0, rf {rf:.1} W0, cd {cd:.1} W0 off the closed form (all: {off:.2?})");
+        assert!(v <= 1.0 && rf <= 1.0 && cd <= 1.0, "at {t} s: the supply {v:.2} W0, rf {rf:.1} W0, cd {cd:.1} W0 off the closed form (all: {off:.2?})");
     }
+}
+
+#[test]
+fn a_free_supply_partitions_unmoved_iterations_cost_no_solve_and_change_no_bit() {
+    // PICOADC (blocker 72). Fixture 38's supply partition is iterated only for
+    // the 74HC14's power on its free supply, and polished since EXACT-R1
+    // (6179a502): every polish restamped and solved a system whose bits were
+    // the last iteration's. Newton now takes such an iteration as it stands
+    // where the chip's power is unmoved to the bit. References: the same run
+    // with every iteration solved in full (each voltage, current and the
+    // Newton iteration count to the bit), and the RC's closed form (the
+    // supply v = 5 (1 - exp(-t / tau)), tau = 0.5 ms, within W0).
+    let run = |full: bool| {
+        let _off = full.then(newton::hooks::reuse_off);
+        let before = newton::hooks::reused();
+        let mut rig = Rig::load(&fixture_38()).unwrap();
+        let mut frames = Vec::new();
+        for k in 1..=60 {
+            rig.advance(k as f64 * 1e-4).unwrap();
+            frames.push((rig.s().voltages().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), rig.s().currents().iter().map(|i| i.to_bits()).collect::<Vec<_>>()));
+        }
+        let t = 6e-3;
+        let off = (rig.v(2) - 5.0 * (1.0 - (-t / 5e-4f64).exp())).abs() / (1e-4 + 1e-3 * 5.0);
+        (frames, rig.s().newton_iterations(), newton::hooks::reused() - before, off)
+    };
+    let (full, full_iters, full_reused, full_off) = run(true);
+    let (fast, fast_iters, fast_reused, fast_off) = run(false);
+    eprintln!("fixture 38: {full_iters} Newton iterations, {fast_reused} taken as they stood; supply {fast_off:.3} W0 off the closed form at 6 ms");
+    assert_eq!(full_reused, 0, "the full run reused an iteration");
+    assert!(fast_reused > 0, "no iteration was taken as it stood");
+    assert_eq!(full_iters.to_bits(), fast_iters.to_bits(), "the Newton iteration count moved");
+    assert!(full == fast, "a voltage or current moved");
+    assert!(full_off <= 1.0 && fast_off <= 1.0, "the supply {fast_off:.2} W0 off the closed form");
 }
 
 #[test]
@@ -21990,5 +22150,41 @@ fn a_stepped_hub_partitions_charge_reaches_the_cells_soc() {
         eprintln!("{name} stops: worst balance {worst_bal:.3e} SoC, worst {worst_w0:.4} W0");
         assert!(worst_bal <= bal_max, "{name} stops: the cell drains what it delivers: {worst_bal:e} SoC");
         assert!(worst_w0 <= w0_max, "{name} stops: SoC within {w0_max} W0 of the ODE: {worst_w0} W0");
+    }
+}
+
+#[test]
+fn exact_modes_extrapolated_cell_pair_steps_no_more_than_the_plain_pair() {
+    // FLOATSRC5: exact mode's cell partition extrapolates its TR-BDF2 pair
+    // (FLOATSRC4 item 2) and compares it as its own pair is compared, a
+    // backward Euler run's. Held to the trapezoid's series-current check
+    // instead, its capacitors' currents settling toward 0 failed
+    // `ABS_CURRENT` and the steps collapsed: the X555 drain board (5 V, 0.9
+    // ohm cell into 100 nF and 100 ohm) stepped 896985 times to 50 ms at 1
+    // ms stops against 165 unextrapolated. Here a cell (r 0.9) charging 10
+    // uF through 500 ohm (tau 5 ms) to 40 tau at 1 ms stops, and the drain
+    // board (stiff: its steps stay plain past the guard). Reference: the
+    // same engine with the extrapolation off (`NO_EXTRAP`), and the RC's
+    // closed form for the capacitor at the end.
+    let cases = [("rc", program(3, vec![battery(0, 1, 0, 5.0, 0.9), resistor(1, 1, 2, 500.0), capacitor(2, 2, 0, 1e-5, 0.0)])), ("drain", draining_rail_cap(0.9, 1e-7, 0))];
+    for (name, p) in cases {
+        let p = if name == "rc" { exact(p) } else { p };
+        let run = |no_extrap: bool| {
+            stepped::NO_EXTRAP.with(|f| f.set(no_extrap));
+            let mut rig = Rig::load(&p).unwrap();
+            (1..=200).for_each(|k| rig.advance(k as f64 * 1e-3).unwrap());
+            stepped::NO_EXTRAP.with(|f| f.set(false));
+            let extrapolated = rig.s().stepped.exact_commit_log.iter().filter(|c| c.extrap.is_some()).count();
+            (rig.s().stepped_steps(), extrapolated, rig.v(if name == "rc" { 2 } else { 1 }))
+        };
+        let ((steps, extrapolated, v), (plain, none, _)) = (run(false), run(true));
+        eprintln!("FLOATSRC5 {name}: {steps} steps ({extrapolated} extrapolated) against {plain} plain; node 2 {v:.12}");
+        assert_eq!(none, 0, "{name}: the reference extrapolates nothing");
+        assert!(steps <= plain, "{name}: {steps} steps extrapolated against {plain} plain");
+        if name == "rc" {
+            assert!(extrapolated * 2 > steps as usize, "rc: not vacuous, most steps are extrapolated pairs ({extrapolated} of {steps})");
+            let want = 5.0 * (1.0 - (-0.2 / (500.9 * 1e-5f64)).exp());
+            close(v, want, 1e-4 + 1e-3 * want, "rc: the capacitor at 40 tau against its closed form");
+        }
     }
 }

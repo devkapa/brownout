@@ -59,6 +59,10 @@ pub struct Usart {
     /// with `tx`, so a run-ahead board hands out only the bytes whose time
     /// has come (`BoardHost::serial_take`).
     pub tx_cycles: VecDeque<u64>,
+    /// RESETAREF4 item 3: the cycle each byte's frame ends, in step with
+    /// `tx`: its start plus the frame the baud rate made when it went out
+    /// (`usart_cycles_per_char` then), so a hold judges it by its own frame.
+    pub tx_ends: VecDeque<u64>,
     pub tx_capacity: usize,
     /// Bytes `tx` dropped, oldest first, since the board was built.
     pub tx_dropped: u64,
@@ -111,6 +115,22 @@ pub struct Usart {
 }
 
 impl Usart {
+    /// SLEEP1: a watchdog reset's new USART takes the old one's output and
+    /// the bytes typed but not yet received (`AvrBoard::watchdog_reset`):
+    /// the host reads them by count, and a reset does not unsend a byte.
+    pub fn carry_logs(&mut self, old: &mut Usart) {
+        std::mem::swap(&mut self.tx, &mut old.tx);
+        std::mem::swap(&mut self.tx_cycles, &mut old.tx_cycles);
+        std::mem::swap(&mut self.tx_ends, &mut old.tx_ends);
+        std::mem::swap(&mut self.rx_queue, &mut old.rx_queue);
+        std::mem::swap(&mut self.lines, &mut old.lines);
+        std::mem::swap(&mut self.line_buffer, &mut old.line_buffer);
+        self.tx_dropped = old.tx_dropped;
+        self.tx_count = old.tx_count;
+        self.tx_hash = old.tx_hash;
+        self.lines_dropped = old.lines_dropped;
+    }
+
     pub fn new(freq_hz: u32) -> Usart {
         let irq = |address: u8, flag_mask: u8, enable_mask: u8, constant: bool| Interrupt {
             address,
@@ -127,6 +147,7 @@ impl Usart {
             rx_byte: 0,
             tx: VecDeque::new(),
             tx_cycles: VecDeque::new(),
+            tx_ends: VecDeque::new(),
             tx_capacity: SERIAL_OUTPUT_CAPACITY,
             tx_dropped: 0,
             tx_count: 0,
@@ -294,6 +315,7 @@ impl Cpu {
         match self.p.usart.as_mut() {
             Some(u) => {
                 u.tx_cycles.clear();
+                u.tx_ends.clear();
                 std::mem::take(&mut u.tx).into()
             }
             None => Vec::new(),
@@ -546,10 +568,12 @@ impl Cpu {
             if u.tx.len() == u.tx_capacity {
                 u.tx.pop_front();
                 u.tx_cycles.pop_front();
+                u.tx_ends.pop_front();
                 u.tx_dropped += 1;
             }
             u.tx.push_back(value);
             u.tx_cycles.push_back(cycle);
+            u.tx_ends.push_back(cycle + cycles.max(0) as u64);
         }
         u.tx_count += 1;
         u.tx_hash = (u.tx_hash ^ value as u32).wrapping_mul(0x01000193);
@@ -580,6 +604,7 @@ impl crate::snapshot::HeapBytes for Usart {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.rx_byte, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_cycles, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_ends, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_capacity, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_dropped, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.tx_count, w); }

@@ -45,19 +45,26 @@ export function pollCircuit(mode: Mode, input: Input, d2Tie = false): SimCircuit
 export const POLL_T = AVR_START_UP_S + 0.06;
 export const FRAMES: [string, number][] = [["1 ms", 1e-3], ["1/60 s", 1 / 60], ["whole run", POLL_T]];
 
-/** Runs the board over POLL_T in frames of `frame`: its serial report, D12's rise and the engine's stat counters. */
-export function runPoll(c: SimCircuit, frame: number, T = POLL_T): { serial: string; marker: number; stats: number[] } {
+/**
+ * Runs the board over POLL_T in frames of `frame`: its serial report, D12's rise, the engine's stat counters and
+ * (AVCC1) the board's AVCC, its 5 V above its GND, as the lowest and highest any frame showed.
+ */
+export function runPoll(c: SimCircuit, frame: number, T = POLL_T): { serial: string; marker: number; stats: number[]; avcc: [number, number] } {
   const e = new CoreEngine();
   e.load(c);
   e.enableTrace(true);
   e.clearTrace();
   let serial = "";
+  let avcc: [number, number] = [Infinity, -Infinity];
   for (let t = 0; t < T - 1e-12; ) {
     e.advance((t = Math.min(T, t + frame)));
     serial += e.drainSerialOutput().U1 ?? "";
+    const v = e.getNetV();
+    const rail = v[e.getNetIdForPin("U1", "5v")!]! - v[e.getNetIdForPin("U1", "gnd")!]!;
+    avcc = [Math.min(avcc[0], rail), Math.max(avcc[1], rail)];
   }
   const marker = e.readTrace().find((x) => x.key === "g/1y" && x.value === 0)?.t ?? NaN;
   const h = (e as unknown as { _handle: number })._handle;
   const stats = coreCall((x) => [4, 8, 10, 12].map((i) => x.bo_engine_stat(h, i)));
-  return { serial, marker, stats };
+  return { serial, marker, stats, avcc };
 }

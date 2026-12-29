@@ -569,6 +569,31 @@ fn a_reload_seeded_from_a_carry_runs_the_digital_side_on_unchanged() {
 }
 
 #[test]
+fn a_reload_5_ns_after_any_clock_rise_keeps_every_transition_in_flight() {
+    // EDGELOAD2: 5 ns after each rise, every clocked IC has a transition in
+    // flight (the 189's four outputs leave Hi-Z 20 ns after `/we` rises).
+    // The reload's first settle pass read the counter's outputs off unsolved
+    // nodes (all zero) and re-timed a carried transition whose level there
+    // differed: at b674230d, six of these eight instants differed (the
+    // reference is the unchanged run itself). Carried ICs now sit out that
+    // pass (`Kernel::settle_carried`).
+    let p = counting_board();
+    for k in 1..=8 {
+        let t = k as f64 * 1e-3 + 5e-9;
+        let mut e = Engine::load(&p).unwrap();
+        e.advance(t).unwrap();
+        let buf = take(&mut e);
+        let mut seeded = reload(&p, &buf, t);
+        assert_eq!(bits_of(&take(&mut seeded), &[carry::FAMILY_IC]), bits_of(&buf, &[carry::FAMILY_IC]), "t = {t}: the IC records");
+        for dt in [1e-8, 3e-8, 1e-6] {
+            e.advance(t + dt).unwrap();
+            seeded.advance(t + dt).unwrap();
+            assert_eq!(digital_bits(&seeded), digital_bits(&e), "t = {t} + {dt}: the slots");
+        }
+    }
+}
+
+#[test]
 fn an_eeprom_carried_onto_another_image_starts_afresh() {
     let p = counting_board();
     let mut e = Engine::load(&p).unwrap();

@@ -111,7 +111,13 @@ mod joint_rail_tests;
 #[cfg(test)]
 mod signal_gen_tests;
 #[cfg(test)]
+mod floatsrc_tests;
+#[cfg(test)]
+mod floatsrc_f8_tests;
+#[cfg(test)]
 mod capf_tests;
+#[cfg(test)]
+mod census_tests;
 #[cfg(test)]
 mod slow_tests;
 #[cfg(test)]
@@ -148,6 +154,8 @@ mod coalesce_tests;
 mod coalesce_kinds_tests;
 #[cfg(test)]
 mod coalesce_ic_tests;
+#[cfg(test)]
+mod bandq_tests;
 #[cfg(test)]
 mod rpfix_tests;
 #[cfg(test)]
@@ -283,6 +291,29 @@ pub trait PartitionSolver {
     /// published state, does that work here. Default: nothing owed.
     fn prepare_readout(&mut self) {}
 
+    /// BANDQ1 (release blocker 51, ruling (b)): brings the readings to the
+    /// reading instant `now` (the engine's time), after
+    /// [`Self::prepare_readout`]. A solver whose readings are not its
+    /// working arrays (a cell rail read on its line between solves) builds
+    /// them here. Default: the working arrays are the readings.
+    fn build_readout(&mut self, _now: f64) {}
+
+    /// The node voltages as read at the last [`Self::build_readout`]
+    /// (`bo_engine_node_voltages`), which the kernel never evaluates on.
+    fn readout_voltages(&self) -> &[f64] {
+        self.voltages()
+    }
+
+    /// The device currents as read, beside [`Self::readout_voltages`].
+    fn readout_currents(&self) -> &[f64] {
+        self.currents()
+    }
+
+    /// The channel slots as read, beside [`Self::readout_voltages`].
+    fn readout_channels(&self) -> &[f64] {
+        self.channels()
+    }
+
     /// Owned copies of every array [`Self::resolve_dirty`] can mutate —
     /// today exactly `voltages()` and `currents()`, the only two this trait
     /// exposes at all. `Kernel::advance` takes one of these before each
@@ -355,6 +386,13 @@ pub trait PartitionSolver {
     /// INT-ACC (R81): how many times a trapezoidal stepped partition fell
     /// back to backward Euler on a ring (stat `27`).
     fn trap_fallbacks(&self) -> f64 {
+        0.0
+    }
+
+    /// EXACT-R0: stat `30 + k` (core/README.md, "Stat indices"; the paths
+    /// and decline reasons of `stepped::census`). Default `0.0`: only a
+    /// solver with partitions reports anything else.
+    fn census_stat(&self, _k: u32) -> f64 {
         0.0
     }
 
@@ -1043,6 +1081,22 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
         (**self).prepare_readout()
     }
 
+    fn build_readout(&mut self, now: f64) {
+        (**self).build_readout(now)
+    }
+
+    fn readout_voltages(&self) -> &[f64] {
+        (**self).readout_voltages()
+    }
+
+    fn readout_currents(&self) -> &[f64] {
+        (**self).readout_currents()
+    }
+
+    fn readout_channels(&self) -> &[f64] {
+        (**self).readout_channels()
+    }
+
     fn channels(&self) -> &[f64] {
         (**self).channels()
     }
@@ -1069,6 +1123,10 @@ impl PartitionSolver for Box<dyn PartitionSolver> {
 
     fn trap_fallbacks(&self) -> f64 {
         (**self).trap_fallbacks()
+    }
+
+    fn census_stat(&self, k: u32) -> f64 {
+        (**self).census_stat(k)
     }
 
     fn charge_kcl_approximate(&self) -> f64 {
@@ -2960,6 +3018,39 @@ pub(crate) fn stamp_ics_into_dyn(
     ic_elements(now, drivers, ics, node_owner, bnd, p_idx, x, |pa, pb, g, ieq| stamp_two_terminal(size, a, b, pa, pb, g, ieq, bnd));
 }
 
+/// True when every IC power [`ic_elements`] reads takes the same bits about
+/// `xa` as about `xb` (PICOADC, blocker 72): the only way its stamp moves with
+/// the iterate, so [`stamp_ics_into_dyn`] then fills the same bits about both.
+/// An IC with neither supply node free in `p_idx` reads its power from the
+/// boundary alone and is passed over; the rest are judged exactly as
+/// `ic_elements` reads them (the verdict, the supply, the drive weight and
+/// the thresholds, field by field to the bit). Superset of the ICs it stamps
+/// (it does not ask `touches`), so it can only answer false more often.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ic_powers_unmoved(ics: &[(usize, digital::IcRecord)], node_owner: &HashMap<usize, (usize, usize)>, bnd: &Bnd, p_idx: usize, xa: &[f64], xb: &[f64]) -> bool {
+    ics.iter().all(|(device_index, ic)| {
+        let vcc_pin = owner_pin(node_owner, p_idx, ic.vcc.node);
+        let gnd_pin = owner_pin(node_owner, p_idx, ic.gnd.node);
+        if vcc_pin.local.is_none() && gnd_pin.local.is_none() {
+            return true;
+        }
+        let at = |x: &[f64]| {
+            let mut power = digital::power::ic_power(ic, pin_voltage(&vcc_pin, x, bnd), pin_voltage(&gnd_pin, x, bnd));
+            digital::power::hold_onto(&mut power, ic, bnd.power_voltage(&vcc_pin, x), bnd.power_voltage(&gnd_pin, x), bnd.hold(*device_index));
+            power
+        };
+        ic_power_bits(&at(xa)) == ic_power_bits(&at(xb))
+    })
+}
+
+/// Every field of an [`digital::power::IcPower`] as bits (destructured, so a
+/// new field is a compile error here until it is judged).
+type IcPowerBits = (bool, u64, u64, u64, u64, u64, Option<(u64, u64)>, u64);
+fn ic_power_bits(p: &digital::power::IcPower) -> IcPowerBits {
+    let digital::power::IcPower { powered, v_gnd, vs, r_out, vil, vih, schmitt, weight } = *p;
+    (powered, v_gnd.to_bits(), vs.to_bits(), r_out.to_bits(), vil.to_bits(), vih.to_bits(), schmitt.map(|(a, b)| (a.to_bits(), b.to_bits())), weight.to_bits())
+}
+
 /// `ic_elements`' node lookups, out of its closures and forced inline: W4AVR-6
 /// found the closures called out of line (~1 % more wasm work for a battery
 /// SAP-1) once the `avr` feature's code shifted LLVM's inlining; the answers
@@ -3889,6 +3980,15 @@ pub struct PartitionedSolver {
     /// The `now` of the publish that set `derived_dirty` (a floating pull's
     /// target depends on time).
     derived_now: f64,
+    /// BANDQ1: the readings at the reading instant where they are not the
+    /// working arrays (`readout_on`): the cell rail on its line between
+    /// solves and every static hub node on its line in it, and the currents
+    /// and channels the readout passes give on those voltages
+    /// ([`Self::build_readout_at`]).
+    readout_v: Vec<f64>,
+    readout_i: Vec<f64>,
+    readout_c: Vec<f64>,
+    readout_on: bool,
     /// Whether every coefficient of the readout pass is bounded well inside
     /// the f64 range, so that with bounded voltages no derived value can
     /// overflow (see [`Self::lazy_static_ok`]). Fixed at load.
@@ -3949,6 +4049,10 @@ pub struct PartitionedSolver {
     /// equivalent, `(record, series resistor, sign)`: the record's `elementI`
     /// is `sign` times the resistor's current (`partition::Thevenin`).
     thevenin: crate::shared::Shared<[(usize, usize, f64)]>,
+    /// FLOATSRC2: each floating ideal source rewritten to its kernel,
+    /// `(record, copy)`: a live edit of the record is its copy's
+    /// (`partition::expand_floating_sources`).
+    floating: crate::shared::Shared<[(usize, usize)]>,
     /// Per dynamic partition, by global index (`DynOut::default()` for the
     /// rest): what it publishes.
     dyn_out: crate::shared::Shared<[DynOut]>,
@@ -4239,9 +4343,25 @@ impl PartitionedSolver {
 }
 
 impl PartitionedSolver {
+    /// FLOATSRC2: `triples` with each floating record's index replaced by
+    /// its copy's, which holds the source's live value.
+    fn floating_route<'a>(&self, triples: &'a [(usize, usize, f64)]) -> std::borrow::Cow<'a, [(usize, usize, f64)]> {
+        if self.floating.is_empty() {
+            return std::borrow::Cow::Borrowed(triples);
+        }
+        std::borrow::Cow::Owned(triples.iter().map(|&(d, p, v)| (self.floating.iter().find(|f| f.0 == d).map_or(d, |f| f.1), p, v)).collect())
+    }
+
     pub fn build(program: &Program) -> Result<Self, BoError> {
         #[cfg(test)]
         curvature::hook::clear();
+        // FLOATSRC2: a floating ideal source runs as its branch-unknown
+        // kernel, its value fixed on a node of its own.
+        let floating_expanded = partition::expand_floating_sources(program)?;
+        let (program, floating) = match floating_expanded.as_ref() {
+            Some((p, pairs)) => (p, pairs.clone()),
+            None => (program, Vec::new()),
+        };
         // W1h H3b: a moving Norton drive runs as its Thevenin equivalent.
         let expanded = partition::expand_moving_drives(program)?;
         let (program, thevenin) = match expanded.as_ref() {
@@ -4600,6 +4720,10 @@ impl PartitionedSolver {
             channels: vec![0.0; channel_slot_count],
             derived_dirty: false,
             derived_now: 0.0,
+            readout_v: Vec::new(),
+            readout_i: Vec::new(),
+            readout_c: Vec::new(),
+            readout_on: false,
             lazy_static_ok: false,
             partition_cap_devices: partition_cap_devices.into(),
             kcl_scratch: (crate::shared::Scratch::default(), crate::shared::Scratch::default()),
@@ -4611,6 +4735,7 @@ impl PartitionedSolver {
             i_hint: f64::INFINITY,
             derived_devices: derived_devices.into(),
             thevenin: thevenin.into(),
+            floating: floating.into(),
             dyn_out: dyn_out.into(),
             cf_parts: cf_parts.into(),
             stepped_parts: stepped_parts.into(),
@@ -5977,6 +6102,58 @@ impl PartitionedSolver {
         self.kcl_scratch.1.put(scratch.1);
     }
 
+    /// BANDQ1 (release blocker 51, ruling (b), item 3): the readings at the
+    /// reading instant `now` on a cell rail read on its straight line
+    /// between solves (`rail_line_at`). The rail node reads the line, each
+    /// static hub node its line in the rail (`hub_node_line`, as the
+    /// observer's samples and the charge integrals read them), every
+    /// resistor and switch touching a moved node its current on those
+    /// voltages, and the readout passes (sources, ICs, junctions, LEDs and
+    /// their channels, kernels) run again on them. The working arrays, which
+    /// the kernel evaluates on and the solves stand on, are untouched:
+    /// readings only. Off the line the readings are the working arrays.
+    fn build_readout_at(&mut self, now: f64) {
+        self.readout_on = false;
+        let Some(u) = self.rail_line_at(now) else { return };
+        let Some(rail) = self.hub.as_ref().map(|h| h.node) else { return };
+        let mut v = std::mem::take(&mut self.readout_v);
+        v.clone_from(&self.voltages);
+        v[rail] = u;
+        for (n, x) in v.iter_mut().enumerate().skip(1) {
+            if n != rail {
+                if let Some((a, s)) = self.static_solver.hub_node_line(n) {
+                    *x = a + s * u;
+                }
+            }
+        }
+        let mut i = std::mem::take(&mut self.readout_i);
+        i.clone_from(&self.currents);
+        let mut c = std::mem::take(&mut self.readout_c);
+        c.clone_from(&self.channels);
+        self.static_solver.stamp_currents_at(&v, &self.voltages, &mut i);
+        let drivers = Rc::clone(&self.driver_snapshot);
+        let mut scratch = (self.kcl_scratch.0.take(), self.kcl_scratch.1.take());
+        std::mem::swap(&mut self.voltages, &mut v);
+        self.publish_fixed_pair_capacitors(&mut i, now);
+        self.recompute_source_currents(&mut i, &mut scratch, now, &drivers);
+        self.publish_ne555_currents(&mut i, &drivers);
+        self.publish_led_devices(&mut i, &mut c);
+        self.publish_array_devices(&mut i, &mut c);
+        if !self.kernels.is_empty() {
+            self.with_kernel_charge(now, |charge| self.kernels.publish_element_currents_charged(&self.voltages, &mut i, charge));
+        }
+        for &(d, r, sign) in &self.thevenin {
+            i[d] = sign * i[r];
+        }
+        std::mem::swap(&mut self.voltages, &mut v);
+        self.kcl_scratch.0.put(scratch.0);
+        self.kcl_scratch.1.put(scratch.1);
+        self.readout_v = v;
+        self.readout_i = i;
+        self.readout_c = c;
+        self.readout_on = true;
+    }
+
     /// The tail every publish point ends its readout with: the eager passes
     /// (`compute_derived`) when a derived value could be non-finite, else
     /// only a note that they are owed.
@@ -6978,6 +7155,22 @@ impl PartitionSolver for PartitionedSolver {
         }
     }
 
+    fn build_readout(&mut self, now: f64) {
+        self.build_readout_at(now);
+    }
+
+    fn readout_voltages(&self) -> &[f64] {
+        if self.readout_on { &self.readout_v } else { &self.voltages }
+    }
+
+    fn readout_currents(&self) -> &[f64] {
+        if self.readout_on { &self.readout_i } else { self.currents() }
+    }
+
+    fn readout_channels(&self) -> &[f64] {
+        if self.readout_on { &self.readout_c } else { self.channels() }
+    }
+
     /// The raw arrays, not [`Self::currents`]: the pass is never run for a
     /// snapshot. A slot it still owes is captured stale;
     /// [`PartitionSolver::dynamic_snapshot`] captures the flag that says so,
@@ -6989,6 +7182,8 @@ impl PartitionSolver for PartitionedSolver {
     fn restore(&mut self, snapshot: (Vec<f64>, Vec<f64>)) {
         self.voltages = snapshot.0;
         self.currents = snapshot.1;
+        // The readings are built again from what is back (`build_readout`).
+        self.readout_on = false;
         // Values from before the bounds were last exact are back.
         self.v_hint = f64::INFINITY;
         self.i_hint = f64::INFINITY;
@@ -7018,6 +7213,14 @@ impl PartitionSolver for PartitionedSolver {
         self.stepped.trap_fallbacks()
     }
 
+    fn census_stat(&self, k: u32) -> f64 {
+        if k == 20 {
+            self.closed_form.partitions() as f64
+        } else {
+            self.stepped.census_stat(k)
+        }
+    }
+
     fn charge_kcl_approximate(&self) -> f64 {
         self.charge_kcl_approx as f64
     }
@@ -7027,6 +7230,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn validate_params(&self, triples: &[(usize, usize, f64)]) -> Result<(), String> {
+        let triples = &*self.floating_route(triples);
         for &(device_index, param_index, value) in triples {
             if !value.is_finite() {
                 return Err(format!("device {device_index} param {param_index}: value {value} is not finite"));
@@ -7065,6 +7269,9 @@ impl PartitionSolver for PartitionedSolver {
         // is owed here through it; a kernel driven without the engine
         // could reach this with one owed, so it is sealed first (host
         // edits only, never the advance path).
+        // FLOATSRC6 (B): borrowed where nothing floats (no copy per edit).
+        let routed = self.floating_route(triples);
+        let triples = &routed[..];
         self.seal_rail_slope();
         self.host_edit = true;
         let mut touched = BTreeSet::new();
@@ -7106,6 +7313,7 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn param_value(&self, device_index: usize, param_index: usize) -> Option<f64> {
+        let device_index = self.floating.iter().find(|f| f.0 == device_index).map_or(device_index, |f| f.1);
         if self.device_kinds.get(device_index) == Some(&kinds::VOLTAGE_SOURCE) {
             return (param_index == 0).then(|| self.wave.constant[device_index]);
         }
@@ -7113,7 +7321,8 @@ impl PartitionSolver for PartitionedSolver {
     }
 
     fn apply_source_params(&mut self, triples: &[(usize, usize, f64)], now: f64) -> Result<(Vec<PartitionId>, Vec<DeviceId>), String> {
-        self.source_params_at(triples, now)
+        let routed = self.floating_route(triples);
+        self.source_params_at(&routed, now)
     }
 
     fn arm_observer(&mut self, observer: Option<crate::observe::Observer>) {
@@ -9157,6 +9366,10 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.channels, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.derived_dirty, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.derived_now, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_v, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_i, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_c, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.readout_on, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.lazy_static_ok, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.partition_cap_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.kcl_scratch, w); }
@@ -9168,6 +9381,7 @@ impl crate::snapshot::HeapBytes for PartitionedSolver {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.i_hint, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.derived_devices, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.thevenin, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.floating, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dyn_out, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cf_parts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stepped_parts, w); }

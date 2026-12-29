@@ -521,7 +521,19 @@ impl Rp2040 {
                 let p = &mut self.periph.psm;
                 match offset {
                     0x00 => p.frce_on = value & PSM_BITS_MASK,
-                    0x04 => p.frce_off = value & PSM_BITS_MASK,
+                    0x04 => {
+                        let was = p.frce_off;
+                        p.frce_off = value & PSM_BITS_MASK;
+                        // CORE1R: core 1 let out of a forced reset runs its
+                        // bootrom, which drains its own RX FIFO and pushes a 0
+                        // to core 0 (pico-sdk `multicore_reset_core1` pops that
+                        // word and asserts it is 0). Core 1 then waits for the
+                        // launch sequence (`Rp2040::fifo_write`).
+                        if was & super::sio::PSM_PROC1 != 0 && p.frce_off & super::sio::PSM_PROC1 == 0 {
+                            self.sio.launch_seq = 0;
+                            self.fifo_push_rx(0);
+                        }
+                    }
                     0x08 => p.wdsel = value & PSM_BITS_MASK,
                     _ => self.base_write(),
                 }

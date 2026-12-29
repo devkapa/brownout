@@ -140,6 +140,21 @@ pub fn power_lost(state: &mut MemState) -> bool {
     }
 }
 
+/// EDGELOAD1 (`SeqState::take_levels`, the same rule): `/we` (the 189's
+/// trailing edge writes) and an EEPROM's `/we` and `/ce` (their falling edges
+/// start a write, their rising edges end it) as levels, so an input already
+/// at its level when the chip gets power starts or ends no write.
+pub fn take_levels(ic: &IcRecord, state: &mut MemState, reads: &[bool]) {
+    match state {
+        MemState::Ram189(st) => st.last_we = reads[WE189],
+        MemState::Eeprom(st) => {
+            let addr_bits = if ic.kind == kinds::IC_28C16 { 11 } else { 15 };
+            st.last_ce_high = reads[addr_bits + 1];
+            st.last_we_high = reads[addr_bits + 2];
+        }
+    }
+}
+
 /// The EEPROMs' VCC sense: "if VCC is below 3.8V (typical) the write
 /// function is inhibited" (AT28C16 Atmel doc 0540B p.2 "Write Protection";
 /// AT28C256 Atmel doc 0006M p.4 sec 4.6.1 "Hardware Data Protection").

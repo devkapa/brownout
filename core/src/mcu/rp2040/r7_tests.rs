@@ -402,10 +402,15 @@ fn an_interrupt_input_is_given_at_the_instant_it_changes() {
     h.service(1.0, true, |_| Some(false), |_| None);
     // The board has run ahead to its horizon; GP14 rises 100 us in.
     let t = 1.0 + 100e-6;
-    // rp2040js takes the exception and runs the handler's first
-    // instruction in one step, so the LED's edge is at the input's instant:
-    // shown at once, not at the horizon the board had run to.
-    assert!(h.service(t, true, |pin| Some(pin == 14), |_| None), "the LED is shown on at once");
+    // The input is given at its instant, not at the horizon the board had
+    // run to. PICOEXC (blocker 70): the entry takes 15 cycles (Cortex-M0+
+    // TRM DDI 0484C 3.6.1 p.3-10) before the handler's first instruction
+    // sets the LED, so its edge is 15 x 8 ns after the input (rp2040js:
+    // at the input's instant).
+    assert!(!h.service(t, true, |pin| Some(pin == 14), |_| None), "not yet at the input's instant");
+    let at = h.next_time().expect("the LED's edge is queued");
+    assert!((at - t - 15.0 * 8e-9).abs() < 1e-12, "the edge {} ns after the input", (at - t) * 1e9);
+    assert!(h.service(at, true, |pin| Some(pin == 14), |_| None), "the LED is shown on");
     assert_eq!(h.shown(LED as usize), sio::PIN_HIGH);
 }
 

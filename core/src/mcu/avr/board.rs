@@ -191,6 +191,9 @@ impl AvrBoard {
         // instant, an `AdcStart` stop there.
         if let Some(adc) = cpu.p.adc.as_mut() {
             adc.defer = true;
+            // AVCC1: the AREF capacitor starts discharged; the host gives
+            // AVCC (and a wired AREF) at each sample (`set_adc_reference`).
+            adc.aref = 0.0;
         }
         let mut drive = [PinState::Input; BOARD_PINS];
         for (pin, d) in drive.iter_mut().enumerate() {
@@ -329,6 +332,28 @@ impl AvrBoard {
                 self.cpu.adc_take_sample();
                 stop_at = end_cycle.min(self.cpu.adc_sample_at());
             }
+            // SLEEP1: asleep, no instruction runs: the board jumps from one
+            // running clock event to the next and wakes at its exact cycle
+            // (sleep.rs); a watchdog reset is made here.
+            if self.cpu.halted {
+                if self.cpu.pw.entering {
+                    self.cpu.enter_sleep();
+                    stop_at = end_cycle.min(self.cpu.adc_sample_at());
+                    continue;
+                }
+                self.cpu.sleep_advance(stop_at);
+                if let Some(at) = self.cpu.pw.reset_at {
+                    self.watchdog_reset(at);
+                }
+                stop_at = end_cycle.min(self.cpu.adc_sample_at());
+                if !self.cpu.p.events.is_empty() && self.collect_edges() {
+                    self.irq_mask = self.interrupt_inputs();
+                    if stop_at_edges {
+                        return Stop::Edge;
+                    }
+                }
+                continue;
+            }
             // Checked once per instruction: an instruction cleared by an
             // InputRead or AdcStart stop has passed this check already.
             if DEBUG && !self.read_cleared {
@@ -356,6 +381,8 @@ impl AvrBoard {
                         let len = self.cpu.prog.len() as u64;
                         self.cpu.pc = ((self.cpu.pc as u64 + k) % len) as i32;
                         self.cpu.cycles += k;
+                        // AVRCYC2: the first NOP's tick ends an SEI/RETI hold.
+                        self.cpu.irq_hold = false;
                         continue;
                     }
                 }
@@ -424,6 +451,53 @@ impl AvrBoard {
                 }
             }
         }
+    }
+
+    /// SLEEP1: a watchdog system reset at cycle `at` (sleep.rs): a new
+    /// machine from the same flash, as `BoardHost::reset`'s, whose cycle 0
+    /// runs the reset's time-out and start-up later (13.2.2 p.50, Table 13-4
+    /// p.52), its clock carried on so the host's timeline holds. The EEPROM,
+    /// the parts on the pins and bus, and the serial and bus logs the host
+    /// reads by count carry over; MCUSR keeps its flags and gains WDRF, which
+    /// holds WDE set (15.9.1, 15.9.2), so the watchdog runs on at 16 ms on a
+    /// bare chip; a board's bootloader then runs (SLEEP2, boot.rs). Every
+    /// pin that was not an input becomes one at `at`.
+    fn watchdog_reset(&mut self, at: u64) {
+        let mut fresh = AvrBoard::new((*self.cpu.prog).clone());
+        fresh.cpu.eeprom_memory_mut().copy_from_slice(self.cpu.eeprom_memory());
+        std::mem::swap(&mut fresh.cpu.p.parts, &mut self.cpu.p.parts);
+        std::mem::swap(&mut fresh.cpu.p.bus, &mut self.cpu.p.bus);
+        if let (Some(new), Some(old)) = (fresh.cpu.p.usart.as_mut(), self.cpu.p.usart.as_mut()) {
+            new.carry_logs(old);
+        }
+        fresh.cpu.p.listening = self.cpu.p.listening;
+        fresh.cpu.p.log_overrides = self.cpu.p.log_overrides;
+        fresh.cpu.parts_after_board_reset();
+        fresh.cpu.cycles = at + super::host::AVR_START_UP_CYCLES;
+        fresh.cpu.data[super::sleep::MCUSR] = self.cpu.data[super::sleep::MCUSR] | super::sleep::WDRF;
+        fresh.cpu.data[super::sleep::WDTCSR] = super::sleep::WDE;
+        fresh.cpu.wdt_schedule();
+        // SLEEP2 / RESETAREF2: the chip restarts at its reset vector (boot.rs
+        // `reset_vector_of`): the registered bootloader's own code runs, and
+        // what it does with MCUSR and the watchdog is its instructions'.
+        fresh.cpu.pw.boot_start = self.cpu.pw.boot_start;
+        fresh.cpu.boot_reset();
+        // RESETAREF4 item 1: with no bootloader registered this reset ran
+        // none; the host reports the first (`BoardHost::boot_skip`).
+        fresh.cpu.pw.boot_skip = self.cpu.pw.boot_skip.or((fresh.cpu.pw.boot_start == 0).then_some(at));
+        fresh.cpu.watchdog_resets = self.cpu.watchdog_resets;
+        let mut edges = std::mem::take(&mut self.edges);
+        for pin in 0..BOARD_PINS {
+            if fresh.drive[pin] != self.drive[pin] {
+                edges.push(Edge { cycle: at, pin: pin as u8, state: fresh.drive[pin] });
+            }
+        }
+        fresh.edges = edges;
+        fresh.batch_pins = self.batch_pins;
+        fresh.batched_read_end = self.batched_read_end;
+        fresh.read_end = self.read_end;
+        fresh.input_mask = input_mask_of(&fresh.drive);
+        *self = fresh;
     }
 
     /// Turns the ports' write-listener calls into per-pin drive changes, as

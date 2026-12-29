@@ -74,6 +74,12 @@ mod r7e_tests;
 #[cfg(all(test, feature = "avr"))]
 mod r7g_tests;
 #[cfg(test)]
+mod sleep_tests;
+#[cfg(test)]
+mod exc_tests;
+#[cfg(test)]
+mod core1_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod upstream_tests;
@@ -124,12 +130,19 @@ pub enum Stop {
     /// WFI/WFE with no alarm left to wake it: the reference would spin on a
     /// zero-length tick forever. Nothing executed.
     Idle,
+    /// CORE1R (ruling 61 (e), blocker 69): core 0 sent the last word of the
+    /// core-1 launch sequence (`0, 0, 1, VTOR, SP, entry`, datasheet 2.8.2
+    /// p.132-133) through the SIO FIFO: core 1 would start running `entry`
+    /// here, and the port has one core, so the program is reported
+    /// unsupported instead of running on one core. The write completed
+    /// (core 1's bootrom has the word).
+    Core1Launch { entry: u32, sp: u32, vtor: u32 },
 }
 
 impl Stop {
     /// Whether the step that hit this stop completed as the reference's did.
     pub fn step_completed(&self) -> bool {
-        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample)
+        matches!(self, Stop::Break { .. } | Stop::Idle | Stop::AdcSample | Stop::Core1Launch { .. })
     }
 }
 
@@ -212,6 +225,15 @@ pub struct Rp2040 {
     pub dpram: Vec<u8>,
     pub clock: Clock,
     pub ppb: Ppb,
+    /// PICOEXC: (exception number, ns) of each request raised since the last
+    /// instruction that could preempt when raised (`note_request`).
+    pub requests: Vec<(u32, f64)>,
+    /// PICOEXC: (PRIMASK, IPSR, NVIC enables) and the start time of the last
+    /// instruction run.
+    pub before_instruction: (bool, u32, u32),
+    pub instruction_nanos: f64,
+    /// PICOEXC: the time a scheduled input applied late was due at.
+    pub raise_nanos: Option<f64>,
     pub sio: Sio,
     pub periph: Periph,
     pub stop: Option<Stop>,
@@ -273,6 +295,10 @@ impl Rp2040 {
             host_inputs: Vec::new(),
             pin_events: Vec::new(),
             host_turn_steps: 0,
+            requests: Vec::new(),
+            before_instruction: (false, 0, 0),
+            instruction_nanos: 0.0,
+            raise_nanos: None,
             pio_sim_time: false,
             pio_next_cycle: u64::MAX,
         };
@@ -344,6 +370,7 @@ impl Rp2040 {
         while i < self.inputs.len() {
             if self.inputs[i].at_cycle <= now_cycle {
                 let inp = self.inputs.remove(i);
+                self.raised_at(inp.at_cycle);
                 self.set_input_value(inp.pin, inp.level);
             } else {
                 i += 1;
@@ -353,6 +380,7 @@ impl Rp2040 {
         while i < self.repl_inputs.len() {
             if self.repl_inputs[i].at_cycle <= now_cycle {
                 let inp = self.repl_inputs.remove(i);
+                self.raised_at(inp.at_cycle);
                 self.cdc_send(&inp.bytes);
             } else {
                 i += 1;
@@ -362,6 +390,7 @@ impl Rp2040 {
         while i < self.host_inputs.len() {
             if self.host_inputs[i].at_cycle <= now_cycle {
                 let inp = self.host_inputs.remove(i);
+                self.raised_at(inp.at_cycle);
                 if inp.kind == 0 {
                     self.adc_set_channel(inp.a as usize, inp.b);
                 } else {
@@ -371,6 +400,13 @@ impl Rp2040 {
                 i += 1;
             }
         }
+        self.raise_nanos = None;
+    }
+
+    /// PICOEXC: a running core's requests from a scheduled input date from the
+    /// cycle it was due at (mid-instruction), not the boundary that applies it.
+    fn raised_at(&mut self, at_cycle: f64) {
+        self.raise_nanos = (!self.cpu.waiting).then(|| (at_cycle * CYCLE_NANOS).max(self.instruction_nanos));
     }
 
     /// The earliest cycle any scheduled input is due at.
@@ -538,6 +574,7 @@ impl crate::snapshot::HeapBytes for Stop {
             Stop::AdcSample => 0,
             Stop::Break { code } => crate::snapshot::HeapBytes::heap_bytes(code, w),
             Stop::Idle => 0,
+            Stop::Core1Launch { entry, sp, vtor } => crate::snapshot::HeapBytes::heap_bytes(entry, w) + crate::snapshot::HeapBytes::heap_bytes(sp, w) + crate::snapshot::HeapBytes::heap_bytes(vtor, w),
         }
     }
 }
@@ -615,6 +652,10 @@ impl crate::snapshot::HeapBytes for Rp2040 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.dpram, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.clock, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ppb, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.requests, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.before_instruction, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.instruction_nanos, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.raise_nanos, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.sio, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.periph, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stop, w); }

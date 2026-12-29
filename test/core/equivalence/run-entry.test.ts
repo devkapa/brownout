@@ -1154,19 +1154,87 @@ describe("fixture 40 - a 555 whose watched pin and free supply are in different 
     }
   });
 
-  it("the 555 flips once, at a crossing the supply is still moving through, by more than the volt tolerance over the crossing step", () => {
+  /**
+   * The reset instant from the fixture's own model equations, with no engine (EXACTR1b). THR/TRIG (P) is a linear RC:
+   * rp1 1k from 12 V and rp2 5k to the datum (Thevenin 10 V behind 833.3 ohm), rq 1k to cp 360 uF, cp uncharged, so
+   * P has a closed form. The supply S is cs 2 mF from the rail to S (uncharged: S starts at 12 V), rs 240 from the rail,
+   * rb 720 to the datum, ra 10k to a released DIS (no current while OUT is HIGH), and OUT HIGH as
+   * core/src/digital/ne555.rs states it (OUTPUT_R_OHM 20 and OUTPUT_HEADROOM_V 0.1, lines 18-21; `out_fraction`
+   * f = 1 - 0.1/S and `branches`, f/20 S to pin 8 and (1 - f)/20 S to pin 1) into rl 600 to vb 3.5 V:
+   *   cs dS/dt = (12 - S)/240 - S/720 - g (S - Vout),  g = f/20,  Vout = (g S + 3.5/600) / (1/20 + 1/600),
+   * one equation, integrated by RK4 at 1 us (h/2 agrees to 1e-12 s, ship-logs/exactr1b/f40ref-1.log). The reset is
+   * the first instant P > 2/3 S (`ne555::resolve`), bisected inside the RK4 step: 0.172189504712 s, S 9.74752364648 V.
+   */
+  function referenceReset(): { t: number; supply: number } {
+    const vth = 10, rth = 5000 / 6, rq = 1000, tauP = 360e-6 * (rth + rq);
+    const pin = (t: number) => {
+      const vc = vth * (1 - Math.exp(-t / tauP));
+      return vc + ((vth - vc) * rq) / (rth + rq);
+    };
+    const dS = (s: number) => {
+      const g = (1 - 0.1 / s) / 20;
+      const vout = (g * s + 3.5 / 600) / (1 / 20 + 1 / 600);
+      return ((12 - s) / 240 - s / 720 - g * (s - vout)) / 2e-3;
+    };
+    const rk4 = (s: number, h: number) => {
+      const k1 = dS(s), k2 = dS(s + (h / 2) * k1), k3 = dS(s + (h / 2) * k2), k4 = dS(s + h * k3);
+      return s + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4);
+    };
+    const h = 1e-6;
+    let t = 0, s = 12;
+    for (;;) {
+      const next = rk4(s, h);
+      if (pin(t + h) > (2 / 3) * next) break;
+      s = next;
+      t += h;
+    }
+    let lo = 0, hi = h;
+    for (let i = 0; i < 60; i++) {
+      const m = (lo + hi) / 2;
+      if (pin(t + m) > (2 / 3) * rk4(s, m)) hi = m;
+      else lo = m;
+    }
+    return { t: t + hi, supply: rk4(s, hi) };
+  }
+
+  /*
+   * What this guards (G1, d73c3ab5): a pin step must read the threshold of a 555 on a free supply in another
+   * partition from that supply's trajectory at the instant the pin arrives (`SupplyTrace`), not from the value
+   * published at the step's start. Two halves: the regime must arise (the supply moves the threshold by more than the
+   * volt tolerance over the step that brings the pin onto it), and the property must hold (the flip is where the
+   * model's equations put it). Until EXACTR1 the regime was read off the last commit before the flip. Since route (i)
+   * the step that locates the crossing (1.70 ms) lands 2.2 uV, 193 ns, short of it and a 193 ns step completes it,
+   * so the last commit is that refinement (ship-logs/exactr1b/f40probe-1.log). The crossing step is therefore the
+   * step that leaves the last commit at which the pin is still more than the volt tolerance below its threshold: a
+   * commit inside the tolerance band is already on the crossing. Shown red (exactr1b) with SupplyTrace replaced by
+   * the published start value.
+   */
+  it("the 555 flips once, where its model puts it, at a crossing the supply moves through by more than the volt tolerance over the crossing step", () => {
     const engine = new CoreEngine();
-    let flip: { t: number; start: number };
+    let flip: { t: number; start: number; pinV: number };
     try {
       engine.load(circuit);
+      const supplyNet = engine.getNetIdForPin("u1", "8")!;
       const events = naturalEvents(engine, 0.33);
       const flipAt = events.findIndex((e) => e.level === 0);
       expect(flipAt, "the 555 must reset inside the run").toBeGreaterThan(0);
       expect(events.filter((e, i) => i > 0 && e.level !== events[i - 1]!.level)).toHaveLength(1);
-      // The crossing step starts at the last commit before the flip's instant.
+      // Whether the pin at commit `i` is still more than the volt tolerance below that commit's own threshold, read
+      // from an engine advanced exactly there (as `supplyAt` below).
+      const belowBand = (i: number): boolean => {
+        const e = new CoreEngine();
+        try {
+          e.load(circuit);
+          e.advance(events[i]!.t);
+          const threshold = (2 / 3) * e.getNetV()[supplyNet]!;
+          return threshold - e.getNetV()[e.getNetIdForPin("u1", "6")!]! > VOLT_ABS_TOL + VOLT_REL_TOL * threshold;
+        } finally {
+          e.dispose();
+        }
+      };
       let start = flipAt - 1;
-      while (events[start]!.t >= events[flipAt]!.t) start--;
-      flip = { t: events[flipAt]!.t, start: events[start]!.t };
+      while (events[start]!.t >= events[flipAt]!.t || !belowBand(start)) start--;
+      flip = { t: events[flipAt]!.t, start: events[start]!.t, pinV: events[flipAt]!.pinV };
     } finally {
       engine.dispose();
     }
@@ -1189,6 +1257,17 @@ describe("fixture 40 - a 555 whose watched pin and free supply are in different 
     expect(flip.t, "the crossing is well inside the run and after the supply has left the rail").toBeGreaterThan(0.1);
     expect(flip.t - flip.start, "a step of the pin's partition, not a zero-length event").toBeGreaterThan(1e-3);
     expect(moved, `THR's threshold moved ${moved} V over the ${flip.t - flip.start} s crossing step, tolerance ${tolerance}`).toBeGreaterThan(tolerance);
+
+    // The property: the reset lands where the model's equations put it, within the frames gate's edge tolerance
+    // (5 us, test/core/frames/frames.ts), and the pin at the flip sits on the threshold of the supply AT the reference
+    // instant, within the volt tolerance. A threshold read from the step's start value resets late, with the pin past
+    // the threshold by about what the supply moved over the step.
+    const ref = referenceReset();
+    expect(Math.abs(flip.t - ref.t), `reset at ${flip.t} s, the model's equations put it at ${ref.t} s`).toBeLessThanOrEqual(5e-6);
+    const thresholdRef = (2 / 3) * ref.supply;
+    expect(Math.abs(flip.pinV - thresholdRef), `pin ${flip.pinV} V at the flip, threshold at the reference instant ${thresholdRef} V`).toBeLessThanOrEqual(
+      VOLT_ABS_TOL + VOLT_REL_TOL * thresholdRef,
+    );
   });
 
   it("fixture 38's hc14 (plain flow) has the same layout: its pin and its supply are different Stepped partitions", () => {

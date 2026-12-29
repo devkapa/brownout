@@ -152,6 +152,17 @@ struct StaticStamp {
 /// at `voltages`.
 #[cold]
 #[inline(never)]
+/// A kernel terminal's current in the source walk, kept out of line
+/// (FLOATSRC6 (B)): inlined, `KernelSet::terminal_current`'s dispatch over
+/// every family opens its blocks on each pass of the walk's term loop, so a
+/// new family (the floating source) cost a block per term on boards with no
+/// kernel at all (the SAP-1: 579480 terms over 4 s). The arm runs only for a
+/// kernel's terminal; the value is the same call's.
+#[inline(never)]
+fn kernel_term_current(set: &KernelSet, family: KernelFamily, index: u32, terminal: usize, voltages: &[f64]) -> f64 {
+    set.terminal_current(family, index, terminal, voltages)
+}
+
 fn stamp_element_current(stamp: &StaticStamp, voltages: &[f64]) -> f64 {
     let mut v = [0.0; crate::solve::MAX_ELEMENT_PINS];
     for (slot, &node) in v.iter_mut().zip(&stamp.pins) {
@@ -1739,6 +1750,22 @@ impl StaticPartitionSolver {
             let d = self.published[id as usize];
             (d != u32::MAX).then_some(d as usize)
         })
+    }
+
+    /// BANDQ1: every published resistor and switch current on the voltages
+    /// `v`, as the resolve computes it, for the stamps with a pin whose
+    /// value in `v` differs from `base` (the others keep `currents`).
+    pub(crate) fn stamp_currents_at(&self, v: &[f64], base: &[f64], currents: &mut [f64]) {
+        for stamp in self.resistors.iter().chain(self.switches.iter()) {
+            if !stamp.publishes || stamp.pins.iter().all(|&p| v[p].to_bits() == base[p].to_bits()) {
+                continue;
+            }
+            currents[stamp.device_index] = if stamp.plain {
+                stamp.contacts.iter().fold(0.0, |t, c| t + c.g * (v[c.u()] - v[c.w()]))
+            } else {
+                stamp_element_current(stamp, v)
+            };
+        }
     }
 
     /// Whether the last resolve skipped the source walk (tests look at it).
@@ -4553,7 +4580,7 @@ impl StaticPartitionSolver {
                         leaving = if plus { leaving + i } else { leaving - i };
                     }
                     Term::Kernel { family, index, terminal } => {
-                        leaving += self.kcl_kernels.terminal_current(family, index, terminal as usize, &self.voltages);
+                        leaving += kernel_term_current(&self.kcl_kernels, family, index, terminal as usize, &self.voltages);
                     }
                     Term::Shunt => {
                         leaving += NODE_RSHUNT_G * self.voltages[self.resolved[k].child_node];

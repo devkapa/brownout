@@ -76,6 +76,13 @@ pub struct Ssd1306 {
     /// W4AVR-34: the bytes this board has written to it, the panel's tie
     /// break when two boards share it (`devices::ics`). Not the reference's.
     pub writes: u32,
+    /// AVRCYC4: the board cycles of the bytes that turned [`Ssd1306::lit`]
+    /// over and whose time the circuit may not have reached, oldest first
+    /// (the board runs ahead of its evaluations; the host drops those whose
+    /// time has come, `BoardHost::ssd1306_lit`). Each turns it over, so the
+    /// panel was lit before them when `lit()` and their count's parity
+    /// differ. Not the reference's.
+    pub lit_moves: Vec<u64>,
 }
 
 /// W4AVR-34: what the kernel gives a board's SSD1306 at an evaluation (its
@@ -124,6 +131,7 @@ impl Ssd1306 {
             inverse: false,
             off_at: None,
             writes: 0,
+            lit_moves: Vec::new(),
         };
         s.reset();
         s
@@ -184,6 +192,17 @@ impl Ssd1306 {
         true
     }
 
+    /// AVRCYC4: [`Self::write`] at board cycle `cycle`, a byte that turns
+    /// the panel's lit load over noted there (`lit_moves`).
+    pub fn write_at(&mut self, value: u8, cycle: u64) -> bool {
+        let was = self.lit();
+        let ack = self.write(value);
+        if self.lit() != was {
+            self.lit_moves.push(cycle);
+        }
+        ack
+    }
+
     /// The status byte: bit 6 set while the display is off.
     pub fn read(&mut self) -> u8 {
         if self.display_on { 0x00 } else { 0x40 }
@@ -199,6 +218,9 @@ impl Ssd1306 {
     pub fn give(&mut self, given: &Ssd1306Given) {
         if given.reset {
             self.reset();
+            // AVRCYC4: the kernel's verdict is at its instant, where the
+            // board stands: no byte before it is still to be heard.
+            self.lit_moves.clear();
         }
         self.powered = given.powered;
         self.off_at = given.off_at;
@@ -403,6 +425,7 @@ impl crate::snapshot::HeapBytes for Ssd1306 {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.inverse, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.off_at, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.writes, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.lit_moves, w); }
         n
     }
 }

@@ -141,6 +141,8 @@ describe("the built module itself", () => {
       "bo_engine_device_count",
       "bo_engine_device_currents",
       "bo_engine_stat",
+      // FLOATSRC3 item 4: the island read-out (no TS binding yet).
+      "bo_engine_node_islands",
       "bo_error_ptr",
       "bo_error_len",
       "bo_engine_set_option",

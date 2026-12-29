@@ -318,6 +318,10 @@ fn yielding(p: &Program, nodes: &[u32], steps: &[f64], how: &str) -> (Vec<(Vec<f
 
 #[test]
 fn a_yielding_run_samples_and_charges_as_one_advance() {
+    // EXACT-R2 round 1: the "stepped rc" board steps exactly now, one step
+    // to each host stop, so its clock never yields; this tests the yields of
+    // stepped pairs, so the exact step is off.
+    crate::solve::stepped::LINEXP_OFF.with(|c| c.set(true));
     let steps = [0.37e-3, 1e-3, 1.7e-3];
     let mut partials = 0;
     for (name, p, nodes) in [("led rc", led_rc(), [2u32, 3]), ("555", astable(), [3, 5]), ("edges", edges(), [2, 4]), ("cc rail", cc_rail(), [1, 3]), ("stepped rc", stepped(rc(), true), [1, 2])] {

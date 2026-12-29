@@ -34,6 +34,9 @@ const BLANK = view("", false);
 /** The step of the `n`th fall (from 0) of hd44780_hello's E (D9 = PB1). */
 const DRIVES = traceDrives(HEX, 0.07);
 const eFall = (n: number): number => physicalStep(DRIVES("B1", "fall", n));
+/** The same on avr8js's own timing (AVRCYC3): classic's step where it places a drive with no lag of its own. */
+const CLASSIC_DRIVES = traceDrives(HEX, 0.07, "classic");
+const eFallClassic = (n: number): number => physicalStep(CLASSIC_DRIVES("B1", "fall", n));
 /** The falls that light the display and print each character of "Hello, World!". */
 const HELLO_FALLS = [7, 13, 15, 17, 19, 21, 23, 27, 29, 31, 33, 35, 37];
 /** Classic's recorded steps for the light and the thirteen characters. */
@@ -262,7 +265,9 @@ describe("an HD44780 on a board's pins, core vs classic (W4AVR-38)", () => {
     expect(shown(outage.core[1300]!)).toEqual(DARK);
     expect(shown(outage.classic.at(-1)!)).toEqual(DARK);
     expect(shown(outage.core.at(-1)!)).toEqual(DARK);
-    expectAligned(outage);
+    // AVRCYC3: the core prints at the manual-timed steps and classic at its recorded ones, so the record is held to
+    // those (each side its own) rather than frame for frame; the outage lands on both at its edit step.
+    expectAligned(outage, [...helloEdges(), [1200, 1200, BLANK]]);
   });
 
   it("GATE37: VSS with no supply return (a loose resistor leg): the LCD reads unpowered and stays dark on both, W0 elsewhere", () => {
@@ -443,12 +448,14 @@ describe("W4AVR-42: the HD44780's lines and reload carry, and the cases the port
     // The servo reads D4 (PD4). Its pull-up holds it HIGH through the start-up, so the first fall reads as the longest
     // pulse; D4's fall 2 is the first one short enough to read as the shortest. Classic watches this board's pins: no
     // step of its own is late.
+    // AVRCYC3: the core's column is the manual-timed trace, classic's the same sketch on avr8js's own timing.
     const d4Fall = physicalStep(DRIVES("D4", "fall", 2));
+    const d4FallClassic = physicalStep(CLASSIC_DRIVES("D4", "fall", 2));
     const sv = (n: number, pulseMs: number, targetAngle: number) => [n < 0 ? BLANK : view("Hello, World!".slice(0, n)), [{ pulseMs, targetAngle, powered: true }]];
-    const before = helloEdges(helloSteps(), (n) => sv(n, 2, 180)).filter(([core]) => core < d4Fall);
-    const after = HELLO_FALLS.flatMap((fall, n): Edge[] => (eFall(fall) > d4Fall ? [[eFall(fall), eFall(fall), sv(SHOWN[n]!, 1, 0)]] : []));
+    const before = helloEdges(HELLO_FALLS.map(eFallClassic), (n) => sv(n, 2, 180)).filter(([core]) => core < d4Fall);
+    const after = HELLO_FALLS.flatMap((fall, n): Edge[] => (eFall(fall) > d4Fall ? [[eFall(fall), eFallClassic(fall), sv(SHOWN[n]!, 1, 0)]] : []));
     const lines = SHOWN[before.length - 2]!;
-    expectAligned(run, [...before, [d4Fall, d4Fall, sv(lines, 1, 0)], ...after]);
+    expectAligned(run, [...before, [d4Fall, d4FallClassic, sv(lines, 1, 0)], ...after]);
   });
 });
 

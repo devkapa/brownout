@@ -59,6 +59,8 @@ pub const EV_EEPROM_READY: u32 = EV_BASE + 0x25;
 pub const EV_TWI_DONE: u32 = EV_BASE + 0x26; // arg: TWI_DONE_* (twi.rs)
 pub const EV_USART_RX_SAMPLE: u32 = EV_BASE + 0x27; // arg: the byte | receiver generation << 8
 pub const EV_USART_RX_END: u32 = EV_BASE + 0x28;
+/// SLEEP1: the watchdog's timeout (sleep.rs); 0x29 is parts.rs' EV_PIN_TARGET.
+pub const EV_WDT: u32 = EV_BASE + 0x40;
 
 /// Peripheral state. Empty until `attach_arduino_peripherals`; the hook
 /// tables are indexed by data address and hold `(kind << 8) | index`, 0 for
@@ -144,6 +146,11 @@ pub struct Cpu {
     pub pending_interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
     pub next_interrupt: i32,
     pub max_interrupt: usize,
+    /// AVRCYC2: set by SEI and RETI; the next `tick` takes no interrupt and
+    /// clears it, so one more instruction runs before a pending interrupt
+    /// is served (DS40002198A section 5.104.1 p.124; ATmega328P 7810D
+    /// section 6.7 p.15). avr8js 0.21.0 has no such delay.
+    pub irq_hold: bool,
     /// Sorted by `cycles`; a new event goes before any with an equal time.
     pub clock_events: Vec<ClockEvent>,
     pub io_trap: bool,
@@ -151,12 +158,17 @@ pub struct Cpu {
     /// Count of `WDR` instructions (the reference calls `onWatchdogReset`).
     pub watchdog_resets: u64,
     pub p: Periph,
+    /// SLEEP1: asleep, or a watchdog reset waits (`pw`): the board runs no
+    /// instruction but `sleep_advance`.
+    pub halted: bool,
+    /// SLEEP1: the sleep mode and the watchdog (sleep.rs).
+    pub pw: super::sleep::Power,
 }
 
 /// W4AVR-17 (0d): `copy_from` (see `AvrBoard::copy_from`).
 impl Cpu {
     pub fn copy_from(&mut self, src: &Self) {
-        let Cpu { prog, data, pc, cycles, pc22_bits, pending_interrupts, next_interrupt, max_interrupt, clock_events, io_trap, io_hit, watchdog_resets, p } = src;
+        let Cpu { prog, data, pc, cycles, pc22_bits, pending_interrupts, next_interrupt, max_interrupt, irq_hold, clock_events, io_trap, io_hit, watchdog_resets, p, halted, pw } = src;
         if !std::rc::Rc::ptr_eq(&self.prog, prog) {
             self.prog = prog.clone();
         }
@@ -167,11 +179,14 @@ impl Cpu {
         self.pending_interrupts = *pending_interrupts;
         self.next_interrupt = *next_interrupt;
         self.max_interrupt = *max_interrupt;
+        self.irq_hold = *irq_hold;
         self.clock_events.clone_from(clock_events);
         self.io_trap = *io_trap;
         self.io_hit = *io_hit;
         self.watchdog_resets = *watchdog_resets;
         self.p.copy_from(p);
+        self.halted = *halted;
+        self.pw.copy_from(pw);
     }
 }
 
@@ -187,11 +202,14 @@ impl Cpu {
             pending_interrupts: [None; MAX_INTERRUPTS],
             next_interrupt: -1,
             max_interrupt: 0,
+            irq_hold: false,
             clock_events: Vec::new(),
             io_trap: false,
             io_hit: None,
             watchdog_resets: 0,
             p: Periph::default(),
+            halted: false,
+            pw: super::sleep::Power::default(),
         };
         cpu.reset();
         cpu
@@ -206,6 +224,7 @@ impl Cpu {
         self.pc = 0;
         self.pending_interrupts = [None; MAX_INTERRUPTS];
         self.next_interrupt = -1;
+        self.irq_hold = false;
         self.clock_events.clear();
     }
 
@@ -436,7 +455,8 @@ impl Cpu {
 
     /// `tick()`: at most one due clock event fires (its id goes to
     /// `on_event`, which may add events), then at most one pending interrupt
-    /// is taken. Call it after every instruction.
+    /// is taken, unless the instruction just run was SEI or RETI (`irq_hold`).
+    /// Call it after every instruction.
     pub fn tick_with(&mut self, mut on_event: impl FnMut(&mut Cpu, u32)) {
         self.tick_events(|cpu, ev| on_event(cpu, ev.id));
     }
@@ -449,12 +469,19 @@ impl Cpu {
                 on_event(self, first);
             }
         }
+        if self.irq_hold {
+            self.irq_hold = false;
+            return;
+        }
         let next = self.next_interrupt;
         if self.interrupts_enabled() && next >= 0 {
             if let Some(interrupt) = self.pending_interrupts[next as usize] {
                 avr_interrupt(self, interrupt.address);
                 if !interrupt.constant {
                     self.clear_interrupt(interrupt, true);
+                }
+                if interrupt.address == super::sleep::WDT_VECTOR && self.p.attached {
+                    self.wdt_vector_taken();
                 }
             }
         }
@@ -526,11 +553,14 @@ impl crate::snapshot::HeapBytes for Cpu {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pending_interrupts, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.next_interrupt, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.max_interrupt, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.irq_hold, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.clock_events, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.io_trap, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.io_hit, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.watchdog_resets, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.p, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.halted, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.pw, w); }
         n
     }
 }

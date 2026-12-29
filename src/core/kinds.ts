@@ -501,6 +501,18 @@ export const CORE_KIND_CODES = {
   speaker: 127,
 } as const;
 
+/**
+ * FLOATSRC2: kind codes the core uses on its own and never reads from a
+ * program (core/src/kinds.rs `FLOATING_SOURCE`, refused by the program reader
+ * as `-2`): reserved here so no compiled kind takes them. `floating_source`
+ * is the core's rewrite of an ideal source neither of whose terminals reaches
+ * the datum (core/src/partition.rs `expand_floating_sources`); the compiler
+ * emits the source as given.
+ */
+export const CORE_INTERNAL_KIND_CODES = {
+  floating_source: 129,
+} as const;
+
 export type CoreKindCodeName = keyof typeof CORE_KIND_CODES;
 
 /** A kind's record shape, mirroring core/src/kinds.rs `KindShape`. */
@@ -802,8 +814,9 @@ function icShape(logic: number, outputs: number, pairs = 0): CoreRecordShape {
 /** Shapes of the kinds ported so far. Grows per sub-wave, in step with core/src/kinds.rs. */
 export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<number, CoreRecordShape>([
   [CORE_KIND_CODES.resistor, { pins: 2, pinsMax: 2, params: 1, blob: { exact: 0 }, liveParams: [] }],
-  [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 22, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
-  [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 24, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
+  // RESETAREF: two more pins (AREF, RESET; compile/boards.ts `BOARD_CHIP_PINS`) when the document declares them.
+  [CORE_KIND_CODES.arduino_uno, { pins: 22, pinsMax: 24, params: 3, blob: { atLeast: 21 }, liveParams: [] }],
+  [CORE_KIND_CODES.arduino_nano, { pins: 24, pinsMax: 26, params: 3, blob: { atLeast: 23 }, liveParams: [] }],
   // W7-R7d: `[3v3, gnd, 27 logic pins]`, `[vcc, usb_power, idle, stepS]`, blob `[slotBase, flags x 27, n, rom x n, m, flash x m, script...]`.
   [CORE_KIND_CODES.raspberry_pi_pico, { pins: 29, pinsMax: 29, params: 4, blob: { atLeast: 30 }, liveParams: [] }],
   // `[vcc, gnd, data]`, the 13 IC params then `[variant, humidity, celsius]`, blob `[slotBase, dataFlags, board + 1, boardPin]`.

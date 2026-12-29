@@ -98,6 +98,8 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "bo_engine_node_voltages",
   "bo_engine_device_count",
   "bo_engine_device_currents",
+  // FLOATSRC3 item 4: the island read-out (engine side only, no facade yet).
+  "bo_engine_node_islands",
   "bo_engine_stat",
   "bo_error_ptr",
   "bo_error_len",

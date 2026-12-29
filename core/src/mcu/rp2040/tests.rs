@@ -713,7 +713,10 @@ fn svc_stacks_the_frame_and_returns() {
         set_flags(&mut m, true, false, true, false);
         let xpsr = m.cpu.xpsr();
         m.execute_instruction(); // SVC pends SVCall
-        m.execute_instruction(); // taken before the next instruction; BX LR runs
+        // PICOEXC: taken before the next instruction; the entry's cycles are
+        // a step of their own (Cortex-M0+ TRM DDI 0484C 3.6.1 p.3-10).
+        assert_eq!(m.execute_instruction(), super::core::ENTRY_CYCLES);
+        m.execute_instruction(); // the handler's BX LR runs
         let (frame, words) = expected_frame(sp, [10, 11, 12, 13], 14, 0x1234_5679, CODE + 2, xpsr);
         assert_eq!(words_at(&m, frame), words);
         assert!(!m.cpu.handler_mode, "BX LR with EXC_RETURN 0xFFFFFFF9 returns to thread");
@@ -768,7 +771,8 @@ fn primask_masks_configurable_interrupts_and_cpsie_reenables() {
     assert_eq!(m.cpu.ipsr, 0);
     assert_eq!(m.cpu.pc(), CODE + 4);
     m.execute_instruction(); // CPSIE
-    m.execute_instruction(); // taken now; the handler's BX LR runs
+    assert_eq!(m.execute_instruction(), super::core::ENTRY_CYCLES, "PICOEXC: taken now, the entry's step");
+    m.execute_instruction(); // the handler's BX LR runs
     assert!(!m.cpu.handler_mode);
     assert_eq!(m.cpu.pc(), CODE + 6);
 }
@@ -795,6 +799,7 @@ fn process_stack_thread_returns_with_exc_return_fffffffd() {
     assert_eq!(m.cpu.r[14], 0xffff_fffd);
     assert_eq!(m.cpu.sp(), STACK);
     assert_eq!(m.cpu.sp_process(), psp - 0x20);
+    assert_eq!(m.execute_instruction(), super::core::ENTRY_CYCLES, "PICOEXC: the entry's step");
     m.execute_instruction(); // BX LR
     assert_eq!((m.cpu.sp(), m.cpu.spsel, m.cpu.handler_mode), (psp, true, false));
     // MRS reads back CONTROL and PSP.
@@ -1057,20 +1062,19 @@ fn systick_counts_down_at_125_mhz_and_sets_countflag() {
 }
 
 #[test]
-fn reference_quirk_systick_does_not_wake_wfi() {
-    // ARMv6-M: a pending SysTick wakes WFI. In rp2040js the SysTick alarm
-    // pends the exception but nothing clears `waiting`; only a peripheral
-    // IRQ line (setInterrupt) does. The Simulator loop keeps fast-forwarding.
+fn systick_wakes_wfi_as_armv6m_does() {
+    // SLEEP4 re-target (was reference_quirk_systick_does_not_wake_wfi): in
+    // rp2040js the SysTick alarm pends the exception but nothing clears
+    // `waiting`. RP2040 datasheet 2.4.2.8.3 p.70-71: an asynchronous
+    // exception that would preempt ends the WFI, so the core takes SysTick.
     let mut m = machine_with_vectors(&[0xbf30, 0xbf00]);
     m.ppb_write(super::ppb::SYST_RVR, 99);
     m.ppb_write(super::ppb::SYST_CSR, 0b111);
     m.step(); // WFI
-    for _ in 0..3 {
-        m.step();
-    }
-    assert!(m.cpu.waiting);
-    assert!(m.cpu.pending_systick);
-    assert_eq!(m.cpu.ipsr, 0);
+    m.step(); // asleep to the reload: SysTick wakes and is taken
+    assert!(!m.cpu.waiting);
+    assert!(!m.cpu.pending_systick);
+    assert_eq!(m.cpu.ipsr, 15);
 }
 
 #[test]

@@ -7,6 +7,9 @@
 use super::interp::Interpolator;
 use super::{PinEvent, Rp2040};
 
+/// PSM FRCE_OFF.proc1: bit 16 (RP2040 Datasheet Table 199 p.167).
+pub(crate) const PSM_PROC1: u32 = 1 << 16;
+
 const CPUID: u32 = 0x000;
 const GPIO_IN: u32 = 0x004;
 const GPIO_HI_IN: u32 = 0x008;
@@ -35,6 +38,16 @@ const DIV_QUOTIENT: u32 = 0x070;
 const DIV_REMAINDER: u32 = 0x074;
 const DIV_CSR: u32 = 0x078;
 const SPINLOCK_ST: u32 = 0x05c;
+/// The inter-core FIFOs (2.3.1.4 p.30-31; Table 37 p.52, Tables 38-39 p.53).
+const FIFO_ST: u32 = 0x050;
+const FIFO_WR: u32 = 0x054;
+const FIFO_RD: u32 = 0x058;
+const FIFO_ST_VLD: u32 = 1 << 0;
+const FIFO_ST_RDY: u32 = 1 << 1;
+const FIFO_ST_WOF: u32 = 1 << 2;
+const FIFO_ST_ROE: u32 = 1 << 3;
+/// Each FIFO is eight words deep (2.3.1.4 p.30).
+const FIFO_DEPTH: usize = 8;
 const SPINLOCK0: u32 = 0x100;
 const SPINLOCK31: u32 = 0x17c;
 /// INTERP0 occupies 0x080..0x0bf, INTERP1 the same layout at 0x0c0.
@@ -145,6 +158,20 @@ pub struct Sio {
     pub interp1: Interpolator,
     pub gpio: [Pin; NUM_GPIO],
     pub qspi: [Pin; NUM_QSPI],
+    /// CORE1R (blocker 69): core 0's RX FIFO (core 1 -> core 0), oldest
+    /// first, `fifo_rx_len` words valid. Core 1 is never run: it is held in
+    /// its bootrom wait (2.8.2 p.132), which echoes every word core 0 sends
+    /// (`Rp2040::fifo_write`).
+    pub fifo_rx: [u32; FIFO_DEPTH],
+    pub fifo_rx_len: u32,
+    /// The sticky ROE and WOF bits of core 0's FIFO_ST (Table 37 p.52).
+    pub fifo_sticky: u32,
+    /// How far the words core 0 sent match the launch sequence
+    /// `0, 0, 1, VTOR, SP, entry` (2.8.2 p.132-133), and the VTOR and SP
+    /// received.
+    pub launch_seq: u32,
+    pub launch_vtor: u32,
+    pub launch_sp: u32,
 }
 
 impl Default for Sio {
@@ -178,6 +205,12 @@ impl Sio {
             interp1: Interpolator::new(1),
             gpio,
             qspi,
+            fifo_rx: [0; FIFO_DEPTH],
+            fifo_rx_len: 0,
+            fifo_sticky: 0,
+            launch_seq: 0,
+            launch_vtor: 0,
+            launch_sp: 0,
         }
     }
 
@@ -249,6 +282,19 @@ impl Rp2040 {
             GPIO_OUT_SET | GPIO_OUT_CLR | GPIO_OUT_XOR | GPIO_OE_SET | GPIO_OE_CLR | GPIO_OE_XOR | GPIO_HI_OUT_SET
             | GPIO_HI_OUT_CLR | GPIO_HI_OUT_XOR | GPIO_HI_OE_SET | GPIO_HI_OE_CLR | GPIO_HI_OE_XOR => 0,
             CPUID => 0,
+            FIFO_ST => (if sio.fifo_rx_len > 0 { FIFO_ST_VLD } else { 0 }) | FIFO_ST_RDY | sio.fifo_sticky,
+            FIFO_RD => {
+                if sio.fifo_rx_len == 0 {
+                    // Table 37 ROE: the read is ignored by the FIFO; Table 39
+                    // leaves the value undefined. 0 here.
+                    sio.fifo_sticky |= FIFO_ST_ROE;
+                    return 0;
+                }
+                let v = sio.fifo_rx[0];
+                sio.fifo_rx.copy_within(1.., 0);
+                sio.fifo_rx_len -= 1;
+                v
+            }
             SPINLOCK_ST => sio.spin_lock,
             DIV_UDIVIDEND | DIV_SDIVIDEND => sio.div_dividend,
             DIV_UDIVISOR | DIV_SDIVISOR => sio.div_divisor,
@@ -305,6 +351,12 @@ impl Rp2040 {
             GPIO_HI_OE_SET => sio.qspi_gpio_output_enable |= value & GPIO_MASK,
             GPIO_HI_OE_CLR => sio.qspi_gpio_output_enable &= !value,
             GPIO_HI_OE_XOR => sio.qspi_gpio_output_enable ^= value & GPIO_MASK,
+            // Writing any value clears ROE and WOF (2.3.1.4 p.31).
+            FIFO_ST => sio.fifo_sticky = 0,
+            FIFO_WR => {
+                self.fifo_write(value);
+                return;
+            }
             DIV_UDIVIDEND => {
                 sio.div_dividend = value;
                 self.divide(false);
@@ -348,6 +400,57 @@ impl Rp2040 {
                     self.gpio_check_for_updates(i);
                 }
             }
+        }
+    }
+
+    /// CORE1R (ruling 61 (e), blocker 69): a word core 0 writes to its TX
+    /// FIFO, which only core 1 reads. The port runs core 0 alone (CPUID 0);
+    /// core 1 stays in the bootrom's wait for the launch sequence (2.8.2
+    /// p.132: core 1 "sleeps ... until woken by user code, via the
+    /// mailbox"), which reads each word and echoes it back, so core 0 moves
+    /// through the sequence `0, 0, 1, VTOR, SP, entry` as on the chip
+    /// (pico-sdk `multicore_launch_core1_raw`). When the entry word arrives,
+    /// core 1 would start running the program: the machine halts there with
+    /// `Stop::Core1Launch` instead of running it on one core. A write while
+    /// core 1 is held off by PSM FRCE_OFF.proc1 is not read by anyone and
+    /// stays in the TX FIFO, which this port does not keep (CORE1R NOTES).
+    fn fifo_write(&mut self, value: u32) {
+        if self.periph.psm.frce_off & PSM_PROC1 != 0 {
+            return;
+        }
+        let sio = &mut self.sio;
+        let seq = sio.launch_seq;
+        sio.launch_seq = match (seq, value) {
+            (0 | 1, 0) => seq + 1,
+            (2, 0) => 2,
+            (2, 1) => 3,
+            (3, v) => {
+                sio.launch_vtor = v;
+                4
+            }
+            (4, v) => {
+                sio.launch_sp = v;
+                5
+            }
+            (5, entry) => {
+                let (vtor, sp) = (sio.launch_vtor, sio.launch_sp);
+                sio.launch_seq = 0;
+                self.halt(super::Stop::Core1Launch { entry, sp, vtor });
+                return;
+            }
+            (_, 0) => 1,
+            _ => 0,
+        };
+        self.fifo_push_rx(value);
+    }
+
+    /// Core 1 pushes `value` to core 0's RX FIFO; a full FIFO drops it and
+    /// raises WOF on core 1's side, which core 0 cannot see (Table 37).
+    pub(crate) fn fifo_push_rx(&mut self, value: u32) {
+        let sio = &mut self.sio;
+        if (sio.fifo_rx_len as usize) < FIFO_DEPTH {
+            sio.fifo_rx[sio.fifo_rx_len as usize] = value;
+            sio.fifo_rx_len += 1;
         }
     }
 
@@ -464,6 +567,12 @@ impl crate::snapshot::HeapBytes for Sio {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.interp1, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.gpio, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.qspi, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fifo_rx, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fifo_rx_len, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.fifo_sticky, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.launch_seq, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.launch_vtor, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.launch_sp, w); }
         n
     }
 }

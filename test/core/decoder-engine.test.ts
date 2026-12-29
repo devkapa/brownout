@@ -215,8 +215,15 @@ describe("cd4511 on the core: datasheet delays", () => {
   });
 
   it("le releasing a held latch moves the segments on the package delay (250 ns), not a datasheet figure", () => {
-    const core = loadCore({ bcd: 1, le: true });
+    // EDGELOAD3 (release blocker 37, coordinator ruling): LE already high when the chip gets power is a level, so it
+    // latches nothing (CD4511B SCHS072B: the code is latched on LE's positive transition; the power-up latch content is
+    // not specified). Before the ruling this test loaded with LE high and relied on that phantom latch of the code 1.
+    // Here LE rises after power, a real positive transition, and latches the code 1 the chip shows (transparent).
+    const core = loadCore({ bcd: 1, le: false });
+    core.advance(T);
+    core.setParams(positions({ bcd: 1, le: true }));
     core.advance(2 * T);
+    expect(lit(core, "a_out"), "1 latched: a dark").toBe(false);
     core.setParams(positions({ bcd: 2, le: true })); // data moves behind the held latch: nothing shows
     core.advance(4 * T);
     expect(lit(core, "a_out")).toBe(false);

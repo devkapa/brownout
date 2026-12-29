@@ -130,6 +130,21 @@ pub const THERMAL: u32 = 91;
 /// have no shape and the reader rejects them as unknown kinds.
 pub const ARDUINO_UNO: u32 = 100;
 pub const ARDUINO_NANO: u32 = 101;
+/// RESETAREF (release blockers 66, 71): the ATmega328P's own pins an Uno or
+/// Nano record carries after its logic pins when the document declares them
+/// (compile/boards.ts `BOARD_CHIP_PINS`): AREF, then RESET. A record with
+/// them has two more pins (and two more pin flags) than one without.
+pub const BOARD_CHIP_PINS: usize = 2;
+
+/// RESETAREF: an Uno's or Nano's I/O pins (`d0..d13`, `a0..a5`, the Nano's
+/// `a6 a7`): the record's logic pins before [`BOARD_CHIP_PINS`].
+pub fn board_io_pins(kind: u32) -> usize {
+    if kind == ARDUINO_NANO {
+        22
+    } else {
+        20
+    }
+}
 /// W7-R7 P2: the Raspberry Pi Pico (`Family::Pico`, `mcu::rp2040`). Only with
 /// both `avr` (the board machinery) and `rp2040` (the machine).
 pub const RASPBERRY_PI_PICO: u32 = 102;
@@ -142,6 +157,12 @@ pub const BUZZER: u32 = 126;
 pub const SPEAKER: u32 = 127;
 /// The HC-SR04 ranger (`devices::hcsr04`).
 pub const HCSR04: u32 = 128;
+/// FLOATSRC2: an ideal source with no terminal reachable from the datum,
+/// carried by its branch unknown (`devices::floating_source`). Internal: only
+/// `partition::expand_floating_sources` writes it, and the program reader
+/// refuses it (`program.rs`), so no program names it. Records `[pos, neg, w,
+/// X]`: `w` the node its value is fixed on, `X` the branch unknown.
+pub const FLOATING_SOURCE: u32 = 129;
 
 /// W3-C2: the tl431 shunt reference, a device kernel (`devices::shunt_ref`;
 /// D-K). It has no supply range, so it is outside the 40-89 IC block, where
@@ -771,6 +792,10 @@ fn board_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), Str
         return Err(format!("slot base must be a non-negative integer, got {}", blob[0]));
     }
     let logic = pin_count.saturating_sub(2);
+    // RESETAREF: the I/O pins (an even count, 20 or 22), and AREF with RESET or neither.
+    if logic % 2 != 0 {
+        return Err(format!("a board has its I/O pins and AREF with RESET or neither, got {logic} logic pins"));
+    }
     if let Some(bad) = blob[1..=logic].iter().find(|v| !is_code_in(**v, PIN_FLOATING_INPUT | PIN_OPEN_COLLECTOR)) {
         return Err(format!("pin flags must be an integer in [0, 3], got {bad}"));
     }
@@ -1519,9 +1544,9 @@ const SHAPES: &[KindShape] = &[
     // MCU boards (block 100-109): `5v`, `gnd`, then the logic pins; the board
     // publishes no digital slot in P2 (its slot base is carried, unread).
     #[cfg(feature = "avr")]
-    KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ARDUINO_UNO, name: "arduino_uno", pins: 22, pins_max: 22 + BOARD_CHIP_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 20), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
-    KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24 + BOARD_CHIP_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(all(feature = "avr", feature = "rp2040"))]
     KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: pico_param::COUNT, blob: BlobShape::AtLeast(3 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
@@ -1577,6 +1602,7 @@ const SHAPES: &[KindShape] = &[
     KindShape { code: SCR, name: "scr", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: TRIAC, name: "triac", pins: 3, pins_max: 3, params: crate::devices::thyristor::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::thyristor::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: ANALOG_SWITCH, name: "analog_switch", pins: 3, pins_max: 3, params: crate::devices::analog_switch::param::COUNT, blob: BlobShape::Exact(0), check: crate::devices::analog_switch::check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: FLOATING_SOURCE, name: "floating_source", pins: 3, pins_max: 4, params: 0, blob: BlobShape::Exact(0), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     KindShape { code: RGB_LED, name: "rgb_led", pins: 4, pins_max: 4, params: rgb_param::COUNT, blob: BlobShape::Exact(1), check: rgb_led_check, live_params: &[], digital_slots: no_slots, channel_slots: rgb_channels },
     KindShape { code: BICOLOR_LED, name: "bicolor_led", pins: 3, pins_max: 3, params: bicolor_param::COUNT, blob: BlobShape::Exact(1), check: bicolor_led_check, live_params: &[], digital_slots: no_slots, channel_slots: bicolor_channels },
     KindShape { code: SEG7_CC, name: "seg7_cc", pins: 10, pins_max: 10, params: seg7_param::COUNT, blob: BlobShape::Exact(1), check: no_checks, live_params: &[], digital_slots: no_slots, channel_slots: seg7_channels },

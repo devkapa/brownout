@@ -26,6 +26,9 @@ import {
   type RiseSchedule,
 } from "./known-divergences.js";
 import type { Mismatch } from "./types.js";
+import { collectClassicSamples, collectCoreSamples } from "./sample.js";
+import { compareSamples } from "./compare.js";
+import fs from "node:fs";
 
 type SimComponent = SimCircuit["components"][number];
 
@@ -447,6 +450,7 @@ describe("the widened cone (S1): a frozen display's whole downstream, and nothin
   }
 
   const q1Half = { componentId: "u_div", outputPins: new Set(["q1", "q1_n"]) };
+  const PHANTOM_555_ONLY = KNOWN_DIVERGENCES.filter((d) => d.id === "w1-0-startup-phantom-edge-74hc74-555-rst-low");
   const net = (c: SimCircuit, componentId: string, pinId: string): string => findNetIdForPin(c, componentId, pinId);
 
   it("includes a 138 output driving a seg7 through a resistor: the decoder, the resistor, the seg7, and the nets between", () => {
@@ -514,7 +518,9 @@ describe("the widened cone (S1): a frozen display's whole downstream, and nothin
       m("elementI", "psu"), // the supply current: the display draws some, but so does the CPU
       m("netV", net(c, "psu", "pos")), // the rail itself
     ];
-    const result = classifyMismatches(c, [...explained, ...cpu]);
+    // The 555 registration alone: the board's 74HC74 half 2 (CLK2 on Q1-bar, high at power-on) and the unwired
+    // 74LS173 CLK are also clocked inputs high at load, which edgeload-clocked-input-high-at-load seeds on its own.
+    const result = classifyMismatches(c, [...explained, ...cpu], PHANTOM_555_ONLY);
     expect(result.known.map((h) => `${h.mismatch.category}:${h.mismatch.id}`).sort()).toEqual(explained.map((x) => `${x.category}:${x.id}`).sort());
     expect(result.unexplained.map((x) => `${x.category}:${x.id}`).sort()).toEqual(cpu.map((x) => `${x.category}:${x.id}`).sort());
   });
@@ -523,7 +529,9 @@ describe("the widened cone (S1): a frozen display's whole downstream, and nothin
     const c = displayBoard();
     const running: SimCircuit = { ...c, wires: c.wires.map((w) => (w.from_component === "u_555" && w.from_pin === "4" ? { ...w, to_pin: "pos", to_component: "psu" } : w)) };
     // RST on the supply, TRIG and THR unwired (both read 0 V): TRIG below 1/3 vS resolves HIGH, so there is no phantom edge to excuse.
-    const result = classifyMismatches(running, [{ sampleTime: 0, category: "digitalState", id: "u_sel/y0n", classicValue: 1, coreValue: 0, detail: "differs" }]);
+    // The 555 registration alone (its OUT high at load is a clocked input high at load for the 74HC74, a level under
+    // the EDGELOAD ruling: edgeload-clocked-input-high-at-load seeds that, not this registration).
+    const result = classifyMismatches(running, [{ sampleTime: 0, category: "digitalState", id: "u_sel/y0n", classicValue: 1, coreValue: 0, detail: "differs" }], PHANTOM_555_ONLY);
     expect(result.known).toEqual([]);
     expect(result.unexplained).toHaveLength(1);
   });
@@ -934,5 +942,124 @@ describe("r167-phase2-74ls153-datasheet-select-delay: only inside the select edi
     expect(explained(at(0.0099))).toEqual([]);
     expect(explained(at(0.020000020001))).toEqual([]);
     expect(classifyMismatches(board, [at(0.010000020001)], KNOWN_DIVERGENCES, { endS: 0.03 }).known).toEqual([]);
+  });
+});
+
+// EDGELOAD5 item 2: board 101 (a 74HC14 RC clock into a 74LS161, decoded by a CD4511 into a common-cathode display
+// through 330 ohm). The 74HC14's output is high at load (C1 starts at 0 V), so the counter gets power with CLK high: a
+// level, count 0, the digit 0 (CD4511B SCHS072B p.3-258 truth table: a-f lit, g dark); classic clocks it once at load,
+// count 1, the digit 1 (b, c). The first real rise is at 28.77 ms (tau ln(5/2.3) + tau ln(2.7/1.6), tau = 10062.5 ohm x
+// 2.2 uF, Schmitt 2.7 / 1.6 V), after every sample here.
+describe("edgeload-clocked-input-high-at-load: board 101's supply follows the counter", () => {
+  const registry = KNOWN_DIVERGENCES.filter((row) => row.id === "edgeload-clocked-input-high-at-load");
+  const board = JSON.parse(fs.readFileSync(new URL("../../fixtures/core/101-cd4511-seg7-counter.sim.json", import.meta.url), "utf8")) as SimCircuit;
+  const times = [0.003125, 0.00625, 0.0125];
+  // The closed form, from the models: a lit segment carries I from 5 V through the CD4511's r_out (5 / (4 x 25 mA) =
+  // 50 ohm, digital/power.rs), 330 ohm and the segment's junction (vf 2 V at 20 mA, n 2, Vt at 25 C):
+  // 5 = 380 I + 2 + 2 Vt ln(I / 20 mA). The 74HC14 (r_out 5 / (4 x 20 mA) = 62.5 ohm) feeds R1 -> C1 from the supply.
+  const vtn = 2 * 8.617333262e-5 * 298.15;
+  let lo = 1e-6, hi = 0.02;
+  for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2; if (5 - 380 * mid - (2 + vtn * Math.log(mid / 0.02)) > 0) lo = mid; else hi = mid; }
+  const iSeg = lo; // 8.0183 mA
+  const iRc = (t: number) => (5 / 10062.5) * Math.exp(-t / (10062.5 * 2.2e-6));
+  let classic: ReturnType<typeof collectClassicSamples>, core: ReturnType<typeof collectCoreSamples>, mismatches: Mismatch[];
+  beforeAll(async () => {
+    await initCore();
+    classic = collectClassicSamples(board, times);
+    core = collectCoreSamples(board, times);
+    mismatches = [...compareSamples(classic, core).mismatches];
+  });
+
+  it("the core shows 0 on six segments and draws the closed form's 6 I_seg + the RC current, to W0", () => {
+    times.forEach((t, k) => {
+      const s = core[k]!;
+      expect(s.digitalState.u2).toBe(0);
+      const lit = ["r_a", "r_b", "r_c", "r_d", "r_e", "r_f", "r_g"].filter((id) => Math.abs(s.elementI[id]!) > 1e-3);
+      expect(lit).toEqual(["r_a", "r_b", "r_c", "r_d", "r_e", "r_f"]);
+      const hand = 6 * iSeg + iRc(t);
+      expect(Math.abs(-s.elementI.vcc! - hand)).toBeLessThanOrEqual(1e-9 + 1e-3 * hand);
+    });
+  });
+
+  // R1 -> C1 is outside the cone (the counter does not reach it). Classic's integration leaves C1 up to 11.6 mV
+  // under its closed form 5 (1 - exp(-t / tau)) by 12.5 ms; the core's is on it to W0, so those mismatches are
+  // classic's, judged against the closed form here, and every other mismatch must be the registration's.
+  const rcNet = buildNets(board).find((n) => n.pins.some(([id, p]) => id === "c1" && p === "a"))!.id;
+  const rcKeys = new Set([`netV:${rcNet}`, "elementI:r1", "elementI:c1"]);
+  const notRc = (ms: readonly Mismatch[]) => ms.filter((m) => !rcKeys.has(`${m.category}:${m.id}`));
+  it("explains every mismatch, the supply's included: its change is the four extra segments' current", () => {
+    expect(mismatches.some((m) => m.category === "elementI" && m.id === "vcc")).toBe(true);
+    for (const m of mismatches.filter((x) => rcKeys.has(`${x.category}:${x.id}`))) {
+      const tau = 10062.5 * 2.2e-6;
+      const ref = m.category === "netV" ? 5 * (1 - Math.exp(-m.sampleTime / tau)) : iRc(m.sampleTime);
+      const tol = m.category === "netV" ? 1e-4 + 1e-3 * Math.abs(ref) : 1e-9 + 1e-3 * Math.abs(ref);
+      expect(Math.abs(Number(m.coreValue) - ref), `${m.id}@${m.sampleTime}`).toBeLessThanOrEqual(tol);
+    }
+    const result = classifyMismatches(board, notRc(mismatches), registry);
+    expect(result.unexplained.map((m) => `${m.category}:${m.id}@${m.sampleTime}`)).toEqual([]);
+    // the closed form of the change: 4 I_seg (abcdef against bc), to W0
+    const supply = mismatches.filter((x) => x.category === "elementI" && x.id === "vcc");
+    expect(supply).toHaveLength(times.length);
+    for (const m of supply) {
+      const change = Number(m.classicValue) - Number(m.coreValue);
+      expect(Math.abs(change - 4 * iSeg)).toBeLessThanOrEqual(1e-9 + 1e-3 * 4 * iSeg);
+    }
+  });
+
+  it("does not excuse a supply change 1 mA off the segments' (a draw outside the cone)", () => {
+    const off = mismatches.map((m) => (m.category === "elementI" && m.id === "vcc" ? { ...m, coreValue: Number(m.coreValue) - 0.001 } : m));
+    const result = classifyMismatches(board, notRc(off), registry);
+    expect(result.unexplained.map((m) => `${m.category}:${m.id}`)).toEqual(times.map(() => "elementI:vcc"));
+  });
+
+  it("does not excuse a supply change of the opposite sign", () => {
+    const flip = mismatches.map((m) => (m.category === "elementI" && m.id === "vcc" ? { ...m, coreValue: 2 * Number(m.classicValue) - Number(m.coreValue) } : m));
+    const result = classifyMismatches(board, notRc(flip), registry);
+    expect(result.unexplained.map((m) => `${m.category}:${m.id}`)).toEqual(times.map(() => "elementI:vcc"));
+  });
+});
+
+// EDGELOAD5 item 2: brownout fixture 03 (an NE555 astable into a 74LS161 whose outputs drive 470 ohm + LED each and a
+// common-cathode display's segments straight: a, b on QA; c, d on QB; e, f on QC; g on QD). The 555 starts with OUT
+// high (C at 0 V, below 1/3 vS), so the counter gets power with CLK high: count 0 on the core, every output low;
+// classic counts 1, QA high. The first OUT fall is at 1.1 x 110 kohm x 1 uF = 121 ms, after every sample here.
+describe("edgeload-clocked-input-high-at-load: board 03's supply follows the counter, a display straight on QA", () => {
+  const registry = KNOWN_DIVERGENCES.filter((row) => row.id === "edgeload-clocked-input-high-at-load");
+  const board = JSON.parse(fs.readFileSync(new URL("../../fixtures/circuits/03-ne555-74ls161-counter-7seg.sim.json", import.meta.url), "utf8")) as SimCircuit;
+  const times = [0.0025, 0.005, 0.01];
+  // Closed form for classic's QA high: Thevenin 5 V through r_out 5 / (4 x 8 mA) = 156.25 ohm (digital/power.rs, io_max
+  // 8 mA) into 470 ohm + LED and two segments, each junction I = 20 mA exp((V - 2) / (2 Vt)): V_qa = 1.9620 V and the
+  // pin sources 19.4434 mA (ship-logs/edgeload5/i2-board03-hand.log). The core sources nothing.
+  const vtn = 2 * 8.617333262e-5 * 298.15;
+  const led = (v: number) => { let lo = 0, hi = 0.02; for (let k = 0; k < 200; k++) { const m = (lo + hi) / 2; if (v - 470 * m - (2 + vtn * Math.log(Math.max(m, 1e-30) / 0.02)) > 0) lo = m; else hi = m; } return lo; };
+  const seg = (v: number) => 0.02 * Math.exp((v - 2) / vtn);
+  let lo = 0, hi = 5;
+  for (let k = 0; k < 200; k++) { const v = (lo + hi) / 2; if (5 - 156.25 * (led(v) + 2 * seg(v)) - v > 0) lo = v; else hi = v; }
+  const sourced = led(lo) + 2 * seg(lo);
+  let mismatches: Mismatch[];
+  beforeAll(async () => {
+    await initCore();
+    mismatches = [...compareSamples(collectClassicSamples(board, times), collectCoreSamples(board, times)).mismatches];
+  });
+
+  // The timing capacitor charges through Ra + Rb outside the cone: classic's integration leaves it under the closed
+  // form 5 (1 - exp(-t / (110 kohm x 1 uF))) by 1.2 mV at 10 ms, the core's is on it to W0; those mismatches are judged
+  // against the closed form and the rest must be the registration's.
+  const rcNet = buildNets(board).find((n) => n.pins.some(([id, p]) => id === "c_555_timing" && p === "a"))!.id;
+  const notRc = (ms: readonly Mismatch[]) => ms.filter((m) => !(m.category === "netV" && m.id === rcNet));
+  it("explains every mismatch, the supply's included: its change is what classic's QA sources, to the closed form", () => {
+    for (const m of mismatches.filter((x) => x.category === "netV" && x.id === rcNet)) {
+      const ref = 5 * (1 - Math.exp(-m.sampleTime / 0.11));
+      expect(Math.abs(Number(m.coreValue) - ref), `${m.id}@${m.sampleTime}`).toBeLessThanOrEqual(1e-4 + 1e-3 * ref);
+    }
+    const supply = mismatches.filter((m) => m.category === "elementI" && m.id === "vcc_5v");
+    expect(supply).toHaveLength(times.length);
+    for (const m of supply) expect(Math.abs(Number(m.coreValue) - Number(m.classicValue) - sourced)).toBeLessThanOrEqual(1e-9 + 1e-3 * sourced);
+    expect(classifyMismatches(board, notRc(mismatches), registry).unexplained.map((m) => `${m.category}:${m.id}@${m.sampleTime}`)).toEqual([]);
+  });
+
+  it("does not excuse a supply change 1 mA off the display's", () => {
+    const off = mismatches.map((m) => (m.category === "elementI" && m.id === "vcc_5v" ? { ...m, coreValue: Number(m.coreValue) - 0.001 } : m));
+    expect(classifyMismatches(board, notRc(off), registry).unexplained.map((m) => `${m.category}:${m.id}`)).toEqual(times.map(() => "elementI:vcc_5v"));
   });
 });

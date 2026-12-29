@@ -450,6 +450,9 @@ pub struct Engine {
     /// the count it was taken against. For stat 6, a maximum, it is the
     /// floor the maximum never reads below.
     stat_base: [f64; STAT_COUNT],
+    /// FLOATSRC3 item 4: one island id per program node ([`island_ids`]),
+    /// fixed at load.
+    islands: Vec<u32>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -464,9 +467,84 @@ impl std::fmt::Debug for Engine {
     }
 }
 
+/// FLOATSRC3 item 4: each program node's island id. An island is a set of
+/// nodes joined through device records (every pin of a record joins, as the
+/// compiler's section union joins a part's pins: `supplyReturnUnion`,
+/// `src/core/compile/sources.ts`), except where a kind is galvanically
+/// isolated: an `opto_npn` joins its LED pins and its transistor pins as two
+/// groups, a `coupled_inductor` each winding as one. A `section_anchor` joins
+/// nothing. The id is the island's reference node: 0 for the island holding
+/// the datum, else the lowest node a `section_anchor` fixes in it, else (an
+/// island with no anchor) its lowest node. Read from the program as given, so
+/// a node the engine adds (a kernel's internal unknown, a floating source's
+/// `w`) has none.
+pub(crate) fn island_ids(program: &Program) -> Vec<u32> {
+    let n = program.node_count;
+    let mut up: Vec<usize> = (0..n).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let join = |up: &mut Vec<usize>, nodes: &mut dyn Iterator<Item = usize>| {
+        let mut first = None;
+        for node in nodes.filter(|&node| node < n) {
+            let r = root(up, node);
+            match first {
+                None => first = Some(r),
+                Some(f) if f != r => up[r.max(f)] = r.min(f),
+                _ => {}
+            }
+            if let Some(f) = first {
+                first = Some(root(up, f));
+            }
+        }
+    };
+    for d in &program.devices {
+        let pins = |idx: &[usize]| idx.iter().filter_map(|&i| d.pins.get(i).map(|p| p.node)).collect::<Vec<_>>();
+        match d.kind {
+            crate::kinds::SECTION_ANCHOR => {}
+            crate::kinds::OPTO_NPN => {
+                use crate::devices::opto as o;
+                join(&mut up, &mut pins(&[o::LED_A, o::LED_K]).into_iter());
+                join(&mut up, &mut pins(&[o::C, o::E, o::B]).into_iter());
+            }
+            crate::kinds::COUPLED_INDUCTOR => {
+                join(&mut up, &mut pins(&[0, 1]).into_iter());
+                join(&mut up, &mut pins(&[2, 3]).into_iter());
+            }
+            _ => join(&mut up, &mut d.pins.iter().map(|p| p.node)),
+        }
+    }
+    // Roots are each island's lowest node (joins keep the smaller root).
+    let mut anchor = vec![usize::MAX; n];
+    for d in program.devices.iter().filter(|d| d.kind == crate::kinds::SECTION_ANCHOR) {
+        if let Some(node) = d.pins.first().map(|p| p.node).filter(|&node| node < n) {
+            let r = root(&mut up, node);
+            anchor[r] = anchor[r].min(node);
+        }
+    }
+    (0..n)
+        .map(|node| {
+            let r = root(&mut up, node);
+            (if r == 0 || anchor[r] == usize::MAX { r } else { anchor[r] }) as u32
+        })
+        .collect()
+}
+
 impl Engine {
     pub fn node_count(&self) -> u32 {
         self.node_count as u32
+    }
+
+    /// FLOATSRC3 item 4: which nodes share a reference, one id per program
+    /// node (core/README.md, Readouts, "Islands"). Two nodes with different
+    /// ids have no common reference: a difference of their voltages is an
+    /// artefact of the anchor choice.
+    pub fn islands(&self) -> &[u32] {
+        &self.islands
     }
 
     pub fn device_count(&self) -> u32 {
@@ -482,7 +560,7 @@ impl Engine {
     /// internal node of its own (W1h H3b, `partition::expand_moving_drives`),
     /// appended after the program's, which no reader names.
     pub fn voltages(&self) -> &[f64] {
-        &self.kernel.solver().voltages()[..self.node_count]
+        &self.kernel.solver().readout_voltages()[..self.node_count]
     }
 
     /// The full path's solve of the present state (`full::assemble`), one
@@ -572,7 +650,7 @@ impl Engine {
     /// generator and its series resistor) are left out, as [`Self::voltages`]
     /// leaves out their node.
     pub fn currents(&self) -> &[f64] {
-        &self.kernel.solver().currents()[..self.device_count]
+        &self.kernel.solver().readout_currents()[..self.device_count]
     }
 
     /// Every voltage the solver holds, the internal nodes past the program's
@@ -628,6 +706,9 @@ impl Engine {
             28 => self.kernel.solver().charge_kcl_approximate(),
             // Move coalescing: rail moves whose actions ran (Rails point 3).
             29 => self.kernel.solver().rail_stats()[6],
+            // EXACT-R0: the stepped paths and decline reasons (`stepped::census`).
+            // Like 29, past `STAT_COUNT`, so not rebased at a restore.
+            30..=70 => self.kernel.solver().census_stat(i - 30),
             _ => self.stats.get(i as usize).copied().unwrap_or(f64::NAN),
         }
     }
@@ -745,7 +826,7 @@ impl Engine {
     /// A solver that publishes none (empty, every mock) leaves the slots as
     /// they are.
     fn copy_channels(&mut self) {
-        let published = self.kernel.solver().channels();
+        let published = self.kernel.solver().readout_channels();
         if published.len() == self.readout.channel_slots().len() {
             self.readout.channel_slots_mut().copy_from_slice(published);
         }
@@ -758,7 +839,9 @@ impl Engine {
     /// [`Self::apply_digital_writes`], on failure as well as success, so
     /// `currents()` and `channels()` are always current between calls.
     fn finish_readout(&mut self) {
+        let now = self.kernel.time();
         self.kernel.solver_mut().prepare_readout();
+        self.kernel.solver_mut().build_readout(now);
         // Nothing to copy into, for a program with no channel slot.
         if !self.readout.channel_slots().is_empty() {
             self.copy_channels();
@@ -1357,9 +1440,11 @@ impl Engine {
         // like `solve::ic_tests`'s own `IcHarness` build order (that
         // module's own doc comment).
         let mut ic_evaluator = ics::register(&mut kernel, program);
+        let mut carried_readers = Vec::new();
         if !program.carry.is_empty() {
             // W2c: carried IC state, drivers and timers, before the settle.
-            let (drivers, timers) = ic_evaluator.carry_seed(&program.carry).map_err(BoError::malformed)?;
+            let (drivers, timers, seeded) = ic_evaluator.carry_seed(&program.carry).map_err(BoError::malformed)?;
+            carried_readers = seeded;
             for (id, committed, pending) in drivers {
                 kernel.seed_driver(id, committed, pending);
             }
@@ -1386,7 +1471,7 @@ impl Engine {
             Some(audio) => kernel.set_evaluator(Box::new(WithTelemetry { inner: evaluator, audio: Box::new(audio) }) as Box<dyn DeviceEvaluator>),
             None => kernel.set_evaluator(evaluator),
         }
-        kernel.settle(program.options.start_time, &all_partitions, &all_readers).map_err(map_kernel_error)?;
+        kernel.settle_carried(program.options.start_time, &all_partitions, &all_readers, &carried_readers).map_err(map_kernel_error)?;
         // Move coalescing starts after the load instant (Rails point 3): the
         // load acts on every move, so switching it off from here on is the
         // build without it, bit for bit. On by default
@@ -1426,6 +1511,7 @@ impl Engine {
             samples_buf: Vec::new(),
             charge_buf: Vec::new(),
             stat_base: [0.0; STAT_COUNT],
+            islands: island_ids(program),
         };
         // The settle above already queued every IC's initial digital-slot
         // state on the kernel side (`Kernel::settle`'s own `publish_settled`
@@ -1554,11 +1640,17 @@ mod tests {
     }
 
     #[test]
-    fn a_floating_source_is_unsupported_topology() {
-        // node1/node2 are a pair, but neither ever reaches the datum.
+    fn a_floating_source_is_carried_by_its_branch_unknown() {
+        // node1/node2 are a pair, but neither ever reaches the datum. Before
+        // FLOATSRC2 this declined -3; now the source is carried (blocker 57):
+        // V(1) - V(2) = 5 exactly, nothing flows (no path closes its loop),
+        // and both nodes sit at the datum's potential through their shunts
+        // (V(1) = 2.5, V(2) = -2.5, symmetric by the equal node shunts).
         let p = program(3, vec![source(0, 1, 2, 5.0)]);
-        let err = Engine::load(&p).unwrap_err();
-        assert_eq!(err.code, ERR_UNSUPPORTED_TOPOLOGY);
+        let e = Engine::load(&p).unwrap();
+        assert!((e.voltages()[1] - e.voltages()[2] - 5.0).abs() <= 1e-9, "{:?}", e.voltages());
+        assert!((e.voltages()[1] - 2.5).abs() <= 1e-6, "{:?}", e.voltages());
+        assert!(e.currents()[0].abs() <= 1e-9, "{:?}", e.currents());
     }
 
     #[test]
@@ -2411,6 +2503,7 @@ impl crate::snapshot::HeapBytes for Engine {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.samples_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.charge_buf, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.stat_base, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.islands, w); }
         n
     }
 }
