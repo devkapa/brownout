@@ -978,3 +978,104 @@ fn a_user_reset_keeps_the_eeprom_and_the_wired_parts() {
     assert_eq!(host.eeprom()[0], 2, "the sketch booted again and found boot 1 kept");
     assert!(matches!(host.board.cpu.p.parts.i2c.as_slice(), [I2cPart::Bmp280(_)]), "the BMP280 is still on the bus");
 }
+
+/// SRAMKEEP: test/sim/engine/__fixtures__/sram_keep.ino, a boot counter
+/// (`boots`, u16 at 0x1CA) and a magic word (`magic`, u32 at 0x1CC: avr-nm
+/// of the build) in `.noinit`, which avr-libc's start-up neither copies nor
+/// clears; each boot counts itself, starting afresh when the magic word is
+/// missing, and a 'w' on the serial input raises a watchdog system reset.
+const SRAM_KEEP: &str = include_str!("../../../../test/sim/engine/__fixtures__/sram_keep.hex");
+const BOOTS: usize = 0x1ca;
+const MAGIC: usize = 0x1cc;
+
+/// The sketch's boot count as its `.noinit` words stand, 0 without the
+/// magic word.
+fn boots(host: &BoardHost) -> u16 {
+    let d = &host.board.cpu.data;
+    let magic = u32::from_le_bytes([d[MAGIC], d[MAGIC + 1], d[MAGIC + 2], d[MAGIC + 3]]);
+    if magic == 0x5aa5_c33c { u16::from_le_bytes([d[BOOTS], d[BOOTS + 1]]) } else { 0 }
+}
+
+/// The sketch booted once by 0.2 s, `act` at 0.2 s (it may run the host to
+/// 0.25 s), then the board run to a second boot's end: the count it reads.
+fn sram_keep_after(act: impl FnOnce(&mut BoardHost)) -> u16 {
+    let mut host = BoardHost::new(hex_words(SRAM_KEEP), 0.0);
+    run_from(&mut host, 0.0, 0.2, &[]);
+    assert_eq!(boots(&host), 1, "the first boot counted");
+    act(&mut host);
+    let end = 0.25 + super::host::AVR_START_UP_S + 0.1;
+    run_from(&mut host, 0.25, end, &[]);
+    boots(&host)
+}
+
+/// An outage from 0.2 s to 0.25 s with the supply at `volts`.
+fn outage(host: &mut BoardHost, volts: f64) {
+    host.set_adc_reference(volts, None);
+    for k in 0..=5 {
+        host.service(0.2 + f64::from(k) * 0.01, false, |_| false, |_| Some(0.0));
+    }
+    host.set_adc_reference(5.0, None);
+}
+
+/// SRAMKEEP: Atmel-42735B 15.1 p.72 "During reset, all I/O Registers are
+/// set to their initial values": SRAM is not among them, and a reset that
+/// keeps the supply (the host's reset, its button and upload causes, the
+/// watchdog reset, RESET held low and released) and a brown-out (above VPOT:
+/// MCUSR's flags survive it, 15.9.1 p.79) leave it as it stood. So the
+/// second boot finds the magic word and counts 2.
+fn host_reset(args: &'static [f64]) -> impl FnOnce(&mut BoardHost) {
+    move |h: &mut BoardHost| {
+        let mut out = Vec::new();
+        assert!(h.call(0.2, 11, args, &mut out).unwrap());
+    }
+}
+
+#[test]
+fn sramkeep_the_host_reset_keeps_sram() {
+    assert_eq!(sram_keep_after(host_reset(&[])), 2);
+}
+
+#[test]
+fn sramkeep_the_button_with_no_bootloader_keeps_sram() {
+    assert_eq!(sram_keep_after(host_reset(&[1.0])), 2);
+}
+
+#[test]
+fn sramkeep_an_upload_with_no_bootloader_keeps_sram() {
+    assert_eq!(sram_keep_after(host_reset(&[2.0])), 2);
+}
+
+#[test]
+fn sramkeep_the_watchdog_reset_the_sketch_raises_keeps_sram() {
+    let n = sram_keep_after(|h| {
+        h.serial_input(0.2, b"w");
+        run_from(h, 0.2, 0.25, &[]);
+    });
+    assert_eq!(n, 2);
+}
+
+#[test]
+fn sramkeep_reset_held_low_and_released_keeps_sram() {
+    let n = sram_keep_after(|h| {
+        h.set_external_reset(true);
+        for k in 0..=5 {
+            h.service(0.2 + f64::from(k) * 0.01, true, |_| false, |_| Some(0.0));
+        }
+        h.set_external_reset(false);
+    });
+    assert_eq!(n, 2);
+}
+
+#[test]
+fn sramkeep_a_brown_out_to_2_v_keeps_sram() {
+    assert_eq!(sram_keep_after(|h| outage(h, 2.0)), 2);
+}
+
+/// SRAMKEEP: a supply lost to VPOT (1.0 V falling, Table 32-7 p.370) is a
+/// power-on reset, after which SRAM holds what the datasheet does not give:
+/// the core's data space starts zero-filled, so the magic word is gone and
+/// the count starts over.
+#[test]
+fn sramkeep_a_power_on_reset_starts_the_count_over() {
+    assert_eq!(sram_keep_after(|h| outage(h, 0.0)), 1);
+}
