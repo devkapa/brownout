@@ -339,8 +339,9 @@ real board would see:
 Pass `"button"` for a reset button and `"upload"` after loading a new program.
 A cause changes nothing on other boards (Pico, micro:bit), on an unpowered
 board or one held in reset, or in the classic `SimEngine`, which runs no
-bootloader and ignores it. The Rust core refuses `resetArduino` on a Pico
-(`CoreUnsupportedError`, `pico-reset-unsupported`).
+bootloader and ignores it. On a Pico the Rust core does not model the reset
+yet: the board runs on, and the call latches the `pico_reset_unsupported`
+warning (`getWarnings`, `takeNewWarnings`) so a host can say so.
 
 An Arduino with firmware but no registered avr8js throws a clear
 install-avr8js error (an explicit "run this" request should not look like a

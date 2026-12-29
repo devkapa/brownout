@@ -159,8 +159,6 @@ export const PICO_CORE1_LAUNCH = "pico-core1-launch";
  */
 export const PICO_WATCHDOG_RESET = "pico-watchdog-reset";
 
-/** PICOWDG: the reason `resetArduino` refuses a Raspberry Pi Pico with; the message follows it after `:`. */
-export const PICO_RESET_UNSUPPORTED = "pico-reset-unsupported";
 
 /**
  * The reason a default-mode `bench_psu` rail gives at load when it has a
