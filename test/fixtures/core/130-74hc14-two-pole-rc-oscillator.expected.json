@@ -1,0 +1,18 @@
+{
+  "$comment": [
+    "EXACT-R3 scan oracle board 2 (test/core/exact-crossing-scan.test.ts): a 74HC14 relaxation oscillator with a two-pole timing network: 1Y through 10 kohm into c1 (100 nF), then 10 kohm into c2 (100 nF), c2 read back on 1A. Fixed 5 V supply, unused inputs tied to ground.",
+    "1A swings between V_T- (1.6 V) and V_T+ (2.7 V) about every millisecond, several crossings inside each 1/60 s frame; the timing network (two states, the gate's own output as its drive) runs every step on the exact path.",
+    "As fixture 19 (the one-pole oscillator): the analog window is the first 0.5 ms, before the first edge (about 1.04 ms); the oscillation itself is compared as 1Y's cycles over 0.04 s (about ten periods)."
+  ],
+  "status": "pass",
+  "durationS": 0.0005,
+  "digital": {
+    "clockKey": "u1/1y",
+    "anchor": {
+      "u1/1y": 1
+    },
+    "offsetBoundCycles": 0,
+    "minComparedCycles": 8,
+    "traceDurationS": 0.04
+  }
+}

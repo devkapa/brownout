@@ -1,0 +1,9 @@
+{
+  "$comment": [
+    "EXACT-R3 scan oracle board 3 (test/core/exact-crossing-scan.test.ts): a two-stage power-on delay (5 V, 10 kohm, 1 uF, 10 kohm, 1 uF) with two gates of one 74HC14 on the fixed 5 V supply reading it: 1A on the first capacitor, 2A on the second. Unused inputs tied to ground, 1Y and 2Y left open.",
+    "1A rises through V_T+ (2.7 V) near 12.5 ms and 2A near 24.5 ms: two watches on one partition, each landed on the exact step.",
+    "The classic comparison samples at 10, 20, 30 and 40 ms. At 0.05 s its samples fell at 12.5 and 25 ms, between the core's edges (12.4685 and 24.4424 ms, on the closed form's crossings to 1e-9 V in test/core/exact-crossing-scan.test.ts) and classic's, which lag by its backward-Euler error (1.1e-2 V low at 12.5 ms against the Richardson reference, R79): 1Y and 2Y read 0 on the core and 1 on classic there. The samples now sit clear of both edges; no bound changed."
+  ],
+  "status": "pass",
+  "durationS": 0.04
+}
