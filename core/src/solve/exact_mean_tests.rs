@@ -68,6 +68,7 @@ fn charged(p: &Program, armed: &[u32], t: f64, f: f64) -> (Engine, Vec<f64>) {
     (e, sum)
 }
 
+
 /// A floating capacitor island: 5 V, R to node 2, C1 from node 2 to node 3,
 /// C2 from node 3 to ground; node 3 holds only the capacitors (and the
 /// engine's 1e-12 S node shunt), so the step's A has a rate of
@@ -77,6 +78,7 @@ fn island(r: f64, c1: f64, c2: f64) -> Program {
     Program { carry: Vec::new(), node_count: 4, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
 }
 
+
 /// Two windings in parallel (no resistance) from node 2 to ground, fed by
 /// 5 V through R: the loop the two windings close has no resistance, so the
 /// step's A has an exact zero rate (rank one).
@@ -85,6 +87,27 @@ fn parallel_windings(r: f64, l1: f64, l2: f64) -> Program {
     Program { carry: Vec::new(), node_count: 3, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
 }
 
+
+/// A cell (E linear in SoC from 0 V empty to `e` full, `r`, `cap_ah`, full)
+/// on node 1, R from node 1 to node 2, C from node 2 to ground; exact mode
+/// (the rail is a node of the cell's partition, stamped as its Norton).
+fn cell_rc(e: f64, r_int: f64, cap_ah: f64, r: f64, c: f64) -> Program {
+    use crate::kinds::battery_param as bp;
+    let mut params = vec![0.0; bp::COUNT];
+    params[bp::OCV_SCALE] = 1.0;
+    params[bp::R_BASE] = r_int;
+    params[bp::TEMP_FACTOR] = 1.0;
+    params[bp::DEP_A] = 0.5;
+    params[bp::DEP_P] = 2.0;
+    params[bp::DEP_K] = 0.05;
+    params[bp::CAPACITY_AH] = cap_ah;
+    params[bp::SOC0] = 1.0;
+    let cell = Device { kind: kinds::BATTERY_PACK, component_index: 0, pins: vec![pin(1), pin(0)], params, blob: vec![2.0, 0.0, 0.0, 1.0, e] };
+    let mut options = Options::default();
+    options.no_rail_shortcut = true;
+    let devices = vec![cell, dev(kinds::RESISTOR, 1, &[1, 2], vec![r]), dev(kinds::CAPACITOR, 2, &[2, 0], vec![c, 0.0, 0.0])];
+    Program { carry: Vec::new(), node_count: 3, options, digital_slot_count: 0, channel_slot_count: 0, devices }
+}
 
 /// The bound the reference rule holds a charge to: W0's current (1 nA +
 /// 1e-3 |i|) over the span, as CAPF2's tests hold theirs.
@@ -168,3 +191,32 @@ fn an_exact_pin_rcs_charge_is_c_v0_one_minus_e_to_the_minus_t_over_tau() {
     }
 }
 
+#[test]
+fn an_exact_mode_cells_discharge_into_an_rc_is_its_closed_form_integral() {
+    // EXACT-R4 item 3's fail-first candidate, measured, not fail-first: an
+    // exact-mode cell (5 V full, 2 ohm, 1 Ah) into 1 k and 1 uF. The rail's
+    // partition declines the exact step (census DECLINE_EXACT_RAIL) and
+    // bills SoC by its integrator's quadrature (Rails point 9); the cell's
+    // discharged charge against C E (1 - e^(-t/tau)), tau = (r + R) C, E and
+    // r the model's at full (a 5 uC draw moves E by 7 nV), is 0.012 W0 at
+    // worst (1/60 s frames, t 2.5 ms; 0.0098 W0 at 1 ms frames) on base: the
+    // integrator's bill is not red here. Kept as the guard the exact-mode admission (not in this round)
+    // must hold.
+    let (e0, r_int, cap_ah, r, c) = (5.0, 2.0, 1.0, 1000.0, 1e-6);
+    let p = cell_rc(e0, r_int, cap_ah, r, c);
+    let m = crate::devices::battery::BatteryModel::from_record(&p.devices[0].params, &p.devices[0].blob);
+    let (e_s, r_s) = (m.emf(1.0), m.resistance(1.0));
+    let tau = (r_s + r) * c;
+    let mut worst: f64 = 0.0;
+    for f in FRAMES {
+        for t in [1e-3, 2.5e-3, 10e-3, 0.05] {
+            let (mut eng, _) = charged(&p, &[0, 1, 2], t, f);
+            let discharged = eng.device_state(0).unwrap()[4];
+            let want = c * e_s * (1.0 - (-t / tau).exp());
+            let off = (discharged - want).abs() / w0_charge(want, t);
+            eprintln!("cell frame {f} t {t}: discharged {discharged:e}, want {want:e}, {off:.3e} W0");
+            worst = worst.max(off);
+        }
+    }
+    assert!(worst <= 1.0, "the cell's discharged charge is {worst:.3} W0 off its closed form");
+}
