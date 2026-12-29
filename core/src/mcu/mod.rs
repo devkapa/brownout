@@ -5,6 +5,8 @@
 #[cfg(feature = "avr")]
 pub mod avr;
 #[cfg(feature = "rp2040")]
+pub mod dual;
+#[cfg(feature = "rp2040")]
 pub mod rp2040;
 #[cfg(feature = "fpga")]
 pub mod fpga;

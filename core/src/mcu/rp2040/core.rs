@@ -466,6 +466,14 @@ impl Rp2040 {
 
     /// `setInterrupt`: a peripheral's IRQ line.
     pub fn set_interrupt(&mut self, irq: u32, value: bool) {
+        self.set_interrupt_one(irq, value);
+        if self.other.is_some() {
+            self.fan_out_interrupt(irq, value);
+        }
+    }
+
+    /// The line at the running core's NVIC.
+    pub(crate) fn set_interrupt_one(&mut self, irq: u32, value: bool) {
         let bit = 1u32 << (irq & 31);
         if value && self.cpu.pending_interrupts & bit == 0 {
             self.cpu.pending_interrupts |= bit;
@@ -1187,8 +1195,9 @@ impl Rp2040 {
             let sub = self.cpu.r[rm] as i64 + (1 - self.cpu.c as i64);
             self.cpu.r[rdn] = self.cpu.sub_flags(self.cpu.r[rdn] as i64, sub);
         }
-        // SEV
+        // SEV: PICO2C, the other core's event (dualcore.rs).
         else if opcode == 0b1011111101000000 {
+            self.sev();
         }
         // STMIA
         else if opcode >> 11 == 0b11000 {

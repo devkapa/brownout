@@ -87,17 +87,22 @@ impl Rp2040 {
         self.systick_timer_updated();
     }
 
+    /// PICO2C: the running core's SysTick alarm.
+    fn systick_id(&self) -> AlarmId {
+        if self.active == 1 { AlarmId::Systick1 } else { AlarmId::Systick }
+    }
+
     /// `Timer32PeriodicAlarm.schedule` for SysTick.
     fn systick_schedule(&mut self) {
         let now = self.clock.nanos;
         if let Some(d) = self.ppb.systick_alarm.delay_nanos(&self.ppb.systick_timer, now) {
-            self.clock.schedule(AlarmId::Systick, d);
+            self.clock.schedule(self.systick_id(), d);
         }
     }
 
     /// The timer's listener: the periodic alarm's `update`.
     fn systick_timer_updated(&mut self) {
-        self.clock.cancel(AlarmId::Systick);
+        self.clock.cancel(self.systick_id());
         if self.ppb.systick_alarm.enabled && self.ppb.systick_timer.enabled {
             self.systick_schedule();
         }

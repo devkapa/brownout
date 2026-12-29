@@ -35,16 +35,8 @@ use super::sio::{PIN_HIGH, PIN_LOW};
 /// time), as the AVR host's HORIZON_CYCLES.
 pub const HORIZON: f64 = 1e-3;
 
-/// CORE1R (ruling 61 (e), blocker 69): the reason a Pico's program fails the
-/// run with when it launches core 1, which the port does not have (one core,
-/// CPUID 0). It goes the way of the core's other mid-run decline
-/// (`solve::BACK_DRIVE_REASON`): the advance fails with a message that
-/// starts with it, and the host reads `mid-run:pico-core1-launch`
-/// (src/core/errors.ts `PICO_CORE1_LAUNCH`).
-pub const CORE1_LAUNCH_REASON: &str = "pico-core1-launch";
-
 /// PICOWDG (release blocker 74): the reason a Pico's run fails with when its
-/// watchdog resets it, the same way as `CORE1_LAUNCH_REASON`
+/// watchdog resets it, the way the core's other mid-run declines go
 /// (src/core/errors.ts `PICO_WATCHDOG_RESET`).
 pub const WATCHDOG_RESET_REASON: &str = "pico-watchdog-reset";
 
@@ -53,8 +45,6 @@ enum Due {
     Read,
     Adc(u32),
     Horizon,
-    /// CORE1R: the board halted on a core-1 launch at this time.
-    Core1Launch { entry: u32 },
     /// PICOWDG: the board halted on a watchdog reset at this time.
     WatchdogReset,
 }
@@ -219,9 +209,8 @@ impl PicoHost {
         let mut changed = self.show_due(now);
         loop {
             match self.pending {
-                // CORE1R: the board stays halted at the launch; nothing runs.
-                // PICOWDG: the same at a watchdog reset.
-                Some((_, Due::Core1Launch { .. } | Due::WatchdogReset)) => break,
+                // PICOWDG: the board stays halted at a watchdog reset.
+                Some((_, Due::WatchdogReset)) => break,
                 Some((at, due)) if at <= now => {
                     self.pending = None;
                     // An interrupt input changed at any stop is given
@@ -252,9 +241,6 @@ impl PicoHost {
                 Stop::InputRead { .. } => Some((at, Due::Read)),
                 Stop::AdcSample { channel } => Some((at, Due::Adc(channel))),
                 Stop::Deadline | Stop::Edge => Some((at, Due::Horizon)),
-                // CORE1R: kept due at the launch's instant, where the run
-                // fails (`core1_launch`).
-                Stop::Halt(super::Stop::Core1Launch { entry, .. }) => Some((at, Due::Core1Launch { entry })),
                 // PICOWDG: kept due at the reset's own instant
                 // (`watchdog_reset`).
                 Stop::Halt(super::Stop::WatchdogReset { at_ns }) => Some((self.time_of(at_ns as f64), Due::WatchdogReset)),
@@ -267,17 +253,6 @@ impl PicoHost {
             }
         }
         changed
-    }
-
-    /// CORE1R: the message the run fails with once `now` reaches the
-    /// instant the program launched core 1 (`CORE1_LAUNCH_REASON` first).
-    pub fn core1_launch(&self, now: f64) -> Option<String> {
-        match self.pending {
-            Some((at, Due::Core1Launch { entry })) if at <= now => Some(format!(
-                "{CORE1_LAUNCH_REASON}: the Pico's program launched core 1 (entry {entry:#010x}) at {at} s; the RP2040 model runs core 0 only (release blocker 69)"
-            )),
-            _ => None,
-        }
     }
 
     /// PICOWDG: the message the run fails with once `now` reaches the
@@ -315,7 +290,6 @@ impl crate::snapshot::HeapBytes for Due {
             Due::Read => 0,
             Due::Adc(f0) => crate::snapshot::HeapBytes::heap_bytes(f0, w),
             Due::Horizon => 0,
-            Due::Core1Launch { entry } => crate::snapshot::HeapBytes::heap_bytes(entry, w),
             Due::WatchdogReset => 0,
         }
     }
