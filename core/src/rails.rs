@@ -1087,7 +1087,8 @@ pub fn take_search_runaway() -> Option<String> {
 /// CORE1R: fails the current call as a search runaway does (the kernel's
 /// delta cycle, or the engine call outside one, takes it at its end), for a
 /// device evaluation that cannot return an error: a Pico program launching
-/// core 1 (`mcu::rp2040::host::CORE1_LAUNCH_REASON`). The first failure
+/// core 1 (`mcu::rp2040::host::CORE1_LAUNCH_REASON`) or resetting itself by
+/// the watchdog (`WATCHDOG_RESET_REASON`). The first failure
 /// raised in a call is kept.
 pub fn raise_cycle_failure(message: String) {
     SEARCH_OUT.with(|o| {

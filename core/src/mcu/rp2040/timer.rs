@@ -298,9 +298,19 @@ impl Rp2040 {
     pub(crate) fn watchdog_alarm_fired(&mut self) {
         self.periph.watchdog.reason = WD_TIMER;
         self.periph.watchdog.triggers += 1;
+        self.wd_reset();
         let wd = &self.periph.watchdog;
         if wd.alarm.enabled && wd.timer.enabled {
             self.wd_schedule_guarded(true);
+        }
+    }
+
+    /// The watchdog fired. It resets what the PSM and RESETS WDSEL registers
+    /// select (datasheet 4.7.1 p.520, 2.13.4 p.166), nothing when both are
+    /// zero; the port cannot reset, so any selection halts the machine.
+    fn wd_reset(&mut self) {
+        if self.periph.psm.wdsel != 0 || self.periph.resets.wdsel != 0 {
+            self.halt(super::Stop::WatchdogReset { at_ns: self.clock.nanos.ceil() as u64 });
         }
     }
 
@@ -339,6 +349,7 @@ impl Rp2040 {
                 if value & WD_TRIGGER != 0 {
                     self.periph.watchdog.reason = WD_FORCE;
                     self.periph.watchdog.triggers += 1;
+                    self.wd_reset();
                 }
                 let enable = value & WD_ENABLE != 0;
                 self.periph.watchdog.enable = enable;

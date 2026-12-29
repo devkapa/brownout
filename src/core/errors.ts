@@ -151,6 +151,15 @@ export const BENCH_PSU_BACK_DRIVEN = "bench-psu-back-driven";
 export const PICO_CORE1_LAUNCH = "pico-core1-launch";
 
 /**
+ * PICOWDG (release blocker 74): the reason a Raspberry Pi Pico gives when its
+ * watchdog resets it (CTRL.TRIGGER or the counter reaching zero, RP2040
+ * datasheet 4.7). The core's RP2040 has no reset yet, so the reset is
+ * reported, never run past, the way `PICO_CORE1_LAUNCH` is. Rust's message
+ * starts with it (`mcu::rp2040::host::WATCHDOG_RESET_REASON`).
+ */
+export const PICO_WATCHDOG_RESET = "pico-watchdog-reset";
+
+/**
  * The reason a default-mode `bench_psu` rail gives at load when it has a
  * capacitor to a fixed node and an esr-0 capacitor loop through the rail into
  * a stepped capacitor branch, beside a closed-form capacitor branch: the core

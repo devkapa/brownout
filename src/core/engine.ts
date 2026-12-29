@@ -67,6 +67,7 @@ import {
   BENCH_PSU_BACK_DRIVEN,
   BENCH_PSU_CC_RAIL_BRANCHES,
   PICO_CORE1_LAUNCH,
+  PICO_WATCHDOG_RESET,
   CoreInitError,
   CoreLoadError,
   CoreNotInitializedError,
@@ -211,6 +212,8 @@ function mapLoadFailure(code: number, message: string): CoreUnsupportedError | C
     if (message.startsWith(BENCH_PSU_CC_RAIL_BRANCHES)) return new CoreUnsupportedError([BENCH_PSU_CC_RAIL_BRANCHES]);
     // CORE1R: a Pico program that launches core 1.
     if (message.startsWith(PICO_CORE1_LAUNCH)) return new CoreUnsupportedError([PICO_CORE1_LAUNCH]);
+    // PICOWDG: a Pico whose watchdog resets it.
+    if (message.startsWith(PICO_WATCHDOG_RESET)) return new CoreUnsupportedError([PICO_WATCHDOG_RESET]);
     return new CoreUnsupportedError([`solve-failed:${message}`]);
   }
   // -1 (malformed), -2 (unknown kind code — a TS/Rust drift bug, see above),
