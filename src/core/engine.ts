@@ -67,6 +67,7 @@ import {
   BENCH_PSU_BACK_DRIVEN,
   BENCH_PSU_CC_RAIL_BRANCHES,
   PICO_CORE1_LAUNCH,
+  PICO_RESET_UNSUPPORTED,
   PICO_WATCHDOG_RESET,
   CoreInitError,
   CoreLoadError,
@@ -1236,9 +1237,13 @@ export class CoreEngine implements EngineReadout {
   /**
    * Reset (restart) the board: its clock boots at the engine's time. `cause` (`McuResetCause`) makes it the reset of an
    * Uno's or Nano's button or upload, which runs the registered bootloader; without one, or with no image registered,
-   * the sketch starts at address 0 with MCUSR 0. Boards other than the Uno and Nano are not affected by it.
+   * the sketch starts at address 0 with MCUSR 0. A Raspberry Pi Pico is refused with `CoreUnsupportedError`
+   * (`PICO_RESET_UNSUPPORTED`): the RP2040's reset is not modelled. Other components are not affected by it.
    */
   resetArduino(componentId: string, cause?: McuResetCause): void {
+    if (this._boardDevices(MCU_BOARD_KINDS).has(componentId) && !this._boardDevices().has(componentId)) {
+      throw new CoreUnsupportedError([`${PICO_RESET_UNSUPPORTED}: ${componentId} is a Pico, and the RP2040 reset is not modelled (release blocker 74)`]);
+    }
     const code = cause === "button" ? 1 : cause === "upload" ? 2 : undefined;
     this._boardInput(componentId, 11, code === undefined ? undefined : Float64Array.of(code));
   }

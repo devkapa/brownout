@@ -88,4 +88,12 @@ describe("PICOWDG: a Pico watchdog reset is reported unsupported", () => {
     expect(coreFailureReasons(new CoreUnsupportedError(["pico-watchdog-reset"]))).toEqual(["pico-watchdog-reset"]);
   });
 
+  it("refuses resetArduino on a Pico and keeps running", () => {
+    const core = load(LIT);
+    core.advance(0.01);
+    expect(() => core.resetArduino("U1")).toThrow(CoreUnsupportedError);
+    expect(() => core.resetArduino("U1")).toThrow(/pico-reset-unsupported: U1 is a Pico/);
+    core.advance(0.02);
+    expect(core.lastConverged).toBe(true);
+  }, 120_000);
 });
