@@ -1,0 +1,8 @@
+{
+  "$comment": [
+    "EXACT-R3 scan oracle board 1 (test/core/exact-crossing-scan.test.ts): a 74HC14 on a fixed 5 V supply reads 1A, the output of an RC high-pass: 5 V through 1 kohm charges c1 (1 uF, node A), c2 (1 uF) couples A to 1A, 10 kohm returns 1A to ground. Unused inputs tied to ground, 1Y left open.",
+    "From rest, 1A rises through V_T+ (2.7 V) near 0.9 ms, peaks near 3.6 V and falls through V_T- (1.6 V) near 12.4 ms: two crossings inside the first 1/60 s frame, both on the exact step of the watched partition (two states, fixed supply)."
+  ],
+  "status": "pass",
+  "durationS": 0.034
+}

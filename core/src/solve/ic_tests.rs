@@ -2522,3 +2522,103 @@ pub(crate) fn ls04_ring_program(idle_555: bool) -> Program {
     p.digital_slot_count = 8;
     p
 }
+
+// ---- EXACT-R3: two crossings of a 74HC14 input inside one exact step ----
+
+/// The ladder `5 V --S1-- A --R1-- B --R2-- gnd`, C1 on A, C2 on B, B held at
+/// gnd by S2 at load; both switches open at t = 0, so B rises through VT+
+/// (2.7 V) and falls back through VT- (1.6 V) inside the first 10 ms exact
+/// step. Returns each 1y edge time (from the first commit after the opening,
+/// less the delay) and the closed form's crossing times
+/// (eigendecomposition of the two-node ladder with the 1e-12 S node shunts,
+/// from that commit's published state), with vB' at each.
+fn hc14_ladder_edges() -> (Vec<f64>, [f64; 2], [f64; 2]) {
+    let (r1, r2, c1, c2, rs): (f64, f64, f64, f64, f64) = (300.0, 1000.0, 4.7e-6, 1e-6, 0.001);
+    let delay = 15e-9;
+    let p = program(10, vec![
+        source(0, 1, 0, 5.0),
+        switch_dev(1, 1, 2, 1.0),
+        capacitor(2, 2, 0, c1, 0.0, 0.0),
+        resistor(3, 2, 3, r1),
+        capacitor(4, 3, 0, c2, 0.0, 0.0),
+        resistor(5, 3, 0, r2),
+        switch_dev(6, 3, 0, 1.0),
+        hc14(7, 1, 0, [3, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9], [false; 12], [0; 12], 0.02, delay),
+    ]);
+    let (mut kernel, all_partitions, all_readers) = build(&p);
+    watch_hc14_schmitt(&mut kernel, 3, 7);
+    kernel.settle(0.0, &all_partitions, &all_readers).unwrap();
+    let y = driver_for(&kernel, &p, 7, 1);
+    // C1 charges through S1 (tau 4.7 ns) for 1 ms, then both switches open.
+    let t_open = 1e-3;
+    kernel.advance(t_open).unwrap();
+    kernel.apply_params_as_event(&[(1, 0, 0.0), (6, 0, 0.0)]).unwrap();
+    let mut last = kernel.driver(y).committed();
+    let mut edges = Vec::new();
+    // The closed form starts from the first commit after the opening (its
+    // published state), so it measures the search, not that first step.
+    let mut first: Option<(f64, f64, f64)> = None;
+    while kernel.time() < t_open + 1.0 / 60.0 {
+        let t = kernel.next_event_time().min(t_open + 1.0 / 60.0);
+        kernel.advance(t).unwrap();
+        let mode = kernel.driver(y).committed();
+        if first.is_none() {
+            first = Some((kernel.time(), kernel.solver().voltages()[2], kernel.solver().voltages()[3]));
+        }
+        if mode != last {
+            edges.push(kernel.time());
+            last = mode;
+        }
+    }
+    // The closed form: x' = A x, A = -C^-1 G with the 1e-12 S node shunts.
+    let _ = rs;
+    let (t1, va0, vb0) = first.expect("a commit after the opening");
+    let g = NODE_SHUNT;
+    let (ga, gb) = (1.0 / r1, 1.0 / r2);
+    let (a, b, c, d) = (-(ga + g) / c1, ga / c1, ga / c2, -(ga + gb + g) / c2);
+    let (tr, det) = (a + d, a * d - b * c);
+    let disc = (tr * tr / 4.0 - det).sqrt();
+    let (l1, l2) = (tr / 2.0 + disc, tr / 2.0 - disc);
+    // vB(t) = k1 e^(l1 t) + k2 e^(l2 t), k1 + k2 = vB0, l1 k1 + l2 k2 = vB'(0).
+    let dvb0 = c * va0 + d * vb0;
+    let k1 = (dvb0 - l2 * vb0) / (l1 - l2);
+    let k2 = vb0 - k1;
+    let vb = |t: f64| k1 * (l1 * t).exp() + k2 * (l2 * t).exp();
+    let dvb = |t: f64| k1 * l1 * (l1 * t).exp() + k2 * l2 * (l2 * t).exp();
+    let tpk = (-(k2 * l2) / (k1 * l1)).ln() / (l1 - l2);
+    let root = |th: f64, mut lo: f64, mut hi: f64| {
+        for _ in 0..200 {
+            let m = 0.5 * (lo + hi);
+            if (vb(m) - th > 0.0) == (vb(lo) - th > 0.0) { lo = m } else { hi = m }
+        }
+        0.5 * (lo + hi)
+    };
+    let (t_up, t_dn) = (root(2.7, 0.0, tpk), root(1.6, tpk, 1.0 / 60.0));
+    (edges.iter().map(|t| t - delay - t1).collect(), [t_up, t_dn], [dvb(t_up), dvb(t_dn)])
+}
+
+const NODE_SHUNT: f64 = crate::solve::static_part::NODE_RSHUNT_G;
+
+/// EXACT-R3 fail-first: B crosses VT+ rising and VT- falling inside one
+/// 10 ms exact step (one 1/60 s frame); both 1y edges land at the closed
+/// form's crossing (+ the 15 ns delay) to the stepper's crossing tolerance as
+/// a time, `CROSS_TOLERANCE_V / |vB'|`. Red with the search comparing only the
+/// step's end signs (no edge at all: B starts and ends the step below both).
+#[test]
+fn exact_r3_ladder_crosses_a_74hc14_threshold_twice_inside_one_exact_step() {
+    let cuts0 = crate::solve::stepped::EXACT_CROSS_CUTS.with(|c| c.get());
+    let (edges, want, slope) = hc14_ladder_edges();
+    let cuts = crate::solve::stepped::EXACT_CROSS_CUTS.with(|c| c.get()) - cuts0;
+    let report: Vec<String> = edges.iter().zip(&want).zip(&slope).map(|((e, w), s)| format!("edge {e:.12} cf {w:.12} off {:.3e} s ({:.3e} V)", e - w, (e - w) * s)).collect();
+    eprintln!("EXACTR3 ladder: {} edges, {} closed-form cuts; {}", edges.len(), cuts, report.join("; "));
+    assert_eq!(edges.len(), 2, "both edges inside the frame: {edges:?}");
+    for ((e, w), s) in edges.iter().zip(&want).zip(&slope) {
+        let tol = crate::solve::stepped::CROSS_TOLERANCE_V / s.abs();
+        assert!((e - w).abs() <= tol, "edge {e} vs closed form {w}: off {:.3e} s, tolerance {tol:.3e} s", e - w);
+    }
+    assert!(cuts >= 2, "the exact step's closed-form search cut both crossings ({cuts})");
+    crate::solve::stepped::EXACT_CROSS_ENDS.with(|c| c.set(true));
+    let (ends_only, _, _) = hc14_ladder_edges();
+    crate::solve::stepped::EXACT_CROSS_ENDS.with(|c| c.set(false));
+    assert!(ends_only.len() < 2, "end signs alone miss the pair inside one step: {ends_only:?}");
+}

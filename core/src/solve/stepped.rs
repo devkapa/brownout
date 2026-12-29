@@ -8520,12 +8520,18 @@ impl SteppedSolver {
         // there; each is a fixed Thevenin piece over the step or the step
         // declines (`linexp::ic_pieces`), asked only once every other clause
         // holds.
-        let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && part.watches.is_empty() && !supplies_a_watch && !part.regimes && !held_here;
+        // EXACT-R3 (ruling 53 R3): a watched partition takes the exact step
+        // when every watch's reader is an IC whose supply this partition does
+        // not hold (`exact_watch_readers`); its crossings are found on the
+        // closed form below (`exact_crossing`), so a watch alone no longer
+        // declines.
+        let watch_admit = part.watches.is_empty() || exact_watch_readers(&part.watches, ics, &in_p);
+        let linexp_shape = linexp::qualifies(&part.shape, &ic_ctx, part.vc.len()) && watch_admit && !supplies_a_watch && !part.regimes && !held_here;
         let mut ic_pieces = if linexp_shape { Some(linexp::ic_pieces(&ic_ctx, &x0)) } else { None };
         let linexp_ok = matches!(ic_pieces, Some(Ok(_)));
         // EXACT-R0: every reason this step is not the exact one, counted at
         // its commit (`census`). Reads only; the path is chosen above.
-        let declines = {
+        let mut declines = {
             use census::*;
             let shape = &part.shape;
             let n = shape.capacitors.len() + shape.inductors.len() + 2 * shape.coupled.len();
@@ -8542,7 +8548,7 @@ impl SteppedSolver {
                 | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::FreeSupply))), DECLINE_FREE_SUPPLY)
                 | bit(ic_ctx.keep_lu, DECLINE_KEEP_LU)
                 | bit(ic_ctx.bnd.ext.is_some() || ic_ctx.bnd.lin.is_some(), DECLINE_BOUNDARY)
-                | bit(!part.watches.is_empty() || supplies_a_watch, DECLINE_WATCH)
+                | bit(!watch_admit || supplies_a_watch, DECLINE_WATCH)
                 | bit(part.regimes, DECLINE_REGIME)
                 | bit(held_here, DECLINE_HELD)
                 | bit(matches!(ic_pieces, Some(Err(linexp::IcDecline::Pull))), DECLINE_IC_PIN)
@@ -8557,6 +8563,45 @@ impl SteppedSolver {
         let mut linexp_step = match ic_pieces.take() {
             Some(Ok(pieces)) => linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, pieces, voltages.len(), part.t, linexp_h, &part.vc),
             _ => None,
+        };
+        // EXACT-R3: every threshold crossing inside the exact step, found on
+        // its closed form (`linexp::sign_changes`, the Rolle recursion), so
+        // two crossings in one long step are both seen; the earliest cuts the
+        // step where the node is past its threshold by at most
+        // `CROSS_TOLERANCE_V`, as the stepper's refinement lands it, and the
+        // step is taken again exactly to that instant. A watch the search
+        // cannot read (a threshold not a parabola in time, a supply that
+        // moves over the step, a winding's complex rates) declines the
+        // exact step (`census::DECLINE_WATCH`).
+        let linexp_h = if linexp_step.is_some() && !part.watches.is_empty() {
+            let t0 = part.t;
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
+            let quiet = |local: usize, w: usize| {
+                let reader = part.watches[&local][w].0.0 as usize;
+                let node = part.shape.nodes[local];
+                self.board_quiet.iter().any(|(d, from, to, nodes)| *d == reader && *from <= t0 && t0 + linexp_h < *to && nodes.contains(&node))
+            };
+            let found = exact_crossing(&mut part.linexp, &part.shape, live_params, &ic_ctx, &part.watches, ics, &traces, &mut env, &x0, &part.vc, t0, linexp_h, quiet);
+            match found {
+                Some(None) => linexp_h,
+                Some(Some(tau)) => {
+                    let h_cut = if clamp && tau < H_MIN { H_MIN.min(linexp_h) } else { tau };
+                    linexp_step = match linexp::ic_pieces(&ic_ctx, &x0) {
+                        Ok(pieces) => linexp::attempt(&mut part.linexp, &part.shape, live_params, &ic_ctx, pieces, voltages.len(), t0, h_cut, &part.vc),
+                        Err(_) => None,
+                    };
+                    #[cfg(test)]
+                    EXACT_CROSS_CUTS.with(|c| c.set(c.get() + 1));
+                    h_cut
+                }
+                None => {
+                    linexp_step = None;
+                    declines |= 1 << census::DECLINE_WATCH;
+                    linexp_h
+                }
+            }
+        } else {
+            linexp_h
         };
         // LINEXP5: a partition holding a winding and a junction, with no IC
         // pin, watch or hold on it, tries the exponential Rosenbrock-Euler
@@ -8969,8 +9014,9 @@ impl SteppedSolver {
         // land, as (h found, h landed); `None` for a step that landed none.
         #[cfg(test)]
         let mut landed_crossing: Option<(f64, f64)> = None;
-        // Iterative crossing refinement (this module's doc comment).
-        if !part.watches.is_empty() {
+        // Iterative crossing refinement (this module's doc comment). An exact
+        // step's crossing was found and landed on its closed form (EXACT-R3).
+        if !part.watches.is_empty() && path != census::PATH_EXACT {
             let t0 = part.t;
             let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin);
             // POLL3 (release blocker 39): a crossing of a board's read level
@@ -11284,6 +11330,138 @@ fn sine_extremum_reach(part: &Partition, boundary: &[usize], ramps: Option<&crat
 /// THEN ([`ThresholdEnv`]), and a crossing is the node's distance from it
 /// changing sign, whichever of the two moved (a supply sweeping a threshold
 /// past a node that stands still is one too).
+#[cfg(test)]
+thread_local! {
+    /// EXACT-R3 test counter: exact steps cut at a crossing found on the closed form.
+    pub(crate) static EXACT_CROSS_CUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// EXACT-R3 test seam: the closed-form search compares only the step's
+    /// end signs, as the stepper's `find_crossing` does (the fail-first's
+    /// "red if only end signs are compared").
+    pub(crate) static EXACT_CROSS_ENDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// EXACT-R3: whether every watch on a partition has a reader whose
+/// thresholds the closed-form search can follow: an IC record (its watch
+/// reads only its own supply nodes, `register_ic_read_pin_watches`,
+/// `register_ne555_watches`, the board watches), with neither supply node in
+/// this partition (an IC supplied from inside it is a free supply, which the
+/// exact step declines on its own, `linexp::attempt`'s guards).
+fn exact_watch_readers(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, ics: &[(usize, digital::IcRecord)], in_p: &dyn Fn(usize) -> bool) -> bool {
+    watches.values().flatten().all(|(reader, _)| ics.iter().find(|(d, _)| *d == reader.0 as usize).is_some_and(|(_, ic)| !in_p(ic.vcc.node) && !in_p(ic.gnd.node)))
+}
+
+/// EXACT-R3: the threshold `index` of every watch as a parabola in
+/// `tau = t - t0` over `[0, h]`, `a0 + a1 tau + a2 tau^2`, read from the
+/// watch's own function at five instants (three fix it, two check it), the
+/// IC's supply held fixed over the step.
+///
+/// A supply that moves over the step (another stepped partition's pending
+/// trial, `SupplyTrace`) declines (EXACT-R3B). Its trajectory is the
+/// parabola through the trial's ends and the commit before, which is off
+/// the supply by its third derivative times the step cubed; the closed form
+/// lands the crossing within `CROSS_TOLERANCE_V` of that parabola, not of
+/// the threshold. Fixture 38 (74HC14, supply 5 V through 5 kohm into
+/// 100 nF): at 1 ms frames the threshold read 1.65e-4 V above 2.7/5 of the
+/// supply's closed form at the crossing (a 122 us supply trial) and 1y fell
+/// 180 ns late, against 11 ns on the stepper, whose shorter steps keep the
+/// supply's trials short.
+#[allow(clippy::too_many_arguments)]
+fn exact_thresholds(ic: &digital::IcRecord, thresholds: &SharedThresholdFn, traces: &[SupplyTrace], env: &mut ThresholdEnv, x0: &[f64], t0: f64, h: f64) -> Option<Vec<([f64; 3], bool)>> {
+    if traces.iter().any(|tr| tr.t1 > tr.t0 && tr.nodes.iter().any(|&n| n == ic.vcc.node || n == ic.gnd.node)) {
+        return None;
+    }
+    let us = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let mut lists = Vec::with_capacity(5);
+    for u in us {
+        lists.push(thresholds(env.at(x0, t0 + u * h, None)));
+    }
+    if lists.iter().any(|l| l.len() != lists[0].len()) {
+        return None;
+    }
+    let fit = |f: [f64; 5]| -> Option<[f64; 3]> {
+        let (f0, fm, f1) = (f[0], f[2], f[4]);
+        let (b, c) = (-3.0 * f0 + 4.0 * fm - f1, 2.0 * f0 - 4.0 * fm + 2.0 * f1);
+        let tol = 1e-11 * (1.0 + f.iter().map(|v| v.abs()).fold(0.0, f64::max));
+        for k in [1, 3] {
+            let u = us[k];
+            if (f0 + b * u + c * u * u - f[k]).abs() > tol {
+                return None;
+            }
+        }
+        Some([f0, b / h, c / (h * h)])
+    };
+    (0..lists[0].len())
+        .map(|i| {
+            if lists.iter().any(|l| l[i].rising != lists[0][i].rising) {
+                return None;
+            }
+            fit([lists[0][i].value, lists[1][i].value, lists[2][i].value, lists[3][i].value, lists[4][i].value]).map(|p| (p, lists[0][i].rising))
+        })
+        .collect()
+}
+
+/// EXACT-R3: the earliest watched crossing inside the exact step `attempt`
+/// just took from `vc` at `t0` over `h`, as the landing `tau` past it
+/// (`linexp::landing`), `Some(None)` when there is none, and `None` when a
+/// watch cannot be searched on the closed form (the step then declines).
+/// Each watched node's voltage is its closed form (`linexp::node_terms`)
+/// less each threshold's parabola (`exact_thresholds`); every sign change
+/// comes from `linexp::sign_changes`, and a threshold's first one in its
+/// direction is its crossing. A step that starts on the other side of a
+/// threshold from the committed state (a jump at the start) declines: the
+/// stepper's refinement owns that case.
+#[allow(clippy::too_many_arguments)]
+fn exact_crossing(
+    cache: &mut Option<Box<linexp::ExactSys>>,
+    shape: &DynShape,
+    live_params: &HashMap<usize, Vec<f64>>,
+    ic_ctx: &IcStampCtx,
+    watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>,
+    ics: &[(usize, digital::IcRecord)],
+    traces: &[SupplyTrace],
+    env: &mut ThresholdEnv,
+    x0: &[f64],
+    vc: &[f64],
+    t0: f64,
+    h: f64,
+    quiet: impl Fn(usize, usize) -> bool,
+) -> Option<Option<f64>> {
+    let mut best: Option<f64> = None;
+    for (&local, watchers) in watches {
+        let (p, w, l) = linexp::node_terms(cache, shape, live_params, ic_ctx, t0, h, vc, local)?;
+        for (wi, (reader, thresholds)) in watchers.iter().enumerate() {
+            let (_, ic) = ics.iter().find(|(d, _)| *d == reader.0 as usize)?;
+            for (a, rising) in exact_thresholds(ic, thresholds, traces, env, x0, t0, h)? {
+                let g = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+                let (g0, _) = linexp::exp_eval(&g, &w, &l, 0.0);
+                let d0 = x0[local] - a[0];
+                if (g0 - d0).abs() > 1e-9 * (1.0 + x0[local].abs()) || (d0 > 0.0) != (g0 > 0.0) && d0 != 0.0 {
+                    return None;
+                }
+                #[cfg(test)]
+                let ends_only = EXACT_CROSS_ENDS.with(|c| c.get());
+                #[cfg(not(test))]
+                let ends_only = false;
+                let brackets = if ends_only {
+                    let g1 = linexp::exp_eval(&g, &w, &l, h).0;
+                    if (d0 < 0.0 && g1 > 0.0) || (d0 > 0.0 && g1 < 0.0) { vec![(0.0, h, g1 > 0.0)] } else { Vec::new() }
+                } else {
+                    linexp::sign_changes(g, &w, &l, h)?
+                };
+                let Some(&(lo, hi, up)) = brackets.iter().find(|b| b.2 == rising) else { continue };
+                if quiet(local, wi) {
+                    continue;
+                }
+                let tau = linexp::landing(&g, &w, &l, lo, hi, up, CROSS_TOLERANCE_V, H_MIN * 1e-3);
+                if best.is_none_or(|b| tau < b) {
+                    best = Some(tau);
+                }
+            }
+        }
+    }
+    Some(best)
+}
+
 fn find_crossing(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, x0: &[f64], t0: f64, x1: &[f64], t1: f64, env: &mut ThresholdEnv) -> Option<Crossing> {
     find_crossing_but(watches, x0, t0, x1, t1, env, |_| false)
 }
