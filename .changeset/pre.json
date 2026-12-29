@@ -6,6 +6,7 @@
   },
   "changesets": [
     "arduino-boards-on-the-core",
+    "core-boards-reset-sleep-exact",
     "core-declines-transistor-loops",
     "mcu-chip-chains-and-eeprom-writes",
     "open-inputs-by-family"
