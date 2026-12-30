@@ -9,5 +9,6 @@ What changes on an existing circuit:
 - Every 555 draws the divider's current from its supply: 0.33 mA at 5 V, 0.6 mA at 9 V.
 - **A 555 whose CTL is wired straight to ground no longer oscillates: its output goes low at power-on and stays there, as a real one's does.** The wire used to have no effect. If a saved circuit has it, remove it or put the usual 10 nF capacitor in its place.
 - With nothing on CTL the timing is the same as before. With only a bypass capacitor it is the same once the capacitor has charged (about 0.1 ms for 10 nF); the first pulse after power-on can move by up to that much. A capacitor with a leakage resistance lowers CTL by its share (0.03 % for 10 Mohm) and the edges move with it.
+- Any chip powered from a signal generator's ramp now starts and stops driving at the instant the ramp crosses its supply limits, whatever frames the engine is advanced in. A long frame could carry its output on past that instant (0.38 V on a capacitor in the worst board measured).
 
 The classic engine is unchanged: it does not model the pin.
