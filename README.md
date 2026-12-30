@@ -378,6 +378,18 @@ The RP2040's resets follow the datasheet:
   resets, including the watchdog and its scratch registers, and both cores
   boot again. SRAM and flash keep what they held at the call's instant, even
   when the board had already run ahead past it.
+- RUN is a pin of the board when the component declares a `run` pin, and a
+  node of the circuit like any other. Its pull-up to 3V3 is modelled at
+  65 kΩ, the middle of the datasheet's 50-80 kΩ (RP2040 datasheet Table 646).
+  It switches at the datasheet's guaranteed input limits, VIL and VIH (0.8 V
+  and 2 V at IOVDD 3.3 V), with hysteresis between them, because the
+  datasheet gives no typical threshold: a high RUN reads low only below VIL
+  and a low one high only above VIH. Low holds the chip in reset from the
+  instant RUN falls through VIL, with both cores stopped and the pins
+  released to their reset pulls. The chip resets again and boots at the
+  instant RUN rises through VIH, so a button with an RC on RUN releases it
+  where the RC's voltage reaches VIH. An unwired RUN is held high by its
+  pull-up.
 - `resetArduino(id, "upload")` is what the boot ROM does once a UF2 has been
   written. The chip sits in BOOTSEL with the program stopped and its pins
   released for 500 ms, the time the ROM's watchdog count takes. It then
