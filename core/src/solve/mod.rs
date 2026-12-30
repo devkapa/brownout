@@ -5296,7 +5296,10 @@ impl PartitionedSolver {
         // end is solved again with the rail after it lands, which moves both
         // inputs by some nanovolts: it lands `SWEPT_RAIL_MARGIN_V` past, or
         // the 555 would read the pin short of the reference the search has
-        // seen it pass, and not again until the next step's end.
+        // seen it pass, and not again until the next step's end. TRIG lands as
+        // far past on any supply while THR is over CTL: there the two answers
+        // switch each other, DIS letting go and pulling, and TRIG left on its
+        // reference is on the other side after each solve.
         let swept = on_pin.is_some_and(|p| self.stepped.is_control_signal(p));
         // A pin 1 that is no source's node moves by as much when OUT switches.
         let margin = if on_pin.is_some_and(|p| self.stepped.reads_rail(p)) || (ic.sense.is_none() && self.local_index[ic.gnd.node].is_some()) { SWEPT_RAIL_MARGIN_V } else { 0.0 };
@@ -5306,7 +5309,9 @@ impl PartitionedSolver {
                 Box::new(move |voltages: &[f64]| {
                     let mut at = digital::ne555::pin_thresholds(&ic, against, voltages, true, margin);
                     at.retain(|t| t.rising || against == digital::NE555_TRIG);
-                    at.iter_mut().for_each(|t| t.value += if t.rising { margin } else { -margin });
+                    let contested = against == digital::NE555_TRIG && voltages[ic.logic[digital::NE555_THR].node] > voltages[ic.logic[digital::NE555_CV].node];
+                    let past = if contested { SWEPT_RAIL_MARGIN_V } else { margin };
+                    at.iter_mut().for_each(|t| t.value += if t.rising { past } else { -past });
                     at
                 })
             } else if watched == pin {

@@ -289,6 +289,24 @@ describe("NE555 CTL against a signal", () => {
     check(c, edges(behind(r, triangle(2.8, 0.9, f)), { ct: 470e-9 }, T, 1e-6), T, 1e-7);
   });
 
+  it.each(["triangle", "sine"].flatMap((waveform) => [100, 1000].flatMap((r) => (["voltage_source", "bench_psu", "battery_pack"] as Supply[]).map((supply) => [waveform, r, supply] as const))))("a %s on CTL behind %d ohm that climbs past a slow TRIG sets the output once, with THR over CTL, on a %s", (waveform, r, supply) => {
+    // Half of CTL passes TRIG while THR still stands over CTL, and a set beats a reset. The set landed on the very voltage where the
+    // two are equal: solving again with DIS let go put TRIG back a rounding above it, THR reset the chip, and so on without end.
+    const [offset, amplitude, f] = [2.5, 1.5, 5000];
+    const c = (kind: Supply): SimCircuit => ({
+      components: [source(kind), part("t", "ne555", P8), gen("g", f, offset, amplitude, r, waveform), R("ra", 1000), R("rb", 22_000), C("ct", 3.3e-9), part("vq", "voltage_source", ["pos", "neg"], { voltage: 1.2 }), R("rq", 27_000), C("cq", 6.8e-9)],
+      wires: [...to("v.pos", "t.8", "t.4", "ra.a"), ...to("v.neg", "t.1", "g.neg", "ct.b", "vq.neg", "cq.b"), ...to("t.7", "ra.b", "rb.a"), ...to("t.6", "rb.b", "ct.a"), ...to("vq.pos", "rq.a"), ...to("t.2", "rq.b", "cq.a"), ...to("t.5", "g.pos")],
+    });
+    const ctl = behind(r, waveform === "sine" ? sine(offset, amplitude, f) : triangle(offset, amplitude, f));
+    const trig = (t: number) => 1.2 * (1 - Math.exp(-t / (27_000 * 6.8e-9)));
+    for (const frame of [2e-3, 1e-5]) {
+      const { rises, falls } = run(c(supply), 2e-3, { frame });
+      expect(rises.length).toBeGreaterThan(3);
+      for (const t of rises.filter((t) => t > 0)) expect(Math.abs(ctl(t, true) / 2 - trig(t)), `the set at ${t} s`).toBeLessThan(supply === "battery_pack" ? 2e-3 : 1e-4);
+      expect(Math.abs(falls.length - rises.length)).toBeLessThan(2);
+    }
+  });
+
   it("a sine on CTL on a battery is the same in every frame", () => {
     const c = astable({ supply: "battery_pack", ct: 470e-9, extra: [gen("g", 2000, 2.8, 0.9, 50)], wires: [w("g", "pos", "t", "5"), w("g", "neg", "v", "neg")] });
     const all = [0.04, 0.002, 0.0002].map((frame) => { const { falls, rises } = run(c, 0.04, { frame }); return [...falls, ...rises].sort((x, y) => x - y); });
