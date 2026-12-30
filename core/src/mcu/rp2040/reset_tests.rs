@@ -358,6 +358,41 @@ fn the_hosts_reset_keeps_sram_as_at_its_instant() {
     assert_eq!(sram_word(&host.board, SEEN), count_at, "the restarted program found COUNT as it was at the reset's instant");
 }
 
+/// PICO2C-I: the reset base is refreshed every 64 ms or 62 log entries, not
+/// at every run-ahead, so a reset may replay many runs and level changes
+/// from an old base. 40 run-aheads with a level change on GP5 every fourth
+/// (GP5 is not used by the program) and a reset at 40.3 ms: the restarted
+/// program still finds COUNT as at the instant.
+#[test]
+fn the_hosts_reset_replays_an_old_base_to_its_instant() {
+    use super::host::PicoHost;
+    let board = PicoBoard::from_images(&super::r7_tests::bootrom(), SRAM_FLASH);
+    let at = 40.3e-3;
+    let mut twin = board.clone();
+    while twin.nanos() < at * 1e9 {
+        if let BoardStop::Halt(h) = twin.run(at * 1e9) {
+            panic!("the twin halted: {h:?}");
+        }
+    }
+    let count_at = sram_word(&twin, COUNT);
+    // Closed form as above: floor((5037500 - 14) / 605) + 1 = 8327.
+    let closed = ((at * 1e9 / 8.0 - 14.0) / 605.0).floor() as u32 + 1;
+    assert_eq!(closed, 8327);
+    assert!(count_at.abs_diff(closed) <= 1, "twin {count_at}, closed form {closed}");
+    let mut host = PicoHost::new(board, 0.0);
+    for k in 0..=40 {
+        let gp5 = (k / 4) % 2 == 1;
+        host.service(k as f64 * 1e-3, true, |p| (p == 5).then_some(gp5), |_| None);
+    }
+    assert!(sram_word(&host.board, COUNT) > count_at + 100, "the run-ahead stored past the instant");
+    host.reset(at, false);
+    for t in [at, 41e-3, 42e-3, 43e-3] {
+        host.service(t, true, |_| None, |_| None);
+    }
+    assert_eq!(sram_word(&host.board, SRAM_BOOTS), 2, "core 0 booted again");
+    assert_eq!(sram_word(&host.board, SEEN), count_at, "the restarted program found COUNT as it was at the reset's instant");
+}
+
 // ---- PICO2C-H part 2: the upload's BOOTSEL span in simulated time --------
 //
 // pico-bootrom-rp2040 (ef22cd8e): `virtual_disk.c:164` calls

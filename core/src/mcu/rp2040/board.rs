@@ -194,14 +194,18 @@ impl PicoBoard {
     }
 
     /// The level the circuit gives GPIO `pin` (`GPIOPin.setInputValue`).
-    pub fn set_input(&mut self, pin: usize, level: bool) {
-        let Some(p) = self.m.sio.gpio.get(pin) else { return };
+    /// Whether the level changed anything (PICO2C-I: the host logs only
+    /// those for its reset replay).
+    pub fn set_input(&mut self, pin: usize, level: bool) -> bool {
+        let Some(p) = self.m.sio.gpio.get(pin) else { return false };
         // GATE3J: a level that changes neither the pad nor what its input
         // buffer last passed on is a no-op (classic gives it every step).
         if p.raw_input_value != level || (level && p.pad_value & 0x40 != 0) != p.fed_level {
             self.m.board_set_input_value(pin as u32, level);
             self.collect_edges();
+            return true;
         }
+        false
     }
 
     /// The raw value ADC channel `channel` converts (0-4095 counts scale,

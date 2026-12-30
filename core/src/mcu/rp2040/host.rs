@@ -46,9 +46,18 @@ pub const HORIZON: f64 = 1e-3;
 
 /// PICO2C-H: the reset base is taken afresh at a run-ahead's start once it
 /// is this old (board ns) or its log this long, so a reset replays at most
-/// about this much program (module doc).
-const REFRESH_NANOS: f64 = 1e6;
-const REFRESH_LOG: usize = 256;
+/// about this much program (module doc). PICO2C-I: a base is a clone of
+/// the machine (its SRAM shared page by page, R7), and a fresh one at every
+/// 1 ms run-ahead cost a one-core program 31-44 M counted work units per
+/// corpus run (blink +3.7 %). The replay is the same program however old
+/// the base, so the reset stays at its instant; only a reset's own cost
+/// (at most about 64 ms of program replayed) grows.
+const REFRESH_NANOS: f64 = 64e6;
+/// PICO2C-I: one pass of `service`'s loop logs at most a level set, an ADC
+/// value and a run after the staleness check, so a base refreshed at this
+/// length never fills its in-place log (`Log`).
+const REFRESH_LOG: usize = LOG_INLINE - 2;
+const LOG_INLINE: usize = 64;
 
 /// PICO2C-H: what the host did to the board since the reset base, in order.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,6 +71,51 @@ enum Given {
     Adc(u32, f64),
 }
 
+/// PICO2C-I: the reset base's log, held in place so the kernel's clones of
+/// the host (a family snapshot, a journal pre-image: one per run-ahead or
+/// so) copy it with the host and allocate nothing for it, where a `Vec`
+/// cost each clone an allocation. `spill` holds entries past `LOG_INLINE`,
+/// which the refresh rule (`REFRESH_LOG`) never makes; it is there so the
+/// replay can never miss one.
+#[derive(Clone)]
+struct Log {
+    inline: [Given; LOG_INLINE],
+    len: usize,
+    spill: Vec<Given>,
+}
+
+impl Log {
+    fn new() -> Self {
+        Log { inline: [Given::Run(0.0); LOG_INLINE], len: 0, spill: Vec::new() }
+    }
+
+    fn len(&self) -> usize {
+        self.len + self.spill.len()
+    }
+
+    fn push(&mut self, g: Given) {
+        if self.len < LOG_INLINE {
+            self.inline[self.len] = g;
+            self.len += 1;
+        } else {
+            self.spill.push(g);
+        }
+    }
+
+    fn truncate(&mut self, n: usize) {
+        if n <= LOG_INLINE {
+            self.len = self.len.min(n);
+            self.spill.clear();
+        } else {
+            self.spill.truncate(n - LOG_INLINE);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Given> {
+        self.inline[..self.len].iter().chain(self.spill.iter())
+    }
+}
+
 /// PICO2C-H: the board at a run-ahead's start and what was given to it
 /// since (module doc). The board is shared (`Rc`): it never changes once
 /// taken, so the kernel's family snapshots and journal pre-images (clones
@@ -70,7 +124,7 @@ enum Given {
 struct ResetBase {
     board: std::rc::Rc<BoardSnapshot>,
     nanos: f64,
-    log: Vec<Given>,
+    log: Log,
     /// Where the current run-ahead's `Run` is in `log` (a rewind for an
     /// interrupt input takes that run back).
     run_mark: usize,
@@ -147,10 +201,15 @@ impl PicoHost {
             if drive == PIN_HIGH || drive == PIN_LOW {
                 continue;
             }
+            // PICO2C-I: only a level that changed the board is logged: one
+            // that did not changes nothing in the replay either (the board
+            // stands as it stood then), and logging every read's levels
+            // cost a one-core program work per read.
             if let Some(l) = level(pin) {
-                self.board.set_input(pin, l);
-                mask |= 1 << pin;
-                levels |= u32::from(l) << pin;
+                if self.board.set_input(pin, l) {
+                    mask |= 1 << pin;
+                    levels |= u32::from(l) << pin;
+                }
             }
         }
         if mask != 0 {
@@ -208,7 +267,7 @@ impl PicoHost {
         if self.board.nanos() > end {
             let base = self.reset_base.take().expect("every run-ahead starts from a reset base");
             self.board.restore(&base.board);
-            for g in &base.log {
+            for g in base.log.iter() {
                 match *g {
                     // An earlier run stopped at or before `now` (the next
                     // started there), so the cut changes none but the last.
@@ -334,7 +393,7 @@ impl PicoHost {
                     Some(c) => c.clone(),
                     None => self.board.snapshot(),
                 };
-                self.reset_base = Some(ResetBase { board: std::rc::Rc::new(board), nanos: self.board.nanos(), log: Vec::new(), run_mark: 0 });
+                self.reset_base = Some(ResetBase { board: std::rc::Rc::new(board), nanos: self.board.nanos(), log: Log::new(), run_mark: 0 });
             }
             if let Some(base) = self.reset_base.as_mut() {
                 base.run_mark = base.log.len();
@@ -388,6 +447,17 @@ impl crate::snapshot::HeapBytes for Given {
             Given::Levels(f0, f1) => crate::snapshot::HeapBytes::heap_bytes(f0, w) + crate::snapshot::HeapBytes::heap_bytes(f1, w),
             Given::Adc(f0, f1) => crate::snapshot::HeapBytes::heap_bytes(f0, w) + crate::snapshot::HeapBytes::heap_bytes(f1, w),
         }
+    }
+}
+
+impl crate::snapshot::HeapBytes for Log {
+    #[allow(unused_mut, unused_variables)]
+    fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
+        let mut n = 0;
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.inline, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.len, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.spill, w); }
+        n
     }
 }
 
