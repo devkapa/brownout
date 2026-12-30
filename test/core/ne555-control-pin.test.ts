@@ -643,7 +643,8 @@ describe("NE555 CTL joined with what drives TRIG and THR", () => {
   });
 
   it.each(["bench_psu", "battery_pack"] as Supply[])("two chips on one CTL switch alike whichever is listed first, on a %s", (supply) => {
-    // `u` stands on the rail itself (pin 1 on 5 V, 12 V on pin 8), which has CTL stepped; `t` is an astable whose own pair was judged before that.
+    // `u` stands on the rail itself (pin 1 on 5 V, 12 V on pin 8), which has CTL stepped; `t` is an astable whose own pair, both sides
+    // reading the rail, was judged exact before that. (With `u`'s pin 1 on a free node its divider has CTL stepped from the start.)
     const c = (v: Supply, first: "t" | "u"): SimCircuit => ({
       components: [supplyOf(v), part("v12", "voltage_source", ["pos", "neg"], { voltage: 12 }), ...(first === "t" ? ["t", "u"] : ["u", "t"]).map((id) => part(id, "ne555", P8)), C("cc", 100e-9), R("ra", RA), R("rb", RB), C("ct", 100e-9), R("rk", 1000), R("rl", 2200)],
       wires: [w("v12", "neg", "v", "neg"), w("t", "8", "v", "pos"), w("t", "4", "v", "pos"), w("t", "1", "v", "neg"), w("ra", "a", "v", "pos"), w("ra", "b", "t", "7"), w("rb", "a", "t", "7"), w("rb", "b", "t", "6"), w("t", "2", "t", "6"), w("ct", "a", "t", "6"), w("ct", "b", "v", "neg"),
@@ -651,6 +652,12 @@ describe("NE555 CTL joined with what drives TRIG and THR", () => {
     });
     const want = edgesOf(c("voltage_source", "t"), T);
     expect(want).toHaveLength(23);
+    const partitions = (["t", "u"] as const).map((first) => {
+      const e = new CoreEngine();
+      e.load(c(supply, first));
+      return [0, 2, 15].map((stat) => coreCall((x) => x.bo_engine_stat((e as unknown as { _handle: number })._handle, stat)));
+    });
+    expect(partitions[0], "partitions with t first and with u first").toEqual(partitions[1]);
     for (const first of ["t", "u"] as const) for (const frame of [T, 1e-4]) same(edgesOf(c(supply, first), frame), want, 1e-6, `${first} first, ${frame} s frames`);
   });
 });

@@ -2056,6 +2056,45 @@ mod tests {
         Program { carry: Vec::new(), node_count, options: Options::default(), digital_slot_count: 0, channel_slot_count: 0, devices }
     }
 
+    /// A 555 with something wired to CTL, `logic` in `icPinMap` order.
+    fn ne555_wired(ci: usize, vcc: usize, gnd: usize, logic: [usize; 6]) -> Device {
+        let mut params = vec![0.0; ic_param::COUNT];
+        params[ic_param::VCC_MIN] = 2.0;
+        params[ic_param::VCC_MAX] = 18.0;
+        params[ic_param::NOMINAL] = 5.0;
+        let mut blob = vec![0.0; 7];
+        blob[1 + digital::NE555_CV] = kinds::PIN_CONTROL_WIRED as f64;
+        Device { kind: kinds::NE555, component_index: ci, pins: [vcc, gnd].into_iter().chain(logic).map(pin).collect(), params, blob }
+    }
+
+    /// Two 555s on one CTL (node 5). `t` is an astable (TRIG and THR on node
+    /// 3) whose pair is exact by itself. `u`'s pin 1 is on a divider of the
+    /// hub rail with no capacitor (node 8), which has its own pair stepped,
+    /// CTL with it. Without the divider the compiler adds from pin 8 to pin
+    /// 1, CTL is stepped for nothing else: `t`'s pair shows whether the
+    /// joining search went round again.
+    #[test]
+    fn a_wired_555s_partitions_do_not_depend_on_the_order_of_the_chips() {
+        let kinds_of = |t_first: bool| {
+            let mut chips = [ne555_wired(3, 2, 0, [3, 4, 2, 5, 3, 6]), ne555_wired(4, 9, 8, [7, 10, 9, 5, 7, 11])];
+            if !t_first {
+                chips.reverse();
+            }
+            let psu = Device { kind: kinds::BENCH_PSU, component_index: 0, pins: vec![pin(1), pin(0)], params: vec![5.0, 1.0], blob: vec![] };
+            let mut devices = vec![psu, source(1, 2, 0, 5.0), source(2, 9, 0, 12.0)];
+            devices.extend(chips);
+            devices.extend([resistor(5, 2, 6, 1e3), resistor(6, 6, 3, 1e4), capacitor(7, 3, 0), capacitor(8, 5, 0), resistor(9, 5, 0, 2.2e3), resistor(10, 5, 7, 1e3), resistor(11, 1, 8, 1e3), resistor(12, 8, 0, 1e3)]);
+            let mut p = program(12, devices);
+            p.digital_slot_count = 2;
+            let build = build(&p).expect("loads");
+            [3, 5, 7, 8].map(|node| build.local_index[node].map(|(q, _)| (q, build.kinds[q])))
+        };
+        let (t_first, u_first) = (kinds_of(true), kinds_of(false));
+        assert_eq!(t_first, u_first);
+        // TRIG and THR of both chips and CTL are one stepped partition.
+        assert!(t_first[..3].iter().all(|&at| at == t_first[0] && at.is_some_and(|(_, kind)| kind == PartitionKind::Stepped)), "{t_first:?}");
+    }
+
     // ---- step 2b: the former dynamic-partition decline is lifted ---------
     //
     // These two fixtures are exactly the ones that used to prove the `-3`
