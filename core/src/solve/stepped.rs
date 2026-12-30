@@ -4265,6 +4265,8 @@ struct Partition {
     /// windows it plans no step: its solution is its static one there
     /// ([`SteppedSolver::flat_between_ramps`]).
     ramp_window: Vec<usize>,
+    /// Fixed nodes its watches stand against (`add_ramped_reference`).
+    references: Vec<usize>,
     /// Within a horizon clamp (`sync_partition`): a step of it left CC at
     /// its cut, and the clamp's later steps are solved in CV.
     cc_exited: bool,
@@ -4409,6 +4411,7 @@ impl Partition {
             rail_q: None,
             parked: false,
             ramp_window: Vec::new(),
+            references: Vec::new(),
             cc_exited: false,
             cc_switch: false,
             pend_dense: PendDense::default(),
@@ -6897,6 +6900,22 @@ impl SteppedSolver {
         }
     }
 
+    /// Records that the watch on `node` stands against `reference`, a wired 555
+    /// CTL or the pin one is compared with, where that is a fixed node: a
+    /// running ramp or sine moves it inside a step, so the thresholds are read
+    /// at its value at each instant ([`ThresholdEnv::with_references`]).
+    pub fn add_ramped_reference(&mut self, node: usize, reference: usize) {
+        if self.node_owner.contains_key(&reference) {
+            return;
+        }
+        if let Some(&(p, _)) = self.node_owner.get(&node) {
+            let part = self.partitions.get_mut(&p).expect("node_owner and partitions built together");
+            if !part.references.contains(&reference) {
+                part.references.push(reference);
+            }
+        }
+    }
+
     pub fn steps_taken(&self) -> f64 {
         self.partitions.values().map(|p| p.steps_taken as f64).sum()
     }
@@ -8575,7 +8594,7 @@ impl SteppedSolver {
         // exact step (`census::DECLINE_WATCH`).
         let linexp_h = if linexp_step.is_some() && !part.watches.is_empty() {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin).with_references(&part.references, ramps);
             let quiet = |local: usize, w: usize| {
                 let reader = part.watches[&local][w].0.0 as usize;
                 let node = part.shape.nodes[local];
@@ -8858,7 +8877,7 @@ impl SteppedSolver {
         // BATRAIL: a cell's row is capped as a held rail is.
         if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc.filter(|c| !c.cell())) {
             let order = if method == Method::Trap || trb { 2 } else { 1 };
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin).with_references(&part.references, ramps);
             let rt = crossing_time_ratio(&part.watches, &mut env, &x0, part.t, &m.x, &accepted.x, h, &coarse_x, order);
             let capped = edge_cap(part.h, h, rt, order);
             #[cfg(test)]
@@ -9018,7 +9037,7 @@ impl SteppedSolver {
         // step's crossing was found and landed on its closed form (EXACT-R3).
         if !part.watches.is_empty() && path != census::PATH_EXACT {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin).with_references(&part.references, ramps);
             // POLL3 (release blocker 39): a crossing of a board's read level
             // that the board cannot observe is not refined (`board_quiet`):
             // the board, which had run past the step's end, read none of the
@@ -11051,13 +11070,15 @@ struct ThresholdEnv<'a> {
     rail: Option<(usize, f64)>,
     /// EDGE4: the rail as a line in time (`Bnd::with_lin`), off a CC rail.
     lin: Option<(usize, f64, f64, f64)>,
+    /// Fixed nodes a running ramp may move (`Partition::references`).
+    references: Option<(&'a [usize], &'a RampEval)>,
 }
 
 impl<'a> ThresholdEnv<'a> {
     fn new(nodes: &'a [usize], traces: &'a [SupplyTrace], published: &[f64], scratch: &'a mut Vec<f64>, cc: Option<CcStep>) -> Self {
         scratch.clear();
         scratch.extend_from_slice(published);
-        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None }
+        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None, references: None }
     }
 
     /// Reads the rail on `lin` at each instant (EDGE4: the line the step
@@ -11065,6 +11086,12 @@ impl<'a> ThresholdEnv<'a> {
     /// meets).
     fn with_lin(mut self, lin: Option<(usize, f64, f64, f64)>) -> Self {
         self.lin = lin.filter(|_| self.rail.is_none());
+        self
+    }
+
+    /// Reads `nodes` on the running ramps at each instant.
+    fn with_references(mut self, nodes: &'a [usize], ramps: Option<&'a RampEval>) -> Self {
+        self.references = ramps.filter(|_| !nodes.is_empty()).map(|r| (nodes, r));
         self
     }
 
@@ -11084,6 +11111,13 @@ impl<'a> ThresholdEnv<'a> {
         }
         if let Some((rail, t0, u0, slope)) = self.lin {
             self.scratch[rail] = u0 + slope * (t - t0);
+        }
+        if let Some((nodes, ramps)) = self.references {
+            for &node in nodes {
+                if let Some(v) = ramps.value(node, t, self.scratch) {
+                    self.scratch[node] = v;
+                }
+            }
         }
         self.scratch
     }
@@ -11304,7 +11338,7 @@ fn sine_extremum_reach(part: &Partition, boundary: &[usize], ramps: Option<&crat
     let t = part.t;
     let half = std::f64::consts::PI;
     let mut reach = f64::INFINITY;
-    for &node in boundary {
+    for &node in boundary.iter().chain(&part.references) {
         let Some((_, omega, d, phi)) = r.sine_motion(node, t) else { continue };
         if !(omega > 0.0) {
             continue;
@@ -11345,9 +11379,10 @@ thread_local! {
 /// reads only its own supply nodes, `register_ic_read_pin_watches`,
 /// `register_ne555_watches`, the board watches), with neither supply node in
 /// this partition (an IC supplied from inside it is a free supply, which the
-/// exact step declines on its own, `linexp::attempt`'s guards).
+/// exact step declines on its own, `linexp::attempt`'s guards), nor a wired
+/// 555 CTL, the other input of its comparators.
 fn exact_watch_readers(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn)>>, ics: &[(usize, digital::IcRecord)], in_p: &dyn Fn(usize) -> bool) -> bool {
-    watches.values().flatten().all(|(reader, _)| ics.iter().find(|(d, _)| *d == reader.0 as usize).is_some_and(|(_, ic)| !in_p(ic.vcc.node) && !in_p(ic.gnd.node)))
+    watches.values().flatten().all(|(reader, _)| ics.iter().find(|(d, _)| *d == reader.0 as usize).is_some_and(|(_, ic)| !in_p(ic.vcc.node) && !in_p(ic.gnd.node) && !(ic.ctl && in_p(ic.logic[digital::NE555_CV].node))))
 }
 
 /// EXACT-R3: the threshold `index` of every watch as a parabola in
@@ -11367,7 +11402,7 @@ fn exact_watch_readers(watches: &HashMap<usize, Vec<(DeviceId, SharedThresholdFn
 /// supply's trials short.
 #[allow(clippy::too_many_arguments)]
 fn exact_thresholds(ic: &digital::IcRecord, thresholds: &SharedThresholdFn, traces: &[SupplyTrace], env: &mut ThresholdEnv, x0: &[f64], t0: f64, h: f64) -> Option<Vec<([f64; 3], bool)>> {
-    if traces.iter().any(|tr| tr.t1 > tr.t0 && tr.nodes.iter().any(|&n| n == ic.vcc.node || n == ic.gnd.node)) {
+    if traces.iter().any(|tr| tr.t1 > tr.t0 && tr.nodes.iter().any(|&n| n == ic.vcc.node || n == ic.gnd.node || (ic.ctl && n == ic.logic[digital::NE555_CV].node))) {
         return None;
     }
     let us = [0.0, 0.25, 0.5, 0.75, 1.0];
@@ -12977,6 +13012,7 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_held, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.parked, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp_window, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.references, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_exited, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }

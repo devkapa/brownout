@@ -37,6 +37,7 @@
 
 import { CoreEngine } from "../../../src/core/engine.js";
 import { CORE_IMPLEMENTED_KINDS } from "../../../src/core/kinds.js";
+import { withNe555Ladder } from "./ne555-ladder.js";
 import { HeadlessRunner, type HeadlessRunOptions } from "../../../src/host/headless.js";
 import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 
@@ -94,7 +95,7 @@ export function collectClassicDigitalTrace(
   options?: { readonly fixedStepS?: number; readonly maxSteps?: number },
 ): DigitalTraceEvent[] {
   const runner = new HeadlessRunner();
-  runner.load(circuit);
+  runner.load(withNe555Ladder(circuit));
 
   const events: DigitalTraceEvent[] = [];
   let prev: Record<string, number> = { ...runner.engine.digitalState };

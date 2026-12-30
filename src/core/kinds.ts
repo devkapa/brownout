@@ -571,6 +571,8 @@ export const CORE_IC_FAM_TTL = 1;
 export const CORE_IC_FAM_CMOS_RATIO = 2;
 export const CORE_IC_PIN_FLOATING_INPUT = 1;
 export const CORE_IC_PIN_OPEN_COLLECTOR = 2;
+/** An `ne555`'s CV pin only: another pin is on CTL's net, so its own voltage sets both comparator references. */
+export const CORE_IC_PIN_CONTROL_WIRED = 4;
 
 /**
  * The delay tail's pairs per kind, in order (core/README.md, "IC delay tail";
@@ -862,7 +864,7 @@ export const CORE_RECORD_SHAPES: ReadonlyMap<number, CoreRecordShape> = new Map<
   [CORE_KIND_CODES.bicolor_led, ledShape(3, CORE_BICOLOR_LED_PARAM_COUNT, 2)],
   [CORE_KIND_CODES.seg7_cc, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
   [CORE_KIND_CODES.seg7_ca, ledShape(10, CORE_SEG7_PARAM_COUNT, 8)],
-  // NE555: pins `8 1 2 3 4 5 6 7`, the 13 IC params with 7-9, 11 and 12 forced to 0, blob `[slotBase, 0 x 6]`.
+  // NE555: pins `8 1 2 3 4 5 6 7`, the 13 IC params with 7-9, 11 and 12 forced to 0, blob `[slotBase, 6 pin flags]`, all 0 but CV's.
   // W3-C: lm393 pins `1..8` positional, params `[vcc_min, vcc_max, io_max, no_return]` (W3-C4 added no_return); tl431 pins `[ref, anode, cathode]`,
   // params `[ambient_c]`. No blob, no slots.
   [CORE_KIND_CODES.lm393, { pins: 8, pinsMax: 8, params: 4, blob: { exact: 0 }, liveParams: [] }],

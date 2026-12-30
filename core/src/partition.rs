@@ -802,7 +802,7 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
             )));
         }
     }
-    let reads = partition_reads(program, &partitions, &local_index, &fixed, &junctions);
+    let mut reads = partition_reads(program, &partitions, &local_index, &fixed, &junctions);
     let hub: Vec<bool> = match rail {
         Some(t) if !t.exact => reads.iter().map(|nodes| nodes.binary_search(&t.rail).is_ok()).collect(),
         _ => vec![false; partitions.len()],
@@ -880,7 +880,24 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     // reader: its segment is then driven exactly by the ramp's straight line
     // (Sources point 3, R3 (b)). Membership and classification stay fixed at
     // load.
-    let ramp_bound = ramp_nonlinear_readers(program, &local_index, &ramp_node, &hub, rail.filter(|t| !t.exact).map(|t| t.rail));
+    let mut ramp_bound = ramp_nonlinear_readers(program, &local_index, &ramp_node, &hub, rail.filter(|t| !t.exact).map(|t| t.rail));
+    // A wired 555 CTL and the pin it is compared with ([`control_pairs`]): one
+    // of the two on a ramp or a sine sweeps the reference past the other, so
+    // the other's partition reads that node as it reads any moving boundary,
+    // stepped, with its steps cut where the source turns.
+    let control = control_pairs(program);
+    for &(a, b, _) in &control {
+        for (moving, reader) in [(a, b), (b, a)] {
+            if let (true, Some((p, _))) = (ramp_node[moving], local_index[reader]) {
+                if kinds_by_partition[p] != PartitionKind::Static {
+                    reads[p].push(moving);
+                    reads[p].sort_unstable();
+                    reads[p].dedup();
+                    ramp_bound[p] = true;
+                }
+            }
+        }
+    }
     // R178: a Static partition stepped only for its ramp reads is stepped
     // only inside its ramp windows (`ramp_windowed`): outside them the ramp
     // is flat, and a partition with no state is then its static solution.
@@ -944,6 +961,37 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
                     kinds_by_partition[p] = PartitionKind::Stepped;
                 }
             }
+        }
+    }
+
+    // A wired 555 CTL and TRIG or THR both on a capacitor: the reference moves
+    // while the pin does. Where both are closed forms on the same footing
+    // (both on the rail or neither, no ramp, pin 1 still) their difference is
+    // a sum of known exponentials, whose crossing is solved exactly
+    // (`closed_form::ClosedFormSolver::watch_control`). Anywhere else, and
+    // beside a stepped one, both are stepped: the reference is then the other
+    // partition's trial (`stepped::SupplyTrace`). Repeated, since one
+    // partition can hold pins of several 555s.
+    loop {
+        let mut changed = false;
+        for &(a, b, gnd) in &control {
+            let dynamic = |node: usize| local_index[node].map(|(p, _)| p).filter(|&p| kinds_by_partition[p] != PartitionKind::Static);
+            let (Some(p), Some(q)) = (dynamic(a), dynamic(b)) else { continue };
+            let pin1_still = match local_index[gnd] {
+                None => !ramp_node[gnd] && rail.is_none_or(|t| t.rail != gnd),
+                Some((g, _)) => kinds_by_partition[g] == PartitionKind::Static && !hub[g],
+            };
+            let exact = hub[p] == hub[q] && pin1_still && [p, q].iter().all(|&r| kinds_by_partition[r] == PartitionKind::ClosedForm && !reads[r].iter().any(|&n| ramp_node[n]));
+            if exact {
+                continue;
+            }
+            for r in [p, q] {
+                changed |= kinds_by_partition[r] != PartitionKind::Stepped;
+                kinds_by_partition[r] = PartitionKind::Stepped;
+            }
+        }
+        if !changed {
+            break;
         }
     }
 
@@ -1137,7 +1185,8 @@ fn ramp_nonlinear_readers(program: &Program, local_index: &[Option<(usize, usize
         let ic = digital::IcRecord::from_device(device);
         let supplies = [ic.vcc.node, ic.gnd.node];
         let ramp_supply = supplies.iter().any(|&s| ramp_node[s]);
-        let moving_supply = ramp_supply || supplies.iter().any(|&s| Some(s) == rail || part(s).is_some_and(|p| hub[p]));
+        let control = ic.ctl.then(|| ic.logic[digital::NE555_CV].node);
+        let moving_supply = ramp_supply || supplies.iter().chain(&control).any(|&s| Some(s) == rail || part(s).is_some_and(|p| hub[p]));
         if ramp_supply {
             let stamped = digital::output_capable(ic.kind).iter().map(|&i| ic.logic[i].node).chain(ic.logic.iter().filter(|pin| pin.open && pin.floating_input && !pin.open_high).map(|pin| pin.node)).chain(digital::pullup_pins(&ic).map(|i| ic.logic[i].node)).chain(supplies);
             for p in stamped.filter_map(part) {
@@ -1218,15 +1267,29 @@ fn partition_reads(program: &Program, partitions: &[Vec<usize>], local_index: &[
     reads
 }
 
+/// Every comparator of a 555 with a wired CTL, as `(CTL's node, the node of
+/// TRIG or THR, pin 1's)`: two voltages either of which can move past the
+/// other (`digital::ne555::references`).
+pub(crate) fn control_pairs(program: &Program) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for device in program.devices.iter().filter(|d| digital::is_ne555(d.kind)) {
+        let ic = digital::IcRecord::from_device(device);
+        if ic.ctl {
+            out.extend([digital::NE555_TRIG, digital::NE555_THR].map(|i| (ic.logic[digital::NE555_CV].node, ic.logic[i].node, ic.gnd.node)));
+        }
+    }
+    out
+}
+
 /// Whether logic pin `logic_index` of `ic` is one whose node voltage a
 /// crossing watch follows (W1c point 4, NE555 point 5): a non-open pin that
-/// is not output-capable, and for a 555 exactly TRIG, RST and THR (CV is never
-/// read, so a bypass capacitor on it must not be promoted or re-aimed).
+/// is not output-capable, and for a 555 exactly TRIG, RST and THR, and CV when
+/// something is wired to it (`IcRecord::ctl`: a bare CV is never read).
 /// Shared by `build`'s promotion and `solve`'s watch registration so the two
 /// can never disagree about which pins a supply can strand.
 pub(crate) fn is_watched_read_pin(ic: &digital::IcRecord, logic_index: usize) -> bool {
     if digital::is_ne555(ic.kind) {
-        return matches!(logic_index, digital::NE555_TRIG | digital::NE555_RST | digital::NE555_THR);
+        return matches!(logic_index, digital::NE555_TRIG | digital::NE555_RST | digital::NE555_THR) || (ic.ctl && logic_index == digital::NE555_CV);
     }
     !ic.logic[logic_index].open && !digital::output_capable(ic.kind).contains(&logic_index)
 }

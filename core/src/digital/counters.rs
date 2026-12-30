@@ -368,6 +368,7 @@ mod tests {
             slot_base: 0,
             delays,
             extra: Vec::new(),
+            ctl: false,
         }
     }
 

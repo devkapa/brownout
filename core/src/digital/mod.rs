@@ -90,6 +90,11 @@ pub struct IcRecord {
     pub delays: Vec<(f64, f64)>,
     /// Params after the tail (the EEPROMs' `tWC`, `sdp`); empty otherwise.
     pub extra: Vec<f64>,
+    /// An NE555 with something on its CTL pin: both comparator references are
+    /// read from that pin ([`ne555::references`]). `false` with CTL alone on
+    /// its net, where they are 1/3 and 2/3 of the supply, and on any other
+    /// kind.
+    pub ctl: bool,
 }
 
 /// Whether `kind` is a sequential IC: the W1d registers (codes 70-72) and the
@@ -370,6 +375,7 @@ impl IcRecord {
                 slot_base: device.blob[0] as usize,
                 delays: Vec::new(),
                 extra: p.clone(),
+                ctl: false,
             };
         }
         let fam = p[ic_param::FAM_FLAGS] as u32;
@@ -399,6 +405,7 @@ impl IcRecord {
                 .map(|k| (p[ic_param::COUNT + 2 * k], p[ic_param::COUNT + 2 * k + 1]))
                 .collect(),
             extra: p.get(ic_param::COUNT + 2 * kinds::delay_pairs(device.kind)..).unwrap_or(&[]).to_vec(),
+            ctl: is_ne555(device.kind) && device.blob[1 + NE555_CV] as u32 & kinds::PIN_CONTROL_WIRED != 0,
         }
     }
 }

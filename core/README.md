@@ -740,7 +740,7 @@ not a non-volatile image.
   | 0 | `2` TRIG | read |
   | 1 | `3` OUT | driven (stage `Ne555Out`) |
   | 2 | `4` RST | read |
-  | 3 | `5` CV | carried; never read or stamped |
+  | 3 | `5` CV | the comparators' reference where wired (`CONTROL_WIRED`, NE555 point 14); never stamped by this record |
   | 4 | `6` THR | read |
   | 5 | `7` DIS | driven (stage `Ne555Dis`) |
 
@@ -769,13 +769,20 @@ not a non-volatile image.
     `outputResistance` from `io_max` (the OUT stage is a fixed 20 Ω) and a
     package delay (decision 7: no propagation delay). Forcing them to 0
     keeps a later reader from mistaking them for the OUT stage.
-- **Blob.** `[slotBase, pinFlags x 6]`, every flag 0; the reader rejects any
-  other value. `FLOATING_INPUT` is never set, because classic's 555 stamps no
+- **Blob.** `[slotBase, pinFlags x 6]`, every flag 0 but CV's, which is
+  `CONTROL_WIRED` (4, `kinds.rs PIN_CONTROL_WIRED`) where CTL's net holds
+  another pin; the reader rejects any other value. `FLOATING_INPUT` is never set, because classic's 555 stamps no
   floating pull (§5.2). `OPEN_COLLECTOR` is never set, because DIS is its own
   driver stage, not a released-HIGH logic output.
 - **Digital slots.** One, at `blob[0]`, keyed by the bare component id
   (classic's `digitalState[id]`, DI:250). No channel slots.
 - **Live params.** None.
+- **Ladder.** The compiler follows the record with two `resistor` records
+  (code 1), 5 kohm from pin 8 to pin 5 and 10 kohm from pin 5 to pin 1: the
+  chip's divider (NE555 point 14). They name the 555's component but carry
+  their own device id (`ne555_ladder:<k>:<id>`), so `elementI` stays the
+  current out of pin 3 and the supply's own reading includes the ladder.
+  Their rating is a board resistor's, never exceeded.
 
 `kinds.rs`: `KindShape { code: NE555, name: "ne555", pins: 8, pins_max: 8,
 params: 13, blob: BlobShape::Exact(7), check: ne555_check, live_params: &[],
@@ -4218,9 +4225,8 @@ records").
    - `vUpper = (2/3)*vS` and `vLower = (1/3)*vS`, computed exactly as
      classic writes them (`(2.0 / 3.0) * vs`, DI:230-231).
    - R_out and the logic thresholds of W1c point 1 are not used.
-   - CV (pin 5) is never read or stamped, so an external voltage on it does
-     not move the thresholds. Input bias currents are not modelled (decision
-     7).
+   - With CTL (pin 5) wired they are its solved voltage and half of it
+     instead (point 14). Input bias currents are not modelled (decision 7).
 3. **Comparators and latch** (§5.2, DI:245-247). The state is one bit,
    `outHigh`, with power-on value 1 (`{outHigh: true}`, DI:233). One
    powered evaluation resolves the following, all comparisons strict, first
@@ -4307,7 +4313,8 @@ records").
        supply on a hub rail is W1f's.
 6. **Partitions** (W1c points 2-3). OUT (logic index 1) and DIS (5) are the
    output-capable pins: each free one joins every free supply pin. TRIG,
-   RST, THR and CV join nothing through the 555.
+   RST, THR and CV join nothing through the 555; the ladder's two resistors
+   join CV to a free supply pin as any resistor does.
    - With an ideal supply (pins 8 and 1 fixed), the timing network
      partitions by its own resistors and capacitor. An astable's or
      monostable's timing partition holds one capacitor and is closed-form,
@@ -4532,6 +4539,45 @@ SLFS022K (March 2026), section 6.4, Table 6-1, page 13. The core does. Classic
 seeds OUT high (4.9 V) at its load and falls one step later, so a counter on
 OUT reads one rising edge that the part never makes. Not followed;
 test/core/sine-read-by-chips.test.ts holds the core to the table.
+14. **CTL (pin 5).** Classic leaves the pin alone; the core models it, so the
+    two differ by the ladder's draw (`vS / 15 kohm`) on every board and by
+    the thresholds on a board that loads or drives the pin.
+    - **The ladder.** Three equal resistors from VCC to GND make both
+      references (TI SLFS022K, rev. March 2026, section 6.2, page 10; 5 kohm
+      each, Philips NE/SA/SE555, 31 August 1994, page 347, R7 to R9). The
+      compiler stamps them as 5 kohm and 10 kohm, so CTL reads `2/3 vS`
+      behind 3.33 kohm. The node between the lower two is internal and
+      unloaded: the lower reference is half of CTL, exactly.
+    - **The references.** THR resets above `V(5) - V(1)`, TRIG sets below
+      half of it (SLFS022K section 4, page 3; `ne555::references`). With
+      nothing else on the pin's net they are the thirds of `vS` point 2
+      states, to the bit: no watch, partition or event changes on such a
+      board, and its edges are those of a build without the ladder.
+    - **CTL still** (fixed or static). The watches of point 5 stand at its
+      published voltage, re-aimed when its partition re-solves, as a supply's.
+    - **CTL moving and the pin still.** The watch is CTL's, at the pin's
+      voltage over its share (`ne555::control_thresholds`).
+    - **Both in one-capacitor partitions.** Each keeps its closed form, and
+      the crossing is the first root of their difference, a sum of two
+      exponentials and the rail's own terms (`rails::ExpSum`,
+      `closed_form::control_crossing`). The two are always aimed at the same
+      instant and published together (`add_control_peers`): a comparator
+      never reads one side from before an event and the other from after it.
+      Exact only where both follow the same known rail or none, pin 1 stands
+      still and neither reads a ramp; otherwise `partition::build` steps both.
+    - **Stepped.** The pin is watched against CTL's trial at the trial's own
+      instant, as against a moving supply.
+    - **Power-on.** CTL's capacitor holds it at 0 V, where a timing capacitor
+      also stands: neither is ahead. A comparator is not asked to decide on
+      less than `CTL_RESOLUTION_V` (1 mV) while CTL is that near pin 1, at
+      load, nor twice in one instant; the flip-flop keeps the state it has
+      and the crossing is looked for at the resolution. Without it a
+      millivolt of timing-capacitor ESR reset the chip for some nanoseconds
+      at every power-on, a pulse a counter behind it counted, and a stepped
+      partition's seed set and reset it for ever.
+    - **CTL on ground.** The upper reference is 0 V and nothing is below half
+      of it, so OUT stays LOW. Before this point such a board oscillated.
+
 
 ## Kernel semantics: rails and sources (W1f)
 

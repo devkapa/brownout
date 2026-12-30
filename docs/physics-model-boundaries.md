@@ -114,6 +114,16 @@ Included:
   contents or all ones. Real parts power up at random. EEPROMs keep their
   contents. The SSD1306 and BMP280 are set up again after any time spent below
   their working range.
+- The NE555's CTL pin on the Rust/WASM core sits on the chip's own divider,
+  5 kohm to VCC and 10 kohm to GND, and sets both thresholds: THR resets above
+  it and TRIG sets below half of it, so a resistor, capacitor or source on the
+  pin moves them. The divider draws a fifteenth of a milliamp per volt of
+  supply. Comparator offsets, input bias currents and delays are not modelled,
+  and the divider's resistors are the nominal 5 kohm (real ones differ from
+  chip to chip together, which moves CTL's source resistance but not its two
+  thirds). The classic engine does not model the pin: it reads 0 V or whatever
+  is wired to it, and the thresholds stay at a third and two thirds of the
+  supply.
 - Loops of plain gates (`74ls00`, `74hc14` and the other combinational parts).
   A latch of like gates powers up on one fixed side, not a random one: the
   loop's gate outputs start low and move one at a time, a gate just upset by

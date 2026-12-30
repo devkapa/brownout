@@ -281,6 +281,7 @@ mod tests {
             slot_base: 0,
             delays: vec![DATA, BL, LT],
             extra: Vec::new(),
+            ctl: false,
         }
     }
 

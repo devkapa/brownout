@@ -287,13 +287,15 @@ describe.each([
  * thousand times that at the stop 1.9 tau after the next fall.
  *
  * The reference is the converged exact trapezoid (noSolutionCache, noRailShortcut; host steps of 1.25 us, 25 ns inside
- * 0-1, 109-110 and 309-310 ms): 2.0160601577 V at 252 ms, the 2.5 us run within 8.5e-11 V of it. The bound, 2e-6 V,
+ * 0-1, 109-110 and 309-310 ms): 2.0157923916 V at 252 ms, the 2.5 us run within 7.3e-11 V of it. The 555's CTL divider
+ * (15 kohm across the cell's 2 ohm, and 10 nF on CTL) put it 0.268 mV under the 2.0160601577 V of the model without
+ * one; the board's equations integrated apart from any engine (RK4 at 0.5 us) move by the same, to 4e-8 V. The bound, 2e-6 V,
  * is a fiftieth of W0 there; it holds the partition to the segment and leaves aside the step control's allowance at
  * a 1 ms stop that spans the rise (L2, an open item), so the stops run every 100 us from 250 to 251 ms.
  */
 describe("79-battery-555-monostable-button forceStepped: the stepped 555 reads the cell's R124 rail segment", () => {
   it("holds the timing capacitor at 252 ms within 2e-6 V of the converged reference", () => {
-    const ref252 = 2.0160601577491097;
+    const ref252 = 2.0157923915951694;
     const at252 = (extra: readonly number[]): number => {
       const engine = new CoreEngine();
       try {

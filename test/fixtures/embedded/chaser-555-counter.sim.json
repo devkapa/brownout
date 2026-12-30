@@ -855,7 +855,7 @@
       "label": "Control Bypass Capacitor 10nf",
       "params": {
         "style": "ceramic",
-        "capacitance": 0.000001
+        "capacitance": 1e-8
       },
       "position": {
         "x": 319,

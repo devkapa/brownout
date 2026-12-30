@@ -13,6 +13,7 @@
  * never has to know which engine produced which side.
  */
 
+import { netVOnBoard, withNe555Ladder, withoutNe555Ladder } from "./ne555-ladder.js";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { CoreEngine } from "../../../src/core/engine.js";
 import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
@@ -69,7 +70,7 @@ function assertAscendingTimes(times: readonly number[]): void {
 export function collectClassicSamples(circuit: SimCircuit, times: readonly number[]): SampleReadout[] {
   assertAscendingTimes(times);
   const runner = new HeadlessRunner();
-  runner.load(circuit);
+  runner.load(withNe555Ladder(circuit));
 
   const samples: SampleReadout[] = [];
   let prev = 0;
@@ -95,8 +96,8 @@ export function collectClassicSamples(circuit: SimCircuit, times: readonly numbe
     }
     samples.push({
       simTime: snap.simTime,
-      netV: snap.netV,
-      elementI: snap.elementI,
+      netV: netVOnBoard(circuit, snap.netV),
+      elementI: withoutNe555Ladder(snap.elementI),
       digitalState: snap.digitalState,
       failures: snap.failures,
       warnings: snap.warnings,

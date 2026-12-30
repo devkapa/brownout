@@ -63,6 +63,7 @@ import { runHandBoundEntry } from "./hand-bound.js";
 import os from "node:os";
 import path from "node:path";
 import { getPartLibrary } from "../../../src/parts/part-library.js";
+import { explainCtlCharge, withNe555Ladder } from "./ne555-ladder.js";
 import { HeadlessRunner } from "../../../src/host/headless.js";
 import { CoreEngine } from "../../../src/core/engine.js";
 import { CoreUnsupportedError } from "../../../src/core/errors.js";
@@ -742,6 +743,10 @@ function runStimuliEntry(entry: CorpusEntry, circuit: SimCircuit): EntryResult {
     }
     afterLag = still;
   }
+  // A 555's CTL bypass capacitor, thirty time constants of which fit in classic's fixed step: judged by closed form.
+  const ctlSplit = explainCtlCharge(circuit, afterLag, STIMULUS_FIXED_STEP_S, (category, want, got) =>
+    category === "netV" ? withinTolerance(want, got, VOLT_ABS_TOL, VOLT_REL_TOL) : withinTolerance(want, got, AMP_ABS_TOL, AMP_REL_TOL));
+  afterLag = ctlSplit.remaining;
   // W1f P9 option (a): a PSU rail's samples from a CC exit to the next entry are judged against the exact rail, not
   // classic, before Richardson; and the core is held to that rail at every sample it replayed.
   const railSplit = entry.analytic?.kind === "psu-rail" ? explainAnalyticMismatches(entry, circuit, afterLag) : { explained: [], remaining: afterLag };
@@ -758,7 +763,7 @@ function runStimuliEntry(entry: CorpusEntry, circuit: SimCircuit): EntryResult {
   const comparedRun = { endS: phases.reduce((sum, ph) => sum + ph.durationS, 0), edits: edits.filter((e) => e.ids.length > 0) };
   const { known, unexplained: unexplainedRaw } = classifyMismatches(circuit, richardsonSplit.remaining, undefined, comparedRun);
   const unexplained = [...unexplainedRaw, ...(ne555?.extra ?? []), ...railCore, ...fineSplit.coreOff];
-  const knownDivergences = [...cmp.knownDivergences, ...lagKnown, ...railSplit.explained, ...fineSplit.explained, ...richardsonSplit.explained, ...known.map(toKnownDivergenceHit)];
+  const knownDivergences = [...cmp.knownDivergences, ...lagKnown, ...ctlSplit.explained, ...railSplit.explained, ...fineSplit.explained, ...richardsonSplit.explained, ...known.map(toKnownDivergenceHit)];
 
   if (unexplained.length === 0) {
     return { status: "pass", kinds: entry.kinds, classicWallMs, coreWallMs, knownDivergences, ...errorStats };
@@ -803,7 +808,7 @@ export class QuietInstantEvidenceError extends Error {
  */
 function measureClassicStepS(circuit: SimCircuit, durationS: number): number {
   const runner = new HeadlessRunner();
-  runner.load(circuit);
+  runner.load(withNe555Ladder(circuit));
   const result = runner.run({ durationS });
   return result.finalH;
 }

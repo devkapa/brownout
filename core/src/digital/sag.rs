@@ -314,6 +314,7 @@ mod tests {
             slot_base: 0,
             delays: Vec::new(),
             extra: Vec::new(),
+            ctl: false,
         }
     }
 

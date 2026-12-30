@@ -18,7 +18,6 @@
   "wires": [
     { "from_component": "vcc", "from_pin": "neg", "to_component": "gnd", "to_pin": "gnd" },
     { "from_component": "vcc", "from_pin": "neg", "to_component": "u1", "to_pin": "1" },
-    { "from_component": "vcc", "from_pin": "neg", "to_component": "u1", "to_pin": "5" },
     { "from_component": "vcc", "from_pin": "pos", "to_component": "u1", "to_pin": "4" },
     { "from_component": "vcc", "from_pin": "pos", "to_component": "rs", "to_pin": "a" },
     { "from_component": "vcc", "from_pin": "pos", "to_component": "cs", "to_pin": "a" },
