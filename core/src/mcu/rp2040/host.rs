@@ -159,6 +159,8 @@ pub struct PicoHost {
     /// PICO2C-H: the host's reset brings the board back to its instant from
     /// here (module doc).
     reset_base: Option<ResetBase>,
+    /// PICO2C-I (R-E): RUN reads low: the chip is held in reset (`hold`).
+    held: bool,
 }
 
 impl std::fmt::Debug for PicoHost {
@@ -175,7 +177,7 @@ impl PicoHost {
             *s = board.drive_state(pin);
         }
         let origin_nanos = board.nanos();
-        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0, serial_mark: f64::NEG_INFINITY, reset_base: None }
+        PicoHost { board, origin_nanos, origin_time: start, pending: None, queued: Vec::new(), shown, off: false, checkpoint: None, ahead: 0, serial_mark: f64::NEG_INFINITY, reset_base: None, held: false }
     }
 
     pub fn time_of(&self, nanos: f64) -> f64 {
@@ -298,8 +300,27 @@ impl PicoHost {
         for e in self.board.take_edges() {
             self.queued.push((now, e.pin, e.state));
         }
-        // Run on from `now`, the levels there given first.
-        self.pending = Some((now, Due::Read));
+        // Run on from `now`, the levels there given first; a chip held in
+        // reset runs nothing until RUN is released (`hold`).
+        self.pending = if self.held { None } else { Some((now, Due::Read)) };
+    }
+
+    /// PICO2C-I (R-E): RUN read low (`held`) or high at `now`. RUN "Reset
+    /// when driven low, run when driven high" (DS 1.4.2 Table 1 p.13), a
+    /// global asynchronous reset: going low resets the whole chip at `now`
+    /// (as `reset`, the run pulse: the board brought back to `now`, pins
+    /// let go to their reset pulls) and runs neither core while it stays
+    /// low; going high resets it again at `now` (nothing ran in between),
+    /// so the program boots from the release instant.
+    pub fn hold(&mut self, now: f64, held: bool) {
+        if held != self.held {
+            self.held = held;
+            self.reset(now, false);
+        }
+    }
+
+    pub fn run_held(&self) -> bool {
+        self.held
     }
 
     /// W7-R7e: the USB CDC bytes the firmware wrote by `now` (the board
@@ -359,6 +380,11 @@ impl PicoHost {
                     p.0 = p.0.max(now);
                 }
             }
+        }
+        if self.held {
+            // PICO2C-I: held in reset, the board does not run; the pins it
+            // let go at the hold are shown.
+            return self.show_due(now);
         }
         if self.rewind_for_inputs(now, &level) {
             // The board stands at `now`: give it the levels there, then run
@@ -499,6 +525,7 @@ impl crate::snapshot::HeapBytes for PicoHost {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ahead, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.serial_mark, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.reset_base, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.held, w); }
         n
     }
 }

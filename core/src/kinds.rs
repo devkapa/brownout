@@ -822,12 +822,19 @@ pub fn pico_gpio(i: usize) -> usize {
     }
 }
 
+/// PICO2C-I (R-E, blocker 74): the RP2040's RUN pin, the logic pin a Pico
+/// record carries after its [`PICO_LOGIC_PINS`] when the document declares
+/// it (compile/boards.ts); it is read, never driven (not in the board's
+/// output-capable pins), so the solver watches it.
+pub const PICO_RUN: usize = PICO_LOGIC_PINS;
+
 /// The most boot ROM words a Pico record carries (16 KiB).
 pub const PICO_BOOTROM_WORDS: usize = 4096;
 /// The most flash words a Pico record carries (2 MiB, the Pico's W25Q16JV).
 pub const PICO_FLASH_WORDS: usize = 1 << 19;
 
-/// A Pico (W7-R7 P2): `3v3`, `gnd`, then [`PICO_LOGIC_PINS`]; params
+/// A Pico (W7-R7 P2): `3v3`, `gnd`, then [`PICO_LOGIC_PINS`] (and RUN,
+/// [`PICO_RUN`], when declared: one more pin and pin flag); params
 /// [`pico_param`] (`vcc` is the regulator's setpoint, 3.3 V; the step is
 /// finite and > 0); the blob is `[slotBase, pinFlags x 27, n, bootrom words
 /// x n, m, flash words x m, script bytes...]`, each word a u32 (the flash
@@ -836,6 +843,9 @@ pub const PICO_FLASH_WORDS: usize = 1 << 19;
 #[cfg_attr(not(all(feature = "avr", feature = "rp2040")), allow(dead_code))]
 fn pico_check(pin_count: usize, params: &[f64], blob: &[f64]) -> Result<(), String> {
     let logic = pin_count.saturating_sub(2);
+    if logic != PICO_LOGIC_PINS && logic != PICO_RUN + 1 {
+        return Err(format!("a Pico has {PICO_LOGIC_PINS} logic pins, and RUN or not, got {logic}"));
+    }
     let head = &blob[..=logic];
     board_flags_check(params, head)?;
     let step = params[pico_param::STEP_S];
@@ -1548,7 +1558,7 @@ const SHAPES: &[KindShape] = &[
     #[cfg(feature = "avr")]
     KindShape { code: ARDUINO_NANO, name: "arduino_nano", pins: 24, pins_max: 24 + BOARD_CHIP_PINS, params: board_param::COUNT, blob: BlobShape::AtLeast(1 + 22), check: board_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(all(feature = "avr", feature = "rp2040"))]
-    KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 2 + PICO_LOGIC_PINS, params: pico_param::COUNT, blob: BlobShape::AtLeast(3 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
+    KindShape { code: RASPBERRY_PI_PICO, name: "raspberry_pi_pico", pins: 2 + PICO_LOGIC_PINS, pins_max: 3 + PICO_LOGIC_PINS, params: pico_param::COUNT, blob: BlobShape::AtLeast(3 + PICO_LOGIC_PINS), check: pico_check, live_params: board_param::LIVE, digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
     KindShape { code: DHT, name: "dht", pins: 3, pins_max: 3, params: dht_param::COUNT, blob: BlobShape::AtLeast(4), check: dht_check, live_params: &[], digital_slots: no_slots, channel_slots: no_slots },
     #[cfg(feature = "avr")]
