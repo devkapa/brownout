@@ -4641,19 +4641,20 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       time passing: the full breadboard computer stopped at load with -7. A
       real 555 is far too slow for it, and its upper comparator's NPN
       Darlington inputs carry nothing that near pin 1. So while CTL stands
-      under `CTL_POWER_ON_V` (0.2 V, a chosen value) no comparator acts on
-      less than that, at load or later: the flip-flop keeps the state it has,
-      and the change is looked for where the pin is that far past, or where
-      CTL leaves (`overdrive_reach`, `closed_form::control_crossing`). OUT is
-      then high from the first instant with no pulse for a counter behind it.
-      Load settling drives without latching, so there the level last driven is
-      what is kept, and the edge pass latches it (`ctl_drives`).
+      under `CTL_POWER_ON_V` (0.2 V, a chosen value), at load or later, a reset
+      waits until THR is that far above it (`reset_waits`): OUT is high from
+      the first instant with no pulse for a counter behind it. It is looked for
+      where THR gets there and where CTL crosses 0.2 V (`pin_thresholds`,
+      `control_thresholds`, `closed_form::control_crossing`). TRIG's inputs are
+      PNP and work down to pin 1: a set does not wait.
     - **One instant.** Elsewhere a comparator is not asked to change its mind
       twice in one instant on less than `CTL_RESOLUTION_V` (1 mV): a stepped
-      partition's seed set and reset it for ever.
+      partition's seed set and reset it for ever. Nor on less than that at all
+      while CTL is under 1 mV. The 555 is read again as CTL leaves, which RST's
+      release needs: it reads CTL as it was at its last crossing.
     - **ESR limit.** A drop of more than about 0.2 V across the timing
       capacitor's own resistance (40 ohm at 5 mA) still has no consistent
-      state as CTL leaves 0.2 V, and stops with -7. An ESR beside an open CTL
+      state beside a CTL capacitor, and stops with -7, mostly at load. An ESR beside an open CTL
       does so only from a third of the supply.
     - **CTL on ground.** The upper reference is 0 V and nothing is below half
       of it, so OUT stays LOW. It powers up set like any other, and resets once

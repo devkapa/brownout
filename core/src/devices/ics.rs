@@ -505,12 +505,8 @@ pub struct IcEvaluator {
     /// alone.
     latch_flips: Vec<(u32, bool)>,
     /// What each 555 with a wired CTL that changed its mind in this instant
-    /// last drove ([`digital::ne555::undecided`]), and whether a change of its
-    /// mind on so little is held from here on: from the first change in an
-    /// instant, from the second while a load settles, where the first may only
-    /// answer a node that is itself still settling. A settle's entries are read
-    /// by its edge pass, which latches the level it came to rest on.
-    ctl_drives: Vec<(u32, bool, bool)>,
+    /// last drove ([`digital::ne555::undecided`]).
+    ctl_drives: Vec<(u32, bool)>,
     /// Whether a 555 in the open window flipped back.
     latch_loop: bool,
     /// Scratch for one evaluation's pin reads.
@@ -673,24 +669,31 @@ impl IcEvaluator {
             let stored = state.out_high;
             let mut result = digital::ne555::evaluate(ic, state, voltages, acting_on_edges, hold);
             if let (true, Some(drive)) = (ic.ctl, &mut result) {
+                // A reset too near a CTL that has yet to charge waits, here
+                // and in a load's frozen passes alike.
+                if stored && !*drive && digital::ne555::reset_waits(ic, voltages) {
+                    *drive = true;
+                    if acting_on_edges {
+                        state.out_high = true;
+                    }
+                }
                 let last = self.ctl_drives.iter_mut().find(|d| d.0 == at as u32);
-                // What it last drove, or the latch: a load's frozen passes
-                // leave that as it was, whatever they drive.
-                let present = last.as_ref().map_or(stored, |l| l.1);
-                // One change of mind per instant on so little, and none at
-                // power-on, before CTL's capacitor has any charge.
-                let holds = last.as_ref().is_some_and(|l| l.2) || digital::ne555::unreferenced(ic, voltages);
-                let hold = (holds && *drive != present).then_some(present);
+                let hold = match &last {
+                    // Power-on, before CTL's capacitor has any charge.
+                    _ if *drive != stored && digital::ne555::unreferenced(ic, voltages) => Some(stored),
+                    // One change of mind per instant on so little.
+                    Some(last) => (*drive != last.1).then_some(last.1),
+                    None => None,
+                };
                 if let Some(held) = hold.filter(|_| digital::ne555::undecided(ic, *drive, voltages)) {
                     *drive = held;
                     if acting_on_edges {
                         state.out_high = held;
                     }
-                } else if let Some((_, level, holds)) = last {
-                    *holds |= *drive != *level;
-                    *level = *drive;
-                } else if *drive != stored && (self.journaling || !acting_on_edges && !digital::ne555::reset(ic, voltages)) {
-                    self.ctl_drives.push((at as u32, *drive, self.journaling));
+                } else if let Some(last) = last {
+                    last.1 = *drive;
+                } else if self.journaling && *drive != stored {
+                    self.ctl_drives.push((at as u32, *drive));
                 }
             }
             #[cfg(test)]

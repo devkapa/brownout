@@ -799,6 +799,75 @@ describe("NE555 CTL at power-on beside the timing capacitor's ESR", () => {
   });
 });
 
+describe("NE555 CTL under 0.2 V, where a reset waits", () => {
+  const to = (at: string, ...pins: string[]) => pins.map((p) => w(p.split(".")[0]!, p.split(".")[1]!, at.split(".")[0]!, at.split(".")[1]!));
+  const source = (kind: Supply) => part("v", kind, ["pos", "neg"], kind === "bench_psu" ? { voltage: 5, iLimit: 1 } : { voltage: 5 });
+  /** The changes of `t`'s output to `T`, with `close` thrown at `at`. */
+  const flips = (c: SimCircuit, T: number, { frame = T, at = T, close = "", ...options }: { frame?: number; at?: number; close?: string; forceStepped?: boolean; noRailShortcut?: boolean } = {}) => {
+    const e = new CoreEngine();
+    e.load(c, undefined, options);
+    e.enableTrace(true);
+    for (const [from, until] of [[0, at], [at, T]] as const) {
+      for (let k = 1; from + (k - 1) * frame < until - 1e-15; k++) e.advance(Math.min(until, from + k * frame));
+      if (until < T) e.setParams([{ componentId: close, params: { closed: 1 } }]);
+    }
+    expect(e.lastAdvanceFailure ?? null).toBeNull();
+    return { e, changes: e.readTrace().filter((x) => x.key === "t" && x.t > 0).map((x) => [x.t, x.value] as const) };
+  };
+
+  it.each(["voltage_source", "bench_psu", "battery_pack"] as Supply[])("does not latch a THR that is high only while a load settles, on a %s", (supply) => {
+    // Two inverters from ground: THR is 0 V, and 5 V in the pass before the second has read the first.
+    const inverters = part("u", "74hc04", ["1a", "1y", "2a", "2y", "3a", "3y", "gnd", "4y", "4a", "5y", "5a", "6y", "6a", "vcc"]);
+    for (const trig of ["v.pos", "v.neg"]) {
+      const c: SimCircuit = {
+        components: [source(supply), part("t", "ne555", P8), inverters, C("cc", 10e-9)],
+        wires: [...to("v.pos", "t.8", "t.4", "u.vcc"), ...to(trig, "t.2"), ...to("v.neg", "t.1", "u.gnd", "u.1a", "cc.b"), ...to("u.1y", "u.2a"), ...to("u.2y", "t.6"), ...to("t.5", "cc.a")],
+      };
+      for (const options of [{}, { forceStepped: true }]) {
+        const { e, changes } = flips(c, 1e-3, options);
+        expect(changes, `TRIG on ${trig}`).toEqual([]);
+        expect(e.digitalState.t, `TRIG on ${trig}`).toBe(1);
+      }
+    }
+  });
+
+  it("resets where THR passes CTL, though CTL falls under 0.2 V within the same step", () => {
+    // THR climbs to 0.3 V, a diode beside it for small steps; a switch pulls CTL to 0.143 V.
+    const [ct, cc, rsw, vthr] = [100e-9, 57.7e-9, 150, (5 * 3) / 50];
+    const c: SimCircuit = {
+      components: [source("voltage_source"), part("t", "ne555", P8), R("r1", 47_000), R("r2", 3000), C("ct", ct), C("cc", cc), part("sw", "switch", ["a", "b"], { closed: 0 }), R("rsw", rsw), part("d", "diode", ["anode", "cathode"])],
+      wires: [...to("v.pos", "t.8", "t.4", "t.2", "r1.a"), ...to("v.neg", "t.1", "ct.b", "cc.b", "rsw.b", "r2.b", "d.cathode"), ...to("t.6", "ct.a", "r1.b", "r2.a", "d.anode"), ...to("t.5", "cc.a", "sw.a"), ...to("sw.b", "rsw.a")],
+    };
+    for (const at of [281e-6, 288e-6]) {
+      const thr = (t: number) => vthr * (1 - Math.exp(-t / (2820 * ct)));
+      const [r, end, top] = [1 / (1 / R_CTL + 1 / rsw), (10 / 3 / R_CTL) / (1 / R_CTL + 1 / rsw), (10 / 3) * (1 - Math.exp(-at / (R_CTL * cc)))];
+      let t = at;
+      while (thr(t) < end + (top - end) * Math.exp(-(t - at) / (r * cc))) t += 1e-9;
+      for (const frame of [5e-3, 1e-5, 1e-6]) {
+        const { changes } = flips(c, 5e-3, { frame, at, close: "sw" });
+        expect(changes.map((x) => x[1]), `${at} s, ${frame} s frames`).toEqual([0]);
+        expect(Math.abs(changes[0]![0] - t), `${at} s, ${frame} s frames`).toBeLessThan(0.3e-6);
+      }
+    }
+  });
+
+  // CTL's 10 nF is pulled to 0.097 V by 100 ohm from 50 us on, or still charges through 3.33 kohm, when RST passes 0.5 V.
+  it.each([["held low by a switch", 100e-9, 10e-9], ["still charging", 10e-9, 1e-6], ["at the start of its charge", 1e-9, 10e-6]] as const)("sets as RST is released with TRIG on ground and CTL %s, whatever the frame", (_, cr, cc) => {
+    const c: SimCircuit = {
+      components: [source("voltage_source"), part("t", "ne555", P8), C("cc", cc), part("sw", "switch", ["a", "b"], { closed: 0 }), R("rsw", 100), R("rr", 10_000), C("cr", cr)],
+      wires: [...to("v.pos", "t.8", "rr.a"), ...to("v.neg", "t.1", "t.2", "t.6", "cc.b", "rsw.b", "cr.b"), ...to("t.5", "cc.a", "sw.a"), ...to("sw.b", "rsw.a"), ...to("t.4", "rr.b", "cr.a")],
+    };
+    const release = 10_000 * cr * Math.log(5 / 4.5);
+    // CTL has to have left ground by 1 mV (CTL_RESOLUTION_V): with 10 uF and 1 nF that is later.
+    const left = R_CTL * cc * -Math.log(1 - 1e-3 / (10 / 3));
+    for (const options of [{}, { frame: 1e-6 }, { forceStepped: true }, { noRailShortcut: true }]) {
+      const { changes } = flips(c, 1e-3, { ...options, ...(cr === 100e-9 ? { at: 50e-6, close: "sw" } : {}) });
+      expect(changes.map((x) => x[1]), JSON.stringify(options)).toEqual([1]);
+      expect(rel(changes[0]![0], Math.max(release, left)), JSON.stringify(options)).toBeLessThan(1e-3);
+    }
+  });
+});
+
 describe("NE555 CTL tied to ground", () => {
   it("holds the output low: 0 V is the upper threshold, and nothing is below half of it", () => {
     const c = astable({ wires: [w("t", "5", "t", "1")] });

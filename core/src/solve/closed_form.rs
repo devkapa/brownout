@@ -933,7 +933,7 @@ impl ClosedFormSolver {
             // of it): it is met `level` past. `Phi` and `J` start at 0.
             let apart = c0 + terms.iter().map(|&(a, b)| if matches!(b, rails::Basis::Exp(_)) { a } else { 0.0 }).sum::<f64>();
             let side = w.share == 1.0;
-            let unreferenced = Self::node_at(other, w.control.1, other.seg_t0).is_some_and(|v| v - voltages[w.gnd] < ne555::CTL_POWER_ON_V);
+            let unreferenced = Self::node_at(other, w.control.1, other.seg_t0).is_some_and(|v| v - voltages[w.gnd] < ne555::CTL_RESOLUTION_V);
             let level = ne555::overdrive_reach(if side { apart } else { -apart }, unreferenced);
             // The reference itself is looked for as well, both ways: a node that
             // left on the other side comes back to cross it.
@@ -961,20 +961,33 @@ impl ClosedFormSolver {
                     best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }));
                 }
             }
-            // A change held for CTL standing near pin 1 acts once CTL has left,
-            // wherever the node then stands past its reference.
-            if unreferenced {
-                let mut c0 = -(voltages[w.gnd] + ne555::CTL_POWER_ON_V + CROSS_NUDGE_V);
+            let mut take = |c0: f64, terms: &[(f64, rails::Basis)], rising: bool, landed: bool| {
+                let Some(tau) = (rails::ExpSum { c0, terms }).first_crossing_until(rising, within) else { return };
+                let t = part.seg_t0 + tau;
+                if !accepts_crossing(t, now) || !best.is_none_or(|(bt, ..)| t < bt) {
+                    return;
+                }
+                let at = |part: &Partition, local: usize| Self::node_at(part, local, t).expect("both have a segment");
+                let nudge = if landed { ne555::CTL_POWER_ON_V + CROSS_NUDGE_V } else { at(part, w.local) - w.share * at(other, w.control.1) - base };
+                best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }));
+            };
+            // A reset waits while CTL stands near pin 1 (`CTL_POWER_ON_V`): it
+            // is due where THR stands that far above it.
+            let near = |level: f64| Self::node_at(other, w.control.1, other.seg_t0).is_some_and(|v| v - voltages[w.gnd] < level);
+            if side && near(ne555::CTL_POWER_ON_V) {
+                take(c0 - ne555::CTL_POWER_ON_V - CROSS_NUDGE_V, &terms, true, true);
+            }
+            // And the 555 is read again where CTL leaves or comes there, or pin
+            // 1 itself, wherever the node then stands.
+            for level in [ne555::CTL_RESOLUTION_V, ne555::CTL_POWER_ON_V] {
+                if level == ne555::CTL_POWER_ON_V && !side {
+                    continue;
+                }
+                let rising = near(level);
+                let mut c0 = -(voltages[w.gnd] + level) + if rising { -CROSS_NUDGE_V } else { CROSS_NUDGE_V };
                 terms.clear();
                 Self::add_node_terms(other, w.control.1, 1.0, &mut c0, &mut terms);
-                let left = rails::ExpSum { c0, terms: &terms }.first_crossing_until(true, within).map(|tau| part.seg_t0 + tau);
-                if let Some(t) = left.filter(|&t| accepts_crossing(t, now) && best.is_none_or(|(bt, ..)| t < bt)) {
-                    let at = |part: &Partition, local: usize| Self::node_at(part, local, t).expect("both have a segment");
-                    let nudge = at(part, w.local) - w.share * at(other, w.control.1) - base;
-                    if if side { nudge } else { -nudge } > CROSS_NUDGE_V {
-                        best = Some((t, w.local, ControlRef { control: w.control, share: w.share, base, nudge }));
-                    }
-                }
+                take(c0, &terms, rising, false);
             }
         }
         best

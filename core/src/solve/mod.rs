@@ -5309,10 +5309,10 @@ impl PartitionedSolver {
             let share = digital::ne555::control_share(ic, against).expect("a wired CTL");
             self.closed_form.watch_control(pin, reader, control, gnd, share);
         } else {
-            self.watch_node(watched, reader, make(true));
+            self.watch_node(watched, reader, make(self.partition_kinds[p] == PartitionKind::ClosedForm));
         }
         if switch {
-            self.stepped.watch_node(watched, reader, make(true));
+            self.stepped.watch_node(watched, reader, make(false));
         }
         if switch || self.partition_kinds[p] == PartitionKind::Stepped {
             self.stepped.add_supply_dependency(watched, other);
