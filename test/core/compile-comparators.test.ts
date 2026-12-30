@@ -10,7 +10,7 @@ import { SimEngine, type SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { compileCircuit } from "../../src/core/compile/index.js";
 import { findSectionAnchors, noSupplyReturnIds, SUPPLY_GATED_KINDS } from "../../src/core/compile/sources.js";
 import { supplyPinsForComponent } from "../../src/sim/engine/sim-engine.js";
-import { buildCoreNodes } from "../../src/core/compile/topology.js";
+import { buildCoreNodes, corePinKey } from "../../src/core/compile/topology.js";
 import { decodeProgram } from "../../src/core/format.js";
 import { CORE_IMPLEMENTED_KINDS, CORE_KIND_CODES } from "../../src/core/kinds.js";
 import { BUNDLED_DEFAULT_PARTS, resetPartLibrary } from "../../src/parts/part-library.js";
@@ -165,7 +165,10 @@ describe("GATE37: every supply-gated kind with no supply return (ruling R182)", 
         expect([...internals._noSupplyReturnIds]).toEqual(returned ? [] : ["u"]);
         const built = buildCoreNodes(circuit);
         expect([...noSupplyReturnIds(circuit, built)]).toEqual(returned ? [] : ["u"]);
-        expect(findSectionAnchors(circuit, built).map((a) => a.node)).toEqual([...internals._isolatedSectionAnchorRows].map((r) => r + 1).sort((a, b) => a - b));
+        // A 555's CTL divider, which classic lacks, ties pins 5 and 1 to VCC's rail: they need no anchor (compile/sources.ts).
+        const divided = kind === "ne555" ? ["5", "1"].map((pin) => built.pinNode.get(corePinKey("u", pin))) : [];
+        const rows = [...internals._isolatedSectionAnchorRows].map((r) => r + 1).filter((node) => !divided.includes(node));
+        expect(findSectionAnchors(circuit, built).map((a) => a.node)).toEqual(rows.sort((a, b) => a - b));
         const result = compileCircuit(circuit);
         // A display bus on no board's pins is declined (compile/boards.ts); hd44780-classic runs one waiting on a board.
         if (!result.ok && (kind === "hd44780" || kind === "max7219")) {
