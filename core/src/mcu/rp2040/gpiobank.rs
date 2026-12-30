@@ -101,6 +101,16 @@ impl Rp2040 {
     /// core, core 0's from PROC0_INTS and core 1's from PROC1_INTS (2.3.2
     /// p.64). A bare machine (no core 1) drives core 0's alone, as the
     /// reference does.
+    /// IO_IRQ_BANK0's level at core `k`'s NVIC (as `io_update_interrupt`
+    /// drives it).
+    pub(crate) fn io_bank0_level(&self, k: usize) -> bool {
+        if k == 0 || self.other.is_none() {
+            self.sio.gpio.iter().any(irq_value)
+        } else {
+            self.sio.gpio.iter().any(|p| p.irq1_value())
+        }
+    }
+
     pub(crate) fn io_update_interrupt(&mut self) {
         let any = self.sio.gpio.iter().any(irq_value);
         if self.other.is_none() {

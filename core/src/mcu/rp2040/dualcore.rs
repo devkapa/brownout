@@ -163,6 +163,8 @@ impl Rp2040 {
         self.requests.clear();
         self.before_instruction = (false, 0, 0);
         self.ppb_construct();
+        // PICO2C-G: lines still high are pending again (restart.rs).
+        self.relatch_lines();
         self.core_reset();
         self.switch_to(k);
         self.core_t[1] = f64::NAN;

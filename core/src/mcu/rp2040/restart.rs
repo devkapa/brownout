@@ -35,6 +35,12 @@
 //!   after any processor reset: core 0 takes the watchdog-boot vector or
 //!   boot2 (below), core 1 goes to `wait_for_vector`.
 //!
+//! - A restarted core's NVIC (pending cleared, Table 95 p.82) sees each
+//!   level-sensitive line still high as pending again at once (Arm
+//!   Cortex-M0+ Devices Generic User Guide DUI 0662 4.2.9.1: pending when
+//!   "the NVIC detects that the interrupt signal is HIGH and the interrupt
+//!   is not active"); `line_levels` gives the lines (Table 81 p.62).
+//!
 //! Model choices, all stated where they apply: the RESETS register holds
 //! nothing in reset (the port's, from rp2040js), so a reset peripheral runs
 //! again from its reset state at once, where the chip holds it until the
@@ -99,6 +105,49 @@ impl Rp2040 {
         let resets = if psm & PSM_RESETS != 0 { RESETS_ALL } else { selected };
         self.system_reset(psm, resets);
         true
+    }
+
+    /// The level of each peripheral IRQ line (Table 81 p.62) at core `k`'s
+    /// NVIC, as the peripherals' `*_check_interrupts` drive them. XIP_IRQ
+    /// (6), IO_IRQ_QSPI (14), CLOCKS_IRQ (17) and RTC_IRQ (25) are never
+    /// driven by the model.
+    pub(crate) fn line_levels(&self, k: usize) -> u32 {
+        let p = &self.periph;
+        let mut l = p.timer.int_status() & 0xf;
+        let mut set = |irq: u32, on: bool| {
+            if on {
+                l |= 1 << irq;
+            }
+        };
+        set(4, p.pwm.int_status() != 0);
+        set(5, p.usb.int_status() != 0);
+        for (i, pio) in p.pio.iter().enumerate() {
+            set(7 + 2 * i as u32, pio.irq0_int_status() != 0);
+            set(8 + 2 * i as u32, pio.irq1_int_status() != 0);
+        }
+        set(11, p.dma.int_status0() != 0);
+        set(12, p.dma.int_status1() != 0);
+        set(13, self.io_bank0_level(k));
+        set(15, self.fifo_irq[0]);
+        set(16, self.fifo_irq[1]);
+        for i in 0..2 {
+            set(18 + i as u32, p.spi[i].int_status() != 0);
+            set(20 + i as u32, p.uart[i].int_status & p.uart[i].int_mask != 0);
+            set(23 + i as u32, p.i2c[i].int_status() != 0);
+        }
+        set(22, p.adc.int_status() != 0);
+        l
+    }
+
+    /// The running core's NVIC, just reset, latches the lines still high
+    /// (module doc). Its NVIC enables nothing and its SCR is 0, so there is
+    /// no request to time and no event (`set_interrupt_one`'s other work).
+    pub(crate) fn relatch_lines(&mut self) {
+        let l = self.line_levels(self.active as usize);
+        self.cpu.pending_interrupts = l;
+        if l != 0 {
+            self.cpu.interrupts_updated = true;
+        }
     }
 
     /// AIRCR.SYSRESETREQ from core `k` (module doc): only that core's
@@ -332,6 +381,7 @@ impl Rp2040 {
             m.requests.clear();
             m.before_instruction = (false, 0, 0);
             m.ppb_construct();
+            m.relatch_lines();
             // SP and PC from the ROM's vector table (VTOR 0), as at power-on.
             m.core_reset();
             let s = m.periph.watchdog.scratch;

@@ -144,3 +144,55 @@ fn core1_sysresetreq_reboots_core1_only() {
     assert_eq!(b.m.read_u32(SIO_FIFO_ST) & 1, 1, "core 1's ROM pushed its 0 (wait_for_vector)");
     assert_eq!(b.m.read_u32(SIO_FIFO_RD), 0);
 }
+
+// ---- part d: a line still high is pending again in the restarted core ----
+//
+// Arm Cortex-M0+ Devices Generic User Guide (DUI 0662) 4.2.9, "Level-
+// sensitive and pulse interrupts", and 4.2.9.1: an interrupt becomes
+// pending when "the NVIC detects that the interrupt signal is HIGH and the
+// interrupt is not active". A processor reset clears the NVIC (ISPR resets
+// to 0, Table 95 p.82) and leaves nothing active, so a line still high is
+// pending again at once. The RP2040 NVIC takes level-sensitive lines
+// (2.4.2.3 p.68); TIMER INTF forces INTS ("Interrupt status after masking
+// & forcing", Table 564 p.519 and the INTS register after it), holding
+// TIMER_IRQ_0 high through a reset that does not reset the TIMER.
+
+const TIMER_INTF: u32 = 0x4005_403c;
+const PSM_WDSEL: u32 = 0x4001_0008;
+const WATCHDOG_CTRL: u32 = 0x4005_8000;
+
+#[test]
+fn a_line_held_high_is_pending_again_in_a_restarted_core0() {
+    // Through SYSRESETREQ.
+    let mut m = machine(SYSRESETREQ);
+    m.write_u32(TIMER_INTF, 1);
+    run_bare(&mut m, 1e5);
+    assert_eq!(m.read_u32(BOOTS), 2);
+    assert_eq!(m.cpu.pending_interrupts, 1, "TIMER_IRQ_0 pending again, nothing else");
+    // Through a watchdog reset that restarts the cores but keeps the TIMER
+    // (PSM SIO: after RESETS in the sequence, 2.13.4 p.166).
+    let mut m = machine(0);
+    m.write_u32(TIMER_INTF, 1);
+    run_bare(&mut m, 1e4);
+    m.write_u32(PSM_WDSEL, 1 << 14);
+    m.write_u32(WATCHDOG_CTRL, 1 << 31);
+    run_bare(&mut m, 2e4);
+    assert_eq!(m.read_u32(BOOTS), 2);
+    assert_eq!(m.cpu.pending_interrupts, 1);
+    // A line low stays clear.
+    let mut m = machine(SYSRESETREQ);
+    run_bare(&mut m, 1e5);
+    assert_eq!(m.read_u32(BOOTS), 2);
+    assert_eq!(m.cpu.pending_interrupts, 0);
+}
+
+#[test]
+fn a_line_held_high_is_pending_again_in_a_restarted_core1() {
+    let mut b = board(2, SYSRESETREQ);
+    b.m.write_u32(TIMER_INTF, 1);
+    assert_eq!(run_to(&mut b, 0.3e6), "Deadline");
+    assert_eq!(b.m.read_u32(C1_WROTE), 1, "core 1 wrote AIRCR");
+    let mut pending = 0;
+    b.m.with_core(1, |m| pending = m.cpu.pending_interrupts);
+    assert_eq!(pending & 1, 1, "TIMER_IRQ_0 pending again in core 1's NVIC");
+}
