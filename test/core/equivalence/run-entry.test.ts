@@ -18,6 +18,7 @@ import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import { alignCycles, compareAlignedCycles, sampleCycles, type AlignmentSuccess } from "./align.js";
 import { compareStimuliSamples } from "./compare.js";
 import { extractNe555Sidecar } from "./analytic.js";
+import { NE555_DELAYS } from "./ne555-delays.js";
 import {
   CACHE_AGREEMENT_VOLTS,
   checkNe555Periods,
@@ -947,8 +948,8 @@ describe("NE555 entries in runCorpusEntry", () => {
     const changes = levelChanges(collectCoreDigitalTraceWithPhases(circuit, entry.phases!), "u1");
     expect(changes.map((c) => c.high)).toEqual([true, false, true, false]);
     expect(changes[2]!.t).toBeCloseTo(0.5, 9);
-    // the retriggered pulse runs from v0 = V_inf,d: 0.109851238 s
-    expect(changes[3]!.t - changes[2]!.t).toBeCloseTo(0.109851238, 8);
+    // the retriggered pulse runs from v0 = V_inf,d, 0.109851238 s, once DIS has let go
+    expect(changes[3]!.t - changes[2]!.t).toBeCloseTo(NE555_DELAYS.setS + 0.109851238, 8);
   });
 
   it("ne555LagSurface reaches OUT and DIS through passives and stops at fixed nodes: fixture 32's timing parts are in, the supply is added, nothing past an IC is", () => {

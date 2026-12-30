@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Circuit } from "../../src/circuit/types.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { initCore } from "../../src/core/wasm.js";
+import { NE555_DELAYS } from "./equivalence/ne555-delays.js";
 
 beforeAll(async () => {
   await initCore();
@@ -53,25 +54,30 @@ function sameAsStepped(c: Circuit, tEnd: number, splits: number[], count: number
   }
 }
 
-/** The first `count` instants OUT switches at, from the four exponentials alone: OUT at
- * 4.9 V or 0.1 V behind 20 ohm, DIS 10 ohm to ground, and the comparators at
- * `upper` and `lower`. */
+/** The first `count` instants the flip-flop changes at, from the four exponentials and
+ * the two delays alone: OUT at 4.9 V or 0.1 V behind 20 ohm, DIS 10 ohm to
+ * ground, both that long after it, and the comparators at `upper` and `lower`. */
 function closedForm(v: Values, count: number, upper = (2 / 3) * VS, lower = (1 / 3) * VS): number[] {
   const out: number[] = [];
-  const discharge = { v: (VS * 10) / (v.ra + 10), r: v.rb + (v.ra * 10) / (v.ra + 10) };
+  const discharge = { v: (VS * 10) / (v.ra + 10), tau: (v.rb + (v.ra * 10) / (v.ra + 10)) * v.ct };
+  const charge = { v: VS, tau: (v.ra + v.rb) * v.ct };
   const move = (from: number, to: number, tau: number, dt: number) => to + (from - to) * Math.exp(-dt / tau);
   const reach = (from: number, to: number, tau: number, at: number) => tau * Math.log((from - to) / (at - to));
-  let [t, thr, trig] = [0, 0, 0];
   const tauTrig = (v.rt + 20) * v.ctr;
+  let [t, thr, trig, lag] = [0, 0, 0, 0];
   while (out.length < count) {
-    // OUT is HIGH until THR reaches `upper`, TRIG being over `lower` by then.
-    let dt = reach(thr, VS, (v.ra + v.rb) * v.ct, upper);
-    [t, thr, trig] = [t + dt, upper, move(trig, VS - 0.1, tauTrig, dt)];
+    // OUT goes HIGH `lag` from now, and stays so until THR reaches `upper`.
+    [thr, trig] = [move(thr, discharge.v, discharge.tau, lag), move(trig, 0.1, tauTrig, lag)];
+    let dt = reach(thr, charge.v, charge.tau, upper);
+    [t, thr, trig] = [t + lag + dt, upper, move(trig, VS - 0.1, tauTrig, dt)];
     expect(trig, "TRIG is over its reference when THR arrives").toBeGreaterThan(lower);
     out.push(t);
+    lag = NE555_DELAYS.resetS;
+    [thr, trig] = [move(thr, charge.v, charge.tau, lag), move(trig, VS - 0.1, tauTrig, lag)];
     dt = reach(trig, 0.1, tauTrig, lower);
-    [t, thr, trig] = [t + dt, move(thr, discharge.v, discharge.r * v.ct, dt), lower];
+    [t, thr, trig] = [t + lag + dt, move(thr, discharge.v, discharge.tau, dt), lower];
     out.push(t);
+    lag = NE555_DELAYS.setS;
   }
   return out;
 }
@@ -148,8 +154,9 @@ describe("a 555 with TRIG fed from OUT through its own RC, THR on another capaci
       [W("v.pos", "t.8", "n.8", "n.4", "ra.a"), W("v.neg", "t.1", "n.1", "g.neg", "cr.b", "ct.b"), W("t.3", "n.2", "n.6"), W("n.3", "rr.a"), W("rr.b", "cr.a", "t.4"), W("g.pos", "t.2"), W("ra.b", "t.7", "t.6", "ct.a")],
     );
     // Each fall of TRIG sets it, a third of the way down its 1 ns edge from
-    // the bottom; RST then goes from 4.9 V to 0.5 V, OUT behind 20 ohm.
-    const width = 320 * 1e-9 * Math.log((4.9 - 0.1) / (0.5 - 0.1));
+    // the bottom. Its OUT rises a delay later, the inverter's falls another
+    // after that; RST then goes from 4.9 V to 0.5 V, OUT behind 20 ohm.
+    const width = NE555_DELAYS.setS + NE555_DELAYS.resetS + 320 * 1e-9 * Math.log((4.9 - 0.1) / (0.5 - 0.1));
     for (const n of [1, 41, 2050]) {
       const got = edges(c, 2.05e-3, 2.05e-3 / n);
       expect(got.length, `${n} frames`).toBe(40);
@@ -185,14 +192,14 @@ describe("a 555 with TRIG fed from OUT through its own RC, THR on another capaci
       // out of reset now and then: it sets only if that is when "a" turns the
       // capacitor round at a third of the supply.
       const c = circuit(
-        [P("v", "voltage_source", ["pos", "neg"], { voltage: VS }), pulse("g", { v1: 0, v2: 5, td: 2.3e-6, tr: 1e-9, tf: 1e-9, pw: 4e-7, per: 1.37e-6 }), chip("a"), chip("t"), R("ra", 1000), R("rb", 1000), C("ct", 1e-9)],
+        [P("v", "voltage_source", ["pos", "neg"], { voltage: VS }), pulse("g", { v1: 0, v2: 5, td: 2.35e-5, tr: 1e-9, tf: 1e-9, pw: 4e-6, per: 1.37e-5 }), chip("a"), chip("t"), R("ra", 1000), R("rb", 1000), C("ct", 1e-8)],
         [W("v.pos", "a.8", "a.4", "t.8", "ra.a"), W("v.neg", "a.1", "t.1", "g.neg", "ct.b"), W("a.7", "ra.b", "rb.a"), W("rb.b", "ct.a", "a.6", "a.2", "t.2"), W("g.pos", "t.4"), W(thr === "on ground" ? "v.neg" : "ct.a", "t.6")],
       );
-      // By 3.68 us "a" has turned at a third once, "b" still in reset, and "b"
-      // has been let go once with the capacitor at 2.7 V.
-      for (const n of [1, 2, 46]) expect(edges(c, 3.68e-6, 3.68e-6 / n), `${n} frames`).toEqual([]);
-      const want = edges(c, 40e-6, 40e-6 / 977);
-      const got = edges(c, 40e-6, 40e-6);
+      // By 37.3 us "a" has turned at a third once, "b" still in reset, and "b"
+      // has been let go once since, with the capacitor at 2.7 V.
+      for (const n of [1, 2, 46]) expect(edges(c, 37.3e-6, 37.3e-6 / n), `${n} frames`).toEqual([]);
+      const want = edges(c, 400e-6, 400e-6 / 977);
+      const got = edges(c, 400e-6, 400e-6);
       expect(got.length).toBe(want.length);
       got.forEach((x, i) => expect(Math.abs(x.t - want[i]!.t)).toBeLessThan(1e-12));
     });

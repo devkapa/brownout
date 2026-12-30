@@ -22,7 +22,7 @@
 //! the full path until the facade lands.
 use crate::engine::Engine;
 use crate::kinds::{self, inductor_param};
-use crate::program::{Device, Program};
+use crate::program::{Device, Options, Program};
 
 /// Classic's gmin ladder (stage b): every rung must converge before moving
 /// down; the terminal 0 removes the overlay.
@@ -157,7 +157,7 @@ pub fn dc_program(program: &Program, scale: f64) -> Result<Program, String> {
     devices.extend(appended);
     Ok(Program {
         node_count: program.node_count,
-        options: program.options,
+        options: Options { at_a_point: true, ..program.options },
         digital_slot_count: program.digital_slot_count,
         channel_slot_count: program.channel_slot_count,
         devices,
@@ -1308,7 +1308,13 @@ mod tests {
     #[test]
     fn a_still_cycling_regime_takes_the_present_state_at_t() {
         let p = crate::solve::observe_tests::astable();
-        for at in [0.0, 3.3e-5] {
+        // And with a switch under way: 100 ns after the reset at `reset` and
+        // after the set that follows it, OUT and DIS have yet to answer.
+        let (up, down) = (11_000.0 * 10e-9, (10_000.0 + 10_000.0 / 1010.0) * 10e-9);
+        let (reset, to) = (up * 3f64.ln(), 5.0 * 10.0 / 1010.0);
+        let from = 5.0 - 5.0 / 3.0 * (-500e-9 / up).exp();
+        let set = reset + 500e-9 + down * ((from - to) / (5.0 / 3.0 - to)).ln();
+        for at in [0.0, 3.3e-5, reset + 100e-9, set + 100e-9] {
             let mut live = Engine::load(&p).expect("load");
             if at > 0.0 {
                 live.advance(at).expect("advance");

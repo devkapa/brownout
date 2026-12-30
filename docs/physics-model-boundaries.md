@@ -114,11 +114,17 @@ Included:
   contents or all ones. Real parts power up at random. EEPROMs keep their
   contents. The SSD1306 and BMP280 are set up again after any time spent below
   their working range.
+- The NE555 on the Rust/WASM core takes a fixed time to switch. Its output and
+  discharge pins go LOW 500 ns after THR asks for it (the data sheet's typical
+  figure; 2 us at most) and after RESET does (assumed, no data sheet gives it),
+  and HIGH 200 ns after TRIG does (provisional). On a real chip those times vary
+  with the overdrive, the temperature and the part. The output's own rise and
+  fall take no time.
 - The NE555's CTL pin on the Rust/WASM core sits on the chip's own divider,
   5 kohm to VCC and 10 kohm to GND, and sets both thresholds: THR resets above
   it and TRIG sets below half of it, so a resistor, capacitor or source on the
   pin moves them. The divider draws a fifteenth of a milliamp per volt of
-  supply. Comparator offsets, input bias currents and delays are not modelled,
+  supply. Comparator offsets and input bias currents are not modelled,
   and the divider's resistors are the nominal 5 kohm (real ones differ from
   chip to chip together, which moves CTL's source resistance but not its two
   thirds). While CTL stands under 0.2 V, as its capacitor charges at

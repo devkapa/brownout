@@ -5259,9 +5259,23 @@ impl PartitionedSolver {
             };
             let reader = DeviceId(device_index as u32);
             let (vcc_node, gnd_node) = (ic.vcc.node, ic.gnd.node);
-            let make = || -> ThresholdFn { Box::new(move |voltages: &[f64]| digital::ne555::watch_thresholds(logic_index, voltages[vcc_node], voltages[gnd_node])) };
+            // A closed form alone: a partition in small steps publishes at
+            // each. Not on a supply that can go into its current limit: a chip
+            // held off there is tried again once in each advance, at the first
+            // event it is read at, which may be a crossing that switches
+            // nothing.
+            let one_way = kind == Some(PartitionKind::ClosedForm) && !switch && logic_index != digital::NE555_RST && digital::ne555::one_way(ic);
+            let make = |one_way: bool| -> ThresholdFn {
+                Box::new(move |voltages: &[f64]| {
+                    let mut at = digital::ne555::watch_thresholds(logic_index, voltages[vcc_node], voltages[gnd_node]);
+                    if one_way {
+                        at.retain(|t| t.rising == (logic_index == digital::NE555_THR));
+                    }
+                    at
+                })
+            };
             if eligible {
-                self.watch_node(node, reader, make());
+                self.watch_node(node, reader, make(one_way));
             }
             if kind == Some(PartitionKind::Stepped) {
                 self.stepped.add_supply_dependency(node, vcc_node);
@@ -5269,7 +5283,7 @@ impl PartitionedSolver {
             }
             // Its stepped copy's watch (R59 (1) (B)), as for any IC.
             if switch {
-                self.stepped.watch_node(node, reader, make());
+                self.stepped.watch_node(node, reader, make(false));
                 self.stepped.add_supply_dependency(node, vcc_node);
                 self.stepped.add_supply_dependency(node, gnd_node);
             }
@@ -5328,7 +5342,7 @@ impl PartitionedSolver {
         let switch = self.cc_switch.contains(&p);
         if self.partition_kinds[p] == PartitionKind::ClosedForm && on_pin.is_some() && on_control.is_some() {
             let share = digital::ne555::control_share(ic, against).expect("a wired CTL");
-            self.closed_form.watch_control(pin, reader, control, gnd, share);
+            self.closed_form.watch_control(pin, reader, control, gnd, share, !switch && digital::ne555::one_way(ic));
         } else if self.partition_kinds[p] == PartitionKind::ClosedForm && watched == control {
             let share = digital::ne555::control_share(ic, against).expect("a wired CTL");
             self.closed_form.watch_face(control, reader, pin, gnd, share, make(true));

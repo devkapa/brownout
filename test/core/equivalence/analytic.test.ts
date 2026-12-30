@@ -1,5 +1,6 @@
 /** Unit coverage for analytic.ts's closed-form references and gate 2e's pass rule. */
 
+import { NE555_DELAYS } from "./ne555-delays.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -876,6 +877,9 @@ describe("W1b capacitor fixtures (11-15) vs. their analytic reference — core s
 // free node; analytic.ts is plain double precision, so they agree to about 1e-12
 // relative and are asserted here to 1e-9.
 
+/** The sidecar of a chip that switches at once: the values recorded below are for its exponentials alone. */
+const undelayed: typeof extractNe555Sidecar = (circuit, spec, horizonS, options) => extractNe555Sidecar(circuit, spec, horizonS, { ...options, delays: { setS: 0, resetS: 0 } });
+
 /** The astable of a resistor chain `VCC - RA - D - RB (- RPOT) - X` with C from X to GND, as a `ne555Phases` model built straight from `theveninAt`. */
 function astableModel(params: { ra: number; rb: number; rpot?: number; c: number; vs: number }): Ne555TimingModel {
   const nodes = params.rpot === undefined ? ["D", "X"] : ["D", "P", "X"];
@@ -972,7 +976,7 @@ describe("W1e sidecar: the shunt-inclusive Thevenin and the NE555 phases (NE555 
 
   it("F-G, RST on 100 kOhm / 1 uF: OUT is LOW until RC ln(vS/(vS-0.5)) = 10.5360516 ms, and the first HIGH then starts from the capacitor's voltage at release", () => {
     const circuit = loadFixtureCircuit("33-ne555-rst-delay-74hc74");
-    const sidecar = extractNe555Sidecar(circuit, { component: "u1", mode: "astable", capacitor: "ct", rstCapacitor: "cr" }, 0.03);
+    const sidecar = undelayed(circuit, { component: "u1", mode: "astable", capacitor: "ct", rstCapacitor: "cr" }, 0.03);
     const [hold, firstHigh] = sidecar.phases;
     expect(hold!.high).toBe(false);
     expect(hold!.t1).toBeCloseTo(10.5360516e-3, 10);
@@ -989,7 +993,7 @@ describe("W1e sidecar: the shunt-inclusive Thevenin and the NE555 phases (NE555 
   });
 
   it("extractNe555Sidecar reads fixture 31 (the SAP-1 clock with an LED on OUT) and reproduces F-A", () => {
-    const sidecar = extractNe555Sidecar(loadFixtureCircuit("31-ne555-astable-led"), { component: "u1", mode: "astable", capacitor: "ct" }, 0.02);
+    const sidecar = undelayed(loadFixtureCircuit("31-ne555-astable-led"), { component: "u1", mode: "astable", capacitor: "ct" }, 0.02);
     expect(sidecar.phases[0]!.t1).toBeCloseTo(2.19722569e-3, 10);
     const at = sidecar.at(3.6057245e-3);
     // Mid-HIGH of the second cycle: exactly 2.6430 V at the capacitor and 3.8215 V at the DIS node.
@@ -1000,11 +1004,31 @@ describe("W1e sidecar: the shunt-inclusive Thevenin and the NE555 phases (NE555 
     expect(at.elementI.ct).toBeCloseTo(1.178511e-3, 8);
   });
 
+  it("with the switching delays, every later phase starts on the exponential before it and lasts until the comparator's crossing", () => {
+    const circuit = loadFixtureCircuit("31-ne555-astable-led");
+    const { phases, at } = extractNe555Sidecar(circuit, { component: "u1", mode: "astable", capacitor: "ct" }, 0.02);
+    const { setS, resetS } = NE555_DELAYS;
+    expect(phases[0]!.t1, "the load's output needs no delay").toBeCloseTo(2.19722569e-3, 10);
+    const { chargeTimeS, dischargeTimeS } = ne555AstablePeriod({ r1Ohms: 1000, r2Ohms: 1000.001, capacitanceF: 1e-6, supplyVoltsAtGnd: 5, delays: NE555_DELAYS });
+    expect(phases[1]!.t1 - phases[1]!.t0).toBeCloseTo(dischargeTimeS, 10);
+    expect(phases[2]!.t1 - phases[2]!.t0).toBeCloseTo(chargeTimeS, 10);
+    // Each overshoots by its slope times the delay, and the other way back takes that long again on its own slope.
+    const [up, down] = [5 / 3 / 2e-3, (10 / 3 - 0.0495) / 1.0099e-3];
+    expect(dischargeTimeS - 7.1535e-4).toBeCloseTo(resetS * (1 + up / down), 8);
+    const cap = (t: number) => Object.values(at(t).netV).sort((a, b) => a - b)[1]!;
+    const fall = phases[1]!.t0;
+    // Its pin, that is: 1 mohm of ESR puts some microvolts on top.
+    expect(cap(fall)).toBeCloseTo(10 / 3, 5);
+    expect(cap(fall + resetS)).toBeCloseTo(10 / 3 + up * resetS, 5);
+    expect(cap(fall + 2 * resetS)).toBeLessThan(10 / 3);
+    expect(cap(phases[2]!.t0 + setS)).toBeLessThan(5 / 3);
+  });
+
   it("the detector: dropping RA from the discharge network gives the SAP-1 clock 2.086374 ms, off the true 2.101646 ms by 0.7%", () => {
     const circuit = loadFixtureCircuit("31-ne555-astable-led");
     const spec = { component: "u1", mode: "astable", capacitor: "ct" } as const;
-    const wrong = extractNe555Sidecar(circuit, spec, 0.02, { dischargeDropsResistor: "ra" });
-    const right = extractNe555Sidecar(circuit, spec, 0.02);
+    const wrong = undelayed(circuit, spec, 0.02, { dischargeDropsResistor: "ra" });
+    const right = undelayed(circuit, spec, 0.02);
     const period = (phases: readonly { t1: number; t0: number }[]) => phases[1]!.t1 - phases[1]!.t0 + (phases[2]!.t1 - phases[2]!.t0);
     expect(period(wrong.phases)).toBeCloseTo(2.086374e-3, 9);
     expect(Math.abs(period(wrong.phases) - period(right.phases)) / period(right.phases)).toBeGreaterThan(5e-3);
@@ -1075,35 +1099,35 @@ describe("the NE555 sidecar on a lossy timing capacitor (the chaser's catalogUid
   const IDEAL = [161.4960095211e-3, 69.704204502e-3, 101.8926381691e-3];
 
   it("reads catalogUid from the component, resolves ESR 1 ohm and 10 Mohm leakage, and times the phases as FXJ's model2: 161.6921553 / 69.6277394 / 102.0569749 ms", () => {
-    const sidecar = extractNe555Sidecar(chaserTiming(), CHASER_SPEC, 1);
+    const sidecar = undelayed(chaserTiming(), CHASER_SPEC, 1);
     expect(sidecar.model.esrOhms).toBe(1);
     expectRelative(firstThree(sidecar.phases), LOSSY, 1e-9);
   });
 
   it("authored esr and leakageResistance params model the same capacitor (an authored param wins, as in classic's modelParam)", () => {
-    const sidecar = extractNe555Sidecar(chaserTiming({ params: { esr: 1, leakageResistance: 1e7 } }), CHASER_SPEC, 1);
+    const sidecar = undelayed(chaserTiming({ params: { esr: 1, leakageResistance: 1e7 } }), CHASER_SPEC, 1);
     expectRelative(firstThree(sidecar.phases), LOSSY, 1e-9);
   });
 
   it("a capacitor with no catalog identity and no loss params stays ideal: 161.4960095 / 69.7042045 / 101.8926382 ms", () => {
-    const sidecar = extractNe555Sidecar(chaserTiming({}), CHASER_SPEC, 1);
+    const sidecar = undelayed(chaserTiming({}), CHASER_SPEC, 1);
     expect(sidecar.model.esrOhms ?? 0).toBe(0);
     expectRelative(firstThree(sidecar.phases), IDEAL, 1e-9);
   });
 
   it("a uid the catalog does not hold falls back to ideal, as resolveCapacitorParams does", () => {
-    const sidecar = extractNe555Sidecar(chaserTiming({ catalogUid: "not-a-real-uid" }), CHASER_SPEC, 1);
+    const sidecar = undelayed(chaserTiming({ catalogUid: "not-a-real-uid" }), CHASER_SPEC, 1);
     expectRelative(firstThree(sidecar.phases), IDEAL, 1e-9);
   });
 
   it("the seed: the same sidecar with its leakage term dropped (161.4969953 ms) is off the true first HIGH by 1.2e-3", () => {
-    const seeded = extractNe555Sidecar(chaserTiming(), CHASER_SPEC, 1, { dropCapacitorLeakage: true });
+    const seeded = undelayed(chaserTiming(), CHASER_SPEC, 1, { dropCapacitorLeakage: true });
     expectRelative(firstThree(seeded.phases), [161.4969953043e-3, 69.6977514425e-3, 101.8822727192e-3], 1e-9);
     expect(Math.abs(seeded.phases[0]!.t1 - LOSSY[0]!) / LOSSY[0]!).toBeGreaterThan(1e-3);
   });
 
   it("at(t): the capacitor node reads the terminal (vc + ESR i), and the capacitor's current is the series current plus the leakage", () => {
-    const sidecar = extractNe555Sidecar(chaserTiming(), CHASER_SPEC, 1);
+    const sidecar = undelayed(chaserTiming(), CHASER_SPEC, 1);
     const mid = sidecar.phases[2]!;
     const t = (mid.t0 + mid.t1) / 2;
     const vc = rcVoltageAt(mid.v0, mid.vInf, mid.tauS, t - mid.t0);
@@ -1120,7 +1144,7 @@ describe("the NE555 sidecar on a lossy timing capacitor (the chaser's catalogUid
   it("a lossy RST capacitor moves the release to where its terminal crosses 0.5 V through ESR and leakage", () => {
     const base = loadFixtureCircuit("33-ne555-rst-delay-74hc74");
     const circuit: SimCircuit = { ...base, components: base.components.map((c) => (c.id === "cr" ? { ...c, catalogUid: "capacitor" } : c)) };
-    const sidecar = extractNe555Sidecar(circuit, { component: "u1", mode: "astable", capacitor: "ct", rstCapacitor: "cr" }, 0.03);
+    const sidecar = undelayed(circuit, { component: "u1", mode: "astable", capacitor: "ct", rstCapacitor: "cr" }, 0.03);
     // RR 100 k from 5 V, leakage 10 M across C 1 uF, ESR 1 ohm: the Thevenin (shunt included) seen by the series ESR-C branch.
     const net: ResistiveNetwork = { fixed: { VCC: 5, GND: 0 }, free: ["X"], edges: [{ id: "rr", a: "VCC", b: "X", ohms: 1e5 }, { id: "leak", a: "X", b: "GND", ohms: 1e7 }] };
     const { vth, rth } = theveninAt(net, "X");

@@ -20,7 +20,7 @@
  * W1d IC carries, from `specsForComponent` — never re-derived), with
  * `schmitt`, `vtPlus`, `vtMinus`, `ioMax` and `delay` (indices 7-9, 11, 12)
  * forced to 0: the 555 has no Schmitt branch, no `R_out` (its OUT stage is a
- * fixed 20 Ω, NE555 point 7) and no propagation delay (decision 7). Forcing
+ * fixed 20 Ω, NE555 point 7) and its delays are the core's own (point 4). Forcing
  * them keeps a later reader from mistaking them for the OUT stage.
  *
  * BLOB is `[slotBase, 0 0 0 cv 0 0]` — one digital slot, keyed by the bare

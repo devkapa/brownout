@@ -10332,9 +10332,10 @@ fn an_iterated_partition_alternating_a_555s_power_gate_holds_it_off_while_its_lo
     // 12.87 V, past the PSU. Ruling R51 (b): each re-solve retries it, as
     // classic's H8 does at each host step, and the clock's rise at 23.4 ms
     // takes the load away, so it powers there (until F5k it stayed dark to
-    // the end). Powered, its latch meets NE555 point 11's zero-delay loop,
-    // which declines `-7` at that instant (ruling R49 (d), classic's
-    // fallback), as it would have at the load had it powered then. That is
+    // the end), and the next fall holds it off again: dark while the clock is
+    // low, every period. Before the 555 had its delays (NE555 point 4) it met
+    // point 11's zero-delay loop once powered and declined `-7` at that first
+    // rise. That is
     // the procedure for a chip that may not slide, pinned under the
     // `NoSlide` seam. Sliding (ruling R92, R113 (3): its edge attracts, its
     // supply in its own static partition), the 555 draws the feed (12.4346
@@ -10358,16 +10359,18 @@ fn an_iterated_partition_alternating_a_555s_power_gate_holds_it_off_while_its_lo
     let (rig, trace, err) = hold_trace(&p, &[], &stops, 15);
     let (held, freed) = holds_and_releases(&trace);
     eprintln!("cold 12: held {held:?}, freed {freed:?}, {err:?}");
-    assert_eq!(held.len(), 1, "{trace:?}");
-    let (t_held, level, s_held) = held[0];
-    assert!(t_held > 0.0146 && t_held < 0.0148, "{t_held}");
-    assert!(level > 12.434588688285583 && s_held < level, "a release level past the PSU: supply {s_held}, release {level}");
+    assert!(err.is_none(), "{err:?}");
+    assert_eq!((held.len(), freed.len()), (3, 3), "{trace:?}");
     let period = 1.0 / 42.647402311824166;
-    match err {
-        Some((KernelError::Livelock { at }, _)) => assert!((at - period).abs() < 1e-6, "declined at the clock's rise, {at} s"),
-        other => panic!("the latch loop's -7 at the clock's rise: {other:?}"),
+    for (k, (&(t_held, level, s_held), &(t_freed, _))) in held.iter().zip(&freed).enumerate() {
+        let k = k as f64;
+        // The clock falls 14.7 ms into its period, and the held chip's supply
+        // takes a few microseconds more to be dragged under its floor.
+        assert!(t_held > k * period + 0.0146 && t_held < k * period + 0.0148, "held at {t_held}");
+        assert!(level > 12.434588688285583 && s_held < level, "a release level past the PSU: supply {s_held}, release {level}");
+        assert!((t_freed - (k + 1.0) * period).abs() < 1e-6, "released at the clock's rise, {t_freed} s");
     }
-    assert_eq!(rig.s().hold_counts(), [1.0, 1.0], "released at the retry");
+    assert_eq!(rig.s().hold_counts(), [3.0, 3.0], "released at each retry");
 }
 
 /// A fuzz board as its sweep ran it, through the engine: an `advance` to
@@ -11322,19 +11325,19 @@ fn cold_22_tpl4() -> Vec<Device> {
 }
 
 #[test]
-fn a_555_with_no_consistent_latch_on_a_cc_rail_declines_with_minus_7_in_both_modes() {
+fn a_555_with_no_consistent_latch_on_a_cc_rail_switches_at_its_delays_in_both_modes() {
     // The cold fuzz's seed 1356 tpl 6 (F5e; ruling R49 (d)): a 555 astable
     // on a {13.5 V, 43 mA} PSU whose output load (47 ohm and an LED) drags
     // the CC rail to 5.1 V while OUT is high. The capacitor at 3.40 V sits
     // in the band where no latch state is consistent: high, THR passes 2/3
     // of the dragged rail and resets it; low, the rail returns to CV at
-    // 13.5 V and TRIG is under a third of that, which sets it. Default mode
-    // reports the zero-delay loop as `-7` (NE555 point 11). Exact mode's
-    // instant reset and set the latch and then held it high on a rail its
-    // re-solve put 5.5e-5 V above the step's, within W0, so each step
-    // re-planned the reset at its start and NP2's guard declined the crawl
-    // with `-4`. The latch's own evidence is the same in both modes: it
-    // returned, within one instant, to the value it opened the instant with.
+    // 13.5 V and TRIG is under a third of that, which sets it. While the 555
+    // answered at once both modes declined `-7` here (NE555 point 11). A real
+    // one oscillates at its delays (point 4), and so does the model, on the
+    // band's edge. OUT and DIS are LOW for the 200 ns a set takes, while the
+    // capacitor falls through RB; it then climbs back through RA + RB to 2/3
+    // of the dragged rail, 1.5 times its own voltage, for longer than the 500
+    // ns a reset takes. The slot turns with the latch, a delay ahead of OUT.
     for exact in [false, true] {
         let p = {
             let mut p = program(7, cold_1356_tpl6());
@@ -11344,12 +11347,19 @@ fn a_555_with_no_consistent_latch_on_a_cc_rail_declines_with_minus_7_in_both_mod
             p
         };
         let mut e = Engine::load(&p).unwrap();
-        let er = e.advance(0.006272876838681287).unwrap_err();
-        assert_eq!(er.code, -7, "exact {exact}: {} at {}: {}", er.code, e.time(), er.message);
-        // The instant in the band, declined whole: the engine stays at the
-        // last one it completed.
-        let at: f64 = er.message.rsplit("t = ").next().unwrap().parse().unwrap();
-        assert!((0.003535..0.003539).contains(&at) && e.time() < at, "exact {exact}: declined at {at}, left at {}", e.time());
+        e.trace_enable(true);
+        e.advance(0.006272876838681287).unwrap_or_else(|er| panic!("exact {exact}: {} at {}: {}", er.code, e.time(), er.message));
+        let edges: Vec<(f64, f64)> = e.trace().chunks(3).filter(|ch| ch[1] == 8.0).map(|ch| (ch[0], ch[2])).collect();
+        eprintln!("exact {exact}: {} edges, {:?} .. {:?}", edges.len(), &edges[..edges.len().min(6)], edges.last());
+        let first = edges.iter().position(|e| e.1 == 0.0).expect("OUT falls");
+        assert!((0.003535..0.003540).contains(&edges[first].0), "exact {exact}: the first reset at {}", edges[first].0);
+        let (ra, rb, vc) = (5161.817727538946, 15471.35201144846, 3.40);
+        let (falling, rising) = ((vc - 13.52366996898624 * 10.0 / (ra + 10.0)) / (rb + 10.0), 0.5 * vc / (ra + rb));
+        for w in edges[first..first + 200].windows(2) {
+            let want = if w[1].1 == 1.0 { 500e-9 } else { 200e-9 + 200e-9 * falling / rising - 500e-9 };
+            // Stepped here: 1 ns is half a microvolt on the capacitor's 530 V/s.
+            assert!((w[1].0 - w[0].0 - want).abs() < 1e-9, "exact {exact}: {w:?}, not {want} s apart");
+        }
     }
 }
 

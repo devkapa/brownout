@@ -145,6 +145,8 @@ struct ControlWatch {
     control: (usize, usize),
     gnd: usize,
     share: f64,
+    /// Only the way that switches the chip (`digital::ne555::one_way`).
+    one_way: bool,
 }
 
 /// A 555 read pin (`digital::NE555_TRIG`, `NE555_RST` or `NE555_THR`) in this
@@ -896,10 +898,10 @@ impl ClosedFormSolver {
     /// (`digital::ne555::control_share`). The reference is a known exponential
     /// like the node, so their difference is one sum of exponentials
     /// ([`rails::ExpSum`]) and its crossing exact, at any time constants.
-    pub(crate) fn watch_control(&mut self, node: usize, reader: DeviceId, control: usize, gnd: usize, share: f64) {
+    pub(crate) fn watch_control(&mut self, node: usize, reader: DeviceId, control: usize, gnd: usize, share: f64, one_way: bool) {
         let (Some(&(p, local)), Some(&control)) = (self.node_owner.get(&node), self.node_owner.get(&control)) else { return };
         let part = &mut self.parts[self.slot_of[p] as usize];
-        part.controls.push(ControlWatch { local, control, gnd, share });
+        part.controls.push(ControlWatch { local, control, gnd, share, one_way });
         part.watch_ids.push(reader);
         let mut group = vec![p, control.0];
         self.control_groups.retain(|g| {
@@ -949,10 +951,11 @@ impl ClosedFormSolver {
 
     /// The partitions whose published voltage has a paired 555 pin standing on
     /// its reference, aimed before `now`. A crossing lands its node a hair past
-    /// the threshold; where the 555's own output turns the node round there,
-    /// faster than about 1e6 V/s, the way back is within 1e-15 s and is no
-    /// event of its own (`accepts_crossing`), so the published voltage stays
-    /// on the side it left until the partition's next solve. Any other event
+    /// the threshold; where a part that answers at once turns the node round
+    /// there (a 555's own output comes its delay later), faster than about 1e6
+    /// V/s, the way back is within 1e-15 s and is no event of its own
+    /// (`accepts_crossing`), so the published voltage stays on the side it
+    /// left until the partition's next solve. Any other event
     /// the chip is read at has to find the pin where it is by then: TRIG, back
     /// over a third of the supply for half a period, would hold the output
     /// HIGH against THR.
@@ -1155,6 +1158,9 @@ impl ClosedFormSolver {
             // The reference itself is looked for as well, both ways: a node that
             // left on the other side comes back to cross it.
             for (rising, level) in [(true, 0.0), (false, 0.0), (side, level)].into_iter().take(if level > 0.0 { 3 } else { 2 }) {
+                if w.one_way && rising != side {
+                    continue;
+                }
                 let c0 = if rising { c0 - level } else { c0 + level };
                 let tau = match terms[..] {
                     [(a, rails::Basis::Exp(f))] => {

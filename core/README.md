@@ -767,7 +767,7 @@ not a non-volatile image.
   - `10 nominal` is carried and not read.
   - The zeros record what classic computes and ignores for this kind: an
     `outputResistance` from `io_max` (the OUT stage is a fixed 20 Ω) and a
-    package delay (decision 7: no propagation delay). Forcing them to 0
+    package delay (the 555's own are the core's: NE555 point 4). Forcing them to 0
     keeps a later reader from mistaking them for the OUT stage.
 - **Blob.** `[slotBase, pinFlags x 6]`, every flag 0 but CV's, which is
   `CONTROL_WIRED` (4, `kinds.rs PIN_CONTROL_WIRED`) where CTL's net holds
@@ -4207,8 +4207,8 @@ records").
    power, partitions, power-dependent stamps and the stepped promotion, the
    output stage (with point 7's stages) and the power-loss hold, all through
    its `IcRecord`. It takes no part in W1c points 4-7 and 10: it reads no
-   logic level, has no floating model, pull or bucket event, no truth table
-   and no delay, and it publishes its latch. The points below replace them.
+   logic level, has no floating model, pull or bucket event and no truth
+   table, and it publishes its latch. The points below replace them.
    Its evaluation lives in `digital/ne555.rs`, dispatched by the IC
    evaluator as its own family: `devices/ics.rs` gains
    `Family::Ne555 { out_high }`, registration creates OUT and DIS with their
@@ -4244,12 +4244,29 @@ records").
    An unwired RST reads 0 V (its node holds only the shunt; §5.2 "Open
    RST", Q-O16), so OUT is LOW from load on, as in classic, with no special
    case.
-4. **Requests.** Each powered evaluation requests, with
-   `DelaySet::uniform(0)`, OUT HIGH or LOW as the result, and DIS LOW when
-   the result is 0 or HIGH (released) when it is 1. Both commit in the next
-   delta at the same instant (W1a point 3). OUT and DIS therefore switch at
-   the instant of the evaluation that changes the latch: there is no output
-   lag (decision 7, Q-O19), and no propagation delay.
+4. **Requests.** Each powered evaluation requests OUT HIGH or LOW as the
+   result, and DIS LOW when the result is 0 or HIGH (released) when it is 1.
+   The latch changes at the instant of the evaluation; OUT and DIS follow
+   together through the W1d delay machinery (`ne555::delays`):
+
+   | to | delay | source |
+   |---|---|---|
+   | LOW, by THR | 500 ns | Philips NE/SA/SE555, 31 August 1994, page 349, tOFF (typical; 2 us largest), from THR (note 5) |
+   | LOW, by RST | 500 ns | assumed: no figure in Philips or TI SLFS022J |
+   | HIGH | 200 ns | PROVISIONAL: a curve only, TI SLFS022J figure 5-8, still to be read |
+
+   A latch that goes back before its request is due cancels it (W1d point
+   2), so an output shows no HIGH pulse under 500 ns and no LOW one under
+   200 ns. This replaces decision 7's undelayed output (Q-O19). A timing
+   capacitor therefore overshoots its threshold by one delay each way: an
+   astable's period grows by `200 ns (1 + (RA + RB) / 2 RB) + 500 ns (1 +
+   RB / 2 (RA + RB))`, about 1 us where RA is no larger than RB (0.1 % at
+   1 kHz and some 10 % at 100 kHz), 1.8 us at RA = 10 RB and 10.8 us at RA =
+   100 RB, whose capacitor falls that much faster than it rises.
+   Where TRIG comes back over its reference with THR still over its own,
+   the two answers alternate at the delays, about a million switches a
+   second, until DIS has taken THR down or, with THR held up from outside,
+   for as long as it is held. Every one is simulated.
 5. **Crossing watches** (decision 7, D11; W1c point 4's mechanism). At load
    the solver registers these watches on each of a 555's read pins that sits
    on a stepped partition, and on each that sits on a closed-form partition
@@ -4276,29 +4293,35 @@ records").
    - **Closed form** (W1b point 6). The crossing time is analytic. The
      crossed node lands 1e-9 V past the threshold, so the strict comparison
      fires, and the 555 is evaluated at that instant. Its OUT and DIS commits
-     re-stamp and re-aim at the same instant in the next delta, anchored at
-     the exact `vc`, so the trajectory stays continuous. An astable is exact
+     re-stamp and re-aim a delay later (point 4), anchored at the exact `vc`
+     there, so the trajectory stays continuous. An astable is exact
      up to the landing nudge: each landing moves the trajectory 1e-9 V along
      itself, a few picoseconds.
-   - **Echo crossings.** After a SET the node sits 1e-9 V below `vLower` and
-     is now rising, so the TRIG watch fires again about `1e-9 V / slope`
-     later (accepted when that is later than `now + 1e-15`); after a RESET
-     the THR watch fires the same way, falling. The 555 evaluates and holds.
-     An astable takes four crossings per period (two switches, two echoes);
-     stat 9 counts all four. A latch-aware watch (the prototype's THR only
-     while HIGH, TRIG only while LOW, `pec3.mjs:1060-1065`) would avoid the
-     echoes, but a `ThresholdFn` cannot see evaluator state, and it would
-     break the invariant above.
-     A node that turns faster than about 1e6 V/s (an RC of a few us) has no
-     echo: its way back is within the 1e-15 s, and its published voltage
-     stays 1e-9 V past until its partition's next solve. With TRIG, THR and
-     RST on one partition that solve comes before the chip reads them
-     again. With one of them elsewhere (TRIG on its own RC from OUT, THR on
-     the timing capacitor), the other's crossing would read the pin where
-     it was: a TRIG still "below" `vLower` holds OUT HIGH against THR, and
-     the clock stops.
-     An RST elsewhere does the same where another 555 shares the TRIG node
-     and turned it round while this one was in reset. So before a solve, a partition's event, a source's
+   - **Echo crossings.** After a SET the node goes on falling until DIS lets
+     go, a delay later (point 4), and then climbs back over `vLower`: the
+     TRIG watch fires again and the 555 evaluates and holds. After a RESET
+     the THR watch does the same, falling. Where TRIG and THR share a node
+     and RST is wired to pin 8 or 1 (`ne555::one_way`: every ordinary
+     astable), a closed form is watched only the way that switches the chip,
+     and has no echo: two crossings a period (not on a supply that can go
+     into its current limit, `cc_switch`: a chip held off there is tried
+     again once in each `advance` (W1c point 1a), at the first event it is
+     read at, and a crossing that switches nothing is such an event). Its published voltage may then
+     stand past the reference it last switched on while the node is back,
+     and a read there gives the output the chip has already, since that
+     reference is what set it. A reset let go in between could make it
+     another, and so could the other pin on another node, so every other
+     chip has both ways watched and the invariant above.
+     The echo needs the node to have gone on past its reference, and a 555's
+     own delay sees to that. A part that answers at once and turns the node
+     round at the very instant it lands (before the delay, the 555 itself),
+     faster than about 1e6 V/s (an RC of a few us), leaves none: the way back
+     is within the 1e-15 s, and the published voltage stays 1e-9 V past until
+     the partition's next solve. With TRIG, THR and RST on one partition that
+     solve comes before the chip reads them again. With one of them elsewhere
+     (TRIG on its own RC from OUT, THR on the timing capacitor), the other's
+     crossing would read the pin where it was: a TRIG still "below" `vLower`
+     holds OUT HIGH against THR, and the clock stops. So before a solve, a partition's event, a source's
      edge or a rail event, such a pin published within 1.5 uV of its
      reference is published again where its segment has it by then
      (`ClosedFormSolver::stale_pins`); nothing is aimed again. A pin with
@@ -4394,8 +4417,8 @@ records").
       frozen passes cannot set or reset the latch.
    2. The edge pass writes `outHigh` from point 3 once, on the settled
       network.
-   3. Its requests have zero delay and drain at `START_TIME` in the ordinary
-      delta cycle. From then on the 555 is ordinary simulation.
+   3. A request that changes an output the frozen passes committed waits its
+      delay (point 4). From then on the 555 is ordinary simulation.
 
    This departs from classic's seed, whose stamp shows the default latch
    whatever the comparators say (the one-solve lag, §5.2 "Stamp: committed
@@ -4426,9 +4449,10 @@ records").
     partition's segment or plan, its scheduled crossings and the published
     voltages and currents roll back with a failed instant as they do for any
     IC. `bo_engine_set_params` keeps `outHigh`, and a load rebuilds every 555
-    at `outHigh = 1`. A zero-delay loop through the 555 (OUT feeding TRIG and
-    THR through resistors only, which classic oscillates at its step rate)
-    is `-7`, W1c's rule, and the circuit falls back to classic. The
+    at `outHigh = 1`. A loop through the 555 alone (OUT feeding TRIG and THR
+    through resistors only) oscillates at its delays. Loaded already closed
+    it has no resting state and is `-7`, as a ring of inverters is: load
+    settling takes every delay as 0 (W1d point 2). The
     evidence is the latch's own, the same in every mode (ruling R49 (d),
     F5g): a latch that flips and then flips back within one rollback window
     (an instant, a parameter change, a memory seed), with no other device's
@@ -4464,8 +4488,10 @@ records").
       channel current and no display state.
     - The core's slot holds `outHigh` at every completed instant while the
       555 is powered, and `NaN` otherwise. The trace records each change at
-      the crossing instant. OUT's voltage and the element current follow
-      the latch at the same instant.
+      the crossing instant. OUT's voltage and the element current follow it
+      by the delay of point 4: for that long the slot is ahead of the pin,
+      and a latch that goes back within it shows in the trace and not on the
+      pin.
     - The two agree at every quiet instant. They differ on the one classic
       solve after each switch (the 10 ns guard in the worker, the rest of
       the step in headless, a whole step when the split finds no fraction),
@@ -4503,6 +4529,17 @@ records").
        - a monostable pulse from start voltage `v0` is
          `Rc C ln((V∞c - v0) / (V∞c - vU))`, with `v0 = 0` at power-on and
          `v0 = V∞d` after a full discharge.
+
+       These are between two switches that take no time. The slot turns at
+       each crossing, and OUT and DIS follow after point 4's delay `d`: until
+       then the capacitor goes on along the phase it is in, so the next
+       phase starts from `V∞ + (v - V∞) exp(-d / RC)` of that phase in place
+       of the threshold `v`, and `d` later. With `vL'` from the LOW phase
+       over the 200 ns and `vU'` from the HIGH one over the 500 ns:
+       `t_high = 200 ns + Rc C ln((V∞c - vL') / (V∞c - vU))` and
+       `t_low = 500 ns + Rd C ln((vU' - V∞d) / (vL - V∞d))`; a triggered
+       pulse is the 200 ns longer, and one from power-on is not
+       (`ne555AstablePeriod`, `ne555Phases` in `analytic.ts`).
 
        For the textbook astable (RA from pin 8 to DIS, RB from DIS to the
        capacitor), with shunts dropped: `Rc = RA + RB` and `V∞c = vS`, so
@@ -8234,9 +8271,11 @@ Recorded at the W1g integration. None changes a rule above until it lands.
     when the output's load pulls the CC rail below half the setpoint, no
     latch state is consistent while the capacitor sits between 2/3 of the
     CC rail and 1/3 of the setpoint (high, the threshold resets it; low,
-    the rail leaves CC for the setpoint and the trigger sets it). Both modes
-    now report the zero-delay loop as `-7` by the latch's own evidence
-    (NE555 point 11; R49 (d), F5g) and the board falls back to classic: of
+    the rail leaves CC for the setpoint and the trigger sets it). Since the
+    555 has its delays (NE555 point 4) both modes run it: it switches at
+    them, as a real one does. Before that both reported the zero-delay loop
+    as `-7` by the latch's own evidence
+    (NE555 point 11; R49 (d), F5g) and the board fell back to classic: of
     tpl 6's 1,500 hub-2 boards, exact mode's 23 `-4` and 6 `-7` became 1
     and 28 (the `-4` left is seed 95's load-time stepped Newton), default
     mode's 38 `-7` are unchanged, and tpl 4 and tpl 0 moved in neither
@@ -8742,7 +8781,10 @@ converged point is committed to the live engine with its clock kept, so a
 
 - **A regime still cycling at the instant (W6-A2d, narrowed by W6-A2e).** An
   astable has no DC point: with its capacitor open its latch chases itself,
-  and the direct rung's load is a delta livelock (`-7`). The ladder stops at
+  and the direct rung's load is a delta livelock (`-7`). The DC program's
+  555s answer at once for this (`Options::at_a_point`): time stands still
+  there, so an output waiting for its delay would never come, and the OP
+  would take the capacitor charged to the supply. The ladder stops at
   stage a, as classic's capped regime settle does (method direct, regime
   iterations at the cap), and the OP is the transient's own state at `t`
   (SPICE's UIC start), the live engine untouched. Only a livelock that a
@@ -9063,10 +9105,10 @@ W1f adds (rails and sources, "Kernel semantics: rails and sources (W1f)"):
   OUT load drags the CC rail below half the setpoint has no consistent
   latch state while its capacitor sits between 2/3 of the dragged rail and
   1/3 of the setpoint (NE555 point 11; Known follow-ups (W1g)). Classic
-  oscillates the latch at its step rate there; the core declines the
-  instant with `-7` in every mode and the board falls back to classic, so
-  no core reading of such a board is compared (cold fuzz tpl 6: 28 exact
-  and 38 default boards of 1,500). The id names the divergence; it is not
+  oscillates the latch at its step rate there; the core does at the 555's
+  delays (point 4), so no reading of such a board is compared. Until it had
+  them it declined the instant with `-7` in every mode (cold fuzz tpl 6: 28
+  exact and 38 default boards of 1,500). The id names the divergence; it is not
   an entry of `test/core/equivalence/known-divergences.ts`, and the
   harness does not look for it on the corpus or the fixtures. It goes when
   R49 (a), a bench PSU output capacitance, lands after F5: the rail then

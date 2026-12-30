@@ -99,6 +99,11 @@ pub struct Options {
     /// board after each load (`holdStartUp(0)`, boot time at the load). A
     /// reset (`resetArduino`) still waits the start-up out; a Pico has none.
     pub avr_running: bool,
+    /// Not an option of the ABI: set on the program of a DC operating point
+    /// (`full::dcop::dc_program`), where time stands still and a part's
+    /// answer that waits for its delay would never come. The 555 answers at
+    /// once there, so an astable is seen to have no DC point.
+    pub at_a_point: bool,
 }
 
 impl Default for Options {
@@ -112,6 +117,7 @@ impl Default for Options {
             floating_model: 0,
             start_time: 0.0,
             avr_running: false,
+            at_a_point: false,
         }
     }
 }
@@ -2086,6 +2092,7 @@ impl crate::snapshot::HeapBytes for Options {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.floating_model, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.start_time, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.avr_running, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.at_a_point, w); }
         n
     }
 }

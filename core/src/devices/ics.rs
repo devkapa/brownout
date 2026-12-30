@@ -469,6 +469,8 @@ struct Saved {
 #[derive(Debug, Clone)]
 pub struct IcEvaluator {
     ics: Vec<IcEntry>,
+    /// [`crate::program::Options::at_a_point`].
+    at_a_point: bool,
     /// Stat 12 (IC evaluations, core/README.md's "Stat indices"). Bumped at
     /// the top of every [`DeviceEvaluator::evaluate`] call, powered or not —
     /// "evaluation" here is the kernel's own vocabulary (a reader actually
@@ -567,6 +569,7 @@ impl IcEvaluator {
         }
         IcEvaluator {
             ics,
+            at_a_point: false,
             evaluations: 0,
             position_of_device: position_of_device.into(),
             journaling: false,
@@ -730,10 +733,9 @@ impl IcEvaluator {
                     slots_changed |= set_slot(&mut entry.family_slots[0], if out_high { 1.0 } else { 0.0 });
                     // Point 4: OUT HIGH/LOW as the result, DIS LOW when the
                     // result is 0 or HIGH (released) when it is 1 -- the SAME
-                    // `Mode` for both drivers -- with DelaySet::uniform(0):
-                    // no output lag, no propagation delay.
+                    // `Mode` for both drivers -- after the datasheet's delays.
                     let level = if out_high { Mode::High } else { Mode::Low };
-                    let delays = DelaySet::uniform(0.0);
+                    let delays = if self.at_a_point { DelaySet::uniform(0.0) } else { digital::ne555::delays() };
                     push_level(out, live, entry.output_drivers[0], level, delays);
                     push_level(out, live, entry.output_drivers[1], level, delays);
                 }
@@ -1015,7 +1017,12 @@ impl IcEvaluator {
             if matches!(&entry.family, Family::Memory(state) if digital::memory::holds_preload(state)) && entry.family_slots.iter().all(|s| s.is_nan()) {
                 continue;
             }
-            drivers.extend(entry.output_drivers.iter().zip(seed.drivers).map(|(&id, (committed, pending))| (id, committed, pending)));
+            // At a point nothing waits: a 555's switch under way has happened.
+            let at_once = self.at_a_point && matches!(entry.family, Family::Ne555(_));
+            drivers.extend(entry.output_drivers.iter().zip(seed.drivers).map(|(&id, (committed, pending))| match pending {
+                Some((target, _)) if at_once => (id, Some(target), None),
+                _ => (id, committed, pending),
+            }));
         }
         Ok((drivers, timers, seeded))
     }
@@ -3044,7 +3051,9 @@ pub fn register<S: PartitionSolver, E: DeviceEvaluator>(kernel: &mut Kernel<S, E
         });
     }
     link_lit_loads(&mut ics);
-    IcEvaluator::new(ics)
+    let mut evaluator = IcEvaluator::new(ics);
+    evaluator.at_a_point = program.options.at_a_point;
+    evaluator
 }
 
 /// W4AVR-34: each board's SSD1306 links learn their panel's lit-load driver,
@@ -3808,12 +3817,14 @@ mod tests {
         assert_eq!(engine.digital_slots()[0], 1.0, "TRIG on gnd sets OUT HIGH at load");
         assert!((engine.voltages()[3] - high).abs() < 1e-4, "at load vcc = {}, hand solution {high}", engine.voltages()[3]);
 
-        // OUT, like every 555 commit, lands in the same instant as the
-        // comparator that requested it: THR above 2/3 vS resets the latch.
+        // THR above 2/3 vS resets the latch at once, and OUT follows it 500 ns
+        // later: vcc moves there.
         let t0 = engine.time();
         engine.set_params(&[(3, 0, 1.0)]).unwrap();
-        engine.advance(t0).unwrap();
+        engine.advance(t0 + 499e-9).unwrap();
         assert_eq!(engine.digital_slots()[0], 0.0, "THR on the rail resets OUT LOW");
+        assert!((engine.voltages()[3] - high).abs() < 1e-4, "vcc = {} before the commit, hand solution {high}", engine.voltages()[3]);
+        engine.advance(t0 + 501e-9).unwrap();
         assert!((engine.voltages()[3] - low).abs() < 1e-4, "vcc = {} at the commit, hand solution {low}", engine.voltages()[3]);
     }
     // ---- on_settled visits only the ICs that changed -----------------------
@@ -5139,6 +5150,7 @@ impl crate::snapshot::HeapBytes for IcEvaluator {
     fn heap_bytes(&self, w: &mut crate::snapshot::Walk) -> usize {
         let mut n = 0;
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ics, w); }
+        { n += crate::snapshot::HeapBytes::heap_bytes(&self.at_a_point, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.evaluations, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.position_of_device, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.journaling, w); }

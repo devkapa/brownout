@@ -2079,7 +2079,11 @@ impl<S: PartitionSolver, E: DeviceEvaluator> Kernel<S, E> {
             if progress / (span / 1e3) < PROGRESS_FLOOR {
                 return Err(KernelError::NoProgress {
                     at: self.time,
-                    message: format!("the run made {progress:.3e} s of progress in {:.0} s of wall time (t = {}), under the floor of {PROGRESS_FLOOR} s a second", span / 1e3, self.time),
+                    message: format!(
+                        "this circuit changes too fast to simulate: {:.0} s of work moved it on by only {progress:.1e} s, to {:.6} s. A part that switches without end, often one whose output feeds its own input, does this",
+                        span / 1e3,
+                        self.time
+                    ),
                 });
             }
         }
@@ -4538,7 +4542,7 @@ mod tests {
             }
         };
         match err {
-            KernelError::NoProgress { message, .. } => assert!(message.contains("in 30 s"), "{message}"),
+            KernelError::NoProgress { message, .. } => assert!(message.contains(": 30 s of work moved it on by only"), "{message}"),
             e => panic!("{e:?}"),
         }
         // 30 s of reads inside the calls; each 16 ms call reads the clock

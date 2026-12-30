@@ -69,6 +69,15 @@ fn hand(prog: &[f64]) -> Hand {
     Hand { e: model.emf(soc), r: model.resistance(soc), law }
 }
 
+/// From the timing capacitor passing its threshold to OUT and DIS switching,
+/// s: 500 ns to LOW and 200 ns to HIGH (NE555 point 4). The capacitor goes on
+/// along the phase it is in meanwhile, and the next phase starts from past the
+/// threshold. The edges here are the 555's slot's, which turns with its latch,
+/// at the crossing.
+fn delay(to_high: bool) -> f64 {
+    if to_high { 200e-9 } else { 500e-9 }
+}
+
 /// The current the rail delivers at rail `vr`, timing capacitor `vc`, OUT
 /// `high`, the 555 `powered`, and the timing capacitor's dVc/dt:
 /// - the timing chain: OUT high (or unpowered, DIS released) RA + RB into
@@ -163,12 +172,19 @@ fn truth_from(b: &Board, h: &Hand, t_end: f64, warm: bool) -> Vec<(f64, f64)> {
             y[0] / 3.0 - y[1]
         }
     };
-    let hs = 1e-6;
     let mut t = 0.0f64;
     let mut edges = Vec::new();
+    // When OUT and DIS follow the crossing behind them.
+    let mut due = None::<f64>;
     while t < t_end {
+        let hs = due.map_or(1e-6, |d| (d - t).min(1e-6));
         let yn = rk4(y, high, powered, hs);
-        if g(yn, high, powered) > 0.0 && g(y, high, powered) <= 0.0 {
+        if let Some(d) = due.filter(|d| d - t <= 1e-6) {
+            (y, t, due) = (yn, d, None);
+            high = !high;
+            continue;
+        }
+        if due.is_none() && g(yn, high, powered) > 0.0 && g(y, high, powered) <= 0.0 {
             let (mut lo, mut hi) = (0.0, hs);
             for _ in 0..60 {
                 let mid = 0.5 * (lo + hi);
@@ -176,12 +192,13 @@ fn truth_from(b: &Board, h: &Hand, t_end: f64, warm: bool) -> Vec<(f64, f64)> {
             }
             y = rk4(y, high, powered, hi);
             t += hi;
-            if !powered {
-                powered = true;
+            if powered {
+                edges.push((t, if high { 0.0 } else { 1.0 }));
+                due = Some(t + delay(!high));
             } else {
-                high = !high;
+                powered = true;
+                edges.push((t, 1.0));
             }
-            edges.push((t, if high { 1.0 } else { 0.0 }));
             continue;
         }
         t += hs;
@@ -682,11 +699,17 @@ fn truth_alg(b: &Board, h: &Hand, other: [f64; 2], t_end: f64) -> Vec<(f64, f64)
         vc + hs / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
     };
     let g = |vc: f64, high: bool| if high { vc - 2.0 / 3.0 * rail(vc, high) } else { rail(vc, high) / 3.0 - vc };
-    let (hs, mut t, mut vc, mut high) = (1e-6, 0.0f64, 0.0f64, true);
+    let (mut t, mut vc, mut high, mut due) = (0.0f64, 0.0f64, true, None::<f64>);
     let mut edges = Vec::new();
     while t < t_end {
+        let hs = due.map_or(1e-6, |d| (d - t).min(1e-6));
         let vn = rk4(vc, high, hs);
-        if g(vn, high) > 0.0 && g(vc, high) <= 0.0 {
+        if let Some(d) = due.filter(|d| d - t <= 1e-6) {
+            (vc, t, due) = (vn, d, None);
+            high = !high;
+            continue;
+        }
+        if due.is_none() && g(vn, high) > 0.0 && g(vc, high) <= 0.0 {
             let (mut lo, mut hi) = (0.0, hs);
             for _ in 0..60 {
                 let mid = 0.5 * (lo + hi);
@@ -694,8 +717,8 @@ fn truth_alg(b: &Board, h: &Hand, other: [f64; 2], t_end: f64) -> Vec<(f64, f64)
             }
             vc = rk4(vc, high, hi);
             t += hi;
-            high = !high;
-            edges.push((t, if high { 1.0 } else { 0.0 }));
+            edges.push((t, if high { 0.0 } else { 1.0 }));
+            due = Some(t + delay(!high));
             continue;
         }
         t += hs;
@@ -728,19 +751,21 @@ fn truth_psu_cold(b: &Board, h: &Hand, i_lim: f64, t_end: f64) -> Vec<(f64, f64)
         n
     };
     // The events in force: the power-on, the setpoint, the 555's threshold.
-    let gs = |y: [f64; 2], p: bool, hi: bool, cv: bool| -> [f64; 3] {
-        [if p { f64::NEG_INFINITY } else { y[0] - V_ON }, if cv { f64::NEG_INFINITY } else { y[0] - h.e }, if !p { f64::NEG_INFINITY } else if hi { y[1] - 2.0 / 3.0 * y[0] } else { y[0] / 3.0 - y[1] }]
+    let gs = |y: [f64; 2], p: bool, hi: bool, cv: bool, due: bool| -> [f64; 3] {
+        [if p { f64::NEG_INFINITY } else { y[0] - V_ON }, if cv { f64::NEG_INFINITY } else { y[0] - h.e }, if !p || due { f64::NEG_INFINITY } else if hi { y[1] - 2.0 / 3.0 * y[0] } else { y[0] / 3.0 - y[1] }]
     };
-    let (hs, mut t, mut y) = (1e-6, 0.0f64, [0.0f64, 0.0f64]);
+    let (mut t, mut y, mut due) = (0.0f64, [0.0f64, 0.0f64], None::<f64>);
     let mut edges = Vec::new();
     while t < t_end {
+        let hs = due.map_or(1e-6, |d| (d - t).min(1e-6));
         let yn = rk4(y, powered, high, cv, hs);
-        let (g0, g1) = (gs(y, powered, high, cv), gs(yn, powered, high, cv));
+        let waits = due.is_some();
+        let (g0, g1) = (gs(y, powered, high, cv, waits), gs(yn, powered, high, cv, waits));
         if let Some(k) = (0..3).find(|&k| g1[k] > 0.0 && g0[k] <= 0.0) {
             let (mut lo, mut hi) = (0.0, hs);
             for _ in 0..60 {
                 let mid = 0.5 * (lo + hi);
-                if gs(rk4(y, powered, high, cv, mid), powered, high, cv)[k] > 0.0 { hi = mid } else { lo = mid }
+                if gs(rk4(y, powered, high, cv, mid), powered, high, cv, waits)[k] > 0.0 { hi = mid } else { lo = mid }
             }
             // The earliest event of the step: any other that fires by `hi` too
             // is taken on the next pass, from this landing.
@@ -756,14 +781,19 @@ fn truth_psu_cold(b: &Board, h: &Hand, i_lim: f64, t_end: f64) -> Vec<(f64, f64)
                     y[0] = h.e;
                 }
                 _ => {
-                    high = !high;
-                    edges.push((t, if high { 1.0 } else { 0.0 }));
+                    edges.push((t, if high { 0.0 } else { 1.0 }));
+                    due = Some(t + delay(!high));
                 }
             }
             continue;
         }
-        t += hs;
         y = yn;
+        if let Some(d) = due.filter(|d| d - t <= 1e-6) {
+            (t, due) = (d, None);
+            high = !high;
+            continue;
+        }
+        t += hs;
     }
     edges
 }
@@ -1456,10 +1486,14 @@ fn hand_samples(b: &Board, h: &Hand, ts: &[f64]) -> Vec<([f64; 2], bool)> {
     let mut t = 0.0f64;
     let mut out = Vec::new();
     let mut k = 0;
+    let mut due = None::<f64>;
     while k < ts.len() {
-        let step: f64 = 1e-6f64.min(ts[k] - t).max(1e-13);
+        if due.is_some_and(|d| d - t < 1e-13) {
+            (high, due) = (!high, None);
+        }
+        let step: f64 = 1e-6f64.min(ts[k] - t).min(due.map_or(f64::INFINITY, |d| d - t)).max(1e-13);
         let yn = rk4(y, high, powered, step);
-        if g(yn, high, powered) > 0.0 && g(y, high, powered) <= 0.0 {
+        if due.is_none() && g(yn, high, powered) > 0.0 && g(y, high, powered) <= 0.0 {
             let (mut lo, mut hi) = (0.0, step);
             for _ in 0..60 {
                 let mid = 0.5 * (lo + hi);
@@ -1467,7 +1501,7 @@ fn hand_samples(b: &Board, h: &Hand, ts: &[f64]) -> Vec<([f64; 2], bool)> {
             }
             y = rk4(y, high, powered, hi);
             t += hi;
-            if !powered { powered = true } else { high = !high }
+            if powered { due = Some(t + delay(!high)) } else { powered = true }
             continue;
         }
         t += step;

@@ -19,6 +19,7 @@ import { resolveCapacitorParams } from "../../../src/core/compile/passives.js";
 import { buildCoreNodes, corePinKey } from "../../../src/core/compile/topology.js";
 import type { SimCircuit } from "../../../src/sim/engine/sim-engine.js";
 import type { StimulusPhase } from "./stimuli.js";
+import { NE555_DELAYS, type Ne555Delays } from "./ne555-delays.js";
 import type { AnalyticLedRcModel, AnalyticLedStaticModel, LedJunctionCell, Ne555FixtureSpec } from "./types.js";
 
 /**
@@ -197,6 +198,8 @@ export interface Ne555AstableParams {
   readonly upperFraction?: number;
   /** Lower comparator threshold as a fraction of vS. Default 1/3 (decision 7). */
   readonly lowerFraction?: number;
+  /** How long OUT and DIS take to follow the flip-flop, so how far the capacitor overshoots. Default none (classic, and the textbook). */
+  readonly delays?: Ne555Delays;
 }
 
 export interface Ne555AstableAnalytic {
@@ -246,14 +249,17 @@ export function ne555AstablePeriod(params: Ne555AstableParams): Ne555AstableAnal
   const vHigh = upper * vs;
 
   const tauCharge = (params.r1Ohms + params.r2Ohms) * params.capacitanceF;
-  const chargeTimeS = rcCrossingTime(vLow, vHigh, vs, tauCharge);
 
   // Thevenin equivalent of R1 (to VCC) and Rdis (to GND) as seen from the DIS
   // node, with R2 carrying that into the cap — see the derivation above.
   const dischargeThevRes = (params.r1Ohms * dis) / (params.r1Ohms + dis);
   const dischargeThevVolts = vs * (dis / (params.r1Ohms + dis));
   const tauDischarge = (params.r2Ohms + dischargeThevRes) * params.capacitanceF;
-  const dischargeTimeS = rcCrossingTime(vHigh, vLow, dischargeThevVolts, tauDischarge);
+  const { setS, resetS } = params.delays ?? { setS: 0, resetS: 0 };
+  // Each phase runs from one comparator's crossing to the other's, and starts
+  // with the delay in which the capacitor goes on the way it was going.
+  const chargeTimeS = setS + rcCrossingTime(rcVoltageAt(vLow, dischargeThevVolts, tauDischarge, setS), vHigh, vs, tauCharge);
+  const dischargeTimeS = resetS + rcCrossingTime(rcVoltageAt(vHigh, vs, tauCharge, resetS), vLow, dischargeThevVolts, tauDischarge);
 
   const periodS = chargeTimeS + dischargeTimeS;
   return { chargeTimeS, dischargeTimeS, periodS, frequencyHz: 1 / periodS };
@@ -619,9 +625,15 @@ export interface Ne555TimingModel {
    * across the terminals and is already one of the network's resistors.
    */
   readonly esrOhms?: number;
+  /** How long OUT and DIS take to follow the flip-flop (default none). */
+  readonly delays?: Ne555Delays;
 }
 
-/** One HIGH or LOW stretch of the model: the capacitor's own voltage (its node's when ESR is 0) follows `v0 -> thevenin.vInf` with `tauS` (`(R_th + esr) C`) from `t0` to `t1` (`Infinity` for a monostable's last). */
+/**
+ * One HIGH or LOW stretch of the model's flip-flop, `t0` to `t1` (`Infinity` for a monostable's last), from `v0` on
+ * the capacitor itself (its node when ESR is 0). DIS follows the flip-flop `lagS` late: until then the capacitor stays
+ * on the side before (`lagTauS`, `lagVInf`), and from there it heads for `vInf` with `tauS` (`(R_th + esr) C`).
+ */
 export interface Ne555Phase {
   readonly high: boolean;
   readonly t0: number;
@@ -629,6 +641,16 @@ export interface Ne555Phase {
   readonly v0: number;
   readonly tauS: number;
   readonly vInf: number;
+  readonly lagS: number;
+  readonly lagTauS: number;
+  readonly lagVInf: number;
+}
+
+/** The exponential the capacitor is on at `t` in phase `p`, and whether DIS is released (`high`) on it. */
+export function ne555SegmentAt(p: Ne555Phase, t: number): { readonly high: boolean; readonly t0: number; readonly v0: number; readonly tauS: number; readonly vInf: number } {
+  if (t - p.t0 < p.lagS) return { high: !p.high, t0: p.t0, v0: p.v0, tauS: p.lagTauS, vInf: p.lagVInf };
+  const v0 = p.lagS === 0 ? p.v0 : rcVoltageAt(p.v0, p.lagVInf, p.lagTauS, p.lagS);
+  return { high: p.high, t0: p.t0 + p.lagS, v0, tauS: p.tauS, vInf: p.vInf };
 }
 
 /** A change of the TRIG input a monostable's phases depend on: pulled low (`low`) or released, at time `t` (from a scripted button, `ne555Triggers`). */
@@ -659,6 +681,9 @@ export interface Ne555Trigger {
  * `vc + r (V∞ - vc) / (R + r)`: each side's time constant is `(R + r) C` and
  * each threshold is mapped to the `vc` at which the terminal reaches it.
  * At r = 0 every expression below reduces to the ideal one exactly.
+ *
+ * With `delays` every phase but the first starts with the lag DIS follows in
+ * ([`Ne555Phase`]); the first one's output is the load's, with none.
  */
 export function ne555Phases(model: Ne555TimingModel, horizonS: number, triggers: readonly Ne555Trigger[] = []): Ne555Phase[] {
   const vL = model.vGnd + model.vS / 3;
@@ -672,12 +697,25 @@ export function ne555Phases(model: Ne555TimingModel, horizonS: number, triggers:
     r === 0 ? terminal : (terminal * (side.rOhms + r) - r * side.vInf) / side.rOhms;
   const terminalAt = (side: Ne555Thevenin, vc: number): number => (r === 0 ? vc : vc + (r * (side.vInf - vc)) / (side.rOhms + r));
   const phases: Ne555Phase[] = [];
+  const delays = model.delays ?? { setS: 0, resetS: 0 };
+  const sides = { high: { tauS: tauC, vInf: model.charge.vInf }, low: { tauS: tauD, vInf: model.discharge.vInf } };
   let t = 0;
   let v = model.startVolts ?? 0;
+  /** The phase that starts now, and where its capacitor is once DIS has followed. */
+  const start = (high: boolean): { readonly phase: Omit<Ne555Phase, "t1">; readonly from: number; readonly at: number } => {
+    const [side, before] = high ? [sides.high, sides.low] : [sides.low, sides.high];
+    const lagS = phases.length === 0 ? 0 : high ? delays.setS : delays.resetS;
+    const phase = { high, t0: t, v0: v, ...side, lagS, lagTauS: before.tauS, lagVInf: before.vInf };
+    return { phase, from: t + lagS, at: lagS === 0 ? v : rcVoltageAt(v, before.vInf, before.tauS, lagS) };
+  };
+  const end = (phase: Omit<Ne555Phase, "t1">, t1: number): void => {
+    if (t1 - phase.t0 < phase.lagS) throw new Error(`ne555Phases: the phase from ${phase.t0} s ends before DIS has followed it, which this model does not cover.`);
+    phases.push({ ...phase, t1 });
+  };
   if (triggers.length > 0 && model.mode !== "monostable") throw new Error("ne555Phases: scripted triggers are modelled for a monostable only.");
 
   if (model.releaseS !== undefined && model.releaseS > 0) {
-    phases.push({ high: false, t0: 0, t1: model.releaseS, v0: v, tauS: tauD, vInf: model.discharge.vInf });
+    end(start(false).phase, model.releaseS);
     v = rcVoltageAt(v, model.discharge.vInf, tauD, model.releaseS);
     t = model.releaseS;
     if (!(terminalAt(model.discharge, v) < vL)) {
@@ -687,32 +725,30 @@ export function ne555Phases(model: Ne555TimingModel, horizonS: number, triggers:
 
   const trigLowAt = (time: number): boolean => triggers.reduce((low, e) => (e.t <= time ? e.low : low), false);
   for (;;) {
-    const natural = t + rcCrossingTime(v, vcAtTerminal(model.charge, vU), model.charge.vInf, tauC);
-    let end = natural;
+    const up = start(true);
+    const natural = up.from + rcCrossingTime(up.at, vcAtTerminal(model.charge, vU), model.charge.vInf, tauC);
+    let stop = natural;
     if (trigLowAt(natural)) {
       const release = triggers.find((e) => !e.low && e.t > natural);
-      end = release ? release.t : Number.POSITIVE_INFINITY;
+      stop = release ? release.t : Number.POSITIVE_INFINITY;
     }
-    phases.push({ high: true, t0: t, t1: end, v0: v, tauS: tauC, vInf: model.charge.vInf });
-    if (!Number.isFinite(end)) return phases;
-    v = rcVoltageAt(v, model.charge.vInf, tauC, end - t);
-    t = end;
+    end(up.phase, stop);
+    if (!Number.isFinite(stop)) return phases;
+    v = rcVoltageAt(up.at, model.charge.vInf, tauC, stop - up.from);
+    t = stop;
 
+    const down = start(false);
     if (model.mode === "monostable") {
       const next = triggers.find((e) => e.low && e.t >= t);
-      if (!next) {
-        phases.push({ high: false, t0: t, t1: Number.POSITIVE_INFINITY, v0: v, tauS: tauD, vInf: model.discharge.vInf });
-        return phases;
-      }
-      phases.push({ high: false, t0: t, t1: next.t, v0: v, tauS: tauD, vInf: model.discharge.vInf });
-      v = rcVoltageAt(v, model.discharge.vInf, tauD, next.t - t);
+      end(down.phase, next ? next.t : Number.POSITIVE_INFINITY);
+      if (!next) return phases;
+      v = rcVoltageAt(down.at, model.discharge.vInf, tauD, next.t - down.from);
       t = next.t;
       if (t > horizonS) return phases;
       continue;
     }
-    const low = rcCrossingTime(vcAtTerminal(model.charge, vU), vcAtTerminal(model.discharge, vL), model.discharge.vInf, tauD);
-    phases.push({ high: false, t0: t, t1: t + low, v0: v, tauS: tauD, vInf: model.discharge.vInf });
-    t += low;
+    t = down.from + rcCrossingTime(down.at, vcAtTerminal(model.discharge, vL), model.discharge.vInf, tauD);
+    end(down.phase, t);
     v = vcAtTerminal(model.discharge, vL);
     if (t > horizonS) return phases;
   }
@@ -730,7 +766,7 @@ export function ne555PhaseAt(phases: readonly Ne555Phase[], t: number): Ne555Pha
 
 /** The timing capacitor's own (ideal C) voltage at `t`: its node's when ESR is 0. */
 export function ne555CapVoltageAt(phases: readonly Ne555Phase[], t: number): number {
-  const p = ne555PhaseAt(phases, t);
+  const p = ne555SegmentAt(ne555PhaseAt(phases, t), t);
   return rcVoltageAt(p.v0, p.vInf, p.tauS, t - p.t0);
 }
 
@@ -988,6 +1024,8 @@ export function extractNe555Sidecar(
     readonly stimuli?: readonly StimulusPhase[];
     /** Detector self-test only: model every capacitor without its leakage. */
     readonly dropCapacitorLeakage?: boolean;
+    /** The switching delays, NE555_DELAYS unless a test of the arithmetic sets them aside. */
+    readonly delays?: Ne555Delays;
   } = {},
 ): Ne555Sidecar {
   const fault = options.dischargeDropsResistor === undefined ? undefined : { dischargeDropsResistor: options.dischargeDropsResistor };
@@ -1070,6 +1108,7 @@ export function extractNe555Sidecar(
     startVolts: timing.capOtherVolts,
     releaseS,
     esrOhms: timing.esrOhms,
+    delays: options.delays ?? NE555_DELAYS,
   };
   const triggers = options.stimuli ? ne555Triggers(circuit, spec, built, options.stimuli) : [];
   const phases = ne555Phases(model, horizonS, triggers);
@@ -1101,7 +1140,7 @@ export function extractNe555Sidecar(
       elementI[capacitorId] = extracted.capSign * (seriesAmps + leakAmps);
     };
 
-    const phase = ne555PhaseAt(phases, t);
+    const phase = ne555SegmentAt(ne555PhaseAt(phases, t), t);
     const x = rcVoltageAt(phase.v0, phase.vInf, phase.tauS, t - phase.t0);
     fill(timing, spec.capacitor, phase.high ? chargeNet : dischargeNet, x, (phase.vInf - x) / (phase.tauS / timing.capacitanceF));
 

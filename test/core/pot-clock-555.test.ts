@@ -5,7 +5,8 @@
  * 1 ohm), which the compile shares, so both engines stamp the same resistance; the low phase is then 7.7 us.
  *
  * Each period, the mean over the run and the worst single, is held against the hand formula (charge through
- * R1 + R2 by ln 2, discharge through R2 + R1 || 10 ohm toward DIS's Thevenin), within 0.01 tau_w0 (W0's band at each
+ * R1 + R2 by ln 2, discharge through R2 + R1 || 10 ohm toward DIS's Thevenin, each from where the 555's delay leaves
+ * the capacitor: 9.5 us a period at 100 %, where it falls a hundred times as fast as it rises), within 0.01 tau_w0 (W0's band at each
  * threshold over the timing node's slope there). Measured: within 3e-5 tau_w0 at every position. Classic, stepped
  * at a fixed host step, splits a step once at a crossing, so a low phase shorter than its step holds for the rest of
  * that step: at 100 % its period is 1.068 ms at 100 us steps (+52 %) and 0.739 ms at 10 us (+5.3 %), the slow clock
@@ -20,6 +21,7 @@ import { CORE_IMPLEMENTED_KINDS } from "../../src/core/kinds.js";
 import { initCore } from "../../src/core/wasm.js";
 import { buildNets } from "../../src/sim/engine/graph.js";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
+import { NE555_DELAYS } from "./equivalence/ne555-delays.js";
 
 const HAND_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures/core-hand-judged");
 /** The repository's own circuit for each position (test/fixtures/core-hand-judged), so the fixtures and the hand check are one circuit. */
@@ -34,8 +36,11 @@ function hand(position: number): { period: number; tauW0: number } {
   const c = 1e-6;
   const vd = (5 * 10) / 1010;
   const rth = r2 + (1000 * 10) / 1010;
-  const high = (1000 + r2) * c * Math.LN2;
-  const low = rth * c * Math.log((10 / 3 - vd) / (5 / 3 - vd));
+  // Each phase goes on past its threshold until OUT and DIS answer, and the next starts from there.
+  const top = 5 - (5 / 3) * Math.exp(-NE555_DELAYS.resetS / ((1000 + r2) * c));
+  const bottom = vd + (5 / 3 - vd) * Math.exp(-NE555_DELAYS.setS / (rth * c));
+  const high = NE555_DELAYS.setS + (1000 + r2) * c * Math.log((5 - bottom) / (5 / 3));
+  const low = NE555_DELAYS.resetS + rth * c * Math.log((top - vd) / (5 / 3 - vd));
   const w0 = (v: number): number => 1e-4 + 1e-3 * v;
   const tauW0 = w0(10 / 3) / ((5 / 3) / ((1000 + r2) * c)) + w0(5 / 3) / ((5 / 3 - vd) / (rth * c));
   return { period: high + low, tauW0 };

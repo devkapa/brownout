@@ -10,6 +10,10 @@
  * point 7), so the discharge runs through R_B + (DIS || R_A) toward
  * DIS / (DIS + R_A) of the rail instead of toward 0.
  *
+ * OUT and DIS follow the flip-flop late (ne555-delays.ts), and the edges here
+ * are the flip-flop's: every phase but the first starts with that delay, in
+ * which the capacitor goes on the way it was going.
+ *
  * Power-up (ruling R124): the model's rail is up at t = 0, but a cell with a
  * rail capacitor starts it discharged and charges it through its own r, so
  * the rail rises as E (1 - e^(-t / (r C_rail))). The timing capacitor charges
@@ -20,6 +24,8 @@
  * 47 uF = 42.3 us). An edge timed from a later event (a button press, with
  * the rail long settled) carries no offset.
  */
+
+import { NE555_DELAYS } from "./ne555-delays.js";
 
 export const LN2 = Math.LN2;
 export const LN3 = Math.log(3);
@@ -124,14 +130,21 @@ export function handEdges(model: HandModel, endS: number): HandEdges {
   const offset = railUpOffsetS(model);
   if (model.kind === "monostable") {
     // The power-on pulse is timed from load (offset); the pressed one from the press.
+    // DIS has emptied the capacitor by then, and holds it for the delay.
     const width = LN3 * model.rOhm * model.cF;
+    const pressed = NE555_DELAYS.setS + width;
     const on = powerOnRiseS(model);
-    return { up: [...(on !== undefined ? [on] : []), model.pressS], down: [offset + width, model.pressS + width], pulsesS: [offset + width, width], finalCount: 2 };
+    return { up: [...(on !== undefined ? [on] : []), model.pressS], down: [offset + width, model.pressS + pressed], pulsesS: [offset + width, pressed], finalCount: 2 };
   }
   const { raOhm: ra, rbOhm: rb, cF: c, disOhm: dis } = model;
-  const tH = LN2 * (ra + rb) * c;
   const k = dis / (dis + ra);
-  const tL = (rb + (dis * ra) / (dis + ra)) * c * Math.log((2 / 3 - k) / (1 / 3 - k));
+  const [tauH, tauL] = [(ra + rb) * c, (rb + (dis * ra) / (dis + ra)) * c];
+  // Of the rail: how far past each third the capacitor goes in the delay.
+  const { setS, resetS } = NE555_DELAYS;
+  const bottom = k + (1 / 3 - k) * Math.exp(-setS / tauL);
+  const top = 1 - (1 / 3) * Math.exp(-resetS / tauH);
+  const tH = setS + tauH * Math.log(3 * (1 - bottom));
+  const tL = resetS + tauL * Math.log((top - k) / (1 / 3 - k));
   const on = powerOnRiseS(model);
   const up: number[] = on !== undefined ? [on] : [];
   const down: number[] = [];

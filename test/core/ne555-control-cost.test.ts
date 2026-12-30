@@ -69,7 +69,9 @@ describe("a settled CTL costs no more than a bare one", () => {
     for (const count of [1, 3]) {
       const bare = work(clocks(supply, count, 0), 0.1, 0.6);
       expect(bare.crossings).toBeGreaterThan(200 * count);
-      expectNoMoreThan(work(clocks(supply, count, 10e-9), 0.1, 0.6), bare);
+      // A pin on its way past a wired CTL is looked for again 1 mV further (ne555.rs, `CTL_RESOLUTION_V`). In the delay
+      // before DIS turns it round that is aimed at once a crossing, and dropped unread: no pass, no solve.
+      expectNoMoreThan(work(clocks(supply, count, 10e-9), 0.1, 0.6), { ...bare, events: bare.events + bare.crossings });
     }
   });
 });
@@ -83,10 +85,14 @@ const BEFORE: [string, Work][] = [
   ["battery_pack", { events: 78_510, passes: 42_806, "closed-form solves": 3748, crossings: 1877, "chip reads": 105_109, "rail moves": 19_640, "rail sensitivities": 15_790 }],
 ];
 
+// OUT and DIS follow a comparator 200 or 500 ns late, so each of the two clocks' edges is two instants and the battery's
+// rail is brought to both: some 1900 more of its cheapest step.
+const DELAYED: Partial<Work> = { "rail moves": 21_520 };
+
 describe.skipIf(!file)("the breadboard computer costs what it did before CTL was modelled", () => {
   it.each(BEFORE)("on a %s", (kind, before) => {
     const board = withAppCatalogUids(withProgramInRam(loadSap1(file!)));
     Object.assign(board.components.find((c) => c.id === "PSU1")!, { kind, params: { voltage: 5 } });
-    expectNoMoreThan(work(board, 0, 1), before);
+    expectNoMoreThan(work(board, 0, 1), kind === "battery_pack" ? { ...before, ...DELAYED } : before);
   }, 60_000);
 });

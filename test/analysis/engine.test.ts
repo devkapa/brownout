@@ -26,6 +26,7 @@ import { AnalysisConvergenceError } from "../../src/analysis/checked-step.js";
 import { ANALYSIS_STEP_S } from "../../src/analysis/run-sweep.js";
 import { SimEngine } from "../../src/sim/engine/sim-engine.js";
 import { ne555AstablePeriod } from "../core/equivalence/analytic.js";
+import { NE555_DELAYS } from "../core/equivalence/ne555-delays.js";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 
 await initCore();
@@ -359,12 +360,9 @@ describe("the 555 astable period on the analysis grid, against the closed form",
   const fixture = JSON.parse(
     readFileSync(new URL("../fixtures/core/31-ne555-astable-led.sim.json", import.meta.url), "utf8"),
   ) as SimCircuit;
-  const analytic = ne555AstablePeriod({
-    r1Ohms: 1000,
-    r2Ohms: 1000.001,
-    capacitanceF: 1e-6,
-    supplyVoltsAtGnd: 5,
-  }).periodS;
+  const values = { r1Ohms: 1000, r2Ohms: 1000.001, capacitanceF: 1e-6, supplyVoltsAtGnd: 5 };
+  // Classic's 555 switches at once.
+  const analytic = ne555AstablePeriod(values).periodS;
 
   /** Mean spacing of the capacitor's upward 2.5 V crossings (linear interpolation inside a grid step) over 50 ms. */
   function measuredPeriod(choice: "classic" | "core"): number {
@@ -391,7 +389,8 @@ describe("the 555 astable period on the analysis grid, against the closed form",
   }
 
   it("the core agrees with the analytic period to 1e-5 relative (measured 6e-7: the interpolation inside a 50 us step)", () => {
-    expect(Math.abs(measuredPeriod("core") - analytic) / analytic).toBeLessThan(1e-5);
+    const delayed = ne555AstablePeriod({ ...values, delays: NE555_DELAYS }).periodS;
+    expect(Math.abs(measuredPeriod("core") - delayed) / delayed).toBeLessThan(1e-5);
   });
 
   it("classic is pinned at its backward-Euler baseline, 1.7 % slow of the analytic period", () => {

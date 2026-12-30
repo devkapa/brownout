@@ -28,6 +28,26 @@ const DIS_R_OHM: f64 = 10.0;
 /// stamping either branch (`_stampRailReferencedOutput`, SE:5266-5271).
 const STAMP_EPS: f64 = 1e-12;
 
+/// From THR passing its reference to OUT going LOW, seconds: Philips
+/// NE/SA/SE555 (31 August 1994), page 349, tOFF, 0.5 us typical and 2 us
+/// largest, "measured from a positive going input pulse from 0 to 0.8 x VCC
+/// into the threshold to the drop from HIGH to LOW of the output" with TRIG
+/// tied to THR (note 5).
+///
+/// ASSUMED for RST too: neither Philips nor TI SLFS022J gives a figure for it.
+const RESET_DELAY_S: f64 = 500e-9;
+/// From TRIG passing its reference to OUT going HIGH, seconds. PROVISIONAL:
+/// TI SLFS022J, figure 5-8, and Philips, page 350, give it only as a curve
+/// against the lowest level of the trigger pulse, which has still to be read.
+const SET_DELAY_S: f64 = 200e-9;
+
+/// The delays of OUT and DIS (NE555 point 4). One flip-flop drives both, and
+/// no datasheet gives DIS a figure of its own, so they switch together.
+pub fn delays() -> crate::drivers::DelaySet {
+    let (lh, hl) = (SET_DELAY_S, RESET_DELAY_S);
+    crate::drivers::DelaySet { lh, hl, zh: lh, zl: hl, hz: lh, lz: lh }
+}
+
 /// The latch, the 555's only state (NE555 point 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ne555State {
@@ -280,6 +300,17 @@ pub fn element_current(high: bool, vs: f64, v_out: f64, v_gnd: f64, v_vcc: f64) 
     let g_hi = f / OUTPUT_R_OHM;
     let g_lo = (1.0 - f) / OUTPUT_R_OHM;
     -(g_lo * (v_out - v_gnd) + g_hi * (v_out - v_vcc))
+}
+
+/// Whether `ic`'s TRIG and THR need watching only the way that switches it,
+/// TRIG falling and THR rising: they share a node, and RST is wired to a
+/// supply pin. The node goes back over the reference it switched on once DIS
+/// has turned it round. A read that finds it still past that one, as last
+/// published, gives the output it already has; only a reset in between could
+/// make it another (NE555 point 5, "Echo crossings").
+pub fn one_way(ic: &IcRecord) -> bool {
+    let rst = ic.logic[RST].node;
+    ic.logic[TRIG].node == ic.logic[THR].node && (rst == ic.vcc.node || rst == ic.gnd.node)
 }
 
 /// The crossing thresholds for one read pin, both directions (NE555 point
@@ -812,7 +843,12 @@ mod tests {
         let (rise, fall, prev) = (t[last].0, t[last - 1].0, t[last - 2].0);
         let to = 5.0 * 10.0 / 1010.0;
         let r_low = 1000.0 + 1000.0 * 10.0 / 1010.0;
-        ((fall - prev, rise - fall), (2000.0 * 1e-6 * ((5.0 - 0.5 * up) / (5.0 - up)).ln(), r_low * 1e-6 * ((up - to) / (0.5 * up - to)).ln()))
+        // The slot turns with the latch, at each crossing; OUT and DIS follow
+        // a delay later. Until then the capacitor goes on along the last
+        // phase's exponential, past the threshold, and from there it turns.
+        let from_high = 5.0 - (5.0 - up) * (-500e-9 / 2000e-6_f64).exp();
+        let from_low = to + (0.5 * up - to) * (-200e-9 / (r_low * 1e-6_f64)).exp();
+        ((fall - prev, rise - fall), (2000.0 * 1e-6 * ((5.0 - from_low) / (5.0 - up)).ln() + 200e-9, r_low * 1e-6 * ((from_high - to) / (0.5 * up - to)).ln() + 500e-9))
     }
 
     #[test]
@@ -960,6 +996,19 @@ mod tests {
         p
     }
 
+    /// The astable's two phases by hand, `(t_high, t_low)`: the capacitor's
+    /// exponential between the two thresholds, from one crossing (the slot
+    /// turns with the latch) to the next. After each crossing it goes on along
+    /// the last phase's exponential until OUT and DIS follow, 200 ns to HIGH
+    /// and 500 ns to LOW, and turns from past the threshold.
+    fn astable_phases(ra: f64, rb: f64, c: f64, vs: f64) -> (f64, f64) {
+        let (upper, lower, to) = (2.0 * vs / 3.0, vs / 3.0, vs * DIS_R_OHM / (ra + DIS_R_OHM));
+        let (up, down) = ((ra + rb) * c, (rb + ra * DIS_R_OHM / (ra + DIS_R_OHM)) * c);
+        let from_low = to + (lower - to) * (-200e-9 / down).exp();
+        let from_high = vs - (vs - upper) * (-500e-9 / up).exp();
+        (up * ((vs - from_low) / (vs - upper)).ln() + 200e-9, down * ((from_high - to) / (lower - to)).ln() + 500e-9)
+    }
+
     #[test]
     fn closed_form_astable_period_matches_the_textbook_sidecar_formula() {
         let (ra, rb, c, vs) = (1000.0_f64, 1000.0_f64, 1e-6_f64, 5.0_f64);
@@ -976,10 +1025,7 @@ mod tests {
         let v_upper = 2.0 * vs / 3.0;
         let rc = ra + rb;
         let first_high = rc * c * (vs / (vs - v_upper)).ln();
-        let t_high = rc * c * 2.0_f64.ln();
-        let k = 10.0 / (ra + 10.0);
-        let rd = rb + ra * 10.0 / (ra + 10.0);
-        let t_low = rd * c * ((2.0 - 3.0 * k) / (1.0 - 3.0 * k)).ln();
+        let (t_high, t_low) = astable_phases(ra, rb, c, vs);
         let period = t_high + t_low;
 
         let trace = slot0_trace(&engine);
@@ -993,31 +1039,33 @@ mod tests {
         assert!(rel(falls[1] - rises[0], t_high) < 1e-8, "t_high (second charge, from vLower): got {}, want {t_high}", falls[1] - rises[0]);
         assert!(rel(rises[1] - rises[0], period) < 1e-8, "T = r_2 - r_1: got {}, want {period}", rises[1] - rises[0]);
 
-        // Stat 9: exactly 4 crossings per period (two switches, two echoes).
+        // Stat 9: exactly 2 crossings per period, the two that switch the
+        // latch. The capacitor coming back over each threshold once OUT has
+        // turned it round switches nothing, and TRIG and THR share the node
+        // (`one_way`), so those two are not watched for.
         let mut probe = Engine::load(&p).unwrap();
         probe.advance(rises[0] + 1e-7).unwrap();
         let c1 = probe.stat(9);
         probe.advance(rises[1] + 1e-7).unwrap();
         let c2 = probe.stat(9);
-        assert_eq!(c2 - c1, 4.0, "stat 9 must grow by exactly 4 across one full period");
+        assert_eq!(c2 - c1, 2.0, "stat 9 must grow by exactly 2 across one full period");
     }
 
     /// NE555FULL1 (release blocker 43): the LIVEPOLL1 sweep's astable (RA =
     /// 1 kohm, RB = 10 kohm, C = 1 / (ln2 (RA + 2 RB) f), ideal 5 V) runs
     /// +1.0917 % slow against TI SLFS022K eq. (3), T = 0.693 (RA + 2 RB) C, at
     /// every f. The reference here is this model's own closed form, not
-    /// classic: exact 1/3 and 2/3 thresholds (so t_high = (RA + RB) C ln 2),
-    /// zero delay (DELAY = 0 on an ne555), and the discharge through RB into
+    /// classic: exact 1/3 and 2/3 thresholds (so t_high = (RA + RB) C ln 2,
+    /// were there no delay), the delays of NE555 point 4 (`astable_phases`),
+    /// and the discharge through RB into
     /// DIS_R_OHM in parallel with RA, whose Thevenin source V_th = vs k,
     /// k = 10 / (RA + 10), lifts the discharge floor and lengthens t_low by
     /// +2.29 %. The offset is the 10 ohm DIS on-resistance carrying RA's
-    /// 5 mA, nothing else. Checked closed-form and, at three frequencies
+    /// 5 mA; the delays add about 1 us to every period, 2 % at 20 kHz. Checked closed-form and, at three frequencies
     /// including 20 kHz, on a forced stepped partition.
     #[test]
     fn livepoll_sweep_period_is_the_models_closed_form_at_every_frequency() {
         let (ra, rb) = (1000.0_f64, 10000.0_f64);
-        let k = DIS_R_OHM / (ra + DIS_R_OHM);
-        let rd = rb + ra * DIS_R_OHM / (ra + DIS_R_OHM);
         let rel = |a: f64, b: f64| ((a - b) / b).abs();
         // 1e-7 closed-form: the 1e-12 S node shunts (W0 point 2) the closed
         // form drops are ~(RA + RB) 1e-12 = 1.1e-8 relative at this RB (the
@@ -1028,8 +1076,7 @@ mod tests {
             (50.0, true, 1e-4), (1000.0, true, 1e-4), (20000.0, true, 1e-4),
         ] {
             let c = 1.0 / (2.0_f64.ln() * (ra + 2.0 * rb) * f);
-            let t_high = (ra + rb) * c * 2.0_f64.ln();
-            let t_low = rd * c * ((2.0 - 3.0 * k) / (1.0 - 3.0 * k)).ln();
+            let (t_high, t_low) = astable_phases(ra, rb, c, 5.0);
             let period = t_high + t_low;
             let mut engine = Engine::load(&astable_program(ra, rb, c, force_stepped)).unwrap();
             engine.trace_enable(true);
@@ -1342,10 +1389,10 @@ mod tests {
         assert!(engine.currents()[0].abs() < 1e-9, "the source must draw nothing: OUT-on-datum stamps into no real branch at all");
     }
 
-    // ---- item 13: rollback through a zero-delay loop -----------------------
+    // ---- item 13: a loop through the 555 alone ------------------------------
 
     #[test]
-    fn zero_delay_loop_through_the_555_livelocks_and_rolls_back_cleanly() {
+    fn a_loop_through_the_555_oscillates_at_its_delays_and_has_no_state_to_load_in() {
         // 0=gnd,1=vcc,2=x(TRIG=THR, 10k to VCC, no capacitor: OUT LOW,
         // steady),3=out,4=dis(isolated),5=the switch's far pin.
         let mut p = program(6, 1, vec![
@@ -1360,21 +1407,25 @@ mod tests {
         assert_eq!(engine.digital_slots()[0], 0.0, "THR (=TRIG, floating up to VCC with no current path) resets OUT LOW at load, steady");
         assert!((engine.voltages()[2] - 5.0).abs() < 1e-6, "x floats to VCC (less the 1e-12 S shunt's drop across 10k) with no current path yet");
 
-        let before_voltages = engine.voltages().to_vec();
-        let before_currents = engine.currents().to_vec();
-        let before_slot = engine.digital_slots()[0];
-        let before_time = engine.time();
+        // Closing the loop is no error: OUT answers TRIG and THR a delay
+        // later (NE555 point 4), so each level lasts one delay. With none it
+        // was a delta livelock, `-7`.
+        engine.set_params(&[(2, 0, 1.0)]).unwrap();
+        let mut last = engine.digital_slots()[0];
+        let mut flips = 0;
+        for k in 1..=700 {
+            engine.advance(k as f64 * 1e-8).unwrap();
+            let now = engine.digital_slots()[0];
+            flips += (now != last) as u32;
+            last = now;
+        }
+        // 7 us of a SET_DELAY_S + RESET_DELAY_S period, two flips each.
+        let expected = (2.0 * 7e-6 / (SET_DELAY_S + RESET_DELAY_S)) as i64;
+        assert!((flips as i64 - expected).abs() <= 1, "{flips} flips, expected {expected}");
 
-        let err = engine.set_params(&[(2, 0, 1.0)]).unwrap_err();
-        assert_eq!(err.code, -7, "a zero-delay loop through the 555 must livelock (ERR_DELTA_LIVELOCK), not silently exit");
-
-        assert_eq!(engine.time(), before_time, "a failed set_params must not move the clock");
-        assert_eq!(engine.digital_slots()[0], before_slot, "the latch must be exactly as before the call");
-        assert_eq!(engine.voltages(), before_voltages.as_slice(), "voltages must roll back exactly");
-        assert_eq!(engine.currents(), before_currents.as_slice(), "currents must roll back exactly");
-
-        // The same circuit LOADED with the switch already closed fails the
-        // load itself with -7 (classic's own fallback rule, W1c).
+        // Loaded with the switch already closed it has no resting state, as a
+        // ring of inverters has none: load settling takes every delay as 0,
+        // and fails with -7.
         p.devices[2].params[0] = 1.0;
         let load_err = Engine::load(&p).unwrap_err();
         assert_eq!(load_err.code, -7, "loading with the loop already closed must also livelock");

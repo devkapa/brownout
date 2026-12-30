@@ -10,6 +10,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { SimCircuit } from "../../src/sim/engine/sim-engine.js";
 import { CoreEngine } from "../../src/core/engine.js";
 import { coreCall, initCore } from "../../src/core/wasm.js";
+import { NE555_DELAYS } from "./equivalence/ne555-delays.js";
 
 type Component = SimCircuit["components"][number];
 const part = (id: string, kind: string, pins: string[], params: Record<string, number | string> = {}): Component => ({ id, kind, pins: pins.map((p) => ({ id: p })), params });
@@ -56,6 +57,19 @@ function run(c: SimCircuit, T: number, opts: { frame?: number; forceStepped?: bo
 const volts = (e: CoreEngine, comp: string, pin: string) => e.getNetV()[e.getNetIdForPin(comp, pin)!]!;
 const rel = (got: number, want: number) => Math.abs((got - want) / want);
 
+/** The astable's two half periods with THRES at `up` and TRIG at `up / 2`, from the drawn circuit and the switching delays alone:
+ * each starts with the delay DIS takes, in which the capacitor goes on the way it was going. */
+const halves = (vs: number, up: number, ct: number) => {
+  const { setS, resetS } = NE555_DELAYS;
+  const [tauH, tauL] = [(RA + RB) * ct, R_LOW * ct];
+  const bottom = K * vs + (up / 2 - K * vs) * Math.exp(-setS / tauL);
+  const top = vs + (up - vs) * Math.exp(-resetS / tauH);
+  return {
+    high: setS + tauH * Math.log((vs - bottom) / (vs - up)),
+    low: resetS + tauL * Math.log((top - K * vs) / (up / 2 - K * vs)),
+  };
+};
+
 beforeAll(async () => {
   await initCore();
 });
@@ -91,12 +105,6 @@ describe("NE555 CTL: what the pin reads", () => {
 });
 
 describe("NE555 CTL: both thresholds follow it", () => {
-  /** The astable's two half periods with THRES at `up` and TRIG at `up / 2`, from the drawn circuit alone. */
-  const halves = (vs: number, up: number, ct: number) => ({
-    high: (RA + RB) * ct * Math.log((vs - up / 2) / (vs - up)),
-    low: R_LOW * ct * Math.log((up - K * vs) / (up / 2 - K * vs)),
-  });
-
   const cases: [string, number, Build][] = [
     ["nothing on CTL", 10 / 3, {}],
     ["2 V driven onto CTL", 2, { extra: [part("vc", "voltage_source", ["pos", "neg"], { voltage: 2 })], wires: [w("vc", "pos", "t", "5"), w("vc", "neg", "v", "neg")] }],
@@ -151,7 +159,7 @@ describe("NE555 CTL: a capacitor that moves the threshold while the timing capac
   }
   // Both capacitors empty and the timing one the faster: V(THR) passes V(CTL) at once, DIS holds it until V(CTL) / 2
   // passes it, and so on in cycles that scale with the time since power-on, from none. Which phase comes out is the
-  // comparator's delay in a real part and undefined in the ideal one, but it must start, and run at the period the
+  // switching delay, but it must start, and run at the period the
   // settled references give.
   for (const supply of ["voltage_source", "bench_psu", "battery_pack"] as const)
     for (const forceStepped of [false, true])
@@ -159,7 +167,7 @@ describe("NE555 CTL: a capacitor that moves the threshold while the timing capac
         const c = astable({ supply, extra: [C("cc", 1e-6)], wires: [w("cc", "a", "t", "5"), w("cc", "b", "v", "neg")] });
         const { rises, falls } = run(c, 0.05, { forceStepped });
         const rise = rises.filter((t) => t < falls.at(-1)!).at(-1)!;
-        expect(rel(falls.at(-1)! - rise, Math.LN2 * T1)).toBeLessThan(1e-4);
+        expect(rel(falls.at(-1)! - rise, halves(5, 10 / 3, 100e-9).high)).toBeLessThan(1e-4);
       });
   // The timing capacitor's ESR puts THR at 5 V x 1 / 11001 = 0.45 mV while CTL is still at 0 V.
   for (const forceStepped of [false, true])
@@ -219,13 +227,19 @@ describe("NE555 CTL against a signal", () => {
   function edges(ctl: Wave, on: { ct: number; rb?: number } | { pin: Wave }, T: number, h: number): number[] {
     const out: number[] = [];
     let t0 = 0, v0 = 0, high = true;
+    // OUT and DIS follow the flip-flop (`high`) a delay after `t0`.
+    const lag = () => (out.length === 0 ? 0 : high ? NE555_DELAYS.setS : NE555_DELAYS.resetS);
+    const output = (t: number) => (t - t0 < lag() ? !high : high);
     const pinAt = (t: number): number => {
-      if ("pin" in on) return on.pin(t, high);
+      if ("pin" in on) return on.pin(t, output(t));
       const rb = on.rb ?? RB, low = rb + (RA * DIS) / (RA + DIS);
-      const [to, tau] = high ? [5, (RA + rb) * on.ct] : [K * 5, low * on.ct];
-      return to + (v0 - to) * Math.exp(-(t - t0) / tau);
+      const move = (from: number, up: boolean, dt: number) => {
+        const [to, tau] = up ? [5, (RA + rb) * on.ct] : [K * 5, low * on.ct];
+        return to + (from - to) * Math.exp(-dt / tau);
+      };
+      return output(t) === high ? move(move(v0, !high, lag()), high, t - t0 - lag()) : move(v0, !high, t - t0);
     };
-    const past = (t: number) => (high ? pinAt(t) > ctl(t, high) : pinAt(t) < ctl(t, high) / 2);
+    const past = (t: number) => (high ? pinAt(t) > ctl(t, output(t)) : pinAt(t) < ctl(t, output(t)) / 2);
     for (let a = 0; ;) {
       while (!past(a + h) && a < T) a += h;
       if (a >= T) return out.filter((t) => t <= T);
@@ -905,7 +919,7 @@ describe("NE555 CTL under 0.2 V, where a reset waits", () => {
   });
 
   it("sets a second 555 again whose TRIG the first pulls to half of the CTL they share", () => {
-    // OUT LOW is 0.1 V, half of 0.2 V: both reset as CTL gets there, and TRIG then stands on its reference.
+    // OUT LOW is 0.1 V, half of 0.2 V: both reset as CTL gets there, and TRIG is under its reference once the first's OUT has followed.
     const c: SimCircuit = {
       components: [source("voltage_source"), part("t0", "ne555", P8), part("t", "ne555", P8), C("cc", 100e-9), R("r", 10_000), C("c", 21e-9)],
       wires: [...to("v.pos", "t0.8", "t0.4", "t0.2", "t.8", "t.4", "r.a"), ...to("v.neg", "t0.1", "t.1", "cc.b", "c.b"), ...to("t.5", "t0.5", "cc.a"), ...to("t0.3", "t.2"), ...to("t.6", "t0.6", "r.b", "c.a")],
@@ -915,7 +929,10 @@ describe("NE555 CTL under 0.2 V, where a reset waits", () => {
       const { e, changes } = flips({ ...c, components: [source(supply), ...c.components.slice(1)] }, 1e-3, options);
       const at = `${supply} ${JSON.stringify(options)}`;
       expect(e.digitalState.t, at).toBe(1);
-      for (const [t] of changes) expect(Math.abs(t - left), at).toBeLessThan(0.15e-6);
+      const [reset, set] = changes.map(([t]) => t - left);
+      expect(changes, at).toHaveLength(2);
+      expect(Math.abs(reset!), at).toBeLessThan(0.15e-6);
+      expect(Math.abs(set! - reset! - NE555_DELAYS.resetS), at).toBeLessThan(0.01e-6);
     }
   });
 
