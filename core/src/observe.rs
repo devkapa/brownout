@@ -26,6 +26,12 @@ pub const DEFAULT_LIMIT: usize = 1 << 20;
 /// `count, maxSpan, overflowed, dropped`.
 pub const TAKE_HEADER: usize = 4;
 
+/// The grid's time `k`, `origin + k * interval` rounded once (fused), so it
+/// is the double a source's edge at that instant has (CLKROUND).
+pub(crate) fn grid_time(origin: f64, interval: f64, k: u64) -> f64 {
+    interval.mul_add(k as f64, origin)
+}
+
 /// The grid's first index past `t`: the least `k >= 0` whose time `origin +
 /// k * interval` (computed so, as everywhere on the grid) is after `t`, or at
 /// or after it without `inclusive`. The quotient `(t - origin) / interval`
@@ -37,7 +43,7 @@ pub const TAKE_HEADER: usize = 4;
 fn grid_end(origin: f64, interval: f64, t: f64, inclusive: bool) -> u64 {
     const EXACT: f64 = (1u64 << 52) as f64;
     let past = |k: u64| {
-        let tk = origin + k as f64 * interval;
+        let tk = grid_time(origin, interval, k);
         if inclusive { tk > t } else { tk >= t }
     };
     let q = ((t - origin) / interval).floor();
@@ -106,7 +112,7 @@ impl Observer {
 
     /// The next sample's time.
     pub fn next_time(&self) -> f64 {
-        self.origin + self.next as f64 * self.interval
+        grid_time(self.origin, self.interval, self.next)
     }
 
     /// Reads every sample whose time is before `t_limit` (at or before it with
@@ -175,7 +181,7 @@ impl Observer {
     /// dropped one leaves the count; one already taken stays the host's.
     pub fn unread_at(&mut self, now: f64) {
         let n = self.nodes.len();
-        while self.next > 0 && self.origin + (self.next - 1) as f64 * self.interval == now {
+        while self.next > 0 && grid_time(self.origin, self.interval, self.next - 1) == now {
             if self.times.last() == Some(&now) {
                 self.times.pop();
                 self.values.truncate(self.times.len() * n);
@@ -269,7 +275,7 @@ mod tests {
             let origin = [0.0, 0.37e-3, -1e-3, 5e-4, 1.0 / 3.0][(next() % 5) as usize];
             let interval = [1e-4, 2.5e-4, 1e-3, 3.3e-5, 1.0 / 60.0, 1e-7][(next() % 6) as usize];
             let k = 1 + next() % 5000;
-            let t = origin + k as f64 * interval;
+            let t = grid_time(origin, interval, k);
             low += usize::from(((t - origin) / interval).floor() < k as f64);
             for inclusive in [true, false] {
                 let mut o = Observer::new(vec![0], origin, interval, 1, origin);
@@ -324,6 +330,18 @@ mod tests {
         o.take(&mut out);
         assert_eq!(&out[..], &[3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0]);
         assert_eq!(o.next_time(), 3.0);
+    }
+
+    #[test]
+    fn each_grid_time_is_origin_plus_k_intervals_rounded_once() {
+        for &(origin, interval) in &[(0.01, 0.01), (1e-3, 1e-4), (0.37e-3, 1.0 / 60.0), (5e-4, 2.5e-4), (1.0 / 3.0, 3.3e-5)] {
+            let mut o = Observer::new(vec![0], origin, interval, DEFAULT_LIMIT, origin);
+            for k in 0..3000i64 {
+                let t = o.next_time();
+                assert!(crate::devices::sources::exact::rounded_once(&[(1, origin), (k, interval)], t, 0.0), "origin {origin} interval {interval} k {k}: {t:e}");
+                o.next += 1;
+            }
+        }
     }
 }
 
