@@ -717,15 +717,19 @@ describe("reference physics — active-device rail current and power", () => {
     const supplyCurrent = engine.getElementI().vdd ?? Number.NaN;
     const highRailCurrent = (5 - outputVoltage) / highPathR;
     const lowRailCurrent = outputVoltage / lowPathR;
+    // The chip's CTL divider (5 kohm over 10 kohm, TI SLFS022K section 6.2) carries what pin 5 says it does: V(5) / 10 kohm.
+    // The Rust/WASM core has it; classic does not and reads 0 V there.
+    const dividerCurrent = componentVoltage(engine, "timer", "5", "1") / 10_000;
 
-    expect(Math.abs(-supplyCurrent - highRailCurrent)).toBeLessThanOrEqual(20e-9);
+    expect(Math.abs(-supplyCurrent - highRailCurrent - dividerCurrent)).toBeLessThanOrEqual(20e-9);
     expect(Math.abs(timerOutputCurrent - loadCurrent)).toBeLessThanOrEqual(20e-9);
     expect(Math.abs(highRailCurrent - lowRailCurrent - loadCurrent)).toBeLessThanOrEqual(20e-9);
 
     const signedPowerResidual = 5 * supplyCurrent
       + loadCurrent * loadCurrent * loadR
       + highRailCurrent * highRailCurrent * highPathR
-      + lowRailCurrent * lowRailCurrent * lowPathR;
+      + lowRailCurrent * lowRailCurrent * lowPathR
+      + dividerCurrent * dividerCurrent * 15_000;
     expect(Math.abs(signedPowerResidual)).toBeLessThanOrEqual(50e-9);
   });
 
