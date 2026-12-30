@@ -344,18 +344,15 @@ describe("NE555 CTL against a signal", () => {
     return c;
   };
   it.each([
-    ["voltage_source", "triangle", 1e-7], ["voltage_source", "sine", 1e-7],
-    ["bench_psu", "triangle", 5e-6], ["battery_pack", "sine", 5e-6],
+    ["voltage_source", "triangle", 1e-7], ["voltage_source", "sine", 1e-7], ["bench_psu", "triangle", 1e-6], ["bench_psu", "sine", 1e-6], ["battery_pack", "triangle", 1e-6], ["battery_pack", "sine", 1e-6],
   ] as [Supply, string, number][])("on a %s, a TRIG apart from THR ends the pulse as its %s climbs past half of CTL", (supply, waveform, tol) => {
-    // THR is over CTL already (its capacitor passed 3.33 V at 1.1 ms), so the output falls the moment TRIG lets go.
+    // THR is over CTL by then (its capacitor passes 3.33 V at 1.1 ms, and 1.1 ms after each release), so the output falls the
+    // moment TRIG lets go: the triangle at once, the sine on its way back up from its trough at 7.5 ms.
     const x = (5 / 3 - 2.5) / 2.4;
-    const want = waveform === "triangle" ? ((x + 1) / 4) / 100 : 0.005 + Math.asin(-x) / (2 * Math.PI * 100);
-    const start = waveform === "triangle" ? 0 : 0.0045;
+    const want = waveform === "triangle" ? ((x + 1) / 4) / 100 : (1 - Math.asin(-x) / (2 * Math.PI)) / 100;
     for (const frame of [0.02, 0.001, 1e-5]) {
-      const fall = run(monostable(supply, waveform), 0.02, { frame }).falls.find((t) => t > start)!;
-      if (waveform === "triangle") expect(Math.abs(fall - want), `${frame} s frames`).toBeLessThan(supply === "voltage_source" ? tol : 1e-4);
-      const fine = run(monostable(supply, waveform), 0.02, { frame: 2e-6 }).falls.find((t) => t > start)!;
-      expect(Math.abs(fall - fine), `${frame} s frames against 2 us`).toBeLessThan(tol);
+      const fall = run(monostable(supply, waveform), 0.02, { frame }).falls.find((t) => t > (waveform === "triangle" ? 0 : 0.0055))!;
+      expect(Math.abs(fall - want), `${frame} s frames`).toBeLessThan(tol);
     }
   });
 
@@ -387,6 +384,58 @@ describe("NE555 CTL against a signal", () => {
     for (const other of all) {
       expect(other).toHaveLength(all[2]!.length);
       other.forEach((t, i) => expect(Math.abs(t - all[2]![i]!)).toBeLessThan(2e-7));
+    }
+  });
+
+  /** A 555 with each of pins 1, 2, 5 and 6 on a source of its own: a waveform `[f, offset, amplitude, waveform]` or a voltage. */
+  type Pin = number | [number, number, number, string];
+  function apart(supply: Supply, pins: { gnd: Pin; trig: Pin; thr: Pin; ctl: Pin; rCtl?: number }): { c: SimCircuit; want: (T: number) => number[] } {
+    const c: SimCircuit = { components: [part("v", supply, ["pos", "neg"], { voltage: 5, ...(supply === "bench_psu" ? { iLimit: 1 } : {}) }), part("t", "ne555", P8)], wires: [w("t", "8", "v", "pos"), w("t", "4", "v", "pos")] };
+    const at = (["gnd", "trig", "ctl", "thr"] as const).map((name) => {
+      const p = pins[name], pin = { gnd: "1", trig: "2", ctl: "5", thr: "6" }[name];
+      const r = name === "ctl" ? pins.rCtl ?? 0 : 0;
+      c.components.push(typeof p === "number" ? part(name, "voltage_source", ["pos", "neg"], { voltage: p }) : gen(name, p[0], p[1], p[2], r, p[3]));
+      c.wires.push(w(name, "neg", "v", "neg"), w(name, "pos", "t", pin));
+      return typeof p === "number" ? () => p : (p[3] === "sine" ? sine(p[1], p[2], p[0]) : triangle(p[1], p[2], p[0]));
+    });
+    const [v1, trig, source, thr] = at.map((f) => (t: number) => f(t, true));
+    const r = pins.rCtl ?? 0;
+    const ctl = (t: number) => (source!(t) / Math.max(r, 1e-9) + 5 / 5000 + v1!(t) / 10_000) / (1 / Math.max(r, 1e-9) + 3 / 10_000);
+    const next = (t: number, held: boolean) => (trig!(t) - v1!(t) < (ctl(t) - v1!(t)) / 2 ? true : thr!(t) > ctl(t) ? false : held);
+    return { c, want: (T) => {
+      const out: number[] = [];
+      let high = next(0, true);
+      for (let i = 1; i <= T / 1e-7; i++) {
+        if (next(i * 1e-7, high) === high) continue;
+        let lo = (i - 1) * 1e-7, hi = i * 1e-7;
+        for (let k = 0; k < 40; k++) {
+          const m = (lo + hi) / 2;
+          if (next(m, high) !== high) hi = m;
+          else lo = m;
+        }
+        high = !high;
+        out.push(hi);
+      }
+      return out;
+    } };
+  }
+  const each = (cases: [string, Parameters<typeof apart>[1]][]) => (["voltage_source", "bench_psu", "battery_pack"] as Supply[]).flatMap((supply) => cases.map(([name, pins]) => [name, supply, pins] as const));
+  it.each(each([
+    ["pin 1 on a triangle beside swept TRIG and CTL", { gnd: [100, 0.4, 0.3, "triangle"], ctl: [50, 3, 0.5, "sine"], thr: 4.5, trig: [200, 2.5, 2, "triangle"] }],
+    ["pin 1 on a triangle, CTL steady", { gnd: [100, 0.4, 0.3, "triangle"], ctl: 3, thr: 4.5, trig: [200, 2.5, 2, "triangle"] }],
+    ["pin 1 on a triangle, TRIG and THR steady", { gnd: [100, 0.4, 0.3, "triangle"], ctl: [150, 3, 0.8, "sine"], thr: 3.1, trig: 1.7 }],
+    ["TRIG steady, CTL swept behind 2 kohm", { gnd: 0, ctl: [121.9, 3, 1, "sine"], rCtl: 2000, trig: 1.415, thr: [207.23, 3, 1.5, "sine"] }],
+    ["TRIG and THR steady, CTL swept behind 2 kohm", { gnd: 0, ctl: [173, 3, 1, "sine"], rCtl: 2000, trig: 1.5, thr: 2.6 }],
+    ["TRIG on ground, let go by pin 1", { gnd: [100, -0.4, 0.3, "triangle"], ctl: [130, 0.9, 0.7, "sine"], trig: 0, thr: 3 }],
+  ]))("%s, on a %s", (_name, supply, pins) => {
+    const { c, want } = apart(supply, pins);
+    const T = 0.02, edges = want(T);
+    expect(edges.length).toBeGreaterThan(2);
+    for (const frame of [T, T / 20, T / 2000]) {
+      const { falls, rises } = run(c, T, { frame });
+      const got = [...falls, ...rises].filter((t) => t > 0).sort((x, y) => x - y);
+      expect(got.length, `edges in ${frame} s frames`).toBe(edges.length);
+      expect(Math.max(...got.map((t, i) => Math.abs(t - edges[i]!))), `worst edge, ${frame} s frames`).toBeLessThan(supply === "voltage_source" ? 1e-7 : 2e-6);
     }
   });
 

@@ -5269,7 +5269,7 @@ impl PartitionedSolver {
     /// other mix, and no such pin on a waveform source's own node).
     fn register_control_watch(&mut self, device_index: usize, ic: &digital::IcRecord, against: usize) {
         let reader = DeviceId(device_index as u32);
-        let (pin, control, gnd) = (ic.logic[against].node, ic.logic[digital::NE555_CV].node, ic.gnd.node);
+        let (pin, control, gnd) = (ic.logic[against].node, ic.logic[digital::NE555_CV].node, ic.reference());
         let dynamic = |node: usize| self.local_index[node].map(|(p, _)| p).filter(|&p| self.partition_kinds[p] != PartitionKind::Static);
         let (on_pin, on_control) = (dynamic(pin), dynamic(control));
         let (watched, other) = match (on_pin, on_control) {
@@ -5316,9 +5316,6 @@ impl PartitionedSolver {
         if switch || self.partition_kinds[p] == PartitionKind::Stepped {
             self.stepped.add_supply_dependency(watched, other);
             self.stepped.add_supply_dependency(watched, gnd);
-        }
-        if swept {
-            self.stepped.read_fixed_in_time(p, gnd);
         }
     }
 

@@ -4269,8 +4269,6 @@ struct Partition {
     /// partition its parts reach, a capacitor's far plate included.
     control_signal: bool,
     control_boundary: Vec<usize>,
-    /// Pin 1 of its 555s where it is a fixed node ([`SteppedSolver::read_fixed_in_time`]).
-    control_fixed: Vec<usize>,
     /// Within a horizon clamp (`sync_partition`): a step of it left CC at
     /// its cut, and the clamp's later steps are solved in CV.
     cc_exited: bool,
@@ -4417,7 +4415,6 @@ impl Partition {
             ramp_window: Vec::new(),
             control_signal: false,
             control_boundary: Vec::new(),
-            control_fixed: Vec::new(),
             cc_exited: false,
             cc_switch: false,
             pend_dense: PendDense::default(),
@@ -6919,15 +6916,6 @@ impl SteppedSolver {
         self.partitions.get(&p).is_some_and(|part| part.hub || part.on_rail)
     }
 
-    /// `node`, on which a threshold of the control partition `p` stands, is
-    /// read at each instant of a step where a source's waveform moves it.
-    pub fn read_fixed_in_time(&mut self, p: usize, node: usize) {
-        let own = |part: &Partition| part.shape.nodes.contains(&node) || part.control_fixed.contains(&node);
-        if let Some(part) = self.partitions.get_mut(&p).filter(|part| !own(part)) {
-            part.control_fixed.push(node);
-        }
-    }
-
     pub fn is_control_signal(&self, p: usize) -> bool {
         self.partitions.get(&p).is_some_and(|part| part.control_signal)
     }
@@ -8614,7 +8602,7 @@ impl SteppedSolver {
         // exact step (`census::DECLINE_WATCH`).
         let linexp_h = if linexp_step.is_some() && !part.watches.is_empty() {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin).with_moving(ramps, &part.control_fixed);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
             let quiet = |local: usize, w: usize| {
                 let reader = part.watches[&local][w].0.0 as usize;
                 let node = part.shape.nodes[local];
@@ -8905,7 +8893,7 @@ impl SteppedSolver {
         // BATRAIL: a cell's row is capped as a held rail is.
         if let (true, false, Some(m), false, None) = (cap_on, part.watches.is_empty(), half.as_ref(), coarse_x.is_empty(), ic_ctx.cc.filter(|c| !c.cell())) {
             let order = if method == Method::Trap || trb { 2 } else { 1 };
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin).with_moving(ramps, &part.control_fixed);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, &mut *scratch, ic_ctx.cc).with_lin(lin);
             let rt = crossing_time_ratio(&part.watches, &mut env, &x0, part.t, &m.x, &accepted.x, h, &coarse_x, order);
             let capped = edge_cap(part.h, h, rt, order);
             #[cfg(test)]
@@ -9065,7 +9053,7 @@ impl SteppedSolver {
         // step's crossing was found and landed on its closed form (EXACT-R3).
         if !part.watches.is_empty() && path != census::PATH_EXACT {
             let t0 = part.t;
-            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin).with_moving(ramps, &part.control_fixed);
+            let mut env = ThresholdEnv::new(&part.shape.nodes, &traces, voltages, scratch, ic_ctx.cc).with_lin(lin);
             if let Some(m) = half.as_ref().filter(|_| part.control_signal && find_crossing(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env).is_none()) {
                 if let Some(u) = interior_crossing(&part.watches, (&x0, &m.x, &accepted.x), None, t0, h, &mut env) {
                     let cut = take_fine(&part.shape, live_params, u * h, &vc0, &x0, &i_prev, method, &mut part.newton_iterations, &ic_ctx, t0).map_err(StepError::into_message)?;
@@ -9079,12 +9067,13 @@ impl SteppedSolver {
             // pin over the whole step, so the step ends where it was planned
             // and the board takes the new level there. The exact instant is
             // needed only where a read could see it.
-            let quiet_crossing = |c: &Crossing| {
-                let reader = part.watches[&c.local][c.watcher].0.0 as usize;
-                let node = part.shape.nodes[c.local];
+            let (watches, nodes) = (&part.watches, &part.shape.nodes);
+            let quiet_crossing = |c: &Crossing, h: f64| {
+                let reader = watches[&c.local][c.watcher].0.0 as usize;
+                let node = nodes[c.local];
                 self.board_quiet.iter().any(|(d, from, to, nodes)| *d == reader && *from <= t0 && t0 + h < *to && nodes.contains(&node))
             };
-            let mut next = find_crossing_but(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env, quiet_crossing);
+            let mut next = find_crossing_but(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env, |c| quiet_crossing(c, h));
             let mut landed: Vec<Crossing> = Vec::new();
             while let Some(crossing) = next.take() {
                 // POLL2: a board's read watch (`refine_crossing_h`), with its distance past the threshold at the step's end.
@@ -9164,7 +9153,8 @@ impl SteppedSolver {
                 // at this one is searched again for the others.
                 if part.control_signal {
                     landed.push(crossing);
-                    let other = |c: &Crossing| landed.iter().any(|l| l.same(c));
+                    let end = h;
+                    let other = |c: &Crossing| landed.iter().any(|l| l.same(c)) || quiet_crossing(c, end);
                     next = find_crossing_but(&part.watches, &x0, t0, &accepted.x, t0 + h, &mut env, other);
                     if let Some(m) = half.as_ref().filter(|_| next.is_none()) {
                         if let Some(u) = interior_crossing(&part.watches, (&x0, &m.x, &accepted.x), None, t0, h, &mut env) {
@@ -11123,15 +11113,13 @@ struct ThresholdEnv<'a> {
     rail: Option<(usize, f64)>,
     /// EDGE4: the rail as a line in time (`Bnd::with_lin`), off a CC rail.
     lin: Option<(usize, f64, f64, f64)>,
-    /// Fixed nodes a threshold stands on that a waveform source may move, read at each instant.
-    moving: Option<(&'a crate::solve::live::RampEval, &'a [usize])>,
 }
 
 impl<'a> ThresholdEnv<'a> {
     fn new(nodes: &'a [usize], traces: &'a [SupplyTrace], published: &[f64], scratch: &'a mut Vec<f64>, cc: Option<CcStep>) -> Self {
         scratch.clear();
         scratch.extend_from_slice(published);
-        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None, moving: None }
+        ThresholdEnv { nodes, traces, scratch, rail: cc.map(|cc| (cc.rail, cc.u0)), lin: None }
     }
 
     /// Reads the rail on `lin` at each instant (EDGE4: the line the step
@@ -11139,11 +11127,6 @@ impl<'a> ThresholdEnv<'a> {
     /// meets).
     fn with_lin(mut self, lin: Option<(usize, f64, f64, f64)>) -> Self {
         self.lin = lin.filter(|_| self.rail.is_none());
-        self
-    }
-
-    fn with_moving(mut self, ramps: Option<&'a crate::solve::live::RampEval>, nodes: &'a [usize]) -> Self {
-        self.moving = ramps.filter(|_| !nodes.is_empty()).map(|r| (r, nodes));
         self
     }
 
@@ -11163,13 +11146,6 @@ impl<'a> ThresholdEnv<'a> {
         }
         if let Some((rail, t0, u0, slope)) = self.lin {
             self.scratch[rail] = u0 + slope * (t - t0);
-        }
-        if let Some((ramps, nodes)) = self.moving {
-            for &node in nodes {
-                if let Some(v) = ramps.value(node, t, self.scratch) {
-                    self.scratch[node] = v;
-                }
-            }
         }
         self.scratch
     }
@@ -13257,7 +13233,6 @@ impl crate::snapshot::HeapBytes for Partition {
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.ramp_window, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_signal, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_boundary, w); }
-        { n += crate::snapshot::HeapBytes::heap_bytes(&self.control_fixed, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_exited, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.cc_switch, w); }
         { n += crate::snapshot::HeapBytes::heap_bytes(&self.pend_dense, w); }

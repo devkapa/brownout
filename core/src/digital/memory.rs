@@ -763,6 +763,7 @@ mod tests {
             delays,
             extra,
             ctl: false,
+            sense: None,
         }
     }
 

@@ -282,6 +282,7 @@ mod tests {
             delays: vec![DATA, BL, LT],
             extra: Vec::new(),
             ctl: false,
+            sense: None,
         }
     }
 

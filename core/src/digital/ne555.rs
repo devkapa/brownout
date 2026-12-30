@@ -56,7 +56,7 @@ impl Ne555State {
 /// them but the supply's, and the timing partition keeps its closed form.
 pub fn references(ic: &IcRecord, voltages: &[f64], vs: f64) -> (f64, f64) {
     if ic.ctl {
-        let v_upper = voltages[ic.logic[CV].node] - voltages[ic.gnd.node];
+        let v_upper = voltages[ic.logic[CV].node] - voltages[ic.reference()];
         (0.5 * v_upper, v_upper)
     } else {
         ((1.0 / 3.0) * vs, (2.0 / 3.0) * vs)
@@ -83,7 +83,7 @@ pub const CTL_RESOLUTION_V: f64 = 1e-3;
 
 /// Whether a wired CTL stands on pin 1, its capacitor yet to charge.
 pub fn unreferenced(ic: &IcRecord, voltages: &[f64]) -> bool {
-    ic.ctl && voltages[ic.logic[CV].node] - voltages[ic.gnd.node] < CTL_RESOLUTION_V
+    ic.ctl && voltages[ic.logic[CV].node] - voltages[ic.reference()] < CTL_RESOLUTION_V
 }
 
 /// How far past its reference a pin `over` past it (volts, on the side that
@@ -104,7 +104,7 @@ pub fn undecided(ic: &IcRecord, out_high: bool, voltages: &[f64]) -> bool {
     if !ic.ctl {
         return false;
     }
-    let at = |li: usize| voltages[ic.logic[li].node] - voltages[ic.gnd.node];
+    let at = |li: usize| voltages[ic.logic[li].node] - voltages[ic.reference()];
     if at(RST) < 0.5 {
         return false;
     }
@@ -144,8 +144,9 @@ pub fn evaluate(ic: &IcRecord, state: &mut Ne555State, voltages: &[f64], acting_
         return None;
     }
     let v_rst = voltages[ic.logic[RST].node] - v1;
-    let v_trig = voltages[ic.logic[TRIG].node] - v1;
-    let v_thr = voltages[ic.logic[THR].node] - v1;
+    let v_ref = voltages[ic.reference()];
+    let v_trig = voltages[ic.logic[TRIG].node] - v_ref;
+    let v_thr = voltages[ic.logic[THR].node] - v_ref;
     let result = resolve(state.out_high, v_rst, v_trig, v_thr, references(ic, voltages, power.vs));
     if acting_on_edges {
         state.out_high = result;
@@ -273,7 +274,7 @@ pub fn watch_thresholds(logic_index: usize, v_vcc: f64, v_gnd: f64) -> Vec<Thres
 /// ([`CTL_RESOLUTION_V`]); a partition in small steps reads its 555 again at
 /// every one.
 pub fn pin_thresholds(ic: &IcRecord, logic_index: usize, voltages: &[f64], held: bool) -> Vec<Threshold> {
-    let v_gnd = voltages[ic.gnd.node];
+    let v_gnd = voltages[ic.reference()];
     match control_share(ic, logic_index) {
         Some(share) => {
             let mut at = both(v_gnd + share * (voltages[ic.logic[CV].node] - v_gnd));
@@ -283,7 +284,7 @@ pub fn pin_thresholds(ic: &IcRecord, logic_index: usize, voltages: &[f64], held:
             t.value += side * overdrive_reach(over, held && unreferenced(ic, voltages));
             at
         }
-        None => watch_thresholds(logic_index, voltages[ic.vcc.node], v_gnd),
+        None => watch_thresholds(logic_index, voltages[ic.vcc.node], voltages[ic.gnd.node]),
     }
 }
 
@@ -301,7 +302,7 @@ pub fn control_share(ic: &IcRecord, logic_index: usize) -> Option<f64> {
 /// THR), that pin standing still: the reference climbing past the pin flips
 /// the comparator as the pin falling past the reference does.
 pub fn control_thresholds(ic: &IcRecord, against: usize, voltages: &[f64]) -> Vec<Threshold> {
-    let v_gnd = voltages[ic.gnd.node];
+    let v_gnd = voltages[ic.reference()];
     control_share(ic, against).map_or(Vec::new(), |share| both(v_gnd + (voltages[ic.logic[against].node] - v_gnd) / share))
 }
 
@@ -315,8 +316,8 @@ fn both(value: f64) -> Vec<Threshold> {
 pub fn threshold_nodes(ic: &IcRecord, logic_index: usize) -> impl Iterator<Item = usize> {
     let (vcc, gnd, pin) = (ic.vcc.node, ic.gnd.node, |i: usize| Some(ic.logic[i].node));
     let nodes = match logic_index {
-        CV if ic.ctl => [Some(gnd), pin(TRIG), pin(THR)],
-        TRIG | THR if ic.ctl => [Some(gnd), pin(CV), None],
+        CV if ic.ctl => [Some(ic.reference()), pin(TRIG), pin(THR)],
+        TRIG | THR if ic.ctl => [Some(ic.reference()), pin(CV), None],
         _ => [Some(vcc), Some(gnd), None],
     };
     nodes.into_iter().flatten()
@@ -530,6 +531,7 @@ mod tests {
             delays: Vec::new(),
             extra: Vec::new(),
             ctl: false,
+            sense: None,
         }
     }
 
@@ -759,6 +761,32 @@ mod tests {
         assert_eq!(pb.kinds[part(3)], PartitionKind::Stepped);
         let e = Engine::load(&p).unwrap();
         assert_eq!((e.voltages().len(), e.currents().len()), (p.node_count, p.devices.len()), "the caller sees its own program");
+    }
+
+    #[test]
+    fn steady_inputs_and_a_moving_pin_1_are_tapped_into_the_same_partition() {
+        // TRIG and THR on the 5 V source's node, pin 1 and CTL each on a generator.
+        let mut p = wired_astable(vec![sine_gen(8, 5)]);
+        p.node_count += 1;
+        let ground = p.node_count - 1;
+        let mut triangle = sine_gen(9, ground);
+        triangle.params[crate::kinds::signal_gen_param::WAVEFORM] = crate::kinds::signal_gen_param::SHAPE_TRIANGLE as f64;
+        p.devices.push(triangle);
+        let vcc = p.devices[5].pins[0].node;
+        p.devices[5].pins[1].node = ground;
+        p.devices[5].pins[2 + TRIG].node = vcc;
+        p.devices[5].pins[2 + THR].node = vcc;
+        let tapped = partition::expand_control_taps(&p).unwrap().expect("a generator beside a wired CTL");
+        assert_eq!(tapped.node_count, p.node_count + 3, "one tap for the two on one net, one for CTL, one for pin 1");
+        let ic = crate::digital::IcRecord::from_device(&tapped.devices[5]);
+        assert_eq!((ic.logic.len(), ic.gnd.node), (6, ground), "pin 1 keeps its own node for its current");
+        assert_eq!(ic.logic[TRIG].node, ic.logic[THR].node);
+        assert!(ic.sense.is_some_and(|node| node >= p.node_count) && ic.reference() == ic.sense.unwrap());
+        assert_eq!(crate::digital::IcRecord::from_device(&p.devices[5]).reference(), ground);
+        let pb = partition::build(&tapped).unwrap();
+        let part = |node: usize| pb.local_index[node].expect("free").0;
+        assert_eq!([part(ic.logic[TRIG].node), part(ic.reference())], [part(ic.logic[CV].node); 2]);
+        assert!(pb.control_signal[part(ic.reference())]);
     }
 
     #[test]

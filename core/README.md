@@ -4570,13 +4570,15 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       instant, as against a moving supply.
     - **A signal.** Where a generator tied to the datum (directly or through
       other sources) moves CTL, TRIG or THR of a 555 whose CTL is wired with a
-      ramp or a sine, all three are unknowns of one Stepped
-      partition (`PartitionBuild::control_signal`), so that one solution holds
-      both sides of each comparison at every instant. An input whose net the
-      generator fixes outright has no unknown to give: `Engine::load` puts it
-      behind a 1 ohm tap of its own (`expand_control_taps`; the pin draws
-      nothing, so the tap drops nothing, and the caller's nodes and devices
-      keep their numbers). On an ideal supply the partition takes the exact
+      ramp or a sine, or moves pin 1 itself with a ramp, everything its comparators read is
+      an unknown of one Stepped partition (`PartitionBuild::control_signal`),
+      so that one solution holds both sides of each comparison at every
+      instant. A net a source fixes outright, a steady one too, has no unknown
+      to give: `Engine::load` puts each such input behind a 1 ohm tap of its
+      own, and pin 1 where a ramp moves it (`expand_control_taps`; the
+      comparators draw nothing, so a tap drops nothing, pin 1's current still
+      flows in the pin, and the caller's nodes and devices keep their
+      numbers). On an ideal supply the partition takes the exact
       step (`linexp`) and samples it: the crossing is looked for on the exact
       solution, the step halved until its quarter points agree with a parabola
       through its ends and middle (`follows`), and a crest that passes the
@@ -4592,8 +4594,9 @@ test/core/sine-read-by-chips.test.ts holds the core to the table.
       waveforms' own crossings to 0.1 us in the tests of
       `ne555-control-pin.test.ts`, whatever the frames, and between frame
       sizes to about 10 us at worst on a supply that is itself solved. Such a
-      555 costs tens of times what a free-running one does; no other board is
-      tapped, joined or sampled. A generator with neither pin tied to the
+      555 costs tens of times what a free-running one does. No board without a
+      waveform source is tapped, joined or sampled, and on one that has a
+      source, a tap no signal reaches is one more static node. A generator with neither pin tied to the
       datum (riding on a divider) is a branch of its partition instead, which
       the ordinary stepper takes in small steps.
     - **Power-on.** CTL's capacitor holds it at 0 V, where a timing capacitor

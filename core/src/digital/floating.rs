@@ -327,6 +327,7 @@ mod tests {
             delays: Vec::new(),
             extra: Vec::new(),
             ctl: false,
+            sense: None,
         }
     }
 

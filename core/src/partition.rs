@@ -527,8 +527,9 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
     }
 
     // A signal on one input of a 555 whose CTL is wired ([`control_pairs`]):
-    // the two inputs then share a partition, so one trial step carries both
-    // and their difference is searched at one instant ([`fed_by_ramp`]).
+    // the two inputs, and pin 1 where it has a tap, then share a partition, so
+    // one trial step carries them all and their difference is searched at one
+    // instant ([`fed_by_ramp`]).
     // Repeated, since a join can carry the signal to another 555's input.
     let control = control_pairs(program);
     let ramps = if control.is_empty() { Vec::new() } else { ramp_moved(program, &resolved) };
@@ -537,15 +538,20 @@ pub fn build(program: &Program) -> Result<PartitionBuild, BoError> {
         if !ramps.contains(&true) {
             break (partitions, local_index);
         }
-        if let Some(&(cv, pin, _)) = control.iter().find(|c| ramps[c.0] || ramps[c.1]) {
-            return Err(BoError::unsupported_topology(format!("ne555: node {} is moved by a waveform source beside a wired CTL and has no tap (`expand_control_taps`)", if ramps[cv] { cv } else { pin })));
+        if let Some(node) = control.iter().flat_map(|c| [c.0, c.1, c.2]).find(|&node| ramps[node]) {
+            return Err(BoError::unsupported_topology(format!("ne555: node {node} is moved by a waveform source beside a wired CTL and has no tap (`expand_control_taps`)")));
         }
         let reads = partition_reads(program, &partitions, &local_index, &fixed, &junctions);
         let mut joined = false;
-        for &(cv, pin, _) in &control {
-            if let (Some((p, _)), Some((q, _))) = (local_index[cv], local_index[pin]) {
-                if p != q && (fed_by_ramp(&reads[p], &ramps) || fed_by_ramp(&reads[q], &ramps)) {
-                    uf.union(cv, pin);
+        for &(cv, pin, reference) in &control {
+            let part = |node: usize| local_index[node].map(|(p, _)| p);
+            let parts = [cv, pin, reference].map(part);
+            if !parts.iter().flatten().any(|&p| fed_by_ramp(&reads[p], &ramps)) {
+                continue;
+            }
+            for node in [pin, reference] {
+                if part(cv).is_some() && part(node).is_some() && part(cv) != part(node) {
+                    uf.union(cv, node);
                     joined = true;
                 }
             }
@@ -1302,19 +1308,23 @@ fn fed_by_ramp(reads: &[usize], ramps: &[bool]) -> bool {
     reads.iter().any(|&node| ramps[node])
 }
 
-/// A 555 with a wired CTL compares two voltages. An input of its comparators
-/// whose node an ideal waveform source fixes is in no partition, so nothing
-/// steps it beside the other one: each such input gets a node of its own
-/// behind [`CONTROL_TAP_OHM`], appended after the program's, and the 555
-/// reads that. The inputs draw nothing, so the tap stands at the source's
-/// voltage whatever the resistance; the divider stays on CTL's own net.
-/// `None` when no 555 needs one, which every program without both a wired CTL
-/// and a waveform source is.
+/// A 555 with a wired CTL compares voltages with one another. One of them
+/// whose node a source fixes is in no partition, so nothing solves it at the
+/// instant of the others, and a comparator between two that are not of one
+/// instant flips where they never met. So in a program with a waveform source
+/// each of TRIG, THR and CTL on a fixed node, and pin 1 where a waveform moves
+/// it, gets a node of its own behind [`CONTROL_TAP_OHM`], appended after the
+/// program's, and the comparators read that (pin 1's as the record's ninth
+/// pin, `IcRecord::sense`: its current still flows in the pin). They draw
+/// nothing, so a tap stands at the source's voltage whatever the resistance;
+/// the divider stays on CTL's own net. A tap no signal reaches is a static
+/// partition of one node. `None` when no 555 needs one, which every program
+/// without both a wired CTL and a waveform source is.
 pub(crate) fn expand_control_taps(program: &Program) -> Result<Option<Program>, BoError> {
     if !program.devices.iter().any(|d| is_waveform(d.kind)) || control_pairs(program).is_empty() {
         return Ok(None);
     }
-    let (_, resolved, _, _) = derive_fixed_nodes_report(program, program.node_count)?;
+    let (fixed, resolved, _, _) = derive_fixed_nodes_report(program, program.node_count)?;
     let mut waved = vec![false; program.node_count];
     for r in &resolved {
         waved[r.child_node] = waved[r.parent_node] || is_waveform(program.devices[r.device_index].kind);
@@ -1326,21 +1336,27 @@ pub(crate) fn expand_control_taps(program: &Program) -> Result<Option<Program>, 
         if !digital::IcRecord::from_device(device).ctl {
             continue;
         }
+        let end = |node: usize| crate::program::PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 };
+        let component_index = device.component_index;
         let mut own: Vec<(usize, usize)> = Vec::new();
+        let mut tap = |node: usize| {
+            own.iter().find(|t| t.0 == node).map(|t| t.1).unwrap_or_else(|| {
+                own.push((node, node_count));
+                taps.push(Device { kind: kinds::RESISTOR, component_index, pins: vec![end(node), end(node_count)], params: vec![CONTROL_TAP_OHM], blob: Vec::new() });
+                node_count += 1;
+                node_count - 1
+            })
+        };
+        let gnd = device.pins[1].node;
         for i in [digital::NE555_TRIG, digital::NE555_CV, digital::NE555_THR] {
             // The record's pins are the two supplies, then the logic pins.
             let pin = &mut device.pins[2 + i];
-            if !waved[pin.node] {
-                continue;
+            if fixed[pin.node].is_some() {
+                pin.node = tap(pin.node);
             }
-            let tap = own.iter().find(|t| t.0 == pin.node).map(|t| t.1).unwrap_or_else(|| {
-                own.push((pin.node, node_count));
-                let end = |node: usize| crate::program::PinRecord { node, flags: 0, open_hash: 0, dead_hash: 0 };
-                taps.push(Device { kind: kinds::RESISTOR, component_index: device.component_index, pins: vec![end(pin.node), end(node_count)], params: vec![CONTROL_TAP_OHM], blob: Vec::new() });
-                node_count += 1;
-                node_count - 1
-            });
-            pin.node = tap;
+        }
+        if waved[gnd] {
+            device.pins.push(end(tap(gnd)));
         }
     }
     if taps.is_empty() {
@@ -1361,7 +1377,7 @@ pub(crate) fn control_pairs(program: &Program) -> Vec<(usize, usize, usize)> {
     for device in program.devices.iter().filter(|d| digital::is_ne555(d.kind)) {
         let ic = digital::IcRecord::from_device(device);
         if ic.ctl {
-            out.extend([digital::NE555_TRIG, digital::NE555_THR].map(|i| (ic.logic[digital::NE555_CV].node, ic.logic[i].node, ic.gnd.node)));
+            out.extend([digital::NE555_TRIG, digital::NE555_THR].map(|i| (ic.logic[digital::NE555_CV].node, ic.logic[i].node, ic.reference())));
         }
     }
     out
