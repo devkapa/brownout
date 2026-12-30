@@ -37,9 +37,11 @@
 //!
 //! - A restarted core's NVIC (pending cleared, Table 95 p.82) sees each
 //!   level-sensitive line still high as pending again at once (Arm
-//!   Cortex-M0+ Devices Generic User Guide DUI 0662 4.2.9.1: pending when
-//!   "the NVIC detects that the interrupt signal is HIGH and the interrupt
-//!   is not active"); `line_levels` gives the lines (Table 81 p.62).
+//!   Cortex-M0+ Devices Generic User Guide, ARM DUI 0662B, 4.2.6 "Hardware
+//!   and software control of interrupts", p.4-6: pending when "The NVIC
+//!   detects that the interrupt signal is asserted and the corresponding
+//!   interrupt is not active"); `line_levels` gives the lines (Table 81
+//!   p.62).
 //!
 //! - 2.12.5 p.164, 2.13.1 p.165: RUN low holds the whole chip in reset
 //!   through rst_n_run, the watchdog and its scratch included (4.7.1 p.520,

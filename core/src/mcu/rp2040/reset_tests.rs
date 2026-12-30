@@ -147,10 +147,11 @@ fn core1_sysresetreq_reboots_core1_only() {
 
 // ---- part d: a line still high is pending again in the restarted core ----
 //
-// Arm Cortex-M0+ Devices Generic User Guide (DUI 0662) 4.2.9, "Level-
-// sensitive and pulse interrupts", and 4.2.9.1: an interrupt becomes
-// pending when "the NVIC detects that the interrupt signal is HIGH and the
-// interrupt is not active". A processor reset clears the NVIC (ISPR resets
+// Arm Cortex-M0+ Devices Generic User Guide, ARM DUI 0662B (ID011713),
+// 4.2.6 "Level-sensitive and pulse interrupts", its "Hardware and software
+// control of interrupts" list, p.4-6: a peripheral interrupt becomes
+// pending when "The NVIC detects that the interrupt signal is asserted and
+// the corresponding interrupt is not active". A processor reset clears the NVIC (ISPR resets
 // to 0, Table 95 p.82) and leaves nothing active, so a line still high is
 // pending again at once. The RP2040 NVIC takes level-sensitive lines
 // (2.4.2.3 p.68); TIMER INTF forces INTS ("Interrupt status after masking
