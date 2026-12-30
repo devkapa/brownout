@@ -1340,6 +1340,9 @@ function jsSide() {
   // RP2040 datasheet Table 346 p.292); rp2040js resets them to 0x36. Give the
   // reference the datasheet value so the comparison starts from one state.
   for (const p of rp.gpio) p.padValue = 0x56;
+  // PICO2C-E: the QSPI pads likewise (Tables 351-356 pp.294-297: SCLK 0x56,
+  // SD0-SD3 0x52, SS 0x5a, in pad register order).
+  [0x56, 0x52, 0x52, 0x52, 0x52, 0x5a].forEach((v, i) => { rp.qspi[i].padValue = v; });
   let breakCode = null;
   let wdTriggers = 0;
   rp.peripherals[0x40058].onWatchdogTrigger = () => {

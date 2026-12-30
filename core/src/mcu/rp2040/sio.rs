@@ -122,9 +122,9 @@ impl Pin {
             // reset state (InputPullDown).
             last_value: PIN_INPUT,
             ctrl: 0x1f,
-            // rp2040js's reset for every pad (IE clear, DRIVE 12 mA); the
-            // QSPI pads keep it. GPIO pads take the datasheet value in
-            // `Sio::new` (PAD_RESET_GPIO).
+            // rp2040js's reset for every pad (IE clear, DRIVE 12 mA).
+            // `Sio::new` replaces it with the datasheet values
+            // (PAD_RESET_GPIO, PAD_RESET_QSPI).
             pad_value: 0b0110110,
             irq_enable_mask: 0,
             irq_force_mask: 0,
@@ -194,6 +194,14 @@ impl Default for Sio {
 /// stored and read back only.
 pub const PAD_RESET_GPIO: u32 = 0x56;
 
+/// PADS_QSPI reset per pad, in register order (0x04 SCLK, 0x08-0x14 SD0-SD3,
+/// 0x18 SS), which is the `qspi` array's order for the pad registers (RP2040
+/// datasheet 2.19.6.4 Tables 351-356 pp.294-297). All: OD 0, IE 1, DRIVE 1
+/// (4 mA), SCHMITT 1, SLEWFAST 0. SCLK pulls down (0x56), SD0-SD3 have no
+/// pull (0x52), SS pulls up (0x5a). Nothing drives a QSPI pin's input in the
+/// model, so the pulls are stored and read back only.
+pub const PAD_RESET_QSPI: [u32; NUM_QSPI] = [0x56, 0x52, 0x52, 0x52, 0x52, 0x5a];
+
 impl Sio {
     pub fn new() -> Self {
         let mut gpio = [Pin::new(0); NUM_GPIO];
@@ -204,6 +212,7 @@ impl Sio {
         let mut qspi = [Pin::new(0); NUM_QSPI];
         for (i, p) in qspi.iter_mut().enumerate() {
             *p = Pin::new(i as u32);
+            p.pad_value = PAD_RESET_QSPI[i];
         }
         Sio {
             gpio_value: 0,

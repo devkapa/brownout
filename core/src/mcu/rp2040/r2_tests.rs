@@ -1047,9 +1047,24 @@ fn pad_pull_bits_choose_the_released_pin_state() {
 }
 
 #[test]
+fn qspi_pad_reset_values_are_the_datasheet_ones_per_pin() {
+    // RP2040 datasheet (build 17/12/2026) 2.19.6.4 PADS_QSPI, Tables 351-356
+    // pp.294-297. Every QSPI pad: OD 0, IE 1, DRIVE 1 (4 mA), SCHMITT 1,
+    // SLEWFAST 0. SCLK (Table 351, 0x04): PDE 1 = 0x56. SD0-SD3 (Tables
+    // 352-355, 0x08-0x14): no pull = 0x52. SS (Table 356, 0x18): PUE 1 =
+    // 0x5a. rp2040js resets all six to 0x36 (IE clear, DRIVE 12 mA).
+    let mut m = Rp2040::new();
+    let want = [0x56, 0x52, 0x52, 0x52, 0x52, 0x5a];
+    for (i, w) in want.iter().enumerate() {
+        assert_eq!(rd(&mut m, PADS_QSPI + 4 + 4 * i as u32), *w, "PADS_QSPI +0x{:x} after reset", 4 + 4 * i);
+    }
+    assert_eq!(rd(&mut m, PADS_QSPI), 0, "VOLTAGE_SELECT resets to 3v3 (Table 350 p.293)");
+}
+
+#[test]
 fn qspi_pads_are_six_registers_with_their_own_voltage_select() {
-    // Datasheet: PADS_QSPI VOLTAGE_SELECT at 0, GPIO_QSPI_SCLK, SS, SD0..SD3
-    // at 0x04..0x18.
+    // Datasheet 2.19.6.4 p.293: PADS_QSPI VOLTAGE_SELECT at 0, then
+    // GPIO_QSPI_SCLK, SD0, SD1, SD2, SD3 and SS at 0x04..0x18.
     let mut m = Rp2040::new();
     wr(&mut m, PADS_QSPI, 3);
     assert_eq!(rd(&mut m, PADS_QSPI), 1);
