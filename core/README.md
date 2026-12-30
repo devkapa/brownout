@@ -6661,7 +6661,8 @@ Constants, all from P3:35-38 unless marked new:
    - `duty >= 1`: `vHigh` from `delay` on, one edge at `delay` if `delay >
      START_TIME`. `duty <= 0`: `vLow` always, no edge.
    - Otherwise rising edges at `delay + n P` and falling edges at `delay +
-     n P + duty·P`, for every integer `n` with the edge time `> START_TIME`
+     n P + duty·P`, each rounded once (`mul_add`: `n P + delay`, and
+     `n P + (duty·P + delay)`), for every integer `n` with the edge time `> START_TIME`
      and `>= delay` (a negative `delay` is a phase shift, WF:20-21). Each
      time is computed from `n`, never accumulated.
    - At an edge event the level is the edge's own (HIGH after a rising
@@ -6694,8 +6695,8 @@ Constants, all from P3:35-38 unless marked new:
      never fall with `k`: a falling edge's time is `min(delay + n P +
      duty·P, delay + (n + 1) P)`, both terms computed from `n`. Without the
      `min`, a `duty` with `(1 − duty)·P` under an ulp of the time (1 kHz,
-     `duty` 0.9999999999999999, `t` 0.019: the fall computes to
-     0.019000000000000003, after the next rise at 0.019) would put a fall
+     `duty` 0.9999999999999999, `delay` 0.25: the fall of cycle 32 computes
+     to 0.28300000000000003, after the next rise at 0.283) would put a fall
      after its successor. Clamped, the fall shares the rise's instant and
      keeps its place before it in the schedule, so the clock reads HIGH
      there, as classic's `clockVoltage` does everywhere but on that one

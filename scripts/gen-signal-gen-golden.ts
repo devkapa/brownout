@@ -19,7 +19,7 @@
  * - `EVENTS`: the schedule contract (core/src/waveform.rs, `Schedule`), evaluated with the same expressions in the
  *   same order in TS, as `(case, k, time, level)`. Classic has no schedule (D34), so this is the contract's second
  *   implementation, not a classic readout: the headless host's own breakpoints are `nextPeriodicEvent` with the
- *   same origins and offsets, `origin + offset + cycles * period`, one rounding apart.
+ *   same origins and offsets, `origin + offset + cycles * period`, a rounding or two apart.
  *
  * Never touches vitest or a wasm build. Usage: pnpm exec tsx scripts/gen-signal-gen-golden.ts
  */
@@ -300,6 +300,37 @@ interface EventRow {
   level: number;
 }
 
+/** `a * b + c` rounded once (the engine's `mul_add`), in integer arithmetic: JS has no fma. */
+function fma(a: number, b: number, c: number): number {
+  const split = (x: number): [bigint, number] => {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, x);
+    const bits = view.getBigUint64(0);
+    const e = Number((bits >> 52n) & 0x7ffn);
+    const frac = bits & ((1n << 52n) - 1n);
+    const m = e === 0 ? frac : frac | (1n << 52n);
+    return [bits >> 63n ? -m : m, (e === 0 ? 1 : e) - 1075];
+  };
+  const [ma, ea] = split(a);
+  const [mb, eb] = split(b);
+  const [mc, ec] = split(c);
+  const lo = Math.min(ea + eb, ec);
+  const sum = ((ma * mb) << BigInt(ea + eb - lo)) + (mc << BigInt(ec - lo));
+  if (sum === 0n) return a * b + c;
+  // Round the magnitude to 53 bits, ties to even (no subnormals here).
+  let m = sum < 0n ? -sum : sum;
+  let e = lo;
+  const drop = m.toString(2).length - 53;
+  if (drop > 0) {
+    const half = 1n << BigInt(drop - 1);
+    const rest = m & ((1n << BigInt(drop)) - 1n);
+    m >>= BigInt(drop);
+    e += drop;
+    if (rest > half || (rest === half && (m & 1n) === 1n)) m += 1n;
+  }
+  return (sum < 0n ? -1 : 1) * Number(m) * 2 ** e;
+}
+
 /** classic's `phaseOffset` expression for square, triangle and ramp. */
 function phaseOffsetOf(p: ReturnType<typeof parseSignalGenParams>, period: number): number {
   return ((p.phaseDeg / 360) * period + period) % period;
@@ -317,9 +348,8 @@ function eventsFor(raw: Params): EventRow[] {
     const origin = p.delay - phaseOffsetOf(p, period);
     const time = (j: number): number => {
       const n = Math.floor(j / 2);
-      const rise = origin + n * period;
-      if (j - 2 * n === 0) return rise;
-      return Math.min(rise + p.duty * period, origin + (n + 1) * period);
+      if (j - 2 * n === 0) return fma(n, period, origin);
+      return Math.min(fma(n, period, fma(p.duty, period, origin)), fma(n + 1, period, origin));
     };
     // The first lattice index whose time is strictly after the delay.
     let j0 = -2;
@@ -335,9 +365,8 @@ function eventsFor(raw: Params): EventRow[] {
     const isRamp = p.waveform === "ramp";
     const time = (j: number): number => {
       const n = isRamp ? j : Math.floor(j / 2);
-      const base = origin + n * period;
-      if (isRamp || j - 2 * n === 0) return base;
-      return Math.min(base + period / 2, origin + (n + 1) * period);
+      if (isRamp || j - 2 * n === 0) return fma(n, period, origin);
+      return Math.min(fma(n, period, origin + period / 2), fma(n + 1, period, origin));
     };
     let j0 = isRamp ? -1 : -2;
     while (!(time(j0) > p.delay)) j0++;
@@ -349,7 +378,7 @@ function eventsFor(raw: Params): EventRow[] {
     }
   } else if (p.waveform === "noise") {
     // Event k is the boundary of bucket k + 1: (delay + (k + 1) W) minus the engine's 1e-12 guard.
-    for (const k of ks) rows.push({ k, time: p.delay + (k + 1) * 1e-4 - 1e-12, level: k + 1 });
+    for (const k of ks) rows.push({ k, time: fma(k + 1, 1e-4, p.delay - 1e-12), level: k + 1 });
   } else if (p.waveform === "pwl") {
     const pts = p.pwlPoints;
     for (let k = 0; k < pts.length; k++) rows.push({ k, time: pts[k]!.t, level: pts[k]!.v });

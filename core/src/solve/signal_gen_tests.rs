@@ -425,7 +425,7 @@ fn noise_holds_each_buckets_draw_from_its_boundary_one_ps_early() {
         tight("at load", e.voltages()[1], divided(level(0.0)));
         tight("in the delay", at(&mut e, 1e-4).voltages()[1], divided(level(0.0)));
         for k in 0..30 {
-            let boundary = (2e-4 + (k + 1) as f64 * 1e-4) - 1e-12;
+            let boundary = ((k + 1) as f64).mul_add(1e-4, 2e-4 - 1e-12);
             let e = at(&mut e, boundary - 1e-13);
             tight(&format!("rSource {r_source}: just before boundary {k}"), e.voltages()[1], divided(level(k as f64)));
             let e = at(e, boundary);

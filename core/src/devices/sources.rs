@@ -254,11 +254,13 @@ impl Clock {
     ///   is not one (`vLow` before `delay`), and a negative `delay` is a
     ///   phase shift.
     ///
-    /// The `min` keeps the times from falling with `k`. A `duty` with `(1 -
-    /// duty)*P` under an ulp of the time makes `delay + n*P + duty*P` round
-    /// past the next rise (1 kHz, `duty` 0.9999999999999999: edge 37 computes
-    /// to 0.019000000000000003, after edge 38 at 0.019), and the schedule
-    /// would then hand the kernel an edge in the past. Both terms come from
+    /// Each is rounded once (`mul_add`; a fall adds `n*P` to the rounded
+    /// `delay + duty*P`), so an edge is the double a reading of that instant
+    /// has. The `min` keeps the times from falling with `k`. A `duty` with `(1
+    /// - duty)*P` under an ulp of the time can round a fall past the next rise
+    /// (1 kHz, `duty` 0.9999999999999999, `delay` 0.25: edge 65 computes to
+    /// 0.28300000000000003, after edge 66 at 0.283), and the schedule would
+    /// then hand the kernel an edge in the past. Both terms come from
     /// `n`, never from a running sum, so [`Clock::first_edge_after`] and
     /// [`Clock::load_state`] read the same times the kernel schedules.
     pub fn edge(&self, k: u64) -> Option<ClockEdge> {
@@ -269,12 +271,15 @@ impl Clock {
             return (k == 0).then(|| self.make_edge(self.delay, true));
         }
         let n = k / 2;
-        let rise = self.delay + n as f64 * self.period;
+        // Each instant rounded once (fused), as the pulse's (CLKROUND): for
+        // `delay = P = 0.01` two roundings put rise 6 at 0.06999999999999999,
+        // one step before the host's `70 * 0.001`.
+        let rise = self.period.mul_add(n as f64, self.delay);
         if k % 2 == 0 {
             Some(self.make_edge(rise, true))
         } else {
-            let fall = rise + self.duty * self.period;
-            let next_rise = self.delay + (n + 1) as f64 * self.period;
+            let fall = self.period.mul_add(n as f64, self.duty.mul_add(self.period, self.delay));
+            let next_rise = self.period.mul_add((n + 1) as f64, self.delay);
             Some(self.make_edge(fall.min(next_rise), false))
         }
     }
@@ -642,6 +647,39 @@ pub fn signal_gen_stamp(params: &[f64]) -> Vec<super::Contribution> {
 /// classic's operation order (`sources.ts:557-561`).
 pub fn signal_gen_current(params: &[f64], pin_voltages: &[f64]) -> f64 {
     (params[SIGNAL_GEN_DRIVE] - (pin_voltages[0] - pin_voltages[1])) / params[crate::kinds::signal_gen_param::R_SOURCE]
+}
+
+/// The reference of the "rounded once" tests (CLKROUND): a time against the
+/// real value of `sum mult_i * x_i`, in integer arithmetic, no float rounding.
+#[cfg(test)]
+pub(crate) mod exact {
+    /// `x = mant * 2^exp` exactly, for a finite double.
+    fn split(x: f64) -> (i128, i32) {
+        let bits = x.to_bits();
+        let e = ((bits >> 52) & 0x7ff) as i32;
+        let frac = (bits & ((1u64 << 52) - 1)) as i128;
+        let (m, e) = if e == 0 { (frac, -1074) } else { (frac | (1i128 << 52), e - 1075) };
+        (if x < 0.0 { -m } else { m }, e)
+    }
+
+    /// Whether `got` is within half its own ulp, plus half the ulp of
+    /// `offset` (a non-periodic part rounded before the one fused step; 0 for
+    /// none), of the real `sum mult * x` over `terms`.
+    pub(crate) fn rounded_once(terms: &[(i64, f64)], got: f64, offset: f64) -> bool {
+        let all = terms.iter().map(|&(_, x)| x).chain([got, offset]);
+        let lo = all.filter(|&x| x != 0.0).map(|x| split(x).1).min().unwrap_or(0);
+        let fixed = |x: f64| {
+            if x == 0.0 {
+                return 0;
+            }
+            let (m, e) = split(x);
+            assert!(e - lo < 64, "{x:e}: exponents too far apart for this reference");
+            m << (e - lo)
+        };
+        let ulp = |x: f64| if x == 0.0 { 0 } else { 1i128 << (split(x).1 - lo) };
+        let sum: i128 = terms.iter().map(|&(n, x)| n as i128 * fixed(x)).sum();
+        2 * (sum - fixed(got)).abs() <= ulp(got) + ulp(offset)
+    }
 }
 
 #[cfg(test)]
@@ -1220,23 +1258,24 @@ mod tests {
     #[test]
     fn a_fall_never_lands_after_the_next_rise() {
         // README Sources point 2: a falling edge is `min(delay + n P + duty P,
-        // delay + (n + 1) P)`. At 1 kHz and duty 0.9999999999999999 the first
-        // term of edge 37 computes to 0.019000000000000003, after edge 38's
-        // rise at 0.019. Expected times are the README rule evaluated in node
-        // (an independent transcription, not this code), printed as shortest
-        // round-trip decimals.
+        // delay + (n + 1) P)`, each rounded once. At 1 kHz, duty
+        // 0.9999999999999999 and delay 0.25 the first term of edge 65 computes
+        // to 0.28300000000000003, after edge 66's rise at 0.283 (the offset
+        // 0.251 is rounded first). Expected times are the README rule
+        // evaluated in node with the golden generator's integer `fma` (not
+        // this code), printed as shortest round-trip decimals.
         let duty = 1.0 - ULP_UNDER_ONE;
         assert_eq!(duty, 0.9999999999999999);
-        let c = clock(1000.0, duty, 5.0, 0.0, 0.0);
+        let c = clock(1000.0, duty, 5.0, 0.0, 0.25);
         let want = [
-            (34, 0.017, true),
-            (35, 0.018000000000000002, false),
-            (36, 0.018000000000000002, true),
-            (37, 0.019, false),
-            (38, 0.019, true),
-            (39, 0.02, false),
-            (40, 0.02, true),
-            (41, 0.021, false),
+            (62, 0.281, true),
+            (63, 0.28200000000000003, false),
+            (64, 0.28200000000000003, true),
+            (65, 0.283, false),
+            (66, 0.283, true),
+            (67, 0.284, false),
+            (68, 0.284, true),
+            (69, 0.285, false),
         ];
         for (k, time, rising) in want {
             let edge = c.edge(k).unwrap();
@@ -1246,9 +1285,9 @@ mod tests {
             assert!(c.edge(k).unwrap().time <= c.edge(k + 1).unwrap().time, "edge {k} is after edge {}", k + 1);
         }
 
-        // The same at t = 1e6 s (cycle 1e9), where the rounding bites too:
-        // edge 1999999965's raw time is 999999.9830000001, an ulp after the
-        // rise that follows it at 999999.983.
+        // The same at t = 1e6 s (cycle 1e9), with no delay: edge 1999999965
+        // shares the instant of the rise that follows it, 999999.983.
+        let c = clock(1000.0, duty, 5.0, 0.0, 0.0);
         let c0: u64 = 1_000_000_000;
         let (k, clamped) = (1_999_999_965u64, 999999.983);
         assert_eq!(c.edge(k).unwrap().time, clamped, "the clamped fall");
@@ -1265,9 +1304,7 @@ mod tests {
         // START_TIME 0.019: the clamped fall (edge 37) and the rise (38) are
         // both at 0.019, so both are applied at load, in that order, and the
         // clock loads HIGH with edge 39 (the fall at 0.02) next. Classic's
-        // clockVoltage reads HIGH there too (node). Before the clamp the fall
-        // sat at 0.019000000000000003, loaded as (HIGH, Some(37)), and edge 38
-        // would have been scheduled in the past.
+        // clockVoltage reads HIGH there too (node).
         let (load, next) = c.load_state(0.019);
         assert_eq!((load.value, load.slot, next), (5.0, 1.0, Some(39)));
         assert_eq!(c.level_at(0.019), 5.0);
@@ -1320,7 +1357,7 @@ mod tests {
                             checked += 1;
                             // The raw first term of a fall, to prove the sweep
                             // reaches the clamp at all.
-                            if !a.rising && delay + (k / 2) as f64 * period + duty * period > b.time {
+                            if !a.rising && period.mul_add((k / 2) as f64, duty.mul_add(period, delay)) > b.time {
                                 unclamped_falls_past_the_next_rise += 1;
                             }
                         }
@@ -1330,8 +1367,8 @@ mod tests {
         }
         assert_eq!(checked, 26_880);
         // Counted in node over the same grid, for the unclamped expression:
-        // without the `min` these 1,117 pairs would be out of order.
-        assert_eq!(unclamped_falls_past_the_next_rise, 1_117);
+        // without the `min` these 360 pairs would be out of order.
+        assert_eq!(unclamped_falls_past_the_next_rise, 360);
     }
 
     #[test]
@@ -1348,12 +1385,12 @@ mod tests {
         // for every row.
         let near_one = 1.0 - ULP_UNDER_ONE;
         let rows: [(f64, f64, f64, f64, f64, u64, f64); 6] = [
-            (1000.0, near_one, 0.0, 0.018, 18.0, 35, 0.018000000000000002),
-            (1000.0, 0.999999999999999, 0.0, 0.036, 36.0, 71, 0.036000000000000004),
-            (50.0, near_one, 0.5, 1.2, 35.0, 69, 1.2000000000000002),
-            (440.0, near_one, 0.0, 0.022727272727272724, 10.0, 19, 0.022727272727272728),
+            (1000.0, near_one, 0.0, 0.575, 575.0, 1149, 0.5750000000000001),
+            (1000.0, 0.999999999999999, 0.0, 1.15, 1150.0, 2299, 1.1500000000000001),
+            (50.0, near_one, 0.5, 1.88, 69.0, 137, 1.8800000000000001),
+            (440.0, near_one, 0.0, 0.08863636363636362, 39.0, 77, 0.08863636363636364),
             (1.0, near_one, -1.5, 1.4999999999999998, 3.0, 5, 1.5),
-            (1e6, near_one, 0.0, 1.1999999999999999e-5, 12.0, 23, 1.2e-5),
+            (1e6, near_one, 0.0, 0.00014299999999999998, 143.0, 285, 0.000143),
         ];
         for (freq, duty, delay, t0, estimate, first, time) in rows {
             let c = clock(freq, duty, 5.0, 0.0, delay);
@@ -1736,6 +1773,23 @@ mod tests {
         let m = p.events_per_cycle();
         for c in 0..1000u64 {
             assert_eq!(p.event(c * m).unwrap().time, ((c + 1) * 10) as f64 * 0.001, "cycle {c}");
+        }
+    }
+
+    #[test]
+    fn each_clock_edge_is_delay_plus_n_periods_rounded_once() {
+        // Blocker 77's second half: rise `delay + n*P`, fall `delay + n*P +
+        // duty*P` (a duty whose product with P is exact, so it is a term).
+        for &(freq, duty, delay) in &[(100.0, 0.5, 0.01), (1000.0, 0.5, 0.0), (500.0, 0.25, 1e-3), (440.0, 0.5, 2.5e-4), (3.0, 0.25, 0.1), (1e6, 0.5, 0.005)] {
+            let c = clock(freq, duty, 5.0, 0.0, delay);
+            let period = 1.0 / freq;
+            for n in 0..4000u64 {
+                let rise = c.edge(2 * n).unwrap().time;
+                assert!(exact::rounded_once(&[(1, delay), (n as i64, period)], rise, 0.0), "freq {freq} delay {delay} rise {n}: {rise:e}");
+                let fall = c.edge(2 * n + 1).unwrap().time;
+                let offset = duty * period + delay;
+                assert!(exact::rounded_once(&[(1, delay), (n as i64, period), (1, duty * period)], fall, offset), "freq {freq} delay {delay} duty {duty} fall {n}: {fall:e}");
+            }
         }
     }
 }

@@ -9630,7 +9630,7 @@ impl SteppedSolver {
                 let seg = DenseSeg { p: p_idx, t0, x0: x0.clone(), vc0: vc0.clone(), i0: i_prev.clone(), knots: knots.clone(), solved: Vec::new(), steady: true, affine: false, sens: None, pre_arm: false };
                 let mut k = ((t0 - origin) / interval).floor().max(0.0) as u64;
                 loop {
-                    let ts = origin + k as f64 * interval;
+                    let ts = crate::observe::grid_time(origin, interval, k);
                     k += 1;
                     if ts <= t0 {
                         continue;
